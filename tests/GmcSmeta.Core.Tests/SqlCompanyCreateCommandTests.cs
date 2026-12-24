@@ -61,12 +61,20 @@ public sealed class SqlCompanyCreateCommandTests
         var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
         var code=File.ReadAllText(Path.Combine(db,"SqlCompanyCreateCommand.cs"));
         Assert.Contains("is_identity=1",SqlCompanyCreateCommand.NativeCreationShapeSql);
-        Assert.Contains("f.is_disabled=0 AND f.is_not_trusted=0 AND f.is_not_for_replication=0",SqlCompanyCreateCommand.NativeCreationShapeSql);
-        Assert.Contains("p.name=N'company_id' AND c.name=N'id'",SqlCompanyCreateCommand.NativeCreationShapeSql);
-        Assert.Contains("dbo.contracts",SqlCompanyCreateCommand.NativeCreationShapeSql);
-        Assert.Contains("dbo.agreements",SqlCompanyCreateCommand.NativeCreationShapeSql);
+        Assert.Contains("f.is_disabled=0 AND f.is_not_trusted=0 AND f.is_not_for_replication=0",SqlCompanyReferenceRanges.TrustedForeignKeyPredicate);
+        Assert.Contains("p.name=N'company_id' AND c.name=N'id'",SqlCompanyReferenceRanges.TrustedForeignKeyPredicate);
+        Assert.Contains("dbo.contracts",SqlCompanyReferenceRanges.ProofSql);
+        Assert.Contains("dbo.agreements",SqlCompanyReferenceRanges.ProofSql);
         Assert.Contains("SqlServerWorkspaceReferenceWrites.ApplyCompanySave(conn,tx,insert,created=>",code);
         Assert.Contains("RecordCompanyCreation(conn,tx,created,insert.Name)",code);
+        var apply=code[code.IndexOf("internal SqlWriteReceipt ApplyAndRecord(",StringComparison.Ordinal)..];
+        var proof=apply.IndexOf("ReadProof(conn,tx)",StringComparison.Ordinal);
+        var insert=apply.IndexOf("ApplyCompanySave(conn,tx,insert,created=>",StringComparison.Ordinal);
+        var before=apply.IndexOf("RequireCreationAbsence(conn,tx,references,created)",StringComparison.Ordinal);
+        var journal=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        var after=apply.IndexOf("RequireCreationAbsence(conn,tx,references,id)",StringComparison.Ordinal);
+        Assert.True(proof>=0 && proof<insert && insert<before && before<journal && journal<after);
+        Assert.Single(apply.Split("ReadProof(conn,tx)",StringSplitOptions.None).Skip(1));
         Assert.Contains("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",code);
         Assert.Contains("DecodeConfirmedId(stored,generated)!=id",code);
         Assert.DoesNotContain("CheckRevision",code);
@@ -88,5 +96,11 @@ public sealed class SqlCompanyCreateCommandTests
         Assert.Contains("createReady,created",read);
         var installer=File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs"));
         Assert.Contains("kind!=SqlCompanyCreateCommand.FixtureKind || companyCreateReady",installer);
+        Assert.Contains("SqlCompanyCreateCommand.EnsureRequiredRanges(conn,tx,contactShapeProven:true)",installer);
+        var upgrade=File.ReadAllText(Path.Combine(db,"SqlRuntimeObjectCreateUpgrade.cs"));
+        var route=upgrade.Split("internal static bool EnableCompanyCreate(")[1].Split("internal static bool EnableCompanyContact(")[0];
+        Assert.Contains("SqlCompanyCreateCommand.ReviewedShape",route);
+        Assert.Contains("SqlCompanyCreateCommand.EnsureRequiredRanges(c,t)",route);
+        Assert.Contains("prepareWhenEnabled:true",route);
     }
 }

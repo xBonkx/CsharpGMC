@@ -15,17 +15,28 @@ internal static class SqlCatalogFillWorkRanges
     internal sealed record Indexes(string Systems, string Positions, string Catalog, string Acts, string Procurement);
     // Only compile-time table/column pairs are used to construct these probes.
     internal static readonly string IndexProofSql = BuildIndexProof(purchase: false);
-    internal static string BuildIndexProof(bool purchase)
+    internal static string BuildIndexProof(bool purchase) =>
+        BuildIndexProof(purchase ? SqlCatalogPurchaseIndexes.Ranges : SqlCatalogPurchaseIndexes.Ranges.Take(5),
+            requireRowLocks:purchase, requirePhysicalTail:purchase);
+
+    // Reuse the native leading-range proof outside catalog pricing too.
+    // The supplied pairs are fixed domain constants, never UI/SQL identifiers.
+    internal static string BuildLeadingRangeProof(IReadOnlyList<(string Table,string Key)> ranges)=>
+        BuildIndexProof(ranges,requireRowLocks:true,requirePhysicalTail:false);
+
+    private static string BuildIndexProof(IEnumerable<(string Table,string Key)> ranges,
+        bool requireRowLocks,bool requirePhysicalTail)
     {
-        var ranges = purchase ? SqlCatalogPurchaseIndexes.Ranges : SqlCatalogPurchaseIndexes.Ranges.Take(5);
         var values = string.Join(",", ranges.Select((r,i) => $"({i+1},N'dbo.{r.Table}',N'{r.Key}')"));
-        var physical = purchase ? """
+        var physical = requireRowLocks ? """
                 AND i.allow_row_locks=1 AND EXISTS(SELECT 1 FROM sys.tables st
                     WHERE st.object_id=i.object_id AND st.is_memory_optimized=0)
+            """ : "";
+        if(requirePhysicalTail) physical+="\n"+"""
                 AND (wanted.slot<10 OR (i.type=1 AND i.is_unique=1 AND c.is_nullable=0 AND NOT EXISTS(
                     SELECT 1 FROM sys.index_columns more WHERE more.object_id=i.object_id
                     AND more.index_id=i.index_id AND more.key_ordinal>1)))
-            """ : "";
+            """;
         return $"""
         SELECT wanted.slot,found.name
         FROM (VALUES {values}) AS wanted(slot,table_name,column_name)

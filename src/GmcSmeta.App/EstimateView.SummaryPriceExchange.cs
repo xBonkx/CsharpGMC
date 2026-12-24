@@ -93,7 +93,8 @@ public partial class EstimateView
                             return SqlFinancialGraphOriginal.Capture(conn,tx,source.Contract,nonce);
                         },
                         fresh => fresh.Identity == basis!.Original.Identity &&
-                            SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph,token);
+                            SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph &&
+                            (source.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesCompanySaleSource(source,fresh)),token);
                 }
                 try
                 {
@@ -122,7 +123,9 @@ public partial class EstimateView
                             var planned=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,changes,Guid.NewGuid(),session);
                             return (changes,display,SqlWriteExecutor.Prepare(planned.Intent,planned));
                         }
-                        var command = SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
+                        var command = source.CompanySaleBasis is not null
+                            ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)
+                            : SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
                         return (changes,display,SqlWriteExecutor.Prepare(command.Intent,command));
                     },ct);
                     if (!Current()) throw new SqlWriteDependencyException("Снимок КП изменился. Откройте обмен заново.");

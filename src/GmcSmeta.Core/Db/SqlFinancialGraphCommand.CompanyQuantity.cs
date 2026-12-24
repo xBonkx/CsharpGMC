@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
@@ -18,15 +19,20 @@ internal sealed partial class SqlFinancialGraphCommand
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
-        int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0)
+        int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0, int lockedPositionsCount = 0)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         if(snapshotPositionsCount is <0 or >SqlWriteQueueMode.MaxPendingCommands || snapshotPositionsCount!=0 &&
             (lockAbsence || exactPosition || summaryOperands || knownChildrenCount!=0 || companyFreeFamily || retainedRootPlan || rootIdentity))
             throw new ArgumentException("Only a bounded independent Snapshot read may select multiple roots.");
-        var position = snapshotPositionsCount!=0
-            ? "AND p.id IN ("+string.Join(",",Enumerable.Range(0,snapshotPositionsCount).Select(i=>"@root"+i))+")"
+        if (lockedPositionsCount is <0 or >SqlWriteQueueMode.MaxPendingCommands || lockedPositionsCount!=0 &&
+            (!lockAbsence || snapshotPositionsCount!=0 || exactPosition || summaryOperands || knownChildrenCount!=0 ||
+                companyFreeFamily || retainedRootPlan || rootIdentity))
+            throw new ArgumentException("Only a reviewed independent write batch may pin multiple roots.");
+        var selectedCount = snapshotPositionsCount + lockedPositionsCount;
+        var position = selectedCount!=0
+            ? "AND p.id IN ("+string.Join(",",Enumerable.Range(0,selectedCount).Select(i=>"@root"+i))+")"
             : lockAbsence || exactPosition ? "AND p.id=@position" : "";
         if(knownChildrenCount is <0 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || (knownChildrenCount!=0 || retainedRootPlan) && (!exactPosition || summaryOperands) ||
             companyFreeFamily && knownChildrenCount==0 && !retainedRootPlan)
@@ -73,7 +79,8 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false,
-        IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null,IReadOnlyList<long>? snapshotPositions=null)
+        IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null,IReadOnlyList<long>? snapshotPositions=null,
+        IReadOnlyList<long>? lockedPositions=null)
     {
         if(retainedRootPlan is <=0 || knownChildren is not null && (knownChildren.Count>SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Count==0 && retainedRootPlan is null || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
@@ -82,10 +89,15 @@ internal sealed partial class SqlFinancialGraphCommand
             snapshotPositions.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || snapshotPositions.Any(id=>id<=0) ||
             snapshotPositions.Distinct().Count()!=snapshotPositions.Count))
             throw new SqlWriteDependencyException("Не подтверждены самостоятельные строки КП.");
+        if (lockedPositions is not null && (tx.IsolationLevel!=IsolationLevel.ReadCommitted || position is not null ||
+            snapshotPositions is not null || lockedPositions.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            lockedPositions.Any(id=>id<=0) || lockedPositions.Distinct().Count()!=lockedPositions.Count))
+            throw new SqlWriteDependencyException("Не подтверждён набор самостоятельных строк для записи.");
         var companyFreeFamily=knownChildren is not null && identity.CompanyId is null;
-        var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
+        var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:lockedPositions is not null || position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
             summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0,
-            companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue,snapshotPositionsCount:snapshotPositions?.Count??0),conn,tx);
+            companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue,snapshotPositionsCount:snapshotPositions?.Count??0,
+            lockedPositionsCount:lockedPositions?.Count??0),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         if(!companyFreeFamily) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
@@ -94,8 +106,8 @@ internal sealed partial class SqlFinancialGraphCommand
         if(retainedRootPlan is long plan) cmd.Parameters.Add("@retainedRootPlan",SqlDbType.BigInt).Value=plan;
         if(knownChildren is not null)
             for(var i=0;i<knownChildren.Count;i++) cmd.Parameters.Add("@child"+i,SqlDbType.BigInt).Value=knownChildren[i];
-        if(snapshotPositions is not null)
-            for(var i=0;i<snapshotPositions.Count;i++) cmd.Parameters.Add("@root"+i,SqlDbType.BigInt).Value=snapshotPositions[i];
+        if ((snapshotPositions ?? lockedPositions) is { } selected)
+            for(var i=0;i<selected.Count;i++) cmd.Parameters.Add("@root"+i,SqlDbType.BigInt).Value=selected[i];
         return cmd;
     }
 
@@ -109,20 +121,52 @@ internal sealed partial class SqlFinancialGraphCommand
         try
         {
             using var cmd=CompanyQuantityCommand(conn,tx,owner,null,snapshotPositions:positions);
-            using var cancellation=SqlReadCancellation.Register(cmd,token);
-            using var reader=cmd.ExecuteReader();
-            var remaining=positions.ToHashSet();var budget=new SqlFeedProjectionBudget();
-            while(reader.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                if(!remaining.Remove(SqlInteger.ReadInt64(reader,0)) || !IsOrdinaryQuantityRow(reader,budget)) return false;
-            }
-            return remaining.Count==0 && !reader.NextResult();
+            return ReadExactIndependentCompanyRows(cmd,positions,token);
         }
         catch(SqlWriteDependencyException) { return false; }
     }
 
-    private static bool IsOrdinaryQuantityRow(SqlDataReader reader,SqlFeedProjectionBudget budget, int extra = 1)
+    private static bool ReadExactIndependentCompanyRows(SqlCommand cmd,IReadOnlyList<long> positions,CancellationToken token,
+        SqlFeedProjectionBudget? budget=null)
+    {
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=cmd.ExecuteReader();
+        return DecodeExactIndependentCompanyRows(reader,positions,token,budget);
+    }
+
+    internal static bool DecodeExactIndependentCompanyRows(DbDataReader reader,IReadOnlyList<long> positions,
+        CancellationToken token=default,SqlFeedProjectionBudget? budget=null)
+    {
+        var remaining=positions.ToHashSet();
+        if (reader.FieldCount!=2 || remaining.Count!=positions.Count || remaining.Count==0) return false;
+        budget ??= new SqlFeedProjectionBudget();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(!remaining.Remove(SqlInteger.ReadInt64(reader,0)) || !IsOrdinaryQuantityRow(reader,budget)) return false;
+        }
+        return remaining.Count==0 && !reader.NextResult();
+    }
+
+    // One protected range check per bounded set, not one provider call per
+    // workbook row. Both before DML and after journal use the same absence
+    // predicates as the existing independent company root writer.
+    private static void RequireCompanySaleExchangeRows(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        IReadOnlyList<long> positions)
+    {
+        if (!IsIndependentCompanyQuantityOwner(owner) || positions.Count is <1 or >SqlSummaryPriceExchange.MaxRows ||
+            !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
+            throw new SqlWriteDependencyException("Не подтверждён состав цен КП.");
+        var budget=new SqlFeedProjectionBudget();
+        foreach (var batch in positions.Chunk(SqlWriteQueueMode.MaxPendingCommands))
+        {
+            using var cmd=CompanyQuantityCommand(conn,tx,owner,null,lockedPositions:batch);
+            if (!ReadExactIndependentCompanyRows(cmd,batch,default,budget))
+                throw new SqlWriteDependencyException("Строка КП изменилась или получила зависимость. Цены не сохранены.");
+        }
+    }
+
+    private static bool IsOrdinaryQuantityRow(DbDataReader reader,SqlFeedProjectionBudget budget, int extra = 1)
     {
         budget.Charge(reader,extra);
         if(reader.IsDBNull(extra) || string.IsNullOrWhiteSpace(reader.GetString(extra))) return true;

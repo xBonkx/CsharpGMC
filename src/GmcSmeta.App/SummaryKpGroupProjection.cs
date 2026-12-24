@@ -86,7 +86,8 @@ internal sealed class SummaryKpGroupProjection
             CollapseMark = folded ? "▸" : template.CollapseMark };
     }
 
-    internal void AppendRows(List<Row> rows, bool collapsed, ref int stripe, System.Threading.CancellationToken token)
+    internal void AppendRows(List<Row> rows, bool collapsed, ref int stripe, System.Threading.CancellationToken token,
+        Action<Row>? opening = null)
     {
         var count = collapsed ? 1 : _templates.Count;
         for (var i = 0; i < count; i++)
@@ -95,7 +96,9 @@ internal sealed class SummaryKpGroupProjection
             token.ThrowIfCancellationRequested();
             // The first row is the system header; only visible positions
             // participate in the alternating stripes, even after filtering.
-            rows.Add(LiveRow(template, i == 0 && collapsed, ref stripe, keepTemplate: true));
+            var row = LiveRow(template, i == 0 && collapsed, ref stripe, keepTemplate: true);
+            rows.Add(row);
+            opening?.Invoke(row);
         }
     }
 }

@@ -34,6 +34,10 @@ internal static class SqlCatalogPurchaseIndexes
     // Same exact native leading-key setup used by the catalog rename witness.
     internal static string CreatePriceHistorySql()=>CreateRangeSql("price_history","item_id");
 
+    // Existing idle admin path only; company ownership uses the same native range DDL.
+    internal static string CreateCompanyReferenceSql(bool contracts)=>
+        CreateRangeSql(contracts?"contracts":"agreements","company_id");
+
     private static string CreateRangeSql(string table,string key)
     {
         var name = $"IX_gmc_catalog_{table}_{key}";

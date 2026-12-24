@@ -459,8 +459,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // selling price share a displayed amount, not a stored scalar: preserve
     // each CAS/Undo, but dispatch the second gesture only after the actual ACK.
     // The ordinary Materials/Summary customer-price adapter has its own
-    // terminal journal contract. This is only the first half of a dependent
-    // cross-field pair, never a synthetic estimate-formula receipt.
+    // terminal journal contract. This is only for a dependent cross-field
+    // pair, never a synthetic estimate-formula receipt.
     private SqlWriteValue? LiteralOpposingPostimage() => LiteralEstimatePostimage() ??
         (IsDirectMaterialsSalePrice && IsOrdinaryInputLiteral && IsIndependentLiteralPrice &&
             RequiresOwnedMaterialsJournalProof && Changes(0) is
@@ -473,7 +473,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         other.FormulaEvidence.Value is null && SqlPlainPositionRead.SameIdentity(originals[0].Identity,other.Identity);
 
     internal bool FollowsLiteralEstimateField(SqlPurchasePriceKeyCommand prior, SqlScopedNumericCell other) =>
-        prior.CanFollowLiteralEstimateField(other) && LiteralEstimatePostimage() is not null &&
+        prior.CanFollowLiteralEstimateField(other) && LiteralOpposingPostimage() is not null &&
         Field == other.Field && prior.FixtureNonce == FixtureNonce && prior.Intent.ProtocolEpoch == Intent.ProtocolEpoch &&
         prior.Intent.ClientSessionId == Intent.ClientSessionId && prior.Intent.OperationId != Intent.OperationId &&
         SqlPlainPositionRead.SameIdentity(originals[0].Identity,other.Identity) &&
@@ -489,7 +489,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             prior.FixtureNonce != FixtureNonce ||
             prior.Intent.ProtocolEpoch != Intent.ProtocolEpoch || prior.Intent.OperationId == Intent.OperationId ||
             (otherFieldOriginal is null ? prior.LiteralEstimatePostimage() : prior.LiteralOpposingPostimage()) is null ||
-            LiteralEstimatePostimage() is null) return false;
+            (otherFieldOriginal is null ? LiteralEstimatePostimage() : LiteralOpposingPostimage()) is null) return false;
         try
         {
             var confirmed = prior.AdvanceOwnedLogical(Intent.ClientSessionId, result);

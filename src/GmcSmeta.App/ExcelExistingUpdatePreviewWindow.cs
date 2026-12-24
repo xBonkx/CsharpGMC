@@ -35,7 +35,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             " (" + Block.PositionCount + " поз.)";
     }
 
-    private sealed record MappingChoice(ExcelExistingDbRow? Row)
+    private sealed record MappingChoice(ExcelExistingDbRow? Row,bool RetainsQuantity=false)
     {
         public override string ToString() => Row is null ?
             "Пропустить строку Excel — ни одна из возможных позиций КП не будет изменена" :
@@ -44,7 +44,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             " | КП: " + Row.Name + " / " + Row.Unit +
             " | источник: " + ExcelSourceIdentity.MatchName(Row.ExtraJson, Row.Name) +
             " | первая марка: " + (ExcelSourceIdentity.FirstName(Row.ExtraJson) ?? "не сохранена") +
-            " | объём " + Row.Quantity + " | сохранённая цена " + Row.Price;
+            " | объём " + Row.Quantity + " | сохранённая цена " + Row.Price +
+            (RetainsQuantity ? " | только сопоставление, без записи в КП" : "");
     }
 
     private readonly string _connectionString;
@@ -549,7 +550,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         buttons.Children.Add(cancel);
         cancel.Click += (_, _) => dialog.DialogResult = false;
 
-        var options=candidates.Select(row=>new MappingChoice(row));
+        var options=candidates.Select(row=>new MappingChoice(row,shown is not null && ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)));
         if(shown is not null)options=options.Append(new MappingChoice(null));
         var choices = new ListBox { TabIndex = 0, ItemsSource = options.ToArray() };
         ScrollViewer.SetHorizontalScrollBarVisibility(choices, ScrollBarVisibility.Disabled);
@@ -586,6 +587,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                     "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
                     "\n\nЗафиксировать исключительно это соответствие 1:1? " +
                     (shown is null ? "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет." :
+                     chosen.RetainsQuantity ? "Сопоставление только для сравнения. Текущий объём, происхождение и остальные поля выбранной позиции останутся без записи." :
                      "Будет отмечено соответствие только для этого сравнения. Объём запишется лишь после отдельного выбора и подтверждения.")),
                     "Ручное соответствие", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
                 MessageBoxResult.Yes) return;

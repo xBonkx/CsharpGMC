@@ -88,6 +88,41 @@ internal static class SummaryWideProjectionChecks
             if (selection is null) warmMenu?.Invoke(data, expected);
         }
 
+        // These views used to wait for every row VM, even after their
+        // complete native grouping/order was known. The offered frame must
+        // now contain the same actual row objects in the authoritative order.
+        var ordinary=input with {Sort="kp",CollapsedSystems=new()};
+        var cached=EstimateView.BuildSummaryProjection(ordinary,default);
+        foreach(var route in new[]{input with {Sort="name"},input with {Sort="cost"},
+            input with {Sort="margin"},input with {Sort="pct"},input with {Mode="sup",Sort="name",CollapsedSuppliers=new(){"Снаб"}},
+            input with {Mode="sup",Sort="sell"},input with {Mode="same",Sort="name"},input with {Mode="same",Sort="margin"},
+            ordinary with {CachedKpGroups=cached.KpGroups}})
+        {
+            EstimateView.SummaryRow[]? first=null;
+            const int budget=24;
+            var actual=EstimateView.BuildSummaryProjection(route,default,rows=>
+            {
+                if(first is not null) throw new Exception("Duplicate alternate-view prefix.");
+                first=rows;
+            },budget);
+            var expected=EstimateView.BuildSummaryProjection(route with {Data=detached,SearchIndex=index,CachedKpGroups=null},default);
+            if(first is not {Length:budget} || !first.SequenceEqual(actual.Rows.Take(budget),ReferenceEqualityComparer.Instance) ||
+                !SummaryRowSequence.Same(actual.Rows,expected.Rows) || actual.Amounts!=expected.Amounts ||
+                actual.MCost!=expected.MCost || actual.MSell!=expected.MSell || actual.WCost!=expected.WCost || actual.WSell!=expected.WSell ||
+                actual.Filtered!=expected.Filtered || actual.Shown!=expected.Shown)
+                throw new Exception($"Alternate Summary opening changed final order, money, folded groups or row ownership: {route.Mode}/{route.Sort}.");
+        }
+        using(var stopGrouped=new System.Threading.CancellationTokenSource())
+        {
+            try
+            {
+                EstimateView.BuildSummaryProjection(input with {Mode="same",Sort="name"},stopGrouped.Token,
+                    _=>stopGrouped.Cancel(),24);
+                throw new Exception("The merged first frame must precede formatting of the full view.");
+            }
+            catch(OperationCanceledException) when(stopGrouped.IsCancellationRequested) { }
+        }
+
         // Even a genuine range owner cannot bypass the actual text/missing-price filter.
         foreach (var filter in new[] { input with { Search = "Позиция 21", SearchIndex = index },
             input with { MissingOnly = true, MissingMask = CostMissingPrice.MaterialPrice, SearchIndex = index } })

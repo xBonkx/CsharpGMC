@@ -2144,15 +2144,19 @@ public partial class EstimateView
             }
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
-        if (_scopedMaterialsEditor is { Field:"price" or "qty", FinancialSale:null, CompanyQuantityBasis:null, Ids:[var id] } edit &&
+        if (_scopedMaterialsEditor is { Field:"price" or "qty", Ids:[var id] } edit &&
             ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column) &&
             edit.Row is { IsGroup:false, IsSub:false, HasChildren:false,
                 Source:{ParentId:null, Work:false, IsAreaSummary:false, Fact:null, NativeProcurementId:null} source } &&
             id==source.Id && ReferenceEquals(edit.Snapshot,_materialsData) &&
             ReferenceEquals(edit.Cursor,_scopedMaterialsCursor) && ReferenceEquals(edit.Originals,_scopedMaterialsCells))
-            OpenCostLiteral(e,edit.Originals,edit.Cursor,id,source.SystemId,
-                edit.Field=="qty" ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice,
-                edit.Input,Money.EditorText,text=>edit.NativeLiteral=text);
+        {
+            var companyBasis=edit.Field=="qty" ? edit.CompanyQuantityBasis : edit.FinancialSale;
+            if(companyBasis is null || ReferenceEquals(companyBasis,_scopedMaterialsFinancial))
+                OpenCostLiteral(e,edit.Originals,edit.Cursor,id,source.SystemId,
+                    edit.Field=="qty" ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice,
+                    edit.Input,Money.EditorText,text=>edit.NativeLiteral=text,companyBasis);
+        }
     }
 
     // Текстовые блоки плитки «Транспорт» живут внутри ControlTemplate кнопки.

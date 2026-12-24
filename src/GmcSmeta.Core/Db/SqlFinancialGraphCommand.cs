@@ -383,7 +383,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
 
     private static SqlFinancialGraphCommand CreateCellsCore(SqlFinancialGraphOriginal o,string field,
         IReadOnlyDictionary<long,string> inputs,Guid operation,Guid session,bool nullActPriceIsZero,
-        SqlMaterialMarkupOriginal? materialsPlan=null, SummaryPlanClearTarget[]? summaryPlan=null, bool summaryMainSaleClear=false)
+        SqlMaterialMarkupOriginal? materialsPlan=null, SummaryPlanClearTarget[]? summaryPlan=null, bool summaryMainSaleClear=false,
+        long[]? companySaleRows=null)
     {
         if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
@@ -396,6 +397,11 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             var target=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,field);var ft=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,"formulas");
             var old=o.Graph.Cells[target];var raw=o.Graph.Cells[ft];
             var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,pair.Value,field);
+            // A company sale workbook admitted only a missing price formula
+            // key. Reuse the same numeric preparation but preserve all native
+            // unrelated formula bytes (including SQL NULL) rather than
+            // normalizing the container as a side effect of a numeric import.
+            if (companySaleRows is not null) next.Formulas=raw;
             witnesses.Add(new(target,old,next.Price));witnesses.Add(new(ft,raw,next.Formulas));
             if(old.Equals(next.Price)&&raw.Equals(next.Formulas)) continue;
             direct.Add(new(target,old,next.Price));direct.Add(new(ft,raw,next.Formulas));changed.Add(pair.Key,pair.Value);
@@ -409,7 +415,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // The worker verifies this whole graph after taking the owner's membership scope,
         // and verifies the whole postimage after its journal write. With no stage there is
         // nothing to sync: RefreshLinkedPrices would return an empty @stages result only.
-        var probeStages = refresh && (o.SummaryLink is not null || !SqlSummaryPriceExchange.OnlyOrdinaryOwner(o));
+        var probeStages = refresh && (o.SummaryLink is not null ||
+            companySaleRows is null && !SqlSummaryPriceExchange.OnlyOrdinaryOwner(o));
         return new(o,expected,operation,session,(conn,tx,money)=>
         {
             SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,field,direct,o.Graph,expected,
@@ -417,15 +424,17 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             // The stage refresh is defined for full KP only; MAIN updates
             // selected positions and their own unsigned act lines.
             if(probeStages) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linkedIds,money,scopedIds:true);
-        },externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan) :
+        },externalGuard:companySaleRows is not null ? (conn,tx) => RequireCompanySaleExchangeRows(conn,tx,o.Identity,companySaleRows) :
+                summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan) :
                 materialsPlan is null ? null : (conn,tx) => RequireMaterialsPlannedPurchaseFact(conn,tx,materialsPlan),
-            extraDependencies:summaryPlan is not null ? SummaryPlanClearDependencies(summaryPlan,
+            extraDependencies:companySaleRows is not null ? new[]{CompanySaleExchangeProof(o.Identity.ContractId,companySaleRows)} :
+                summaryPlan is not null ? SummaryPlanClearDependencies(summaryPlan,
                 unnumberedBase:o.SummaryLink is null && o.Identity.Kind == "dop" ? o.Identity.BaseContractId : null, linked:o) :
                 materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
             summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear)
             { directCompanySale=field=="price" && inputs.Count==1 && nullActPriceIsZero && summaryPlan is null &&
-                materialsPlan is null && !summaryMainSaleClear && o.Identity.CompanyId is >0 };
+                materialsPlan is null && !summaryMainSaleClear && companySaleRows is null && o.Identity.CompanyId is >0 };
     }
 
     internal static SqlFinancialGraphCommand CreatePriceLike(SqlFinancialGraphOriginal o,PriceLikeBatchPlan.Plan plan,string field,

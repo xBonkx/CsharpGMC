@@ -16,6 +16,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",false); Scenario("kp",true);
         Scenario("kp",false,sameRoot:true); Scenario("kp",true,sameRoot:true);
         Scenario("kp",false,true); Scenario("kp",true,true);
+        Scenario("kp",false,true,sameRoot:true); Scenario("kp",true,true,sameRoot:true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
@@ -106,8 +107,29 @@ internal static class SummaryEnterChecks
                 ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
                 ScopedEnterHarness.Wait(()=>rows[0].PreviewQtyText==NumberText.QtyText(3) && panel.SummaryTileSellValue.Text==Money.Format(start+10),
                     "A on warm Summary before receipt");
-                Check(Begin(rows[0],"m_uprice") is null && Begin(rows[1],"qty") is null && Begin(rows[^1],"m_uprice") is null,
-                    "same A/unsupported field or missing peer opened");
+                Check(Begin(rows[1],"qty") is null && Begin(rows[^1],"m_uprice") is null,
+                    "unsupported field or missing peer opened");
+                if(sameRoot)
+                {
+                    h.Set("_serverConflict",true);
+                    Check(Begin(rows[0],"m_uprice") is null,"conflict acquired projected quantity");
+                    h.Set("_serverConflict",false); h.Set("_summaryFeedObserved",null);
+                    Check(Begin(rows[0],"m_uprice") is null,"foreign feed acquired projected quantity");
+                    h.Set("_summaryFeedObserved",h.Cursor);
+                    Edit(0,"m_uprice","12");
+                    Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) &&
+                        rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].ShownMoney.Value.MSellText==Money.Format(36),
+                        "same root quantity and sale did not paint before first ACK");
+                    ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
+                        panel.SummaryTileSellValue.Text==Money.Format(start+16),"same root section and contract before quantity ACK");
+                    h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered same-root price after quantity");
+                    Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                        d.Target.Id==rows[0].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
+                        "same-root price must use its untouched native original");
+                    h.FinishCrossTab(2,unknown,false);
+                    Console.WriteLine($"PASS warm КП qty → Summary same-root sale, joint row/section/contract and exact ACK/Undo; unknown={unknown}");
+                    return;
+                }
                 h.Set("_serverConflict",true); Check(Begin(rows[1],"m_uprice") is null,"conflict acquired projected A"); h.Set("_serverConflict",false);
                 h.Set("_summaryFeedObserved",null); Check(Begin(rows[1],"m_uprice") is null,"missing destination checkpoint"); h.Set("_summaryFeedObserved",h.Cursor);
                 Edit(1,"m_uprice","12");

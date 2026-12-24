@@ -24,18 +24,33 @@ public partial class EstimateView
     // admitted scalar when this tab and КП own the same exact cell at the same checkpoint.
     private void OpenCostLiteral(DataGridPreparingCellForEditEventArgs e, ScopedCells? cells,
         SqlWriteFeedCursor floor, long id, long system, SqlPositionNumericField field, string? shown,
-        Func<decimal,string> display, Action<string> remember)
+        Func<decimal,string> display, Action<string> remember,ScopedFinancialBasis? companyBasis=null)
     {
         var key=(id,SqlPositionNumericPolicy.Column(field));
-        if (!OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || _serverConflict || _scopedWritePending ||
-            _scopedCellBurst is not null || _saveAwaitingReadback || floor.IsPartial ||
-            _scopedCursor is not {} owner || floor.Version!=owner.Version || !floor.IsCompletedContinuationOf(owner) ||
-            cells?.Numbers.GetValueOrDefault(key) is not {} cell ||
-            cell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
-            cell.ContractId!=_contractId || cell.Identity.ObjectId!=_objectId || cell.Identity.SystemId!=system ||
-            cell.PositionId!=id || cell.Identity.ProtocolEpoch!=floor.ProtocolEpoch || cell.Field!=field ||
-            cell.ExactEditorLiteral(_scopedCells?.Numbers.GetValueOrDefault(key),shown,display) is not {} literal ||
-            GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box) return;
+        bool companyQuantity=companyBasis is not null && field==SqlPositionNumericField.Quantity;
+        bool companyQueue=companyQuantity && _scopedCellBurst is {CompanyRows:not null};
+        if (!OrdinaryEstimateMoneyOwner || _serverConflict ||
+            (!companyQueue && (_scopedWritePending || _scopedCellBurst is not null || _saveAwaitingReadback)) ||
+            floor.IsPartial || _scopedCursor is not {} owner || floor.Version!=owner.Version || !floor.IsCompletedContinuationOf(owner)) return;
+        string? literal;
+        if(_doc.CompanyId is >0)
+        {
+            if(companyBasis is null || !FinancialBasisCurrent(companyBasis,floor) ||
+                _scopedEstimateFinancial is not { } parent || !FinancialBasisCurrent(parent,owner) ||
+                !ReferenceEquals(_scopedIdentityCursor,owner) || _scopedEstimateIdentity is not {} identity ||
+                companyBasis.Original.Identity.ObjectId!=_objectId || companyBasis.Original.FixtureNonce!=_scopedReadNonce ||
+                companyQuantity && !CompanyQuantityAvailable(id,_visibleEstimateMode)) return;
+            literal=SqlScopedNumericCell.ExactCompanyEditorLiteral(companyBasis.Original,parent.Original,identity,id,system,field,shown,display);
+        }
+        else
+        {
+            if(_doc.CompanyId is not null || companyBasis is not null || cells?.Numbers.GetValueOrDefault(key) is not {} cell ||
+                cell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
+                cell.ContractId!=_contractId || cell.Identity.ObjectId!=_objectId || cell.Identity.SystemId!=system ||
+                cell.PositionId!=id || cell.Identity.ProtocolEpoch!=floor.ProtocolEpoch || cell.Field!=field) return;
+            literal=cell.ExactEditorLiteral(_scopedCells?.Numbers.GetValueOrDefault(key),shown,display);
+        }
+        if(literal is null || GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box) return;
         remember(literal); // pin the exact comparison BEFORE a TextChanged callback can commit.
         if (e.EditingEventArgs is not System.Windows.Input.TextCompositionEventArgs)
         {

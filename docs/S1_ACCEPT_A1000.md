@@ -1145,3 +1145,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1255 · №08 · Создание организации со штатной формой при проверенной схеме · 24.12.2026 · CODE READY, live acceptance NOT RUN.** CompanyWindow Add uses old full editor incl logo/VAT/signatory and ApplyCompanySave(Id=0) native INSERT/post-audit, one Queue permit and actual generated ID owner/op/epoch receipt terminal select, existing duplicate-name/order count semantics. Standard/admin kind conditional exact IDENTITY/native shape/protected slot and trusted company foreign keys from contracts AND agreements (no dangling doc can attach to generated ID). Missing trusted FK remains concrete blocker; no DDL run and no live admission claimed. Existing legal edit/delete remain separate; old creation did not have Undo, guarded Delete not enabled.
 
 Общие проверки A1250–A1255: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2307/2329 PASS, 0 skipped; 21 прежний сбой; один устаревший source-assert нового Add guard исправлен, адресный повтор ScopedCompanyReadSourceTests 2/2 PASS. Production hash неизменен после test-only. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1256"></a>
+
+- [ ] **№A1256 · №03 · Явное сопоставление без изменения позиции КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Reviewed native 1:1 exact candidate ordinary same section/name/unit/provenance, equal or manual/imported qty retained, no write. Map ID/ordinal bound PlanId+ReviewProof, old native qty/price and all manual fields in Original.Digest, exact kept graph/postjournal. Can coexist with independent new ordinary root and actual independent qty; existing one receipt/Undo. Fuzzy/nonexact rename, nested/formulas remain refused.
+
+<a id="s01-accept-a1257"></a>
+
+- [ ] **№A1257 · №09 · Количество КП → продажа той же позиции Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** WarmSummaryQty Amounts.Data/Image exact already previewed qty reused for subsequent sale of same ordinary unsigned root; common keyed (id,field) warm transport, PreparedMoneyRows/PreviewContract. Native independent price original, prior exact ACK gate, full ordered journal/own inverses, refusal/unknown prevents dependent SQL. Materials reverse and other combinations/long series remain.
+
+<a id="s01-accept-a1258"></a>
+
+- [ ] **№A1258 · №11 · Сводная: порционный показ дополнительных группировок и сортировок · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact native unfiltered owner: supplier grouping, same-items merge, name/cost/margin/percent sort, collapsed/cached system modes. Global order/group proof before first emit; native ranges only KP-mode; cached AppendRows preserves row references. Shared measured first frame and background tail, no provisional totals. Search/missing/selected systems/borrowed nonowner remain full.
+
+<a id="s01-accept-a1259"></a>
+
+- [ ] **№A1259 · №08 · Создание организации без trusted FK при точных индексах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Each contracts/agreements side trusted exact nonreplication FK OR reviewed unfiltered leading BIGINT(company_id) rowlock disk index. Shared idle backup/admin preparation when missing exact index. After actual INSERT before audit and after generated receipt exact incoming ID absence range SELECT ROWLOCK/HOLDLOCK/FORCESEEK; dangling reference rolls back. No global scan/lock, new adapter or document mutation. DB/DDL not run. Delete/other master edits remain.
+
+<a id="s01-accept-a1260"></a>
+
+- [ ] **№A1260 · №15.1 · Точные исходные числа в редакторе КП, Материалов и Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Company ordinary admitted qty/sale uses existing shared DisplayEvidence/ExactLiteral in all 3. Native qty/price/formula pair bit-exact and native owner/checkpoint/membership/identity, constant lookup. Raw 2.67543249 vs rounded 2.675432, sale 12.345678912 vs 12.345679 display. Untouched Enter no SQL, changed old typed writer/Undo/readback; independent company qty FIFO distinct root remains. No local formula change, false/unknown row vs contract policy separate.
+
+<a id="s01-accept-a1261"></a>
+
+- [ ] **№A1261 · №04 · Импорт розничных цен XLSX для КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary independent roots with exact native owner/checkpoint, up to 2048 source / 256 changed. Existing sale workbook parser/export/preview/ApplyFinancialCellsCore + financial graph receipt/own Undo; no procurement/acts/child/links/m², written formula key absent, untouched raw formula byte-identical including NULL, NULL vs zero. One frozen workbook-root proof and existing native company root locked batch IN before DML and after journal. Mixed plan+sale, components/fact/formula price/linked/stages remain.
+
+Общие проверки A1256–A1261: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors. Core.Tests 2348/2372 PASS, 0 skipped; 23 прежних сбоя (21 ранее подтверждённых и два EmbeddedCostReadbackProjectionSourceTests воспроизведены с исходным src/tools f3c6607); один несовместимый DataTableReader в новом тесте заменён на существующий native ScriptedReader, повтор SummaryCompanySaleExchangeTests 2/2 PASS. Production hash неизменен после test-only. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.

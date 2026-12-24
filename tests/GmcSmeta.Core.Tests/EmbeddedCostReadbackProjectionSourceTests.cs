@@ -190,7 +190,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var projection = Source("EstimateView.CostSummary.Projection.cs");
         Assert.Contains("input.Mode == \"kp\" && input.Sort == \"kp\" && data.Rows.Count <= 10000", projection);
         Assert.Contains("group.Matches(members, title, collapsed, markKinds, token)", projection);
-        Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token)", projection);
+        Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null ? CollectFirstRow : null)", projection);
         Assert.Contains("group!.ReusePositionTemplate(memberArray[i], records.Count - i, ref prior, token)", projection);
         Assert.Contains("group?.CanReusePositionTemplates(markKinds) == true", projection);
         var cache = Source("SummaryKpGroupProjection.cs");

@@ -458,6 +458,84 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Null(original.ExactEditorLiteral(null,shown,display));
     }
 
+    [Theory]
+    [InlineData(true,true)]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    [InlineData(false,false)]
+    public void CompanyCostEditorUsesTheSameExactNativeScalarAsKpWithoutRoundingTheOtherOperand(bool quantity,bool summary)
+    {
+        const double rawQty=2.67543249d, rawPrice=12.345678912d;
+        var owner=new SqlSectionIdentity(1,2,Guid.NewGuid(),"kp","kp",17,null,null,"",null,null,null,false,true);
+        var nonce=Guid.NewGuid().ToString("N");var map=V("{}");
+        var row=new SqlEstimateIdentityOriginal.Row(4,3,null,null,false,V("Кран"),V("шт"),V(71L),V(rawQty),V(null),V("{}"),map);
+        SqlEstimateIdentityOriginal Identity(SqlEstimateIdentityOriginal.Row r,SqlSectionIdentity? other=null)=>
+            new(nonce,other??owner,[r]){EstimateCells=true};
+        SqlWriteTarget P(string field)=>new(SqlWriteEntity.Position,4,field);
+        var native=new Dictionary<SqlWriteTarget,SqlWriteValue>{{P("qty"),V(rawQty)},{P("price"),V(rawPrice)},
+            {P("name"),row.Name},{P("unit"),row.Unit},{P("system_id"),V(3L)},{P("parent_id"),V(null)},
+            {P("stage_src"),V(null)},{P("out_of_kp"),V(false)},{P("formulas"),map},
+            {new(SqlWriteEntity.System,3,"contract_id"),V(1L)}};
+        var parent=new SqlFinancialGraphOriginal(nonce,owner,new(1,native)) {EstimateCells=true,IndependentCompanyQuantities=new HashSet<long>{4}};
+        var cost=parent with {EstimateCells=false,Graph=new(1,native)};
+        var raw=quantity ? rawQty : rawPrice; var field=quantity?SqlPositionNumericField.Quantity:SqlPositionNumericField.SalePrice;
+        Func<decimal,string> display=quantity && summary ? NumberText.QtyText : Money.EditorText;
+        var shown=display(Money.FromDouble(raw));
+        string? Read(SqlFinancialGraphOriginal? other=null,SqlEstimateIdentityOriginal? original=null,string? text=null,long system=3) =>
+            SqlScopedNumericCell.ExactCompanyEditorLiteral(other??cost,parent,original??Identity(row),4,system,field,text??shown,display);
+        var literal=Assert.IsType<string>(Read());
+        // Exactly the same native text as the КП graph/identity editor.
+        Assert.Equal(SqlScopedNumericCell.DisplayEvidence(V(raw),V(null)),literal);
+        Assert.True(NumberText.SamePlainLiteral(literal,raw.ToString("R",System.Globalization.CultureInfo.InvariantCulture)));
+        Assert.False(NumberText.SamePlainLiteral(literal,shown));
+        SqlFinancialGraphOriginal Change(string column,object? value)
+        {
+            var cells=cost.Graph.Cells.ToDictionary();cells[P(column)]=V(value);return cost with {Graph=new(1,cells)};
+        }
+        Assert.Null(Read(Change("qty",Math.BitIncrement(rawQty))));
+        Assert.Null(Read(Change("price",Math.BitIncrement(rawPrice)))); // both operands, not only the edited one
+        Assert.Null(Read(Change("formulas","{} ")));
+        Assert.Null(Read(Change("name","Другой кран")));
+        Assert.Null(Read(Change("stage_src",5L)));
+        Assert.Null(Read(original:Identity(row with {Quantity=V(Math.BitIncrement(rawQty))})));
+        Assert.Null(Read(original:Identity(row with {Formulas=V("{} ")})));
+        Assert.Null(Read(original:Identity(row,owner with {CompanyId=18})));
+        Assert.Null(Read(cost with {FixtureNonce=Guid.NewGuid().ToString("N")}));
+        Assert.Null(Read(cost with {IndependentCompanyQuantities=new HashSet<long>()}));
+        Assert.Null(Read(cost with {EstimateCells=true}));
+        Assert.Null(Read(text:"3"));
+        Assert.Null(Read(system:7));
+    }
+
+    [Fact]
+    public void BothCostTabCompanyEditorsPinNativeLiteralBeforeTheirExistingNoOpAndOwnWriter()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App"))) root=root.Parent;
+        Assert.NotNull(root);
+        string App(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App",file));
+        var preview=App("EstimateView.PricePreview.cs");
+        var open=preview.Split("private void OpenCostLiteral(")[1].Split("private static bool CostEditorUnchanged")[0];
+        Assert.Contains("floor.Version!=owner.Version || !floor.IsCompletedContinuationOf(owner)",open);
+        Assert.Contains("!ReferenceEquals(_scopedIdentityCursor,owner)",open);
+        Assert.Contains("companyQuantity && !CompanyQuantityAvailable(id,_visibleEstimateMode)",open);
+        Assert.Contains("SqlScopedNumericCell.ExactCompanyEditorLiteral(companyBasis.Original,parent.Original,identity,id,system,field,shown,display)",open);
+        Assert.True(open.IndexOf("remember(literal)",StringComparison.Ordinal)<open.IndexOf("box.SetCurrentValue(TextBox.TextProperty,literal)",StringComparison.Ordinal));
+        var materials=App("EstimateView.Materials.cs");
+        Assert.Contains("edit.Field==\"qty\" ? edit.CompanyQuantityBasis : edit.FinancialSale",materials);
+        Assert.Contains("ReferenceEquals(companyBasis,_scopedMaterialsFinancial)",materials);
+        Assert.Contains("edit.Input,Money.EditorText,text=>edit.NativeLiteral=text,companyBasis",materials);
+        Assert.True(materials.IndexOf("CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)",StringComparison.Ordinal)<
+            materials.IndexOf("_ = SubmitScopedMaterialsCompanyQuantityAsync(editor, input)",StringComparison.Ordinal));
+        var summary=App("EstimateView.CostSummary.cs");
+        Assert.Contains("edit.Field==\"qty\" ? edit.CompanyQuantityBasis : edit.SingleSaleBasis",summary);
+        Assert.Contains("ReferenceEquals(companyBasis,_scopedSummaryFinancial)",summary);
+        Assert.Contains("edit.OriginalText,edit.Field==\"qty\" ? NumberText.QtyText : Money.EditorText,text=>edit.NativeLiteral=text,companyBasis",summary);
+        Assert.Contains("CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text)",summary);
+        Assert.Contains("SqlScopedNumericCell.DisplayEvidence(identityRow.Quantity, formula)",App("EstimateView.Formulas.cs"));
+        Assert.Contains("text = SqlScopedNumericCell.DisplayEvidence(native, formula)",App("EstimateView.FinancialGraph.cs"));
+    }
+
     private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4, string field = "note", string? note = "", SqlSectionIdentity? noteOwner = null)
     {
         using var t = new DataTable();

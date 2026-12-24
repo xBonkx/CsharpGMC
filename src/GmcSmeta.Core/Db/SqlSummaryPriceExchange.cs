@@ -25,6 +25,7 @@ internal static class SqlSummaryPriceExchange
     {
         internal SqlTotalsArticleOriginal? Transport { get; init; }
         internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
+        internal SqlFinancialGraphOriginal? CompanySaleBasis { get; init; }
         internal bool IsPlan => PlanBasis is not null;
         internal int ChangeLimit => IsPlan ? MaxPlanChanges : MaxChanges;
     }
@@ -35,12 +36,20 @@ internal static class SqlSummaryPriceExchange
 
     // The full native graph covers the owner AND every contract with stage_of=owner.
     // No negative from a displayed/filtered position list can stand in for that membership.
-    internal static bool OnlyOrdinaryOwner(SqlFinancialGraphOriginal original)
+    internal static bool OnlyOrdinaryOwner(SqlFinancialGraphOriginal original) =>
+        original.Identity.CompanyId is null && OnlyIndependentKp(original);
+
+    internal static bool OnlyIndependentCompanyOwner(SqlFinancialGraphOriginal original) =>
+        original.Identity is { CompanyId:>0, AnnexNumber:"" } && OnlyIndependentKp(original) &&
+        original.SummaryLink is null && original.IndependentCompanyQuantities is not null &&
+        !original.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine);
+
+    private static bool OnlyIndependentKp(SqlFinancialGraphOriginal original)
     {
         var owner=original.Identity;
         bool Header(string field,object value) => original.Graph.Cells.TryGetValue(
             new(SqlWriteEntity.Contract,owner.ContractId,field),out var cell) && cell.MatchesNative(value);
-        return owner is { Kind:"kp", Locked:false, StageOf:null, CompanyId:null, BaseContractId:null,
+        return owner is { Kind:"kp", Locked:false, StageOf:null, BaseContractId:null,
                 AgreementId:null, Schema32Fixture:true, Form:"" or "kp", ContractId:>0, ObjectId:>0 } &&
             original.Graph.OwnerId==owner.ContractId && !original.Graph.HasOtherContract &&
             Header("object_id",owner.ObjectId) && Header("form",owner.Form) && Header("locked",false);
@@ -50,7 +59,9 @@ internal static class SqlSummaryPriceExchange
         SqlWriteFeedCursor cursor, string server, string database)
     {
         var owner=original.Identity;
-        if (!OnlyOrdinaryOwner(original) || cursor.IsPartial || cursor.ProtocolEpoch != owner.ProtocolEpoch ||
+        var ordinary=OnlyOrdinaryOwner(original);
+        var company=OnlyIndependentCompanyOwner(original);
+        if ((!ordinary && !company) || cursor.IsPartial || cursor.ProtocolEpoch != owner.ProtocolEpoch ||
             data.Rows.Count is 0 or > MaxRows || server.Length == 0 || database.Length == 0) return default;
         var cells = original.Graph.Cells;
         if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine)) return default;
@@ -61,10 +72,11 @@ internal static class SqlSummaryPriceExchange
         var linked = cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} && p.Value.Value is long)
             .Select(p=>(long)p.Value.Value!).ToHashSet();
         var rows = new List<Row>(); var plans = new List<Row>();
-        var saleCurrent = true;
-        var planCurrent = data.Origin is { } published && published.ContractId==owner.ContractId &&
+        var sameOrigin = data.Origin is { } published && published.ContractId==owner.ContractId &&
             string.Equals(published.Server,server,StringComparison.OrdinalIgnoreCase) &&
             string.Equals(published.Database,database,StringComparison.OrdinalIgnoreCase);
+        var saleCurrent = !company || sameOrigin;
+        var planCurrent = ordinary && sameOrigin;
         var seen = new HashSet<long>();
         foreach (var r in data.Rows)
         {
@@ -93,7 +105,12 @@ internal static class SqlSummaryPriceExchange
                 target.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price) { ProcurementId=sale ? null : r.NativeProcurementId });
                 return true;
             }
-            saleCurrent &= Add(rows,"price",r.UPrice,true);
+            if (saleCurrent && (!company || original.IndependentCompanyQuantities!.Contains(r.Id)))
+            {
+                if (company && r is not { ProcurementIdentityKnown:true, NativeProcurementId:null, Fact:false,
+                    FactPrice:null, ComponentCost:0m }) return default;
+                saleCurrent &= Add(rows,"price",r.UPrice,true);
+            }
             if (r is { ProcurementIdentityKnown:true, NativeProcurementId:not <= 0, Fact:false, FactPrice:null, ComponentCost:0m } &&
                 planCurrent && !linked.Contains(r.Id) && r.Plan==r.UCost && P("unit",r.Unit) && owner.AnnexNumber.Length==0 &&
                 cells.TryGetValue(new(SqlWriteEntity.Position,r.Id,"qty"),out var qty) &&
@@ -103,14 +120,23 @@ internal static class SqlSummaryPriceExchange
                 decimal.Round(r.Qty*(r.Plan??0m),2,MidpointRounding.ToEven)==r.MCost)
                 planCurrent &= Add(plans,"purchase_price",r.Plan,false);
         }
+        if (company && !SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(original,rows.Select(r=>r.Id)))
+            saleCurrent=false;
         if (plans.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1)) planCurrent=false;
         if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0)) return default;
         var digest=SqlLinkedFinancialGraph.Digest(original.Graph);
         Source Make(List<Row> list, bool planned) => new(owner.ContractId,owner.ObjectId,owner.Form,
-            OwnerStamp(planned ? "s01-summary-plan-1" : "s01-summary-price-1",server,database,original.FixtureNonce,cursor,
-                owner.Dependencies(), planned ? list : null),digest,list.OrderBy(r=>r.Id).ToArray()) { PlanBasis=planned ? original : null };
+            OwnerStamp(planned ? "s01-summary-plan-1" : company ? "s01-summary-company-price-1" : "s01-summary-price-1",
+                server,database,original.FixtureNonce,cursor,owner.Dependencies(), planned ? list : null),
+            digest,list.OrderBy(r=>r.Id).ToArray())
+            { PlanBasis=planned ? original : null, CompanySaleBasis=company && !planned ? original : null };
         return (saleCurrent && rows.Count!=0 ? Make(rows,false) : null, planCurrent && plans.Count!=0 ? Make(plans,true) : null);
     }
+
+    internal static bool MatchesCompanySaleSource(Source source,SqlFinancialGraphOriginal fresh) =>
+        source.CompanySaleBasis is { } original && fresh.Identity==original.Identity &&
+        original.FixtureNonce==fresh.FixtureNonce && OnlyIndependentCompanyOwner(fresh) &&
+        SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(fresh, source.Rows.Select(r=>r.Id));
 
     private static string OwnerStamp(string family,string server,string database,string nonce,
         SqlWriteFeedCursor cursor,IEnumerable<SqlWriteExpectation> dependencies, IEnumerable<Row>? plans = null) =>

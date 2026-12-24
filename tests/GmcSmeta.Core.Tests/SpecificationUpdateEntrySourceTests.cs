@@ -123,6 +123,8 @@ public sealed class SpecificationUpdateEntrySourceTests
         var scoped=ui.Split("if(shown?.Mapping",2)[1].Split("if(plan is null || old is null)return;",2)[0];
         Assert.Contains("options.Append(new MappingChoice(null))",ui);
         Assert.Contains("Пропустить эту входящую строку?",ui);
+        Assert.Contains("ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)",ui);
+        Assert.Contains("выбранной позиции останутся без записи",ui);
         Assert.Contains("offer.Choose(_mappingChoices,source.Ordinal,old?.Id??0)",scoped);
         var partial=scoped.IndexOf("if(pairs.Length!=offer.Rows.Count)",StringComparison.Ordinal);
         var noWrite=scoped.IndexOf("return;",partial,StringComparison.Ordinal);
@@ -137,7 +139,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         var append=compare.IndexOf("SelectNewSections(block,plan,origin.Projection.NativeSections,actual,includeQuantity:true)",StringComparison.Ordinal);
         Assert.True(resolve>=0 && append>resolve);
         Assert.Contains("if(combined && section is null && (choices is not null",compare);
-        Assert.Contains("plan.Differences.Select(row => row.ExplicitlySkipped ? row",compare);
+        Assert.Contains("plan.Differences.Select(row => row.ExplicitlySkipped || row.ReviewedRetained ? row",compare);
         var spec=Source("GmcSmeta.Core", Path.Combine("Db","SqlExcelAppendCommand.Specification.cs"));
         Assert.Contains("ReviewProof:selection.ReviewProof",spec);
         Assert.Contains("spec.ChildParents,spec.ReviewProof),quantityEvidence)",spec);

@@ -134,10 +134,9 @@ public partial class EstimateView
     private SummaryPreparationCache CaptureSummaryPreparationCache() =>
         new(CaptureSummaryIndices(), _summaryPublishedAmounts, _summaryPublishedKpGroups);
 
-    private static bool CanOfferSummaryRange(SummaryProjectionOptions options, SummaryPreparationCache? cache) =>
-        options.Mode == "kp" && !options.MissingOnly && string.IsNullOrWhiteSpace(options.Search) &&
-        options.Systems.Count == 0 && // the confirmed picker may drop obsolete IDs during publication
-        (options.Sort == "sell" || options.Sort == "kp" && options.CollapsedSystems.Count == 0 && cache?.Groups is null);
+    private static bool CanOfferSummaryPrefix(SummaryProjectionOptions options) =>
+        options.Mode is "kp" or "sup" or "same" && !options.MissingOnly && string.IsNullOrWhiteSpace(options.Search) &&
+        options.Systems.Count == 0; // the confirmed picker may drop obsolete IDs during publication
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
@@ -152,7 +151,7 @@ public partial class EstimateView
                 PreviousAmounts = previousAmounts,
             };
         SummaryProjection? opening = null;
-        var early = firstRows is not null && CanOfferSummaryRange(options, cache) &&
+        var early = firstRows is not null && CanOfferSummaryPrefix(options) &&
             data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data);
         var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
         {
@@ -316,12 +315,14 @@ public partial class EstimateView
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
-        List<SummaryRow>? prefix = firstRows is not null &&
-            firstPaintRows > 0 && data.Rows.Count > firstPaintRows &&
-            input.SystemIds is null && (saleRanges || input.Mode == "kp" && input.Sort == "kp" &&
-                !input.MissingOnly && input.CollapsedSystems.Count == 0 &&
-                string.IsNullOrWhiteSpace(input.Search) && input.CachedKpGroups is null)
-                ? new(firstPaintRows) : null;
+        // Detached ordinary KP projections retain their existing safe order;
+        // alternate modes require the exact native owner. Group and sort the
+        // actual members before emitting any row, never a provisional header.
+        var ordinaryKpPrefix = plain && input.Mode == "kp" && input.Sort == "kp" &&
+            input.CollapsedSystems.Count == 0 && input.CachedKpGroups is null;
+        var checkedPrefix = plain && native is not null && input.Mode is "kp" or "sup" or "same";
+        List<SummaryRow>? prefix = firstRows is not null && firstPaintRows > 0 &&
+            data.Rows.Count > firstPaintRows && (ordinaryKpPrefix || checkedPrefix) ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)
         {
             if (prefix is null) return;
@@ -334,7 +335,9 @@ public partial class EstimateView
         }
 
         var cacheTemplates = input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
-        var ranges = saleRanges || prefix is not null ? native : null;
+        // Native system ranges partition only the KP view. A supplier group
+        // or global identity merge must use its complete actual grouping.
+        var ranges = saleRanges || prefix is not null && input.Mode == "kp" && plain ? native : null;
         IEnumerable<CostSummaryRow> RangeMembers(int start, int count)
         {
             for (var i = 0; i < count; i++) { token.ThrowIfCancellationRequested(); yield return ranges![start + i]; }
@@ -348,7 +351,9 @@ public partial class EstimateView
             foreach (var item in list)
             {
                 token.ThrowIfCancellationRequested();
-                built.Add(SummaryRowFromRec(item, markKinds, stripe++ % 2 == 1));
+                var row = SummaryRowFromRec(item, markKinds, stripe++ % 2 == 1);
+                built.Add(row);
+                CollectFirstRow(row);
                 totMCost += item.MCost; totMSell += item.MSell;
                 totWCost += item.WCost; totWSell += item.WSell;
             }
@@ -411,7 +416,7 @@ public partial class EstimateView
                 // original implementation: no subtraction/addition delta.
                 totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;
                 totWCost += group.Amounts.WorkCost; totWSell += group.Amounts.WorkSell;
-                group.AppendRows(built, collapsed, ref stripe, token);
+                group.AppendRows(built, collapsed, ref stripe, token, prefix is not null ? CollectFirstRow : null);
             }
         }
         else

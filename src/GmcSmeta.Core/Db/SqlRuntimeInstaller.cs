@@ -94,7 +94,7 @@ internal static class SqlRuntimeInstaller
         SqlCatalogPurchaseIndexes.Ensure(conn, tx);
         var catalogRenameReady=SqlCatalogRenameCommand.EnsureRequiredRanges(conn,tx);
         var companyContactReady=SqlCompanyContactCommand.ReviewedShape(conn,tx);
-        var companyCreateReady=companyContactReady && SqlCompanyCreateCommand.ReviewedNativeShape(conn,tx,contactShapeProven:true);
+        var companyCreateReady=companyContactReady && SqlCompanyCreateCommand.EnsureRequiredRanges(conn,tx,contactShapeProven:true);
         SqlEmptyKpFolderIndex.Ensure(conn, tx);
         Execute(LegalIndexDdl, conn, tx);
 

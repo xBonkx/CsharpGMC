@@ -508,6 +508,74 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
+    [InlineData("applied")]
+    [InlineData("rejected")]
+    [InlineData("unknown")]
+    [InlineData("foreign")]
+    [InlineData("wrong-native")]
+    [InlineData("peer-second")]
+    public async Task WarmEstimateQuantityThenCostSaleOfSameRootConsumesOnlyTheActualPredecessorAck(string fault)
+    {
+        var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
+        SqlScopedNumericCell Cell(SqlPositionNumericField field,double value,long id=10) =>
+            new(OrdinaryRoot(epoch,id),field,SqlWriteValue.From(value),SqlWriteValue.From(null));
+        var quantity=Cell(SqlPositionNumericField.Quantity,2d);
+        var price=Cell(SqlPositionNumericField.SalePrice,10d);
+        var wrong=Cell(SqlPositionNumericField.SalePrice,Math.BitIncrement(10d));
+        SqlPurchasePriceKeyCommand Qty(SqlScopedNumericCell cell,string value) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,value,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        SqlPurchasePriceKeyCommand Sale(SqlScopedNumericCell cell,string value) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,Guid.NewGuid(),session,value);
+        static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new(c.Intent,c.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired))));
+        var first=Qty(quantity,"3"); var second=Sale(price,"12");
+        Assert.True(second.FollowsLiteralEstimateField(first,price));
+        Assert.False(second.FollowsLiteralEstimateField(first,wrong));
+        Assert.False(Sale(Cell(SqlPositionNumericField.SalePrice,10d,11),"12").FollowsLiteralEstimateField(first,price));
+        Assert.False(second.FollowsLiteralEstimateField(Qty(quantity,"=1+2"),price));
+        var a=SqlWriteExecutor.Prepare(first.Intent,first); var b=SqlWriteExecutor.Prepare(second.Intent,second);
+        Assert.True(a.DomainScope.ConflictsWith(b.DomainScope));
+        var hold=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls=new List<Guid>(); var gate=new OrderedWriteGate();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,async command =>
+        {
+            await hold.Task;
+            calls.Add(command.Intent.OperationId);
+            if(ReferenceEquals(command.Adapter,first))
+            {
+                if(fault=="rejected") return new(SqlWriteExecutionState.Rejected);
+                if(fault=="unknown") return new(SqlWriteExecutionState.Unconfirmed);
+                if(fault=="foreign") return Confirm(Qty(quantity,"4"));
+            }
+            if(fault=="peer-second" && ReferenceEquals(command.Adapter,second)) return new(SqlWriteExecutionState.Rejected);
+            return Confirm((SqlPurchasePriceKeyCommand)command.Adapter);
+        }));
+        var x=queue.EnqueueScoped(a,gate.Reserve());
+        var y=queue.EnqueueAfterOwnEstimateNumber(b,gate.Reserve(),first,x,fault=="wrong-native"?wrong:price);
+        try { Assert.False(x.IsCompleted || y.IsCompleted); }
+        finally { hold.SetResult(); }
+        var result=await Task.WhenAll(x,y).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(fault is "applied" or "peer-second" ? new[]{first.Intent.OperationId,second.Intent.OperationId} :
+            new[]{first.Intent.OperationId},calls);
+        if(fault!="applied")
+        {
+            Assert.False(result[1].Saved || result[1].UnknownCommit);
+            if(fault is "unknown" or "foreign") Assert.True(result[0].UnknownCommit);
+            return;
+        }
+        Assert.All(result,r=>Assert.True(r.Saved));
+        var journal=result.Select(r=>r.ScopedResult!.Receipt!).ToArray();
+        Assert.True(SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(session,journal,journal));
+        var originals=new Dictionary<(long,string),SqlScopedNumericCell> { [(10,"qty")]=first.AdvanceOwnedLogical(session,result[0].ScopedResult!),
+            [(10,"price")]=second.AdvanceOwnedLogical(session,result[1].ScopedResult!) };
+        Assert.True(first.MatchesOwnedReadback(journal[0],originals)); Assert.True(second.MatchesOwnedReadback(journal[1],originals));
+        Assert.Equal(price.Value,second.CreateInverse(session,result[1].ScopedResult!,Guid.NewGuid()).Intent.Changes[1].Desired);
+        Assert.Equal(quantity.Value,first.CreateInverse(session,result[0].ScopedResult!,Guid.NewGuid()).Intent.Changes[1].Desired);
+        Assert.False(second.FollowsConfirmedEstimateNumber(first,result[0])); // no accidental admission as same-field repeat
+    }
+
+    [Theory]
     [InlineData(SqlPositionNumericField.SalePrice)]
     [InlineData(SqlPositionNumericField.WorkPrice)]
     public void LiteralMaterialsPurchaseCanPrecedeIndependentEstimateSaleOnlyAcrossDifferentRoots(SqlPositionNumericField target)

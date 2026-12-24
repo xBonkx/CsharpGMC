@@ -40,9 +40,8 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
             protocolEpoch:cursor.ProtocolEpoch);
     }
 
-    // Existing trusted FKs guarantee there are no dangling document owners
-    // that could silently attach to a newly allocated ID. No scans or locks of
-    // existing contracts/agreements are needed. Both are part of schema32.
+    // Native columns for the original directory INSERT. Inbound owner
+    // protection is a separate shared proof: trusted FK or exact indexed range.
     internal const string NativeCreationShapeSql="""
         SELECT CASE WHEN EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.companies',N'U')
               AND name=N'id' AND is_identity=1)
@@ -57,27 +56,23 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
             AND EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.companies',N'U')
                 AND name=N'order' AND system_type_id IN(TYPE_ID(N'int'),TYPE_ID(N'bigint'))
                 AND user_type_id=system_type_id AND is_computed=0)
-            AND NOT EXISTS(SELECT 1 FROM (VALUES(OBJECT_ID(N'dbo.contracts',N'U')),(OBJECT_ID(N'dbo.agreements',N'U'))) wanted(id)
-                WHERE NOT EXISTS(SELECT 1 FROM sys.foreign_keys f
-                    JOIN sys.foreign_key_columns k ON k.constraint_object_id=f.object_id
-                    JOIN sys.columns p ON p.object_id=k.parent_object_id AND p.column_id=k.parent_column_id
-                    JOIN sys.columns c ON c.object_id=k.referenced_object_id AND c.column_id=k.referenced_column_id
-                    WHERE f.parent_object_id=wanted.id AND f.referenced_object_id=OBJECT_ID(N'dbo.companies',N'U')
-                    AND f.is_disabled=0 AND f.is_not_trusted=0 AND f.is_not_for_replication=0 AND p.name=N'company_id' AND c.name=N'id'
-                    AND NOT EXISTS(SELECT 1 FROM sys.foreign_key_columns other WHERE other.constraint_object_id=f.object_id
-                        AND other.constraint_column_id<>k.constraint_column_id)))
         THEN 1 ELSE 0 END;
         """;
-    internal static bool ReviewedNativeShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)
+    private static bool ReviewedColumns(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)
     {
         if(!contactShapeProven && !SqlCompanyContactCommand.ReviewedShape(conn,tx)) return false;
         using var cmd=new SqlCommand(NativeCreationShapeSql,conn,tx);
         return Equals(cmd.ExecuteScalar(),1);
     }
+    internal static bool EnsureRequiredRanges(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)=>
+        ReviewedColumns(conn,tx,contactShapeProven) && SqlCompanyReferenceRanges.Ensure(conn,tx);
+    internal static bool ReviewedNativeShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)=>
+        ReviewedColumns(conn,tx,contactShapeProven) && SqlCompanyReferenceRanges.Complete(SqlCompanyReferenceRanges.ReadProof(conn,tx));
     internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx)=>ReviewedShape(conn,tx,false);
-    internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven)
+    internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven)=>
+        ReviewedNativeShape(conn,tx,contactShapeProven) && HasJournalSlot(conn,tx);
+    private static bool HasJournalSlot(SqlConnection conn,SqlTransaction tx)
     {
-        if(!ReviewedNativeShape(conn,tx,contactShapeProven)) return false;
         using var slot=new SqlCommand("SELECT CASE WHEN "+SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+
             " THEN 1 ELSE 0 END;",conn,tx);
         return Equals(slot.ExecuteScalar(),1);
@@ -97,7 +92,8 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        if(!ReviewedShape(conn,tx)) throw new SqlWriteDependencyException("Не подтверждена структура создания организации.");
+        if(!ReviewedColumns(conn,tx) || !HasJournalSlot(conn,tx))
+            throw new SqlWriteDependencyException("Не подтверждена структура создания организации.");
     }
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         throw new InvalidOperationException("Создание требует подтверждения журнала.");
@@ -105,6 +101,12 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        // Read exact inbound proof once in this writer transaction, before
+        // allocating an identity. Hold the generated ID's missing ranges from
+        // the insert callback through final journal/COMMIT verification.
+        var references=SqlCompanyReferenceRanges.ReadProof(conn,tx);
+        if(!SqlCompanyReferenceRanges.Complete(references))
+            throw new SqlWriteDependencyException("Не подтверждены адресные связи организаций.");
         // Legacy appends at current list.Count, with ID as tie-breaker.
         // Creation scope serializes this read with other creates; use current
         // committed count rather than stale displayed order.
@@ -113,6 +115,7 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
         SqlWriteReceipt? receipt=null;
         var id=SqlServerWorkspaceReferenceWrites.ApplyCompanySave(conn,tx,insert,created=>
         {
+            SqlCompanyReferenceRanges.RequireCreationAbsence(conn,tx,references,created);
             SqlServerWorkspaceReferenceWrites.RecordCompanyCreation(conn,tx,created,insert.Name);
             var change=intent.Changes.Single();
             receipt=new(intent,[new(change.Target,change.Expected,change.Desired)])
@@ -125,6 +128,7 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
             SqlWriteGeneratedIds.Read(conn,tx,intent,1,default) is not { } stored ||
             !stored.AsSpan().SequenceEqual(generated) || DecodeConfirmedId(stored,generated)!=id)
             throw new DBConcurrencyException("Не подтверждён ID созданной организации.");
+        SqlCompanyReferenceRanges.RequireCreationAbsence(conn,tx,references,id);
         return receipt;
     }
     internal long DecodeConfirmedId(byte[]? stored,byte[]? acknowledged)

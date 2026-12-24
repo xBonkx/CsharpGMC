@@ -186,7 +186,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         foreach(var part in new[]{"prefix is WarmEstimateSale sale && prefix.Input.Id==row.Id", "field==\"qty\"",
             "ReferenceEquals(sale.Source,row)", "prefix.Image.Rows[row.Source.SortKey]==sale.After", "sale.SameRootNative()",
             "first.CanFollowLiteralEstimateField(other)"}) Assert.Contains(part,gate);
-        Assert.Contains("requiredPrefix is WarmEstimateSale sale && ReferenceEquals(sale.Input,a) && ReferenceEquals(a,predecessor)",cells);
+        Assert.Contains("requiredPrefix is WarmEstimateSale sale && ReferenceEquals(sale.Input,a)",cells);
         Assert.Contains("second.FollowsLiteralEstimateField(first,otherFieldOriginal)",cells);
         Assert.Contains("ReferenceEquals(warmSaleEntry.NumericSuccessor,warmQtyEntry)",cells);
         Assert.Contains("burst.Accepted.All(a=>OwnCellReceipt(burst,a))",cells);
@@ -195,6 +195,22 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ReferenceEquals(numbers,_scopedSummaryNumbers) && SameNativeRoot(numbers)",paint);
         Assert.Contains("Same(\"qty\") && Same(\"price\")",paint);
         Assert.Contains("kp.Value.Equals(cost.Value)",paint);
+    }
+
+    [Fact]
+    public void SameRootWarmSummarySaleUsesTheBorrowedQuantityWithoutChangingItsNativePriceOriginal()
+    {
+        var cells=Read("EstimateView.ScopedCells.cs");
+        Assert.Contains("Dictionary<(long Id,string Field),(object Row,Func<ScopedCellInput,bool,bool> Exact)> Paints",cells);
+        Assert.Contains("prefix.Paints.TryGetValue((entry.Id,entry.Field),out var own)",cells);
+        Assert.Contains("ReferenceEquals(First.NumericSuccessor?.Command,cmd)",cells);
+        Assert.Contains("ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money)",cells);
+        Assert.Contains("requiredPrefix is WarmQtyArrival quantity && ReferenceEquals(quantity.First,a)",cells);
+        var summary=Read("EstimateView.CostSummary.cs");
+        Assert.Contains("ReferenceEquals(warm.Row,row) && WarmOpposingSale(transfer,warm,id,source)",summary);
+        Assert.Contains("!nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)",summary);
+        Assert.Contains("PreparedMoneyRows(dependent?warm.Amounts.Data:edit.Data",summary);
+        Assert.Contains("predecessor:dependent?warm.First:null,otherFieldOriginal:sameField",summary);
     }
 
     [Fact]

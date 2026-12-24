@@ -89,6 +89,38 @@ internal static class SummaryPriceExchangeChecks
             SqlLinkedFinancialGraph.Same(original.Graph,cmd.CreateInverse(session,confirmed,Guid.NewGuid()).ExpectedGraph),
             "Native readback / one own receipt / exact Undo");
         CheckPendingSale(summary,cmd);
+        var companyOriginal=original with
+        {
+            Identity=owner with {CompanyId=8}, IndependentCompanyQuantities=new HashSet<long>{10,11,12}
+        };
+        var companyData=summary with {Origin=new(1,"server","db","fixture",false),
+            Rows=summary.Rows.Select(r=>r with {ProcurementIdentityKnown=true}).ToArray()};
+        var companySale=Capture(companyOriginal,companyData)??throw new Exception("Missing company sale basis.");
+        Require(companySale.CompanySaleBasis==companyOriginal && companySale.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}),
+            "Native company standalone rows or formula exclusion changed.");
+        using var companyBook=SummaryPriceExchangeWorkbook.Create(companySale);
+        Require(SummaryPriceExchangeWorkbook.Changes(companyBook,companySale).Count==0,"Company workbook changed untouched rows.");
+        companyBook.Worksheet(1).Cell("F3").Value=15.75;
+        companyBook.Worksheet(1).Cell("F4").Value="0,00";
+        var companyPath=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
+        try
+        {
+            companyBook.SaveAs(companyPath);
+            var companyPrices=SummaryPriceExchangeWorkbook.Read(companyPath,companySale);
+            var companyCommand=SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(companySale,companyPrices,Guid.NewGuid(),session);
+            var companyReceipt=new SqlWriteReceipt(companyCommand.Intent,companyCommand.Intent.Changes
+                .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+            Require(companyPrices.Count==2 && companyPrices[11]=="0" &&
+                companyCommand.ExpectedGraph.Cells[new(SqlWriteEntity.Position,10,"formulas")]
+                    .Equals(companyOriginal.Graph.Cells[new(SqlWriteEntity.Position,10,"formulas")]) &&
+                SqlLinkedFinancialGraph.Same(companyOriginal.Graph,companyCommand.CreateInverse(session,
+                    new(SqlWriteExecutionState.ConfirmedApplied,companyReceipt),Guid.NewGuid()).ExpectedGraph),
+                "Company physical workbook lost originals or own inverse.");
+            try { SummaryPriceExchangeWorkbook.Read(companyPath,source); throw new Exception("Company workbook accepted by ordinary owner."); }
+            catch (InvalidDataException) { }
+        }
+        finally { File.Delete(companyPath); }
+
         // A separate physical workbook, one atomic PLAN batch (including a native NULL -> 0),
         // preserved neighboring formulas, exact present/absent procurement, one receipt and guarded Undo.
         var planCells=new Dictionary<SqlWriteTarget,SqlWriteValue>(cells);

@@ -31,7 +31,8 @@ internal static class SqlRuntimeObjectCreateUpgrade
 
     internal static bool EnableCompanyCreate(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
-        EnableKind(conn,tx,target,deployment,epoch,SqlCompanyCreateCommand.FixtureKind,SqlCompanyCreateCommand.ReviewedShape);
+        EnableKind(conn,tx,target,deployment,epoch,SqlCompanyCreateCommand.FixtureKind,SqlCompanyCreateCommand.ReviewedShape,
+            (c,t)=>{ _=SqlCompanyCreateCommand.EnsureRequiredRanges(c,t); },prepareWhenEnabled:true);
 
     internal static bool EnableCompanyContact(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>

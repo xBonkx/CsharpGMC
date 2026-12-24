@@ -277,7 +277,8 @@ public partial class EstimateView
         // physical keys on the same row. The original captured at admission
         // and exact owner ACK are still required; no unordered readback.
         var crossField=burst.HasCrossTabSale && burst.Accepted is [var warmSaleEntry,var warmQtyEntry] &&
-            warmSaleEntry.Field=="price" && warmQtyEntry.Field=="qty" && warmSaleEntry.Id==warmQtyEntry.Id &&
+            warmSaleEntry.Field is ("price" or "qty") && warmQtyEntry.Field is ("price" or "qty") &&
+            warmSaleEntry.Field!=warmQtyEntry.Field && warmSaleEntry.Id==warmQtyEntry.Id &&
             ReferenceEquals(warmSaleEntry.NumericSuccessor,warmQtyEntry) && warmQtyEntry.OtherFieldOriginal is {} originalField &&
             warmSaleEntry.Command.Adapter is SqlPurchasePriceKeyCommand firstNumber && warmQtyEntry.Command.Adapter is SqlPurchasePriceKeyCommand secondNumber &&
             secondNumber.FollowsLiteralEstimateField(firstNumber,originalField) && burst.Accepted.All(a=>OwnCellReceipt(burst,a));
@@ -518,8 +519,9 @@ public partial class EstimateView
 
     private abstract record WarmQtyArrival(string Mode,ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns):IWarmInput
     {
-        internal readonly Dictionary<long,(object Row,Func<ScopedCellInput,bool,bool> Exact)> Paints=new();
-        internal bool Contains(long id) => id==First.Id || Paints.ContainsKey(id);
+        // The same root's quantity and sale are two distinct logical keys.
+        internal readonly Dictionary<(long Id,string Field),(object Row,Func<ScopedCellInput,bool,bool> Exact)> Paints=new();
+        internal bool Contains(long id) => id==First.Id || Paints.ContainsKey((id,"price"));
         internal abstract bool ExactCount(EstimateView view,ScopedCellBurst burst);
     }
 
@@ -534,11 +536,20 @@ public partial class EstimateView
         _scopedCells is {} kp && RowViewIndex.ByPositionId.TryGetValue((int)id,out var peer) &&
         CanProjectIndependentLeaf(peer.Source,"price",kp) ? peer : null;
 
+    private bool WarmOpposingSale(ScopedCellBurst burst,WarmQtyArrival prefix,long id,SqlScopedNumericCell other) =>
+        _doc.CompanyId is null && prefix.First.Id==id && prefix.First.Field=="qty" &&
+        burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) &&
+        first.PricePreview is not null && !first.Completion.IsCompleted && PendingOrConfirmedPrice(first) &&
+        ReferenceEquals(prefix.Source,RowViewIndex.MountedPosition((int)id)) &&
+        first.Command.Adapter is SqlPurchasePriceKeyCommand quantity &&
+        quantity.CanFollowLiteralEstimateField(other) && prefix.Basis() && prefix.Owns();
+
     private sealed record WarmSummaryQty(ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns,
         SummaryRow Row,SummaryRow Money,EstimateDocument Image,CostSummaryAmounts.Snapshot Amounts)
         :WarmQtyArrival("summary",First,Source,Basis,Owns)
     {
         internal (int Count,ScopedCellInput Last,EstimateDocument Image,CostSummaryAmounts.Snapshot Amounts)? Prepared;
+        private SummaryRow? _joint;
         internal override bool ExactCount(EstimateView view,ScopedCellBurst burst) =>
             view._summaryMoneyDrafts.Count==Paints.Count-1 && ReferenceEquals(burst.SummaryPrices,view._summarySalePreviewOwner) &&
             burst.SummaryPrices?.Cells.Count==view._summaryMoneyDrafts.Count;
@@ -546,9 +557,9 @@ public partial class EstimateView
         internal void RetainQuantity(EstimateView view)
         {
             if(QuantityPreviews.TryGetValue(Row,out var slot) && view._costTabPreviews.GetValueOrDefault(slot) is {} owner)
-                Paints.TryAdd(First.Id,(Row,(entry,settled)=>ReferenceEquals(entry,First) && ReferenceEquals(owner.Row,Row) &&
+                Paints.TryAdd((First.Id,"qty"),(Row,(entry,settled)=>ReferenceEquals(entry,First) && ReferenceEquals(owner.Row,Row) &&
                     ReferenceEquals(owner,view._costTabPreviews.GetValueOrDefault(slot)) && ReferenceEquals(slot.Current,owner.Edit) &&
-                    owner.Settled==settled && ReferenceEquals(Row.ShownMoney.Value,Money) && Row.PreviewQtyText==Money.QtyText));
+                    owner.Settled==settled && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money) && Row.PreviewQtyText==Money.QtyText));
         }
 
         internal void RetainSale(EstimateView view,SummaryRow row,SqlWritePreparedCommand cmd)
@@ -557,10 +568,18 @@ public partial class EstimateView
                 draft.Complete && ReferenceEquals(draft.RootWriter,cmd) && ReferenceEquals(draft.Inputs,cmd.Intent.Changes) &&
                 ReferenceEquals(draft.PriceOwner,row) && draft.Rows.GetValueOrDefault(row.PositionId) is {} post &&
                 row.ShownMoney.Value is {} money && !ReferenceEquals(money,row) && money.MSellText==SumText(post.MSell))
-                Paints.TryAdd(row.PositionId,(row,(entry,settled)=>ReferenceEquals(cmd,entry.Command) && row.OwnsSalePaint(paint,settled) &&
+            {
+                if (row.PositionId==First.Id)
+                {
+                    if (!ReferenceEquals(row,Row) || money.QtyText!=Money.QtyText ||
+                        !ReferenceEquals(First.NumericSuccessor?.Command,cmd)) return;
+                    _joint=money;
+                }
+                Paints.TryAdd((row.PositionId,"price"),(row,(entry,settled)=>ReferenceEquals(cmd,entry.Command) && row.OwnsSalePaint(paint,settled) &&
                     ReferenceEquals(money,row.ShownMoney.Value) &&
                     ReferenceEquals(draft,view._summaryMoneyDrafts.GetValueOrDefault(cmd.Intent.OperationId)) &&
                     ReferenceEquals(post,draft.Rows.GetValueOrDefault(entry.Id))));
+            }
         }
     }
 
@@ -572,7 +591,7 @@ public partial class EstimateView
         internal void Retain(EstimateView view,MaterialsRow row,MaterialDisplayCell? cell)
         {
             if(view._materialsSalePreviews.TryGetValue((row,cell),out var paint))
-                Paints.TryAdd(row.PositionId,(row,(entry,settled)=>cell==(ReferenceEquals(entry,First) ? (MaterialDisplayCell?)null : MaterialDisplayCell.Sale) &&
+                Paints.TryAdd((row.PositionId,cell is null?"qty":"price"),(row,(entry,settled)=>cell==(ReferenceEquals(entry,First) ? (MaterialDisplayCell?)null : MaterialDisplayCell.Sale) &&
                     ReferenceEquals(paint,view._materialsSalePreviews.GetValueOrDefault((row,cell))) &&
                     paint.Visit==view._materialsFeedVisit && ReferenceEquals(paint.Snapshot,view._materialsData) &&
                     paint is {Uncertain:false,SupersededFinancial:false,Batch:{} batch} && (paint.SettledAfter!=long.MaxValue)==settled &&
@@ -626,9 +645,9 @@ public partial class EstimateView
             var settled=ordinal++<confirmed;
             var firstQty=ReferenceEquals(entry,prefix.First);
             if((settled ? !ExactInputReceipt(burst,entry) : entry.Completion.IsCompleted || entry.ConfirmedReceipt is not null) || entry.PricePreview is null ||
-                entry.Field!=(firstQty ? "qty" : "price") || !prefix.Paints.TryGetValue(entry.Id,out var own) || !own.Exact(entry,settled)) return null;
+                entry.Field!=(firstQty ? "qty" : "price") || !prefix.Paints.TryGetValue((entry.Id,entry.Field),out var own) || !own.Exact(entry,settled)) return null;
         }
-        return ReferenceEquals(tab.Row,prefix.Paints[burst.Accepted[^1].Id].Row) ? prefix : null;
+        return ReferenceEquals(tab.Row,prefix.Paints[(burst.Accepted[^1].Id,burst.Accepted[^1].Field)].Row) ? prefix : null;
     }
 
     // Only direct immutable edits enter this widened lane. Use the actual prepared
@@ -655,7 +674,8 @@ public partial class EstimateView
                 // Same-row logical keys serialize their shared physical formulas
                 // lock in the existing FIFO. Only the exact dependent pair may
                 // reserve before its predecessor's ACK; SQL locks stay intact.
-                requiredPrefix is WarmEstimateSale sale && ReferenceEquals(sale.Input,a) && ReferenceEquals(a,predecessor) &&
+                (requiredPrefix is WarmEstimateSale sale && ReferenceEquals(sale.Input,a) ||
+                 requiredPrefix is WarmQtyArrival quantity && ReferenceEquals(quantity.First,a)) && ReferenceEquals(a,predecessor) &&
                 otherFieldOriginal is not null && a.Command.Adapter is SqlPurchasePriceKeyCommand first &&
                 next.Adapter is SqlPurchasePriceKeyCommand second && second.FollowsLiteralEstimateField(first,otherFieldOriginal)));
 

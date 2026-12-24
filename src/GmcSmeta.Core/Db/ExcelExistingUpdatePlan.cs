@@ -96,7 +96,8 @@ public sealed class ExcelExistingDifference
     public bool CanConfirmLegacySource { get; init; }
     internal bool ReferenceOnlyPriceNoteDifference { get; init; }
     internal bool ExplicitlySkipped { get; init; }
-    public bool CanMap => !ExplicitlySkipped && Source is not null &&
+    internal bool ReviewedRetained { get; init; }
+    public bool CanMap => !ExplicitlySkipped && !ReviewedRetained && Source is not null &&
         (Kind is ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added ||
          Kind == ExcelExistingChangeKind.Conflict && Existing is null || CanConfirmLegacySource);
     /// <summary>Only proven, unmodified source quantities may be selected in bulk.</summary>
@@ -175,14 +176,16 @@ public sealed class ExcelExistingUpdatePlan
 
     // Only the fresh 1:1 review may disambiguate duplicate source/native keys in
     // an append packet. A legacy WithExplicitMapping plan cannot claim this proof.
-    internal bool IsReviewedQuantityMapping(SqlSectionIdentity owner,ExcelExistingDifference difference) =>
-        _reviewedQuantityOwner==owner &&
-        difference is {Source:{} source,Existing:{} existing,Kind:ExcelExistingChangeKind.Changed,
-            SafeForBulk:true,SafeToApply:true,CanConfirmLegacySource:false} &&
+    internal bool IsReviewedMapping(SqlSectionIdentity owner,ExcelExistingDifference difference) =>
+        _reviewedQuantityOwner==owner && difference is {Source:{} source,Existing:{} existing,CanConfirmLegacySource:false} &&
+        (difference.ReviewedRetained || difference is {Kind:ExcelExistingChangeKind.Changed,SafeForBulk:true,SafeToApply:true}) &&
         _manualMappings.TryGetValue(source.Ordinal,out var id) && id==existing.Id;
 
-    internal string? ReviewedSkipProof(SqlSectionIdentity owner) =>
-        _reviewedQuantityOwner==owner && Differences.Any(d=>d.ExplicitlySkipped) ? PlanId : null;
+    internal string? ReviewedNoWriteProof(SqlSectionIdentity owner) =>
+        _reviewedQuantityOwner==owner && Differences.Any(d=>d.ExplicitlySkipped || d.ReviewedRetained) ? PlanId : null;
+
+    internal static bool RetainsReviewedQuantity(ExcelExistingSourceRow source,ExcelExistingDbRow row) =>
+        row.Quantity==source.Quantity || !HasUnchangedImportQuantity(row);
 
     internal sealed record ScopedMappingChoice(string PlanId,int Ordinal,long ExistingId)
     {
@@ -260,7 +263,7 @@ public sealed class ExcelExistingUpdatePlan
     }
 
     // Only the ordinary matcher's exact, unoccupied candidates. No fuzzy renames,
-    // manual quantity changes, source aliases, signed/linked or component targets.
+    // writes to manual quantities, source aliases, signed/linked or component targets.
     internal ScopedMappingOffer? ScopedQuantityMapping(SqlSectionIdentity owner,CancellationToken ct=default)
     {
         if(!HasScopedOrdinaryQuantitySource(owner) || _manualMappings.Count!=0 || _reviewedQuantityOwner is not null ||
@@ -277,8 +280,8 @@ public sealed class ExcelExistingUpdatePlan
             !ScopedExcelQuantityBatchEvidence.SupportsDifference(d))))return null;
         var physicalRows=new HashSet<int>();
         if(_sourceRows.Any(r=>r.SourceRow<=0 || !physicalRows.Add(r.SourceRow)))return null;
-        // An independent ordinary write justifies a skip-only review even when
-        // all candidates are protected or no perfect pairing exists.
+        // An independent write justifies reviewing also no-write candidates
+        // or explicit skips; manual quantities are NEVER eligible to change.
         bool independent=Differences.Any(d=>ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(d) ||
             d is {Kind:ExcelExistingChangeKind.Changed,SafeForBulk:true});
         var rows=new List<ScopedMappingRow>(unresolved.Length);
@@ -291,8 +294,8 @@ public sealed class ExcelExistingUpdatePlan
                     HasDependencies:false,HasSignedAct:false,HasChildren:false,AreaMember:false,Formulas:"" or "{}"} &&
                 row.SystemId==system && row.SectionPath==source.SectionPath && row.Unit==source.Unit &&
                 ExcelSourceIdentity.MatchName(row.ExtraJson,row.Name)==source.Name && ExcelSourceIdentity.Valid(row.ExtraJson) &&
-                ExcelSourceIdentity.FirstName(row.ExtraJson) is not null && HasUnchangedImportQuantity(row) &&
-                row.Quantity!=source.Quantity).ToArray();
+                ExcelSourceIdentity.FirstName(row.ExtraJson) is not null && ReadImportedQuantity(row.ExtraJson,exactKeys:true) is not null &&
+                (independent || !RetainsReviewedQuantity(source,row))).ToArray();
             if(candidates.Count==0 || safe.Length==0 && !independent)return null;
             rows.Add(new(source,Array.AsReadOnly(safe)));
         }
@@ -308,23 +311,37 @@ public sealed class ExcelExistingUpdatePlan
             throw new SqlWriteDependencyException("Не подтверждён весь набор пар Excel → SQL. Сравните заново.");
         var mappings=approved.Where(c=>!c.Skipped).ToDictionary(c=>c.Ordinal,c=>c.ExistingId);
         var skipped=approved.Where(c=>c.Skipped).Select(c=>c.Ordinal).ToHashSet();
+        // The user can confirm an exact native target without authorizing any
+        // change to its quantity/provenance (including both manually changed and
+        // already equal quantities). The same rule is presented in the dialog.
+        var retained=offer.Rows.Where(r=>mappings.ContainsKey(r.Source.Ordinal))
+            .Select(r=>(r.Source,Row:r.Candidates.Single(c=>c.Id==mappings[r.Source.Ordinal])))
+            .Where(pair=>RetainsReviewedQuantity(pair.Source,pair.Row))
+            .ToDictionary(pair=>pair.Source.Ordinal,pair=>pair.Row);
         var mapped=RebuildMappings(mappings,ct); // one materialization for the whole approved set
         var reviewedOrdinals=approved.Select(c=>c.Ordinal).ToHashSet();
         var proven=mapped.Differences.Where(d=>d.Source is {} source && reviewedOrdinals.Contains(source.Ordinal)).ToDictionary(d=>d.Source!.Ordinal);
         if(!offer.Rows.All(r=>proven.TryGetValue(r.Source.Ordinal,out var d) && r.Source==d.Source &&
             (skipped.Contains(r.Source.Ordinal) ? d is {Kind:ExcelExistingChangeKind.Ambiguous,Existing:null} :
-            d is {Existing:not null,Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,SafeForBulk:true,CanConfirmLegacySource:false} &&
-            mappings[r.Source.Ordinal]==d.Existing.Id)))
+            retained.TryGetValue(r.Source.Ordinal,out var keep) ?
+                d.Existing==keep && !d.CanConfirmLegacySource &&
+                d.Kind is ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged or ExcelExistingChangeKind.Conflict :
+                d is {Existing:not null,Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,SafeForBulk:true,CanConfirmLegacySource:false} &&
+                mappings[r.Source.Ordinal]==d.Existing.Id)))
             throw new SqlWriteDependencyException("Выбранные пары не подтверждают безопасное изменение исходных объёмов.");
-        if(skipped.Count!=0)
+        if(skipped.Count!=0 || retained.Count!=0)
         {
-            // Explicit exclusion neither assigns an ID nor removes an SQL row.
-            // Keep the original file ordinals and include the reviewed decisions in
-            // the same PlanId that the typed quantity/append receipts bind.
+            // Neither exclusion nor a reviewed retained match is a quantity write.
+            // PlanId already binds each chosen ID; add explicit unassigned ordinals.
             mapped.Differences=Array.AsReadOnly(mapped.Differences.Select(d=>d.Source is {} source && skipped.Contains(source.Ordinal) ?
                 new ExcelExistingDifference{Kind=d.Kind,Source=source,Existing=null,ExplicitlySkipped=true,
-                    Explanation="По вашему выбору пропущена строка Excel. Все возможные позиции КП останутся без изменений."} : d).ToArray());
-            mapped.PlanId=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mapped.PlanId+"|skip:"+string.Join(",",skipped.Order()))));
+                    Explanation="По вашему выбору пропущена строка Excel. Все возможные позиции КП останутся без изменений."} :
+                d.Source is {} kept && retained.ContainsKey(kept.Ordinal) ?
+                new ExcelExistingDifference{Kind=d.Kind==ExcelExistingChangeKind.Changed ? ExcelExistingChangeKind.Conflict : d.Kind,
+                    Source=kept,Existing=d.Existing,ReviewedRetained=true,
+                    Explanation="Соответствие подтверждено. Текущий объём, происхождение, цены и прочие поля КП останутся без записи."} : d).ToArray());
+            if(skipped.Count!=0)
+                mapped.PlanId=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mapped.PlanId+"|skip:"+string.Join(",",skipped.Order()))));
         }
         mapped._reviewedQuantityOwner=owner; // private snapshot of the validated plan; legacy replans cannot inherit approval
         return mapped;

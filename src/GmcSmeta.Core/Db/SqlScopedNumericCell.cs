@@ -63,12 +63,49 @@ public sealed class SqlScopedNumericCell
     internal string? ExactEditorLiteral(SqlScopedNumericCell? counterpart, string? shown, Func<decimal,string> display)
     {
         if (Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
-            counterpart is null || counterpart.Field!=Field || FormulaEvidence.Value is not null ||
-            counterpart.FormulaEvidence.Value is not null || !Value.Equals(counterpart.Value) ||
-            !SqlPlainPositionRead.SameIdentity(Identity,counterpart.Identity) ||
-            Value.Value is not double raw || !(raw>0 && raw<=(double)NumberText.MaxNumber) ||
+            counterpart is null || counterpart.Field!=Field || !FormulaEvidence.Equals(counterpart.FormulaEvidence) ||
+            !Value.Equals(counterpart.Value) || !SqlPlainPositionRead.SameIdentity(Identity,counterpart.Identity)) return null;
+        return ExactLiteral(Value,FormulaEvidence,shown,display);
+    }
+
+    // The company editors already own the same native financial graph/identity
+    // as КП, not a second numeric-writer admission. Compare the raw pair, map
+    // and identity, never the projected decimal amount. No whole-graph scan.
+    internal static string? ExactCompanyEditorLiteral(SqlFinancialGraphOriginal cost,SqlFinancialGraphOriginal parent,
+        SqlEstimateIdentityOriginal identity,long position,long system,SqlPositionNumericField field,string? shown,Func<decimal,string> display)
+    {
+        var owner=parent.Identity;
+        if(field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+            !parent.EstimateCells || cost.EstimateCells || !identity.EstimateCells || parent.SummaryLink is not null || cost.SummaryLink is not null ||
+            cost.Identity!=owner || identity.Owner!=owner || cost.FixtureNonce!=parent.FixtureNonce || identity.Nonce!=parent.FixtureNonce ||
+            !SqlFinancialGraphCommand.MaterialsPlanOwner(owner) || owner.Form is not ("" or "kp") ||
+            cost.Graph.OwnerId!=owner.ContractId || parent.Graph.OwnerId!=owner.ContractId ||
+            cost.IndependentCompanyQuantities?.Contains(position)!=true || parent.IndependentCompanyQuantities?.Contains(position)!=true ||
+            !identity.Rows.TryGetValue(position,out var row) || identity.HasChildren(position) ||
+            row is not { Parent:null, StageSource:null, Outside:false } || row.System!=system ||
+            !Both(new(SqlWriteEntity.System,system,"contract_id"),SqlWriteValue.From(owner.ContractId)) ||
+            !Native("system_id",SqlWriteValue.From(system)) || !Native("parent_id",SqlWriteValue.From(null)) ||
+            !Native("stage_src",SqlWriteValue.From(null)) || !Native("out_of_kp",SqlWriteValue.From(false)) ||
+            !Native("name",row.Name) || !Native("unit",row.Unit) || !Native("qty",row.Quantity) || !Native("formulas",row.Formulas) ||
+            !parent.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,"price"),out var sale) || !Native("price",sale)) return null;
+        try
+        {
+            var formula=SqlFormulaKeyEvidence.Read(row.Formulas,SqlPositionNumericPolicy.Column(field));
+            return ExactLiteral(field==SqlPositionNumericField.Quantity ? row.Quantity : sale,formula,shown,display);
+        }
+        catch(InvalidDataException) { return null; }
+
+        bool Native(string column,SqlWriteValue value)=>Both(new(SqlWriteEntity.Position,position,column),value);
+        bool Both(SqlWriteTarget target,SqlWriteValue value)=>
+            parent.Graph.Cells.TryGetValue(target,out var prior) && prior.Equals(value) &&
+            cost.Graph.Cells.TryGetValue(target,out var displayed) && displayed.Equals(value);
+    }
+
+    private static string? ExactLiteral(SqlWriteValue value,SqlWriteValue formula,string? shown,Func<decimal,string> display)
+    {
+        if(formula.Value is not null || value.Value is not double raw || !(raw>0 && raw<=(double)NumberText.MaxNumber) ||
             shown is null || display(Money.FromDouble(raw))!=shown) return null;
-        var literal=InputText;
+        var literal=DisplayEvidence(value,formula);
         return NumberText.Parse(literal) is not null && !NumberText.SamePlainLiteral(literal,shown) ? literal : null;
     }
 
