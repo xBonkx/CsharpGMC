@@ -31,22 +31,52 @@ internal sealed partial class SqlFinancialGraphCommand
         own.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) &&
         SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,new(delta.Target,delta.Before,delta.After)) ? delta : null;
 
+    // The same native root and note baseline must belong to this immutable publication.
+    // A note is not a financial graph cell; its exact typed value and owner stay separate.
+    internal static bool AddressedNoteNative(SqlFinancialGraphOriginal basis,long id,SqlNoteWriteBaseline native) =>
+        basis.EstimateCells && basis.SummaryLink is null && native.IsIndependentCompanyRootNote &&
+        native.NoteOwner==basis.Identity && native.ProtocolEpoch==basis.Identity.ProtocolEpoch && native.PositionId==id &&
+        native.ContractId==basis.Identity.ContractId && native.ObjectId==basis.Identity.ObjectId &&
+        !basis.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,"note")) &&
+        basis.AddressedPurchases?.TryGetValue(id,out var proof)==true && proof.MatchesNoteNative(basis,native);
+
+    internal static long? AddressedNoteTarget(SqlFinancialGraphOriginal basis,SqlSchema32NoteCommand note,
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes) =>
+        note.IsDirectEstimateTextReadback && note.Nonce==basis.FixtureNonce && note.Intent.ProtocolEpoch==basis.Identity.ProtocolEpoch &&
+        note.Intent.Changes is [var delta] && delta.Target is {Entity:SqlWriteEntity.Position,Field:"note"} &&
+        notes?.TryGetValue(delta.Target.Id,out var native)==true && AddressedNoteNative(basis,delta.Target.Id,native) &&
+        delta.Expected.Equals(native.OriginalNote) && !delta.Expected.Equals(delta.Desired) &&
+        native.Dependencies(requireInEstimate:true).Append(new SqlWriteExpectation(delta.Target,delta.Expected))
+            .ToHashSet().SetEquals(note.Intent.Expectations) ? delta.Target.Id : null;
+
+    internal static SqlWriteAppliedChange? OwnAddressedNote(SqlFinancialGraphOriginal basis,SqlSchema32NoteCommand note,
+        SqlWriteReceipt own,Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes) =>
+        session!=Guid.Empty && note.Intent.ClientSessionId==session && own.ClientSessionId==session && own.GeneratedIdentity is null &&
+        AddressedNoteTarget(basis,note,notes) is long id && own.Changes is [var delta] &&
+        note.MatchesEstimateTextReadback(own,notes![id].WithConfirmedValue(delta.After)) ? delta : null;
+
     internal sealed record AddressedPurchaseSeries(SqlFinancialGraphOriginal Original,
-        IReadOnlyDictionary<long,SqlWriteAppliedChange> Values,IReadOnlySet<Guid> Operations);
+        IReadOnlyDictionary<long,SqlWriteAppliedChange> Values,IReadOnlySet<Guid> Operations,
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? Notes=null);
 
     internal static AddressedPurchaseSeries? ReadOwnAddressedPurchaseSeries(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal basis,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
-        IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> writes,Guid session,CancellationToken token,bool history=false)
+        IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> writes,Guid session,CancellationToken token,
+        bool history=false,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         return AfterOwnAddressedPurchases(basis,floor,page,writes,session,expected=>
             SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,basis.Identity.ContractId,token)==basis.Identity &&
-            AddressedPurchase.ConfirmSeries(conn,tx,basis,expected,token),history);
+            AddressedPurchase.ConfirmSeries(conn,tx,basis,expected,token),history,notes,
+            ids=>SqlPlainPositionRead.ReadSchema32Notes(conn,tx,ids.Select(id=>(basis.Identity.ContractId,id)).ToArray(),token,
+                field:"note",estimateScalarOnly:true));
     }
 
     internal static AddressedPurchaseSeries? AfterOwnAddressedPurchases(SqlFinancialGraphOriginal basis,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> writes,
-        Guid session,Func<IReadOnlyDictionary<long,AddressedPurchase>,bool> confirmTerminal,bool history=false)
+        Guid session,Func<IReadOnlyDictionary<long,AddressedPurchase>,bool> confirmTerminal,bool history=false,
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes=null,
+        Func<IReadOnlyCollection<long>,IReadOnlyList<SqlNoteWriteBaseline>>? readNotes=null)
     {
         if ((history && writes.Count!=1) || !basis.EstimateCells || basis.SummaryLink is not null || basis.AddressedPurchases is not {} prior ||
             !basis.Graph.HasOtherContract || basis.Identity.ProtocolEpoch!=floor.ProtocolEpoch ||
@@ -54,16 +84,38 @@ internal sealed partial class SqlFinancialGraphCommand
             !page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true)) return null;
         var values=new Dictionary<long,SqlWriteAppliedChange>(writes.Count);
         var expected=new Dictionary<long,AddressedPurchase>(writes.Count);
+        var noteWrites=new Dictionary<long,(SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)>();
+        var ids=new HashSet<long>();
         foreach (var (adapter,receipt) in writes)
         {
-            if (adapter is not SqlFinancialGraphCommand command ||
-                (history ? command.OwnAddressedPurchaseInverse(basis,receipt,session) : command.OwnAddressedPurchase(basis,receipt,session))
-                    is not {} value || !values.TryAdd(value.Target.Id,value)) return null;
-            expected.Add(value.Target.Id,command.addressedPurchase!.Advance(command.expected));
+            if(adapter is SqlFinancialGraphCommand command &&
+                (history ? command.OwnAddressedPurchaseInverse(basis,receipt,session) : command.OwnAddressedPurchase(basis,receipt,session)) is {} value &&
+                ids.Add(value.Target.Id))
+            {
+                values.Add(value.Target.Id,value);
+                expected.Add(value.Target.Id,command.addressedPurchase!.Advance(command.expected));
+            }
+            else if (!history && adapter is SqlSchema32NoteCommand note && OwnAddressedNote(basis,note,receipt,session,notes) is {} text &&
+                ids.Add(text.Target.Id))
+                noteWrites.Add(text.Target.Id,(note,receipt));
+            else return null;
         }
+        // A note-only or mixed history operation keeps its old path. For this mixed
+        // forward route neither subset of the FIFO may independently publish the cursor.
         // Keep the full estimate-cell owner, archive, group and foreign act-line admission.
-        // On any mismatch the caller rereads its normal complete projection, never replays DML.
-        if (!confirmTerminal(expected)) return null;
+        if (values.Count==0 || noteWrites.Count!=0 && readNotes is null || !confirmTerminal(expected)) return null;
+        Dictionary<long,SqlNoteWriteBaseline>? freshNotes=null;
+        if(noteWrites.Count!=0)
+        {
+            freshNotes=new(noteWrites.Count);
+            foreach(var native in readNotes!(noteWrites.Keys.ToArray()))
+                if(!noteWrites.TryGetValue(native.PositionId,out var ticket) || !freshNotes.TryAdd(native.PositionId,native) ||
+                    !AddressedNoteNative(basis,native.PositionId,native) || !ticket.Command.MatchesEstimateTextReadback(ticket.Receipt,native))
+                    return null;
+            if(freshNotes.Count!=noteWrites.Count) return null;
+        }
+        // Only after BOTH native readers prove the original, complete guarded window
+        // may its worker advance the displayed graph or any note original. No replay.
         var graph=basis.Graph;
         var proofs=new Dictionary<long,AddressedPurchase>(prior);
         foreach(var (id,value) in values)
@@ -72,12 +124,20 @@ internal sealed partial class SqlFinancialGraphCommand
             proofs[id]=expected[id];
         }
         return new(basis with {Graph=graph,AddressedPurchases=new ReadOnlyDictionary<long,AddressedPurchase>(proofs)},
-            values,writes.Select(w=>w.Receipt.OperationId).ToHashSet());
+            values,writes.Select(w=>w.Receipt.OperationId).ToHashSet(),
+            freshNotes is null?null:new ReadOnlyDictionary<long,SqlNoteWriteBaseline>(freshNotes));
     }
 
     internal sealed partial class AddressedPurchase
     {
         internal bool MatchesPublishedBasis(SqlFinancialGraphOriginal basis)=>Matches(basis);
+
+        internal bool MatchesNoteNative(SqlFinancialGraphOriginal basis,SqlNoteWriteBaseline note) =>
+            Matches(basis) && Position==note.PositionId && native[Target("system_id")].MatchesNative(note.SystemId) &&
+            native[Target("name")].Equals(note.Name) && native[Target("unit")].Equals(note.Unit) &&
+            native[Target("catalog_item_id")].Equals(note.CatalogId) &&
+            (native[new(SqlWriteEntity.Contract,note.ContractId,"name")].Value as string??"")==note.ContractName &&
+            (native[new(SqlWriteEntity.System,note.SystemId,"name")].Value as string??"")==note.SystemName;
 
         internal static bool ConfirmSeries(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
             IReadOnlyDictionary<long,AddressedPurchase> expected,CancellationToken token)

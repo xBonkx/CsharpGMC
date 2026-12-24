@@ -1,3 +1,4 @@
+using System.Data;
 using System.Reflection;
 using GmcSmeta.Core.Db;
 
@@ -50,13 +51,13 @@ public sealed class SqlAddressedPurchaseReadbackTests
         Assert.All(writes,w=>Assert.True(((SqlFinancialGraphCommand)w.Adapter).MatchesAddressedPurchaseReceipt(posted,w.Receipt,session)));
     }
 
-    private static (SqlFinancialGraphOriginal Basis,Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase> Proofs,Guid Epoch,Guid Session) CreateBasis()
+    private static (SqlFinancialGraphOriginal Basis,Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase> Proofs,Guid Epoch,Guid Session) CreateBasis(int roots=3)
     {
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
         var owner=new SqlSectionIdentity(1,2,epoch,"","kp",8,null,null,"",null,null,null,false,true);
         var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
         var proofs=new Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase>();
-        foreach (long id in new long[]{10,20,30})
+        foreach (long id in Enumerable.Range(1,roots).Select(i=>(long)i*10))
         {
             var native=new Dictionary<SqlWriteTarget,SqlWriteValue>{
                 [new(SqlWriteEntity.Position,id,"system_id")]=V(3L),
@@ -155,5 +156,113 @@ public sealed class SqlAddressedPurchaseReadbackTests
         Assert.Equal(V(mode=="clear"?null:9d),last.Original.Graph.Cells[Target(20)]);
         Assert.True(last.Operations.SetEquals([undoA.Intent.OperationId]));
         Assert.Equal(V(8d),displayed.Graph.Cells[Target(10)]);
+    }
+
+    [Theory]
+    [InlineData("exact",1,1)]
+    [InlineData("note-first",1,1)]
+    [InlineData("clear",1,1)]
+    [InlineData("purchase-refused",1,0)]
+    [InlineData("postimage",1,1)]
+    [InlineData("missing-note",1,1)]
+    [InlineData("extra-note",1,1)]
+    [InlineData("duplicate-note",1,1)]
+    [InlineData("note-owner-changed",1,1)]
+    [InlineData("stale-note-original",0,0)]
+    [InlineData("foreign",0,0)]
+    [InlineData("silent",0,0)]
+    [InlineData("subset",0,0)]
+    [InlineData("reverse",0,0)]
+    [InlineData("overlap",0,0)]
+    [InlineData("note-only",0,0)]
+    [InlineData("history",0,0)]
+    public void MixedSeriesProvesEveryReceiptInOneWindowBeforeEitherProjection(string mode,int expectedPurchaseReads,int expectedNoteReads)
+    {
+        var (basis,proofs,epoch,session)=CreateBasis(31);
+        var notes=new Dictionary<long,SqlNoteWriteBaseline>();
+        var terminal=new Dictionary<long,SqlNoteWriteBaseline>();
+        var writes=new List<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();
+        for(int i=0;i<15;i++)
+        {
+            long purchaseId=(2*i+1)*10;
+            long noteId=mode=="overlap" && i==0?purchaseId:purchaseId+10;
+            var purchase=SqlFinancialGraphCommand.CreateAddressedPurchase(basis,proofs[purchaseId],"8",Guid.NewGuid(),session);
+            var original=NativeNote(noteId,basis.Identity,"before");
+            var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce,original,Guid.NewGuid(),session,mode=="clear" && i==0?"":"after");
+            notes.Add(noteId,original);
+            var receipt=new SqlWriteReceipt(note.Intent,note.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+            terminal.Add(noteId,original.WithConfirmedValue(receipt.Changes.Single().After));
+            Assert.Equal<long?>(noteId,SqlFinancialGraphCommand.AddressedNoteTarget(basis,note,notes));
+            Assert.NotNull(SqlFinancialGraphCommand.OwnAddressedNote(basis,note,receipt,session,notes));
+            if(mode=="note-first") writes.Add((note,receipt));
+            if(mode!="note-only") writes.Add((purchase,Receipt(purchase)));
+            if(mode!="note-first") writes.Add((note,receipt));
+        }
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(new(epoch,10+writes.Count,1,7),
+            writes.Select((w,i)=>new SqlWriteNotification(w.Receipt.OperationId,
+                mode=="foreign" && i==3?Guid.NewGuid():session,epoch,w.Receipt.RequestFingerprint,11+i,
+                w.Receipt.Changes.Where(d=>!d.Before.Equals(d.After)).Select(d=>d.Target).ToArray())),
+            silentJournalEntries:mode=="silent");
+        if(mode=="subset") writes.RemoveAll(w=>w.Adapter is SqlSchema32NoteCommand);
+        if(mode=="reverse") writes.Reverse();
+        if(mode=="stale-note-original") notes[20]=notes[20].WithConfirmedValue(V("stale"));
+        var actual=terminal.Values.ToList();
+        if(mode=="postimage") actual[0]=actual[0].WithConfirmedValue(V("peer"));
+        if(mode=="missing-note") actual.RemoveAt(0);
+        if(mode=="extra-note") actual.Add(NativeNote(310,basis.Identity,"untouched"));
+        if(mode=="duplicate-note") actual.Add(actual[0]);
+        if(mode=="note-owner-changed") actual[0]=NativeNote(actual[0].PositionId,basis.Identity with {CompanyId=9L},"after");
+        int purchaseReads=0,noteReads=0;
+        var read=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(basis,floor,page,writes,session,expected=>
+        {
+            purchaseReads++;
+            Assert.Equal(15,expected.Count);
+            Assert.All(expected.Keys,id=>Assert.Equal(1L,id/10%2));
+            return mode!="purchase-refused";
+        },history:mode=="history",notes:notes,readNotes:ids=>
+        {
+            noteReads++;
+            Assert.True(ids.ToHashSet().SetEquals(terminal.Keys));
+            return actual;
+        });
+        Assert.Equal(expectedPurchaseReads,purchaseReads);
+        Assert.Equal(expectedNoteReads,noteReads);
+        if(mode is not ("exact" or "note-first" or "clear"))
+        {
+            Assert.Null(read);
+            Assert.Equal(V(7d),basis.Graph.Cells[Target(10)]);
+            Assert.Same(proofs[10],basis.AddressedPurchases![10]);
+            return;
+        }
+        Assert.NotNull(read);
+        Assert.Equal(15,read!.Values.Count);
+        Assert.NotNull(read.Notes);
+        Assert.Equal(15,read.Notes!.Count);
+        Assert.True(read.Operations.SetEquals(writes.Select(w=>w.Receipt.OperationId)));
+        foreach(var (adapter,receipt) in writes)
+        {
+            if(adapter is SqlFinancialGraphCommand purchase)
+                Assert.True(purchase.MatchesAddressedPurchaseReceipt(read.Original,receipt,session));
+            else
+                Assert.True(((SqlSchema32NoteCommand)adapter).MatchesEstimateTextReadback(receipt,read.Notes[receipt.Changes.Single().Target.Id]));
+        }
+        Assert.Equal(V(8d),read.Original.Graph.Cells[Target(10)]);
+        Assert.Equal(V(7d),read.Original.Graph.Cells[Target(20)]);
+        Assert.Equal(V("before"),notes[20].OriginalNote);
+        Assert.Same(proofs[20],read.Original.AddressedPurchases![20]);
+        Assert.Same(proofs[310],read.Original.AddressedPurchases![310]);
+        Assert.Equal(V(7d),basis.Graph.Cells[Target(10)]);
+    }
+
+    private static SqlNoteWriteBaseline NativeNote(long id,SqlSectionIdentity owner,string? text)
+    {
+        using var rows=new DataTable();
+        foreach(var type in new[]{typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),
+            typeof(long),typeof(string),typeof(string),typeof(string),typeof(string),typeof(long)})
+            rows.Columns.Add("c"+rows.Columns.Count,type);
+        rows.Rows.Add(owner.ProtocolEpoch,3L,owner.ObjectId,"A","m",DBNull.Value,(object?)text??DBNull.Value,"KP","S","",DBNull.Value);
+        using var reader=rows.CreateDataReader();reader.Read();
+        return new(reader,owner.ContractId,id,schema32Fixture:true,field:"note",parentOrdinal:10,estimateScalarOnly:true,noteOwner:owner);
     }
 }
