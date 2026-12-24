@@ -760,15 +760,16 @@ public static partial class SqlServerExcelExistingUpdate
         }
     }
 
-    internal static void VerifyNewOrdinaryRoots(SqlConnection conn,SqlTransaction tx,bool protectedCatalog,bool mixedStage=false,long? externalParent=null)
+    internal static void VerifyNewOrdinaryRoots(SqlConnection conn,SqlTransaction tx,bool protectedCatalog,bool mixedStage=false,SqlServerExcelPositionBatch.ExternalParent[]? externalParents=null)
     {
         // The mixed stage includes genuinely new sections too; only existing-section
         // roots need the collision check against the pre-existing names.
         var table=mixedStage ? "#excel_rows" : "#excel_new";
         var section=mixedStage ? "system_id" : "sy";
-        var existing=mixedStage ? (externalParent is null ? "n.parent_idx IS NULL" : "n.parent_idx=-1")+
+        var existing=mixedStage ? (externalParents is null ? "n.parent_idx IS NULL" : "n.parent_idx=-1")+
             " AND NOT EXISTS(SELECT 1 FROM #excel_sections sy WHERE sy.id=n.system_id) AND " : "";
-        var parentFilter=externalParent is null ? "p.parent_id IS NULL" : "p.parent_id=@externalParent";
+        var parentFilter=externalParents is null ? "p.parent_id IS NULL" :
+            $"EXISTS(SELECT 1 FROM {SqlServerExcelPositionBatch.ExternalParentMapSql} ep WHERE ep.system_id=n.system_id AND ep.parent_id=p.parent_id)";
         using var duplicates=new SqlCommand($"""
             SELECT (SELECT COUNT_BIG(*) FROM {table} n WHERE {existing}EXISTS(
                 SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
@@ -777,7 +778,7 @@ public static partial class SqlServerExcelExistingUpdate
               + (SELECT COUNT_BIG(*) FROM (SELECT n.{section},CONVERT(nvarchar(2000),n.name) name,n.unit FROM {table} n
                  WHERE {existing}1=1 GROUP BY n.{section},CONVERT(nvarchar(2000),n.name),n.unit HAVING COUNT_BIG(*)>1) duplicates)
               """ : ""),conn,tx);
-        if(externalParent is long parent)duplicates.Parameters.Add("@externalParent",SqlDbType.BigInt).Value=parent;
+        if(externalParents is not null)SqlServerExcelPositionBatch.BindExternalParents(duplicates,externalParents);
         if(SqlInteger.RequireInt64(duplicates.ExecuteScalar())!=0)
             throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
     }

@@ -140,7 +140,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var proof=source.IndexOf("checkpoint.Window?.ProvesMixedRootWrites(",StringComparison.Ordinal);
         var native=source.IndexOf("ReadCellOriginals(conn,tx,nonce",proof,StringComparison.Ordinal);
         var financial=source.IndexOf("SqlServerCostTotals.TryReadMixedRoot(",native,StringComparison.Ordinal);
-        var parent=source.IndexOf("row.WithTotals(",financial,StringComparison.Ordinal);
+        var parent=source.IndexOf("EstimateReader.LiteralDisplayRow.WithTotals(",financial,StringComparison.Ordinal);
         var ready=source.IndexOf("mixedFinancial=mixedRead with { Parent=mixedParent }",parent,StringComparison.Ordinal);
         Assert.True(proof>=0 && native>proof && financial>native && parent>financial && ready>parent);
         Assert.DoesNotContain("ReadCompleteWindow(",source[proof..ready]);

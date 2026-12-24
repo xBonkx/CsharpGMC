@@ -153,6 +153,27 @@ public sealed class AcceptedWarmArticleTotalsTests
             "pos" or "systems"=>before.Smr,
             _=>27.12m
         },firstRoot.Document.Totals.Smr);
+        if(kind!=SqlTotalsArticle.SmrPercent)
+        {
+            var nextLeaf=new SqlNoteWriteBaseline(reader,before.Id,b.Id,true);
+            var nextNumber=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,
+                new SqlScopedNumericCell(nextLeaf,field,SqlWriteValue.From((double)(field==SqlPositionNumericField.Quantity ? b.Qty : b.Price)),SqlWriteValue.From(null)),
+                Guid.NewGuid(),f.Session,"6.25",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+            var next=SqlWriteExecutor.Prepare(nextNumber.Intent,nextNumber);
+            Assert.False(next.DomainScope.ConflictsWith(root.DomainScope));
+            Assert.False(next.DomainScope.ConflictsWith(preparedHeader.DomainScope));
+            var editB=new EstimateEditPreview.Edit(b.Id,SqlPositionNumericPolicy.Column(field),"6.25");
+            var rootsOnly=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,[edit,editB]));
+            var roots=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc,rootsOnly,[number.Intent.Changes,nextNumber.Intent.Changes],default));
+            var ready=Assert.IsType<AcceptedMoneyImage>(roots.WithVerifiedMixedRoot(financial,default));
+            var three=Assert.IsType<AcceptedMoneyImage>(ready.WithMixedArticle(original,preparedHeader));
+            var expected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(articleImage.Document,[edit,editB]));
+            Assert.Equal(expected.Totals,three.Document.Totals);
+            Assert.Equal(2,three.Positions.Count);
+            Assert.Same(roots.Positions,three.Positions);
+            Assert.Same(doc,three.Basis);
+            Assert.Null(ready.WithMixedArticles(original,[preparedHeader,preparedHeader]));
+        }
         Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
         Assert.Equal(kind==SqlTotalsArticle.SmrPercent ? 27.12m : doc.SmrPercent,firstRoot.Document.SmrPercent);
         Assert.Equal(firstRoot.Document.SmrPercent,firstSmr.Document.SmrPercent);

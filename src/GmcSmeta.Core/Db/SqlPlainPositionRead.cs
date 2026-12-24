@@ -1127,8 +1127,11 @@ internal static class SqlPlainPositionRead
     {
         token.ThrowIfCancellationRequested();
         if (literalDisplay && (!schema32Fixture || includeEstimateFields || includeCostNote || manualAreaIds is not null ||
-            ownedRoots != OwnedRootProjection.Strict || targets is not [{ Fields:SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice }]))
-            throw new ArgumentException("Only a single owned estimate price or quantity carries its display row.");
+            ownedRoots != OwnedRootProjection.Strict || targets.Count is <1 or >2 ||
+            targets.Any(t=>t.ContractId!=targets[0].ContractId || t.Fields!=targets[0].Fields ||
+                t.Fields is not (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice)) ||
+            targets.Select(t=>t.PositionId).Distinct().Count()!=targets.Count))
+            throw new ArgumentException("Only one/two independent owned estimate prices or quantities carry their display rows.");
         if (includeCostNote && !schema32Fixture)
             throw new ArgumentException("Cost note requires an owned schema32 projection.");
         if (includeEstimateFields && (!schema32Fixture ||

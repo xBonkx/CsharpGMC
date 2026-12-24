@@ -80,7 +80,7 @@ public sealed class ScopedCrossObjectSystemCopyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void RenamedMovedSignedOrUnreviewedTargetAndStageSubsectionStayClosed(bool subsection)
+    public void RenamedMovedSignedOrUnreviewedTargetAndUnprovedStageStayClosed(bool subsection)
     {
         var basis=subsection?Source with {Order=[new(8,null,0),new(7,8,1)]}:Source;
         foreach (var review in new SqlSystemCopyCommand.ReviewedOwners?[] { null,
@@ -93,7 +93,7 @@ public sealed class ScopedCrossObjectSystemCopyTests
         Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with {Destination=null}));
         Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with {Order=[new Order(8,null,0),new Order(7,8,1),new Order(9,7,2)]}));
         if(subsection) Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with
-            {Owner=basis.Owner with {StageOf=40,ParentKind="kp"},Allocations=new string('D',64)}));
+            {Owner=basis.Owner with {StageOf=40,ParentKind="kp"},Allocations=null}));
         var observed=Target with { Sections=[..Target.Sections,Header(84,1,"Новая")] };
         Assert.True(SqlSystemCopyCommand.MatchesDestination(Target,observed,84));
         Assert.False(SqlSystemCopyCommand.MatchesDestination(Target,observed with { Identity=Target.Identity with { ObjectId=21 } },84));
@@ -190,13 +190,15 @@ public sealed class ScopedCrossObjectSystemCopyTests
         Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with
             { Order=[new(7,null,0),new(5,7,1,42),new(8,7,2)] }));
     }
-    [Fact]
-    public void StageCopyPinsParentAndAllocationsAndDetachesNewRows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StageCopyPinsParentAndAllocationsAndDetachesNewRows(bool subsection)
     {
         var stage = Source with
         {
             Owner = Owner(44) with { StageOf=42, ParentKind="kp" },
-            Order = [new(7,null,0,70),new(8,null,1)],
+            Order = subsection ? [new(8,null,0,80),new(7,8,1,70)] : [new(7,null,0,70),new(8,null,1)],
             Positions = [new(10,null,0,7,100),new(11,10,1,7,101)],
             Allocations = new string('C',64)
         };
@@ -212,12 +214,31 @@ public sealed class ScopedCrossObjectSystemCopyTests
         Assert.Throws<SqlWriteDependencyException>(() => Copy(stage with {Destination=null,CrossObjects=null}));
         var map=new SqlKpCopyReceiptMap(7,84,[new(7,84)],[new(10,110),new(11,115)],new string('B',64));
         Assert.All(SqlSystemCopyCommand.RemapPositions(stage.Positions,map),p => Assert.Null(p.StageSource));
+        Assert.Equal(new Order(84,null,1),Assert.Single(command.MappedSections(map)));
+        if(subsection) Assert.Contains(command.Intent.Expectations,e=>e.Target.Id==7 &&
+            e.Target.Field=="copy_original_parent" && e.Expected.MatchesNative(8L));
         var payload=map.Encode(command.Intent,Nonce);
         var undo=command.InvertStoredCopy(session,Confirm(command,payload),Guid.NewGuid(),payload);
         Assert.Contains(undo.Intent.Expectations,e => e.Target.Field=="copy_stage_allocations" &&
             Equals(e.Expected.Value,stage.Allocations));
+        Assert.True(undo.RemovesCopyWithId(84));
+        Assert.False(undo.RemovesCopyWithId(7)); Assert.False(undo.RemovesCopyWithId(8));
+        Assert.Equal(new Order(84,null,1),Assert.Single(undo.MappedSections(map)));
+        Assert.Throws<SqlWriteDependencyException>(()=>Copy(stage with
+            {Owner=stage.Owner with {Locked=true}}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Copy(stage with
+            {Destination=Target with {Identity=Target.Identity with {StageOf=42}}}));
         var parent = Copy(stage with { Destination=Target with { Identity=Owner(42) }, CrossObjects=null });
         Assert.True(parent.OwnsCopy(44,7,42,"Новая"));
+        Assert.Equal(new Order(84,null,1),Assert.Single(parent.MappedSections(map)));
+        var same=Copy(stage with {Destination=Target with {Identity=Owner(51)},CrossObjects=null});
+        Assert.True(same.OwnsCopy(44,7,51,"Новая"));
+        Assert.Equal(new Order(84,null,1),Assert.Single(same.MappedSections(map)));
+        var ui=AppResourceSource.ReadSource("EstimateView.ScopedSystemCopy.cs");
+        Assert.Contains("owner.StageOf is null || Window.GetWindow(this) is MainWindow shell",ui);
+        Assert.Contains("CaptureDisplayed(snapshot,source,owner.StageOf.HasValue)",ui);
+        Assert.Contains("if (owner.StageOf.HasValue) return;",ui);
+        Assert.DoesNotContain("owner.StageOf.HasValue && source.ParentSystemId is not null",ui);
     }
 
     [Fact]

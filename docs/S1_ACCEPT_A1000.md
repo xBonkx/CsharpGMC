@@ -933,3 +933,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1207 · №15.4 · Цена клиенту КП с организацией: точечная сверка · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual independent company single literal sale in КП/Материалы/Сводная via existing CreateCellsCore price. Exact own receipt/raw unchanged formula and complete own-only window, single native sparse p.price, current owner/identity/preimage/range/terms, expected graph reused, no N-row display/graph repeat; finance 9→3, canonical totals retained. Purchased/linked/act/peer/formula/inverse/mixed fallback.
 
 Общие проверки A1202–A1207: Windows-target Release App.Checks 142 warnings / 0 errors; Core.Tests 1484/1496 PASS, 0 skipped. Все 12 прежних failures как в A1196–A1201, новых нет. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1208"></a>
+
+- [ ] **№A1208 · №03 · Одновременное добавление комплектующих к родителям разных разделов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** One exact imported parent per different existing root section, 0/existing children, independent non-tail shifts, optionally existing separate qty edits. Shared ReadChildPlans grouped SELECT, PlanChildOrder, typed ChildParents only for multi, prior single wire unchanged; one MERGE, receipt, audit, inverse deletes own children setwise and restores own per-section ranks/qty. Same-section multi-parent and mixed with new roots/sections separately.
+
+<a id="s01-accept-a1209"></a>
+
+- [ ] **№A1209 · №12 · КС по связанному ДС: сверка ПНР без повторного linked graph · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary unsigned linked ДС with persisted KS3 financial keys, native form/gross/alloc ordinary. Same Snapshot ReadEditable.DisplayedOpeningGraph + exact PNR, full own/peer native lines, financial storage fingerprint, parent/Object/Agreement/Act prepared scope. 2 owner/act SELECT + repeat linked graph removed when exact; shared MatchNativeChargeReadback, fallback on drift.
+
+<a id="s01-accept-a1210"></a>
+
+- [ ] **№A1210 · №09/15.3 · Две независимые строки КП и рублёвая статья Итогов до ACK · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Distinct ordinary rows with same literal qty or price, root A→root B→direct article. One FIFO/AcceptedMoneyImage map and WarmTotalsRoot sources, shared ordered receipt proof, native sparse reader both IDs one bounded SELECT and one article mask, common LiteralDisplayRow.WithTotals, 3 own inverses, refusal preserves confirmed roots. Other orders/different fields/4+/linked/cold separately.
+
+<a id="s01-accept-a1211"></a>
+
+- [ ] **№A1211 · №02 · Перенос закупочной цены в строку без закупочной записи · 24.12.2026 · CODE READY, live acceptance NOT RUN.** One ordinary no-company root Form empty/kp, reviewed known donor supplier + nonempty price, exact absence and first-supplier owner guard. Typed Position.material_supplier_creation marker, common MaterialSupplierInsertSql, actual generated ID/touch artifact in one receipt with price, unknown checks journal; Undo restores price/deletes only exact created row, Redo new ID. Supplier preview A1205 also fixed: native RetainedPlan supplier name reuse without SQL. Company/multi/fact/noncanonical separate.
+
+<a id="s01-accept-a1212"></a>
+
+- [ ] **№A1212 · №13 · Копирование подраздела неподписанного этапа в самостоятельную систему КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary stage source, ordinary nonstage target same/different object, full source native section+position associations and parent allocations before/after, created target stage links NULL, common CopyGraphInTransaction, receipt and own inverse. No stage-to-stage, signed/remainder/local-stage copy.
+
+<a id="s01-accept-a1213"></a>
+
+- [ ] **№A1213 · №15.4 · Компания: точечное обновление после Undo/Redo количества и цены · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact confirmed pending HistoryOwnerCurrent, actual inverse typed/native afterimage receipt; graph CreateInverse retains sale readback origin, typed KP qty exact active native row == command.before, generated artifact verified with current owner/checkpoint. Same A1195 sparse one row and shared 9→3 finance SELECT, raw SQL NULL restored separately from zero. Formula change/peer/owner/dependency mismatch full fallback.
+
+Общие проверки A1208–A1213: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1557/1569 PASS, 0 skipped. Все 12 прежних failures как в A1196–A1207, новых нет. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

@@ -7,13 +7,16 @@ public static partial class SqlServerRateTransfer
 {
     private const string TransferSupplierSet="supplier_id=@supplier,updated_at=SYSDATETIME(),updated_by=@user";
     internal sealed record SupplierSwitch(long Position,long Donor);
-    internal sealed record ProcurementTouch(DateTime At,string By);
+    internal sealed record ProcurementTouch(DateTime At,string By,long? Id=null);
+    internal static SqlWriteTarget SupplierTarget(NativeRateRow row)=>row.ProcurementId is long procurement
+        ? new(SqlWriteEntity.Procurement,procurement,"supplier_id") : new(SqlWriteEntity.Position,row.Id,"material_supplier_creation");
 
     internal sealed partial class OwnedCommand
     {
         private readonly SupplierSwitch? supplierSwitch;
         private readonly SqlWriteChange? supplierChange;
         private readonly SqlWriteGeneratedIds.RequestIdentity? priorSupplierTouch;
+        private bool CreatesSupplierPlan=>supplierSwitch is { } selected && original.Rows[selected.Position].ProcurementId is null;
         private static readonly int TouchHeaderBytes=SqlWriteGeneratedIds.PayloadBytes(1);
         private static readonly int TouchProofBytes=TouchHeaderBytes+SqlMaterialSupplierCreateCommand.NativeTouchBytes;
 
@@ -24,12 +27,12 @@ public static partial class SqlServerRateTransfer
             if(!original.SupplierTouchSlot || history!=prior.HasValue || other is not [var change] ||
                 !original.Rows.TryGetValue(selected.Position,out var recipient) || !original.Rows.TryGetValue(selected.Donor,out var donor) ||
                 !original.HasOwnedPurchaseRatePair(checked((int)selected.Donor),checked((int)selected.Position)) ||
-                !original.NeedsSupplierSwitch(checked((int)selected.Donor),checked((int)selected.Position)) || recipient.ProcurementId is not >0 ||
-                change.Target!=new SqlWriteTarget(SqlWriteEntity.Procurement,recipient.ProcurementId.Value,"supplier_id") ||
+                !original.NeedsSupplierSwitch(checked((int)selected.Donor),checked((int)selected.Position)) ||
+                !(recipient.ProcurementId is >0 || recipient.CanCreatePurchase) || change.Target!=SupplierTarget(recipient) ||
                 !change.Expected.MatchesNative(history&&!redo?donor.Supplier:recipient.Supplier) ||
                 !change.Desired.MatchesNative(history&&!redo?recipient.Supplier:donor.Supplier) ||
                 !rates.Any(c=>c.Target.Field=="purchase_price") || rates.Any(c=>c.Target.Id!=selected.Position || c.Target.Field is not ("purchase_price" or "formula_purchase_price"))) return false;
-            bool Has(string field,object value)=>intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,recipient.ProcurementId.Value,field) && e.Expected.MatchesNative(value));
+            bool Has(string field,object value)=>intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(change.Target.Entity,change.Target.Id,field) && e.Expected.MatchesNative(value));
             return Has("transfer_supplier_donor",selected.Donor) && (prior is null ||
                 Has("transfer_touch_operation",prior.Value.OperationId.ToString("N")) && Has("transfer_touch_hash",prior.Value.RequestFingerprint));
         }
@@ -53,7 +56,13 @@ public static partial class SqlServerRateTransfer
             var id=(long?)supplier.Value;
             var source=original.Rows[supplierSwitch!.Donor];
             var previous=original.Rows[supplierSwitch.Position];
-            var name=id==source.Supplier?source.RetainedPlan!.SupplierName:previous.RetainedPlan!.SupplierName;
+            var name=id==source.Supplier?source.RetainedPlan!.SupplierName:previous.RetainedPlan?.SupplierName;
+            if(CreatesSupplierPlan)
+            {
+                if(touch.Id is not >0) throw new SqlWriteDependencyException("Нет подтверждённого ID созданной закупки.");
+                var itemName=original.Data.Target.Rows.Single(r=>r.Id==supplierSwitch.Position).Name;
+                return row with { ProcurementId=touch.Id,Supplier=id,UpdatedAt=touch.At,UpdatedBy=touch.By,RetainedPlan=new(itemName,name) };
+            }
             return row with { Supplier=id,UpdatedAt=touch.At,UpdatedBy=touch.By,
                 RetainedPlan=row.RetainedPlan! with { SupplierName=name } };
         }
@@ -62,6 +71,8 @@ public static partial class SqlServerRateTransfer
         {
             if(supplierSwitch?.Position!=row.Id || !history) return row;
             if(prior is null) throw new SqlWriteDependencyException("Нет подтверждённой отметки закупки.");
+            if(CreatesSupplierPlan && redo)
+                return prior.Id is >0?row:throw new SqlWriteDependencyException("Нет подтверждения удалённой закупки.");
             var expected=WithSupplier(row,supplierChange!.Expected,prior);
             if(redo && !SameCoordinates(row,expected)) throw new SqlWriteDependencyException("История закупки изменилась.");
             return expected;
@@ -71,13 +82,18 @@ public static partial class SqlServerRateTransfer
         {
             if(supplierSwitch?.Position!=row.Id) return row;
             if(touch is null) throw new SqlWriteDependencyException("Нет подтверждения изменения закупки.");
+            if(CreatesSupplierPlan && history&&!redo)
+            {
+                if(touch.Id is not >0) throw new SqlWriteDependencyException("Нет подтверждения удалённой закупки.");
+                return row with { ProcurementId=null,Supplier=null,UpdatedAt=null,UpdatedBy=null,RetainedPlan=null };
+            }
             return WithSupplier(row,supplierChange!.Desired,touch);
         }
 
         internal byte[] EncodeSupplierTouch(ProcurementTouch touch)
         {
             var bytes=new byte[TouchProofBytes];
-            SqlWriteGeneratedIds.Encode(Intent,FixtureNonce,[supplierChange!.Target.Id]).CopyTo(bytes,0);
+            SqlWriteGeneratedIds.Encode(Intent,FixtureNonce,[CreatesSupplierPlan?touch.Id??throw new InvalidDataException("Нет ID созданной закупки."):supplierChange!.Target.Id]).CopyTo(bytes,0);
             using var stream=new MemoryStream(bytes,writable:true){Position=TouchHeaderBytes};
             using var writer=new BinaryWriter(stream);
             SqlMaterialSupplierCreateCommand.WriteTouch(writer,touch.At,touch.By);
@@ -86,13 +102,14 @@ public static partial class SqlServerRateTransfer
 
         internal ProcurementTouch DecodeSupplierTouch(byte[] bytes,SqlWriteGeneratedIds.RequestIdentity identity)
         {
-            if(bytes.Length!=TouchProofBytes || SqlWriteGeneratedIds.Decode(bytes[..TouchHeaderBytes],identity,FixtureNonce,1).Single()!=supplierChange!.Target.Id)
-                throw new InvalidDataException("Квитанция относится к другой закупке.");
+            if(bytes.Length!=TouchProofBytes) throw new InvalidDataException("Неверный размер подтверждения закупки.");
+            var id=SqlWriteGeneratedIds.Decode(bytes[..TouchHeaderBytes],identity,FixtureNonce,1).Single();
+            if(!CreatesSupplierPlan && id!=supplierChange!.Target.Id) throw new InvalidDataException("Квитанция относится к другой закупке.");
             using var stream=new MemoryStream(bytes,writable:false){Position=TouchHeaderBytes};
             using var reader=new BinaryReader(stream);
             var (at,by)=SqlMaterialSupplierCreateCommand.ReadTouch(reader);
             if(by.Length==0 || stream.Position!=stream.Length) throw new InvalidDataException("Неверная отметка закупки.");
-            return new(at,by);
+            return new(at,by,CreatesSupplierPlan?id:null);
         }
 
         private ProcurementTouch ReadSupplierTouch(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity identity,
@@ -104,8 +121,64 @@ public static partial class SqlServerRateTransfer
             return DecodeSupplierTouch(bytes,identity);
         }
 
-        private ProcurementTouch UpdateSupplier(SqlConnection conn,SqlTransaction tx)
+        // A first assignment retains its stricter ordinary/no-company owner
+        // rule. The transfer's locked native graph already proves all row and
+        // procurement ranges; this existing first-supplier predicate adds
+        // the exact document/form and owner checks, before/after/journal/ACK.
+        private void RequireCreationRoot(SqlConnection conn,SqlTransaction tx,CancellationToken token)
         {
+            if(!CreatesSupplierPlan) return;
+            var root=original.Rows[supplierSwitch!.Position];
+            var shown=original.Data.Target.Rows.Single(r=>r.Id==root.Id);
+            var hold=tx.IsolationLevel==IsolationLevel.Snapshot?"":" WITH(HOLDLOCK)";
+            using var cmd=new SqlCommand($"""
+                SELECT p.system_id,p.name,p.unit,c.form FROM dbo.positions p{hold}
+                JOIN dbo.systems sy{hold} ON sy.id=p.system_id JOIN dbo.contracts c{hold} ON c.id=sy.contract_id
+                JOIN dbo.objects o{hold} ON o.id=c.object_id WHERE p.id=@position AND c.id=@cid AND c.object_id=@object
+                {SqlPlainPositionRead.MaterialSupplierCreateOwner} AND {PlanCreationShape};
+                """,conn,tx);
+            cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=root.Id;
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=root.Owner;
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.TargetObject;
+            using var cancellation=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=root.System || reader.IsDBNull(1) || reader.GetString(1)!=shown.Name ||
+                reader.IsDBNull(2) || reader.GetString(2)!=shown.Unit || reader.IsDBNull(3) || reader.GetString(3)!=root.PlanCreationForm || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Не подтверждён исходный владелец назначения закупки.");
+        }
+
+        private ProcurementTouch UpdateCreatedPlan(SqlConnection conn,SqlTransaction tx,ProcurementTouch? prior)
+        {
+            var deletion=history&&!redo;
+            using var cmd=new SqlCommand(deletion?SqlMaterialSupplierCreateCommand.ExactOwnProcurementDeleteSql:
+                "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); "+
+                SqlServerCostOperations.MaterialSupplierInsertSql("@position","OUTPUT inserted.id,inserted.updated_at,inserted.updated_by INTO @created ")+
+                " SELECT id,updated_at,updated_by FROM @created;",conn,tx);
+            cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=supplierSwitch!.Position;
+            if(deletion)
+            {
+                if(prior?.Id is not >0) throw new SqlWriteDependencyException("Нет квитанции созданной закупки.");
+                cmd.Parameters.Add("@procurement",SqlDbType.BigInt).Value=prior.Id.Value;
+                cmd.ExecuteNonQuery();
+                return prior;
+            }
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=original.Data.Target.Id;
+            cmd.Parameters.Add("@supplier",SqlDbType.BigInt).Value=supplierChange!.Desired.Value!;
+            var user=Environment.UserName;
+            if(user.Length is <1 or >64) throw new SqlWriteDependencyException("Неверная отметка пользователя закупки.");
+            cmd.Parameters.Add("@user",SqlDbType.NVarChar,64).Value=user;
+            using var reader=cmd.ExecuteReader();
+            if(!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
+                throw new SqlWriteDependencyException("Нет точного ID и отметки созданной закупки.");
+            var result=new ProcurementTouch(reader.GetDateTime(1),reader.GetString(2),SqlInteger.ReadInt64(reader,0));
+            if(result.Id is not >0 || result.By!=user || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Не подтверждена созданная закупка.");
+            return result;
+        }
+
+        private ProcurementTouch UpdateSupplier(SqlConnection conn,SqlTransaction tx,ProcurementTouch? prior)
+        {
+            if(CreatesSupplierPlan) return UpdateCreatedPlan(conn,tx,prior);
             // Legacy transfer updates an existing procurement's supplier and
             // server touch; its own Undo restored the native snapshot. Do not
             // manufacture a timestamp in advance or insert a missing plan.

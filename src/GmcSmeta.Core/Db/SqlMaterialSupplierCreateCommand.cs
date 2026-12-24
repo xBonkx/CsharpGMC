@@ -458,10 +458,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Позиция, поставщик или закупка изменились.");
         var supplier = CheckFirstSpelling(known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!));
         using var write = new SqlCommand(delete
-            ? """
-              DELETE dbo.procurement WHERE id=@procurement AND position_id=@position;
-              IF @@ROWCOUNT<>1 THROW 51006,'Exact own procurement row required',1;
-              """
+            ? ExactOwnProcurementDeleteSql
             : "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); " +
               SqlServerCostOperations.MaterialSupplierInsertSql("@position",
                   "OUTPUT inserted.id,inserted.updated_at,inserted.updated_by INTO @created ") +
@@ -500,6 +497,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("После журнала строка закупки или её точное подтверждение изменились.");
         return receipt;
     }
+
+    internal const string ExactOwnProcurementDeleteSql = """
+        DELETE dbo.procurement WHERE id=@procurement AND position_id=@position;
+        IF @@ROWCOUNT<>1 THROW 51006,'Exact own procurement row required',1;
+        """;
 
     private SqlWriteReceipt ApplyCreateBatch(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {

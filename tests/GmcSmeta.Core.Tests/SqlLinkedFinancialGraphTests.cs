@@ -355,7 +355,7 @@ public sealed class SqlLinkedFinancialGraphTests
         var receipt=Receipt(command);
         if(mode=="inverse") { command=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());receipt=Receipt(command); }
         var sale=command.OwnLiteralCompanySale(receipt,session);
-        Assert.Equal(mode is not ("formula" or "inverse"),sale is not null);
+        Assert.Equal(mode!="formula",sale is not null); // inverse still needs the actual active graph below
         Assert.Null(command.OwnLiteralCompanyQuantity(receipt,session));
         var epoch=source.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
         var page=new SqlWriteFeedPage(new(epoch,11,1,7),[new(mode=="foreign" ? Guid.NewGuid() : receipt.OperationId,receipt.ClientSessionId,
@@ -371,6 +371,88 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.NotNull(result);Assert.Same(command.ExpectedGraph,result.Graph);Assert.True(command.MatchesReadback(result));
         Assert.Equal(V(12d),result.Graph.Cells[P("price")]);Assert.Equal(V(7d),displayed.Graph.Cells[P("price")]);
         Assert.All(cells.Where(p=>p.Key!=P("price")),p=>Assert.Equal(p.Value,result.Graph.Cells[p.Key]));
+    }
+
+    [Theory]
+    [InlineData("price",null)]
+    [InlineData("price",7d)]
+    [InlineData("qty",null)]
+    [InlineData("qty",6d)]
+    public void CompanyGraphLiteralOwnUndoAndRedoReuseTheActualActiveGraphAndNativeNull(string field,double? initial)
+    {
+        var source=CompanyRootQuantity();var cells=source.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P(field)]=V(initial);cells[P("formulas")]=V("{}");cells[P("name")]=V("Кран");cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,source.Identity.ObjectId,"archived")]=V(false);
+        cells[new(SqlWriteEntity.Contract,1,"object_id")]=V(source.Identity.ObjectId);
+        cells[new(SqlWriteEntity.Contract,1,"kind")]=V("kp");cells[new(SqlWriteEntity.Contract,1,"locked")]=V(false);
+        source=source with { Graph=new(1,cells),EstimateCells=true };
+        var session=Guid.NewGuid();var forward=field=="qty" ? SqlFinancialGraphCommand.CreateDirectCompanyQuantity(source,3,"12",Guid.NewGuid(),session) :
+            SqlFinancialGraphCommand.CreateCells(source,"price",new Dictionary<long,string>{[3]="12"},Guid.NewGuid(),session);
+        SqlWriteReceipt Receipt(SqlFinancialGraphCommand c)=>new(c.Intent,c.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+        var undo=forward.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(forward)),Guid.NewGuid());
+        var epoch=source.Identity.ProtocolEpoch;
+        SqlFinancialGraphOriginal Read(SqlFinancialGraphCommand command,SqlFinancialGraphOriginal parent,int version)
+        {
+            var receipt=Receipt(command);
+            var value=field=="qty" ? command.OwnLiteralCompanyQuantity(receipt,session) : command.OwnLiteralCompanySale(receipt,session);
+            Assert.NotNull(value);
+            var page=new SqlWriteFeedPage(new(epoch,version,1,7),[new(receipt.OperationId,session,epoch,receipt.RequestFingerprint,version,
+                receipt.Changes.Where(d=>!d.Before.Equals(d.After)).Select(d=>d.Target).ToArray())]);
+            var floor=new SqlWriteFeedCursor(epoch,version-1,1,7);
+            var row=new SqlEstimateIdentityOriginal.Row(3,2,null,null,false,V("Кран"),V("шт"),V(null),command.ExpectedGraph.Cells[P("qty")],V(null),V("{}"),V("{}"));
+            var native=new SqlEstimateIdentityOriginal(source.FixtureNonce,source.Identity,[row]){EstimateCells=true};
+            int roots=0,terms=0;
+            var result=command.AfterOwnCompanyQuantity(parent,native,floor,page,receipt,session,
+                id=>{Assert.Equal(3L,id);roots++;return true;},()=>{terms++;return true;},command.ExpectedGraph.Cells[P("price")]);
+            Assert.NotNull(result);Assert.Equal(1,roots);Assert.Equal(1,terms);Assert.Same(command.ExpectedGraph,result.Graph);
+            Assert.True(command.MatchesReadback(result));return result;
+        }
+        var restored=Read(undo,source with { Graph=forward.ExpectedGraph },12);
+        Assert.True(SqlLinkedFinancialGraph.Same(source.Graph,restored.Graph));Assert.Equal(V(initial),restored.Graph.Cells[P(field)]);
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        var reapplied=Read(redo,restored,13);
+        Assert.True(SqlLinkedFinancialGraph.Same(forward.ExpectedGraph,reapplied.Graph));Assert.Equal(V(12d),reapplied.Graph.Cells[P(field)]);
+        Assert.Equal(V(initial),source.Graph.Cells[P(field)]);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(6d)]
+    public void CompanyKpIdentityOwnUndoAndRedoRequireTheActualDisplayedPreimageAndTheirOwnCatalogArtifact(double? initial)
+    {
+        var graph=CompanyRootQuantity(initial);var cells=graph.Graph.Cells.ToDictionary();SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P("formulas")]=V("{}");cells[P("name")]=V("Кран");cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,graph.Identity.ObjectId,"archived")]=V(false);
+        graph=graph with {Graph=new(1,cells),EstimateCells=true};
+        var row=new SqlEstimateIdentityOriginal.Row(3,2,null,null,false,V("Кран"),V("шт"),V(71L),V(initial),V(null),V("{}"),V("{}"));
+        var original=new SqlEstimateIdentityOriginal(graph.FixtureNonce,graph.Identity,[row]){EstimateCells=true};
+        var edited=new SqlEstimateIdentityOriginal(original.Nonce,original.Owner,[row with {Quantity=V(12d)}]){EstimateCells=true};
+        var session=Guid.NewGuid();var forward=SqlEstimateIdentityCommand.Create(original,"qty",[3],"12",Guid.NewGuid(),session);
+        SqlWriteReceipt Receipt(SqlEstimateIdentityCommand command)=>new(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)))
+            {GeneratedIdentity=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,71)})};
+        var undo=forward.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(forward)),Guid.NewGuid());
+        Assert.Null(undo.OwnLiteralCompanyQuantity(Receipt(undo),session,original)); // wrong active preimage, even though it was the original command's source
+        var editedGraph=WithCompanyQuantityCell(graph,P("qty"),12d);
+        SqlFinancialGraphOriginal Read(SqlEstimateIdentityCommand command,SqlEstimateIdentityOriginal parent,SqlEstimateIdentityOriginal after,
+            SqlFinancialGraphOriginal financial,int version)
+        {
+            var receipt=Receipt(command);var quantity=command.OwnLiteralCompanyQuantity(receipt,session,parent);Assert.NotNull(quantity);
+            Assert.True(command.MatchesCompanyQuantityArtifact(receipt,new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,71)}));
+            Assert.False(command.MatchesCompanyQuantityArtifact(receipt,new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,72)}));
+            var advanced=parent.AfterOwnCompanyQuantity(parent.Nonce,parent.Owner,after.Rows[3],quantity);Assert.NotNull(advanced);
+            var epoch=financial.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,version-1,1,7);
+            var page=new SqlWriteFeedPage(new(epoch,version,1,7),[new(receipt.OperationId,session,epoch,receipt.RequestFingerprint,version,[quantity.Target])]);
+            var verified=receipt.Changes.ToDictionary(d=>d.Target,d=>d.After);
+            var read=SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantity(command,parent,financial,advanced,floor,page,receipt,session,verified,_=>true,()=>true);
+            Assert.NotNull(read);return read;
+        }
+        var restored=Read(undo,edited,original,editedGraph,12);
+        Assert.True(SqlLinkedFinancialGraph.Same(graph.Graph,restored.Graph));Assert.Equal(V(initial),restored.Graph.Cells[P("qty")]);
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        var reapplied=Read(redo,original,edited,restored,13);
+        Assert.True(SqlLinkedFinancialGraph.Same(editedGraph.Graph,reapplied.Graph));Assert.Equal(V(12d),reapplied.Graph.Cells[P("qty")]);
+        Assert.Equal(V(initial),original.Rows[3].Quantity);
     }
 
     [Fact]

@@ -66,7 +66,7 @@ internal sealed class SqlEstimateIdentityOriginal
 
     internal bool MatchesOwnCompanyQuantity(string nonce,SqlSectionIdentity owner,Row native,SqlWriteAppliedChange quantity) =>
         OwnCompanyLeaf(nonce,owner,native) && quantity.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") &&
-        !quantity.Before.Equals(quantity.After) && quantity.Before.Value is (null or double) && quantity.After.Value is double &&
+        !quantity.Before.Equals(quantity.After) && quantity.Before.Value is (null or double) && quantity.After.Value is (null or double) &&
         Rows.TryGetValue(native.Id,out var prior) && prior.Quantity.Equals(quantity.Before) &&
         native.Quantity.Equals(quantity.After) && Equals(prior with { Quantity=quantity.After }, native);
 
@@ -75,7 +75,7 @@ internal sealed class SqlEstimateIdentityOriginal
     internal SqlEstimateIdentityOriginal? AfterOwnCompanySale(string nonce,SqlSectionIdentity owner,Row native,
         SqlWriteAppliedChange sale,SqlWriteValue nativeSale) =>
         OwnCompanyLeaf(nonce,owner,native) && sale.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"price") &&
-        !sale.Before.Equals(sale.After) && sale.Before.Value is (null or double) && sale.After.Value is double && nativeSale.Equals(sale.After) &&
+        !sale.Before.Equals(sale.After) && sale.Before.Value is (null or double) && sale.After.Value is (null or double) && nativeSale.Equals(sale.After) &&
         Rows.TryGetValue(native.Id,out var prior) && prior==native ? this : null;
 
     private bool OwnCompanyLeaf(string nonce,SqlSectionIdentity owner,Row native) =>

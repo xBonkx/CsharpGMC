@@ -132,34 +132,48 @@ public sealed record SqlWriteFeedPage
         ProvesMixedRootWrites(basis,session,contractId,positionId,articles,root,field,articleFirst ? 1 : 0);
 
     internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
-        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,SqlWriteReceipt root,SqlPositionNumericField field,int rootIndex)
+        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,SqlWriteReceipt root,SqlPositionNumericField field,int rootIndex) =>
+        ProvesMixedRootWrites(basis,session,contractId,articles,[(positionId,field,root)],rootIndex);
+
+    // One contiguous run of one/two independent ordinary roots and one/two
+    // different articles; every accepted intent must occupy its exact slot.
+    internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,
+        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,
+        IReadOnlyList<(long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)> roots,int rootIndex)
     {
-        if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
-            articles.Count is <1 or >2 || rootIndex<0 || rootIndex>articles.Count) return false;
-        var column=SqlPositionNumericPolicy.Column(field); var formula=SqlPositionNumericPolicy.FormulaTarget(field);
-        if (session==Guid.Empty || contractId<=0 || positionId<=0 || basis.IsPartial || MoreInWindow ||
-            HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications.Count!=articles.Count+1 ||
-            root.GeneratedIdentity is not null || root.ClientSessionId!=session ||
-            root.Changes is not [{ Target:{ Entity:SqlWriteEntity.Position } f,Before.Value:null,After.Value:null },
-                { Target:{ Entity:SqlWriteEntity.Position } q,Before.Value:null or double,After.Value:double } number] ||
-            f.Field!=formula || q.Field!=column || f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After)) return false;
+        if (articles.Count is <1 or >2 || roots.Count is <1 or >2 || articles.Count+roots.Count>3 ||
+            rootIndex<0 || rootIndex>articles.Count ||
+            session==Guid.Empty || contractId<=0 || basis.IsPartial || MoreInWindow ||
+            HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications.Count!=articles.Count+roots.Count) return false;
         bool Exact(SqlWriteNotification n,SqlWriteReceipt r,SqlWriteTarget changed) =>
             ContainsNotificationAfter(basis,n) && n.OperationId==r.OperationId && n.ClientSessionId==session &&
             n.RequestFingerprint==r.RequestFingerprint && n.Targets is [var target] && target==changed;
         for(var i=1;i<Notifications.Count;i++)
             if(Notifications[i-1].CommitVersion>=Notifications[i].CommitVersion) return false;
-        if (!Exact(Notifications[rootIndex],root,q)) return false;
-        var ids=new HashSet<Guid>{root.OperationId};
+        var ids=new HashSet<Guid>();
+        var positions=new HashSet<long>();
+        for(var i=0;i<roots.Count;i++)
+        {
+            var (positionId,field,root)=roots[i];
+            if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+                positionId<=0 || !positions.Add(positionId) || !ids.Add(root.OperationId) ||
+                root.GeneratedIdentity is not null || root.ClientSessionId!=session ||
+                root.Changes is not [{ Target:{ Entity:SqlWriteEntity.Position } f,Before.Value:null,After.Value:null },
+                    { Target:{ Entity:SqlWriteEntity.Position } q,Before.Value:null or double,After.Value:double } number] ||
+                f.Field!=SqlPositionNumericPolicy.FormulaTarget(field) || q.Field!=SqlPositionNumericPolicy.Column(field) ||
+                f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After) ||
+                !Exact(Notifications[rootIndex+i],root,q)) return false;
+        }
         var kinds=new HashSet<SqlTotalsArticle>();
         for(var i=0;i<articles.Count;i++)
         {
             var (kind,article)=articles[i];
             if (!kinds.Add(kind) || !ids.Add(article.OperationId) || !SqlTotalsArticlePolicy.IsMixedRootArticle(kind) ||
-                articles.Count>1 && kind==SqlTotalsArticle.SmrPercent ||
+                articles.Count+roots.Count>2 && kind==SqlTotalsArticle.SmrPercent ||
                 article.GeneratedIdentity is not null || article.ClientSessionId!=session ||
                 article.Changes is not [{Target:{Entity:SqlWriteEntity.Contract} p,Before.Value:null or double} amount] ||
                 p.Id!=contractId || p.Field!=SqlTotalsArticlePolicy.Column(kind) || amount.Before.Equals(amount.After) ||
-                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,amount.After) || !Exact(Notifications[i<rootIndex ? i : i+1],article,p)) return false;
+                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,amount.After) || !Exact(Notifications[i<rootIndex ? i : i+roots.Count],article,p)) return false;
         }
         return true;
     }

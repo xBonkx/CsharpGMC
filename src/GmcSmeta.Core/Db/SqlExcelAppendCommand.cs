@@ -52,11 +52,16 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         // its exact subset; only our private command/history constructors share those rows.
         blocks = Array.AsReadOnly(step is null ? submitted.Select(CopyBlock).ToArray() : submitted.ToArray());
         sectionCount = blocks.Sum(b => b.Sections.Count);
+        if(step?.ChildParents is { } multi && (multi.Length<2 || step.ChildParent is not null) ||
+            ChildOnly && (!AddsExistingRoot || ChildTargets.Length!=sectionCount || RootTargets.Length!=sectionCount ||
+                !SqlServerExcelPositionBatch.ValidExternalParents(ExternalParents!,RootTargets.Select(t=>t.Id).ToArray())))throw Stale();
         keys = SqlServerExcelAppend.ValidateInput(sourceFile, blocks, default);
         payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });
         var id = original.Identity.ContractId;
         var target = new SqlWriteTarget(SqlWriteEntity.Contract, id, "excel_append_operation");
-        var shifts=step?.ChildParent?.Shifts??[];
+        var shifts=ChildShifts??[];
+        var shiftedSections=shifts.Length==0 ? Array.Empty<long>() : RootTargets.Zip(ChildTargets)
+            .Where(pair=>pair.Second.Shifts is {Length:>0}).Select(pair=>pair.First.Id).ToArray();
         var orders=shifts.Select(shift=>new SqlWriteChange(new(SqlWriteEntity.Position,shift.Id,"order"),
             SqlWriteValue.From(step!.Removing ? shift.After : shift.Before),SqlWriteValue.From(step.Removing ? shift.Before : shift.After)));
         Intent = new(operation, owner, FixtureKind,
@@ -76,10 +81,10 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         ]).Concat(step is null ? [] : new SqlWriteScopeRequest[] {
             new(new(SqlWriteEntity.Contract,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Contract,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
-        }).Concat(shifts.Length==0 ? [] : new SqlWriteScopeRequest[]{
-            new(new(SqlWriteEntity.System,step!.ExistingSection!.Value,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
-            new(new(SqlWriteEntity.System,step.ExistingSection.Value,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)
-        }).Concat(quantityCommand?.PrepareScope(quantityCommand.Intent).Requests.AsEnumerable()??Enumerable.Empty<SqlWriteScopeRequest>()));
+        }).Concat(shiftedSections.SelectMany(section=>new SqlWriteScopeRequest[]{
+            new(new(SqlWriteEntity.System,section,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.System,section,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)
+        })).Concat(quantityCommand?.PrepareScope(quantityCommand.Intent).Requests.AsEnumerable()??Enumerable.Empty<SqlWriteScopeRequest>()));
     }
 
     private static bool Eligible(SqlSectionIdentity identity) =>

@@ -133,7 +133,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
         ContainsCode(digest,"try { _ = StrictUtf8.GetByteCount(value); }");
         ContainsCode(digest,"JsonSerializer.Serialize(stream, fields);");
         ContainsCode(Source("SqlExcelAppendCommand.Specification.cs"),
-            "spec?.ChildParent?.Shifts,restored:absent,quantity:quantityEvidence?.Edits)!=original.Digest");
+            "ChildShifts,restored:absent,quantity:quantityEvidence?.Edits)!=original.Digest");
         // The conventional and already-verified snapshot routes must both hash the
         // full existing rows for the contract whose native identity is stored.
         ContainsCode(append, """
@@ -171,6 +171,31 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Contains("combined ? apply : null",preview);
         Assert.Contains("if(combined && section is null && !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))",preview);
         Assert.Contains("sameSnapshot.Origin.Projection.Rows.Count+selection.Added.PositionCount+newSections",spec);
+    }
+
+    [Fact]
+    public void ExistingChildFamiliesUseSameNativeParentMapUntilTheSingleJournalAndTerminalProof()
+    {
+        var batch=Source("SqlServerExcelPositionBatch.cs");
+        var duplicate=Source("SqlServerExcelExistingUpdate.cs");
+        Assert.Contains("ep.system_id=r.system_id AND r.parent_idx=-1",batch);
+        Assert.Contains("ExternalParentJoin(\"JOIN\",\"p\")",batch);
+        Assert.Contains("ExternalParentJoin(\"LEFT JOIN\",\"parent\")",batch);
+        Assert.Contains("BindExternalParents(insertChildren,externalParents)",batch);
+        Assert.Contains("BindExternalParents(command,externalParents)",batch);
+        Assert.Contains("SqlServerExcelPositionBatch.ExternalParentMapSql",duplicate);
+        Assert.Contains("ep.system_id=n.system_id AND ep.parent_id=p.parent_id",duplicate);
+        var spec=Source("SqlExcelAppendCommand.Specification.cs");
+        Assert.Contains("SqlInteger.ReadInt64(rd,6)!=children[section].Id",spec);
+        Assert.Contains("RootTargets.Zip(ChildTargets)",spec);
+        Assert.Contains("SqlScopedOrderWrite.Apply(conn,tx,orderIntent,SqlWriteEntity.Position,target.Id",spec);
+        Assert.Contains("ChildTargets.Select(parent=>parent.Id).ToArray(),p.Ids[sectionCount..],RowCounts",spec);
+        var writer=spec[spec.IndexOf("private SqlWriteReceipt ApplySpecification",StringComparison.Ordinal)..];
+        Assert.Single(writer.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
+        Assert.Equal(2,writer.Split("externalParents:ExternalParents",StringSplitOptions.None).Length-1);
+        var inverse=Source("SqlServerSystemCopy.UndoProof.cs");
+        Assert.Contains("e.parent_id AND parent.system_id=e.system_id",inverse);
+        Assert.Contains("if(remove)sql+=externalChildren ? OwnChildRemovalSql",inverse);
     }
 
     [Fact]

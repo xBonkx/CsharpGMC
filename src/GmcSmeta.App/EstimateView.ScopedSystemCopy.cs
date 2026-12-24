@@ -14,7 +14,7 @@ public partial class EstimateView
         SqlSystemCopyCommand.Supports(owner) && _scopedFeedKinds?.Contains(SqlSystemCopyCommand.FixtureKind) == true &&
         ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
         row is not null && CommandSelectionCurrent([row]) && CopySourceSystem(row) is { } system &&
-        (owner.StageOf is null || system.ParentSystemId is null && Window.GetWindow(this) is MainWindow shell &&
+        (owner.StageOf is null || Window.GetWindow(this) is MainWindow shell &&
             shell.ScopedSystemCopyDestinations(_doc, this).Length != 0) &&
         SqlSystemCopyCommand.SupportsPlainSystem(snapshot, system.Source.SystemId);
 
@@ -47,7 +47,6 @@ public partial class EstimateView
             var names = _rows.Where(r => r.IsSystem).Select(r => r.Name).ToArray();
             var suggested = SqlServerSystemCopy.SuggestName(source.Name, names);
             var main = window as MainWindow;
-            if (owner.StageOf.HasValue && source.ParentSystemId is not null) return;
             var destinations = main is not null ? main.ScopedSystemCopyDestinations(_doc,this) : [];
             if (owner.StageOf.HasValue && destinations.Length == 0)
             {

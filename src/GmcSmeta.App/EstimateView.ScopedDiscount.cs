@@ -199,32 +199,32 @@ public partial class EstimateView
             DocRow? metadata = null;
             ParentTotalsRead? expenseReadback = null;
             SqlServerCostTotals.OwnedTotals? mixedFinancial = null;
-            if (checkCells && pending is null && sparse is { MixedTotals: { Original: { } mixedPrior, Opening: { } opening } source,
-                    Writes: [..,(SqlPurchasePriceKeyCommand number,var rootReceipt)] } &&
-                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(number.Kind) &&
+            if (checkCells && pending is null && sparse is { MixedTotals: { Original: { } mixedPrior, Opening: { } opening } source } &&
+                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
                 CaptureMixedArticleReceipts(sparse,mixedPrior,enabled,nonce,cursor.ProtocolEpoch,literalSession) is {} articleProofs &&
-                number.FixtureNonce==nonce && number.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
-                number.Intent.OperationId==rootReceipt.OperationId && number.Intent.RequestFingerprint==rootReceipt.RequestFingerprint &&
-                number.ProjectLiteralEstimateNumber() is { Field:SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice } leaf &&
-                leaf.ContractId==_contractId && leaf.Identity.ObjectId==mixedPrior.ObjectId && source.Document==sparse.Document.Totals &&
+                CaptureMixedRootReceipts(sparse,mixedPrior,enabled,nonce,cursor.ProtocolEpoch) is {} rootProofs &&
+                mixedPrior.ContractId==_contractId && source.Document==sparse.Document.Totals &&
                 source.Cursor.Version==requiredDisplayed!.Version && source.Cursor.IsCompletedContinuationOf(requiredDisplayed) &&
-                checkpoint.Window?.ProvesMixedRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,articleProofs.Select(p=>(p.Kind,p.Receipt)).ToArray(),rootReceipt,leaf.Field,sparse.MixedRootIndex)==true)
+                checkpoint.Window?.ProvesMixedRootWrites(requiredDisplayed,literalSession,_contractId,
+                    articleProofs.Select(p=>(p.Kind,p.Receipt)).ToArray(),rootProofs,sparse.MixedRootIndex)==true)
             {
-                // Capture the one root and its formula witness; header receipts never enter a cell reader.
-                EstimateReader.LiteralDisplayRow? row=null;
-                var verifiedCells=ReadCellOriginals(conn,tx,nonce,new(sparse.Document,sparse.Cells,[sparse.Writes[^1]]),
+                // Capture only the exact root rows and their formula witnesses in
+                // the same bounded native reader. Article receipts are handled separately.
+                var rows=new Dictionary<long,EstimateReader.LiteralDisplayRow>();
+                var verifiedCells=ReadCellOriginals(conn,tx,nonce,new(sparse.Document,sparse.Cells,sparse.Writes[^sparse.MixedRootCount..]),
                     cursor.ProtocolEpoch,ct,out var ids,out _,captureSingleNative:(native,line) =>
                     {
                         if (native.Identity.ObjectId==mixedPrior.ObjectId && native.Identity.ContractId==_contractId &&
-                            native.Identity.PositionId==leaf.PositionId) row=line;
+                            rootProofs.Any(root=>root.Position==native.Identity.PositionId && root.Field==native.Field))
+                            rows[native.Identity.PositionId]=line;
                     });
-                if (verifiedCells is not null && row is not null &&
-                    SqlServerCostTotals.TryReadMixedRoot(conn,tx,nonce,source,checkpoint,leaf.PositionId,leaf.Field,articleProofs.Select(p=>p.Kind).ToArray(),ct) is
+                if (verifiedCells is not null && rows.Count==rootProofs.Length && ids.SetEquals(rows.Keys) &&
+                    SqlServerCostTotals.TryReadMixedRoot(conn,tx,nonce,source,checkpoint,rootProofs.Select(r=>(r.Position,r.Field)).ToArray(),articleProofs.Select(p=>p.Kind).ToArray(),ct) is
                         { Original:{ } mixedArticle, Document:{ } mixedTotals } mixedRead &&
                     articleProofs.All(p=>p.Command.MatchesIndependentArticle(p.Receipt,mixedArticle)) &&
                     (articleProofs is [{Kind:SqlTotalsArticle.SmrPercent} percent] ? (sparse.HeaderOriginal ?? mixedPrior).ProjectPercentHeader(
                         sparse.Document,percent.Command.Intent.Changes,mixedArticle) : sparse.Document) is {} parentBasis &&
-                    row.WithTotals(parentBasis,ids,mixedTotals,opening.Rules,ct,saleRead) is { } mixedParent)
+                    EstimateReader.LiteralDisplayRow.WithTotals(rows.Values,parentBasis,ids,mixedTotals,opening.Rules,ct,saleRead) is { } mixedParent)
                 {
                     metadata=Workspace.ReadDocumentMetadata(conn,_contractId,ct,tx);
                     if (metadata is { Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null } &&
@@ -234,7 +234,7 @@ public partial class EstimateView
                         document=mixedParent; sparseCells=verifiedCells; mixedFinancial=mixedRead with { Parent=mixedParent };
                         var articleLabel=articleProofs.Length==2 ? "two_articles" : articleProofs[0].Kind switch
                         {SqlTotalsArticle.PnrAmount=>"pnr",SqlTotalsArticle.TransportAmount=>"transport",_=>SqlTotalsArticlePolicy.Column(articleProofs[0].Kind)};
-                        StartupTrace.Mark($"estimate_scoped_{articleLabel}_{SqlPositionNumericPolicy.Column(leaf.Field)}_sparse");
+                        StartupTrace.Mark($"estimate_scoped_{articleLabel}_{SqlPositionNumericPolicy.Column(rootProofs[0].Field)}_sparse");
                     }
                 }
             }
@@ -279,10 +279,17 @@ public partial class EstimateView
                 }
             }
             CompanyScalarSparse? companySparse=null;
-            bool companySale=pendingReadback is { Command.Adapter:SqlFinancialGraphCommand sale } &&
-                sparse?.Writes is [(var saleAdapter,var saleReceipt)] && ReferenceEquals(saleAdapter,sale) &&
-                ReferenceEquals(pendingReadback.Value.Receipt,saleReceipt) && sale.OwnLiteralCompanySale(saleReceipt,literalSession) is not null;
-            if (document is null && checkCells && (companySale || pending is null && (companyGraphs.Length==1 || identityReceipts.Length==1)) && displayedIdentity is not null &&
+            bool companySingle=pendingReadback is { HistoryOwnerCurrent:true } acceptedCompany &&
+                sparse?.Writes is [(var companyAdapter,var companyReceipt)] && ReferenceEquals(companyAdapter,acceptedCompany.Command.Adapter) &&
+                ReferenceEquals(acceptedCompany.Receipt,companyReceipt) && (companyAdapter switch
+                {
+                    SqlFinancialGraphCommand sale => sale.OwnLiteralCompanySale(companyReceipt,literalSession) is not null ||
+                        sale.OwnLiteralCompanyQuantity(companyReceipt,literalSession) is not null,
+                    SqlEstimateIdentityCommand identityCompany when displayedIdentity is not null =>
+                        identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
+                    _=>false
+                });
+            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length==1 || identityReceipts.Length==1)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
             {
@@ -291,7 +298,8 @@ public partial class EstimateView
                 if(companySparse is { } verified)
                 {
                     document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;
-                    StartupTrace.Mark(companySale ? "estimate_scoped_company_price_sparse" : "estimate_scoped_company_qty_sparse");
+                    StartupTrace.Mark(pending?.Intent.Changes.Any(c=>c.Target.Field=="price")==true ?
+                        "estimate_scoped_company_price_sparse" : "estimate_scoped_company_qty_sparse");
                 }
             }
             if (companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
@@ -466,7 +474,7 @@ public partial class EstimateView
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             long? createdPosition = null;
             var structural = pending?.Adapter is SqlEstimateIdentityCommand identity
-                ? identity.ReadReceiptValues(conn, tx, _contractId, ct)
+                ? companySparse?.StructuralReceipt ?? identity.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialComponentUnitCommand unit
                 ? unit.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate

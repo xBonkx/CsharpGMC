@@ -138,7 +138,8 @@ public partial class EstimateView
     }
 
     private sealed record CompanyScalarSparse(EstimateDocument Document,DocRow Metadata,
-        SqlEstimateIdentityOriginal Identity,ScopedFinancialBasis Financial,Guid? IdentityReceipt=null);
+        SqlEstimateIdentityOriginal Identity,ScopedFinancialBasis Financial,Guid? IdentityReceipt=null,
+        IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? StructuralReceipt=null);
 
     // The same native one-row SELECT serves the displayed position and the
     // retained complete KP identity map. Publish neither until the existing
@@ -178,11 +179,11 @@ public partial class EstimateView
             // The identity command has its own durable generated-catalog
             // receipt. Confirm that existing native readback exactly once.
             var verifiedReceipt=command is SqlEstimateIdentityCommand ownIdentity
-                ? ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:receipt) : null;
+                ? ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:receipt,companyDisplayed:before) : null;
             if(command is SqlEstimateIdentityCommand && verifiedReceipt is null) return null;
             var financial=AdvanceOwnCompanyQuantity(conn,tx,command,receipt,prior.Original,advanced,floor,page,session,token,before,verifiedReceipt,nativeSale);
             return financial is null ? null : new(document,metadata,advanced,new(cursor,financial),
-                command is SqlEstimateIdentityCommand ? receipt.OperationId : null);
+                command is SqlEstimateIdentityCommand ? receipt.OperationId : null,verifiedReceipt);
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or System.IO.InvalidDataException) { return null; } // full fallback
     }

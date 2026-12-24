@@ -141,7 +141,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly SqlWriteExpectation[] extraDependencies;
     private readonly long? estimateRootQuantity;
     private readonly bool directCompanyQuantity;
-    private bool directCompanySale { get; init; } // only the ordinary single-cell forward editor
+    private bool directCompanySale { get; init; } // ordinary single-cell editor and its own history
     private readonly bool numberedMainPrice;
     private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
     private readonly SummaryPlanClearTarget[]? summaryPlanClear;
@@ -507,7 +507,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             witnesses:Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray(),
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
-            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase) {PriceDiscountSmrMode=PriceDiscountSmrMode};
+            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase)
+            {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale};
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
     {

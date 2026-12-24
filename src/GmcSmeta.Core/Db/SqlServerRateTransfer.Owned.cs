@@ -58,7 +58,9 @@ public static partial class SqlServerRateTransfer
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         bool? PlannedPurchaseEligible = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        RetainedRatePlan? RetainedPlan = null)
+        RetainedRatePlan? RetainedPlan = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? PlanCreationForm = null)
     {
         internal bool CanKeepPurchase => PlannedPurchaseEligible == true &&
             (ProcurementId is null ? Supplier is null && RetainedPlan is null :
@@ -66,10 +68,13 @@ public static partial class SqlServerRateTransfer
              RetainedPlan is { ItemName.Length: > 0 and <= 256 } plan &&
              (Supplier is null ? plan.SupplierName is null : Supplier > 0 && plan.SupplierName is { Length: > 0 and <= 256 }));
 
+        internal bool CanCreatePurchase => CanKeepPurchase && ProcurementId is null && UpdatedAt is null && UpdatedBy is null &&
+            PlanCreationForm is ("" or "kp");
+
         internal object? Value(string field) => field switch
         {
             "work_cost" => WorkCost, "work_sell" => WorkSell, "purchase_price" => PurchasePrice,
-            "price" => Price, "formulas" => Formulas, "supplier_id" => Supplier,
+            "price" => Price, "formulas" => Formulas, "supplier_id" or "material_supplier_creation" => Supplier,
             "formula_price" or "formula_purchase_price" => SqlFormulaKeyEvidence.Read(SqlWriteValue.From(Formulas),field[8..]).Value,
             "updated_at" => UpdatedAt, "updated_by" => UpdatedBy,
             _ => throw new InvalidOperationException("Unknown rate field.")
@@ -122,6 +127,9 @@ public static partial class SqlServerRateTransfer
         AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
         """;
+    private const string PlanCreationShape="DATALENGTH(p.name) BETWEEN 2 AND 512 AND p.unit IS NOT NULL AND " +
+        "(p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=4 AND p.extra_json=N'{}'))";
+    private static string? OrdinaryCreationForm(string? form)=>form is "" or "kp"?form:null;
     private const string PlanSupplierJoin = " LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id ";
     private const string PlanNames = ",CASE WHEN DATALENGTH(pr.buy_name) BETWEEN 2 AND 512 THEN pr.buy_name END," +
         "CASE WHEN DATALENGTH(sp.name) BETWEEN 2 AND 512 THEN sp.name END";
@@ -132,6 +140,18 @@ public static partial class SqlServerRateTransfer
     internal readonly record struct ReviewedRateObjects(long Source, long Target)
     {
         internal bool Matches(long source, long target) => Source > 0 && Target > 0 && Source == source && Target == target;
+    }
+
+    // Owned price-only row reading deliberately omits directory names. A
+    // purchase preview must use the exact names already captured in its
+    // canonical native evidence; do not query the directory a second time.
+    internal static TransferData WithNativeSupplierNames(TransferData data,IEnumerable<NativeRateRow> native)
+    {
+        var rows=native.ToDictionary(r=>r.Id);
+        RateDocument Fill(RateDocument doc)=>doc with { Rows=doc.Rows.Select(row=>
+            rows.TryGetValue(row.Id,out var r) && r.Owner==doc.Id && r.Supplier==row.SupplierId && r.RetainedPlan is { } plan
+                ? row with { Supplier=plan.SupplierName??"" } : row).ToArray() };
+        return new(Fill(data.Source),Fill(data.Target),data.ProtectedPrices);
     }
 
     internal static Task<OwnedOriginal> CaptureOwnedAsync(string connectionString, string nonce,
@@ -159,12 +179,13 @@ public static partial class SqlServerRateTransfer
             WHERE c.id IN (@source,@target) AND (c.id<>@target OR ISNULL(c.locked,0)=0)
             """;
         var pairProjection=purchase?pairSql.Replace("SELECT c.id,c.object_id,c.company_id",
-            "SELECT c.id,c.object_id,c.company_id,CASE WHEN "+SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+" THEN 1 ELSE 0 END",StringComparison.Ordinal):pairSql;
+            "SELECT c.id,c.object_id,c.company_id,CASE WHEN "+SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+" THEN 1 ELSE 0 END,c.form",StringComparison.Ordinal):pairSql;
         var guardSql = (hold ? HoldRateTables(pairProjection) : pairProjection) +
             " AND " + OwnedOrdinaryRateDocumentPredicate(hold) + " ORDER BY c.id;";
         long sourceObject = 0, targetObject = 0;
         long? sourceCompany = null, targetCompany = null;
         var supplierTouchSlot=purchase;
+        string? sourceCreationForm=null,targetCreationForm=null;
         using (var guard = new SqlCommand(guardSql, conn, tx))
         {
             AddPair(guard, sourceId, targetId);
@@ -178,11 +199,13 @@ public static partial class SqlServerRateTransfer
                 {
                     sourceObject = SqlInteger.ReadInt64(reader, 1);
                     sourceCompany = company;
+                    if(purchase && company is null && !reader.IsDBNull(4)) sourceCreationForm=OrdinaryCreationForm(reader.GetString(4));
                 }
                 else
                 {
                     targetObject = SqlInteger.ReadInt64(reader, 1);
                     targetCompany = company;
+                    if(purchase && company is null && !reader.IsDBNull(4)) targetCreationForm=OrdinaryCreationForm(reader.GetString(4));
                 }
             }
         }
@@ -194,7 +217,7 @@ public static partial class SqlServerRateTransfer
         var nativeSql = $"""
             SELECT TOP (@limit) sy.contract_id,p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,
                 p.formulas,pr.id,pr.supplier_id,pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src,
-                CONVERT(bit,{purchaseEvidence}){(purchase ? PlanNames : "")}
+                CONVERT(bit,{purchaseEvidence}){(purchase ? PlanNames+", CASE WHEN "+PlanCreationShape+" THEN 1 ELSE 0 END" : "")}
             FROM dbo.systems sy JOIN dbo.positions p ON p.system_id=sy.id
             LEFT JOIN dbo.procurement pr ON pr.position_id=p.id {(purchase ? PlanSupplierJoin : "")}
             WHERE sy.contract_id IN (@source,@target) ORDER BY sy.contract_id,p.id
@@ -213,14 +236,17 @@ public static partial class SqlServerRateTransfer
                 long? Id(int i) => r.IsDBNull(i) ? null : SqlInteger.ReadInt64(r, i);
                 string? Text(int i) => r.IsDBNull(i) ? null : r.GetString(i);
                 var eligible = r.IsDBNull(14) ? (bool?)null : SqlFlag.Read(r,14);
-                rows.Add(new(SqlInteger.ReadInt32(r, 0), SqlInteger.ReadInt64(r, 1), Number(2), Number(3), Number(4), Number(5),
+                var owner=SqlInteger.ReadInt32(r,0);
+                var creationForm=purchase && SqlFlag.Read(r,17)?owner==sourceId?sourceCreationForm:targetCreationForm:null;
+                rows.Add(new(owner, SqlInteger.ReadInt64(r, 1), Number(2), Number(3), Number(4), Number(5),
                     Text(6), Id(7), Id(8), r.IsDBNull(9) ? null : r.GetDateTime(9), Text(10), SqlInteger.ReadInt64(r, 11), Id(12), Id(13),
-                    eligible, ReadRetainedPlan(r,15,eligible == true,Id(7))));
+                    eligible, ReadRetainedPlan(r,15,eligible == true,Id(7)),creationForm));
             }
         }
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)
             throw new SqlWriteDependencyException("Перенос требует полный набор строк и однозначную запись поставщика для каждой строки.");
         var preview = ReadTransfer(conn, tx, sourceId, targetId, materials, 32, token, hold, ownedSinglePrice: true);
+        if(purchase) preview=WithNativeSupplierNames(preview,rows);
         return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject, sourceCompany, targetCompany, owners,supplierTouchSlot);
     }
 }

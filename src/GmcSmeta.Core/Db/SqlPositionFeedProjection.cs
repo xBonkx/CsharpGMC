@@ -118,7 +118,7 @@ internal static class SqlPositionFeedProjection
     {
         internal IReadOnlyList<SqlNoteWriteBaseline> AdditionalText { get; init; } = [];
         internal int ProjectedRows { get; init; }
-        internal EstimateReader.LiteralDisplayRow? LiteralDisplay { get; init; }
+        internal IReadOnlyDictionary<long,EstimateReader.LiteralDisplayRow>? LiteralDisplays { get; init; }
     }
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
@@ -129,12 +129,12 @@ internal static class SqlPositionFeedProjection
         var numbers = new List<SqlPurchasePriceOriginal>();
         var additionalText = new List<SqlNoteWriteBaseline>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
-        EstimateReader.LiteralDisplayRow? display = null;
+        var displays=literalDisplay ? new Dictionary<long,EstimateReader.LiteralDisplayRow>() : null;
         int projectedRows = 0;
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
             targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token,
             schema32Fixture, includeEstimateFields, includeCostNote, manualAreaIds, ownedRoots, literalDisplay);
-        return new(notes.AsReadOnly(), numbers.AsReadOnly()) { AdditionalText = additionalText.AsReadOnly(), LiteralDisplay = display, ProjectedRows = projectedRows };
+        return new(notes.AsReadOnly(), numbers.AsReadOnly()) { AdditionalText = additionalText.AsReadOnly(), LiteralDisplays = displays, ProjectedRows = projectedRows };
 
         bool Project(SqlDataReader reader, long contract, long position)
         {
@@ -148,7 +148,7 @@ internal static class SqlPositionFeedProjection
             {
                 textBudget.Charge(reader,21); textBudget.Charge(reader,25);
                 textBudget.Charge(reader,26); textBudget.Charge(reader,27);
-                display = new(reader,contract,position,tx);
+                displays!.Add(position,new(reader,contract,position,tx));
             }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             if ((fields & SqlPositionFeedFields.Note) != 0) notes.Add(identity);

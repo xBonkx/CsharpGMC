@@ -171,13 +171,14 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private SqlWriteAppliedChange? OwnLiteralCompanyScalar(SqlWriteReceipt receipt,Guid session,long id,string field)
     {
-        if (inverse || session == Guid.Empty || Intent.ClientSessionId != session || receipt.ClientSessionId != session ||
+        if (session == Guid.Empty || Intent.ClientSessionId != session || receipt.ClientSessionId != session ||
             receipt.OperationId != Intent.OperationId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
             receipt.GeneratedIdentity is not null || Intent.AtomicGroupId is not null ||
             receipt.Changes is not [var formula,var value] || Intent.Changes.Count != 2 ||
             formula.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") || !formula.Before.Equals(formula.After) ||
             !NoFormula(formula.After,field) || value.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,field) ||
-            value.Before.Equals(value.After) || value.Before.Value is not (null or double) || value.After.Value is not double) return null;
+            value.Before.Equals(value.After) || value.Before.Value is not (null or double) ||
+            value.After.Value is not double && !(inverse && value.After.Value is null)) return null;
         return value;
 
         static bool NoFormula(SqlWriteValue map,string field)

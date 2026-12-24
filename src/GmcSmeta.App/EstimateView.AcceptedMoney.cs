@@ -371,16 +371,31 @@ public partial class EstimateView
             }
             // The cost-tab quantity handoff remains quantity-only. Warm Totals
             // also accepts the existing independent client-sale root image.
-            (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? RootSource(bool allowSale=false) =>
-                tab.Mode=="estimate" && tab.StandaloneCurrent is null && burst.Document.RoundRows==true &&
-                burst.Accepted is [{Field:"qty" or "price",PricePreview:not null} input] &&
-                (input.Field=="qty" || allowSale) && !input.Completion.IsCompleted &&
-                input.Command.Adapter is SqlPurchasePriceKeyCommand number && number.ProjectLiteralEstimateNumber() is {} edit &&
-                SqlPositionNumericPolicy.Column(edit.Field)==input.Field &&
-                edit.PositionId==input.Id && delta.Positions.Count==1 && delta.Positions.TryGetValue((int)input.Id,out var pair) &&
-                tab.Row is EditableEstimateRow source && source.Id==input.Id && source.Source==pair.Before &&
-                HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) && _scopedCells is {} kp &&
-                CanProjectIndependentLeaf(source.Source,input.Field,kp) ? (input,source,kp) : null;
+            ((ScopedCellInput Input,EditableEstimateRow Source)[] Roots,ScopedCells Cells)? RootSources(bool allowSale,int max=1)
+            {
+                if (tab.Mode!="estimate" || tab.StandaloneCurrent is not null || burst.Document.RoundRows!=true ||
+                    burst.Accepted.Count<1 || burst.Accepted.Count>max || burst.Accepted[0].Completion.IsCompleted ||
+                    delta.Positions.Count!=burst.Accepted.Count || _scopedCells is not {} kp ||
+                    burst.Accepted.Select(a=>a.Id).Distinct().Count()!=burst.Accepted.Count) return null;
+                var roots=new (ScopedCellInput Input,EditableEstimateRow Source)[burst.Accepted.Count];
+                for(var i=0;i<roots.Length;i++)
+                {
+                    var input=burst.Accepted[i];
+                    if (input.Field is not ("qty" or "price") || input.Field!=burst.Accepted[0].Field ||
+                        input.Field=="price" && !allowSale || input.PricePreview is null ||
+                        input.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} edit ||
+                        SqlPositionNumericPolicy.Column(edit.Field)!=input.Field || edit.PositionId!=input.Id ||
+                        !delta.Positions.TryGetValue(input.Id,out var pair) ||
+                        (i==roots.Length-1 ? tab.Row as EditableEstimateRow : RowViewIndex.MountedPosition((int)input.Id)) is not {} source ||
+                        source.Source!=pair.Before || source.Id!=input.Id ||
+                        !HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) ||
+                        !CanProjectIndependentLeaf(source.Source,input.Field,kp)) return null;
+                    roots[i]=(input,source);
+                }
+                return (roots,kp);
+            }
+            (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? RootSource() =>
+                RootSources(false) is {} source ? (source.Roots[0].Input,source.Roots[0].Source,source.Cells) : null;
 
             var adopted=burst.AdoptedPrefix;
             var rootPrefix=burst.ArticleAfterRoot;
@@ -394,7 +409,7 @@ public partial class EstimateView
                         row.Source != old || row.PreviewPurchaseText != row.PurchaseText) return;
                     // The retained original КП editor still paints precisely A. Only B
                     // and the combined header need borrowing on the trip back.
-                    if (rootPrefix is not null && ReferenceEquals(row,rootPrefix.Source) && RootPaint(rootPrefix.Input,row,next)) continue;
+                    if (rootPrefix is not null && rootPrefix.Roots.Any(r=>ReferenceEquals(row,r.Source) && RootPaint(r.Input,row,next))) continue;
                     if (row.PreviewPriceText != row.DisplayPriceText) return;
                     if (adopted is not null && ReferenceEquals(row,adopted.Source) && adopted.First.Id==old.Id &&
                         row.PreviewQtyText==EstimateVisualPolicy.Quantity(next.Qty) && row.DisplayAmount==next.Amount) continue;
@@ -584,7 +599,7 @@ public partial class EstimateView
                             Same(_totalsFeedObserved) && Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() &&
                             row.Source==exact.Before && RootPaint(root,row,exact.After) &&
                             ReferenceEquals(mixedGrid,TotalsGrid) && ReferenceEquals(items,mixedGrid.ItemsSource);
-                        tab.InputPrefix=new WarmTotalsRoot(root,row,delta,mixedRead,mixedPaint,kp,Basis,
+                        tab.InputPrefix=new WarmTotalsRoot([(root,row)],delta,mixedRead,mixedPaint,kp,Basis,
                             ()=>Current() && Basis() && TotalsCurrent() && visit==_totalsFeedVisit);
                         SyncTotalsEditAvailability();
                     }
@@ -603,7 +618,7 @@ public partial class EstimateView
                         return;
                     }
                 }
-                var ownFinancial = mode=="totals" && TotalsCurrent() && RootSource(allowSale:true) is not null
+                var ownFinancial = mode=="totals" && TotalsCurrent() && RootSources(true,2) is not null
                     ? _totalsPublishedRead?.MixedFinancial : null;
                 var prior = ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
@@ -692,16 +707,16 @@ public partial class EstimateView
                 {
                     var projection=delta.TotalsView(original,totals);
                     painted=PaintWarmTotals(original,projection,static () => true);
-                    if (painted && RootSource(allowSale:true) is {} warm && burst.Document.RoundRows==true && _doc.CompanyId is null &&
+                    if (painted && RootSources(true,2) is {} warm && burst.Document.RoundRows==true && _doc.CompanyId is null &&
                         _totalsPublishedRead is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{Locked.Value:false,StageGroup:false,LegalOwner:null} native} read &&
                         ReferenceEquals(financial.Cursor,read.Cursor) && native.ObjectId==_objectId &&
                         ReferenceEquals(native,_scopedTotalsGridOriginal) && _scopedFeedKinds is {} nativeKinds && read.EnabledKinds.SetEquals(nativeKinds) &&
-                        read.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) && financial.MatchesMixedRoot(warm.Source.Source) &&
+                        read.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) && warm.Roots.All(r=>financial.MatchesMixedRoot(r.Source.Source)) &&
                         ReferenceEquals(ownFinancial,financial) && ReferenceEquals(source,financial.Summary) && ReferenceEquals(_scopedIdentityCursor,burst.Cursor) &&
                         _scopedEstimateIdentity is {EstimateCells:true} tree && tree.Owner==_scopedStructureIdentity &&
                         tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
                         TotalsGrid is {} totalsGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(original) &&
-                        delta.Positions.TryGetValue(warm.Input.Id,out var rootImage) && RootPaint(warm.Input,warm.Source,rootImage.After) &&
+                        warm.Roots.All(r=>delta.Positions.TryGetValue(r.Input.Id,out var rootImage) && RootPaint(r.Input,r.Source,rootImage.After)) &&
                         SqlTotalsArticlePolicy.Articles.Any(a=>AcceptedMoneyImage.MatchesMixedMode(delta.Document,native,a) &&
                             PlainTotalsCell(SqlTotalsArticlePolicy.Column(a)) is {} cell &&
                             projection.MatchesShownArticle(cell.Key,cell.Column,native.Value(a))) &&
@@ -715,9 +730,10 @@ public partial class EstimateView
                             ReferenceEquals(warm.Cells,_scopedCells) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
                             ReferenceEquals(burst.Document,_estimate) && _totalsRevision==_serverRevision &&
                             Same(_totalsFeedObserved) && Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() &&
-                            warm.Source.Source==rootImage.Before && RootPaint(warm.Input,warm.Source,rootImage.After) &&
+                            warm.Roots.All(r=>delta.Positions.TryGetValue(r.Input.Id,out var pair) && r.Source.Source==pair.Before &&
+                                RootPaint(r.Input,r.Source,pair.After)) &&
                             ReferenceEquals(totalsGrid,TotalsGrid) && ReferenceEquals(items,totalsGrid.ItemsSource);
-                        tab.InputPrefix=new WarmTotalsRoot(warm.Input,warm.Source,verifiedRoot,read,projection,warm.Cells,Basis,
+                        tab.InputPrefix=new WarmTotalsRoot(warm.Roots,verifiedRoot,read,projection,warm.Cells,Basis,
                             ()=>Current() && Basis() && TotalsCurrent() && visit==_totalsFeedVisit);
                         SyncTotalsEditAvailability();
                     }

@@ -111,7 +111,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
             if (difference is not { Kind: ExcelExistingChangeKind.Changed, SafeToApply: true, SafeForBulk: true,
                     CanConfirmLegacySource: false, Existing: { IsImported: true, HasChildren: false,
                         HasDependencies: false, HasSignedAct: false, AreaMember: false, ParentId: null } old } ||
-                old.Id==appendSelection?.ChildParent?.Id ||
+                appendSelection?.ParentTargets.Any(parent=>parent.Id==old.Id)==true ||
                 source.ParentOrdinal is not null || source.ParentName.Length != 0 || old.ParentName.Length != 0 ||
                 (source.StableId is not null && source.StableId != old.Id) ||
                 source.SectionPath != old.SectionPath || source.Unit != old.Unit ||

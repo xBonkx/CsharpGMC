@@ -2,7 +2,7 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [A1202–A1207](docs/S1_ACCEPT_A1000.md#s01-accept-a1202): qty+child-only, pos КС readback reuse, три порядка mixed 3 edits, перенос цены со сменой supplier, cross-object subsection copy, company sale sparse. Release 0 ошибок; Core.Tests 1484/1496, 12 прежних сбоев. Открытая очередь №01–15; приёмка отдельно, без выпуска.
+24.12.2026 · [A1208–A1213](docs/S1_ACCEPT_A1000.md#s01-accept-a1208): multi-parent child import, linked DS PNR readback, 2 roots→article, transfer procurement creation, stage subsection copy, company qty/sale sparse own Undo/Redo. Release 0 ошибок; Core.Tests 1557/1569, 12 прежних сбоев. Открытая очередь №01–15; приёмка отдельно, без выпуска.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

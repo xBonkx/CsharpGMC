@@ -71,8 +71,10 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     // native intents into one immutable header; never seed B from A's formatted tile.
     internal AcceptedMoneyImage? WithMixedArticles(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWritePreparedCommand> inputs)
     {
-        if (HasArticles || Positions.Count!=1 || Changes is not [{Target.Field:"qty" or "price"}] ||
-            inputs.Count is <1 or >2 || !HasMixedRootProof(native)) return null;
+        if (HasArticles || Positions.Count is <1 or >2 || Changes.Length!=Positions.Count ||
+            Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!=Changes[0].Target.Field ||
+                c.Target.Field is not ("qty" or "price")) || Changes.Select(c=>c.Target.Id).Distinct().Count()!=Positions.Count ||
+            inputs.Count is <1 or >2 || inputs.Count+Positions.Count>3 || !HasMixedRootProof(native)) return null;
         var kinds=new HashSet<SqlTotalsArticle>();
         var changes=new List<SqlWriteChange>(inputs.Count);
         foreach (var input in inputs)
@@ -82,7 +84,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
                 !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) ||
                 !article.CanPrecedeArticle(kind,native,input.Intent.ClientSessionId,mixedRoot:true) ||
                 !MatchesMixedMode(Document,native,kind) || !kinds.Add(kind) ||
-                inputs.Count>1 && kind==SqlTotalsArticle.SmrPercent ||
+                inputs.Count+Positions.Count>2 && kind==SqlTotalsArticle.SmrPercent ||
                 change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired)) return null;
             changes.Add(change);
         }

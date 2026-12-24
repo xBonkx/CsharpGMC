@@ -339,11 +339,11 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
-        long contract, CancellationToken token, SqlWriteReceipt? companyLiteralReceipt = null)
+        long contract, CancellationToken token, SqlWriteReceipt? companyLiteralReceipt = null,SqlEstimateIdentityOriginal? companyDisplayed=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (contract != original.Owner.ContractId || companyLiteralReceipt is not null &&
-            OwnLiteralCompanyQuantity(companyLiteralReceipt,companyLiteralReceipt.ClientSessionId,original) is null) return null;
+            OwnLiteralCompanyQuantity(companyLiteralReceipt,companyLiteralReceipt.ClientSessionId,companyDisplayed ?? original) is null) return null;
         try
         {
             if (resize is not null)

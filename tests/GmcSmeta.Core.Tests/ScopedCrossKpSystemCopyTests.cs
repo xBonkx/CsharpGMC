@@ -81,7 +81,7 @@ public sealed class ScopedCrossKpSystemCopyTests
         Assert.Equal(added,Assert.Single(undo.MappedSections(map)));
         Assert.Equal(50L,undo.Intent.Changes.Single().Target.Id);
         Assert.Throws<SqlWriteDependencyException>(()=>Copy(source with {Owner=source.Owner with {StageOf=40,ParentKind="kp"},
-            Allocations=new string('D',64)}));
+            Allocations=null}));
         Assert.Throws<SqlWriteDependencyException>(()=>Copy(source with {Destination=Target with {Identity=Owner(50) with {ObjectId=22}},
             CrossObjects=new(44,21,50,23)}));
 

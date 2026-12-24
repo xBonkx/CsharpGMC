@@ -52,7 +52,7 @@ public partial class EstimateView
         ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
         ReferenceEquals(read,_totalsPublishedRead) && read.Totals.SameTotals(_totalsShownData) &&
         (batch.Count == burst.Accepted.Count || ReferenceEquals(read,burst.MixedArticleRead) &&
-            burst.Accepted.Count==batch.Count+1 && IsMixedArticleBatch(burst,batch)) && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
+            IsMixedArticleBatch(burst,batch)) && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
 
     private bool OwnsMixedArticlePublication(ScopedCellBurst burst, SqlServerCostTotals.OwnedTotals read) =>
         ReferenceEquals(read,burst.TotalsBasis) && ReferenceEquals(read,_totalsPublishedRead) &&
@@ -74,8 +74,9 @@ public partial class EstimateView
     // order even when the sole literal root was entered between the headers.
     private static bool IsMixedArticleBatch(ScopedCellBurst burst,IReadOnlyList<TotalsBatchCell> batch) =>
         batch.Count is (1 or 2) && burst.Accepted.Count(a=>a.Command.Adapter is SqlTotalsArticleCommand)==batch.Count &&
-        (burst.Accepted.Count==batch.Count || burst.Accepted.Count==batch.Count+1 && burst.MixedArticleRead is not null &&
-            burst.Accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==1) &&
+        (burst.Accepted.Count==batch.Count || burst.Accepted.Count<=3 && burst.MixedArticleRead is not null &&
+            burst.Accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==burst.Accepted.Count-batch.Count &&
+            (burst.Accepted.Count==batch.Count+1 || batch.Count==1 && burst.ArticleAfterRoot is {Count:2})) &&
         batch.All(c=>(c.Outcome is null or PendingCellOutcome.Confirmed) &&
             SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(c.Row.Key,c.Column),out var kind) &&
             (batch.Count==1 || kind!=SqlTotalsArticle.SmrPercent)) &&
@@ -222,7 +223,7 @@ public partial class EstimateView
                 burst.Accepted.Any(a=>a.Field==field) || previous is not null ||
                 firstRoot is null && !ScopedInputLaneAllows(burst,prepared) ||
                 (root.Image.HasArticles ? root.Image.WithFollowingMixedArticle(transport.Original,prepared) :
-                    root.Image.WithMixedArticles(transport.Original,[..burst.Accepted.Skip(1).Select(a=>a.Command),prepared])) is not {} image) return false;
+                    root.Image.WithMixedArticles(transport.Original,[..burst.Accepted.Skip(root.Count).Select(a=>a.Command),prepared])) is not {} image) return false;
             combined=image;
         }
         else if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;

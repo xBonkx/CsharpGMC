@@ -223,7 +223,9 @@ internal sealed class SystemCopyDialog : Window
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 3 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         var ok = new Button { Content = "Копировать", TabIndex = 2 };
-        if (from?.IsStage == true) hint.Text = "Выберите обычное КП. Копия не изменит распределение исходного этапа.";
+        if (from?.IsStage == true) hint.Text = sourceIsSubsection
+            ? "Выберите обычное КП. Подраздел станет отдельной системой; распределение исходного этапа не изменится."
+            : "Выберите обычное КП. Копия не изменит распределение исходного этапа.";
         WorkspaceWindowUi.StyleButton(cancel);
         WorkspaceWindowUi.StyleButton(ok, primary: true);
         CancellationTokenSource? checking = null;

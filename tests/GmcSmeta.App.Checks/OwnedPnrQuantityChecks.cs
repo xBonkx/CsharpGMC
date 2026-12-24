@@ -19,7 +19,7 @@ namespace GmcSmeta.App.Checks;
 // Hold only the first physical writer; no fabricated native originals, ACK, cursor or screen data.
 internal static class OwnedPnrQuantityChecks
 {
-    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,string mode = "sum",bool footerPercent = false,bool triple = false,int tripleRootIndex=0)
+    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,string mode = "sum",bool footerPercent = false,bool triple = false,int tripleRootIndex=0,bool twoRoots=false)
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(path));
         string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
@@ -39,11 +39,11 @@ internal static class OwnedPnrQuantityChecks
         Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
         Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
         var old=EstimateUiSettings.CheckProfileDirectory;
-        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode,footerPercent,triple,tripleRootIndex)); }
+        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode,footerPercent,triple,tripleRootIndex,twoRoots)); }
         finally { EstimateUiSettings.CheckProfileDirectory=old; }
     }
 
-    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,string mode,bool footerPercent,bool triple,int tripleRootIndex)
+    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,string mode,bool footerPercent,bool triple,int tripleRootIndex,bool twoRoots)
     {
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         object? Field(string key)=>typeof(EstimateView).GetField(key,priv)!.GetValue(page);
@@ -55,7 +55,8 @@ internal static class OwnedPnrQuantityChecks
         var kind=expenseKind ?? (footerPercent ? SqlTotalsArticle.SmrPercent : smr ? SqlTotalsArticle.SmrAmount : transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
         var articleField=SqlTotalsArticlePolicy.Column(kind);
         Check(!triple || tripleRootIndex is >=0 and <=2 && reverse==(tripleRootIndex==0) && mode=="sum" && kind==SqlTotalsArticle.PnrAmount,"invalid triple fixture");
-        var expectedCount=triple ? 3 : 2; var secondArticle=triple ? 7m : 0m;
+        Check(!twoRoots || reverse && !triple && mode=="sum" && kind==SqlTotalsArticle.PnrAmount,"invalid two-root fixture");
+        var expectedCount=triple || twoRoots ? 3 : 2; var secondArticle=triple ? 7m : 0m;
         var percent=mode=="percent"; var derived=mode!="sum";
         Check(SqlTotalsArticlePolicy.AllowsMixedRootMode(kind,mode),"invalid mode and article");
         var rowKey=expense ? SqlTotalsArticlePolicy.ExpenseLine(kind) ?? throw new InvalidOperationException("Not a direct expense") :
@@ -63,7 +64,7 @@ internal static class OwnedPnrQuantityChecks
         var column=expense ? "cost" : "sell";
         decimal baseSmr=mode switch {"percent"=>8750m,"pos"=>2.5m,"systems"=>12.34m,_=>0m};
         decimal rootSmr=mode switch {"percent"=>8753.5m,"pos" when !sale=>5m,_=>baseSmr};
-        decimal baseSale=87500m+baseSmr, rootSale=87535m+rootSmr;
+        decimal baseSale=87500m+baseSmr, rootSale=87535m+rootSmr+(twoRoots ? 35m : 0m);
         decimal articleSmr=footerPercent ? 11375m : baseSmr, mixedSmr=footerPercent ? 11379.55m : rootSmr;
         decimal articleSale=footerPercent ? 87500m+articleSmr : baseSale+(expense ? 0m : 13m);
         decimal mixedSale=footerPercent ? 87535m+mixedSmr : rootSale+(expense ? 0m : 13m);
@@ -72,13 +73,15 @@ internal static class OwnedPnrQuantityChecks
         var panel=(EstimateTotalsPanel)Control<Border>("TotalsPanel").Child; var tg=panel.TotalsGrid;
         var read=Field("_totalsPublishedRead") as SqlServerCostTotals.OwnedTotals;
         var doc=(EstimateDocument)Field("_estimate")!;
-        var target=doc.PositionsInOrder.Single(r=>r.Name=="Row 1"); // not a row number in the rendered table
+        var target=doc.PositionsInOrder.Single(r=>r.Name=="Row 1");
+        var secondTarget=twoRoots ? doc.PositionsInOrder.Single(r=>r.Name=="Row 2") : null; // not a row number in the rendered table
         Check(doc.PositionsInOrder.Count==2500 && doc.RoundRows==true && !doc.Locked && doc.SmrMode==mode &&
             (!percent || doc.SmrPercent==10m) && doc.Totals.Total==baseSale && doc.Totals.Pnr==0m && doc.Totals.Transport==0m &&
             doc.Totals.Smr==baseSmr && target.Qty==2m && target.Price==17.5m,
             "fixture is not exact 2500 ordinary rows and expected mixed header");
         Check(read?.Opening?.Nonce==nonce && read.MixedFinancial is {HasExactClientBasis:true} f &&
-            ReferenceEquals(f.Cursor,read.Cursor) && f.MatchesMixedRoot(target), "production cold opening has no exact client basis for B");
+            ReferenceEquals(f.Cursor,read.Cursor) && f.MatchesMixedRoot(target) &&
+            (!twoRoots || secondTarget is {Qty:2m,Price:17.5m} && f.MatchesMixedRoot(secondTarget)), "production cold opening has no exact client basis for B");
         // This fixture root has no purchase/work cost; changing its quantity or
         // sale cannot change the expense tile. Only the selected expense article can.
         if(expense) Check(read!.Opening!.Data.Rows.Single(r=>r.Id==target.Id) is
@@ -104,6 +107,7 @@ internal static class OwnedPnrQuantityChecks
         typeof(EstimateView).GetField("_scopedQueue",priv)!.SetValue(page,fifo);
         DataGridColumn Col(DataGrid g,string name)=>g.Columns.Single(c=>c.SortMemberPath==name);
         EditableEstimateRow Row()=>grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Source.Id==target.Id && !r.IsSystem);
+        EditableEstimateRow Row2()=>grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Source.Id==secondTarget!.Id && !r.IsSystem);
         void Edit(DataGrid g,object row,string field,string value)
         {
             var editor=ScopedEnterHarness.Begin(g,row,Col(g,field)) ?? throw new Exception("Unavailable native editor: "+field);
@@ -116,7 +120,8 @@ internal static class OwnedPnrQuantityChecks
                 percent ? footerPercent && client!=0m ? client : 10m : total==rootSale+(expense ? 0m : client) ? rootSmr : baseSmr)) &&
             Shown(Control<TextBlock>("TotalText").Text,total+second);
         decimal RootValue()=>sale ? Row().Source.Price : Row().Source.Qty;
-        void Native(double client,double root,Guid? operation=null,bool cleared=false,double second=0)
+        decimal Root2Value()=>sale ? Row2().Source.Price : Row2().Source.Qty;
+        void Native(double client,double root,Guid? operation=null,bool cleared=false,double second=0,double? secondRoot=null)
         {
             using var connection=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=connection.BeginTransaction(System.Data.IsolationLevel.Snapshot);
@@ -142,6 +147,14 @@ internal static class OwnedPnrQuantityChecks
                     rows.GetString(nativeColumns.Length+2)==mode &&
                     (mode!="pos" || rows.GetDouble(nativeColumns.Length+3)==1.25d) &&
                     (mode!="systems" || rows.GetDouble(nativeColumns.Length+4)==12.34d) && !rows.Read(),"native readback");
+            }
+            if(twoRoots)
+            {
+                using var secondPosition=new SqlCommand("SELECT qty,price FROM dbo.positions WHERE id=@id",connection,tx);
+                secondPosition.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=secondTarget!.Id;
+                using var secondRead=secondPosition.ExecuteReader();
+                Check(secondRead.Read() && secondRead.GetDouble(0)==(sale ? 2 : secondRoot ?? initial) &&
+                    secondRead.GetDouble(1)==(sale ? secondRoot ?? initial : 17.5) && !secondRead.Read(),"second root native readback");
             }
             if (operation is Guid op)
             {
@@ -182,7 +195,12 @@ internal static class OwnedPnrQuantityChecks
             if(reverse)
             {
                 Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
-                EditRoot(); Wait(()=>commands.Count==1 && Footer(0,rootSale),"root A not painted");
+                EditRoot(); Wait(()=>commands.Count==1 && Footer(0,rootSale-(twoRoots ? 35m : 0m)),"root A not painted");
+                if(twoRoots)
+                {
+                    Edit(grid,Row2(),field,next.ToString(CultureInfo.InvariantCulture));
+                    Wait(()=>Row2().DisplayAmount==70 && Footer(0,rootSale),"independent root B must paint before A ACK");
+                }
                 if(footerPercent) EditArticle();
                 else
                 {
@@ -220,7 +238,7 @@ internal static class OwnedPnrQuantityChecks
                     Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
                 }
             }
-            Wait(()=>Row().DisplayAmount==70 && Footer(13,mixedSale,secondArticle),"B and combined figures must paint before first SQL ACK");
+            Wait(()=>Row().DisplayAmount==70 && (!twoRoots || Row2().DisplayAmount==70) && Footer(13,mixedSale,secondArticle),"B and combined figures must paint before first SQL ACK");
             Check(commands.Count==1 && results.IsEmpty && History()==0,"B escaped FIFO or premature own Undo"); Native(0,initial);
             if(!refuse)
             {
@@ -239,6 +257,24 @@ internal static class OwnedPnrQuantityChecks
                 gate.SetResult(true);
                 Wait(()=>!results.IsEmpty && Field("_scopedWritePending") is false,"real CAS refusal");
                 var rejected=results.Last(); var ledger=((CellEditRecoveryLedger)Field("_cellRecovery")!).Snapshot();
+                if(twoRoots)
+                {
+                    var prefix=results.ToArray(); var writes=commands.ToArray();
+                    Check(prefix.Length==3 && prefix.Take(2).All(r=>r.State==SqlWriteExecutionState.ConfirmedApplied &&
+                            r.Receipt?.ClientSessionId==session) && rejected.State==SqlWriteExecutionState.Rejected && rejected.Conflict is not null &&
+                        ledger.Any(f=>!f.UnknownCommit && f.Edit.Field==articleField && f.Edit.Input==articleInput) &&
+                        !Footer(13,mixedSale),"peer article must preserve both confirmed roots");
+                    Native(5,next,secondRoot:next);
+                    for(var i=1;i>=0;i--)
+                    {
+                        var own=((SqlPurchasePriceKeyCommand)writes[i].Adapter).CreateInverse(session,prefix[i],Guid.NewGuid());
+                        Check(SqlWriteExecutor.Execute(cs,own.Intent,own).State==SqlWriteExecutionState.ConfirmedApplied,"confirmed root own inverse");
+                    }
+                    Native(5,initial);
+                    var peerUndo=peer.CreateInverse(other,won,Guid.NewGuid());
+                    Check(SqlWriteExecutor.Execute(cs,peerUndo.Intent,peerUndo).State==SqlWriteExecutionState.ConfirmedApplied,"peer own inverse");
+                    Native(0,initial); return;
+                }
                 if(triple)
                 {
                     var prefix=results.ToArray(); var writes=commands.ToArray();
@@ -311,12 +347,14 @@ internal static class OwnedPnrQuantityChecks
             gate.SetResult(true);
             Wait(()=>results.Count==expectedCount && Field("_saveAwaitingReadback") is false && History()==expectedCount && undo.IsEnabled,"mixed durable readback and history");
             var entries=commands.ToArray(); var ack=results.ToArray();
-            Check(entries.Select(e=>e.Intent.Changes.Single(c=>!c.Expected.Equals(c.Desired)).Target.Field).SequenceEqual(triple ? (tripleRootIndex switch {0=>new[]{field,articleField,"transport_amount"},1=>new[]{articleField,field,"transport_amount"},_=>new[]{articleField,"transport_amount",field}}) : reverse ? new[]{field,articleField} : new[]{articleField,field}) &&
+            Check(entries.Select(e=>e.Intent.Changes.Single(c=>!c.Expected.Equals(c.Desired)).Target.Field).SequenceEqual(twoRoots ? new[]{field,field,articleField} : triple ? (tripleRootIndex switch {0=>new[]{field,articleField,"transport_amount"},1=>new[]{articleField,field,"transport_amount"},_=>new[]{articleField,"transport_amount",field}}) : reverse ? new[]{field,articleField} : new[]{articleField,field}) &&
                 entries.Zip(ack).All(pair=>SqlWriteReceipt.IsConfirmed(session,pair.First.Intent,pair.Second)) &&
                 entries.Select(e=>e.Intent.OperationId).Distinct().Count()==expectedCount &&
                 entries.Select(e=>e.Intent.OperationId).SequenceEqual(ack.Select(r=>r.Receipt!.OperationId)) &&
-                Footer(13,mixedSale,secondArticle) && RootValue()==(decimal)next,"terminal FIFO proof or screen differs from preview");
-            Native(13,next,cleared:clearExpense,second:(double)secondArticle);
+                Footer(13,mixedSale,secondArticle) && RootValue()==(decimal)next &&
+                (!twoRoots || Root2Value()==(decimal)next && entries[0].Intent.Changes[0].Target.Id==target.Id &&
+                    entries[1].Intent.Changes[0].Target.Id==secondTarget!.Id),"terminal FIFO proof or screen differs from preview");
+            Native(13,next,cleared:clearExpense,second:(double)secondArticle,secondRoot:twoRoots ? next : null);
             // Owned startup intentionally disables the external trace file. The actual
             // retained terminal read exists only after the mixed native receipt proof.
             var terminal=Field("_mixedArticleTerminal") ?? throw new Exception("Mixed terminal read not retained for next Totals visit");
@@ -330,7 +368,7 @@ internal static class OwnedPnrQuantityChecks
             Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
             var ownOperations=entries.Select(e=>e.Intent.OperationId).ToHashSet();
             bool ActiveEditor()=>typeof(EstimateView).GetMethod("HasActiveEstimateEdit",priv)!.Invoke(page,null) is true;
-            void Undo(int remaining,SqlWriteReceipt forward,double pnr,double root,decimal total,bool stillCleared=false,decimal second=0m)
+            void Undo(int remaining,SqlWriteReceipt forward,double pnr,double root,decimal total,bool stillCleared=false,decimal second=0m,double? secondRoot=null)
             {
                 // A fresh authoritative snapshot retires the initial held transport. The
                 // normal Undo creates a new queue; observe the confirmed redo step, not the old counter.
@@ -342,7 +380,8 @@ internal static class OwnedPnrQuantityChecks
                         !page.HasUnsettledCacheWrites && !ActiveEditor(),"idle before own Undo");
                     undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Wait(()=>History()==remaining && redo.Count==expectedCount-remaining && Field("_saveAwaitingReadback") is false &&
-                        Footer((decimal)pnr,total,second) && RootValue()==(decimal)root,"own inverse #"+(expectedCount-remaining));
+                        Footer((decimal)pnr,total,second) && RootValue()==(decimal)root &&
+                        (!twoRoots || Root2Value()==(decimal)(secondRoot ?? initial)),"own inverse #"+(expectedCount-remaining));
                 }
                 catch (Exception ex)
                 {
@@ -357,7 +396,13 @@ internal static class OwnedPnrQuantityChecks
                     ownOperations.Add(receipt.OperationId) && receipt.Changes.Count==forward.Changes.Count &&
                     forward.Changes.All(old=>receipt.Changes.Any(delta=>delta.Target==old.Target &&
                         delta.Before.Equals(old.After) && delta.After.Equals(old.Before))),"exact own inverse receipt");
-                Native(pnr,root,receipt!.OperationId,cleared:stillCleared,second:(double)second);
+                Native(pnr,root,receipt!.OperationId,cleared:stillCleared,second:(double)second,secondRoot:secondRoot);
+            }
+            if(twoRoots)
+            {
+                Undo(2,ack[2].Receipt!,0,next,rootSale,secondRoot:next);
+                Undo(1,ack[1].Receipt!,0,next,rootSale-35m);
+                Undo(0,ack[0].Receipt!,0,initial,baseSale); return;
             }
             if(triple && tripleRootIndex==2)
             {

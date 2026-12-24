@@ -126,6 +126,26 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.Null(captured.WithTotals(before with { ContractId = _contract + 1 },[_otherSystemRow],actual.Totals,rules));
     }
 
+    [Fact]
+    public void TwoLiteralDisplaysBuildOneSparseResultWithExactTotals()
+    {
+        var before=EstimateReader.Load(_conn,_contract);
+        Database.Exec(_conn,$"UPDATE positions SET price=12.125 WHERE id IN ({_work},{_otherSystemRow})");
+        var actual=EstimateReader.Load(_conn,_contract);
+        using var cmd=_conn.CreateCommand();
+        cmd.CommandText="SELECT NULL,p.system_id,0,p.name,p.unit,p.catalog_item_id,p.note,'КП','Раздел','',0"+
+            SqlPlainPositionRead.LiteralDisplayExtra+
+            $" FROM positions p CROSS JOIN (SELECT {(int)SqlPositionFeedFields.SalePrice} AS mask) requested WHERE p.id IN ({_work},{_otherSystemRow})";
+        var rows=new List<EstimateReader.LiteralDisplayRow>();
+        using(var reader=cmd.ExecuteReader())
+            while(reader.Read()) rows.Add(new(reader,_contract,SqlInteger.ReadInt64(reader,19)));
+        var rules=TagRules.Load(_conn);
+        AssertDocumentsEqual(actual,Assert.IsType<EstimateDocument>(EstimateReader.LiteralDisplayRow.WithTotals(
+            rows,before,[_work,_otherSystemRow],actual.Totals,rules,default)));
+        Assert.Null(EstimateReader.LiteralDisplayRow.WithTotals(rows,before,[_work,_top],actual.Totals,rules,default));
+        Assert.Null(EstimateReader.LiteralDisplayRow.WithTotals([rows[0],rows[0]],before,[_work,_otherSystemRow],actual.Totals,rules,default));
+    }
+
     [Theory]
     [InlineData(SqlPositionFeedFields.SalePrice)]
     [InlineData(SqlPositionFeedFields.Quantity)]

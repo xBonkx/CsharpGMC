@@ -233,22 +233,29 @@ internal static partial class SqlKpCopyUndoSql
 
     // Existing section is not owned by an append. Prove only the generated
     // rows, using the shared direct-family shape and child-first deletion when needed.
-    internal static Position[] AppendedChildrenShape(RootAppendTarget target,long parent,long[] positions)
+    internal static Position[] AppendedChildrenShape(RootAppendTarget target,long parent,long[] positions) =>
+        AppendedChildrenShape([target],[parent],positions,[positions.Length]);
+
+    internal static Position[] AppendedChildrenShape(RootAppendTarget[] targets,long[] parents,long[] positions,int[] counts)
     {
-        if(parent is <=0 or >int.MaxValue || positions.Contains(parent))throw SqlSystemCopyCommand.Changed();
-        return AppendedRootsShape([target],positions,[positions.Length]).Select(p=>p with {ParentId=parent}).ToArray();
+        if(parents.Length!=targets.Length || parents.Any(parent=>parent is <=0 or >int.MaxValue) ||
+            parents.Distinct().Count()!=parents.Length || positions.Intersect(parents).Any())throw SqlSystemCopyCommand.Changed();
+        var shape=AppendedRootsShape(targets,positions,counts);
+        for(int section=0,index=0;section<targets.Length;section++)
+            for(int row=0;row<counts[section];row++,index++)shape[index]=shape[index] with {ParentId=parents[section]};
+        return shape;
     }
 
     internal static void ProveAppendedRoots(SqlConnection conn,SqlTransaction tx,long contract,
         RootAppendTarget[] targets,long[] positions,int[] counts,bool absent,bool remove,CancellationToken token,int[]? parents=null) =>
         ProveAppendedPositions(conn,tx,contract,AppendedRootsShape(targets,positions,counts,parents),absent,remove,token,ownFamily:parents is not null);
 
-    internal static void ProveAppendedChildren(SqlConnection conn,SqlTransaction tx,long contract,RootAppendTarget target,long parent,
-        long[] positions,bool absent,bool remove,CancellationToken token) =>
-        ProveAppendedPositions(conn,tx,contract,AppendedChildrenShape(target,parent,positions),absent,remove,token,externalParent:parent);
+    internal static void ProveAppendedChildren(SqlConnection conn,SqlTransaction tx,long contract,RootAppendTarget[] targets,long[] parents,
+        long[] positions,int[] counts,bool absent,bool remove,CancellationToken token) =>
+        ProveAppendedPositions(conn,tx,contract,AppendedChildrenShape(targets,parents,positions,counts),absent,remove,token,externalChildren:true);
 
     private static void ProveAppendedPositions(SqlConnection conn,SqlTransaction tx,long contract,Position[] shape,
-        bool absent,bool remove,CancellationToken token,bool ownFamily=false,long? externalParent=null)
+        bool absent,bool remove,CancellationToken token,bool ownFamily=false,bool externalChildren=false)
     {
         if (contract<=0 || !IsSystemSchemaEligible(conn,tx,token) ||
             remove && (absent || tx.IsolationLevel!=IsolationLevel.ReadCommitted))throw SqlSystemCopyCommand.Changed();
@@ -261,13 +268,12 @@ internal static partial class SqlKpCopyUndoSql
             (absent ? Reject("SELECT 1 FROM @positions m JOIN dbo.positions d"+SystemCopyHint+" ON d.id=m.id") :
                 Reject("SELECT 1 FROM @expectedPositions e WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p"+SystemCopyHint+
                     " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=p.system_id WHERE "+exact+")"));
-        if(externalParent is not null)sql+=Reject("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM dbo.positions parent"+SystemCopyHint+
-            " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=parent.system_id WHERE parent.id=@parent AND parent.system_id=@target AND parent.parent_id IS NULL AND parent.stage_src IS NULL AND sy.contract_id=@doc AND sy.parent_id IS NULL AND sy.stage_sys_src IS NULL)");
-        if(remove)sql+=externalParent is not null ? OwnChildRemovalSql : ownFamily ? OwnPositionRemovalSql :
+        if(externalChildren)sql+=Reject("SELECT 1 FROM (SELECT DISTINCT parent_id,system_id FROM @expectedPositions) e WHERE NOT EXISTS(SELECT 1 FROM dbo.positions parent"+SystemCopyHint+
+            " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=parent.system_id WHERE parent.id=e.parent_id AND parent.system_id=e.system_id AND parent.parent_id IS NULL AND parent.stage_src IS NULL AND sy.contract_id=@doc AND sy.parent_id IS NULL AND sy.stage_sys_src IS NULL)");
+        if(remove)sql+=externalChildren ? OwnChildRemovalSql : ownFamily ? OwnPositionRemovalSql :
             "DELETE p FROM @expectedPositions e JOIN dbo.positions p ON p.id=e.id JOIN dbo.systems sy ON sy.id=p.system_id WHERE "+exact+
             " OPTION(FORCE ORDER,LOOP JOIN);\nIF @@ROWCOUNT<>@rootCount THROW 51007,N'Не подтверждено удаление собственных позиций Excel',1;";
         using var cmd=BindTargets(conn,tx,shape[0].SystemId,[],shape.Select(p=>p.Id),sql);
-        if(externalParent is long parent)cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=parent;
         SqlSystemCopyCommand.BindPositionShape(cmd,shape);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
         var children=shape.Count(p=>p.ParentId is not null);

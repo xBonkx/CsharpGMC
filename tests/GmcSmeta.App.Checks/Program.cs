@@ -130,6 +130,9 @@ internal static class Program
             orderedOutcome is ("confirm" or "refuse") && orderedRoot is ("qty" or "price") && orderedIndex is ("1" or "2"))
             return OwnedPnrQuantityChecks.Run(orderedManifest,orderedOutcome=="refuse",sale:orderedRoot=="price",triple:true,
                 tripleRootIndex:orderedIndex=="1" ? 1 : 2);
+        if (args is ["--s01-owned-two-roots-article-check",var rootsManifest,var rootsOutcome,var rootsField] &&
+            rootsOutcome is ("confirm" or "refuse") && rootsField is ("qty" or "price"))
+            return OwnedPnrQuantityChecks.Run(rootsManifest,rootsOutcome=="refuse",sale:rootsField=="price",reverse:true,twoRoots:true);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

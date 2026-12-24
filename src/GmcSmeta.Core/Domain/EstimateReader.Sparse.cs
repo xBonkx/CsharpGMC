@@ -210,7 +210,21 @@ public static partial class EstimateReader
 
         internal EstimateDocument? WithTotals(EstimateDocument current,IReadOnlyCollection<long> ids, ContractTotals totals,
             TagRules rules,CancellationToken token = default, OrdinarySalesRead? saleRead = null) =>
-            Matches(current,ids) ? TryBuildSparse(current,new() { [row.Id] = row },totals,rules,1,token,saleRead: saleRead?.In(capture) == true ? saleRead : null) : null;
+            WithTotals([this],current,ids,totals,rules,token,saleRead);
+
+        // A single canonical sparse row assembly with the already verified
+        // totals, not one full contract recalculation for every addressed row.
+        internal static EstimateDocument? WithTotals(IReadOnlyCollection<LiteralDisplayRow> rows,EstimateDocument current,
+            IReadOnlyCollection<long> ids,ContractTotals totals,TagRules rules,CancellationToken token,OrdinarySalesRead? saleRead=null)
+        {
+            if (rows.Count is <1 or >2 || rows.Count!=ids.Count) return null;
+            var first=rows.First();
+            if (rows.Any(r=>r.contract!=current.ContractId || r.objectId!=first.objectId ||
+                !ReferenceEquals(r.capture,first.capture)) || !rows.Select(r=>(long)r.row.Id).ToHashSet().SetEquals(ids)) return null;
+            return TryBuildSparse(current,rows.ToDictionary(r=>r.row.Id,r=>r.row),totals,rules,ids.Count,token,
+                saleRead:saleRead?.In(first.capture)==true ? saleRead : null);
+        }
+
     }
 
     private static List<long>? NormalizeSparseIds(int contractId,

@@ -20,12 +20,12 @@ public sealed class RetainedProcurementRateTests
         RateDocument Document(SqlServerRateTransfer.NativeRateRow r,bool donor)
         {
             var row=new RateRow((int)r.Id,(int)r.Id,"Кран","","шт",["ОВ"],"",null,"",null,1,[null,null,(decimal?)r.PurchasePrice,null],r.Formulas??"")
-                { SupplierId=donor ? reviewedSupplier??r.Supplier : r.Supplier,
-                  Supplier=supplierTouchSlot?r.RetainedPlan?.SupplierName??"":"" };
+                { SupplierId=donor ? reviewedSupplier??r.Supplier : r.Supplier };
             return new(r.Owner,"КП "+r.Owner,r.Owner,(false,0),0,[row]);
         }
-        return new(Nonce,_epoch,new(Document(s,true),Document(t,false),protectedPrice?[21]:[]),true,
-            [s,t],101,202,reviewedObjects:new(101,202),supplierTouchSlot:supplierTouchSlot);
+        var data=new TransferData(Document(s,true),Document(t,false),protectedPrice?[21]:[]);
+        if(supplierTouchSlot) data=SqlServerRateTransfer.WithNativeSupplierNames(data,[s,t]);
+        return new(Nonce,_epoch,data,true,[s,t],101,202,reviewedObjects:new(101,202),supplierTouchSlot:supplierTouchSlot);
     }
     private SqlServerRateTransfer.OwnedCommand Prepare(SqlServerRateTransfer.OwnedOriginal b) =>
         b.PreparePurchaseRates([new(11,21,[(RateFields.PurchasePrice,17.25m)])],false,Guid.NewGuid(),_session);
@@ -211,6 +211,55 @@ public sealed class RetainedProcurementRateTests
         }
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Snapshot(s with { UpdatedBy="Чужой" },t,supplierTouchSlot:true)));
         Assert.False(Snapshot(s,Row(false,false),supplierTouchSlot:true).HasOwnedPurchaseRatePair(11,21));
+    }
+
+    [Theory]
+    [InlineData("",false)]
+    [InlineData("kp",true)]
+    public void FirstSupplierAndPriceUseGeneratedProcurementProofAndDeleteOnlyThatPlan(string form,bool replace)
+    {
+        var s=Row(true,true,17); var t=Row(false,false) with { PlanCreationForm=form,PurchasePrice=replace?8d:null };
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow target)=>Snapshot(s,target,supplierTouchSlot:true);
+        var before=Observe(t);
+        Assert.True(before.HasOwnedPurchaseRatePair(11,21));
+        Assert.Equal("Завод",before.Data.Source.Rows.Single().Supplier); // exact native preview, no directory re-query
+        Assert.False(Snapshot(s,t).HasOwnedPurchaseRatePair(11,21));
+        Assert.False(Observe(t with { PlanCreationForm=null }).HasOwnedPurchaseRatePair(11,21));
+        var pair=Assert.Single(RateTransfer.MakePreview(before.Data,[RateFields.PurchasePrice],overwrite:replace));
+        Assert.Equal("Завод",pair.SupplierChange);
+        var cmd=before.PreparePurchaseRates([new(11,21,pair.Changes,pair.SupplierChange)],replace,Guid.NewGuid(),_session);
+        var supplier=Assert.Single(cmd.Intent.Changes.Where(c=>c.Target.Field=="material_supplier_creation"));
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Position,21,"material_supplier_creation"),supplier.Target);
+        Assert.Null(supplier.Expected.Value); Assert.Equal(17L,supplier.Desired.Value);
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position,21,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive),cmd.PrepareScope(cmd.Intent).Requests);
+        cmd.RequireCurrent(before);
+        var touch=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(14),"Записал",901);
+        var created=t with { PurchasePrice=17.25,ProcurementId=901,Supplier=17,UpdatedAt=touch.At,UpdatedBy=touch.By,RetainedPlan=new("Кран","Завод") };
+        var after=Observe(created);
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after,touch)){GeneratedIdentity=cmd.EncodeSupplierTouch(touch)};
+        Assert.Equal(touch,cmd.DecodeSupplierTouch(receipt.GeneratedIdentity!,new(cmd.Intent)));
+        var post=new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,created}};
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,post));
+        var recovered=new SqlWriteReceipt(cmd.Intent,receipt.Changes);
+        Assert.False(cmd.MatchesTargetReadbackRows(recovered,post));
+        Assert.True(cmd.MatchesTargetReadbackRows(recovered,post,touch)); // loaded durable artifact
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,recovered));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(after));
+        undo.RequireCurrent(after,touch);
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before,touch)){GeneratedIdentity=undo.EncodeSupplierTouch(touch)};
+        Assert.True(undo.MatchesTargetReadbackRows(undone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,t}}));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireResult(after,before,touch with { Id=902 }));
+        foreach(var changed in new[]{created with { ProcurementId=902 },created with { UpdatedAt=touch.At.AddTicks(1) },
+            created with { Supplier=22 },created with { RetainedPlan=new("Кран","Другой") },created with { PlannedPurchaseEligible=false }})
+            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(changed),touch));
+        var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
+        redo.RequireCurrent(before,touch);
+        var newTouch=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(91),"Записал",950);
+        var newTarget=created with { ProcurementId=newTouch.Id,UpdatedAt=newTouch.At,UpdatedBy=newTouch.By };
+        Assert.Throws<SqlWriteDependencyException>(()=>redo.RequireCurrent(Observe(created),touch));
+        var redone=new SqlWriteReceipt(redo.Intent,redo.RequireResult(before,Observe(newTarget),newTouch)){GeneratedIdentity=redo.EncodeSupplierTouch(newTouch)};
+        Assert.Equal(newTouch,redo.DecodeSupplierTouch(redone.GeneratedIdentity!,new(redo.Intent)));
+        Assert.True(redo.MatchesTargetReadbackRows(redone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,newTarget}}));
     }
 
     [Fact]

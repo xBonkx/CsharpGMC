@@ -340,7 +340,7 @@ public partial class RateTransferDialog : Window
                 CurrentPrice = row.Target is null ? "—" : Prices(row.Target, _fields),
                 SourcePrice = Prices(row.Source, _fields),
                 ResultText = _excluded.Contains(sourceId) ? "Исключено" :
-                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нужен чистый план без счёта и связей, с проверяемыми формулами. Для смены поставщика нужна существующая закупка и защищённая квитанция" :
+                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нужен чистый план без счёта и связей, с проверяемыми формулами. Для назначения поставщика нужна обычная пустая позиция или чистый план и защищённая квитанция" :
                     OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status,
                 NeedsReview = NeedsReview(row),
             };

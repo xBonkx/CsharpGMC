@@ -39,13 +39,19 @@ public sealed class SqlFinancialArticleSnapshot
         if (clientBasis is not {} basis || Summary.DocumentTotals!=image.Basis.Totals || basis.Document!=image.Basis.Totals ||
             image.Basis.VatTop!=Totals.VatTop || image.Document.VatTop!=image.Basis.VatTop ||
             !Original.SmrMode.MatchesNative(image.Basis.SmrMode) || image.Document.SmrMode!=image.Basis.SmrMode ||
-            image.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"qty" or "price"} target}] ||
-            image.Positions.Count!=1 || !image.Positions.TryGetValue(target.Id,out var row) || row.Before.Id!=target.Id || !MatchesMixedRoot(row.Before) ||
-            row.After.Id!=target.Id || image.Document.Totals.Transport!=header.Transport || image.Document.Totals.Pnr!=header.Pnr) return false;
-        var mask=SqlPositionFeedProjection.GroupFor(target.Field);
-        var next=basis.TryAdvance(new Dictionary<long,SqlPositionFeedFields>{{target.Id,mask}},
-            new Dictionary<long,DomainTotals.ClientRow>{{target.Id,new(row.After.Id,row.After.SystemId,
-                row.After.Qty,row.After.Price,row.After.WorkPrice ?? 0m)}},token);
+            image.Changes.Length is <1 or >2 || image.Positions.Count!=image.Changes.Length ||
+            image.Document.Totals.Transport!=header.Transport || image.Document.Totals.Pnr!=header.Pnr) return false;
+        var masks=new Dictionary<long,SqlPositionFeedFields>();
+        var observed=new Dictionary<long,DomainTotals.ClientRow>();
+        foreach(var c in image.Changes)
+        {
+            var target=c.Target;
+            if (target.Entity!=SqlWriteEntity.Position || target.Field is not ("qty" or "price") ||
+                !image.Positions.TryGetValue(target.Id,out var row) || row.Before.Id!=target.Id || !MatchesMixedRoot(row.Before) ||
+                row.After.Id!=target.Id || !masks.TryAdd(target.Id,SqlPositionFeedProjection.GroupFor(target.Field))) return false;
+            observed.Add(target.Id,new(row.After.Id,row.After.SystemId,row.After.Qty,row.After.Price,row.After.WorkPrice ?? 0m));
+        }
+        var next=basis.TryAdvance(masks,observed,token);
         return next is not null && DomainTotals.WithClientArticles(next.Document,image.Basis.VatTop,
             header.Transport,header.Pnr)==image.Document.Totals;
     }
@@ -79,18 +85,20 @@ public sealed class SqlFinancialArticleSnapshot
     }
 
     internal SqlFinancialArticleRefresh? ReadMixedRootWindow(SqlConnection conn, SqlTransaction tx,
-        string nonce, SqlWriteFeedPage page, long position, SqlPositionNumericField field,IReadOnlyList<SqlTotalsArticle> articles,CancellationToken token)
+        string nonce, SqlWriteFeedPage page,IReadOnlyList<(long Id,SqlPositionNumericField Field)> positions,IReadOnlyList<SqlTotalsArticle> articles,CancellationToken token)
     {
-        if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
-            articles.Count is <1 or >2 || articles.Distinct().Count()!=articles.Count ||
-            articles.Any(a=>!SqlTotalsArticlePolicy.AllowsMixedRootMode(a,Original.SmrMode.Value) || articles.Count>1 && a==SqlTotalsArticle.SmrPercent) ||
+        if (positions.Count is <1 or >2 || positions.Select(p=>p.Id).Distinct().Count()!=positions.Count ||
+            articles.Count is <1 or >2 || articles.Count+positions.Count>3 || articles.Distinct().Count()!=articles.Count ||
+            articles.Any(a=>!SqlTotalsArticlePolicy.AllowsMixedRootMode(a,Original.SmrMode.Value) ||
+                articles.Count+positions.Count>2 && a==SqlTotalsArticle.SmrPercent) ||
             fixtureNonce != nonce || clientBasis is null || page.RequiresResync || page.MoreInWindow ||
-            View.FinancialRows?.Contains(position) != true || View.FinancialProcurementsByRow is not { } purchased ||
-            purchased.ContainsKey(position) || !page.HasValidContinuationFrom(Cursor)) return null;
-        var rootField=SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(field));
+            View.FinancialProcurementsByRow is not { } purchased || positions.Any(p=>
+                p.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+                View.FinancialRows?.Contains(p.Id)!=true || purchased.ContainsKey(p.Id)) || !page.HasValidContinuationFrom(Cursor)) return null;
+        var rootFields=positions.ToDictionary(p=>p.Id,p=>SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(p.Field)));
         var articleFields=articles.Aggregate((SqlPositionFeedFields)0,(mask,a)=>mask | SqlTotalsArticleFeed.GroupFor(a));
         var ticket = new SqlNoteFeedReadTicket(View,Cursor,FrozenSet<(long,SqlPositionFeedFields)>.Empty);
-        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,(position,rootField,articleFields));
+        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,(rootFields,articleFields));
     }
 
     private SqlFinancialArticleSnapshot(SqlTotalsArticleOriginal original, SqlNoteFeedView view,
@@ -227,7 +235,7 @@ public sealed class SqlFinancialArticleSnapshot
     }
 
     private SqlFinancialArticleRefresh ReadNextCore(SqlConnection conn, SqlTransaction tx, SqlNoteFeedReadTicket ticket,
-        CancellationToken token, int pageSize, bool schema32Fixture, SqlWriteFeedPage? capturedPage = null, (long Id,SqlPositionFeedFields Field,SqlPositionFeedFields Article)? mixedRoot = null)
+        CancellationToken token, int pageSize, bool schema32Fixture, SqlWriteFeedPage? capturedPage = null, (IReadOnlyDictionary<long,SqlPositionFeedFields> Rows,SqlPositionFeedFields Article)? mixedRoot = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (!ReferenceEquals(ticket.View, View) || !ReferenceEquals(ticket.Cursor, Cursor) ||
@@ -247,7 +255,7 @@ public sealed class SqlFinancialArticleSnapshot
         if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token,
             View.FinancialProcurements, View.FinancialClientAmounts, View.ContractId))
             return Resync(page.Reason ?? "FinancialDependenciesChanged");
-        if (mixedRoot is {} root && (rows.Count!=1 || rows.GetValueOrDefault(root.Id)!=root.Field))
+        if (mixedRoot is {} root && (rows.Count!=root.Rows.Count || root.Rows.Any(p=>rows.GetValueOrDefault(p.Key)!=p.Value)))
             return Resync("MixedRootScopeChanged");
         if (rows.Keys.Any(id => ticket.Pending.Contains((id, SqlPositionFeedFields.PurchasePrice)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkCost)) ||

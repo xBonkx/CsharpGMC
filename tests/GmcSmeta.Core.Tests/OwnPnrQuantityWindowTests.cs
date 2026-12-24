@@ -183,4 +183,32 @@ public sealed class OwnPnrQuantityWindowTests
         Assert.False(cut.ProvesMixedRootWrites(Basis,session,5,42,[(left,a)],root,field,false));
     }
 
+    [Theory]
+    [InlineData(SqlPositionNumericField.Quantity)]
+    [InlineData(SqlPositionNumericField.SalePrice)]
+    public void TwoIndependentRootsThenArticleProvesEachNativeSlot(SqlPositionNumericField field)
+    {
+        var a=Receipt(false,id:42,field:field); var b=Receipt(false,id:43,field:field,after:5);
+        var header=Receipt(true);
+        var cursor=new SqlWriteFeedCursor(epoch,13,1,7);
+        (long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)[] roots=[(42,field,a),(43,field,b)];
+        (SqlTotalsArticle Kind,SqlWriteReceipt Receipt)[] articles=[(SqlTotalsArticle.PnrAmount,header)];
+        var events=new[]{Event(a,11),Event(b,12),Event(header,13)};
+        var exact=new SqlWriteFeedPage(cursor,events);
+        bool Proof(SqlWriteFeedPage p)=>p.ProvesMixedRootWrites(Basis,session,5,articles,roots,0);
+        Assert.True(Proof(exact));
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,roots,1));
+        Assert.False(Proof(new(cursor,[events[0],events[2],events[1]])));
+        Assert.False(Proof(new(cursor,events,silentJournalEntries:true)));
+        Assert.False(Proof(new(cursor,events,more:true)));
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a),(42,field,b)],0));
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(43,field,b),(42,field,a)],0));
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a)],0));
+        var peer=Receipt(false,id:43,field:field,owner:Guid.NewGuid());
+        Assert.False(new SqlWriteFeedPage(cursor,[events[0],Event(peer,12),events[2]]).ProvesMixedRootWrites(
+            Basis,session,5,articles,[(42,field,a),(43,field,peer)],0));
+        var replaced=Receipt(false,id:43,field:field,after:6,operation:b.OperationId);
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a),(43,field,replaced)],0));
+    }
+
 }
