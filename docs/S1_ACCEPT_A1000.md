@@ -1760,3 +1760,27 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1399"></a>
 
 - [ ] **A1399 — №01.6 — связанный narrow sale: две реальные независимые writer sessions и собственная отмена — 24.12.2026 — CODE DONE (узкий сценарий).** Actual two native sessions same linked KP13, disjoint roots scope104/104, 193,1/144,2ms total193,2ms, combined full canonical graph exact. Stale overlap and foreign Undo denied, unknown ACK recovered by existing durable operation fingerprint without replay, independent peer preserved, missing operation fenced. This is native factory proof, not full linked WPF or all-field two-client acceptance.
+
+<a id="s01-accept-a1400"></a>
+
+- [ ] **A1400 — №01.3/01.4 — КП price → Материалы purchase на иной строке в той же FIFO — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP20066 source57957 and distinct57973, real routed edits while separate read-only Serializable U/HOLDLOCK prevented source commit. Exact warm same owner/cursor and joint canonical image, selection13,4ms/activation142,8ms, both values/groups+tiles exact against full canonical oracle before release, both native/receipt/journal and own Undo/Redo exact. Markers cross_financial_materials_source_exact and _joint_exact. One source+one target only; >50ms activation remains, other fields/cold target/refusal fence separate.
+
+<a id="s01-accept-a1401"></a>
+
+- [ ] **A1401 — №01.3/01.4 — КП price → прогретая Сводная purchase на иной строке — 25.12.2026 — CODE DONE (узкий сценарий).** Same real held source57957 and distinct57973 group10 native nonmissing plan. Selection3,2ms activation90,1ms; canonical source and target row, group/total+6 tiles exact before SQL release and authoritative after, separate exact own ACK/journal/Undo/Redo. Cross joint ready and cross_financial_summary_source_exact/_joint_exact. One bounded proof, no claim of general cross-tab immediate budget.
+
+<a id="s01-accept-a1402"></a>
+
+- [ ] **A1402 — №01.2/01.3/01.4/01.5 — связанное КП13: доказанная fixed-only продажа работает через реальный редактор — 25.12.2026 — CODE DONE (узкий сценарий).** Actual four roots6361,6378,6394,6410, real routed click/typing/Enter, actual Scope104 each (old full104795), 4/4 distinct native receipts and exact line amount, one existing linked FIFO, 4 sparse canonical parent header+affected sections before SQL/next Input (3/4 immediately after Enter). 4/4 native full graph and published exact, parent linked sparse marker, settle1155,1ms. All candidates needed scroll; p95 next203,5ms, max Enter40,1ms, overall speed not accepted. Rest/price formula/other roles unsupported, no broad MoneyFromStages relaxation.
+
+<a id="s01-accept-a1403"></a>
+
+- [ ] **A1403 — №01.4/01.6 — связанная fixed-only продажа: адресная собственная история — 25.12.2026 — CODE DONE (узкий сценарий).** Actual linked series four exact writes; real last own Undo/Redo 2/2, complete native graph oracle and other three preserved, history sparse/exact markers for both, raw formula map identity verified. Scope/terms/receipt exact and full fallback when evidence incomplete. Not entire linked/foreign/grouped history.
+
+<a id="s01-accept-a1404"></a>
+
+- [ ] **A1404 — №01.6 — обычная финансовая серия: две реальные writer sessions, потерянный ACK и средний конфликт — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP20066 roots56948/56949, positive confirmed B while A observed native blocked, scope48/48 A647,4/B150ms. Own repeated qty/sale/purchase, stale overlap, foreign Undo, lost ACK recovered durable receipt without replay, independent peer preserved. Mixed actual journal refused own-only sparse publication; full graph preserves both terminal receipts. Middle peer quantity conflict rejected, later reservation and stale own Undo denied, missing exact intent fenced. Runtime exit0. Other modes/fields and active cross rejection remain separate.
+
+<a id="s01-accept-a1405"></a>
+
+- [ ] **A1405 — №01.7 — устранён повторный запрос фокуса уже сфокусированного штатного редактора — 25.12.2026 — CODE DONE (узкий сценарий).** Existing exact editor identity and reentrant guards preserved; opt-in in-memory first-input phases, no normal timer/file IO/allocation, grid-edit-entry-check exit0 real routed direct entry/cancel/adjacent/repeated/refusal. No-trace actual repeated series 90/90 and 6/6 own history; initial KP first symbol34,4→23,5ms in comparable two runs, next p95 50,7→48,6, KP28/30 strict (cold Enter50,5,next102,8), Mat30/30 next45,6, Summary29/30 next48,0. Not a claim of overall ≤50ms max; native first Enter/scroll remain.
