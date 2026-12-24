@@ -118,6 +118,8 @@ public partial class EstimateView
         internal HashSet<long>? CompanyRows;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
+        internal object? FinancialRootOriginRows;
+        internal long? FinancialRootOriginVisit;
         // Exact immutable input evidence, NOT another worker/writer queue.
         // Preparation preserves physical Enter order; Accepted owns actual SQL.
         internal List<FinancialReservation>? FinancialReservations;
@@ -851,6 +853,7 @@ public partial class EstimateView
         });
 
     private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
+        (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst)) &&
         _refreshing && ReferenceEquals(read,_reloadCancellation) && !read.IsCancellationRequested && _reloadGate.IsLatest(request) &&
         _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
         !_estimateReadbackPublicationPending && !_reloadAfterAttach && _ownedDocumentActionAfterRead is null &&

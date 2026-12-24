@@ -97,7 +97,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ReferenceEquals(grid, SourceGrid())",h);
         Assert.Contains("ReferenceEquals(actEditor, ContractActsControl?.ActiveActTabEditor)",h);
         Assert.Contains("CancelEstimateTabDraft(Owner) : GridEditInteraction.TryCancelTabEditor(grid, Owner)",h);
-        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null)",h);
+        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&",h);
+        Assert.Contains("!CanNavigateFinancialRootPassive(PassiveFinancialMode(target))",h);
         Assert.Contains("HasDetachedActTabWrite == true",h);
     }
 
@@ -618,7 +619,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "_scopedStageReadbacks.Count == 0", "_scopedConfirmedReadback is null", "_scopedUnresolved is null", "!_serverConflict",
             "_saveError is null", "_scopedQueue is { Blocked: false }", "(burst.Running || _saveAwaitingReadback)" })
             Assert.Contains(fence, proof);
-        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null)", src);
+        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&", src);
+        Assert.Contains("!CanNavigateFinancialRootPassive(PassiveFinancialMode(target))",src);
         var pin = src.Split("bool SameAcceptedRow()")[1].Split("private bool HasPendingTabWrite")[0];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, accepted.Rows)", pin);
         Assert.Contains("ReferenceEquals(items.CurrentEditItem, accepted.Row)", pin);

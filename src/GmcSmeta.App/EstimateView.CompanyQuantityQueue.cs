@@ -136,6 +136,8 @@ public partial class EstimateView
         var burst = heldBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
             { CompanyRows = new(), AddressedPurchaseLane=addressedLane, LinkedPriceSeries=linkedPrice,
                 FinancialRootBasis=financialRoot ? basis : null, CostTabOwner = mode=="estimate" ? null : Owner,
+                FinancialRootOriginRows=financialRoot && mode=="estimate" ? source : null,
+                FinancialRootOriginVisit=financialRoot && mode=="estimate" ? _scopedEstimateVisit : null,
                 FinancialReservations=financialRoot ? new() : null, LastFinancialReservation=financialRoot ? new() : null };
         int reservedBefore=burst.FinancialReservations?.Count??0;
         var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);

@@ -279,7 +279,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }
     }
 
-    private static bool SameFinancialRootOperands(SqlMaterialMarkupOriginal left,SqlMaterialMarkupOriginal right,
+    internal static bool SameFinancialRootOperands(SqlMaterialMarkupOriginal left,SqlMaterialMarkupOriginal right,
         bool allowAdditionalQuantity=false)=>
         AddressedFinancialRoot.SameOperands(left,right) && (allowAdditionalQuantity && left.Quantity is null ||
             Equals(left.Quantity,right.Quantity));

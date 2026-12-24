@@ -1,3 +1,5 @@
+using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
@@ -45,8 +47,10 @@ public partial class EstimateView
         };
     }
 
+    // Passive navigation never lends the source's native series to a sibling.
+    // The existing source writer may finish; all new editors remain fenced.
     private bool FinancialRootAvailable(long id,string mode,ScopedFinancialBasis basis,string field) =>
-        _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) &&
+        _financialRootPassive is null && _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) &&
         // An older non-FIFO worker may be preparing before it increments its
         // pending SQL count; never reserve ahead of that unadmitted operation.
         (_scopedCellBurst is not null || !_scopedWritePending && _scopedConfirmedReadback is null) &&
@@ -119,6 +123,118 @@ public partial class EstimateView
                 double raw when double.IsFinite(raw) && raw>=0 && raw<=(double)NumberText.MaxNumber => Money.FromDouble(raw)==shown,
                 _=>false
             });
+    }
+
+    private sealed record PassiveFinancialTarget(string Mode,ScopedFinancialBasis Basis,Border Panel,
+        DataGrid Grid,object Rows,object Data);
+    private sealed record PassiveFinancialRoot(ScopedCellBurst Burst,PassiveFinancialTarget Target,
+        Guid Session,AcceptedCostVisits Visits,Func<bool> Owner)
+    {
+        internal bool Current=>Visits.Current && Owner();
+        internal bool Loading;
+    }
+    private PassiveFinancialRoot? _financialRootPassive;
+
+    private bool FinancialRootWriterBasisCurrent(ScopedCellBurst burst) =>
+        burst.FinancialRootBasis is {} basis &&
+        (_financialRootPassive is {} passive && ReferenceEquals(passive.Burst,burst)
+            ? passive.Current && FinancialRootBasisCurrent(basis,"estimate")
+            : FinancialRootBasisCurrent(basis,_visibleEstimateMode));
+
+    // Only the ordinary parent KP owns this first narrow passive handoff.
+    // No held-read lease may have been consumed for another editor already.
+    private bool PassiveFinancialWriterCurrent(ScopedCellBurst burst) =>
+        _isKp && burst is {FinancialRootBasis:{ } parent,CostTabOwner:null,AddressedPurchaseLane:false,
+            LinkedPriceSeries:null,Arrival:null,PurchasePair:null,SupersededOwnRead:null,
+            FinancialReservations:{Count:>0},CompanyRows:{Count:>0}} &&
+        FinancialRootBasisCurrent(parent,"estimate") && burst.FinancialRootOriginRows is not null &&
+        ReferenceEquals(burst.FinancialRootOriginRows,EstimateGrid.ItemsSource) &&
+        burst.FinancialRootOriginVisit.HasValue && _scopedQueue is {Blocked:false} &&
+        !_estimateProjectionPublishing && !_estimateReadbackPublicationPending && !_reloadAfterAttach &&
+        _ownedDocumentActionAfterRead is null && _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 &&
+        !_stageReadbackRequired && _costTabSavingMode is null && !_summarySupplierReadPending &&
+        (burst.Running || _saveAwaitingReadback) && _scopedWritePending==burst.Running &&
+        ScopedCellBurstCurrent(burst,readingOwn:true,reserved:true);
+
+    private PassiveFinancialTarget? CapturePassiveFinancialTarget(ScopedCellBurst burst,string mode,bool verifyOperands=true)
+    {
+        if(burst.FinancialRootBasis is not {} parent || parent.FinancialRoots is not {} parentSeries ||
+            burst.CompanyRows is not {} ids || mode is not ("materials" or "summary"))return null;
+        var basis=mode=="materials" ? _scopedMaterialsFinancial : _scopedSummaryFinancial;
+        if(basis is null || basis.FinancialRoots is not {} costSeries || !FinancialRootBasisCurrent(basis,mode))return null;
+        // A warm sibling is not a writable arrival: require its exact native
+        // checkpoint and same operands for every actual reserved source root.
+        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version &&
+            c.IsCompletedContinuationOf(burst.Cursor);
+        if(!Same(_scopedFeedCursor??burst.Cursor) || !Same(basis.Cursor) ||
+            verifyOperands && !ids.All(id=>SameFinancialRootNativeParent(basis,id) &&
+                parentSeries.Operands.TryGetValue(id,out var a) && costSeries.Operands.TryGetValue(id,out var b) &&
+                SqlFinancialGraphCommand.SameFinancialRootOperands(a,b)))return null;
+        if(mode=="materials")
+        {
+            if(MaterialsGrid is not {ItemsSource:{} rows} grid || _materialsData is not {Locked:false} data ||
+                _materialsMode!="kp" || !MaterialsPreparedCurrent || _materialsBusy ||
+                _materialsFilterDeferred || _materialsSearchDirty || _materialsViewProjection.IsPending ||
+                _materialsProjection.IsPending || _materialsSearchProjection.IsPending || HasGridEdit(grid) ||
+                _materialsSalePreviews.Count!=0 || _materialsKpContract!=_contractId ||
+                !ReferenceEquals(data,_materialsKpPublished) || _materialsKpCounts is null ||
+                !ReferenceEquals(basis.Cursor,_materialsFeedBasis) || !Same(_materialsFeedObserved))return null;
+            return new(mode,basis,MaterialsPanel,grid,rows,data);
+        }
+        if(SummaryGrid is not {ItemsSource:{} sumRows} sumGrid || _costSummaryData is not {} summary ||
+            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
+            !SummaryDisplayOwnerCurrent || _summaryReadOnlyShape || _summarySupplierDialogOpen ||
+            HasGridEdit(sumGrid) || _summaryMoneyDrafts.Count!=0 || _summarySalePreviewOwner is not null ||
+            _summaryPublishedAmounts is not {} amounts || !ReferenceEquals(amounts.Data,summary) ||
+            !ReferenceEquals(amounts,_summaryAggregateBaseline?.AmountSnapshot) ||
+            summary.Origin?.ContractId!=_contractId || !ReferenceEquals(_scopedSummaryOwner,burst.Cursor) ||
+            !ReferenceEquals(basis.Cursor,_summaryFeedBasis) || !Same(_summaryFeedObserved))return null;
+        return new(mode,basis,SummaryPanel,sumGrid,sumRows,summary);
+    }
+
+    private bool PassiveFinancialTargetCurrent(ScopedCellBurst burst,PassiveFinancialTarget target) =>
+        CapturePassiveFinancialTarget(burst,target.Mode,verifyOperands:false) is {} current &&
+        ReferenceEquals(current.Basis,target.Basis) && ReferenceEquals(current.Panel,target.Panel) &&
+        ReferenceEquals(current.Grid,target.Grid) && ReferenceEquals(current.Rows,target.Rows) &&
+        ReferenceEquals(current.Data,target.Data);
+
+    private bool CanNavigateFinancialRootPassive(string? mode)
+    {
+        if(mode is null || mode==_visibleEstimateMode || _scopedCellBurst is not {} burst ||
+            !PassiveFinancialWriterCurrent(burst))return false;
+        if(_financialRootPassive is {} existing)
+            return ReferenceEquals(existing.Burst,burst) && existing.Current &&
+                (mode=="estimate" && _visibleEstimateMode==existing.Target.Mode ||
+                 mode==existing.Target.Mode && _visibleEstimateMode=="estimate");
+        return _visibleEstimateMode=="estimate" && burst.FinancialRootOriginVisit==_scopedEstimateVisit &&
+            CapturePassiveFinancialTarget(burst,mode) is not null &&
+            Content is Grid;
+    }
+
+    private Action? BeginFinancialRootPassiveMove(string mode)
+    {
+        if(!CanNavigateFinancialRootPassive(mode) || _scopedCellBurst is not {} burst)return null;
+        var state=_financialRootPassive;
+        if(state is null)
+        {
+            if(CapturePassiveFinancialTarget(burst,mode) is not {} target || EstimateGrid.ItemsSource is not {} rows ||
+                _scopedEstimateIdentity is not {} identity)return null;
+            var metadata=_doc; var session=_scopedSession;
+            int reservationCount=burst.FinancialReservations!.Count;
+            bool Owner()=>PassiveFinancialWriterCurrent(burst) && ReferenceEquals(metadata,_doc) &&
+                session==_scopedSession && burst.FinancialReservations?.Count==reservationCount &&
+                ReferenceEquals(identity,_scopedEstimateIdentity) &&
+                ReferenceEquals(rows,EstimateGrid.ItemsSource) && PassiveFinancialTargetCurrent(burst,target);
+            var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
+                page=>page=="estimate"?EstimateTablePanel.IsVisible:
+                    page=="materials"?MaterialsPanel.IsVisible:SummaryPanel.IsVisible);
+            state=new(burst,target,session,visits,Owner);
+        }
+        var finish=state.Visits.Begin(_visibleEstimateMode,mode,state.Owner);
+        if(finish is null)return null;
+        _financialRootPassive=state;
+        return finish;
     }
 
     private static bool FinancialRootReservationSlot(ScopedCellBurst burst,long id) =>
@@ -223,7 +339,7 @@ public partial class EstimateView
     private bool ExactFinancialRootPrefix(ScopedCellBurst burst)
     {
         if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
-            !FinancialRootBasisCurrent(basis,_visibleEstimateMode) || burst.Arrival is not null ||
+            !FinancialRootWriterBasisCurrent(burst) || burst.Arrival is not null ||
             !burst.Preparation.IsCompletedSuccessfully || burst.CompanyRows is not {} ids || burst.Pending.Count!=0 ||
             burst.FinancialReservations is not {} reservations || burst.LastFinancialReservation is not {} latest ||
             reservations.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || reservations.Count!=burst.Accepted.Count ||
@@ -260,7 +376,7 @@ public partial class EstimateView
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next,long id,string field)
     {
         if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
-            !FinancialRootBasisCurrent(basis,_visibleEstimateMode) || burst.Arrival is not null ||
+            !FinancialRootWriterBasisCurrent(burst) || burst.Arrival is not null ||
             burst.CompanyRows?.Contains(id)!=true || burst.FinancialReservations is not {} reservations ||
             reservations.Count<=burst.Accepted.Count || next.Adapter is not SqlFinancialGraphCommand command ||
             !series.OwnsCommand(command,basis.Original,id,field,reservations[burst.Accepted.Count]) ||

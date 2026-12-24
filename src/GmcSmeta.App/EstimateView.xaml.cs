@@ -443,11 +443,12 @@ public partial class EstimateView : UserControl
         if (_visibleEstimateMode == "summary" && !TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
         {
             if(retainedSummary)InvalidateCostSummary();
-            _ = LoadCostSummaryAsync();
+            if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync();
         }
         if (_visibleEstimateMode == "totals" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&
             !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync();
-        if (_visibleEstimateMode == "materials" && !TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent)) _ = LoadMaterialsAsync();
+        if (_visibleEstimateMode == "materials" && !TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent) &&
+            !PassiveFinancialCovered("materials")) _ = LoadMaterialsAsync();
         if (_inlineStagesOn)
         {
             if (!_stageReadbackRequired) _ = RefreshInlineStagesAsync();
@@ -882,14 +883,29 @@ public partial class EstimateView : UserControl
                     (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem, accepted.Row));
                 if (!SameAcceptedRow() || !GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)) return source;
             }
+            else if(grid is not null && GridEditInteraction.HasPendingEdit(grid) &&
+                CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) && _scopedCellBurst is {} financial)
+            {
+                bool SameFinancialRow() => Owner() && CanNavigateFinancialRootPassive(PassiveFinancialMode(target)) &&
+                    ReferenceEquals(financial,_scopedCellBurst) && ReferenceEquals(grid,EstimateGrid) &&
+                    grid.Items is System.ComponentModel.IEditableCollectionView items &&
+                    (!items.IsEditingItem || items.CurrentEditItem is EditableEstimateRow row &&
+                        financial.CompanyRows?.Contains(row.Id)==true && RowViewIndex.ByPositionId.TryGetValue(row.Id,out var own) &&
+                        ReferenceEquals(own,row));
+                if(!SameFinancialRow() || !GridEditInteraction.FinishIdleRowEdit(grid,SameFinancialRow))return source;
+            }
             return Owner() && !HasPendingTabWrite(target) ? null : source;
         }
         catch (InvalidOperationException) { return source; } // validation/reentrant layout: keep original radio
         finally { _cancelingEditorTabSource = null; }
     }
 
+    private string? PassiveFinancialMode(RadioButton target) => !_isKp ? null :
+        target==EstimateModeTab ? "estimate" : target==MaterialsModeTab ? "materials" : target==SummaryModeTab ? "summary" : null;
+
     private bool HasPendingTabWrite(RadioButton target) =>
-        HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null) ||
+        HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&
+            !CanNavigateFinancialRootPassive(PassiveFinancialMode(target))) ||
         _visibleEstimateMode == "acts" && target != ContractActsTab && ContractActsControl?.HasDetachedActTabWrite == true ||
         _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group,
             target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" : "") || _summarySupplierReadPending &&
@@ -991,6 +1007,9 @@ public partial class EstimateView : UserControl
         if (EstimateTablePanel is null || MaterialsPanel is null ||
             SummaryPanel is null || TotalsPanel is null)
             return;
+        bool passive=mode!=_visibleEstimateMode && CanNavigateFinancialRootPassive(mode);
+        if(mode!=_visibleEstimateMode && !passive && _financialRootPassive is not null && !HasScopedCloseBarrier)
+            ClearFinancialRootPassive();
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
         var arrivingFromCost=mode=="estimate" && accepted?.Mode==_visibleEstimateMode && _visibleEstimateMode is ("materials" or "summary");
         if (mode != _visibleEstimateMode)
@@ -1005,8 +1024,15 @@ public partial class EstimateView : UserControl
         var changing=mode!=_visibleEstimateMode && accepted?.BeginOwnMove is not null;
         var finish=changing ? accepted!.BeginOwnMove!(_visibleEstimateMode,mode) : null;
         if (changing && finish is null) return;
+        var passiveFinish=passive?BeginFinancialRootPassiveMove(mode):null;
+        if(passive && passiveFinish is null)return;
+        if(passive && mode!="estimate" && !ShowFinancialRootPassiveCover(_financialRootPassive!.Target.Panel))
+        {
+            passiveFinish?.Invoke(); // no observed move => old lease cannot authorize anything
+            return;
+        }
         _visibleEstimateMode = mode;
-        RetainingAcceptedCellTab = accepted is not null;
+        RetainingAcceptedCellTab = accepted is not null || passive;
         try
         {
             if (accepted is not null) accepted.Navigated = true;
@@ -1015,7 +1041,11 @@ public partial class EstimateView : UserControl
             SummaryPanel.Visibility = mode == "summary" ? Visibility.Visible : Visibility.Collapsed;
             TotalsPanel.Visibility = mode == "totals" ? Visibility.Visible : Visibility.Collapsed;
         }
-        finally { RetainingAcceptedCellTab = false; finish?.Invoke(); }
+        finally
+        {
+            RetainingAcceptedCellTab = false; finish?.Invoke();
+            passiveFinish?.Invoke();
+        }
         // Python cost_view: вкладка «Материалы» заменяет и панель инструментов, и итоговые
         // плитки сметы своими (cost_view mat_page: bar + hint + tiles).
         var estimateChrome = _visibleEstimateMode == "estimate";
@@ -1030,6 +1060,12 @@ public partial class EstimateView : UserControl
             LockedBar.Visibility = _estimate is { Locked: true } ? Visibility.Visible : Visibility.Collapsed;
             TotalsFooterPanel.Visibility = _isContract ? Visibility.Collapsed : Visibility.Visible;
         }
+        if(passive)
+        {
+            if(mode=="estimate")HideFinancialRootPassiveCover();
+            return; // no destination SQL, stale display or second writer before own readback
+        }
+        if(PassiveFinancialCovered(mode))return;
         if (accepted is not null)
         {
             // Keep the accepted source and cached pages intact while their SQL baseline is owned.
@@ -1048,6 +1084,107 @@ public partial class EstimateView : UserControl
         if (_visibleEstimateMode == "estimate") ScheduleMaterialsPrewarm();
         // The "Итоги" page does not reset the user's independent
         // bottom-footer visibility preference (kp_editor.toggle_totals).
+    }
+
+    // A passive sibling must never pretend the previously cached cost amounts
+    // are current. Keep the existing visual tree/owner intact behind one opaque
+    // document-body cover; only the ordinary verified readback removes it.
+    private Border? _financialRootPassiveCover;
+    private Border? _financialRootPassiveCoveredPanel;
+    private bool _financialRootPassivePanelEnabled;
+
+    private bool PassiveFinancialCovered(string mode) =>
+        _financialRootPassiveCover is not null && _financialRootPassive?.Target.Mode==mode;
+
+    private bool ShowFinancialRootPassiveCover(Border panel)
+    {
+        if(_financialRootPassiveCover is not null)return ReferenceEquals(_financialRootPassiveCoveredPanel,panel);
+        if(Content is not Grid layout)return false;
+        var message=new TextBlock
+        {
+            Text="Сверяем сохранённые изменения. Данные вкладки появятся после сверки.",
+            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
+            TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(24)
+        };
+        var cover=new Border
+        {
+            Name="FinancialRootPassiveCover",Background=Brushes.White,IsHitTestVisible=true,Child=message
+        };
+        Grid.SetRow(cover,Grid.GetRow(panel));
+        Panel.SetZIndex(cover,100);
+        _financialRootPassiveCoveredPanel=panel;
+        _financialRootPassivePanelEnabled=panel.IsEnabled;
+        panel.SetCurrentValue(IsEnabledProperty,false);
+        _financialRootPassiveCover=cover;
+        layout.Children.Add(cover);
+        return true;
+    }
+
+    private void HideFinancialRootPassiveCover()
+    {
+        var cover=_financialRootPassiveCover; _financialRootPassiveCover=null;
+        if(cover?.Parent is Panel layout)layout.Children.Remove(cover);
+        if(_financialRootPassiveCoveredPanel is {} panel)
+            panel.SetCurrentValue(IsEnabledProperty,_financialRootPassivePanelEnabled);
+        _financialRootPassiveCoveredPanel=null;
+    }
+
+    private void ClearFinancialRootPassive()
+    {
+        _financialRootPassive=null;
+        HideFinancialRootPassiveCover();
+    }
+
+    private void CompleteFinancialRootPassiveParent()
+    {
+        if(_financialRootPassive is not {} passive || passive.Loading || _scopedCellBurst is not null ||
+            _detached || _serverConflict || _scopedUnresolved is not null || _scopedConfirmedReadback is not null ||
+            _scopedCellReadbacks.Count!=0 || _saveAwaitingReadback || _saveError is not null ||
+            _estimateReadbackPublicationPending || _publishedEstimateRevision.Length==0 || _publishedEstimateRevision!=_serverRevision ||
+            _scopedCursor is not {IsPartial:false} cursor || !cursor.IsCompletedContinuationOf(passive.Burst.Cursor) ||
+            passive.Burst.Nonce!=_scopedReadNonce || passive.Session!=_scopedSession ||
+            _estimate is not {} document || document.ContractId!=passive.Burst.Document.ContractId)return;
+        if(_visibleEstimateMode=="estimate" || !PassiveFinancialCovered(_visibleEstimateMode))
+        {ClearFinancialRootPassive();return;}
+        passive.Loading=true;
+        _=Load();
+        async Task Load()
+        {
+            try
+            {
+                // SetDocument did not load this covered destination. Reuse its
+                // normal one load only after the parent receipts were settled.
+                if(passive.Target.Mode=="materials")await LoadMaterialsAsync(force:true);
+                else await LoadCostSummaryAsync(force:true);
+                if(!ReferenceEquals(passive,_financialRootPassive))return;
+                bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==cursor.Version && c.IsCompletedContinuationOf(cursor);
+                bool parent=!_detached && !_serverConflict && !_saveAwaitingReadback && _saveError is null &&
+                    _scopedUnresolved is null && _scopedCellBurst is null && passive.Session==_scopedSession &&
+                    ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) &&
+                    _visibleEstimateMode==passive.Target.Mode && _publishedEstimateRevision==_serverRevision;
+                bool target=passive.Target.Mode=="materials"
+                    ? MaterialsPreparedCurrent && Same(_scopedMaterialsCursor) && ReferenceEquals(_scopedMaterialsCursor,_materialsFeedBasis) &&
+                        Same(_materialsFeedObserved)
+                    : SummaryDisplayOwnerCurrent && Same(_scopedSummaryCursor) && ReferenceEquals(_scopedSummaryOwner,cursor) &&
+                        ReferenceEquals(_scopedSummaryCursor,_summaryFeedBasis) && Same(_summaryFeedObserved) &&
+                        _summaryPublishedAmounts is {} amounts && ReferenceEquals(amounts.Data,_costSummaryData) &&
+                        ReferenceEquals(amounts,_summaryAggregateBaseline?.AmountSnapshot);
+                if(parent && target)ClearFinancialRootPassive();
+                else PassiveFinancialReadbackFailed();
+            }
+            catch(Exception ex)
+            {
+                System.Diagnostics.Trace.WriteLine(ex);
+                if(ReferenceEquals(passive,_financialRootPassive))PassiveFinancialReadbackFailed();
+            }
+            finally {passive.Loading=false;}
+        }
+    }
+
+    private void PassiveFinancialReadbackFailed()
+    {
+        if(_financialRootPassiveCover?.Child is TextBlock notice)
+            notice.Text="Не удалось завершить сверку. Нажмите F5.";
     }
 
     private void AddOptions_Click(object sender, RoutedEventArgs e)
@@ -1401,6 +1538,7 @@ public partial class EstimateView : UserControl
     private void SetStatus(string message, bool error)
     {
         if (_serverConflict || _scopedUnresolved is not null || _saveError is not null) RetireAcceptedCellTab();
+        if(error && _financialRootPassiveCover is not null)PassiveFinancialReadbackFailed();
         SyncTotalsEditAvailability();
         // Python: status.emit → нижняя строка главного окна (QStatusBar).
         if (!_detached && Window.GetWindow(this) is MainWindow main)
@@ -2072,6 +2210,7 @@ public partial class EstimateView : UserControl
                 {
                     UpdateUndoButtons();
                     if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
+                    CompleteFinancialRootPassiveParent();
                 }
             }
             if (acquired) _reloadLock.Release();
