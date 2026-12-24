@@ -47,6 +47,7 @@ public partial class MainWindow
         if (!IsCurrentEstimatePage(metadata.Id, metadata.ObjectId, page)) return;
         var index = _docs.FindIndex(row => row.Id == metadata.Id);
         if (index < 0 || !_objects.Any(o => o.Id == metadata.ObjectId)) return;
+        BeginNavigationVisit(metadata.ObjectId,CurrentMode,page);
         var previous = _docs[index];
         if (Equals(DocumentMetadata(previous), DocumentMetadata(metadata))) return;
         var updated = metadata with

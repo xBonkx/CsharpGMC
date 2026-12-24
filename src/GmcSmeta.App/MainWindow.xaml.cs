@@ -304,7 +304,9 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (_navigationSettings.Load().Settings.NavigationMode == "kp")
+            var settings=_navigationSettings.Load().Settings;
+            RestoreNavigationActivity(settings);
+            if (settings.NavigationMode == "kp")
             {
                 _preferredNavigationMode = NavigationMode.Kp;
                 KpMode.IsChecked = true;
@@ -542,6 +544,7 @@ public partial class MainWindow : Window
             page is DirectorView director && director.OwnedNonce != nonce ||
             nonce is not null && page is AgreementCardView)
             throw new InvalidOperationException("Изменился режим рабочего пространства. Откройте документ заново.");
+        if (!ReferenceEquals(PageHost.Content,page)) EndNavigationVisit();
         ++_estimateOpenGeneration; // Invalidate background navigation, including object/home switches.
         CancelNavigationRefresh();
         CancelEstimateCacheValidation();
@@ -2120,6 +2123,7 @@ public partial class MainWindow : Window
     private void CompleteEstimateOpen(DocRow doc, EstimateView page, bool loading = false)
     {
         SetEstimateStatus(loading ? $"{doc.Title} · загрузка сметы…" : doc.Title, false);
+        if(!loading) BeginNavigationVisit(doc.ObjectId,CurrentMode,page);
         if (_pendingEstimateFocus is int position)
         {
             _pendingEstimateFocus = null;
@@ -2182,6 +2186,7 @@ public partial class MainWindow : Window
         CancelObjectCardRead();
         _navigationSearchTimer?.Stop();
         _estimateCacheTrimTimer?.Stop();
+        EndNavigationVisit();
         if (_ready) RememberWindowGeometry();
         _serverConn?.Dispose();
         base.OnClosed(e);
@@ -2213,9 +2218,9 @@ public partial class MainWindow : Window
             var bounds = WindowState == WindowState.Normal
                 ? new Rect(Left, Top, ActualWidth, ActualHeight)
                 : RestoreBounds;
-            if (bounds.Width < MinWidth || bounds.Height < MinHeight) return;
             var loaded = _navigationSettings.Load();
-            var next = loaded.Settings with
+            var next = RetainNavigationActivity(loaded.Settings);
+            if (bounds.Width >= MinWidth && bounds.Height >= MinHeight) next = next with
             {
                 WindowWidth = Math.Round(bounds.Width),
                 WindowHeight = Math.Round(bounds.Height),

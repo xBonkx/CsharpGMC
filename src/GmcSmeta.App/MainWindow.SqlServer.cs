@@ -95,8 +95,11 @@ public partial class MainWindow
         RetainScopedNavigationCursor(navigation.Cursor);
         ++_navigationDataGeneration;
         CancelNavigationRefresh();
-        _objects.RemoveAll(o => o.Id == navigation.Object.Id);
-        _objects.Add(navigation.Object);
+        // An ordinary object-card read must update its existing slot,
+        // not append the selected folder to the end of the year's list.
+        var index = _objects.FindIndex(o => o.Id == navigation.Object.Id);
+        if (index >= 0) _objects[index] = navigation.Object;
+        else _objects.Add(navigation.Object);
         _docs.RemoveAll(d => d.ObjectId == navigation.Object.Id);
         _docs.AddRange(navigation.Documents);
     }

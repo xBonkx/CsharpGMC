@@ -11,6 +11,7 @@ internal static class SummaryEnterChecks
 {
     internal static void Run()
     {
+        Scenario("kp",discardDraft:true);
         Scenario("kp",precise:"qty"); Scenario("kp",precise:"price"); Scenario("kp");
         Scenario("sup");
         Scenario("kp",false); Scenario("kp",true);
@@ -42,7 +43,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -117,6 +118,15 @@ internal static class SummaryEnterChecks
         {
             h.CheckCostLiteral(grid, rows[0], grid.Columns.Single(c=>c.SortMemberPath==(precise=="qty" ? "qty" : "m_uprice")),
                 "_scopedSummaryCursor", precise, precise=="qty" ? rows[0].QtyRaw : rows[0].PriceUnitRaw, 2.675d);
+            return;
+        }
+        if(discardDraft)
+        {
+            Edit(0,"qty","3");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Summary first accepted before tab draft");
+            var draft=Begin(rows[1],"m_uprice")??throw new Exception("No independent Summary draft");
+            draft.Text="незавершённое";
+            h.DiscardGridDraftAndSwitch(grid,"EstimateModeTab","estimate",()=>rows[0].ShownMoney.Value.MSellText==Money.Format(30m),preview:true);
             return;
         }
         if(reverseUnknown is bool unknown)

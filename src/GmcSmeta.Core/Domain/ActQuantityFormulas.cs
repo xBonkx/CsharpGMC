@@ -57,12 +57,26 @@ public static class ActQuantityFormulas
 
     private static readonly Regex Junk = new("\\s+", RegexOptions.Compiled);
 
+    private static string NormalizeStored(string formula) =>
+        Junk.Replace(formula,"").TrimStart('=')
+            .Replace(',', '.').Replace('−', '-').Replace('–', '-');
+
+    // The dependency probe must see stable IDs even in a historically broken
+    // expression. Reuse the exact editor normalization/token grammar; don't
+    // treat @1234 or an overflow token as a reference to @123.
+    internal static bool ReferencesAnyStoredId(string formula,IReadOnlySet<long> ids)
+    {
+        foreach(Match match in Stored.Matches(NormalizeStored(formula)))
+            if(long.TryParse(match.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out var id) &&
+                ids.Contains(id)) return true;
+        return false;
+    }
+
     // Share the stored grammar and stable-ID validation with readers that
     // preserve a foreign formula without recalculating that foreign act.
     private static (string Text,HashSet<long> References) ParseStored(string formula)
     {
-        var text=Junk.Replace(formula,"").TrimStart('=')
-            .Replace(',', '.').Replace('−', '-').Replace('–', '-');
+        var text=NormalizeStored(formula);
         if(text.Length>1024 || text.Contains("**") ||
             !Regex.IsMatch(Stored.Replace(text,"0"),"^[0-9+*/().-]+$"))
             throw new InvalidOperationException("Проверьте формулу объёма.");

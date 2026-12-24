@@ -77,7 +77,7 @@ public sealed class ProcurementShipmentDesignCompletionTests
         var title = Assert.Single(list.Descendants(W + "TextBlock").Where(e =>
             (string?)e.Attribute("Text") == "{Binding Title}"));
         Assert.Equal("Wrap", (string?)title.Attribute("TextWrapping"));
-        Assert.Equal("{Binding Title}", (string?)title.Attribute("ToolTip"));
+        Assert.Equal("{Binding Title, Converter={StaticResource NonBlankToolTip}}", (string?)title.Attribute("ToolTip"));
     }
 
     [Fact]

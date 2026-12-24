@@ -129,7 +129,7 @@ public sealed class SidebarAgreementSourceTests
             Assert.Equal("3,0,3,0", (string?)Assert.Single(Key(key).Descendants(w + "TextBlock")).Attribute("Margin"));
         var date = Assert.Single(doc.Descendants(w + "TextBlock").Where(e => (string?)e.Attribute("Text") == "{Binding Document.NavigationDate}"));
         Assert.Equal("76", (string?)date.Attribute("MaxWidth"));
-        Assert.Equal("{Binding Document.NavigationDate}", (string?)date.Attribute("ToolTip"));
+        Assert.Equal("{Binding Document.NavigationDate, Converter={StaticResource NonBlankToolTip}}", (string?)date.Attribute("ToolTip"));
         var source = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
         // Qt ::item padding 7px over a 19px line: every navigation row is 33 DIP high.
         Assert.Contains("new(16 * Math.Max(0, depth), 8, 4, 8)", source);

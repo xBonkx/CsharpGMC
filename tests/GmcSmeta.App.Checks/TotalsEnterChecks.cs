@@ -15,10 +15,10 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
-        Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
+        Scenario(discardDraft:true); Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
-    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false)
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false,bool discardDraft=false)
     {
         const int id=27, obj=14;
         var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
@@ -101,6 +101,11 @@ internal static class TotalsEnterChecks
         var first=h.Submitted.Single();var a=first.Intent.Changes.Single();
         Check(a.Target.Field=="pnr_amount" && a.Expected.MatchesNative(3d) && a.Desired.MatchesNative(13d),"wrong first source");
         Check(Type(Select("trans","sell"),"24"),"next first character lost while PNR writer is held");
+        if(discardDraft)
+        {
+            h.DiscardGridDraftAndSwitch(grid,"EstimateModeTab","estimate",()=>rows["pnr"].SellDisplay==Money.Format(13m),preview:false);
+            return;
+        }
         ScopedEnterHarness.Enter(grid);
         Check(ReferenceEquals(grid.ItemsSource,source) && h.Submitted.Length==1 && rows["pnr"].SellDisplay==Money.Format(13m) &&
             rows["trans"].SellDisplay==Money.Format(24m) && view.TotalsTileSellValue.Text==Money.Format(147m),"pending rows, total or FIFO");

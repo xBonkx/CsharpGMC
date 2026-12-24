@@ -28,6 +28,16 @@ public sealed class StartupTraceCoverageTests
     [InlineData("src/GmcSmeta.App/StartupEntryPoint.cs", "return app.Run();")]
     [InlineData("src/GmcSmeta.App/MainWindow.StartupTrace.cs", "main_workspace_ready_rendering")]
     [InlineData("src/GmcSmeta.App/MainWindow.StartupTrace.cs", "CompositionTarget.Rendering -= render")]
+    [InlineData("src/GmcSmeta.App/EstimateView.Cells.cs", "GridEditInteraction.MeasureCellCommit(sender, e)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.Materials.cs", "GridEditInteraction.MeasureCellCommit(sender, e)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.CostSummary.cs", "GridEditInteraction.MeasureCellCommit(sender, e)")]
+    [InlineData("src/GmcSmeta.App/EstimateView.CostTotals.cs", "GridEditInteraction.MeasureCellCommit(sender, e)")]
+    [InlineData("src/GmcSmeta.App/ActsEditorView.xaml.cs", "GridEditInteraction.MeasureCellCommit(sender, e)")]
+    [InlineData("src/GmcSmeta.App/GridEditInteraction.cs", "TraceCellInput(entered, \"enter\")")]
+    [InlineData("src/GmcSmeta.App/GridEditInteraction.cs", "TraceCellInput(grid, \"next_input\")")]
+    [InlineData("src/GmcSmeta.App/GridEditInteraction.cs", "TraceCellInput(grid, \"editor_ready\")")]
+    [InlineData("src/GmcSmeta.App/GridEditInteraction.cs", "StartupTrace.Enabled &&\n        grid?.Name is")]
+    [InlineData("src/GmcSmeta.App/EstimateView.CellMoneyPreview.cs", "ui_input_EstimateGrid_preview_publish")]
     public void CriticalStartupPhasesRemainInstrumented(string path, string marker)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -72,7 +72,8 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("ApplyScopedArticleAsync(transport.Original", helper);
         Assert.Contains("CurrentOwner()", helper);
         Assert.Contains("cellOutcome: complete", helper);
-        Assert.Contains("_totalsPendingDisplay is not null || _totalsBindingIncomplete", pane);
+        Assert.Contains("_totalsPendingDisplay is null || TotalsArticleBurstOpen", pane);
+        Assert.Contains("_scopedReadNonce is not null && _totalsBindingIncomplete", pane);
         Assert.Contains("cellOutcome: outcomeCallback", shared);
         Assert.DoesNotContain("⏳", helper);
     }
@@ -136,7 +137,7 @@ public sealed class VisibleTotalsTransportSubmitTests
     }
 
     [Fact]
-    public void ExactLocalTotalsPaintSkipsRoutineWarningsButNeverSettlesAWrite()
+    public void ExactLocalTotalsPaintSkipsRoutineStatusButNeverSettlesAWrite()
     {
         var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
         var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
@@ -151,7 +152,10 @@ public sealed class VisibleTotalsTransportSubmitTests
             paint.IndexOf("pending.ExactFiguresCurrent = ()",StringComparison.Ordinal));
         Assert.Contains("rowsReady &&",paint);
         Assert.Contains("ReferenceEquals(owner,_scopedCursor)",paint);
-        Assert.Contains("&& !QuietTotalsPreview",pane);
+        Assert.DoesNotContain("TotalsNoticeRequired",pane);
+        var scoped = AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        Assert.Contains("if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();", scoped);
+        Assert.Contains("else SetStatus(_saveError ??", scoped);
         Assert.DoesNotContain("QuietTotalsPreview",gate[gate.IndexOf("=>",StringComparison.Ordinal)..]);
     }
 

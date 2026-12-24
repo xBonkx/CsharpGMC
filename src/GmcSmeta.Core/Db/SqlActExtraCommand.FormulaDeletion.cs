@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -93,6 +94,51 @@ internal sealed partial class SqlActExtraCommand
               THEN 1 ELSE 0 END AS invalid_extra_child
         """;
 
+    // Existing stable ID syntax permits leading zeroes and whitespace
+    // anywhere before normalization. SQL only prefilters by "@" and target
+    // digits in order; the shared editor token reader proves the exact ID.
+    // Include foreign/old malformed act rows: a current writer's ordinary
+    // source restriction does not prove that historical references are absent.
+    private static readonly string IncomingExtraReferencePattern="N'%@%'"+
+        string.Concat(Enumerable.Range(1,19).Select(i=>$"+SUBSTRING(d.digits,{i},1)+N'%'"));
+
+    internal static string IncomingExtraReferencesQuery(string keys)
+    {
+        // Both existing staging shapes are internal SQL: a bounded parameter
+        // list or the already-proved SELECT of exact generated/source IDs.
+        var ids=keys.StartsWith("SELECT ",StringComparison.Ordinal) ? keys :
+            "SELECT id FROM (VALUES ("+keys.Replace(",", "),(",StringComparison.Ordinal)+")) AS k(id)";
+        return $$"""
+            ;WITH extra_reference_ids(id) AS ({{ids}})
+            SELECT TOP(@maxOriginalRowsPlusOne) al.id,
+                CASE WHEN DATALENGTH(al.qty_formula)<=2048 THEN al.qty_formula END
+            FROM dbo.act_lines al
+            WHERE CHARINDEX(N'@',al.qty_formula)>0 AND EXISTS(
+                SELECT 1 FROM extra_reference_ids k
+                CROSS APPLY (VALUES (CONVERT(nvarchar(20),k.id))) AS d(digits)
+                WHERE al.qty_formula LIKE {{IncomingExtraReferencePattern}})
+            ORDER BY al.id;
+            """;
+    }
+
+    internal static void RequireNoIncomingExtraReferences(DbDataReader reader,IReadOnlySet<long> ids,CancellationToken token)
+    {
+        if(ids.Count is <1 or >MaxOriginalRows || ids.Any(id=>id<=0) || !reader.NextResult())
+            throw new SqlWriteDependencyException("Нет полного состава входящих ссылок доппозиций КС-2.");
+        var count=0;
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(++count>MaxOriginalRows || reader.IsDBNull(1))
+                throw new SqlWriteDependencyException("Входящие ссылки формул превышают проверенный пакет.");
+            var formula=reader.GetString(1);
+            if(formula.Length>1024)
+                throw new SqlWriteDependencyException("Входящие ссылки формул превышают проверенный пакет.");
+            if(ActQuantityFormulas.ReferencesAnyStoredId(formula,ids))
+                throw new SqlWriteDependencyException("Формула КС-2 ссылается на удаляемую доппозицию. Сначала исправьте ссылку.");
+        }
+    }
+
     private static string ProtectedDeletionQueries(string keys,bool validateChildHierarchy=true,bool readHierarchy=true)=>$$"""
         SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.procurement WHERE position_id IN ({{keys}}) ORDER BY id;
         SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.movements WHERE position_id IN ({{keys}}) ORDER BY id;
@@ -103,7 +149,8 @@ internal sealed partial class SqlActExtraCommand
         WHERE EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.shipment_id=sh.id AND sl.position_id IN ({{keys}}))
            OR EXISTS(SELECT 1 FROM dbo.movements m WHERE m.shipment_id=sh.id AND m.position_id IN ({{keys}}))
         ORDER BY sh.id;
-        """ + (readHierarchy ? "\n"+DeletionHierarchyQuery : "");
+        """ + (validateChildHierarchy ? "\n"+IncomingExtraReferencesQuery(keys) : "") +
+        (readHierarchy ? "\n"+DeletionHierarchyQuery : "");
 
     internal static FormulaDeletionEvidence ReadFormulaEvidence(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal header,IReadOnlyList<Line> lines,IReadOnlyDictionary<long,long>? extraSystems,
@@ -181,7 +228,8 @@ internal sealed partial class SqlActExtraCommand
         var existingLines=new List<long>();
         while(reader.Read()) existingLines.Add(SqlInteger.ReadInt64(reader,0));
         var protectedLinks=extraKeys.Length==0?null:ReadProtectedDeletion(reader,
-            extraSystems??positions.Where(p=>p.Extra).ToDictionary(p=>p.Id,p=>p.SystemId),header.Identity.ObjectId,token,positions);
+            extraSystems??positions.Where(p=>p.Extra).ToDictionary(p=>p.Id,p=>p.SystemId),header.Identity.ObjectId,token,positions,
+            deletionIds:extraIds);
         if(reader.NextResult()) throw new InvalidDataException("Неоднозначный состав формул.");
         return new(positions,peers,existingLines.AsReadOnly(),protectedLinks);
     }

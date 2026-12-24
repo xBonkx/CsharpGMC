@@ -33,7 +33,7 @@ public sealed class SectionPickerDialog : Window
             ItemsSource = sections.Select(x => new Choice(x.Id, x.Label)).ToArray(), SelectedIndex = -1, TabIndex = 0 };
         DynamicFormLayout.Field(_sections);
         System.Windows.Automation.AutomationProperties.SetName(_sections, fieldName);
-        _sections.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Label") { Source = _sections });
+        _sections.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Label") { Source = _sections, Converter = new NonBlankToolTipConverter() });
         root.Children.Add(_sections);
         var bar = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 2 };

@@ -40,8 +40,38 @@ public partial class ActsEditorView
     private bool ChargeEditorActive() => SmrInput.IsKeyboardFocusWithin ||
         TrInput.IsKeyboardFocusWithin || PnrInput.IsKeyboardFocusWithin;
 
+    internal bool DiscardActChargeTabDraft(Func<bool> ownerCurrent)
+    {
+        var focused = Enum.GetValues<ActChargeKind>().FirstOrDefault(k => ChargeEditor(k) is
+            { IsKeyboardFocusWithin: true, IsEnabled: true, IsReadOnly: false });
+        var box = ChargeEditor(focused);
+        if (!box.IsKeyboardFocusWithin || !box.IsEnabled || box.IsReadOnly) return true;
+        if (_details is not { } details || _scopedInputs?.Charges.TryGetValue(focused, out var basis) != true) return false;
+        var value = ChargeValue(details, focused);
+        var target = SqlActChargeCommand.Target(basis);
+        // If a former charge / financial command is already admitted, restore
+        // that exact after-image, not the older confirmed value. No retry.
+        var pending = _actCells?.Entries.Select(e => e.Pending).Reverse() ??
+            (_scopedPending is { } own ? new[] { own } : Array.Empty<ScopedPending>());
+        foreach (var write in pending)
+        {
+            if (!ScopedPendingDocumentCurrent(write)) return false;
+            var i = SqlWriteReceipt.FindTarget(write.Command.Intent, target);
+            if (i < 0) continue;
+            if (write.Command.Intent.Changes[i].Desired.Value is not double amount) return false;
+            value = Money.FromDouble(amount);
+            break;
+        }
+        var generation = _actLoadGeneration; var attachment = _exportAttachmentGeneration;
+        var inputs = _scopedInputs; var act = _actId; var nonce = _scopedReadNonce;
+        return GridEditInteraction.TryDiscardTabText(box, FormatChargeInput(value), () => ownerCurrent() &&
+            IsVisible && generation == _actLoadGeneration && attachment == _exportAttachmentGeneration &&
+            ReferenceEquals(inputs, _scopedInputs) && act == _actId && nonce == _scopedReadNonce);
+    }
+
     private void QueueCharge(ActChargeKind kind)
     {
+        if (GridEditInteraction.ConsumeDiscardedTabText(ChargeEditor(kind))) { SignalActCellInput(); return; }
         if(_scopedReadNonce is not null)
         {
             SignalActCellInput();

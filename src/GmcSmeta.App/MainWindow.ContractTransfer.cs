@@ -67,7 +67,7 @@ public partial class MainWindow
             var picker=new ComboBox{ItemsSource=candidates,DisplayMemberPath="Name",SelectedIndex=-1};
             System.Windows.Automation.AutomationProperties.SetName(picker, "Карточка назначения");
             DynamicFormLayout.Field(picker);
-            picker.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Name") { Source = picker });
+            picker.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Name") { Source = picker, Converter = new NonBlankToolTipConverter() });
             panel.Children.Add(picker);
             panel.Children.Add(new TextBlock{Text=explanation,
                 TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogSummaryGap")});

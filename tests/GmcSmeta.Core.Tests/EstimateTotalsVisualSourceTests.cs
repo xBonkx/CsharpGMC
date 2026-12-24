@@ -31,16 +31,15 @@ public sealed class EstimateTotalsVisualSourceTests
     }
 
     [Fact]
-    public void UnconfirmedTotalsAreMarkedTogetherWithoutClearingTheGridOrBlockingItsRetry()
+    public void TotalsHaveNoConfirmationBadgeButStillMaskIncompleteBindingAndProtectEditing()
     {
         var doc = XDocument.Parse(Source("EstimateTotalsPanel.xaml"));
-        var notice = Named(doc, "TotalsUnconfirmed");
+        Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute(X + "Name") == "TotalsUnconfirmed");
+        Assert.DoesNotContain("Итоги не подтверждены", doc.ToString());
         var scroll = Named(doc, "TotalsScroll");
-        Assert.Same(scroll.Parent, notice.Parent);
         var mask = Named(doc, "TotalsBindingMask");
         Assert.Same(scroll.Parent, mask.Parent);
-        Assert.Equal("1", (string?)scroll.Attribute("Grid.Row"));
-        Assert.Equal("1", (string?)mask.Attribute("Grid.Row"));
+        Assert.Equal((string?)scroll.Attribute("Grid.Row"), (string?)mask.Attribute("Grid.Row"));
         Assert.Contains(mask, scroll.ElementsAfterSelf());
         foreach (var name in new[] { "TotalsGrid", "TotalsTileCostValue", "TotalsTileSellValue", "TotalsTileMarginValue" })
             Assert.Contains(scroll, Named(doc, name).Ancestors());
@@ -48,15 +47,24 @@ public sealed class EstimateTotalsVisualSourceTests
         var code = Source("EstimateView.CostTotals.cs");
         var sync = code[code.IndexOf("private void SyncTotalsEditAvailability()", StringComparison.Ordinal)..
             code.IndexOf("private void SupersedeTotalsRead()", StringComparison.Ordinal)];
-        var display = sync[sync.IndexOf("var unconfirmed =", StringComparison.Ordinal)..];
-        foreach (var basis in new[] { "_scopedReadNonce", "_saveAwaitingReadback", "_totalsRevision",
-            "_serverRevision", "_totalsFeedOwner", "_scopedCursor", "_totalsBindingIncomplete" })
-            Assert.Contains(basis, display);
-        Assert.DoesNotContain("_scopedTotalsGridOriginal", display); // protected documents can have valid figures
+        foreach (var removed in new[] { "TotalsUnconfirmed", "TotalsNoticeRequired", "TotalsNoticeFault", "_totalsNoticeCheck" })
+            Assert.DoesNotContain(removed, code);
+        var ready = code[code.IndexOf("private bool TotalsSnapshotReady", StringComparison.Ordinal)..
+            code.IndexOf("private bool _totalsLoading", StringComparison.Ordinal)];
+        foreach (var basis in new[] { "!_totalsLoading", "!_serverConflict", "_totalsPendingDisplay is null || TotalsArticleBurstOpen",
+            "_totalsRevision == _serverRevision", "ScopedEstimateReady(estimate)", "_scopedTotalsGridOriginal is not null",
+            "ReferenceEquals(_totalsFeedOwner, _scopedCursor)" })
+            Assert.Contains(basis, ready);
+        Assert.Contains("var ready = TotalsSnapshotReady;", sync);
+        Assert.Contains("grid.Tag = ready;", sync);
+        Assert.Contains("_scopedReadNonce is not null && _totalsBindingIncomplete", sync);
+        Assert.Contains("view.TotalsBindingMask.Visibility", sync);
         Assert.DoesNotContain("ItemsSource =", sync);
         Assert.DoesNotContain("Focus(", sync);
-        Assert.Contains("view.TotalsUnconfirmed.Visibility", display);
-        Assert.Contains("view.TotalsBindingMask.Visibility", display);
+        Assert.DoesNotContain("Dispatcher.BeginInvoke", sync);
+        Assert.Contains("if (!TotalsSnapshotReady", code);
+        foreach (var fault in new[] { "ошибка загрузки", "ошибка публикации данных", "не удалось проверить изменения" })
+            Assert.Contains("SetStatus(\"Итоги: " + fault + " — \" + ex.Message, true)", code);
         var poll = code[code.IndexOf("private bool CanPollScopedTotals()", StringComparison.Ordinal)..
             code.IndexOf("private async Task PollScopedTotalsAsync()", StringComparison.Ordinal)];
         Assert.Contains("TotalsPanel.IsVisible", poll);

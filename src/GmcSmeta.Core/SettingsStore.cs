@@ -18,6 +18,8 @@ public sealed record WpfSettings
     public double WindowWidth { get; init; }
     public double WindowHeight { get; init; }
     public bool WindowMaximized { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GmcSmeta.Core.Domain.NavigationUse[]? NavigationActivity { get; init; }
 
     public void Validate()
     {
@@ -46,6 +48,10 @@ public sealed record WpfSettings
                 throw new InvalidDataException("Некорректная папка экспорта.", ex);
             }
         }
+        if (NavigationActivity is { } activity &&
+            (activity.Any(u => !GmcSmeta.Core.Domain.NavigationRelevance.Valid(u)) ||
+             activity.Select(u => (u.Profile,u.Mode,u.ObjectId)).Distinct().Count()!=activity.Length))
+            throw new InvalidDataException("Недопустимая история навигации.");
         if (WindowWidth == 0 && WindowHeight == 0)
             return;
         if (!double.IsFinite(WindowWidth) || !double.IsFinite(WindowHeight) ||

@@ -1535,3 +1535,33 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1345 · №15 · Полная сверка при несовпадении версии или финансовых правил · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 15.4.5.2: full Estimate carries exact selected tag row/raw JSON, missing/NULL/duplicate distinguish, native VAT/discount. Canonical totals existing SELECT decoded terms callback, exact native header/rule gate for sparse/markup including owner/epoch/receipt/kinds, VAT bit/VatTop/mode/SMR%/fixed/discount/Pnr/transport; shared graph reuse gate remains even after full display fallback. Optional dependency/format/overflow/invalid-data proof refusal falls back to full native financial read, cancellation propagates. No extra SQL on authorized fast path; valid explicitly proved mixed article changes preserved.
 
 Общие проверки A1340–A1345: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 942/954 адресных проверок, 0 skipped; 12 прежних source assertions (8 ранее известны, 4 воспроизведены на базовом source). Первичная ошибка offline synthetic schema fixtures (discount column) и новый stale source assertion исправлены; повторный прогон без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1346"></a>
+
+- [ ] **№A1346 · №16 · Убрана плашка «Итоги не подтверждены» · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 16.1. Removed XAML badge/empty space and notice-only dispatcher callback/state from EstimateTotalsPanel and EstimateView.CostTotals. TotalsSnapshotReady/grid.Tag edit protection, actual fault status and incomplete binding mask unchanged; no misleading confirmed values or new admission.
+
+<a id="s01-accept-a1347"></a>
+
+- [ ] **№A1347 · №16 · Незавершённый ввод отменяется при переключении вкладки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 16.2. Shared GridEditInteraction.TryCancelTabEditor cancels exact unsent active Cell and only its binding, idle row completion without cell commit, rechecks actual grid/source/item/editor before/after reentrant handlers. KP resets only exact LostFocus text/area, no clearing accepted slots or arbitrary reload. Shared preview mouse/focus/direct Checked for flat and contract tabs including physical ActGrid, header/charge unsubmitted reset preserves accepted native afterimage. Existing pending/unknown barriers retained when linked KS editor would be destroyed. Already accepted background receipt/FIFO/Undo unchanged.
+
+<a id="s01-accept-a1348"></a>
+
+- [ ] **№A1348 · №16 · Стабильная локальная сортировка КП и договоров по релевантности · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 16.3. Actual bug PublishScopedObjectRows RemoveAll+Add sent opened object to end; replace in same slot. Same-mode refresh retains order/selection/expansion, local per-DB hash/mode within-year score after confirmed meaningful visit (≥45 sec +1, ≥5min +3, promote ≥2, cap16, half each14d). Apply only natural mode re-entry/reopen, stable ties/new SQL order, no immediate jump or SQL order write, Archive/DS/stage hierarchy unchanged. Existing settings store atomic close save.
+
+<a id="s01-accept-a1349"></a>
+
+- [ ] **№A1349 · №16 · Убраны пустые всплывающие подсказки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 16.5, added by owner 19:50. Reuse shared NonBlankToolTipConverter for all 50 previously untreated string XAML and 5 programmatic bindings in relevant live UI, 55 replacements without new mechanism. Empty/null/whitespace returns null, informative text unchanged, optional tooltip source tests and previous converter checks. Deferred metal module not touched.
+
+<a id="s01-accept-a1350"></a>
+
+- [ ] **№A1350 · №16 · Точечная публикация ввода КП и диагностика задержки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Partial 16.4. Ordinary native KP after worker no longer repeats enumeration of 10–25k mounted canonical/UI rows/positions; reuse current section map/verified native sort-key ordinals, exact old fallback for group/draft/deferred/foreign. Source audit ordinary S-01 direct handlers on each main grid do not await SQL or have 500/650ms timer. Opt-in existing GMC_SMETA_STARTUP_TRACE_DIR records enter/next_input/editor_ready, cell commit and KP preview publish durations; no payload/default log or new event. Windows external timings and other actual bottlenecks remain, trace itself perturbs.
+
+<a id="s01-accept-a1351"></a>
+
+- [ ] **№A1351 · №05 · Проверка всех ссылок перед удалением нулевой позиции КС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 05.5 safety. Existing own/peer/signed/FK/procurement/owner/exact qty/native tree protection plus one bounded set-based incoming foreign/unrelated act formula candidate result in shared protected deletion batch before confirmation/DML and postjournal. Reuse ActQuantityFormulas.NormalizeStored exact ID token (prefix, leading zero, Unicode spaces, malformed), carry disappearing IDs through selected/formula/whole-act and generic inverse readback; reject unresolved references before deletion. No extra RTT / global lock or per-row SQL. Linked formula functionality remains 05.3/4, no unsupported delete enabled.
+
+<a id="s01-accept-a1352"></a>
+
+- [ ] **№A1352 · №04 · Обычная XLSX-книга на 10 000 исходных позиций · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Partial 04.6. Source cap uses existing EstimateDragPlan.MaxPositions=10000, exact existing graph/receipt/ZIP/scope budgets unchanged; wide ≤256 changed values, small pure plan 2048 unchanged. Wide pure sparse plan also pins every original native procurement ID/fact/range before/after journal/own inverse with same typed graph range, fresh evidence even unchanged cursor; no per-row query. 10k physical two-sheet XLSX and full native source tests. >256 edits in wide mixed files, some >2500 purchased-witness capture, >10k budget remain.
+
+Общие проверки A1346–A1352: Windows-target Release App.Checks 147 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 616/628 адресных проверок, 0 skipped; 12 прежних source assertions (EstimateMutationGateCompletion ×6, KS extra ×2, Destructive ×2, VisibleTotalsTransport ×1, ScopedEstimateTabDraft ×1); новый устаревший settings source assertion обновлён; повторный прогон без новых сбоев. Интеграция disjoint Cells trace/cancel и missing System.Data.Common using. Live GUI/SQL/админ подготовка NOT RUN.

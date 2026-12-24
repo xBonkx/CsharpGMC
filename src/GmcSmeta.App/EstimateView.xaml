@@ -37,17 +37,17 @@
                 <StackPanel x:Name="DocumentIdentityPanel" VerticalAlignment="Top">
                     <local:DocumentCrumbPanel x:Name="DocumentCrumbRow" MinHeight="{StaticResource LayoutHeaderChipMinHeight}" ClipToBounds="True">
                         <TextBlock x:Name="SubtitleText" local:DocumentCrumbPanel.CanShrink="True" Margin="0,0,8,0" MaxWidth="300" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiBodySize}"/>
-                        <Border x:Name="DocumentKindChip" ToolTip="{Binding Text, ElementName=DocumentKindText}" Margin="{StaticResource LayoutHeaderChipGap}" Background="#E8F0FE"
+                        <Border x:Name="DocumentKindChip" ToolTip="{Binding Text, ElementName=DocumentKindText, Converter={StaticResource NonBlankToolTip}}" Margin="{StaticResource LayoutHeaderChipGap}" Background="#E8F0FE"
                             CornerRadius="{StaticResource LayoutHeaderChipRadius}" Padding="{StaticResource LayoutHeaderChipPadding}" MinHeight="{StaticResource LayoutHeaderChipMinHeight}" VerticalAlignment="Center">
                         <TextBlock x:Name="DocumentKindText" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#1E40AF"
                                    FontSize="{StaticResource UiCaptionSize}" FontWeight="SemiBold"/>
                     </Border>
-                        <Border local:DocumentCrumbPanel.CanShrink="True" x:Name="CompanyChip" ToolTip="{Binding Text, ElementName=CompanyText}" Margin="{StaticResource LayoutHeaderChipGap}" Background="#F1F4F9"
+                        <Border local:DocumentCrumbPanel.CanShrink="True" x:Name="CompanyChip" ToolTip="{Binding Text, ElementName=CompanyText, Converter={StaticResource NonBlankToolTip}}" Margin="{StaticResource LayoutHeaderChipGap}" Background="#F1F4F9"
                             CornerRadius="{StaticResource LayoutHeaderChipRadius}" Padding="{StaticResource LayoutHeaderChipPadding}" MinHeight="{StaticResource LayoutHeaderChipMinHeight}" VerticalAlignment="Center">
                         <TextBlock x:Name="CompanyText" VerticalAlignment="Center" Foreground="{StaticResource UiMutedTextBrush}" MaxWidth="180" TextTrimming="CharacterEllipsis"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                    FontSize="{StaticResource UiCaptionSize}"/>
                     </Border>
                         <Border x:Name="LockChip" Margin="{StaticResource LayoutHeaderChipGap}" Background="#FEF3E2"
@@ -94,7 +94,7 @@
                                 Style="{StaticResource DocumentTitleEdit}" Content="Изменить" ContentTemplate="{StaticResource IconLabelEdit}" AutomationProperties.Name="Изменить реквизиты документа"/>
                         <TextBlock x:Name="TitleText" MouseLeftButtonDown="TitleText_MouseLeftButtonDown" FontSize="{StaticResource UiValueSize}" VerticalAlignment="Center" FontWeight="Bold"
                                    Foreground="#0F172A" TextTrimming="CharacterEllipsis"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </DockPanel>
                 </StackPanel>
                 <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Top">
@@ -151,11 +151,13 @@
                 </StackPanel>
                 <StackPanel x:Name="ContractDocumentTabs" Orientation="Horizontal" Visibility="Collapsed">
                     <RadioButton x:Name="ContractEstimateTab"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                    IsChecked="True"
                                   Checked="ContractEstimate_Checked"
                                  Style="{StaticResource DocumentMainTab}"
                                   Content="Смета" ContentTemplate="{StaticResource IconLabelList}"/>
                     <RadioButton x:Name="ContractCostsTab"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                  Checked="ContractCosts_Checked" Style="{StaticResource DocumentMainTab}"
                                  ToolTip="Встроенная вкладка документа"
                                   Content="Себестоимость" ContentTemplate="{StaticResource IconLabelCalculator}"/>
@@ -172,7 +174,7 @@
                                    Tag="acts"
                                   Checked="ContractActs_Checked"
                                   Style="{StaticResource DocumentMainTab}"
-                                  ToolTip="{Binding ToolTip, ElementName=TitleText}"
+                                  ToolTip="{Binding ToolTip, ElementName=TitleText, Converter={StaticResource NonBlankToolTip}}"
                                   Content="КС-2 / КС-3" ContentTemplate="{StaticResource IconLabelFile}"/>
                 </StackPanel>
                 </Grid>
@@ -443,7 +445,7 @@
                             <DataTemplate>
                                 <TextBlock VerticalAlignment="Center"
                                            Margin="{Binding NameIndentLevel, Converter={StaticResource Indent}}"
-                                           Padding="0" ToolTip="{Binding Name}" Style="{StaticResource DocumentNameDisplay}"/>
+                                           Padding="0" ToolTip="{Binding Name, Converter={StaticResource NonBlankToolTip}}" Style="{StaticResource DocumentNameDisplay}"/>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                         <DataGridTemplateColumn.CellEditingTemplate>
@@ -465,7 +467,7 @@
                     <DataGridTemplateColumn Header="Цена" SortMemberPath="price" HeaderStyle="{StaticResource EstimateMoneyHeader}" Width="118" CellStyle="{StaticResource EstimatePriceCell}">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <StackPanel VerticalAlignment="Center" ToolTip="{Binding PreviewPriceStatus}">
+                                <StackPanel VerticalAlignment="Center" ToolTip="{Binding PreviewPriceStatus, Converter={StaticResource NonBlankToolTip}}">
                                     <TextBlock Text="{Binding PreviewPriceText}" Style="{StaticResource Price}"/>
                                 </StackPanel>
                             </DataTemplate>
@@ -507,7 +509,7 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding DisplayNote}" Style="{StaticResource EstimateNoteDisplay}"
-                                           ToolTip="{Binding DisplayNote}"/>
+                                           ToolTip="{Binding DisplayNote, Converter={StaticResource NonBlankToolTip}}"/>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                         <DataGridTemplateColumn.CellEditingTemplate>
@@ -520,7 +522,7 @@
                             <DataTemplate>
                                 <TextBlock Text="{Binding AreaUnitDisplay}"
                                            TextAlignment="Right" VerticalAlignment="Center"
-                                           Padding="0" ToolTip="{Binding AreaUnitTip}">
+                                           Padding="0" ToolTip="{Binding AreaUnitTip, Converter={StaticResource NonBlankToolTip}}">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Foreground" Value="#334155"/>
@@ -655,10 +657,10 @@
                         <TextBlock x:Name="TotalText" Style="{StaticResource PythonTileValue}" Foreground="White"
                                    FontSize="{StaticResource UiGrandTotalSize}"/>
                         <TextBlock x:Name="VatText" Foreground="#E6FFFFFF" FontSize="{StaticResource UiTotalDetailSize}" TextWrapping="Wrap"
-                                   Margin="0,2,0,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   Margin="0,2,0,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                         <TextBlock x:Name="DiscountTotalText" Foreground="#E6FFFFFF" FontSize="{StaticResource UiTotalDetailSize}"
                                    TextWrapping="Wrap" Visibility="Collapsed" Margin="0,2,0,0"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
                     </StackPanel>
                 </Border>
                     </local:EstimateTotalsCardsPanel>

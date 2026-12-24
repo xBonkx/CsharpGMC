@@ -49,7 +49,7 @@ public partial class EstimateView
     {
         var text = new FrameworkElementFactory(typeof(TextBlock));
         text.SetBinding(TextBlock.TextProperty, new Binding());
-        text.SetBinding(FrameworkElement.ToolTipProperty, new Binding());
+        text.SetBinding(FrameworkElement.ToolTipProperty, new Binding { Converter = new NonBlankToolTipConverter() });
         text.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
         text.SetValue(TextBlock.TextAlignmentProperty, TextAlignment.Center);
         text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);

@@ -132,6 +132,12 @@ public partial class ActsEditorView : UserControl
         return true;
     }
 
+    internal DataGrid? ActTabGrid => IsLoaded && IsVisible && ActGrid.IsVisible ? ActGrid : null;
+    // Required readback / admitted input may continue while an embedded editor
+    // is hidden. A linked group editor, however, would be removed by its host.
+    internal bool HasActTabWriteBarrier => ActWritePending || _actLoadRequired || _scopedPending is not null ||
+        _scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null;
+
     internal bool TryCommitWorkspaceNavigation() => TryCommitWorkspaceNavigation(commitQuantity: false);
 
     internal bool TryCommitWorkspaceNavigation(bool commitQuantity)
@@ -898,6 +904,7 @@ public partial class ActsEditorView : UserControl
 
     private async void ActGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
+        using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if (e.EditAction == DataGridEditAction.Cancel)
         {
             DetachQuantityEditor();

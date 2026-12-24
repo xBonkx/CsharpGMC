@@ -26,6 +26,7 @@ internal static class KsScopedEnterChecks
         foreach(var superseded in new[]{false,true}) Exercise(superseded);
         Exercise(false,exact:true);
         Exercise(false,precision:true);
+        Exercise(false,discardDraft:true);
         Console.WriteLine("КС-2: 2500 точных строк, независимый ПНР без повторного обхода; Enter A→B при удержанном SQL, C при удержанной сверке; точный общий снимок и чужой постобраз (без БД).");
     }
 
@@ -63,7 +64,7 @@ internal static class KsScopedEnterChecks
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static void Exercise(bool superseded,bool exact=false,bool precision=false)
+    private static void Exercise(bool superseded,bool exact=false,bool precision=false,bool discardDraft=false)
     {
         var view=new ActsEditorView(); var win=new Window{Content=view,Width=1250,Height=820,ShowInTaskbar=false};
         var c=new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7); var day=new DateTime(2026,1,1);
@@ -188,7 +189,19 @@ internal static class KsScopedEnterChecks
                     "КС: Enter должен открыть и сфокусировать следующий редактор");
                 return (TextBox)Get("_qtyEditor")!;
             }
-            var second=Active(rows[1]);second.Text="3";ScopedEnterHarness.Enter(grid);
+            var second=Active(rows[1]);
+            if(discardDraft)
+            {
+                var pending=Get("_actCells");
+                second.Text="незавершённое";
+                if(!GridEditInteraction.TryCancelTabEditor(grid,()=>ReferenceEquals(grid,view.ActTabGrid)) ||
+                    GridEditInteraction.EditingCellContent(grid) is not null || fifo.PendingCount!=1 ||
+                    !ReferenceEquals(pending,Get("_actCells")) || NumberText.Parse(rows[0].DisplayNow)!=2m ||
+                    NumberText.Parse(rows[1].DisplayNow)!=1m)
+                    throw new Exception("КС: tab draft discard changed accepted quantity or submitted another write.");
+                return;
+            }
+            second.Text="3";ScopedEnterHarness.Enter(grid);
             var third=Active(rows[2]);
             decimal? ShownTotal()=>NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text);
             if(exact) Program.PumpUntil(()=>ShownTotal()==initial+30m,"КС: exact native quantities preview");

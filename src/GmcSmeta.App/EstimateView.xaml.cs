@@ -594,7 +594,9 @@ public partial class EstimateView : UserControl
 
         // A direct Checked event or a cached-page request can bypass preview.
         // Restore the main Costs radio without re-entering its selected section.
-        if (_restoringEditorTab || page == "acts" && RestorePinnedEditorTab(ContractActsTab))
+        var requested = page switch { "estimate" => ContractEstimateTab, "costs" => ContractCostsTab, "acts" => ContractActsTab, _ => null };
+        var wasChecked = requested?.IsChecked == true;
+        if (_restoringEditorTab || requested is not null && (RestorePinnedEditorTab(requested) || wasChecked && requested.IsChecked != true))
             return;
 
         var was = _activeContractWorkspace;
@@ -717,6 +719,7 @@ public partial class EstimateView : UserControl
     }
 
     private bool _restoringEditorTab;
+    private RadioButton? _cancelingEditorTabSource;
 
     // Visual navigation is not a document transfer or a writer. Remember the actual
     // row only AFTER EnqueueScoped accepted this editor's input. Never commit a later draft.
@@ -807,47 +810,78 @@ public partial class EstimateView : UserControl
 
     private RadioButton? PinnedEditorTab(RadioButton target)
     {
-        if (_scopedReadNonce is null || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived) return null;
-        var mainCosts = _doc.Kind == "main" && _contractTabs.ShowCostNavigation;
-        // Only the flat KP strip and the visible main-contract cost strip participate.
+        if (_scopedReadNonce is null || _estimate is null || _detached) return null;
         var kpTab = _isKp && (target == EstimateModeTab || target == MaterialsModeTab ||
             target == SummaryModeTab || target == TotalsModeTab);
-        var toActs = mainCosts && target == ContractActsTab;
-        if (!kpTab && !toActs && !(mainCosts && (target == ContractMaterialsModeTab ||
-            target == ContractSummaryModeTab || target == ContractTotalsModeTab))) return null;
+        var mainTab = _isContract && (target == ContractEstimateTab || target == ContractCostsTab || target == ContractActsTab);
+        var costTab = _isContract && _contractTabs.ShowCostNavigation &&
+            (target == ContractMaterialsModeTab || target == ContractSummaryModeTab || target == ContractTotalsModeTab);
+        if (!kpTab && !mainTab && !costTab) return null;
 
-        (DataGrid? grid, RadioButton? source) = _visibleEstimateMode switch
+        var mode = _visibleEstimateMode;
+        var actEditor = mode == "acts" ? ContractActsControl?.ActiveActTabEditor : null;
+        DataGrid? SourceGrid() => mode switch
         {
-            "estimate" when kpTab => (EstimateGrid, EstimateModeTab),
-            "materials" => (MaterialsGrid, kpTab ? MaterialsModeTab : ContractMaterialsModeTab),
-            "summary" => (SummaryGrid, kpTab ? SummaryModeTab : ContractSummaryModeTab),
-            "totals" => (TotalsGrid, kpTab ? TotalsModeTab : ContractTotalsModeTab),
-            _ => (null, null)
+            "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid,
+            "totals" => TotalsGrid, "acts" => ContractActsControl?.ActiveActTabEditor?.ActTabGrid, _ => null
         };
-        // A cell editor can survive loss of focus; an idle row alone must not pin the tab.
-        if (source is null || target == source) return null;
-        if (!HasPendingTabWrite(target) && (grid is null || GridEditInteraction.EditingCellContent(grid) is null))
+        RadioButton? source = mode switch
         {
-            if (grid is null || !GridEditInteraction.HasPendingEdit(grid) || NavigableCellTab is not { } accepted) return null;
-            bool SameAcceptedRow() => ReferenceEquals(accepted, NavigableCellTab) && ReferenceEquals(grid, accepted.Grid) &&
-                ReferenceEquals(grid.ItemsSource, accepted.Rows) && grid.Items is System.ComponentModel.IEditableCollectionView items &&
-                (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem, accepted.Row));
-            try { if (SameAcceptedRow() && GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)) return null; }
-            catch (InvalidOperationException) { /* validation/reentrant layout: keep the current radio */ }
+            "estimate" => kpTab ? EstimateModeTab : ContractEstimateTab,
+            "materials" => kpTab ? MaterialsModeTab : mainTab ? ContractCostsTab : ContractMaterialsModeTab,
+            "summary" => kpTab ? SummaryModeTab : mainTab ? ContractCostsTab : ContractSummaryModeTab,
+            "totals" => kpTab ? TotalsModeTab : mainTab ? ContractCostsTab : ContractTotalsModeTab,
+            "acts" when mainTab => ContractActsTab,
+            _ => null
+        };
+        if (source is null || target == source) return null;
+        if (_cancelingEditorTabSource is not null) return _cancelingEditorTabSource;
+        if (HasPendingTabWrite(target)) return source;
+
+        var grid = SourceGrid(); var doc = _estimate; var cursor = _scopedCursor;
+        var nonce = _scopedReadNonce; var session = _scopedSession; var connection = _sqlConnectionString;
+        var visits = (_scopedEstimateVisit, _materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit);
+        bool Owner() => !_detached && mode == _visibleEstimateMode && ReferenceEquals(doc, _estimate) &&
+            ReferenceEquals(cursor, _scopedCursor) && nonce == _scopedReadNonce && session == _scopedSession &&
+            connection == _sqlConnectionString && visits == (_scopedEstimateVisit, _materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit) &&
+            ReferenceEquals(grid, SourceGrid()) && (mode != "acts" || ReferenceEquals(actEditor, ContractActsControl?.ActiveActTabEditor));
+        _cancelingEditorTabSource = source;
+        try
+        {
+            if (grid is not null && GridEditInteraction.EditingCellContent(grid) is not null)
+            {
+                // Cancellation precedes both radio focus and Checked. Only the
+                // actual local cell is discarded; accepted FIFO/receipts survive.
+                var cancelled = mode == "estimate" ? CancelEstimateTabDraft(Owner) : GridEditInteraction.TryCancelTabEditor(grid, Owner);
+                if (!cancelled || !Owner() || HasPendingTabWrite(target)) return source;
+            }
+            if (mode == "estimate" && !DiscardHeaderTabDraft(Owner) ||
+                mode == "acts" && actEditor is not null && !actEditor.DiscardActChargeTabDraft(Owner)) return source;
+            // WPF can retain a harmless idle row after a successfully submitted cell.
+            if (grid is not null && GridEditInteraction.HasPendingEdit(grid) && NavigableCellTab is { } accepted)
+            {
+                bool SameAcceptedRow() => Owner() && ReferenceEquals(accepted, NavigableCellTab) && ReferenceEquals(grid, accepted.Grid) &&
+                    ReferenceEquals(grid.ItemsSource, accepted.Rows) && grid.Items is System.ComponentModel.IEditableCollectionView items &&
+                    (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem, accepted.Row));
+                if (!SameAcceptedRow() || !GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)) return source;
+            }
+            return Owner() && !HasPendingTabWrite(target) ? null : source;
         }
-        return toActs ? ContractCostsTab : source;
+        catch (InvalidOperationException) { return source; } // validation/reentrant layout: keep original radio
+        finally { _cancelingEditorTabSource = null; }
     }
 
     private bool HasPendingTabWrite(RadioButton target) =>
         HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null) ||
+        _visibleEstimateMode == "acts" && target != ContractActsTab && ContractActsControl?.HasDetachedActTabWrite == true ||
         _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group,
             target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" : "") || _summarySupplierReadPending &&
             (_isKp || _visibleEstimateMode == "summary" || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)
     {
-        // A mouse click would focus the radio before Checked and can commit a
-        // LostFocus binding. Keep the actual editor, not just its selected row.
+        // A radio receives focus before Checked and can otherwise commit the
+        // draft via LostFocus. The same guard handles direct Checked events.
         if (sender is not RadioButton tab || PinnedEditorTab(tab) is null) return;
         e.Handled = true;
         if (!HasPendingTabWrite(tab))
@@ -859,7 +893,7 @@ public partial class EstimateView : UserControl
     private bool RestorePinnedEditorTab(RadioButton tab)
     {
         if (_restoringEditorTab) return true;
-        if (PinnedEditorTab(tab) is not { } source) return false;
+        if ((_cancelingEditorTabSource ?? PinnedEditorTab(tab)) is not { } source) return false;
         // Checked may bypass preview. Do not select or reload either page
         // when restoring the original radio synchronously.
         _restoringEditorTab = true;
@@ -871,13 +905,13 @@ public partial class EstimateView : UserControl
     private void ViewMode_Checked(object sender, RoutedEventArgs e)
     {
         // Radio buttons can fire Checked before all named controls exist.
-        if (_isContract || sender is not RadioButton tab || RestorePinnedEditorTab(tab)) return;
+        if (_isContract || sender is not RadioButton tab || RestorePinnedEditorTab(tab) || tab.IsChecked != true) return;
         ApplyEstimateMode(tab.Tag as string ?? "estimate");
     }
 
     private void ContractCostMode_Checked(object sender, RoutedEventArgs e)
     {
-        if (!_isContract || sender is not RadioButton { Tag: string mode } tab || RestorePinnedEditorTab(tab) ||
+        if (!_isContract || sender is not RadioButton { Tag: string mode } tab || RestorePinnedEditorTab(tab) || tab.IsChecked != true ||
             !_contractTabs.SelectCostSection(mode))
             return;
         ApplyEstimateMode(mode);
@@ -910,7 +944,19 @@ public partial class EstimateView : UserControl
         HasGridEdit(SummaryGrid) || HasGridEdit(MaterialsGrid) || HasGridEdit(TotalsGrid);
 
     // Exercise the same lazy read/cancellation paths without simulating global input.
-    internal void RetentionCostMode(string mode) => ApplyEstimateMode(mode);
+    internal void RetentionCostMode(string mode)
+    {
+        var target = mode switch
+        {
+            "estimate" => _isContract ? ContractEstimateTab : EstimateModeTab,
+            "materials" => _isContract ? ContractMaterialsModeTab : MaterialsModeTab,
+            "summary" => _isContract ? ContractSummaryModeTab : SummaryModeTab,
+            "totals" => _isContract ? ContractTotalsModeTab : TotalsModeTab,
+            _ => null
+        };
+        if (target is null || RestorePinnedEditorTab(target)) return;
+        ApplyEstimateMode(mode);
+    }
 
     private void ApplyEstimateMode(string mode)
     {

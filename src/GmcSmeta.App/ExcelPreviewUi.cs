@@ -41,7 +41,7 @@ internal static class ExcelPreviewUi
             Application.Current.FindResource("GridSelectionTextBrush")));
         style.Triggers.Add(selected);
         style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,
-            new Binding(nameof(TextBlock.Text)) { RelativeSource = new RelativeSource(RelativeSourceMode.Self) }));
+            new Binding(nameof(TextBlock.Text)) { RelativeSource = new RelativeSource(RelativeSourceMode.Self), Converter = new NonBlankToolTipConverter() }));
         return style;
     }
 

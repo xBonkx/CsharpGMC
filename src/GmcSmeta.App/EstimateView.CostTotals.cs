@@ -128,34 +128,11 @@ public partial class EstimateView
         if (grid.Tag is not bool current || current != ready)
             grid.Tag = ready;
 
-        var unconfirmed = TotalsNoticeRequired();
-        var notice = unconfirmed ? Visibility.Visible : Visibility.Collapsed;
-        if (view.TotalsUnconfirmed.Visibility != notice)
-        {
-            if (!unconfirmed || TotalsNoticeFault) view.TotalsUnconfirmed.Visibility = notice;
-            // Bindings can re-enter between installing the owner and painting its last tile,
-            // or while swapping the parent cursor. Inspect the final state before showing a
-            // routine notice. Actual faults and the mask for an incomplete bind are synchronous.
-            else if (_totalsNoticeCheck is null)
-                _totalsNoticeCheck = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
-                {
-                    _totalsNoticeCheck = null;
-                    if (ReferenceEquals(TotalsView,view) && TotalsNoticeRequired())
-                        view.TotalsUnconfirmed.Visibility = Visibility.Visible;
-                }));
-        }
         // An interrupted bind can contain both old and new values. Cover it as a unit,
         // without hiding the grid itself or changing its focus, selection or poll lifetime.
         var mask = _scopedReadNonce is not null && _totalsBindingIncomplete ? Visibility.Visible : Visibility.Collapsed;
         if (view.TotalsBindingMask.Visibility != mask) view.TotalsBindingMask.Visibility = mask;
     }
-
-    private DispatcherOperation? _totalsNoticeCheck;
-    private bool TotalsNoticeFault => _serverConflict || _saveError is not null || _scopedUnresolved is not null;
-    private bool TotalsNoticeRequired() => _scopedReadNonce is not null && (TotalsNoticeFault ||
-        (_totalsPendingDisplay is not null || _totalsBindingIncomplete || _saveAwaitingReadback ||
-         Volatile.Read(ref _pendingWrites) != 0 || _totalsRevision.Length == 0 || _totalsRevision != _serverRevision ||
-         _publishedEstimateRevision != _serverRevision || !ReferenceEquals(_totalsFeedOwner, _scopedCursor)) && !QuietTotalsPreview);
 
     // ------------------------------------------------------------------ load
     private void SupersedeTotalsRead()
@@ -812,6 +789,7 @@ public partial class EstimateView
 
     private void TotalsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
+        using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if (e.EditAction != DataGridEditAction.Commit)
         {
             if (ReferenceEquals(e.EditingElement.Tag, _totalsTransportInput)) _totalsTransportInput = null;

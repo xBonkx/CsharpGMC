@@ -15,6 +15,7 @@ internal static class MaterialsScopedEnterChecks
 {
     internal static void Run()
     {
+        Scenario(null,discardDraft:true);
         Scenario(null,precise:"qty"); Scenario(null,precise:"price"); Scenario(null); Scenario(false); Scenario(true); Scenario(false,3);
         Scenario(false,9); Scenario(true,9); Scenario(true,9,rejectMiddle:true);
         Scenario(false,2,resume:true); Scenario(false,9,resume:true); Scenario(true,9,resume:true);
@@ -45,7 +46,7 @@ internal static class MaterialsScopedEnterChecks
         Scenario(true,saleFirst:true,thirdInput:true,thirdFault:2);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -120,6 +121,15 @@ internal static class MaterialsScopedEnterChecks
             h.Window.Activate();
             h.CheckCostLiteral(grid, rows[0], Column(precise=="qty" ? "Кол-во" : "Цена клиенту"), "_scopedMaterialsCursor",
                 precise, precise=="qty" ? rows[0].QtyRaw : rows[0].PriceRaw, precise=="qty" ? 2.675432d : 2.675d);
+            return;
+        }
+        if(discardDraft)
+        {
+            Edit(0,"Пометки","один");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Materials first accepted before tab draft");
+            var draft=ScopedEnterHarness.Begin(grid,rows[1],Column("Кол-во"))??throw new Exception("No independent Materials draft");
+            draft.Text="незавершённое";
+            h.DiscardGridDraftAndSwitch(grid,"EstimateModeTab","estimate",()=>rows[0].PendingNoteText=="один",preview:false);
             return;
         }
         if(siblingUnknown is bool unknown)

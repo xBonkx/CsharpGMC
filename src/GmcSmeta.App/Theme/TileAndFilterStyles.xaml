@@ -41,7 +41,7 @@
         <Style x:Key="PythonTileLabel" TargetType="TextBlock" BasedOn="{StaticResource UiCaption}">
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
         </Style>
         <!-- Shared money tile editor; local roles retain intentional padding and min height. -->
         <Style x:Key="UiMoneyTileEditor" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
@@ -57,7 +57,7 @@
             <Setter Property="Foreground" Value="#0F172A"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
             <Setter Property="Margin" Value="0,2,0,0"/>
-            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
         </Style>
         <!-- Python theme.py: compact filters, table states and small secondary tabs. -->
         <Style x:Key="PythonFilterChip" TargetType="CheckBox">

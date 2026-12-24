@@ -22,6 +22,19 @@ internal static class EstimateRowIndexReadbackChecks
             var areas = index.AreaSummaryIds;
             _ = index.SectionName(7, "?");
 
+            // Money publication visits the already-indexed section only, even
+            // when the original document has many thousands of positions.
+            var preview = sources.ToArray();
+            preview[0] = preview[0] with { Amount = 123m };
+            if (index.CaptureMountedSectionAmounts(sources, preview) is not [{ Row: var owner, Amount: 123m }] ||
+                !ReferenceEquals(owner, rows[0]) || index.MountedSections?.Single() != rows[0] ||
+                index.CaptureMountedSectionAmounts(sources, preview.Append(preview[0]).ToArray()) is not null)
+                throw new Exception("Ordinary preview lost its mounted section or accepted a structural change.");
+            preview[0] = preview[0] with { Name = "Чужой раздел" };
+            if (index.CaptureMountedSectionAmounts(sources, preview) is not null ||
+                new EstimateRowViewIndex(rows).CaptureMountedSectionAmounts(sources, sources) is not null)
+                throw new Exception("Unproved section ownership must use the full existing publication.");
+
             if (count == 2500)
             {
                 rows[1].PublishStagePresentation(1, ["2", "0"], false);

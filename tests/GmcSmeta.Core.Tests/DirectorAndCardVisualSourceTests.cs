@@ -61,7 +61,7 @@ public sealed class DirectorAndCardVisualSourceTests
         var card = Assert.Single(doc.Descendants(W + "DataTemplate").Where(e => (string?)e.Attribute(X + "Key") == "DocumentCardTemplate"));
         var meta = Assert.Single(card.Descendants(W + "TextBlock").Where(e => (string?)e.Attribute("Text") == "{Binding Meta}"));
         Assert.Equal("CharacterEllipsis", (string?)meta.Attribute("TextTrimming"));
-        Assert.Equal("{Binding Meta}", (string?)meta.Attribute("ToolTip"));
+        Assert.Equal("{Binding Meta, Converter={StaticResource NonBlankToolTip}}", (string?)meta.Attribute("ToolTip"));
         Assert.Equal(2, card.Descendants(W + "StackPanel").Count(e => (string?)e.Attribute("Margin") == "{StaticResource LayoutCardLegendGap}"));
     }
 

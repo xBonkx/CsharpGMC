@@ -11,14 +11,7 @@
             <Setter Property="FontStyle" Value="{Binding FontStyle, RelativeSource={RelativeSource AncestorType=DataGridCell}}"/>
         </Style>
     </Grid.Resources>
-    <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="*"/>
-    </Grid.RowDefinitions>
-    <TextBlock x:Name="TotalsUnconfirmed" Visibility="Collapsed" TextWrapping="Wrap"
-               Margin="{StaticResource LayoutEmbeddedPageMargin}" Foreground="{StaticResource AccentText}"
-               Text="Итоги не подтверждены. До сверки не используйте показанные суммы."/>
-    <ScrollViewer x:Name="TotalsScroll" Grid.Row="1" Margin="{StaticResource LayoutEmbeddedPageMargin}"
+    <ScrollViewer x:Name="TotalsScroll" Margin="{StaticResource LayoutEmbeddedPageMargin}"
                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   HorizontalContentAlignment="Stretch">
     <StackPanel MaxWidth="{StaticResource LayoutTotalsMaxWidth}" HorizontalAlignment="Left"
@@ -134,6 +127,6 @@
         </local:SummaryTableFrame>
     </StackPanel>
     </ScrollViewer>
-    <Border x:Name="TotalsBindingMask" Grid.Row="1" Visibility="Collapsed"
+    <Border x:Name="TotalsBindingMask" Visibility="Collapsed"
             Background="{StaticResource PageSurface}" Focusable="False"/>
 </Grid>

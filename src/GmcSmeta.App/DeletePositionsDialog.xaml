@@ -115,7 +115,7 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding}" TextWrapping="Wrap"
-                                               Margin="0,2,5,2" ToolTip="{Binding}"/>
+                                               Margin="0,2,5,2" ToolTip="{Binding Converter={StaticResource NonBlankToolTip}}"/>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                     </ItemsControl>

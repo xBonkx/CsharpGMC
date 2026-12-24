@@ -35,6 +35,45 @@ public partial class EstimateView
     private ScopedTextEdit? _scopedTextEdit;
     private bool _scopedTextEditStarted;
 
+    private sealed record EstimateTabDraft(EditableEstimateRow Row, DataGridColumn Column, FrameworkElement Element,
+        EstimateDocument? Document, SqlWriteFeedCursor? Cursor, string Nonce, long Visit, Action? Restore);
+    private EstimateTabDraft? _estimateTabDraft, _cancelingEstimateTabDraft;
+
+    private void CaptureEstimateTabDraft(DataGridPreparingCellForEditEventArgs e)
+    {
+        _estimateTabDraft = null;
+        if (_scopedReadNonce is not { } nonce || e.Row.Item is not EditableEstimateRow row) return;
+        static Action Restore(string value, Action<string> write) => () => write(value);
+        // Numeric template bindings are Explicit and stage inputs are OneWay.
+        // The text/area bindings can have updated their source before focus leaves.
+        // Capture just that field, not the authoritative row or any accepted overlay.
+        Action? reset = Field(e.Column) switch
+        {
+            "name" => Restore(row.Name, value => row.Name = value),
+            "unit" => Restore(row.Unit, value => row.Unit = value),
+            "note" => Restore(row.Note, value => row.Note = value),
+            "basis" => Restore(row.Basis, value => row.Basis = value),
+            "area_manual" => Restore(row.AreaUnitEditText, value => row.AreaUnitEditText = value),
+            _ => null
+        };
+        _estimateTabDraft = new(row, e.Column, e.EditingElement, _estimate, _scopedCursor, nonce, _scopedEstimateVisit, reset);
+    }
+
+    private bool CancelEstimateTabDraft(Func<bool> ownerCurrent)
+    {
+        if (_estimateTabDraft is not { } draft ||
+            !ReferenceEquals(draft.Element, GridEditInteraction.EditingCellContent(EstimateGrid)) ||
+            !ReferenceEquals(draft.Row, EstimateGrid.CurrentCell.Item) || draft.Column != EstimateGrid.CurrentCell.Column)
+            return false;
+        bool Owner() => ownerCurrent() && ReferenceEquals(draft.Document, _estimate) && ReferenceEquals(draft.Cursor, _scopedCursor) &&
+            draft.Nonce == _scopedReadNonce && draft.Visit == _scopedEstimateVisit;
+        if (!Owner()) return false;
+        _cancelingEstimateTabDraft = draft;
+        try { return GridEditInteraction.TryCancelTabEditor(EstimateGrid, Owner, _ => draft.Restore?.Invoke()); }
+        finally { if (ReferenceEquals(_cancelingEstimateTabDraft, draft)) _cancelingEstimateTabDraft = null; }
+    }
+
+
     private static bool IsEstimateTextField(string? field) => field is "note" or "basis" or "name" or "unit";
 
     private object? DisplayedTextOriginal(long id, string field)
@@ -145,6 +184,7 @@ public partial class EstimateView
     private void EstimateGrid_PreparingCellForEdit(object sender,
         DataGridPreparingCellForEditEventArgs e)
     {
+        CaptureEstimateTabDraft(e);
         // Even a cancelled edit can leave transient TwoWay binding values.
         // Require a full reconciliation before taking the tab cache shortcut.
         // Owned virtual drafts already require a full structural readback.
@@ -180,8 +220,24 @@ public partial class EstimateView
 
     private void EstimateGrid_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
     {
+        using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            if (e.EditAction == DataGridEditAction.Cancel && _cancelingEstimateTabDraft is { } draft &&
+                ReferenceEquals(draft.Row, e.Row.Item) && ReferenceEquals(draft.Column, e.Column) &&
+                ReferenceEquals(draft.Element, e.EditingElement))
+            {
+                // The exact local field has been restored. Do not clear the
+                // row-wide pending price/color slots or start a new SQL read.
+                if (ReferenceEquals(_estimateTabDraft, draft))
+                {
+                    _estimateTabDraft = null;
+                    _scopedAreaEdit = null;
+                    EndScopedTextEdit();
+                    EndEstimateFormulaEdit();
+                }
+                return;
+            }
             _scopedAreaEdit = null;
             EndScopedTextEdit();
             EndEstimateFormulaEdit();

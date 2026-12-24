@@ -525,7 +525,7 @@
                                             Style="{StaticResource PythonToolbarButton}" HorizontalAlignment="Right"
                                             VerticalAlignment="Center" Width="26" Height="26" MinWidth="0" MinHeight="0" Padding="0"
                                             Background="Transparent" BorderThickness="0"
-                                            ToolTip="{Binding Path=(local:GridSearchChrome.ClearToolTip), RelativeSource={RelativeSource TemplatedParent}}"
+                                            ToolTip="{Binding Path=(local:GridSearchChrome.ClearToolTip), RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource NonBlankToolTip}}"
                                             AutomationProperties.Name="{Binding Path=(local:GridSearchChrome.ClearName), RelativeSource={RelativeSource TemplatedParent}}"
                                             local:GridSearchChrome.ClearTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"/>
                                 </Grid>

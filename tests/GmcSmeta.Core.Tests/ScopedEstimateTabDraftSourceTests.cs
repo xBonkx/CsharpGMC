@@ -77,7 +77,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var buttons = XDocument.Parse(Read("EstimateView.xaml")).Descendants()
             .Where(e => e.Name.LocalName == "RadioButton" &&
                 (string?)e.Attribute(hook) == "EditorTab_PreviewInput");
-        Assert.Equal(new[] { "EstimateModeTab", "MaterialsModeTab", "SummaryModeTab", "TotalsModeTab", "ContractActsTab", "ContractMaterialsModeTab", "ContractSummaryModeTab", "ContractTotalsModeTab" },
+        Assert.Equal(new[] { "EstimateModeTab", "MaterialsModeTab", "SummaryModeTab", "TotalsModeTab", "ContractEstimateTab", "ContractCostsTab", "ContractActsTab", "ContractMaterialsModeTab", "ContractSummaryModeTab", "ContractTotalsModeTab" },
             buttons.Select(e => (string?)e.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml"))));
     }
 
@@ -85,16 +85,20 @@ public sealed class ScopedEstimateTabDraftSourceTests
     public void SourceGridAndRadioBelongToTheActualPageAndDocument()
     {
         var h = Read("EstimateView.xaml.cs").Split("private RadioButton? PinnedEditorTab")[1].Split("private void EditorTab_PreviewInput")[0];
-        Assert.Contains("_scopedReadNonce is null || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived", h);
-        Assert.Contains("_doc.Kind == \"main\" && _contractTabs.ShowCostNavigation", h);
+        Assert.Contains("_scopedReadNonce is null || _estimate is null || _detached", h);
         Assert.Contains("_isKp && (target == EstimateModeTab || target == MaterialsModeTab ||", h);
         Assert.Contains("target == SummaryModeTab || target == TotalsModeTab)", h);
-        Assert.Contains("!kpTab && !toActs && !(mainCosts && (target == ContractMaterialsModeTab ||", h);
-        Assert.Contains("target == ContractSummaryModeTab || target == ContractTotalsModeTab)", h);
-        Assert.Contains("\"estimate\" when kpTab => (EstimateGrid, EstimateModeTab)", h);
+        Assert.Contains("_isContract && (target == ContractEstimateTab || target == ContractCostsTab || target == ContractActsTab)", h);
+        Assert.Contains("_contractTabs.ShowCostNavigation",h);
+        Assert.Contains("if (!kpTab && !mainTab && !costTab) return null;", h);
         Assert.Contains("if (source is null || target == source) return null;", h);
-        Assert.Contains("!HasPendingTabWrite(target) && (grid is null || GridEditInteraction.EditingCellContent(grid) is null)", h);
-        Assert.DoesNotContain("HasGridEdit(", h); // idle row transactions do not pin tabs
+        Assert.Contains("if (HasPendingTabWrite(target)) return source;",h);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)",h);
+        Assert.Contains("ReferenceEquals(grid, SourceGrid())",h);
+        Assert.Contains("ReferenceEquals(actEditor, ContractActsControl?.ActiveActTabEditor)",h);
+        Assert.Contains("CancelEstimateTabDraft(Owner) : GridEditInteraction.TryCancelTabEditor(grid, Owner)",h);
+        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null)",h);
+        Assert.Contains("HasDetachedActTabWrite == true",h);
     }
 
     [Theory]
@@ -104,22 +108,24 @@ public sealed class ScopedEstimateTabDraftSourceTests
     public void SiblingRestoreUsesTheSourceGridAndTheRadioInItsOwnStrip(string section, string name)
     {
         var src = Read("EstimateView.xaml.cs");
-        Assert.Contains($"\"{section}\" => ({name}Grid, kpTab ? {name}ModeTab : Contract{name}ModeTab)", src);
+        Assert.Contains($"\"{section}\" => {name}Grid", src);
+        Assert.Contains($"\"{section}\" => kpTab ? {name}ModeTab : mainTab ? ContractCostsTab : Contract{name}ModeTab", src);
     }
 
     [Fact]
-    public void DraftRestoresMainCostsRadioNotAnAlreadyCheckedCostSubTab()
+    public void MainNavigationRestoresActualMainRadioAndDoesNotDetachPendingLinkedAct()
     {
         var src = Read("EstimateView.xaml.cs");
-        Assert.Contains("var toActs = mainCosts && target == ContractActsTab;", src);
-        Assert.Contains("return toActs ? ContractCostsTab : source;", src);
+        Assert.Contains("\"acts\" when mainTab => ContractActsTab",src);
+        Assert.Contains("\"acts\" => ContractActsControl?.ActiveActTabEditor?.ActTabGrid",src);
         var set = src.Split("private void SetContractWorkspace(string page)")[1].Split("var was =")[0];
-        Assert.Contains("if (_restoringEditorTab || page == \"acts\" && RestorePinnedEditorTab(ContractActsTab))", set);
-        Assert.Contains("(_isKp || _visibleEstimateMode == \"summary\" || target == ContractActsTab)", src);
+        Assert.Contains("RestorePinnedEditorTab(requested)",set);
+        Assert.Contains("wasChecked && requested.IsChecked != true",set);
+        Assert.Contains("EditorGroupHost.Content is ActsEditorView { HasActTabWriteBarrier: true }",Read("ContractActsWorkspace.xaml.cs"));
     }
 
     [Fact]
-    public void BothCheckedPathsRestoreBeforeNavigationOrAWrite()
+    public void BothCheckedPathsCancelTheExactLocalDraftBeforeNavigationOrAWrite()
     {
         var h = Read("EstimateView.xaml.cs").Split("private bool _restoringEditorTab;")[1].Split("// Never adopt a revision")[0];
         var preview = h.Split("private void EditorTab_PreviewInput")[1].Split("private bool RestorePinnedEditorTab")[0];
@@ -127,17 +133,28 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("e.Handled = true;", preview);
         var restore = h.Split("private bool RestorePinnedEditorTab")[1].Split("private void ViewMode_Checked")[0];
         Assert.Contains("if (_restoringEditorTab) return true;", restore);
-        Assert.Contains("if (PinnedEditorTab(tab) is not { } source) return false;", restore);
+        Assert.Contains("(_cancelingEditorTabSource ?? PinnedEditorTab(tab)) is not { } source",restore);
         Assert.Contains("_restoringEditorTab = true;", restore);
         Assert.Contains("try { source.IsChecked = true; }", restore);
         Assert.Contains("finally { _restoringEditorTab = false; }", restore);
         var kp = h.Split("private void ViewMode_Checked")[1].Split("private void ContractCostMode_Checked")[0];
-        Assert.Contains("RestorePinnedEditorTab(tab)) return;", kp.Split("ApplyEstimateMode(")[0]);
+        Assert.Contains("RestorePinnedEditorTab(tab) || tab.IsChecked != true", kp.Split("ApplyEstimateMode(")[0]);
         var contract = h.Split("private void ContractCostMode_Checked")[1];
-        Assert.Contains("RestorePinnedEditorTab(tab) ||", contract.Split("_contractTabs.SelectCostSection(")[0]);
-        Assert.Contains("return;", contract.Split("_contractTabs.SelectCostSection(")[1].Split("ApplyEstimateMode(")[0]);
+        Assert.Contains("RestorePinnedEditorTab(tab) || tab.IsChecked != true", contract.Split("_contractTabs.SelectCostSection(")[0]);
         Assert.DoesNotContain("CommitEdit", h);
         Assert.DoesNotContain("BeginInvoke", h);
+        var cancel=Read("GridEditInteraction.cs").Split("internal static bool TryCancelTabEditor(")[1].Split("// The collection transaction")[0];
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, source)",cancel);
+        Assert.Contains("ReferenceEquals(EditingCellContent(grid), editor)",cancel);
+        Assert.Contains("!grid.CancelEdit(DataGridEditingUnit.Cell)",cancel);
+        Assert.Contains("EditingCellContent(grid) is not null) return false;",cancel);
+        Assert.DoesNotContain("CommitEdit",cancel);
+        var edit=Read("EstimateView.Cells.cs").Split("if (e.EditAction == DataGridEditAction.Cancel && _cancelingEstimateTabDraft")[1].Split("if (_scopedReadNonce is not null")[0];
+        Assert.Contains("ReferenceEquals(draft.Element, e.EditingElement)",edit);
+        Assert.DoesNotContain("TryReuseAuthoritative",edit);
+        Assert.DoesNotContain("RequestRefresh",edit);
+        Assert.Contains("DiscardHeaderTabDraft(Owner)",h);
+        Assert.Contains("DiscardActChargeTabDraft(Owner)",h);
     }
 
     [Fact]
@@ -560,7 +577,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "_saveError is null", "_scopedQueue is { Blocked: false }", "(burst.Running || _saveAwaitingReadback)" })
             Assert.Contains(fence, proof);
         Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null)", src);
-        var pin = src.Split("bool SameAcceptedRow()")[1].Split("return toActs ?")[0];
+        var pin = src.Split("bool SameAcceptedRow()")[1].Split("private bool HasPendingTabWrite")[0];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, accepted.Rows)", pin);
         Assert.Contains("ReferenceEquals(items.CurrentEditItem, accepted.Row)", pin);
         Assert.Contains("GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)", pin);

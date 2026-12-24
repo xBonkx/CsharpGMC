@@ -188,7 +188,7 @@ public sealed class GlobalSearchWindow : Window
         _results.ItemTemplate = new DataTemplate { VisualTree = resultText };
         ScrollViewer.SetHorizontalScrollBarVisibility(_results, ScrollBarVisibility.Disabled);
         resultStyle.Setters.Add(new Setter(Control.PaddingProperty,LayoutSpacing.Get("LayoutListItemPadding")));
-        resultStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("Display")));
+        resultStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("Display") { Converter = new NonBlankToolTipConverter() }));
         _results.ItemContainerStyle = resultStyle;
         _status.Margin = LayoutSpacing.Get("LayoutPreviewNoticeInset");
         DockPanel.SetDock(_status, Dock.Top);

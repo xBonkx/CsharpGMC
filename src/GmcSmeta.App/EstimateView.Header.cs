@@ -536,6 +536,18 @@ public partial class EstimateView
         }
     }
 
+    private bool DiscardHeaderTabDraft(Func<bool> ownerCurrent)
+    {
+        if (!TotalsFooterPanel.IsVisible) return true;
+        var box = new[] { SmrEdit, TransportEdit, PnrEdit }.FirstOrDefault(b => b.IsVisible && b.IsKeyboardFocusWithin && !b.IsReadOnly && b.IsEnabled);
+        if (box is null) return true;
+        if ((CurrentHeaderPreview ?? _estimate) is not { } shown) return false;
+        var text = box == SmrEdit ? shown.SmrMode == "percent" ? NumberText.QtyText(shown.SmrPercent) :
+            N2(string.IsNullOrWhiteSpace(shown.SmrMode) || shown.SmrMode == "sum" ? shown.Statistics.Smr : shown.Totals.Smr) :
+            N2(box == TransportEdit ? shown.Totals.Transport : shown.Totals.Pnr);
+        return GridEditInteraction.TryDiscardTabText(box, text, ownerCurrent);
+    }
+
     private void TotalsEdit_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key is not (Key.Enter or Key.Return)) return;
@@ -548,6 +560,7 @@ public partial class EstimateView
 
     private void SmrEdit_Commit(object sender, RoutedEventArgs e)
     {
+        if (GridEditInteraction.ConsumeDiscardedTabText(SmrEdit)) return;
         if (_estimate?.SmrMode != "percent")
         {
             SaveTotalsFieldFromEdit(SmrEdit, "smr_amount", _estimate?.Statistics.Smr, "СМР");
@@ -776,7 +789,7 @@ public partial class EstimateView
 
     private async void SaveTotalsFieldFromEdit(TextBox box, string field, decimal? current, string caption)
     {
-        if (_estimate is not { } snapshot || snapshot.Locked || box.IsReadOnly) return;
+        if (GridEditInteraction.ConsumeDiscardedTabText(box) || _estimate is not { } snapshot || snapshot.Locked || box.IsReadOnly) return;
         if (CurrentHeaderPreview is { } preview)
             current = field switch { "smr_percent" => preview.SmrPercent, "transport_amount" => preview.Totals.Transport,
                 "pnr_amount" => preview.Totals.Pnr, _ => current };

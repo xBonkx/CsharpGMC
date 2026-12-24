@@ -191,12 +191,22 @@ public partial class EstimateView
                     foreach (var draft in draftModels) draft.SetEditAmountPreview(true);
                     return; // no safe financial prediction for this generation
                 }
+                using var publishTiming = StartupTrace.MeasureElapsed("ui_input_EstimateGrid_preview_publish");
                 if (!PreparedSaleRowsCurrent)
                 {
                     _preparedSaleViewportOnly = false;
-                    foreach (var section in result.Rows.Where(r => r.IsSystem))
-                        RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
-                    var groups = EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup).ToArray();
+                    var sections = OrdinaryCellMoneyView && draftModels.Length == 0 && deletedDraftIds.Count == 0
+                        ? CurrentMoneyRowIndex?.CaptureMountedSectionAmounts(snapshot.Rows, result.Rows) : null;
+                    if (sections is not null)
+                    {
+                        foreach (var (row, amount) in sections) row.SetEditAmountPreview(false, amount);
+                    }
+                    else
+                    {
+                        foreach (var section in result.Rows.Where(r => r.IsSystem))
+                            RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
+                    }
+                    var groups = MoneyVirtualHeaders().Where(row => row.IsGroup).ToArray();
                     if (groups.Length > 0)
                     {
                         var amounts = result.PositionsInOrder.ToDictionary(row => (long)row.Id, row => row.Amount);
@@ -204,12 +214,15 @@ public partial class EstimateView
                             if (group.GroupMemberIds.All(amounts.ContainsKey))
                                 group.SetEditAmountPreview(false, group.GroupMemberIds.Sum(id => amounts[id]));
                     }
-                    var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
-                        .ToDictionary(row => row.Id);
-                    foreach (var draft in draftModels)
-                        if (draftAmounts.TryGetValue(draft.Id, out var row))
-                            draft.SetEditAmountPreview(false, row.Amount,
-                                row.WorkPrice is decimal work && work != 0m ? row.Qty * work : null);
+                    if (draftModels.Length != 0)
+                    {
+                        var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
+                            .ToDictionary(row => row.Id);
+                        foreach (var draft in draftModels)
+                            if (draftAmounts.TryGetValue(draft.Id, out var row))
+                                draft.SetEditAmountPreview(false, row.Amount,
+                                    row.WorkPrice is decimal work && work != 0m ? row.Qty * work : null);
+                    }
                 }
                 PublishCellMoneyTotals(result);
                 return;
@@ -242,15 +255,30 @@ public partial class EstimateView
         if (!preserveEditor && _acceptedCellTab is {} accepted) _=OfferRetainedMixedRootAsync(accepted);
     }
 
+    private EstimateRowViewIndex? CurrentMoneyRowIndex => _rowViewIndex is { } index &&
+        ReferenceEquals(index.Rows, _rows) ? index : null;
+
+    // ApplyGroupedFilter clears its prepared groups only for the ordinary
+    // document projection. Never infer absence of virtual headers during a
+    // deferred or interrupted projection or a structural preview.
+    private bool OrdinaryCellMoneyView => SharedSaleLayout && _preparedGroups is null &&
+        !_searchPending && !_estimateProjectionPublishing && _initialEstimateOpening is null &&
+        _deletePreview is null && _movePreview is null && !_inlineStagesOn;
+
+    private IEnumerable<EditableEstimateRow> MoneySections() =>
+        CurrentMoneyRowIndex?.MountedSections ?? _rows.Where(row => row.IsSystem);
+
+    private IEnumerable<EditableEstimateRow> MoneyVirtualHeaders() => OrdinaryCellMoneyView
+        ? Enumerable.Empty<EditableEstimateRow>()
+        : EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup || row.IsTypeHeader);
+
     private void PublishCellMoneyWaiting()
     {
         if (!PreparedSaleRowsCurrent)
         {
             _preparedSaleViewportOnly = false;
-            foreach (var row in _rows)
-                if (row.IsSystem) row.SetEditAmountPreview(true);
-            foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
-                if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(true);
+            foreach (var row in MoneySections()) row.SetEditAmountPreview(true);
+            foreach (var row in MoneyVirtualHeaders()) row.SetEditAmountPreview(true);
         }
         MaterialsText.Text = TotalText.Text = VatText.Text = "…";
         // Keep user-editable header inputs intact. Derived read-only values
@@ -276,10 +304,8 @@ public partial class EstimateView
         _cellMoneyCalculation.Cancel();
         if (_cellMoneyPreviewActive && !_preparedSaleViewportOnly)
         {
-            foreach (var row in _rows)
-                if (row.IsSystem) row.SetEditAmountPreview(false);
-            foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
-                if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(false);
+            foreach (var row in MoneySections()) row.SetEditAmountPreview(false);
+            foreach (var row in MoneyVirtualHeaders()) row.SetEditAmountPreview(false);
             foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(false);
         }
         _bulkMoneyBasis = null;

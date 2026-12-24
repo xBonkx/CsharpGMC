@@ -135,7 +135,7 @@ public sealed class NameWrapPreferenceSourceTests
             e.Descendants(ns + "Style").Any(s =>
                 (string?)s.Attribute("BasedOn") == "{StaticResource DocumentNameDisplay}")));
         Assert.Null(block.Attribute("Text"));
-        Assert.Equal("{Binding PreviewIdentityName}", (string?)block.Attribute("ToolTip"));
+        Assert.Equal("{Binding PreviewIdentityName, Converter={StaticResource NonBlankToolTip}}", (string?)block.Attribute("ToolTip"));
         var display = Assert.Single(block.Element(ns + "TextBlock.Text")!.Elements(ns + "MultiBinding"));
         Assert.Equal("{StaticResource KsWrapAwareName}", (string?)display.Attribute("Converter"));
         Assert.Equal("OneWay", (string?)display.Attribute("Mode"));

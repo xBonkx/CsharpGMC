@@ -119,7 +119,7 @@ public partial class EstimateView
                             SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph &&
                             (source.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesCompanySaleSource(source,fresh)) &&
                             (mixed?.Sale.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesMixedCompanySource(mixed,fresh)),token,
-                        alwaysRead:mixed is not null);
+                        alwaysRead:mixed is not null || source.ProtectWholePlan);
                 }
                 try
                 {

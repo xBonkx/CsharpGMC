@@ -57,7 +57,7 @@ public sealed class SqlActWholeDeleteNativeProofTests
         var root=new SqlActExtraCommand.Position(7,4,"extra","m",10d,15d,
             true,true,true,false,false,"",true,6d,"",false,true,5);
         SqlActExtraCommand.ProtectedDeletionEvidence Read(int rank=5,long childSystem=5,long? source=null,
-            int invalidShape=0,long? parent=7,bool verify=true,bool rooted=true)
+            int invalidShape=0,long? parent=7,bool verify=true,bool rooted=true,string? incomingFormula=null)
         {
             DataTable Empty(string column)
             {
@@ -74,12 +74,15 @@ public sealed class SqlActWholeDeleteNativeProofTests
             if(verify) children.Rows.Add(8L,childSystem,parent,source,rank,invalidShape);
             else children.Rows.Add(8L,childSystem,parent,source,rank);
             using var shipments=Empty("object_id");
+            using var incoming=Empty("id");
+            incoming.Columns.Add("qty_formula",typeof(string));
+            if(incomingFormula is not null) incoming.Rows.Add(98765L,incomingFormula);
             using var hierarchy=new DataTable();
             hierarchy.Columns.Add("id",typeof(long));
             hierarchy.Columns.Add("parent_id",typeof(long));
             hierarchy.Columns.Add("order",typeof(int));
             hierarchy.Rows.Add(5L,DBNull.Value,0);
-            using var reader=new DataTableReader([dummy,proc,moves,lines,children,shipments,hierarchy]);
+            using var reader=new DataTableReader([dummy,proc,moves,lines,children,shipments,incoming,hierarchy]);
             return SqlActExtraCommand.ReadProtectedDeletion(reader,new Dictionary<long,long>{{7,5}},1,default,
                 [root with {Root=rooted}],validateChildHierarchy:verify,readHierarchy:verify);
         }
@@ -93,6 +96,49 @@ public sealed class SqlActWholeDeleteNativeProofTests
         Assert.Throws<SqlWriteDependencyException>(()=>Read(invalidShape:1));
         Assert.Throws<SqlWriteDependencyException>(()=>Read(parent:9));
         Assert.Throws<SqlWriteDependencyException>(()=>Read(rooted:false));
+        Assert.Throws<SqlWriteDependencyException>(()=>Read(incomingFormula:"=@000 7+1"));
+        Assert.Equal(good,Read(incomingFormula:"=@77+1")); // candidate only, not this ID
+    }
+
+    [Fact]
+    public void IncomingReferenceProbeUsesExactStoredIdsIncludingWhitespaceAndBrokenExpressions()
+    {
+        static void Read(IEnumerable<string?> formulas,IReadOnlySet<long> ids)
+        {
+            using var prior=new DataTable();
+            prior.Columns.Add("prior",typeof(int));
+            using var candidates=new DataTable();
+            candidates.Columns.Add("id",typeof(long));
+            candidates.Columns.Add("qty_formula",typeof(string));
+            long id=100000; // unrelated line IDs, potentially another owner/act
+            foreach(var formula in formulas) candidates.Rows.Add(id++, (object?)formula??DBNull.Value);
+            using var reader=new DataTableReader([prior,candidates]);
+            SqlActExtraCommand.RequireNoIncomingExtraReferences(reader,ids,default);
+        }
+        var targets=new HashSet<long>{123,9223372036854775807};
+        Read(["=@1234","=@01230+1","=@7123","=@123456789012345678901","=5+23"],targets);
+        foreach(var formula in new[]{"=@123+1","=@000123*2","=@ 0 0 1 2 3+7","=@1\t2\u00a03",
+            "@123+BROKEN","=@9223372036854775807"})
+            Assert.Throws<SqlWriteDependencyException>(()=>Read([formula],targets));
+        // A missing/oversized native candidate is not proof of absence.
+        Assert.Throws<SqlWriteDependencyException>(()=>Read([null],targets));
+        Assert.Throws<SqlWriteDependencyException>(()=>Read([new string(' ',1025)],targets));
+        Assert.Throws<SqlWriteDependencyException>(()=>Read(
+            Enumerable.Repeat<string?>("=@1234",SqlActExtraCommand.MaxOriginalRows+1),targets));
+        Assert.Throws<SqlWriteDependencyException>(()=>Read([],new HashSet<long>()));
+
+        var sql=SqlActExtraCommand.IncomingExtraReferencesQuery("@p0,@p1");
+        Assert.Contains("VALUES (@p0),(@p1)",sql);
+        Assert.Contains("TOP(@maxOriginalRowsPlusOne)",sql);
+        Assert.Contains("DATALENGTH(al.qty_formula)<=2048",sql);
+        Assert.Contains("FROM dbo.act_lines al",sql);
+        Assert.DoesNotContain("contract_id",sql); // invalid foreign references are possible
+        Assert.DoesNotContain("act_id<>",sql);
+        Assert.Contains("N'%@%'",sql);
+        for(var digit=1;digit<=19;digit++)
+            Assert.Contains($"SUBSTRING(d.digits,{digit},1)+N'%'",sql);
+        Assert.Contains("AS (SELECT pos FROM @formulaIds WHERE extra=1)",
+            SqlActExtraCommand.IncomingExtraReferencesQuery("SELECT pos FROM @formulaIds WHERE extra=1"));
     }
 
     [Fact]
@@ -124,6 +170,11 @@ public sealed class SqlActWholeDeleteNativeProofTests
         Assert.Contains("captureLinkedHierarchy=linkedDeletionTarget.HasValue",extra);
         Assert.Contains("requireDeletionHierarchy:action==Action.Delete || IsCloneUndo",extra);
         Assert.Contains("after.DeletionHierarchyDigest!=current.DeletionHierarchyDigest",extra);
+        Assert.Contains("deletionDependencyTarget:IsCloneUndo ? cloneId : action==Action.Delete ? positionId : null",extra);
+        Assert.Contains("deletionIds:ids.ToHashSet()",extra);
+        Assert.Contains("deletionIds:extraIds",graph);
+        Assert.Contains("IncomingExtraReferencesQuery(keys)",graph);
+        Assert.Contains("ActQuantityFormulas.ReferencesAnyStoredId(formula,ids)",graph);
         Assert.Contains("after.ProtectedDeletion!=current.ProtectedDeletion",extra);
         Assert.Contains("ReadNativeDeletionHierarchy(reader,systems.Values.ToHashSet(),token)",extra);
         Assert.Contains("!NativeParentBeforeChild(SqlInteger.ReadInt64(reader,parentId)",extra);

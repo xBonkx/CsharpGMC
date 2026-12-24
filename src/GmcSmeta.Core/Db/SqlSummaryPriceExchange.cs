@@ -8,10 +8,11 @@ namespace GmcSmeta.Core.Db;
 // the same originals again in its own transaction before it changes anything.
 internal static class SqlSummaryPriceExchange
 {
-    // Reuse the existing large owned Snapshot limit; this raises only
-    // the reviewed source size. A wide workbook remains a sparse command.
+    // Workbook source membership uses the already reviewed ordinary 10k
+    // root selection/financial graph budget, not the smaller one-feed batch.
+    // Wide inputs remain sparse commands; native graph/receipt/ZIP limits stay.
     private const int FullPlanRows = 2048;
-    internal const int MaxRows = SqlFeedSnapshot.MaxLargeRows;
+    internal const int MaxRows = EstimateDragPlan.MaxPositions;
     internal const int MaxChanges = SqlNoteWriteBaseline.MaxRefreshPositions;
     internal const int MaxPlanChanges = FullPlanRows < SqlPurchasePriceKeyCommand.MaxOwnedPositions
         ? FullPlanRows : SqlPurchasePriceKeyCommand.MaxOwnedPositions;
@@ -35,6 +36,11 @@ internal static class SqlSummaryPriceExchange
         internal SqlFinancialGraphOriginal? CompanySaleBasis { get; init; }
         internal bool IsPlan => PlanBasis is not null;
         internal int ChangeLimit => IsPlan && Rows.Length<=FullPlanRows ? MaxPlanChanges : MaxChanges;
+        // Mixed books already use their own exact all-row native guard. A
+        // newly extended single-plan book must also pin every original,
+        // not only the edited procurement rows; the old bound is unchanged.
+        internal bool ProtectWholePlan => IsPlan && (PlanBasis!.Identity.Kind is "main" or "dop" ||
+            Rows.Length>SqlFeedSnapshot.MaxLargeRows && !Owner.StartsWith("mixed-plan:",StringComparison.Ordinal));
     }
     internal sealed record MixedSource(Source Sale,Source Plan);
 

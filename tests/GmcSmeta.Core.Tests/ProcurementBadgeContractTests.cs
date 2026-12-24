@@ -75,7 +75,7 @@ public sealed class ProcurementBadgeContractTests
         Assert.Equal("{StaticResource ProcurementBadge}", (string?)statusBorder.Attribute("Style"));
         Assert.Equal("{Binding StatusBadge.Background}", (string?)statusBorder.Attribute("Background"));
         Assert.Equal("{Binding StatusBadge.Border}", (string?)statusBorder.Attribute("BorderBrush"));
-        Assert.Equal("{Binding StatusLabel}", (string?)statusBorder.Attribute("ToolTip"));
+        Assert.Equal("{Binding StatusLabel, Converter={StaticResource NonBlankToolTip}}", (string?)statusBorder.Attribute("ToolTip"));
         var statusText = Assert.Single(statusBorder.Elements(W + "TextBlock"));
         Assert.Equal("{Binding StatusLabel}", (string?)statusText.Attribute("Text"));
         Assert.Equal("{Binding StatusBadge.Foreground}", (string?)statusText.Attribute("Foreground"));
@@ -84,7 +84,7 @@ public sealed class ProcurementBadgeContractTests
         var due = Column(pane, "Ожидаем").Descendants(W + "DataTemplate")
             .First(d => d.Elements(W + "Grid").Any());
         var dueGrid = Assert.Single(due.Elements(W + "Grid"));
-        Assert.Equal("{Binding DueTooltip}", (string?)dueGrid.Attribute("ToolTip"));
+        Assert.Equal("{Binding DueTooltip, Converter={StaticResource NonBlankToolTip}}", (string?)dueGrid.Attribute("ToolTip"));
         var dueBorder = Assert.Single(dueGrid.Descendants(W + "Border"));
         Assert.Equal("{Binding DueBadge.Background}", (string?)dueBorder.Attribute("Background"));
         Assert.Equal("{Binding DueBadge.Border}", (string?)dueBorder.Attribute("BorderBrush"));

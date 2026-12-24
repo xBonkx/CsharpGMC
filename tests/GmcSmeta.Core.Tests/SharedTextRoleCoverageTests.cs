@@ -64,7 +64,7 @@ public sealed class SharedTextRoleCoverageTests
             .Where(e => (string?)e.Attribute(X + "Name") == "NamesList"));
         var text = Assert.Single(names.Descendants(W + "TextBlock"));
         Assert.Equal("Wrap", (string?)text.Attribute("TextWrapping"));
-        Assert.Equal("{Binding}", (string?)text.Attribute("ToolTip"));
+        Assert.Equal("{Binding Converter={StaticResource NonBlankToolTip}}", (string?)text.Attribute("ToolTip"));
         Assert.Null(text.Attribute("TextTrimming"));
     }
     [Theory]

@@ -2412,6 +2412,7 @@ public partial class EstimateView
 
     private void MaterialsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
+        using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
         if (sender is DataGrid grid)
         {
             var visit = _materialsFeedVisit;

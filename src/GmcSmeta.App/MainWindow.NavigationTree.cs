@@ -1,4 +1,8 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
+using Microsoft.Data.SqlClient;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using GmcSmeta.Core;
@@ -10,6 +14,51 @@ public partial class MainWindow
 {
     private readonly Dictionary<NavigationMode, HashSet<string>> _knownNavigationNodes = new();
     private Dictionary<int, NavigationObject> _navigationGroups = new();
+    private readonly Dictionary<NavigationMode,IReadOnlyDictionary<int,int>> _navigationOrders = new();
+    private NavigationUse[] _navigationActivity = [];
+    private string? _navigationProfile;
+    private bool _navigationActivityChanged;
+    private sealed record NavigationVisit(int ObjectId,NavigationMode Mode,FrameworkElement Page,long Started);
+    private NavigationVisit? _navigationVisit;
+
+    private void RestoreNavigationActivity(WpfSettings settings)
+    {
+        if (_sqlConnectionString is null) return;
+        try
+        {
+            var connection=new SqlConnectionStringBuilder(_sqlConnectionString);
+            if(string.IsNullOrWhiteSpace(connection.DataSource)||string.IsNullOrWhiteSpace(connection.InitialCatalog)) return;
+            _navigationProfile=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                connection.DataSource.Trim().ToUpperInvariant()+"\0"+connection.InitialCatalog)));
+            _navigationActivity=settings.NavigationActivity?.Where(u=>u.Profile==_navigationProfile).ToArray() ?? [];
+        }
+        catch(ArgumentException) { /* navigation preference never blocks opening SQL */ }
+    }
+
+    private void BeginNavigationVisit(int objectId,NavigationMode mode,FrameworkElement page)
+    {
+        if(_navigationProfile is null || mode==NavigationMode.Archive || !ReferenceEquals(PageHost.Content,page)) return;
+        if(_navigationVisit is {} current && current.ObjectId==objectId && current.Mode==mode && ReferenceEquals(current.Page,page)) return;
+        EndNavigationVisit();
+        _navigationVisit=new(objectId,mode,page,Stopwatch.GetTimestamp());
+    }
+
+    private void EndNavigationVisit()
+    {
+        if(_navigationVisit is not {} visit || _navigationProfile is null) return;
+        _navigationVisit=null;
+        var next=NavigationRelevance.Complete(_navigationActivity,_navigationProfile,visit.Mode,visit.ObjectId,
+            Stopwatch.GetElapsedTime(visit.Started),DateOnly.FromDateTime(DateTime.UtcNow).DayNumber);
+        _navigationActivityChanged|=!ReferenceEquals(next,_navigationActivity);
+        _navigationActivity=next;
+    }
+
+    private WpfSettings RetainNavigationActivity(WpfSettings settings) =>
+        !_navigationActivityChanged || _navigationProfile is null ? settings : settings with
+        {
+            NavigationActivity=(settings.NavigationActivity ?? []).Where(u=>u.Profile!=_navigationProfile)
+                .Concat(_navigationActivity).ToArray()
+        };
 
     private long _treeSelectionVersion;
 
@@ -70,7 +119,13 @@ public partial class MainWindow
 
         IReadOnlyList<NavigationYear> years;
         using (StartupTrace.Measure("navigation_tree_projection"))
-            years = Navigation.Years(_objects, _docs, mode, DateTime.Today.Year);
+        {
+            years = NavigationRelevance.Order(Navigation.Years(_objects, _docs, mode, DateTime.Today.Year),
+                _navigationOrders.GetValueOrDefault(mode), _navigationActivity, _navigationProfile,mode,
+                rankNow:!sameMode, DateOnly.FromDateTime(DateTime.UtcNow).DayNumber);
+            _navigationOrders[mode]=years.SelectMany(year=>year.Objects).Select((group,index)=>(group.Object.Id,index))
+                .ToDictionary(item=>item.Id,item=>item.index);
+        }
         using (StartupTrace.Measure("navigation_search_index"))
             _navigationSearchIndex = new NavigationSearchIndex(years.SelectMany(y => y.Objects));
         _expanded.TryGetValue(mode, out var opened);

@@ -118,7 +118,7 @@
             <Setter Property="ToolTip" Value="Сколько по смете ещё не выдано (после этой ведомости)"/>
         </Style>
         <Style x:Key="ShipmentNowCell" TargetType="DataGridCell" BasedOn="{StaticResource CompactCostCell}">
-            <Setter Property="ToolTip" Value="{Binding QtyHint}"/>
+            <Setter Property="ToolTip" Value="{Binding QtyHint, Converter={StaticResource NonBlankToolTip}}"/>
             <!-- Keep the native DataGridTextColumn editor and the PythonGridCell focus overlay. -->
             <Setter Property="Template">
                 <Setter.Value>
@@ -182,7 +182,7 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="ShipmentNowText" TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
-            <Setter Property="ToolTip" Value="{Binding QtyHint}"/>
+            <Setter Property="ToolTip" Value="{Binding QtyHint, Converter={StaticResource NonBlankToolTip}}"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding InShipment}" Value="True">
                     <Setter Property="FontWeight" Value="Bold"/>
@@ -276,7 +276,7 @@
                         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                         <Setter Property="Padding" Value="10,7,8,7"/>
                         <Setter Property="Margin" Value="0,0,2,6"/>
-                        <Setter Property="ToolTip" Value="{Binding Details}"/>
+                        <Setter Property="ToolTip" Value="{Binding Details, Converter={StaticResource NonBlankToolTip}}"/>
                         <Setter Property="AutomationProperties.Name" Value="{Binding Title}"/>
                         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
                             <Border x:Name="Card" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
@@ -292,9 +292,9 @@
                 </ListBox.ItemContainerStyle>
                 <ListBox.ItemTemplate><DataTemplate>
                     <StackPanel>
-                        <TextBlock Text="{Binding Title}" FontWeight="Bold" TextWrapping="Wrap" ToolTip="{Binding Title}"/>
+                        <TextBlock Text="{Binding Title}" FontWeight="Bold" TextWrapping="Wrap" ToolTip="{Binding Title, Converter={StaticResource NonBlankToolTip}}"/>
                         <TextBlock Text="{Binding RecipientCaption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                   ToolTip="{Binding RecipientCaption}">
+                                   ToolTip="{Binding RecipientCaption, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="{StaticResource UiMutedTextBrush}"/>
@@ -353,7 +353,7 @@
         <WrapPanel Grid.Row="0" VerticalAlignment="Center">
             <TextBlock x:Name="CaptionText" FontWeight="Bold" FontSize="{StaticResource UiH2Size}"
                        MaxWidth="320" TextWrapping="Wrap" VerticalAlignment="Center"
-                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,0,14,6"/>
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}" Margin="0,0,14,6"/>
             <Button x:Name="DeleteShipmentButton" Content="Ещё" ContentTemplate="{StaticResource IconLabelMore}" Click="ShipmentMore_Click"
                     Margin="0,0,8,6" ToolTip="Дополнительные действия с ведомостью" Style="{StaticResource PythonToolbarButton}"/>
             <Button x:Name="EditFixedButton" Content="Изменить" ContentTemplate="{StaticResource IconLabelEdit}" Style="{StaticResource PythonToolbarButton}"
@@ -530,7 +530,7 @@
                                                     Style="{StaticResource PythonToolbarButton}" Padding="6,2" MinHeight="24"
                                                     ToolTip="Выбрать все видимые позиции этой системы для массового действия"/>
                                             <TextBlock Text="{Binding Name.Label}" FontWeight="Bold" Foreground="#0F172A" TextWrapping="Wrap"
-                                                       ToolTip="{Binding Name.Label}" VerticalAlignment="Center" Margin="4,2"/>
+                                                       ToolTip="{Binding Name.Label, Converter={StaticResource NonBlankToolTip}}" VerticalAlignment="Center" Margin="4,2"/>
                                         </DockPanel>
                                     </Expander.Header>
                                     <ItemsPresenter/>

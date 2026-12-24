@@ -464,6 +464,7 @@ internal static class SummaryPriceExchangeChecks
             P("system_id",2L); P("name","Материал"); P("unit","м");
             P("qty",2d); P("price",10d); P("purchase_price",null);
             P("parent_id",null); P("stage_src",null); P("out_of_kp",false); P("formulas",null);
+            P("work_price",null); P("work_sell",null); P("work_cost",null);
             return new CostSummaryRow(id,2,"Материал","м",2m,"",0m,20m,0m,0m,true,false,false,false,
                 null,10m,null,null,false,null,false,false) {ProcurementIdentityKnown=true};
         }).ToArray();

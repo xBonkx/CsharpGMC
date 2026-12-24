@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
+using GmcSmeta.Core;
 
 namespace GmcSmeta.App;
 
@@ -23,8 +24,26 @@ internal static class GridEditInteraction
             new KeyEventHandler(PasteIntoFinancialCell));
     }
 
+    // Only fixed table/phase names are recorded. With no opt-in trace directory
+    // this does not allocate or log, even during rapid ordinary input.
+    private static string? CellInputPhase(DataGrid? grid, string phase) => StartupTrace.Enabled &&
+        grid?.Name is ("EstimateGrid" or "MaterialsGrid" or "SummaryGrid" or "TotalsGrid" or "ActGrid")
+        ? $"ui_input_{grid.Name}_{phase}" : null;
+
+    internal static IDisposable? MeasureCellCommit(object? sender, DataGridCellEditEndingEventArgs e) =>
+        e.EditAction == DataGridEditAction.Commit && CellInputPhase(sender as DataGrid, "commit") is { } phase
+            ? StartupTrace.MeasureElapsed(phase) : null;
+
+    private static void TraceCellInput(DataGrid? grid, string phase)
+    {
+        if (CellInputPhase(grid, phase) is { } marker) StartupTrace.Mark(marker);
+    }
+
     private static void PasteIntoFinancialCell(object sender, KeyEventArgs e)
     {
+        if (StartupTrace.Enabled && e.Key is (Key.Enter or Key.Return) && sender is DataGrid entered &&
+            EditingCellContent(entered) is not null)
+            TraceCellInput(entered, "enter");
         if (e.Handled || e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control ||
             sender is not DataGrid grid || grid.Name is not ("MaterialsGrid" or "SummaryGrid") ||
             !grid.IsEnabled || grid.IsReadOnly ||
@@ -65,6 +84,7 @@ internal static class GridEditInteraction
             ReferenceEquals(grid.ItemsSource, itemsSource) &&
             ReferenceEquals(grid.CurrentCell.Item, current.Item) && grid.CurrentCell.Column == column;
         var wasEditing = cell.IsEditing;
+        if (!wasEditing) TraceCellInput(grid, "next_input");
         var began = wasEditing || (column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit());
         if (!SameCell())
         {
@@ -195,7 +215,11 @@ internal static class GridEditInteraction
             if (editor is not { IsLoaded: true, IsEnabled: true, IsVisible: true, IsReadOnly: false })
                 return false;
             // Do not reselect the first character if typing already focused it.
-            if (retry && editor.IsKeyboardFocusWithin) return true;
+            if (retry && editor.IsKeyboardFocusWithin)
+            {
+                TraceCellInput(grid, "editor_ready");
+                return true;
+            }
             var focused = editor.IsKeyboardFocusWithin || editor.Focus();
             if (!OwnsEdit() || !ReferenceEquals(FindTextEditor(element), editor) ||
                 !grid.IsKeyboardFocusWithin || (focused && !editor.IsKeyboardFocusWithin))
@@ -205,6 +229,8 @@ internal static class GridEditInteraction
                 return false;
             // Do not replace the first character or the '=' formula trigger.
             if (e.EditingEventArgs is not TextCompositionEventArgs) editor.SelectAll();
+            if (StartupTrace.Enabled && OwnsEdit() && editor.IsKeyboardFocusWithin)
+                TraceCellInput(grid, "editor_ready");
             return true;
         }
 
@@ -266,6 +292,80 @@ internal static class GridEditInteraction
 
         return grid.CommitEdit(DataGridEditingUnit.Cell, true) && SameTarget() &&
             grid.CommitEdit(DataGridEditingUnit.Row, true) && SameTarget();
+    }
+
+    private sealed class DiscardedTabText(string value)
+    {
+        internal readonly string Value = value;
+        internal bool Restoring = true;
+    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, DiscardedTabText> DiscardedTabTexts = new();
+
+    internal static bool TryDiscardTabText(TextBox box, string value, Func<bool> ownerCurrent)
+    {
+        if (!ownerCurrent() || !box.IsKeyboardFocusWithin || box.IsReadOnly || !box.IsEnabled) return false;
+        var discard = new DiscardedTabText(value);
+        ClearDiscardedTabText(box);
+        DiscardedTabTexts.Add(box, discard);
+        box.GotKeyboardFocus += DiscardedTabTextRefocused;
+        box.TextChanged += DiscardedTabTextChanged;
+        try
+        {
+            box.SetCurrentValue(TextBox.TextProperty, value);
+            return ownerCurrent() && box.Text == value;
+        }
+        finally { discard.Restoring = false; }
+    }
+
+    // LostFocus may occur after the old native preview was withdrawn. Consume
+    // just the restored value once; any later changed input is a real edit.
+    internal static bool ConsumeDiscardedTabText(TextBox box)
+    {
+        if (!DiscardedTabTexts.TryGetValue(box, out var discard)) return false;
+        ClearDiscardedTabText(box);
+        return discard.Restoring || box.Text == discard.Value;
+    }
+
+    private static void ClearDiscardedTabText(TextBox box)
+    {
+        if (!DiscardedTabTexts.Remove(box)) return;
+        box.GotKeyboardFocus -= DiscardedTabTextRefocused;
+        box.TextChanged -= DiscardedTabTextChanged;
+    }
+    private static void DiscardedTabTextRefocused(object sender, KeyboardFocusChangedEventArgs e) =>
+        ClearDiscardedTabText((TextBox)sender);
+    private static void DiscardedTabTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (sender is TextBox box && DiscardedTabTexts.TryGetValue(box, out var discard) && !discard.Restoring)
+            ClearDiscardedTabText(box);
+    }
+
+    // Navigation discards only the editor that still belongs to this realized
+    // cell. Never call CommitEdit(Cell), even to clear a rejected validation.
+    // The cell writer runs on CellEditEnding; an idle row is bookkeeping only.
+    internal static bool TryCancelTabEditor(DataGrid grid, Func<bool> ownerCurrent,
+        Action<FrameworkElement>? restoreLocal = null)
+    {
+        var source = grid.ItemsSource;
+        var item = grid.CurrentCell;
+        var editor = EditingCellContent(grid);
+        var items = grid.Items as System.ComponentModel.IEditableCollectionView;
+        var row = items?.CurrentEditItem;
+        bool SameContext() => ownerCurrent() && grid.IsLoaded && grid.IsVisible &&
+            ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(grid.Items, items) &&
+            ReferenceEquals(grid.CurrentCell.Item, item.Item) && ReferenceEquals(grid.CurrentCell.Column, item.Column) &&
+            items?.IsAddingNew != true && (items?.IsEditingItem != true || ReferenceEquals(items.CurrentEditItem, row));
+        bool SameEditor() => SameContext() && ReferenceEquals(EditingCellContent(grid), editor);
+        if (editor is null) return SameContext() && FinishIdleRowEdit(grid, SameContext);
+        if (!SameEditor()) return false;
+        restoreLocal?.Invoke(editor);
+        if (!SameEditor()) return false;
+        // Clear the unsent target before WPF moves keyboard focus. A TwoWay
+        // LostFocus binding must not put the discarded string back into the row.
+        FindTextEditor(editor)?.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
+        if (!SameEditor() || !grid.CancelEdit(DataGridEditingUnit.Cell) || !SameContext() ||
+            EditingCellContent(grid) is not null) return false;
+        return FinishIdleRowEdit(grid, SameContext);
     }
 
     // The collection transaction can outlive keyboard focus. Layout and

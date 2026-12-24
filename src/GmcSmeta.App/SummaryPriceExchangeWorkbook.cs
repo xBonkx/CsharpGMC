@@ -59,6 +59,7 @@ internal static class SummaryPriceExchangeWorkbook
 
     private static void AddSheet(XLWorkbook book,SqlSummaryPriceExchange.Source source)
     {
+        if (source.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows) throw Invalid();
         var sheet = book.AddWorksheet(SheetName(source));
         var headers = Columns(source);
         var actual=HasActual(source);
@@ -124,7 +125,7 @@ internal static class SummaryPriceExchangeWorkbook
     private static IReadOnlyDictionary<long,string> SheetChanges(IXLWorksheet sheet,SqlSummaryPriceExchange.Source source)
     {
         var actual=HasActual(source);
-        if (sheet.MergedRanges.Any() || sheet.LastRowUsed()?.RowNumber() != 2+source.Rows.Length ||
+        if (source.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows || sheet.MergedRanges.Any() || sheet.LastRowUsed()?.RowNumber() != 2+source.Rows.Length ||
             sheet.LastColumnUsed()?.ColumnNumber() != (actual?8:7) ||
             source.Transport is null && !sheet.Cell(1,7).IsEmpty() || actual && !sheet.Cell(1,8).IsEmpty()) throw Invalid();
         static string Text(IXLCell cell) => cell.HasFormula ? throw Invalid() : cell.DataType switch

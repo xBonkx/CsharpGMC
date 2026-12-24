@@ -82,6 +82,9 @@ public partial class ContractActsWorkspace : UserControl
     internal bool HasCacheActivity => _creatingAct || _treeCommandPending || EmbeddedEditor.HasCacheActivity || _allActs?.IsBusy == true ||
         EditorGroupHost.Content is ActsEditorView { HasCacheActivity: true } ||
         _summaryCancellation is not null || _summaryExportCancellation is not null;
+    internal ActsEditorView? ActiveActTabEditor => EditorGroupHost.Content is ActsEditorView { IsVisible: true } linked
+        ? linked : EmbeddedEditor.IsVisible ? EmbeddedEditor : null;
+    internal bool HasDetachedActTabWrite => EditorGroupHost.Content is ActsEditorView { HasActTabWriteBarrier: true };
     private IReadOnlyList<SqlServerActs.ExtraRow> _extras = Array.Empty<SqlServerActs.ExtraRow>();
     private ContractTotals? _totals;
     private List<SqlServerActs.ActInfo> _summaryActs = new();

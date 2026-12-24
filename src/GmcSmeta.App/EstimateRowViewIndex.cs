@@ -27,6 +27,27 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     internal EditableEstimateRow? MountedPosition(int id) => _byPositionId?.GetValueOrDefault(id);
 
+    internal IEnumerable<EditableEstimateRow>? MountedSections => _sections?.Values;
+
+    // The ordinary edit projection preserves source ordinals. Check every
+    // section before applying any preview, rather than scan all positions again.
+    internal List<(EditableEstimateRow Row, decimal Amount)>? CaptureMountedSectionAmounts(
+        IReadOnlyList<EstimateRow> basis, IReadOnlyList<EstimateRow> result)
+    {
+        if (_sections is null || basis.Count != Rows.Count || result.Count != basis.Count) return null;
+        var amounts = new List<(EditableEstimateRow, decimal)>(_sections.Count);
+        foreach (var row in _sections.Values)
+        {
+            var source = row.Source;
+            var key = source.SortKey;
+            if ((uint)key >= basis.Count || basis[key] != source) return null;
+            var after = result[key];
+            if (after != (source with { Amount = after.Amount })) return null;
+            amounts.Add((row, after.Amount));
+        }
+        return amounts;
+    }
+
     internal readonly record struct DragRoot(int RowIndex, int SystemId, int? Previous);
 
     private EstimateReader.OpeningRows? EnsurePositionIndex(CancellationToken token = default, bool prepareAreas = false,

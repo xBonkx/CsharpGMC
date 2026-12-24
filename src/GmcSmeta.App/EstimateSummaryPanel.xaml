@@ -384,7 +384,7 @@
                                     </Canvas>
                                 </Viewbox>
                             </Button>
-                            <TextBlock ToolTip="{Binding PreviewIdentityName}" VerticalAlignment="Center">
+                            <TextBlock ToolTip="{Binding PreviewIdentityName, Converter={StaticResource NonBlankToolTip}}" VerticalAlignment="Center">
                                 <TextBlock.Text>
                                     <MultiBinding Converter="{StaticResource KsWrapAwareName}" Mode="OneWay">
                                         <Binding Path="PreviewIdentityName"/>

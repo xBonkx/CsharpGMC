@@ -79,6 +79,29 @@ internal sealed class ScopedEnterHarness : IDisposable
             throw new InvalidOperationException("Tab switch waited for local work/SQL or fabricated incomplete money");
     }
 
+    internal void DiscardGridDraftAndSwitch(DataGrid grid, string radio, string mode, Func<bool> pendingPaint, bool preview)
+    {
+        var burst=Get("_scopedCellBurst"); var first=Submitted.Single();
+        if (GridEditInteraction.EditingCellContent(grid) is null || burst is null || !pendingPaint())
+            throw new Exception("Expected real unsubmitted editor after one admitted command.");
+        var tab=(RadioButton)Page.FindName(radio);
+        if(preview)
+        {
+            var args=new RoutedEventArgs();
+            typeof(EstimateView).GetMethod("EditorTab_PreviewInput", Private)!.Invoke(Page,[tab,args]);
+            if(args.Handled || GridEditInteraction.EditingCellContent(grid) is not null)
+                throw new Exception("Preview focus did not discard only the draft before WPF LostFocus.");
+        }
+        tab.IsChecked=true;
+        if((string?)Get("_visibleEstimateMode")!=mode || GridEditInteraction.EditingCellContent(grid) is not null ||
+            Submitted.Length!=1 || !ReferenceEquals(burst,Get("_scopedCellBurst")) || !ReferenceEquals(first,Submitted[0]) || !pendingPaint())
+            throw new Exception("Tab switch submitted the draft, pinned navigation or damaged the accepted prefix.");
+        AckNext();
+        _=HoldConfirmedReadback();
+        if(Submitted.Length!=1 || Get("_saveAwaitingReadback") is not true)
+            throw new Exception("Discarding draft lost the original command's required receipt readback.");
+    }
+
     internal void AckNext() => Finish(true,false);
     internal void RejectNext(bool unknown=false) => Finish(false,unknown);
     private void Finish(bool ack,bool unknown)

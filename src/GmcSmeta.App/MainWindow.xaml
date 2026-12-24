@@ -225,7 +225,7 @@
                     </Canvas>
                 </Viewbox>
                 <!-- QCommonStyle draws item text 3 DIP inside its text rectangle (the focus margin). -->
-                <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="3,0,3,0" ToolTip="{Binding}"/>
+                <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="3,0,3,0" ToolTip="{Binding Converter={StaticResource NonBlankToolTip}}"/>
             </DockPanel>
         </DataTemplate>
         <Style x:Key="ObjectTileShadow" TargetType="Border">
@@ -270,14 +270,14 @@
                         <Border Background="#E8F0FE" CornerRadius="9" Padding="9,2"><TextBlock Text="{Binding DisplayKind}" Foreground="#1E40AF" FontSize="{StaticResource UiCaptionSize}" FontWeight="SemiBold"/></Border>
                         <Border Background="#F1F4F9" CornerRadius="9" Padding="9,2" Margin="6,0,0,0">
                             <Border.Style><Style TargetType="Border"><Style.Triggers><DataTrigger Binding="{Binding TagName}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Border.Style>
-                            <TextBlock Text="{Binding TagName}" Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiCaptionSize}" TextWrapping="Wrap" MaxWidth="220" ToolTip="{Binding TagName}"/>
+                            <TextBlock Text="{Binding TagName}" Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiCaptionSize}" TextWrapping="Wrap" MaxWidth="220" ToolTip="{Binding TagName, Converter={StaticResource NonBlankToolTip}}"/>
                         </Border>
                     </WrapPanel>
-                    <TextBlock Text="{Binding DisplayTitle}" Style="{StaticResource UiWrappedHeading}" FontSize="{StaticResource UiH2Size}" FontWeight="SemiBold" ToolTip="{Binding Title}"/>
+                    <TextBlock Text="{Binding DisplayTitle}" Style="{StaticResource UiWrappedHeading}" FontSize="{StaticResource UiH2Size}" FontWeight="SemiBold" ToolTip="{Binding Title, Converter={StaticResource NonBlankToolTip}}"/>
                     <TextBlock Text="{Binding BaseCaption}" Foreground="{StaticResource UiMutedTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0">
                         <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding BaseTitle}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
                     </TextBlock>
-                    <TextBlock Text="{Binding Meta}" Foreground="{StaticResource UiMutedTextBrush}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0" ToolTip="{Binding Meta}"/>
+                    <TextBlock Text="{Binding Meta}" Foreground="{StaticResource UiMutedTextBrush}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0" ToolTip="{Binding Meta, Converter={StaticResource NonBlankToolTip}}"/>
                   </StackPanel>
                   <StackPanel>
                     <StackPanel.Style>
@@ -387,7 +387,7 @@
                     IsEnabled="{Binding CanCreate}"
                     AutomationProperties.Name="{Binding Caption}"
                     Width="{Binding CardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
-                    ToolTip="{Binding Hint}">
+                    ToolTip="{Binding Hint, Converter={StaticResource NonBlankToolTip}}">
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                     <Viewbox Width="28" Height="28" Stretch="Uniform" IsHitTestVisible="False" HorizontalAlignment="Center">
                         <Canvas Width="24" Height="24">
@@ -412,7 +412,7 @@
                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphFolder}" Stroke="#64748B"/>
                     </Canvas>
                 </Viewbox>
-                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="3,0,3,0" ToolTip="{Binding}"/>
+                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="3,0,3,0" ToolTip="{Binding Converter={StaticResource NonBlankToolTip}}"/>
             </DockPanel>
         </DataTemplate>
         <DataTemplate x:Key="DocumentNavigationTemplate">
@@ -430,10 +430,10 @@
                      14 DIP + date before the right edge (36 with a badge: 5 + 17 + 10 + 4). A collapsed
                      badge reserves nothing. -->
                 <TextBlock x:Name="DocumentName" Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
-                           TextWrapping="NoWrap" VerticalAlignment="Center" Margin="5,0,5,0" ToolTip="{Binding DisplayName}"/>
+                           TextWrapping="NoWrap" VerticalAlignment="Center" Margin="5,0,5,0" ToolTip="{Binding DisplayName, Converter={StaticResource NonBlankToolTip}}"/>
                 <!-- Python NavDelegate: 10pt body × 0.88 = 8.8pt (11.733 DIP). -->
                 <Border x:Name="PhaseBadge" Grid.Column="2" Background="{Binding Document.PhaseColor}" CornerRadius="9" MinWidth="17" MinHeight="17"
-                        Padding="2,0" Margin="0,0,10,0" VerticalAlignment="Center" ToolTip="{Binding Document.NavigationTip}">
+                        Padding="2,0" Margin="0,0,10,0" VerticalAlignment="Center" ToolTip="{Binding Document.NavigationTip, Converter={StaticResource NonBlankToolTip}}">
                     <local:PhaseBadgeText Text="{Binding Document.PhaseNumber}" FontSize="{StaticResource UiNavigationDetailSize}"
                                           Foreground="White" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                           FontWeight="SemiBold" FontStyle="Normal"
@@ -441,7 +441,7 @@
                 </Border>
                 <TextBlock Grid.Column="3" Text="{Binding Document.NavigationDate}" Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiNavigationDetailSize}"
                            VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,4,0"
-                           MaxWidth="76" TextTrimming="CharacterEllipsis" ToolTip="{Binding Document.NavigationDate}"/>
+                           MaxWidth="76" TextTrimming="CharacterEllipsis" ToolTip="{Binding Document.NavigationDate, Converter={StaticResource NonBlankToolTip}}"/>
             </Grid>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Document.Kind}" Value="main"><Setter TargetName="DocumentIcon" Property="Stroke" Value="#15803D"/></DataTrigger>
@@ -480,7 +480,7 @@
         <Style TargetType="DataGridRow">
             <Setter Property="MinHeight" Value="30"/>
             <Setter Property="Background" Value="White"/>
-            <Setter Property="ToolTip" Value="{Binding Title}"/>
+            <Setter Property="ToolTip" Value="{Binding Title, Converter={StaticResource NonBlankToolTip}}"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="Background" Value="#EBF4FF"/>
@@ -727,7 +727,7 @@
                                 <DockPanel HorizontalAlignment="Left" LastChildFill="True">
                                     <Button x:Name="ObjectRenameButton" Style="{StaticResource PythonToolbarButton}" DockPanel.Dock="Right" Content="Переименовать" ContentTemplate="{StaticResource IconOnlyEdit}" AutomationProperties.Name="Переименовать объект" ToolTip="Переименовать объект"
                                             Click="ObjectRename_Click" Visibility="Collapsed" Margin="4,0,0,0" Padding="4,2" MinHeight="26" MinWidth="26" Background="Transparent" BorderBrush="Transparent"/>
-                                    <TextBlock x:Name="ObjectTitle" Style="{StaticResource UiPageHeading}" FontSize="{StaticResource UiH1Size}" Text="Объекты" TextTrimming="None" VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                    <TextBlock x:Name="ObjectTitle" Style="{StaticResource UiPageHeading}" FontSize="{StaticResource UiH1Size}" Text="Объекты" TextTrimming="None" VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"
                                                Cursor="Hand" MouseLeftButtonDown="ObjectTitle_MouseDown"/>
                                 </DockPanel>
                                 <TextBox x:Name="ObjectRenameBox" Style="{StaticResource PythonSearch}" Visibility="Collapsed" FontSize="{StaticResource UiValueSize}" FontWeight="Bold"
@@ -757,7 +757,7 @@
                                     <TextBlock x:Name="ObjectSmrCaption" Text="СМР" Style="{StaticResource UiCaption}"/>
                                     <TextBlock x:Name="ObjectSmrValue" FontSize="{StaticResource UiValueSize}" FontWeight="Bold" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel></Border>
-                                <Border x:Name="ObjectEarnedCard" Style="{StaticResource ObjectTileShadow}" MinHeight="78" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="12" Padding="{StaticResource LayoutTilePadding}" ToolTip="{Binding EarnedNotes}"><StackPanel>
+                                <Border x:Name="ObjectEarnedCard" Style="{StaticResource ObjectTileShadow}" MinHeight="78" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="12" Padding="{StaticResource LayoutTilePadding}" ToolTip="{Binding EarnedNotes, Converter={StaticResource NonBlankToolTip}}"><StackPanel>
                                     <TextBlock Text="{Binding EarnedCaption}" Style="{StaticResource UiCaption}"/>
                                     <TextBlock Text="{Binding EarnedText}" FontSize="{StaticResource UiValueSize}" FontWeight="Bold" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel></Border>

@@ -19,15 +19,41 @@ public sealed class OptionalToolTipBindingTests
         Assert.Contains(": CostMissing ? \"Закупочная цена не указана — двойной щелчок, чтобы вписать\"", getter[neutral..]);
     }
 
+    [Theory]
+    [InlineData("WorkspaceQueryWindows.cs", "ToolTipProperty,new Binding(\"Display\")")]
+    [InlineData("SectionPickerDialog.cs", "ToolTipProperty, new System.Windows.Data.Binding(\"SelectedItem.Label\")")]
+    [InlineData("MainWindow.ContractTransfer.cs", "ToolTipProperty, new System.Windows.Data.Binding(\"SelectedItem.Name\")")]
+    [InlineData("ExcelPreviewUi.cs", "ToolTipProperty,")]
+    [InlineData("EstimateView.InlineStages.Visual.cs", "ToolTipProperty, new Binding")]
+    public void ProgrammaticTextToolTipBindingsUseTheSameConverter(string file, string marker)
+    {
+        var source = AppResourceSource.ReadSource(file);
+        var start = source.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf(';', start);
+        Assert.True(end > start);
+        Assert.Contains("Converter = new NonBlankToolTipConverter()", source[start..end]);
+    }
+
     [Fact]
     public void OptionalTextHintsUseSharedConverter()
     {
         var app = AppResourceSource.AppDirectory();
         var cases = new Dictionary<string, string[]>
         {
-            ["EstimateMaterialsPanel.xaml"] = ["NameTooltip", "PriceTooltip", "CostTooltip", "MarkupTooltip", "NoteTooltip"],
-            ["ProcurementPane.xaml"] = ["NameTooltip", "SupplierTooltip", "OrderCaption", "NoteCaption"],
-            ["DirectorView.xaml"] = ["WarningTip", "Text"],
+            ["EstimateView.xaml"] = ["Text", "ToolTip", "Name", "PreviewPriceStatus", "DisplayNote", "AreaUnitTip"],
+            ["EstimateSummaryPanel.xaml"] = ["PreviewIdentityName"],
+            ["MainWindow.xaml"] = ["", "TagName", "Title", "Meta", "Hint", "DisplayName", "Document.NavigationTip", "Document.NavigationDate", "Text", "EarnedNotes"],
+            ["DeletePositionsDialog.xaml"] = [""],
+            ["HistoryWindow.xaml"] = ["Details"],
+            ["LetterEditorWindow.xaml"] = ["Text"],
+            ["Theme/ActionStyles.xaml"] = ["Path=(local:GridSearchChrome.ClearToolTip)"],
+            ["Theme/TileAndFilterStyles.xaml"] = ["Text"],
+            ["Theme/ReportTableStyles.xaml"] = ["Text"],
+            ["EstimateMaterialsPanel.xaml"] = ["NameTooltip", "PriceTooltip", "PendingCostTooltip", "MarkupTooltip", "NoteTooltip"],
+            ["ProcurementPane.xaml"] = ["NameTooltip", "SupplierTooltip", "OrderCaption", "NoteCaption", "Name", "StatusLabel", "DueTooltip"],
+            ["ShipmentsPane.xaml"] = ["QtyHint", "Details", "Title", "RecipientCaption", "Text", "Name.Label"],
+            ["DirectorView.xaml"] = ["WarningTip", "Text", "DisplayObject"],
             ["EstimateTotalsPanel.xaml"] = ["NameTip", "SellTip"],
             ["PeopleWindow.xaml"] = ["SelectedItem.Label", "SelectedItem.Name"],
             ["PassportsWindow.xaml"] = ["Text"],
@@ -43,8 +69,9 @@ public sealed class OptionalToolTipBindingTests
                 .Select(a => a.Value).ToArray();
             foreach (var path in paths)
             {
-                var matching = bindings.Where(b => b.StartsWith("{Binding " + path + ",", StringComparison.Ordinal) ||
-                    b == "{Binding " + path + "}").ToArray();
+                var matching = bindings.Where(b => path.Length == 0
+                    ? b == "{Binding}" || b.StartsWith("{Binding Converter=", StringComparison.Ordinal)
+                    : b.StartsWith("{Binding " + path + ",", StringComparison.Ordinal) || b == "{Binding " + path + "}").ToArray();
                 Assert.NotEmpty(matching);
                 Assert.All(matching, b => Assert.Contains("Converter={StaticResource NonBlankToolTip}", b));
             }

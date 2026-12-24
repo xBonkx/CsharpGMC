@@ -95,7 +95,15 @@ public sealed class SettingsRecoveryAcceptanceTests : IDisposable
         var geometry = source.Split("private void RememberWindowGeometry()", 2)[1]
             .Split("// ---------------------------------------------------------------- настройки", 2)[0];
         Assert.Contains("var loaded = _navigationSettings.Load();", geometry);
-        Assert.Contains("var next = loaded.Settings with", geometry);
+        // Keep the latest preferences from disk, including other database
+        // histories. Invalid geometry skips only the geometry update, not
+        // saving meaningful activity or recovering a quarantined primary.
+        Assert.Matches(@"var loaded = _navigationSettings\.Load\(\);\s+var next = RetainNavigationActivity\(loaded\.Settings\);\s+if \(bounds\.Width >= MinWidth && bounds\.Height >= MinHeight\) next = next with", geometry);
+        Assert.DoesNotContain("if (bounds.Width < MinWidth", geometry);
+        var activity = AppResourceSource.ReadSource("MainWindow.NavigationTree.cs");
+        Assert.Contains("!_navigationActivityChanged || _navigationProfile is null ? settings : settings with", activity);
+        Assert.Contains("NavigationActivity=(settings.NavigationActivity ?? []).Where(u=>u.Profile!=_navigationProfile)", activity);
+        Assert.Contains(".Concat(_navigationActivity).ToArray()", activity);
         Assert.Contains("WindowWidth = Math.Round(bounds.Width)", geometry);
         Assert.Contains("WindowHeight = Math.Round(bounds.Height)", geometry);
         Assert.Contains("WindowMaximized = WindowState == WindowState.Maximized", geometry);

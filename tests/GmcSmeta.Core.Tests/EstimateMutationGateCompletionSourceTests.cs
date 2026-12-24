@@ -406,6 +406,12 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.DoesNotContain("Task.Delay(", money);
         Assert.Contains("!ReferenceEquals(snapshot, _estimate)", money);
         Assert.Contains("draft.SetEditAmountPreview(false, row.Amount,", money);
+        Assert.Contains("OrdinaryCellMoneyView && draftModels.Length == 0 && deletedDraftIds.Count == 0", money);
+        Assert.Contains("CaptureMountedSectionAmounts(snapshot.Rows, result.Rows)", money);
+        Assert.Contains("foreach (var section in result.Rows.Where(r => r.IsSystem))", money);
+        Assert.Contains("_preparedGroups is null &&", money);
+        Assert.Contains("!_searchPending && !_estimateProjectionPublishing && _initialEstimateOpening is null", money);
+        Assert.Contains("if (draftModels.Length != 0)", money);
         Assert.Contains("TrackCellMoneyEdit(previewRowId ?? rowId, field, input)", queue);
         Assert.Contains("QueueSave(map[row.Id], field, input, row.Id)", bulk);
         Assert.Contains("QueueSave(pending.ServerId.Value, field, input, row.Id)", single);

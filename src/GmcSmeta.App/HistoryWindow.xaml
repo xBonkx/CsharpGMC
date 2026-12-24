@@ -93,7 +93,7 @@
                 <DataGridTextColumn Header="Подробности" Binding="{Binding Details}" Width="*" MinWidth="180" HeaderStyle="{StaticResource KsTextHeader}">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostText}">
-                            <Setter Property="ToolTip" Value="{Binding Details}"/>
+                            <Setter Property="ToolTip" Value="{Binding Details, Converter={StaticResource NonBlankToolTip}}"/>
                             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
                             <Setter Property="VerticalAlignment" Value="Center"/>
                         </Style>

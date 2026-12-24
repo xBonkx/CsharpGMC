@@ -90,7 +90,7 @@
                                TextWrapping="Wrap" Text="Приложения выдаются отдельно. Сканы письма и подтверждения отправки хранятся в карточке."/>
                     <StackPanel DockPanel.Dock="Bottom">
                         <WrapPanel x:Name="FileCommands" Margin="0,6,0,3">
-                            <ComboBox x:Name="RoleBox" MinWidth="180" MaxWidth="320" MinHeight="{StaticResource LayoutFieldMinHeight}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" SelectedIndex="0" Margin="0,0,8,6">
+                            <ComboBox x:Name="RoleBox" MinWidth="180" MaxWidth="320" MinHeight="{StaticResource LayoutFieldMinHeight}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}" SelectedIndex="0" Margin="0,0,8,6">
                                 <ComboBoxItem Content="Приложение"/>
                                 <ComboBoxItem Content="Скан письма"/>
                                 <ComboBoxItem Content="Подтверждение отправки"/>

@@ -96,6 +96,9 @@ public partial class MainWindow
         }
         ActivateDocumentsWorkspace();
 
+        if(_navigationVisit is {} visit && (visit.ObjectId!=o.Id || visit.Mode!=CurrentMode || !ReferenceEquals(visit.Page,ObjectPage)))
+            EndNavigationVisit();
+
         // Только команды, перенесённые на SQL Server; вид страницы объекта — как в Python.
         if (ObjectRenameBox.Visibility == Visibility.Visible) EndPageRename();
         // Keep the previous page intact until the new snapshot is ready.
@@ -207,6 +210,7 @@ public partial class MainWindow
                 ObjectCardsStatus.Text = "Не удалось загрузить документы. Нажмите F5, чтобы повторить.";
                 ObjectCardsStatus.Visibility = Visibility.Visible;
                 _displayedObjectId = null;
+                EndNavigationVisit();
                 ShowPage(ObjectPage);
                 StatusText.Text = "Не удалось загрузить документы: " + ex.Message;
                 LogError(ex);
@@ -284,6 +288,7 @@ public partial class MainWindow
         ObjectSmrCaption.Text = documents.VatTop > .005m ? "СМР (без НДС)" : "СМР";
         _displayedObjectId = o.Id;
         ShowPage(ObjectPage);
+        BeginNavigationVisit(o.Id,mode,ObjectPage);
         if (CanOpenOwnedObjectLegalCard(o)) ObjectPropertiesButton.IsEnabled = true;
         if (resetScroll) ObjectCardsScroll.ScrollToTop();
         ResizeCards();

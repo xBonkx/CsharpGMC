@@ -410,7 +410,7 @@
                                         <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphAlert}" Stroke="#B45309"/>
                                     </Canvas>
                                 </Viewbox>
-                                <TextBlock VerticalAlignment="Center" ToolTip="{Binding Name}">
+                                <TextBlock VerticalAlignment="Center" ToolTip="{Binding Name, Converter={StaticResource NonBlankToolTip}}">
                                     <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostText}">
                                         <Setter Property="Text" Value="{Binding Name}"/>
                                         <Setter Property="TextWrapping" Value="Wrap"/>
@@ -476,7 +476,7 @@
                         <DataTemplate>
                             <Border Style="{StaticResource ProcurementBadge}"
                                     Background="{Binding StatusBadge.Background}" BorderBrush="{Binding StatusBadge.Border}"
-                                    ToolTip="{Binding StatusLabel}">
+                                    ToolTip="{Binding StatusLabel, Converter={StaticResource NonBlankToolTip}}">
                                 <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource ProcurementBadgeText}"
                                            Foreground="{Binding StatusBadge.Foreground}"/>
                             </Border>
@@ -496,7 +496,7 @@
                 </DataGridTemplateColumn>
                 <DataGridTemplateColumn ClipboardContentBinding="{Binding ExpectedCaption}" local:TableColumnMenu.FitDisplayPath="ExpectedCaption" local:TableColumnMenu.FitExtra="20" Header="Ожидаем" Width="86" HeaderStyle="{StaticResource ProcurementHeader}">
                     <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                        <Grid ToolTip="{Binding DueTooltip}" Background="Transparent">
+                        <Grid ToolTip="{Binding DueTooltip, Converter={StaticResource NonBlankToolTip}}" Background="Transparent">
                         <Border Background="{Binding DueBadge.Background}" BorderBrush="{Binding DueBadge.Border}">
                             <Border.Style>
                                 <Style TargetType="Border" BasedOn="{StaticResource ProcurementBadge}">

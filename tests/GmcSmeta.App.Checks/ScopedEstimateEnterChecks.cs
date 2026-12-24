@@ -15,9 +15,10 @@ internal static class ScopedEstimateEnterChecks
         Scenario(holdRead:true,nextField:"qty");
         Scenario(holdRead:true,nextField:"price");
         Scenario(holdRead:false,nextField:"price",unknownB:true);
+        Scenario(holdRead:false,nextField:"price",discardDraft:true);
     }
 
-    private static void Scenario(bool holdRead,string nextField,bool unknownB=false)
+    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false)
     {
         var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,40,null,false,""){SystemId=8};
         EstimateRow Root(int id,int sort) => new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),
@@ -71,6 +72,12 @@ internal static class ScopedEstimateEnterChecks
         h.Set("_estimate",original);
         var next=Begin(1,nextField)??throw new Exception("Independent КП "+nextField+" waits for "+(holdRead?"readback":"SQL"));
         if(read is not null) h.FinishObsoleteRead(read);
+        if(discardDraft)
+        {
+            next.Text="незавершённое";
+            h.DiscardGridDraftAndSwitch(grid,"SummaryModeTab","summary",()=>rows[0].DisplayAmount==30m && rows[1].DisplayAmount==20m,preview:true);
+            return;
+        }
         next.Text=nextField=="qty"?"4":nextField=="price"?"11":"Затвор";
         ScopedEnterHarness.Enter(grid);
         if(!holdRead)
