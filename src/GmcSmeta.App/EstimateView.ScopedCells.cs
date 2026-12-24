@@ -116,6 +116,7 @@ public partial class EstimateView
         internal List<ScopedCellInput> Accepted { get; } = new();
         internal HashSet<long>? CompanyRows;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
+        internal ScopedFinancialBasis? FinancialRootBasis;
         internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -136,7 +137,8 @@ public partial class EstimateView
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
         ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,int[]? MixedRootSlots = null,int MixedRootCount = 1,
-        SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null);
+        SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null,
+        SqlFinancialGraphOriginal? FinancialRootOriginal = null);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -263,6 +265,12 @@ public partial class EstimateView
                 fifo.GroupBy(i => i.Receipt.Changes[0].Target).Select(g => g.Last()).ToHashSet().SetEquals(latest))
                 return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
+        if (burst.FinancialRootBasis is {} financialBasis)
+            // Native full/sparse reader proves the complete journal window, never
+            // just the last original or an unordered set of terminal scalar values.
+            return ExactFinancialRootPrefix(burst)
+                ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),
+                    FinancialRootOriginal:financialBasis.Original) : null;
         if (burst.LinkedPriceSeries is {} linkedSeries)
         {
             // Capture exact FIFO for one complete journal window; native stage
@@ -795,8 +803,11 @@ public partial class EstimateView
         ScopedCellInput? predecessor=null,SqlScopedNumericCell? otherFieldOriginal=null) =>
         ScopedInputLaneReady(burst.Document,_visibleEstimateMode,requiredPrefix) && ReferenceEquals(burst,_scopedCellBurst) &&
         next.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
-        (burst.AddressedPurchaseLane
-            ? requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+        (burst.FinancialRootBasis is not null
+             ? requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+                 CanAppendFinancialRootInputs(burst,next)
+             : burst.AddressedPurchaseLane
+             ? requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
                 CanAppendAddressedInputs(burst,next)
             : requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>a.Command.FixtureNonce==burst.Nonce &&
@@ -845,7 +856,8 @@ public partial class EstimateView
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
-        (burst.Arrival is null ? (burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
+        (burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
+             burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
             burst.Accepted.All(a=>ExactInputReceipt(burst,a)) ||
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
@@ -880,7 +892,9 @@ public partial class EstimateView
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst) ||
-            lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode))) return false;
+            lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode)) ||
+            lease.Burst.FinancialRootBasis is not null && (addressedNext is not long financialId ||
+                !CanBeginFinancialRootReadback(lease.Burst,financialId,mode))) return false;
         _reloadGate.NextRequest();
         _inputReadback=null;
         lease.Burst.SupersededOwnRead=lease;
@@ -1312,7 +1326,9 @@ public partial class EstimateView
                 if(settle is null) burst.CanProjectEstimateMoney=false;
                 else { scalarPrefix.Input.PricePreview+=settle; _bulkMoneyBasis=scalarPrefix.Image; }
             }
-            if ((burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
+            // The financial-root reservation published its immediate row and
+            // canonical accumulated money draft BEFORE CPU preparation.
+            if (burst.FinancialRootBasis is null && (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {
                 burst.CanProjectEstimateMoney &= (ScopedCellBurstCurrent(burst) || afterMaterialPurchase) && OrdinaryEstimateMoneyOwner &&
                     (groupPrice && pair!.Projection is not null || estimateRow is
@@ -1957,6 +1973,8 @@ public partial class EstimateView
     {
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
+        if (FinancialRootEditorReady(row,field,out _)) return true;
+        if (_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
         if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
         if (field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
@@ -2114,6 +2132,9 @@ public partial class EstimateView
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null)
     {
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        if(field is ("price" or "purchase_price") &&
+            TrySubmitFinancialRoot(row,field,input,ownerBeforeAdmission,out var rootAccepted)) return rootAccepted;
+        if(_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
         if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;
         if(field=="purchase_price" && AddressedPurchaseEditorReady(row,out var basis,out var proof) && proof!.AllowsLiteral(basis!.Original,input))

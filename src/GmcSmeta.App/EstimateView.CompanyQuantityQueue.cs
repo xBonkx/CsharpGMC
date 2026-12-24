@@ -7,17 +7,18 @@ public partial class EstimateView
 {
     private bool CompanyQuantityAvailable(long id,string mode)=>CompanyRowAvailable(id,mode,addressed:false);
     private bool CompanyRowAvailable(long id, string mode,bool addressed,
-        SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null) =>
+        SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null, ScopedFinancialBasis? financialRoot=null) =>
         (addressed || linkedPrice is not null ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
             _estimate is { Locked:false } : OrdinaryEstimateMoneyOwner) && _estimate is { } document && _visibleEstimateMode == mode &&
         (_scopedCellBurst is null ? ScopedEstimateReady(document) :
             _scopedCellBurst is { CompanyRows: { } rows } burst && burst.AddressedPurchaseLane==addressed &&
-            ReferenceEquals(burst.LinkedPriceSeries,linkedPrice) &&
+            ReferenceEquals(burst.LinkedPriceSeries,linkedPrice) && ReferenceEquals(burst.FinancialRootBasis,financialRoot) &&
             (burst.Running || _saveAwaitingReadback && burst.Next == burst.Accepted.Count &&
                 burst.Preparation.IsCompletedSuccessfully && burst.Accepted.All(a => OwnCellReceipt(burst,a))) &&
             rows.Count < SqlWriteQueueMode.MaxPendingCommands && !rows.Contains(id) &&
             (ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) ||
-                addressed && CanBeginAddressedPurchaseReadback(burst,id,mode)));
+                addressed && CanBeginAddressedPurchaseReadback(burst,id,mode) ||
+                financialRoot is not null && CanBeginFinancialRootReadback(burst,id,mode)));
 
     private bool CompanyEstimateQuantity(EditableEstimateRow row) =>
         !row.IsGroup && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&
@@ -88,12 +89,18 @@ public partial class EstimateView
     private bool QueueCompanyQuantity(object row,long id,string name,string input,ScopedFinancialBasis? basis) =>
         QueueCompanyRow(row,id,name,input,basis,null);
     private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null,
-        SqlNoteWriteBaseline? addressedNote=null, SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null)
+        SqlNoteWriteBaseline? addressedNote=null, SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null,
+        string? financialField=null)
     {
         var mode = _visibleEstimateMode;
         bool addressedLane=addressed is not null || addressedNote is not null;
-        var field=linkedPrice is not null ? "price" : addressedNote is not null ? "note" : addressed is null ? "qty" : "purchase_price";
-        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
+        bool financialRoot=financialField is not null;
+        var field=financialField ?? (linkedPrice is not null ? "price" : addressedNote is not null ? "note" : addressed is null ? "qty" : "purchase_price");
+        if(financialRoot && (basis is null || addressedLane || linkedPrice is not null ||
+            !FinancialRootAvailable(id,mode,basis,field) || _refreshing ||
+            !TryFinancialRootLiteral(basis,id,field,input,out _) ||
+            mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()))) return false;
+        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? basis : null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || !addressedLane && string.IsNullOrWhiteSpace(input) ||
             addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
             addressedNote is not null && (addressed is not null || mode!="estimate" || row is not EditableEstimateRow ||
@@ -102,6 +109,7 @@ public partial class EstimateView
                 basis is null || linked.Id!=id || !ReferenceEquals(basis.LinkedPriceSeries,linkedPrice) ||
                 !linkedPrice.TryLiteral(basis.Original,doc,linked.Source,input,out _))) return false;
         var linkedRow=linkedPrice is not null ? ((EditableEstimateRow)row).Source : null;
+        var financialRow=financialRoot && row is EditableEstimateRow estimateRow ? estimateRow.Source : null;
         var session = _scopedSession;
         var identity = _scopedEstimateIdentity;
         var grid = row is MaterialsRow ? MaterialsGrid : row is SummaryRow ? SummaryGrid : EstimateGrid;
@@ -110,12 +118,17 @@ public partial class EstimateView
         var noteCells=_scopedCells;
         bool Owner() => ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(identity, _scopedEstimateIdentity) &&
             (addressedNote is null || ReferenceEquals(noteCells,_scopedCells)) &&
-            (linkedPrice is not null ? ReferenceEquals(basis,_scopedEstimateFinancial) && ReferenceEquals(doc,_estimate) &&
+            (financialRoot ? FinancialRootBasisCurrent(basis!,mode) &&
+                (mode=="estimate" ? row is EditableEstimateRow kpRow && ReferenceEquals(financialRow,kpRow.Source) &&
+                    RowViewIndex.ByPositionId.TryGetValue(kpRow.Id,out var displayed) && ReferenceEquals(displayed,kpRow) :
+                    costOwner?.Invoke()==true) :
+             linkedPrice is not null ? ReferenceEquals(basis,_scopedEstimateFinancial) && ReferenceEquals(doc,_estimate) &&
                 ReferenceEquals(linkedRow,((EditableEstimateRow)row).Source) && linkedPrice.CanReserve(basis!.Original,doc,linkedRow!) :
              addressedLane ? ReferenceEquals(basis,_scopedEstimateFinancial) && (mode=="estimate" || costOwner?.Invoke()==true) :
                 ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : null));
         var burst = _scopedCellBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
-            { CompanyRows = new(), AddressedPurchaseLane=addressedLane, LinkedPriceSeries=linkedPrice, CostTabOwner = mode=="estimate" ? null : Owner };
+            { CompanyRows = new(), AddressedPurchaseLane=addressedLane, LinkedPriceSeries=linkedPrice,
+                FinancialRootBasis=financialRoot ? basis : null, CostTabOwner = mode=="estimate" ? null : Owner };
         var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
         // The existing TwoWay WPF note binding publishes the text at Enter. Keep
         // its exact original for a definitive refusal; unknown COMMIT still reconciles.
@@ -126,11 +139,18 @@ public partial class EstimateView
                     Owner() && _rows.Contains(kp) && kp.Note==input)
                     kp.Note=addressedNote.OriginalNote.Value as string??"";
             } : BeginScopedPricePreview(kp,field,input)
-            : addressed is not null ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
-        if((addressedLane || linkedPrice is not null) && preview is null)return false;
+            : addressed is not null || financialRoot ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
+        if((addressedLane || linkedPrice is not null || financialRoot) && preview is null)return false;
+        if(financialRoot && (!Owner() || !FinancialRootAvailable(id,mode,basis!,field)))
+        {
+            NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected);
+            return false;
+        }
         var recovery = _cellRecovery.Begin([id],field,input,name);
         _scopedCellBurst = burst;
         burst.CompanyRows!.Add(id);
+        if(financialRoot && row is EditableEstimateRow financialKp && EstimateEditPreview.AffectsMoney(field))
+            TrackCellMoneyEdit(financialKp.Id,field,input);
         if(linkedPrice is not null)
         {
             // The row price/line amount is already exact. Stage-derived
@@ -149,7 +169,7 @@ public partial class EstimateView
             try
             {
                 await prior;
-                if(linkedPrice is not null && (!Owner() || _serverConflict || _scopedUnresolved is not null || _scopedQueue?.Blocked==true))
+                if((linkedPrice is not null || financialRoot) && (!Owner() || _serverConflict || _scopedUnresolved is not null || _scopedQueue?.Blocked==true))
                     throw new SqlWriteDependencyException("The linked price reservation no longer owns its snapshot.");
                 var original = basis?.Original;
                 SqlFinancialGraphCommand? predecessor=null;
@@ -161,7 +181,7 @@ public partial class EstimateView
                         !SqlWriteReceipt.IsConfirmed(session,previous.Command.Intent,result))
                         throw new SqlWriteDependencyException("Предыдущая запись не подтверждена.");
                     // The graph compares the entire original. Advance only through our exact receipt.
-                    if(linkedPrice is not null)
+                    if(linkedPrice is not null || financialRoot)
                     {
                         predecessor=previous.Command.Adapter as SqlFinancialGraphCommand ??
                             throw new SqlWriteDependencyException("The linked price predecessor is not a financial graph.");
@@ -170,10 +190,16 @@ public partial class EstimateView
                     else if (original is not null)
                         original = ((SqlFinancialGraphCommand)previous.Command.Adapter).Advance(session,result);
                 }
-                if(linkedPrice is not null && (!Owner() || !ScopedCellBurstCurrent(burst,reserved:true)))
+                if((linkedPrice is not null || financialRoot) && (!Owner() ||
+                    !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode,reserved:true)))
                     throw new SqlWriteDependencyException("The linked price reservation no longer owns its snapshot.");
                 var prepared = await Task.Run(() =>
                 {
+                    if(financialRoot)
+                    {
+                        var root=basis!.FinancialRoots!.Prepare(original!,id,field,input,Guid.NewGuid(),session,predecessor,confirmation);
+                        return SqlWriteExecutor.Prepare(root.Intent,root);
+                    }
                     if(linkedPrice is not null)
                     {
                         var linkedCommand=linkedPrice.Prepare(original!,doc,linkedRow!,input,Guid.NewGuid(),session,predecessor,confirmation);
@@ -200,11 +226,13 @@ public partial class EstimateView
                 if (!Owner() || !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode, reserved:true) ||
                     !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch) ||
                     addressedLane && mode=="estimate" && burst.SupersededOwnRead is null && !CanAppendAddressedInputs(burst,prepared) ||
+                    financialRoot && !CanAppendFinancialRootInputs(burst,prepared,id,field) ||
                     !EnqueueScopedBurstInput(burst,id,field,input,name,prepared,() => outcome => NotifyPendingCellOutcome(preview,outcome),
                         mode=="estimate" ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
                 if (mode!="estimate" && basis is not null && mode == _visibleEstimateMode)
-                    try { if(addressed is null)preview=BeginPreparedCostTabQuantityPreview(row,[id],prepared)??preview;
+                    try { if(financialRoot) { if(Owner()) preview+=costPreparedPreview?.Invoke(prepared); }
+                        else if(addressed is null)preview=BeginPreparedCostTabQuantityPreview(row,[id],prepared)??preview;
                         else if(Owner())preview+=costPreparedPreview?.Invoke(prepared); }
                     catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             }
@@ -214,6 +242,7 @@ public partial class EstimateView
                 _cellRecovery.RecordFailure(recovery,false,ex.Message);
                 _saveError ??= ex.Message;
                 _serverConflict = true;
+                if(financialRoot) InvalidateScopedBurstMoney(burst);
                 ScheduleCellRecoveryReport();
             }
         }

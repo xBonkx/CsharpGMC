@@ -10,6 +10,7 @@ public partial class EstimateView
     {
         internal OrdinarySalePublication<EstimateRow>? EstimateSales { get; init; }
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries { get; init; }
+        internal SqlFinancialGraphCommand.FinancialRootSeries? FinancialRoots { get; init; }
         internal bool LegalMainSummaryPriceProven { get; init; }
         internal bool LegalAddendumSummaryPlanProven { get; init; }
     }
@@ -71,6 +72,8 @@ public partial class EstimateView
 
     private bool CanEditFinancialCell(EditableEstimateRow row, string? field)
     {
+        if (FinancialRootEditorReady(row,field,out _)) return true;
+        if (_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") || _estimate is not { } estimate ||
             field == "qty" && (row.IsGroup || row.Source.ParentPositionId is not null) ||
