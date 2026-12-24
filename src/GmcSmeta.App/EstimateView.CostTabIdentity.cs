@@ -1,5 +1,6 @@
 using System.Windows;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -69,10 +70,69 @@ public partial class EstimateView
             ? native : null;
     }
 
+    // Linked company text is deliberately a separate, narrow shape of the OLD
+    // identity FIFO, not permission to mix its exclusive membership/catalog
+    // command with an independent financial lane.
+    private bool LinkedCompanyEstimateTextScope(SqlEstimateIdentityOriginal original,EstimateDocument document) =>
+        document.MoneyFromStages || original.Owner.CompanyId is >0 &&
+        FinancialBasisCurrent(_scopedEstimateFinancial,_scopedCursor) &&
+        _scopedEstimateFinancial!.Original.Graph.HasOtherContract;
+
+    // Native proof only. The caller separately freezes the mounted document,
+    // cursor, visit and all pending receipts before dispatch.
+    private static bool LinkedCompanyEstimateTextNative(SqlEstimateIdentityOriginal original,
+        SqlFinancialGraphOriginal financial,EstimateRow row,DocRow metadata,string form,string field)
+    {
+        if (original.Owner is not {Schema32Fixture:true,Kind:"kp",CompanyId:>0,Locked:false,StageOf:null,
+                AgreementId:null,BaseContractId:null,Form:"" or "kp",AnnexNumber:""} owner ||
+            !original.EstimateCells || !financial.EstimateCells || financial.SummaryLink is not null ||
+            financial.Identity!=owner || financial.FixtureNonce!=original.Nonce ||
+            financial.Graph.OwnerId!=owner.ContractId || !financial.Graph.HasOtherContract ||
+            form!=owner.Form || metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,
+                IsKpArchived:false,BaseContractId:null,CompanyId:>0} ||
+            metadata.Id!=owner.ContractId || metadata.ObjectId!=owner.ObjectId || metadata.CompanyId!=owner.CompanyId ||
+            row is not {IsSystem:false,IsSub:false,OutOfKp:false,IsAreaSummary:false,ParentPositionId:null,Id:>0} ||
+            !SqlEstimateIdentityCommand.SupportsEstimateTextBurst(original,row.Id,field) ||
+            !SqlEstimateIdentityCommand.SupportsCostTabRootText(original,row.Id,field) || original.HasChildren(row.Id) ||
+            !original.Rows.TryGetValue(row.Id,out var native) ||
+            native is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
+            native.System!=row.SystemId) return false;
+        return (native.Name.Value as string??"")==row.Name && (native.Unit.Value as string??"")==row.Unit;
+    }
+
+    private bool LinkedCompanyEstimateRootTextReady(SqlEstimateIdentityOriginal original,long id,string field,
+        EstimateDocument document,DocRow metadata) =>
+        SharedSaleLayout && !_estimateProjectionPublishing && FinancialBasisCurrent(_scopedEstimateFinancial,_scopedCursor) &&
+        _scopedEstimateFinancial is {} basis && original.Nonce==_scopedReadNonce &&
+        id is >0 and <=int.MaxValue && RowViewIndex.ByPositionId.TryGetValue((int)id,out var displayed) &&
+        displayed is {IsVirtual:false,IsGroup:false,IsPendingInsert:false} &&
+        displayed.Source.SortKey>=0 && displayed.Source.SortKey<document.Rows.Count &&
+        // Unchanged editable rows can be reused across immutable document publications.
+        displayed.Source==document.Rows[displayed.Source.SortKey] &&
+        LinkedCompanyEstimateTextNative(original,basis.Original,displayed.Source,metadata,document.Form,field);
+
+    // Recheck the actual prepared command before EnqueueScopedBurstInput, for a
+    // running prefix as well as a revocable own-read prefix. The reviewed pure
+    // text helper only ignores serialized membership collisions in its local
+    // admission; neither command's real SQL scope is altered.
+    private bool CanAppendLinkedCompanyEstimateText(ScopedCellBurst burst,SqlWritePreparedCommand next,long id,string field)
+    {
+        if (_scopedEstimateIdentity is not {} original || _estimate is not {} document) return false;
+        if (!LinkedCompanyEstimateTextScope(original,document)) return true;
+        if (!ReferenceEquals(burst.Document,document) || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
+            burst.Nonce!=original.Nonce || !IdentityBurstReady(original,id,field,"estimate") ||
+            next.Adapter is not SqlEstimateIdentityCommand text || !ReferenceEquals(next.Intent,text.Intent) ||
+            !text.MatchesOrdinaryTextQueueOriginal(original,id,field)) return false;
+        return burst.Accepted.Count==0 ? _scopedCellBurst is null :
+            ReferenceEquals(burst,_scopedCellBurst) && OrdinaryIdentityTextPrefix(burst,id) &&
+            burst.Accepted.All(a=>ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+                SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next));
+    }
+
     private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode,bool resumingRead=false)
     {
         if (field is not ("name" or "unit") || original is null || !ReferenceEquals(original, _scopedEstimateIdentity) ||
-            _inlineStagesOn || _visibleEstimateMode != mode || _estimate is not { Locked: false, MoneyFromStages: false } document ||
+            _inlineStagesOn || _visibleEstimateMode != mode || _estimate is not { Locked: false } document ||
             _doc is not { StageRest: false, IsKpArchived: false, Locked: false } metadata ||
             metadata.Id != original.Owner.ContractId || metadata.ObjectId != original.Owner.ObjectId ||
             metadata.Kind != original.Owner.Kind || metadata.StageOf != original.Owner.StageOf ||
@@ -81,12 +141,19 @@ public partial class EstimateView
             !(mode == "estimate" ? SqlEstimateIdentityCommand.SupportsEstimateTextBurst(original, id, field) :
                 SqlEstimateIdentityCommand.SupportsCostTabRootText(original, id, field) && !original.HasChildren(id) &&
                     (mode!="summary" || !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,_costSummaryData,id,field)))) return false;
+        var linkedEstimate=mode=="estimate" && LinkedCompanyEstimateTextScope(original,document);
+        if(document.MoneyFromStages && !linkedEstimate || linkedEstimate &&
+            !LinkedCompanyEstimateRootTextReady(original,id,field,document,metadata)) return false;
+
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode,readingOwn:resumingRead) &&
               burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a => a.Id == id) &&
-              (!resumingRead && burst.SupersededOwnRead is null ||
-               (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id) &&
-               SqlEstimateIdentityCommand.SupportsCostTabRootText(original,id,field) && !original.HasChildren(id))
+              (linkedEstimate
+                ? burst.CompanyRows is null && burst.PurchasePair is null && burst.CostTabOwner is null &&
+                    (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id)
+                : !resumingRead && burst.SupersededOwnRead is null ||
+                    (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id) &&
+                    SqlEstimateIdentityCommand.SupportsCostTabRootText(original,id,field) && !original.HasChildren(id))
             : !resumingRead && ScopedEstimateReady(document);
     }
 
