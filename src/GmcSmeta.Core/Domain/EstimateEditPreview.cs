@@ -12,7 +12,13 @@ public static class EstimateEditPreview
         // The conventional full preview can still use Input; no write/Undo
         // original is ever inferred from this projected document.
         internal SqlFinancialGraphCommand.FinancialRootSeries.Reservation? FinancialReservation { get; init; }
+        // The linked FIFO supplies the actual already validated native literal,
+        // only for its sealed addressed-only (no stage/copy effects) capability.
+        internal LinkedPriceMoney? LinkedPrice { get; init; }
     }
+
+    internal sealed record LinkedPriceMoney(SqlFinancialGraphOriginal Original,
+        SqlFinancialGraphCommand.LinkedLiteralPriceSeries Series,EstimateRow Row,string Input,SqlWriteChange Change);
 
     public static bool AffectsMoney(string field) =>
         field is not ("note" or "basis" or "purchase_price");
@@ -66,10 +72,27 @@ public static class EstimateEditPreview
         value=ReaderNumber(number);return true;
     }
 
-    internal static EstimateRow? LiteralRootMoney(EstimateRow row,Edit edit)
+    internal static EstimateRow? LiteralRootMoney(EstimateDocument source,EstimateRow row,Edit edit)
     {
         if(edit.PositionId!=row.Id||edit.Field is not ("qty" or "price")||row.Id<=0||row.IsSystem||row.IsSub||
             row.ParentPositionId is not null||row.OutOfKp||row.IsAreaSummary)return null;
+        if(edit.LinkedPrice is {} linked)
+        {
+            // No general MoneyFromStages relaxation: only the exact root
+            // pinned by the addressed-only linked series, with the reserved
+            // writer's already validated native old/new amount. This projects
+            // the PARENT estimate only; it is not stage allocation evidence.
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"price");
+            if(!source.MoneyFromStages||edit.FinancialReservation is not null||edit.Field!="price"||
+                edit.Input!=linked.Input||!ReferenceEquals(linked.Row,row)||!linked.Series.IsAddressedOnly||
+                !linked.Series.CanReserve(linked.Original,source,row)||linked.Change.Target!=target||
+                !linked.Original.Graph.Cells.TryGetValue(target,out var old)||!old.Equals(linked.Change.Expected)||
+                old.Equals(linked.Change.Desired)||linked.Change.Desired.Value is not double||
+                !ReaderNumber(old,out var oldPrice)||row.Price!=oldPrice||
+                !ReaderNumber(linked.Change.Desired,out var price))return null;
+            return row with {Price=price,Amount=Money.Amount(row.Qty,price)};
+        }
+        if(source.MoneyFromStages)return null;
         if(edit.FinancialReservation is {} reservation)
         {
             // The caller pins the sealed reservation from the existing FIFO.

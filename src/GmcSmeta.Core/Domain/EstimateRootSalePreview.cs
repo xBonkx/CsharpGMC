@@ -17,6 +17,11 @@ public static partial class EstimateDeletePreview
         // Per-root identity of the last money-bearing token, not another write
         // queue. Purchase-only predecessors leave both KP operands unchanged.
         private readonly ImmutableDictionary<int,FinancialReservation> nativeLatest;
+        // Linked addressed-only proof may reserve DISTINCT roots, never a
+        // repeated or another linked owner. The parent display carries no
+        // stage allocation, copy, act, or native writer postimage.
+        private readonly EstimateEditPreview.LinkedPriceMoney? linkedOwner;
+        private readonly ImmutableHashSet<int> linkedEdited;
         private readonly ImmutableList<(int Section,int? Parent)> affected;
         private readonly decimal material,work,workRows;
 
@@ -28,19 +33,36 @@ public static partial class EstimateDeletePreview
             IReadOnlyDictionary<int,(int Row,int Position)> positions,IReadOnlyDictionary<int,int> sections,
             ImmutableList<EstimateRow> rows,ImmutableList<EstimateRow> positionRows,
             ImmutableDictionary<int,FinancialReservation> nativeLatest,
+            EstimateEditPreview.LinkedPriceMoney? linkedOwner,ImmutableHashSet<int> linkedEdited,
             ImmutableList<(int Section,int? Parent)> affected,decimal material,decimal work,decimal workRows)
         {
             Source=source;Document=document;this.positions=positions;this.sections=sections;
-            this.rows=rows;this.positionRows=positionRows;this.nativeLatest=nativeLatest;this.affected=affected;
+            this.rows=rows;this.positionRows=positionRows;this.nativeLatest=nativeLatest;
+            this.linkedOwner=linkedOwner;this.linkedEdited=linkedEdited;this.affected=affected;
             this.material=material;this.work=work;this.workRows=workRows;
         }
 
         // Initial validation on the existing worker. The exact-sum certificate
         // is the same one used by the native client totals accumulator. Refuse
         // any inconsistent displayed section instead of predicting on it.
-        internal static RootSaleProjection? Capture(EstimateDocument source,CancellationToken token)
+        internal static RootSaleProjection? Capture(EstimateDocument source,CancellationToken token) => CaptureCore(source,null,token);
+
+        internal static RootSaleProjection? CaptureLinked(EstimateDocument source,EstimateEditPreview.Edit first,CancellationToken token)
         {
-            if(source.Locked||source.MoneyFromStages||source.RoundRows is not bool roundRows||
+            // Do not infer this special case from MoneyFromStages or lack of a
+            // visible child. The native linked root proof is mandatory.
+            if(first.LinkedPrice is not {} linked)return null;
+            try
+            {
+                if(EstimateEditPreview.LiteralRootMoney(source,linked.Row,first) is null)return null;
+                return CaptureCore(source,linked,token);
+            }
+            catch(OverflowException){return null;}
+        }
+
+        private static RootSaleProjection? CaptureCore(EstimateDocument source,EstimateEditPreview.LinkedPriceMoney? linkedOwner,CancellationToken token)
+        {
+            if(source.Locked||source.MoneyFromStages!=(linkedOwner is not null)||source.RoundRows is not bool roundRows||
                 source.Positions<1||source.Positions!=source.Totals.Positions||
                 source.Positions!=source.PositionsInOrder.Count||source.Positions>ExactDecimalSum.MaxContributions)return null;
             var slots=new Dictionary<int,(int Row,int Position)>();
@@ -71,7 +93,11 @@ public static partial class EstimateDeletePreview
             try
             {
                 var fold=FoldMoney(source,positions,roundRows,token,certifyExact:true);
-                if(!fold.Exact||fold.Totals!=source.Totals||fold.Statistics!=source.Statistics)return null;
+                // The linked parent reader uses the parent's own row sums and
+                // header terms. Its statistics are the exact reader's policy,
+                // not the old ordinary display split by work-name.
+                var statistics=linkedOwner is null?fold.Statistics:EstimateReader.Statistics(fold.Totals);
+                if(!fold.Exact||fold.Totals!=source.Totals||statistics!=source.Statistics)return null;
                 var children=ChildSums(systems,fold.Sections,token);
                 foreach(var section in systems)
                 {
@@ -79,8 +105,8 @@ public static partial class EstimateDeletePreview
                     if(section.Amount!=SectionAmount(section.SystemId,fold.Sections,children))return null;
                 }
                 return new(source,source,slots,sections,source.Rows.ToImmutableList(),positions.ToImmutableList(),
-                    ImmutableDictionary<int,FinancialReservation>.Empty,ImmutableList<(int,int?)>.Empty,
-                    fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
+                    ImmutableDictionary<int,FinancialReservation>.Empty,linkedOwner,ImmutableHashSet<int>.Empty,
+                    ImmutableList<(int,int?)>.Empty,fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
             }
             catch(OverflowException){return null;}
         }
@@ -89,6 +115,14 @@ public static partial class EstimateDeletePreview
         {
             if(Applied>=10_000||!positions.TryGetValue(edit.PositionId,out var slot)||
                 Source.RoundRows is not bool roundRows)return null;
+            var edited=linkedEdited;
+            if(linkedOwner is {} owner)
+            {
+                if(edit.LinkedPrice is not {} linked||!ReferenceEquals(owner.Original,linked.Original)||
+                    !ReferenceEquals(owner.Series,linked.Series)||linkedEdited.Contains(edit.PositionId))return null;
+                edited=linkedEdited.Add(edit.PositionId);
+            }
+            else if(edit.LinkedPrice is not null)return null;
             var reservation=edit.FinancialReservation;
             // A pure display-only prefix may not be relabelled as a native
             // one (or vice versa). Same formatted amount is not token ownership.
@@ -106,7 +140,7 @@ public static partial class EstimateDeletePreview
             var before=rows[slot.Row];
             try
             {
-                if(EstimateEditPreview.LiteralRootMoney(before,edit) is not {} next)return null;
+                if(EstimateEditPreview.LiteralRootMoney(Source,before,edit) is not {} next)return null;
                 var oldValue=Contribution(before,roundRows);
                 var newValue=Contribution(next,roundRows);
                 if(!oldValue.CanSumExactly||!newValue.CanSumExactly)return null;
@@ -129,8 +163,9 @@ public static partial class EstimateDeletePreview
                 decimal w=workRows-oldValue.WorkRows+newValue.WorkRows;
                 decimal currentWork=work-oldValue.Work+newValue.Work;
                 var totals=Totals.FinishEstimateDeletePreview(Source,m,currentWork,Source.Positions);
-                var document=Source with {Rows=nextRows,PositionsInOrder=nextPositions,Totals=totals,Statistics=Statistics(totals,w)};
-                return new(Source,document,positions,sections,nextRows,nextPositions,latest,
+                var statistics=linkedOwner is null?Statistics(totals,w):EstimateReader.Statistics(totals);
+                var document=Source with {Rows=nextRows,PositionsInOrder=nextPositions,Totals=totals,Statistics=statistics};
+                return new(Source,document,positions,sections,nextRows,nextPositions,latest,linkedOwner,edited,
                     affected.Add((section.SystemId,section.ParentSystemId)),m,currentWork,w);
             }
             catch(OverflowException){return null;}

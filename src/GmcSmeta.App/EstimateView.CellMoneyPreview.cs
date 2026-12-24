@@ -2,6 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -23,16 +24,27 @@ public partial class EstimateView
     private EstimateDeletePreview.RootSaleProjection? _rootSaleMoney;
     private int _rootSalePublished;
 
-    private bool RootSaleOwner(EstimateDocument snapshot) =>
-        ReferenceEquals(snapshot,_estimate) && OrdinaryEstimateMoneyOwner && OrdinaryCellMoneyView &&
-        _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && !_detached &&
-        !_serverConflict && _saveError is null && _scopedUnresolved is null &&
-        _scopedCellBurst is {FinancialRootBasis.FinancialRoots:not null,CostTabOwner:null} burst &&
-        (!_rootSaleMode||ReferenceEquals(_rootSaleBurst,burst)) &&
-        ReferenceEquals(burst.Document,snapshot) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
-        ReferenceEquals(burst.FinancialRootBasis,_scopedEstimateFinancial) &&
-        _bulkMoneyBasis is null && _pendingEstimateInserts.Count==0 && _bulkInsertPreview is null &&
-        _draftDeleteHiddenIds.Count==0 && !_cellMoneyUnknown;
+    private bool RootSaleOwner(EstimateDocument snapshot)
+    {
+        if(!ReferenceEquals(snapshot,_estimate)||!OrdinaryCellMoneyView||
+            _visibleEstimateMode!="estimate"||!EstimateTablePanel.IsVisible||_detached||
+            _serverConflict||_saveError is not null||_scopedUnresolved is not null||
+            _scopedCellBurst is not {CostTabOwner:null} burst||
+            _rootSaleMode&&!ReferenceEquals(_rootSaleBurst,burst)||
+            !ReferenceEquals(burst.Document,snapshot)||!ReferenceEquals(burst.Cursor,_scopedCursor)||
+            _bulkMoneyBasis is not null||_pendingEstimateInserts.Count!=0||_bulkInsertPreview is not null||
+            _draftDeleteHiddenIds.Count!=0||_cellMoneyUnknown)return false;
+        if(!snapshot.MoneyFromStages)
+            return OrdinaryEstimateMoneyOwner && burst.FinancialRootBasis?.FinancialRoots is not null &&
+                ReferenceEquals(burst.FinancialRootBasis,_scopedEstimateFinancial);
+        // Only addressed-only linked sales, whose native proof excludes
+        // any stage/copy/act DML. Keep the existing linked FIFO and the exact
+        // same parent document, financial owner and complete cursor.
+        return _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked &&
+            burst is {FinancialRootBasis:null,LinkedPriceSeries:{IsAddressedOnly:true} series} &&
+            _scopedEstimateFinancial is {} basis && ReferenceEquals(basis.LinkedPriceSeries,series) &&
+            FinancialBasisCurrent(basis,_scopedCursor) && basis.Original.FixtureNonce==_scopedReadNonce;
+    }
 
     private void AbandonRootSaleMoney()
     {
@@ -117,6 +129,31 @@ public partial class EstimateView
         // The writer already reserved this input. Capture that same exact
         // Before/After native operand for paint, never parse a second original.
         return new(rowId,field,input){FinancialReservation=reserved};
+    }
+
+    // Called only AFTER QueueCompanyRow has actually reserved the linked
+    // root and retained its already validated native TryLiteral change.
+    // Refusal must leave the existing waiting/reconciliation path intact.
+    private bool TryTrackLinkedPriceMoneyEdit(EstimateRow row,string input,ScopedFinancialBasis basis,
+        SqlFinancialGraphCommand.LinkedLiteralPriceSeries series,SqlWriteChange amount)
+    {
+        if(_estimate is not {MoneyFromStages:true} snapshot||!RootSaleOwner(snapshot)||
+            _scopedCellBurst is not {CompanyRows:{} roots} burst||!ReferenceEquals(burst.LinkedPriceSeries,series)||
+            !ReferenceEquals(basis,_scopedEstimateFinancial)||!series.IsAddressedOnly||
+            !series.CanReserve(basis.Original,snapshot,row)||amount.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"price")||
+            !roots.Contains(row.Id)||roots.Count!=_cellMoneyEdits.Count+1||
+            _cellMoneyEdits.Count!=0&&!_rootSaleMode||_cellMoneyEdits.Count>=10_000)return false;
+        try
+        {
+            _rootSaleMode=true;_rootSaleBurst=burst;
+            _cellMoneyEdits.Add(new(row.Id,"price",input){LinkedPrice=new(basis.Original,series,row,input,amount)});
+            RequestCellMoneyPreview();
+            return true;
+        }
+        catch(Exception)
+        {
+            AbandonRootSaleMoney();return false;
+        }
     }
 
     private void TrackCellMoneyEdit(int rowId, string field, string input)
@@ -320,8 +357,12 @@ public partial class EstimateView
                         else
                         {
                             rootMoney=await Task.Run(()=>ExtendRootSales(
-                                EstimateDeletePreview.RootSaleProjection.Capture(snapshot,token),edits,token),token);
-                            StartupTrace.Mark(rootMoney is null?"ui_input_EstimateGrid_root_sale_basis_refused":"ui_input_EstimateGrid_root_sale_basis_exact");
+                                snapshot.MoneyFromStages&&edits.Length>0
+                                    ?EstimateDeletePreview.RootSaleProjection.CaptureLinked(snapshot,edits[0],token)
+                                    :EstimateDeletePreview.RootSaleProjection.Capture(snapshot,token),edits,token),token);
+                            StartupTrace.Mark(snapshot.MoneyFromStages
+                                ?rootMoney is null?"ui_input_EstimateGrid_linked_root_sale_basis_refused":"ui_input_EstimateGrid_linked_root_sale_basis_exact"
+                                :rootMoney is null?"ui_input_EstimateGrid_root_sale_basis_refused":"ui_input_EstimateGrid_root_sale_basis_exact");
                         }
                         if(generation!=_cellMoneyGeneration||!request.IsCurrent)continue;
                         if(rootMoney is not null&&RootSaleOwner(snapshot))result=rootMoney.Document;
@@ -358,7 +399,8 @@ public partial class EstimateView
                     return; // no safe financial prediction for this generation
                 }
                 using var publishTiming = StartupTrace.MeasureElapsed(rootMoney is null?
-                    "ui_input_EstimateGrid_preview_publish":"ui_input_EstimateGrid_root_sale_sparse_publish");
+                    "ui_input_EstimateGrid_preview_publish":snapshot.MoneyFromStages?
+                    "ui_input_EstimateGrid_linked_root_sale_sparse_publish":"ui_input_EstimateGrid_root_sale_sparse_publish");
                 if(rootMoney is not null)
                 {
                     if(PublishRootSaleSections(rootMoney,generation))
@@ -372,6 +414,12 @@ public partial class EstimateView
                     AbandonRootSaleMoney();
                     if(generation!=_cellMoneyGeneration||_cellMoneyUnknown||_detached||_serverConflict||
                         _saveError is not null||!ReferenceEquals(snapshot,_estimate))continue;
+                    if(snapshot.MoneyFromStages)
+                    {
+                        // A linked preview cannot fall through to the generic
+                        // grouped/structural projection after losing its proof.
+                        _cellMoneyUnknown=true;_cellMoneyWaiting=true;PublishCellMoneyWaiting();return;
+                    }
                 }
                 if (!PreparedSaleRowsCurrent)
                 {
@@ -428,7 +476,7 @@ public partial class EstimateView
         }
         PublishEstimateMoney(result, preserveEditor);
         SourceCheckChip.Visibility = Visibility.Collapsed;
-        SmrHintText.Text = result.SmrMode == "percent"
+        SmrHintText.Text = result.MoneyFromStages ? "сумма СМР этапов и остатка · предварительно" : result.SmrMode == "percent"
             ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
             : "Предварительно · ожидается сверка";
         SmrHintText.Visibility = Visibility.Visible;

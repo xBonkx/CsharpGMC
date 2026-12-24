@@ -195,6 +195,71 @@ public sealed class EstimateRootSalePreviewTests
         Assert.Null(final.Append(new(row.Id,"qty","7"){FinancialReservation=repeat}));
     }
 
+    [Theory]
+    [InlineData(true,"sum")]
+    [InlineData(false,"sum")]
+    [InlineData(true,"percent")]
+    [InlineData(false,"percent")]
+    [InlineData(true,"pos")]
+    [InlineData(false,"pos")]
+    [InlineData(true,"systems")]
+    [InlineData(false,"systems")]
+    public void OnlyAddressedLinkedParentUsesExactFullCanonicalMoney(bool roundRows,string mode)
+    {
+        // Reuse the reviewed fixed/locked native topology and captured index
+        // evidence from the addressed linked FIFO tests; never forge a series.
+        var (basis,display,roots)=SqlLinkedLiteralPriceSeriesTests.Basis("{}",fixedOnly:true);
+        var positions=roots.Select(row=>row with {WorkPrice=.125m}).ToArray();
+        var header=new EstimateRow(RowKind.System,0,0,0,false,"1","S","",0m,0m,0m,null,false,""){SystemId=3};
+        var rows=new[]{header}.Concat(positions).ToArray();
+        var original=display with {Rows=rows,PositionsInOrder=positions,RoundRows=roundRows,SmrMode=mode,SmrPercent=13m,
+            VatRate=22m,Totals=display.Totals with {Smr=9.125m,Transport=5.1m,Pnr=2.2m,DiscountPercent=2.5m}};
+        original=EstimateDeletePreview.Calculate(original,rows,roundRows);
+        original=original with {Statistics=EstimateReader.Statistics(original.Totals)};
+        var series=Assert.IsType<SqlFinancialGraphCommand.LinkedLiteralPriceSeries>(
+            SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis,original,indexes:SqlLinkedLiteralPriceSeriesTests.Indexes()));
+        Assert.True(series.IsAddressedOnly);
+        EstimateEditPreview.Edit Edit(EstimateRow row,string input,SqlFinancialGraphCommand.LinkedLiteralPriceSeries proof)
+        {
+            Assert.True(proof.TryLiteral(basis,original,row,input,out var amount));
+            return new(row.Id,"price",input){LinkedPrice=new(basis,proof,row,input,amount!)};
+        }
+        var firstEdit=Edit(positions[0],"8.127",series);
+        var secondEdit=Edit(positions[1],"9.127",series);
+        Assert.Null(EstimateEditPreview.TryCreate(original,[firstEdit])); // ordinary stage refusal unchanged
+        Assert.Null(EstimateDeletePreview.RootSaleProjection.Capture(original,default));
+        Assert.Null(EstimateDeletePreview.RootSaleProjection.CaptureLinked(original with {},firstEdit,default));
+        var initial=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(
+            EstimateDeletePreview.RootSaleProjection.CaptureLinked(original,firstEdit,default));
+        var first=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(initial.Append(firstEdit));
+        var second=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(first.Append(secondEdit));
+        foreach(var (projection,price1,price2) in new[]{(first,8.127m,7m),(second,8.127m,9.127m)})
+        {
+            // Independent full common calculation, no use of sparse suffix or
+            // stage price/copy data. The reader's parent stats are authoritative.
+            var expectedRows=original.Rows.Select(row=>row.Id==10?row with {Price=price1,Amount=Money.Amount(row.Qty,price1)}:
+                row.Id==20?row with {Price=price2,Amount=Money.Amount(row.Qty,price2)}:row).ToArray();
+            var expected=EstimateDeletePreview.Calculate(original,expectedRows,roundRows);
+            expected=expected with {Statistics=EstimateReader.Statistics(expected.Totals)};
+            Assert.Equal(expected.Totals,projection.Document.Totals);
+            Assert.Equal(expected.Statistics,projection.Document.Statistics);
+            Assert.Equal(expected.Rows.ToArray(),projection.Document.Rows.ToArray());
+            Assert.True(projection.Document.MoneyFromStages);
+            if(mode!="percent")Assert.Equal(original.Totals.Smr,projection.Document.Totals.Smr);
+            Assert.Equal(original.Totals.Transport,projection.Document.Totals.Transport);
+            Assert.Equal(original.Totals.Pnr,projection.Document.Totals.Pnr);
+            Assert.Same(original.Rows[^1],projection.Document.Rows[^1]); // Rest-linked root untouched
+            Assert.Equal(new[]{3},projection.AffectedSections(projection.Applied-1));
+        }
+        Assert.Null(second.Append(firstEdit)); // linked roots must remain distinct
+        Assert.Null(initial.Append(firstEdit with {Input="10"}));
+        Assert.Null(initial.Append(new(positions[0].Id,"qty","3")));
+        var legacy=Assert.IsType<SqlFinancialGraphCommand.LinkedLiteralPriceSeries>(
+            SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis,original));
+        Assert.False(legacy.IsAddressedOnly);
+        Assert.Null(EstimateDeletePreview.RootSaleProjection.CaptureLinked(original,Edit(positions[0],"8.127",legacy),default));
+    }
+
     [Fact]
     public void NoSparseProofForInexactOrStaleSources()
     {
