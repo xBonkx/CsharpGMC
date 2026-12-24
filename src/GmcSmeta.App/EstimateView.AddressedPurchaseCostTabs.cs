@@ -110,6 +110,17 @@ public partial class EstimateView
 
     private bool TryPaintAddressedSummaryDrafts(SummaryProjection baseline)
     {
+        try { return TryPaintAddressedSummaryDraftsCore(baseline); }
+        catch(Exception ex) when (ex is OverflowException or ArgumentException or InvalidOperationException)
+        {
+            // An unpaintable/reentered display is not a failed SQL command.
+            System.Diagnostics.Trace.WriteLine(ex);
+            return false;
+        }
+    }
+
+    private bool TryPaintAddressedSummaryDraftsCore(SummaryProjection baseline)
+    {
         if (_summaryMoneyRequest.IsPending || _summaryRetryFrame is not null || _summaryConfirmedOrder is not null ||
             _summaryReadOnlyShape || _summaryDeferredRows is not null || _summarySearchDirty || _summaryLoading || _summaryBusy ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending ||
