@@ -1326,6 +1326,38 @@ public partial class EstimateView
 
     // Only independent native root scalars share the estimate FIFO. Financial
     // graphs, grouped rows and a second edit of the same target retain their fence.
+    // A confirmed planning price owns only its work field, not the entire
+    // position. The mounted exact drafts can be combined by the same
+    // PrepareSummaryBurstPrice proof used while the first writer is running.
+    // This is only an editor offer. Commit still requires the actual two
+    // intents, disjoint domain scopes, native ACKs and the canonical joint paint.
+    private bool ConfirmedSummaryWorkOtherColumn(ScopedCellBurst burst, SummaryRow row, string column)
+    {
+        if (burst.Arrival is not null || _summaryMode != "kp" || !ScopedSummaryUnfiltered ||
+            row is not { Kind:"pos", IsFact:false, IsWork:false, IsTransport:false, HasKids:false, SupplierGroupKey:null } ||
+            row.MemberIds is not [var id] || id != row.PositionId ||
+            column is not ("w_ucost" or "w_usell" or "m_uprice") ||
+            ScopedSummaryNumericField(column) is not {} field ||
+            _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is not {FormulaEvidence.Value:null} source ||
+            _scopedSummarySuppliers?.GetValueOrDefault(id) is not {} supplier || !VacantSummarySupplier(supplier) ||
+            _summaryAggregateBaseline is not {} baseline || !ReferenceEquals(baseline.AmountSnapshot.Data,_costSummaryData) ||
+            !GridSelectionScope.IsCurrentRow(SummaryGrid,row)) return false;
+        int matched=0;
+        foreach (var item in burst.Accepted)
+        {
+            if (item.Id != id) continue;
+            if (++matched>2 || item.Field==field || item.Field is not ("work_cost" or "work_sell") ||
+                item.PricePreview is null || item.Command.Adapter is not SqlPurchasePriceKeyCommand
+                    {RequiresOwnedSummaryWorkJournalProof:true,IsIndependentLiteralPrice:true} ||
+                !ExactInputReceipt(burst,item) ||
+                !_summaryMoneyDrafts.TryGetValue(item.Command.Intent.OperationId,out var draft) || !draft.Complete ||
+                !ReferenceEquals(draft.PriceOwner,row) || !ReferenceEquals(draft.Inputs,item.Command.Intent.Changes) ||
+                !_scopedSummaryNumbers.Numbers.TryGetValue((id,item.Field),out var prior) ||
+                !SqlPlainPositionRead.SameIdentity(prior.Identity,source.Identity)) return false;
+        }
+        return matched>0;
+    }
+
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
         if (_scopedCellBurst?.FinancialRootBasis is not null)
@@ -1335,7 +1367,8 @@ public partial class EstimateView
         // A confirmed but unpublished read can be relinquished only for an exact new row
         // of this same burst. This preflight alone never authorizes editing or enqueue.
         if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||
-            previous.Arrival is not null && column!="m_uprice" || previous.Accepted.Any(c => c.Id == row.PositionId) || !previous.CostTabOwner())) return false;
+            previous.Arrival is not null && column!="m_uprice" || !previous.CostTabOwner() ||
+            previous.Accepted.Any(c => c.Id == row.PositionId) && !ConfirmedSummaryWorkOtherColumn(previous,row,column))) return false;
         var displayCurrent = resumingRead ? SummaryDisplayOwnerCurrent : SummaryDisplayCurrent;
         if (_scopedCellBurst is { } held && _firstSupplierPeers.TryGetValue(held, out _)) return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||

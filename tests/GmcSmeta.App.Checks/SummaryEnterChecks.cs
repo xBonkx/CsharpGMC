@@ -11,6 +11,7 @@ internal static class SummaryEnterChecks
 {
     internal static void Run()
     {
+        Scenario("kp",workRead:"w_usell"); Scenario("kp",workRead:"m_uprice");
         Scenario("kp",discardDraft:true);
         Scenario("kp",precise:"qty"); Scenario("kp",precise:"price"); Scenario("kp");
         Scenario("sup");
@@ -43,7 +44,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -75,6 +76,15 @@ internal static class SummaryEnterChecks
         foreach(var r in roots)
             foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
                 numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,r.Id==1 && f==precise ? (f=="qty" ? 2.67543249d : 2.67500049d) : v,noCatalog:true));
+        if(workRead is not null)
+        {
+            foreach(var r in roots)
+            {
+                var identity=numbers[(r.Id,"qty")].Identity;
+                numbers.Add((r.Id,"work_cost"),new(identity,SqlPositionNumericField.WorkCost,SqlWriteValue.From(null),SqlWriteValue.From(null)));
+                numbers.Add((r.Id,"work_sell"),new(identity,SqlPositionNumericField.WorkSell,SqlWriteValue.From(null),SqlWriteValue.From(null)));
+            }
+        }
         var suppliers=roots.Take(n-1).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
             0,null,"",null,system,obj,r.Name,r.Unit,"",null));
         var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
@@ -114,6 +124,36 @@ internal static class SummaryEnterChecks
             editor.Text=text; ScopedEnterHarness.Enter(grid);
         }
         void Check(bool ok,string detail) { if(!ok) throw new InvalidOperationException($"Summary {mode}: {detail}"); }
+        if(workRead is not null)
+        {
+            var sale=workRead=="m_uprice";
+            var first=sale?"w_usell":"w_ucost";
+            var firstField=sale?"work_sell":"work_cost";
+            var nextField=sale?"price":"work_sell";
+            foreach(var c in grid.Columns.Where(c=>c.SortMemberPath==first || c.SortMemberPath==workRead)) c.Visibility=System.Windows.Visibility.Visible;
+            Edit(0,first,"7"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual work price");
+            ScopedEnterHarness.Wait(()=>(sale?group.ShownMoney.Value.WSellText:group.ShownMoney.Value.WCostText)==Money.Format(14),
+                "first canonical group before its ACK");
+            h.AckNext();
+            var reader=h.HoldConfirmedReadback();
+            Check(Begin(rows[0],first) is null && !reader.IsCancellationRequested,"same work key stole own reader");
+            var epoch=h.Get("_scopedCellReadbackEpoch"); h.Set("_scopedCellReadbackEpoch",Guid.NewGuid());
+            try { Check(Begin(rows[0],workRead) is null && !reader.IsCancellationRequested,"replaced receipt owner admitted mixed editing"); }
+            finally {h.Set("_scopedCellReadbackEpoch",epoch);}
+            Edit(0,workRead,"12");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"mixed confirmed work prefix admitted independent field");
+            Check(reader.IsCancellationRequested && ReferenceEquals(source,grid.ItemsSource),"mixed read handoff replaced mounted owner");
+            ScopedEnterHarness.Wait(()=> (sale?rows[0].ShownMoney.Value.WSellText:rows[0].ShownMoney.Value.WCostText)==Money.Format(14) &&
+                (sale?rows[0].ShownMoney.Value.MSellText:rows[0].ShownMoney.Value.WSellText)==Money.Format(24) &&
+                (sale?group.ShownMoney.Value.MSellText:group.ShownMoney.Value.WSellText)==Money.Format(sale?start+4:24),
+                "new line and group lost confirmed work money");
+            Check(h.Submitted[0].Intent.Changes[0].Target.Field==firstField && h.Submitted[1].Intent.Changes[0].Target.Field==nextField &&
+                h.Submitted[1].Intent.Changes[0].Target.Id==rows[0].PositionId && h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId,
+                "expected individual native cells and operations");
+            h.FinishObsoleteRead(reader); h.FinishCrossTab(2,false,false);
+            Console.WriteLine($"PASS Summary confirmed {firstField} -> {nextField} same position: actual routed editors, exact joint money, own FIFO/readback/Undo");
+            return;
+        }
         if(precise is not null)
         {
             h.CheckCostLiteral(grid, rows[0], grid.Columns.Single(c=>c.SortMemberPath==(precise=="qty" ? "qty" : "m_uprice")),
