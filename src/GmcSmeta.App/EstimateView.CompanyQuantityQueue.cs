@@ -90,14 +90,14 @@ public partial class EstimateView
         QueueCompanyRow(row,id,name,input,basis,null);
     private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null,
         SqlNoteWriteBaseline? addressedNote=null, SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null,
-        string? financialField=null)
+        string? financialField=null, Func<bool>? financialEditorCurrent=null)
     {
         var mode = _visibleEstimateMode;
         bool addressedLane=addressed is not null || addressedNote is not null;
         bool financialRoot=financialField is not null;
         var field=financialField ?? (linkedPrice is not null ? "price" : addressedNote is not null ? "note" : addressed is null ? "qty" : "purchase_price");
         if(financialRoot && (basis is null || addressedLane || linkedPrice is not null ||
-            !FinancialRootAvailable(id,mode,basis,field) || _refreshing ||
+            !FinancialRootAvailable(id,mode,basis,field) || _refreshing || financialEditorCurrent?.Invoke()==false ||
             !TryFinancialRootLiteral(basis,id,field,input,out _) ||
             mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()))) return false;
         if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? basis : null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
@@ -141,7 +141,7 @@ public partial class EstimateView
             } : BeginScopedPricePreview(kp,field,input)
             : addressed is not null || financialRoot ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
         if((addressedLane || linkedPrice is not null || financialRoot) && preview is null)return false;
-        if(financialRoot && (!Owner() || !FinancialRootAvailable(id,mode,basis!,field)))
+        if(financialRoot && (!Owner() || !FinancialRootAvailable(id,mode,basis!,field) || financialEditorCurrent?.Invoke()==false))
         {
             NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected);
             return false;

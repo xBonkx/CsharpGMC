@@ -8,11 +8,12 @@ public sealed class EstimateLinkedNumericEditorSourceTests
     public void LinkedNumericEditorPinsItsExistingGraphAndNativeFormulaRatherThanRequiringPlainOriginal()
     {
         var formula = Read("EstimateView.Formulas.cs");
-        Assert.Contains("var financial = NeedsFinancialEditorGraph(ids, field) ? _scopedEstimateFinancial : null;", formula);
+        Assert.Contains("var financial = EstimateFormulaFinancialBasis(ids,field);", formula);
         Assert.Contains("TryGetFormulaEditorOriginal(ids[i], field, financial, out var original)", formula);
-        Assert.Contains("!ReferenceEquals(pinned.Financial, NeedsFinancialEditorGraph(", formula);
+        Assert.Contains("!ReferenceEquals(pinned.Financial, EstimateFormulaFinancialBasis(", formula);
         Assert.Contains("!original.SameOwner(current)", formula);
         var graph = Read("EstimateView.FinancialGraph.cs");
+        Assert.Contains("NeedsFinancialEditorGraph(ids,field) ? _scopedEstimateFinancial", graph);
         Assert.Contains("SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, id, field", graph);
         Assert.Contains("SqlScopedNumericCell.DisplayEvidence(native, formula)", graph);
     }

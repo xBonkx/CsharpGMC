@@ -76,11 +76,12 @@ public partial class EstimateView
     private bool FinancialRootEditorReady(EditableEstimateRow row,string? field,out ScopedFinancialBasis? basis)
     {
         basis=_scopedEstimateFinancial;
-        if(field is not ("price" or "purchase_price") || basis is null || _estimate is not {} document ||
+        if(field is not ("price" or "purchase_price" or "qty") || basis is null || _estimate is not {} document ||
             row.IsGroup || row.IsSub || row.IsAreaSummary || row.IsVirtual || row.IsSystem || row.OutOfKp ||
             row.Source.ParentPositionId is not null || !OrdinaryCellMoneyView || !EstimateTablePanel.IsVisible ||
             !RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) || !ReferenceEquals(displayed,row) ||
             _scopedCells?.Numbers.ContainsKey((row.Id,field))==true ||
+            field=="qty" && !NeedsIdentityQuantity(row.Id) ||
             !FinancialRootAvailable(row.Id,"estimate",basis,field) ||
             !EstimateEditorPolicy.CellAllowed(field,row.IsVirtual,row.IsSystem,row.IsSub,row.IsGroup,
                 row.IsAreaSummary,document.Locked,document.SmrMode=="pos",document.BasisAllowed,_serverConflict,0))
@@ -88,14 +89,33 @@ public partial class EstimateView
         var graph=basis.Original.Graph.Cells;
         var id=row.Id;
         bool Match(string name,object? value)=>graph.TryGetValue(new(SqlWriteEntity.Position,id,name),out var cell) && cell.MatchesNative(value);
-        return (Match("unit",row.Source.Unit) || row.Source.Unit.Length==0 && Match("unit",null)) &&
-            Match("name",row.Source.Name) && Match("system_id",(long)row.Source.SystemId) &&
-            graph.TryGetValue(new(SqlWriteEntity.Position,id,field),out var value) &&
+        if (!(Match("unit",row.Source.Unit) || row.Source.Unit.Length==0 && Match("unit",null)) ||
+            !Match("name",row.Source.Name) || !Match("system_id",(long)row.Source.SystemId) ||
+            !MatchesNumber(field, field=="qty" ? row.Source.Qty : field=="price" ? row.Source.Price : row.Source.PurchasePrice,
+                nullIsZero:field!="purchase_price")) return false;
+        if(field!="qty")return true;
+
+        // The established quantity editor pinned the complete identity original
+        // and logical formula key. The new financial route must start from the
+        // identical raw input, not a second version inferred from display text.
+        if (_scopedEstimateIdentity is not {} identity || !identity.Rows.TryGetValue(id,out var native) ||
+            basis.FinancialRoots is not {} series || !series.Operands.TryGetValue(id,out var operand) ||
+            !native.Catalog.Equals(operand.Sale.Identity.CatalogId) ||
+            !graph.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var quantity) || !native.Quantity.Equals(quantity) ||
+            operand.Quantity?.Equals(quantity)!=true ||
+            !graph.TryGetValue(new(SqlWriteEntity.Position,id,"formulas"),out var map) || !native.Formulas.Equals(map) ||
+            (map.Value as string??"")!=row.Source.Formulas ||
+            !MatchesNumber("price",row.Source.Price,nullIsZero:true) ||
+            !MatchesNumber("work_price",row.Source.WorkPrice??0m,nullIsZero:true)) return false;
+        try { return row.Source.Amount==Money.Amount(row.Source.Qty,row.Source.Price); }
+        catch(OverflowException) { return false; }
+
+        bool MatchesNumber(string name,decimal? shown,bool nullIsZero) =>
+            graph.TryGetValue(new(SqlWriteEntity.Position,id,name),out var value) &&
             (value.Value switch
             {
-                null=>field=="purchase_price" ? row.Source.PurchasePrice is null : row.Source.Price==0m,
-                double raw when double.IsFinite(raw) && raw>=0 && raw<=(double)NumberText.MaxNumber =>
-                    Money.FromDouble(raw)==(field=="price" ? row.Source.Price : row.Source.PurchasePrice),
+                null => nullIsZero ? shown==0m : shown is null,
+                double raw when double.IsFinite(raw) && raw>=0 && raw<=(double)NumberText.MaxNumber => Money.FromDouble(raw)==shown,
                 _=>false
             });
     }
@@ -119,8 +139,8 @@ public partial class EstimateView
         accepted=false;
         if(!FinancialRootEditorReady(row,field,out var basis) || !TryFinancialRootLiteral(basis!,row.Id,field,input,out _))
             return _scopedCellBurst?.FinancialRootBasis is not null;
-        accepted=ownerBeforeAdmission?.Invoke()!=false &&
-            QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,null,financialField:field);
+        accepted=QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,null,
+            financialField:field,financialEditorCurrent:ownerBeforeAdmission);
         return true;
     }
 
@@ -141,7 +161,8 @@ public partial class EstimateView
     private bool CanBeginFinancialRootReadback(ScopedCellBurst burst,long id,string mode) =>
         burst.FinancialRootBasis is {} basis && FinancialRootBasisCurrent(basis,mode) &&
         burst.CompanyRows is {} ids && !ids.Contains(id) &&
-        (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") || basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price")) &&
+        (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") ||
+            basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty")) &&
         _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
         lease.Count==ids.Count && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
 
@@ -163,7 +184,7 @@ public partial class EstimateView
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next)
     {
         var roots=next.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
-            c.Target.Field is "price" or "purchase_price").ToArray();
+            c.Target.Field is "price" or "purchase_price" or "qty").ToArray();
         return roots is [var root] && CanAppendFinancialRootInputs(burst,next,root.Target.Id,root.Target.Field);
     }
 }

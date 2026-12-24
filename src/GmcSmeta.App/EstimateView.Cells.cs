@@ -153,7 +153,7 @@ public partial class EstimateView
             TryContinueScopedInputReadback("estimate",row.Id);
         // Only a new real editor may interrupt its own read-only ACK snapshot. Never
         // do this in CanExecute or formula/text getters (they also run during layout).
-        if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null } burst &&
+        if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null, FinancialRootBasis:null } burst &&
             !burst.Accepted.Any(input=>input.Id==row.Id) && _estimate is {Locked:false} &&
             !row.IsVirtual && !row.IsSystem && !row.IsSub && !row.IsGroup && !row.IsAreaSummary && !row.OutOfKp &&
             RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(row,displayed) &&
@@ -254,8 +254,9 @@ public partial class EstimateView
                 if (e.EditAction == DataGridEditAction.Cancel && !_refreshing && !_detached &&
                     !_serverConflict &&
                     (!HasUnsettledCacheWrites && _scopedCellBurst is null ||
-                     _scopedCellBurst?.CompanyRows is not null && Field(e.Column) == "qty" &&
-                     e.Row.Item is EditableEstimateRow other && CompanyEstimateQuantity(other)) &&
+                     _scopedCellBurst?.CompanyRows is not null && e.Row.Item is EditableEstimateRow other &&
+                        (Field(e.Column) == "qty" && CompanyEstimateQuantity(other) ||
+                         FinancialRootEditorReady(other,Field(e.Column),out _))) &&
                     _publishedEstimateRevision.Length != 0 && _publishedEstimateRevision == _serverRevision &&
                     e.Row.Item is EditableEstimateRow { IsSystem: false, IsVirtual: false } cancelled &&
                     Field(e.Column) is ("price" or "qty" or "purchase_price" or "work_price" or "note" or "basis") &&
@@ -404,7 +405,8 @@ public partial class EstimateView
                 e.Cancel = !TrySubmitScopedCell(row, field, input,
                     (CanEditIdentityCell(row, field) || field=="note" && AddressedNoteEditorReady(row,out _,out _))
                     ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
-                        (field != "area_manual" || AreaCommitCurrent()) : null);
+                        (field != "area_manual" || AreaCommitCurrent()) : null,
+                    financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent());
             // The writer already admitted this intent. Reentrant UI updates
             // may replace the editor; do not touch the new edit or retry.
             if (!e.Cancel && scopedFormulaInput is not null)

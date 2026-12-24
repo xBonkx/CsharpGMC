@@ -103,6 +103,15 @@ public partial class EstimateView
         _scopedCells?.Numbers.ContainsKey((ids[0], field)) != true &&
         SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, ids[0], field);
 
+    // A company quantity retains its old identity formula pin, and now also
+    // pins the exact financial Snapshot used by the typed root reservation.
+    // Do not widen NeedsFinancialEditorGraph: it gates old bulk/paste/fallback.
+    private ScopedFinancialBasis? EstimateFormulaFinancialBasis(IReadOnlyList<long> ids,string field) =>
+        NeedsFinancialEditorGraph(ids,field) ? _scopedEstimateFinancial :
+        field=="qty" && ids.Count==1 && NeedsIdentityQuantity(ids[0]) &&
+        _scopedEstimateFinancial is {} basis && FinancialBasisCurrent(basis,_scopedCursor) &&
+        basis.FinancialRoots?.CanReserve(basis.Original,ids[0],field)==true ? basis : null;
+
     private bool TryGetFinancialFormulaOriginal(ScopedFinancialBasis? basis, long id, string field, out string text)
     {
         text = "";

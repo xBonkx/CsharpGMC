@@ -97,7 +97,7 @@ public partial class EstimateView
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
                 field is null || !CanEditScopedCell(row, field)) return;
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
-            var financial = NeedsFinancialEditorGraph(ids, field) ? _scopedEstimateFinancial : null;
+            var financial = EstimateFormulaFinancialBasis(ids,field);
             var originals = new ScopedFormulaOriginal[ids.Length];
             for (var i = 0; i < ids.Length; i++)
             {
@@ -113,7 +113,7 @@ public partial class EstimateView
                 nonce == _scopedReadNonce && connection == _sqlConnectionString &&
                 contract == _contractId && session == _scopedSession &&
                 ReferenceEquals(cursor, _scopedCursor) &&
-                ReferenceEquals(financial, NeedsFinancialEditorGraph(ids, field) ? _scopedEstimateFinancial : null) &&
+                ReferenceEquals(financial, EstimateFormulaFinancialBasis(ids,field)) &&
                 ReferenceEquals(row, e.Row.Item) &&
                 ReferenceEquals(editor, GridEditInteraction.FindTextEditor(e.EditingElement)) && CanEditScopedCell(row, field);
             // Typed activation already contains the user's replacement input.
@@ -346,12 +346,24 @@ public partial class EstimateView
         !_inlineStagesOn && _estimate is { MoneyFromStages: false } &&
         _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
         edit.Row is { IsVirtual: false, IsGroup: false, IsSub: false, IsAreaSummary: false, Source.ParentPositionId: null } &&
-        edit.Originals is [{ Owner: SqlScopedNumericCell number, InputText: var nativeInput }] &&
+        ((edit.Originals is [{ Owner: SqlScopedNumericCell number, InputText: var nativeInput }] &&
         number.Identity is { ParentId: null, StageSourceId: null, ComponentNumeric: false } &&
         number.FormulaEvidence.Value is null &&
         number.Value.Value is double native && native >= 0d && native <= (double)NumberText.MaxNumber &&
         string.Equals(edit.InitialInput, nativeInput, StringComparison.Ordinal) &&
-        NumberText.SamePlainLiteral(nativeInput, edit.Editor.Text);
+        NumberText.SamePlainLiteral(nativeInput, edit.Editor.Text)) || SameFinancialRootQuantityLiteral(edit));
+
+    // Merely reformatting the same native quantity must not reserve a root.
+    // Replacing an actual qty formula by its evaluated numeric value is a real
+    // change, even if the FLOAT is bit-identical.
+    private bool SameFinancialRootQuantityLiteral(ScopedFormulaEdit edit) =>
+        Field(edit.Column)=="qty" && edit.Financial is {} basis &&
+        edit.Ids is [var id] && basis.FinancialRoots?.CanReserve(basis.Original,id,"qty")==true &&
+        edit.Originals is [{Owner:SqlEstimateIdentityOriginal identity,InputText:var nativeInput}] &&
+        ReferenceEquals(identity,_scopedEstimateIdentity) && identity.Rows.TryGetValue(id,out var row) &&
+        SqlFormulaKeyEvidence.Read(row.Formulas,"qty").Value is null &&
+        row.Quantity.Value is double native && native>=0d && native<=(double)NumberText.MaxNumber &&
+        edit.InitialInput==nativeInput && NumberText.SamePlainLiteral(nativeInput,edit.Editor.Text);
 
     private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e, out bool unchanged, out string? scopedInput)
     {
@@ -379,7 +391,7 @@ public partial class EstimateView
                 !ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field) ||
                 !(pinned.Row.IsGroup ? pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids) :
                     pinned.Ids.Length == 1 && pinned.Ids[0] == pinned.Row.Id) ||
-                !ReferenceEquals(pinned.Financial, NeedsFinancialEditorGraph(pinned.Ids, field) ? _scopedEstimateFinancial : null) ||
+                !ReferenceEquals(pinned.Financial, EstimateFormulaFinancialBasis(pinned.Ids,field)) ||
                 pinned.Originals.Where((original, i) =>
                     !TryGetFormulaEditorOriginal(pinned.Ids[i], field, pinned.Financial, out var current) ||
                     !original.SameOwner(current)).Any())

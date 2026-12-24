@@ -2129,11 +2129,13 @@ public partial class EstimateView
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }
 
-    private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null)
+    private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null,
+        Func<bool>? financialEditorCurrent=null)
     {
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
-        if(field is ("price" or "purchase_price") &&
-            TrySubmitFinancialRoot(row,field,input,ownerBeforeAdmission,out var rootAccepted)) return rootAccepted;
+        if(field is ("price" or "purchase_price" or "qty") &&
+            TrySubmitFinancialRoot(row,field,input,() => ownerBeforeAdmission?.Invoke()!=false &&
+                financialEditorCurrent?.Invoke()!=false,out var rootAccepted)) return rootAccepted;
         if(_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
         if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;
