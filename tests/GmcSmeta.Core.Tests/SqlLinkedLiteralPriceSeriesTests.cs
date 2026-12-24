@@ -10,7 +10,7 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
     private static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
     private static SqlWriteTarget P(long id,string field="price")=>new(SqlWriteEntity.Position,id,field);
 
-    private static (SqlFinancialGraphOriginal Basis,EstimateDocument Document,EstimateRow[] Rows) Basis(string raw="{}",bool fixedOnly=false)
+    internal static (SqlFinancialGraphOriginal Basis,EstimateDocument Document,EstimateRow[] Rows) Basis(string raw="{}",bool fixedOnly=false)
     {
         var owner=new SqlSectionIdentity(1,2,Guid.NewGuid(),"","kp",8,null,null,"",null,null,null,false,true);
         var nonce=Guid.NewGuid().ToString("N");
@@ -181,7 +181,7 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
         if(mode!="no-fixed") Assert.True(series?.CanReserve(actual,doc,rows[2])==true);
     }
 
-    private static SqlFinancialGraphCommand.AddressedLinkedSale.Indexes Indexes()
+    internal static SqlFinancialGraphCommand.AddressedLinkedSale.Indexes Indexes()
     {
         var ctor=typeof(SqlFinancialGraphCommand.AddressedLinkedSale.Indexes)
             .GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
