@@ -286,15 +286,18 @@ public partial class EstimateView
             bool addressedHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedPurchase:true} historyAdapter} priorHistory &&
                 sparse?.Writes is [(var historyWrite,var historyReceipt)] && ReferenceEquals(historyWrite,historyAdapter) && ReferenceEquals(historyReceipt,priorHistory.Receipt);
             if(capturedCost is not null)StartupTrace.Mark($"addressed_cost_worker_{document is null}_{checkCells}_{pending is null}_{!checkpoint.HistoryLost}_{probeKinds is not null && enabled.SetEquals(probeKinds)}_{checkpoint.Window is not null}");
-            if (document is null && checkCells && (pending is null || addressedHistory) && sparse is {} addressedRead && requiredDisplayed is {} floor &&
+            if (document is null && checkCells && (pending is null || addressedHistory) && sparse is {LinkedPriceSeries:null} addressedRead && requiredDisplayed is {} floor &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                (!addressedRead.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand) || enabled.Contains(SqlSchema32NoteCommand.CommandKind)) &&
                 checkpoint.Window is {} ap && TryReadOwnAddressedPurchaseSparse(conn,tx,nonce,_contractId,floor,ap,cursor,addressedRead,
-                    displayedIdentity,displayedFinancial,literalSession,ct,history:addressedHistory) is {} addressed)
+                    displayedIdentity,displayedFinancial,literalSession,ct,history:addressedHistory,
+                    allowSummaryAreaPurchase:capturedCost?.Summary is not null) is {} addressed)
             {
                 companySparse=addressed.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=addressed.Cells;
                 if(!addressedHistory)addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct);
                 if(capturedCost is not null)StartupTrace.Mark(addressedCost is not null?"addressed_cost_prepared_exact":"addressed_cost_prepared_refused");
-                StartupTrace.Mark(addressedHistory?"estimate_scoped_addressed_purchase_history_sparse":"estimate_scoped_addressed_purchase_sparse");
+                StartupTrace.Mark(addressedHistory?"estimate_scoped_addressed_purchase_history_sparse":
+                    addressedRead.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand)?"estimate_scoped_addressed_mixed_sparse":"estimate_scoped_addressed_purchase_sparse");
             }
             bool companySingle=pendingReadback is { HistoryOwnerCurrent:true } acceptedCompany &&
                 sparse?.Writes is [(var companyAdapter,var companyReceipt)] && ReferenceEquals(companyAdapter,acceptedCompany.Command.Adapter) &&
@@ -307,7 +310,7 @@ public partial class EstimateView
                         identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
                     _=>false
                 });
-            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands || identityReceipts.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands)) && displayedIdentity is not null &&
+            if (document is null && checkCells && sparse?.LinkedPriceSeries is null && (companySingle || pending is null && (companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands || identityReceipts.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
             {
@@ -321,7 +324,7 @@ public partial class EstimateView
                         "estimate_scoped_company_price_sparse" : "estimate_scoped_company_qty_sparse");
                 }
             }
-            if (companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
+            if (companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null,LinkedPriceSeries:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
                 checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Journal ?? sparse.Writes.Select(w => w.Receipt).ToArray(),
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind),
@@ -626,9 +629,28 @@ public partial class EstimateView
             if (companySparse?.IdentityReceipts is null && companyGraphs.Length > 0 && financialBasis is not null &&
                 SqlFinancialGraphCommand.MatchesCompanyQuantities(companyGraphs,financialBasis.Original))
                 identityBurstProof = companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();
+            if(sparse is {LinkedPriceSeries:not null} linkedRead)
+            {
+                // A full stage writer must prove the whole terminal graph and ALL
+                // actual confirmed tickets from the initial frozen display, in order.
+                identityBurstProof=null;
+                if(displayedFinancial is {} linkedBasis && ReferenceEquals(linkedBasis.LinkedPriceSeries,linkedRead.LinkedPriceSeries) &&
+                    requiredDisplayed is {} linkedFloor && ReferenceEquals(linkedBasis.Cursor,linkedFloor) &&
+                    financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) && !checkpoint.HistoryLost &&
+                    enabled.SetEquals(probeKinds!) && checkpoint.Window is {} linkedPage &&
+                    companyGraphs.Length==linkedRead.Writes.Length && linkedRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand) &&
+                    SqlFinancialGraphCommand.MatchesLinkedPriceSeries(linkedBasis.Original,
+                        linkedRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),
+                        financialBasis.Original,literalSession,linkedFloor,linkedPage,cursor))
+                {
+                    identityBurstProof=linkedRead.Writes.Select(w=>w.Receipt.OperationId).ToHashSet();
+                    StartupTrace.Mark("estimate_scoped_linked_price_series_exact");
+                }
+            }
             if (financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) &&
                 saleRead.Complete(tx,document,metadata,financialBasis.Original,cursor,ct) is { } sales)
                 financialBasis = financialBasis with { EstimateSales = sales };
+            financialBasis=WithLinkedLiteralPriceSeries(financialBasis,document,ct);
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,

@@ -52,7 +52,7 @@ public partial class EstimateView
             var proof=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis.Original,document,token);
             return ReferenceEquals(proof,basis.LinkedPriceSeries) ? basis : basis with {LinkedPriceSeries=proof};
         }
-        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException or KeyNotFoundException)
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException or KeyNotFoundException)
         { return basis with {LinkedPriceSeries=null}; }
     }
 

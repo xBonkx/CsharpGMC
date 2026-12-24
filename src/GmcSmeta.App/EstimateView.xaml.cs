@@ -771,6 +771,7 @@ public partial class EstimateView : UserControl
 
     private void CaptureAcceptedCellTab(ScopedCellBurst burst,WarmEstimateNumber? opposing=null)
     {
+        if(burst.LinkedPriceSeries is not null)return; // full stage-money evidence remains local to this owner
         var grid = _visibleEstimateMode switch
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
         if (grid is null) return;
@@ -782,7 +783,7 @@ public partial class EstimateView : UserControl
                 ReverseCost=returning };
     }
 
-    private AcceptedCellTab? NavigableCellTab => _acceptedCellTab is { Burst: var burst } tab &&
+    private AcceptedCellTab? NavigableCellTab => _acceptedCellTab is { Burst: var burst } tab && burst.LinkedPriceSeries is null &&
         (ReferenceEquals(burst, _scopedCellBurst) || _scopedCellBurst is null && tab.StandaloneCurrent?.Invoke() == true) &&
         ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&

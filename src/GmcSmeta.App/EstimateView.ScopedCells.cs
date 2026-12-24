@@ -115,6 +115,7 @@ public partial class EstimateView
         internal string Connection { get; } = connection;
         internal List<ScopedCellInput> Accepted { get; } = new();
         internal HashSet<long>? CompanyRows;
+        internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -134,7 +135,8 @@ public partial class EstimateView
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
-        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,int[]? MixedRootSlots = null,int MixedRootCount = 1);
+        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,int[]? MixedRootSlots = null,int MixedRootCount = 1,
+        SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -261,12 +263,20 @@ public partial class EstimateView
                 fifo.GroupBy(i => i.Receipt.Changes[0].Target).Select(g => g.Last()).ToHashSet().SetEquals(latest))
                 return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
+        if (burst.LinkedPriceSeries is {} linkedSeries)
+        {
+            // Capture exact FIFO for one complete journal window; native stage
+            // effects still require the complete canonical graph reader.
+            if(burst.CompanyRows is not {} linkedIds || linkedIds.Count!=burst.Accepted.Count || latest.Length!=burst.Accepted.Count ||
+                !burst.Preparation.IsCompletedSuccessfully || burst.Pending.Count!=0 || burst.Next!=burst.Accepted.Count ||
+                !linkedIds.SetEquals(burst.Accepted.Select(i=>i.Id)) || burst.Accepted.Any(a=>a.Field!="price" ||
+                    a.Command.Adapter is not SqlFinancialGraphCommand || !OwnCellReceipt(burst,a))) return null;
+            return new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),LinkedPriceSeries:linkedSeries);
+        }
         if (burst.AddressedPurchaseLane)
-            // A mixed note + purchase FIFO must use the complete native reader.
-            // Neither the purchase-only sparse graph nor the note-only sparse
-            // projection may stand in for the other's postimage.
-            return (burst.Accepted.All(i=>i.Field=="purchase_price") || burst.Accepted.All(i=>i.Field=="note")) &&
-                ExactAddressedInputPrefix(burst)
+            // Both native effects share this exact FIFO window; a mixed reader
+            // has to verify every purchase and note before publishing either.
+            return ExactAddressedInputPrefix(burst)
                 ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray()) : null;
         // A bounded company quantity burst uses the identity writer in КП,
         // or a chained graph writer in Materials/Summary. Keep the accepted
@@ -1948,7 +1958,8 @@ public partial class EstimateView
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
         if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
-        if (_scopedCellBurst?.AddressedPurchaseLane==true) return false;
+        if (field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
+        if (_scopedCellBurst?.AddressedPurchaseLane==true || _scopedCellBurst?.LinkedPriceSeries is not null) return false;
         if (_scopedWritePending && _scopedCellBurst is null) return false;
         if (_scopedCellBurst is { PurchasePair: { } pair } groupBurst &&
             (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary ||
@@ -2102,6 +2113,8 @@ public partial class EstimateView
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null)
     {
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
+        if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;
         if(field=="purchase_price" && AddressedPurchaseEditorReady(row,out var basis,out var proof) && proof!.AllowsLiteral(basis!.Original,input))
             return ownerBeforeAdmission?.Invoke()!=false && QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,proof);
         if(field=="note" && AddressedNoteEditorReady(row,out var noteBasis,out var note))

@@ -8,26 +8,13 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private static bool AddressedNoteNative(ScopedFinancialBasis basis,long id,SqlNoteWriteBaseline native) =>
-        native.IsIndependentCompanyRootNote && native.NoteOwner==basis.Original.Identity &&
-        native.ProtocolEpoch==basis.Cursor.ProtocolEpoch && native.PositionId==id &&
-        native.ContractId==basis.Original.Identity.ContractId && native.ObjectId==basis.Original.Identity.ObjectId &&
-        basis.Original.AddressedPurchases?.TryGetValue(id,out var proof)==true &&
-        proof.MatchesDisplay(basis.Original,id,native.SystemId,native.Name.Value as string??"",native.Unit.Value as string??"");
+        native.ProtocolEpoch==basis.Cursor.ProtocolEpoch && SqlFinancialGraphCommand.AddressedNoteNative(basis.Original,id,native);
 
-    // A prepared note must be the exact existing scalar command from this immutable
-    // display, not a similarly named target or another text adapter/owner.
     private long? AddressedInputTarget(ScopedFinancialBasis basis,SqlWritePreparedCommand prepared)
     {
         if(prepared.Adapter is SqlFinancialGraphCommand graph) return graph.AddressedPurchaseTarget(basis.Original);
-        if(prepared.Adapter is not SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} note ||
-            !ReferenceEquals(note.Intent,prepared.Intent) || note.Nonce!=basis.Original.FixtureNonce ||
-            note.Intent.Changes is not [var delta] || delta.Target is not {Entity:SqlWriteEntity.Position,Field:"note"} ||
-            _scopedCells?.Notes.TryGetValue(delta.Target.Id,out var native)!=true ||
-            !AddressedNoteNative(basis,delta.Target.Id,native) || !delta.Expected.Equals(native.OriginalNote) ||
-            delta.Expected.Equals(delta.Desired) ||
-            !native.Dependencies(requireInEstimate:true).Append(new SqlWriteExpectation(delta.Target,delta.Expected))
-                .ToHashSet().SetEquals(note.Intent.Expectations)) return null;
-        return delta.Target.Id;
+        return prepared.Adapter is SqlSchema32NoteCommand note && ReferenceEquals(note.Intent,prepared.Intent)
+            ? SqlFinancialGraphCommand.AddressedNoteTarget(basis.Original,note,_scopedCells?.Notes) : null;
     }
 
     private bool OwnAddressedInput(ScopedCellBurst burst,ScopedFinancialBasis basis,ScopedCellInput a) =>
@@ -35,8 +22,7 @@ public partial class EstimateView
         (a.Command.Adapter is SqlFinancialGraphCommand graph && a.Field=="purchase_price" &&
              graph.OwnAddressedPurchase(basis.Original,own,_scopedSession)?.Target.Id==a.Id ||
          a.Command.Adapter is SqlSchema32NoteCommand note && a.Field=="note" &&
-             _scopedCells?.Notes.TryGetValue(a.Id,out var original)==true && own.Changes is [var delta] &&
-             note.MatchesEstimateTextReadback(own,original.WithConfirmedValue(delta.After)));
+             SqlFinancialGraphCommand.OwnAddressedNote(basis.Original,note,own,_scopedSession,_scopedCells?.Notes)?.Target.Id==a.Id);
 
     // Called only for this lane. Freeze actual submission order, not dictionary order;
     // a refused, unresolved or displaced ticket can neither replace its read nor prove it.
@@ -85,9 +71,9 @@ public partial class EstimateView
     private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryReadOwnAddressedPurchaseSparse(
         SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteFeedCursor cursor,CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis? prior,
-        Guid session,CancellationToken token,bool history=false)
+        Guid session,CancellationToken token,bool history=false,bool allowSummaryAreaPurchase=false)
     {
-        if (sparse.Writes is not [(SqlFinancialGraphCommand {IsAddressedPurchase:true},_),..] ||
+        if (!sparse.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedPurchase:true}) ||
             prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
             !cursor.IsCompletedContinuationOf(floor) || prior.Original.FixtureNonce!=nonce ||
             prior.Original.Identity.ContractId!=contract || identity is not {EstimateCells:true} ||
@@ -97,7 +83,7 @@ public partial class EstimateView
         { StartupTrace.Mark("addressed_purchase_sparse_owner_refused"); return null; }
         try
         {
-            if (SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries(conn,tx,prior.Original,floor,page,sparse.Writes,session,token,history:history) is not {} verified)
+            if (SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries(conn,tx,prior.Original,floor,page,sparse.Writes,session,token,history:history,notes:sparse.Cells.Notes) is not {} verified)
             { StartupTrace.Mark("addressed_purchase_sparse_native_refused"); return null; }
             if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
                 SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner)
@@ -112,8 +98,9 @@ public partial class EstimateView
             // stage projection did not: preserve them rather than running their calculations.
             var rows=document.Rows.ToArray();
             var positions=document.PositionsInOrder.ToArray();
-            int p=0,applied=0;
+            int p=0,applied=0,appliedNotes=0;
             Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
+            Dictionary<long,SqlNoteWriteBaseline>? notes=null;
             for(int i=0;i<rows.Length;i++)
             {
                 var old=rows[i];
@@ -123,10 +110,15 @@ public partial class EstimateView
                 if(verified.Values.TryGetValue(old.Id,out var value))
                 {
                     token.ThrowIfCancellationRequested();
-                    if(old.IsSub || old.OutOfKp || old.IsAreaSummary || old.ParentPositionId is not null)
+                    // An area root is only reachable through the exact mounted Summary
+                    // purchase route. Its verified native delta is purchase_price only:
+                    // the area/component operands, client amounts and raw formulas stay intact.
+                    // Never widen the estimate/Materials editor or admit another graph effect.
+                    if(old.IsSub || old.OutOfKp || old.IsAreaSummary && !allowSummaryAreaPurchase || old.ParentPositionId is not null)
                     { StartupTrace.Mark("addressed_purchase_sparse_row_shape_refused"); return null; }
                     if(!identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
-                        native.System!=old.SystemId || native.Purchase.Value is not null)
+                        native.System!=old.SystemId || native.Purchase.Value is not null ||
+                        old.IsAreaSummary!=SqlEstimateIdentityOriginal.Summary(native))
                     { StartupTrace.Mark("addressed_purchase_sparse_row_identity_refused"); return null; }
                     if(verified.Original.AddressedPurchases?.TryGetValue(old.Id,out var proof)!=true ||
                         !proof.MatchesDisplay(verified.Original,old.Id,old.SystemId,old.Name,old.Unit))
@@ -146,12 +138,26 @@ public partial class EstimateView
                             new(cell.Identity,cell.Field,value.After,cell.FormulaEvidence);
                     }
                 }
+                else if(verified.Notes?.TryGetValue(old.Id,out var note)==true)
+                {
+                    if(old.IsSub || old.OutOfKp || old.IsAreaSummary || old.ParentPositionId is not null ||
+                        !identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
+                        native.System!=old.SystemId || SqlEstimateIdentityOriginal.Summary(native) ||
+                        !sparse.Cells.Notes.TryGetValue(old.Id,out var original) ||
+                        old.Note!=(original.OriginalNote.Value as string??"") ||
+                        !AddressedNoteNative(prior,old.Id,original) || !AddressedNoteNative(prior,old.Id,note))
+                        { StartupTrace.Mark("addressed_purchase_sparse_note_refused"); return null; }
+                    rows[i]=positions[p]=old with {Note=note.OriginalNote.Value as string??""};
+                    (notes??=new(sparse.Cells.Notes))[old.Id]=note;
+                    appliedNotes++;
+                }
                 p++;
             }
-            if(applied!=verified.Values.Count || p!=positions.Length)
+            if(applied!=verified.Values.Count || appliedNotes!=(verified.Notes?.Count??0) || p!=positions.Length)
             { StartupTrace.Mark("addressed_purchase_sparse_count_refused"); return null; }
             return (new(document with {Rows=rows,PositionsInOrder=positions},metadata,identity,new(cursor,verified.Original),verified.Operations),
-                numbers is null ? sparse.Cells : sparse.Cells with { Numbers=numbers });
+                numbers is null && notes is null ? sparse.Cells : sparse.Cells with
+                { Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes });
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
         {return null;} // stale evidence: use the canonical complete reader, never retry COMMIT

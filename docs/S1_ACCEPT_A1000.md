@@ -1622,3 +1622,12 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1365"></a>
 
 - [ ] **№A1365 · №01.4 · Адресная сверка собственного Undo/Redo literal закупочной цены в связанном КП · 24.12.2026 · CODE DONE (узкий exact own-history), real WPF/SQL PASS.** Тот же native reader/immutable ProjectCell на текущем displayed basis, exact own inverse receipt и guarded one-operation feed, actual root proof same native, no historical rebase/peer overwrite; both Undo and Redo trace marker. Реальное clear/Undo/Redo, 30/30 exact; other 29 intact. 31/31 targeted combined. Mixed/foreign stale/receipt mismatch fallback. Остальные вкладки/price/qty и overall speed отдельно.
+
+
+<a id="s01-accept-a1366"></a>
+
+- [ ] **№A1366 · №01.4 · Материалы/Сводная: адресная сверка своей серии обычных закупочных цен · 24.12.2026 · CODE DONE (узкий same active cost tab), real WPF/SQL PASS.** Shared parent exact owned FIFO, same checkpoint, reuse native graph/projection and current roles/grid references, fallback for ambiguous/foreign/view change. 30/30 each actual WPF/native/receipt, both publication markers, settle ~1.0/1.1s vs 6.5/5.5s, visible next max 41.1/41.9ms. Area Summary purchase-only proof tested two actual roots with children, old/new full native graph/inverse exact, 39 vs 104795 scopes, independent 2 SQL sessions PASS, same/foreign Undo refused. Other cost fields, held readback in cost views, overall speed and acceptance separate.
+
+<a id="s01-accept-a1367"></a>
+
+- [ ] **№A1367 · №01.4–01.5 · Связанный КП: смешанные literal закупочные цены и примечания, один FIFO/точечная сверка · 24.12.2026 · CODE DONE (узкий 30 disjoint native roots), real WPF/SQL PASS.** 15 notes +15 purchase, both directions, same-root denied during actual own read lease, next independent opens. Complete exactFifo journal once over all writes (no subset publication); native purchase batch and existing note batch in same Snapshot, common document overlay, each exact receipt. 30/30 SQL, immediate note/price, mixed sparse marker, settle 1321ms vs 3728; visible next max 30.7ms. Full fallback any mismatch. Mixed Undo/Redo, other fields and scroll speed not claimed.
