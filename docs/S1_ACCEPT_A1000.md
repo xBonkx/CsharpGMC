@@ -1784,3 +1784,15 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1405"></a>
 
 - [ ] **A1405 — №01.7 — устранён повторный запрос фокуса уже сфокусированного штатного редактора — 25.12.2026 — CODE DONE (узкий сценарий).** Existing exact editor identity and reentrant guards preserved; opt-in in-memory first-input phases, no normal timer/file IO/allocation, grid-edit-entry-check exit0 real routed direct entry/cancel/adjacent/repeated/refusal. No-trace actual repeated series 90/90 and 6/6 own history; initial KP first symbol34,4→23,5ms in comparable two runs, next p95 50,7→48,6, KP28/30 strict (cold Enter50,5,next102,8), Mat30/30 next45,6, Summary29/30 next48,0. Not a claim of overall ≤50ms max; native first Enter/scroll remain.
+
+<a id="s01-accept-a1406"></a>
+
+- [ ] **A1406 — №01.3/01.4 — единый первый parent projection и Materials sparse source — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP20066 source57957→different Materials57973 under actual held source native SQL. One immutable shared parent task per burst, reused warm proof, exact sparse source group and joint money/tiles before SQL, native receipts/journal and own history exact. Selection22.7ms activation161.4ms; not ≤50ms. Summary equivalent source fallback is not accepted as sparse.
+
+<a id="s01-accept-a1407"></a>
+
+- [ ] **A1407 — №01.3/01.4/01.5 — точная совместная сверка 2 независимых root edits и terminal child reuse — 25.12.2026 — CODE DONE (узкий сценарий).** Actual same KP20066 held source and separate target on Materials and Summary, 2/2 exact joint visible pre-SQL groups/tiles, separate 4 receipts/journals and 4/4 actual own Undo/Redo. Captured cost identity/quantity exact, parent and child sparse mixed native publication, terminal result reused once each; no subsequent forced target reload. 28 Begin,26 Commit,2 explicit diagnostic hold Rollback, 0 XE loss. Summary source still safe full fallback; activation budgets not accepted, incomplete/foreign/stale fallback retained.
+
+<a id="s01-accept-a1408"></a>
+
+- [ ] **A1408 — №01.7 — адресная диагностика реального холодного Enter и linked scroll — 25.12.2026 — CODE DONE (диагностика, не скоростная приёмка).** Real native routed event phases and buffered application nested Begin/Commit timings, no file IO or clocks in ordinary disabled observer, separate ScrollIntoView/Layout/lookup and live indexed canonical header oracle. KP13 fixed-only 4/4 exact native receipt scope104 and full canonical section/header before SQL/next input, final same ItemsSource replaced 4 section rows, fresh references exact; own Undo/Redo 2/2. 14 Begin=Commit, 0 XE loss. Scroll call54.7–76.6ms, extra UpdateLayout0, actual next p95 210.2ms; cold first submit32.39ms isolated in first run, subsequent 0.25–1.71ms. Strict budget FAIL, no claim of general immediate response.
