@@ -6,13 +6,17 @@ using System.Windows.Media;
 namespace GmcSmeta.App;
 
 /// <summary>Measures displayed strings without realizing DataGrid containers.
-/// A bounded per-pass cache avoids repeated shaping of money and units.</summary>
+/// Bounded exact-string shaping can also be reused across passes by a caller
+/// that proves the same font, DPI and projection before retaining this instance.</summary>
 internal sealed class GridDisplayWidthMeasure(DataGrid grid, double? pixelsPerDip = null)
 {
     private readonly Typeface _typeface = new(grid.FontFamily, grid.FontStyle, FontWeights.Bold, grid.FontStretch);
     private readonly double _size = grid.FontSize;
     private readonly double _dpi = pixelsPerDip ?? VisualTreeHelper.GetDpi(grid).PixelsPerDip;
     private static readonly CultureInfo DisplayCulture = CultureInfo.GetCultureInfo("ru-RU");
+    // A reusable cache must bound retained characters as well as entry count.
+    // Longer strings are still measured exactly; only retention is bypassed.
+    private const int MaxCachedTextLength = 256;
     private readonly Dictionary<char, double> _digits = new();
     private readonly Dictionary<string, double> _texts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double> _headerWords = new(StringComparer.Ordinal);
@@ -37,7 +41,7 @@ internal sealed class GridDisplayWidthMeasure(DataGrid grid, double? pixelsPerDi
             }
         }
         else width = Shape(text);
-        if (_texts.Count < 4096) _texts.Add(text, width);
+        if (_texts.Count < 4096 && text.Length <= MaxCachedTextLength) _texts.Add(text, width);
         return width;
     }
 
@@ -51,7 +55,7 @@ internal sealed class GridDisplayWidthMeasure(DataGrid grid, double? pixelsPerDi
             if (!_headerWords.TryGetValue(word, out var shaped))
             {
                 shaped = Shape(word);
-                if (_headerWords.Count < 256) _headerWords.Add(word, shaped);
+                if (_headerWords.Count < 256 && word.Length <= MaxCachedTextLength) _headerWords.Add(word, shaped);
             }
             width = Math.Max(width, Math.Ceiling(shaped + inset));
         }

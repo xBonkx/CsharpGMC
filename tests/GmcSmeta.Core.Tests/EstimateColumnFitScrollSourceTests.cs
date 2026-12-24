@@ -35,7 +35,7 @@ public sealed class EstimateColumnFitScrollSourceTests
             .Split("EstimateGrid.SizeChanged")[0];
         Assert.Contains("e.NewStartingIndex + added.Count == EstimateGrid.Items.Count) return;", changes);
         Assert.Contains("InvalidateEstimateMeasurements();", changes);
-        Assert.Contains("if (e.EditAction == DataGridEditAction.Commit && !e.Cancel) InvalidateEstimateMeasurements();", changes);
+        Assert.Contains("if (e.EditAction == DataGridEditAction.Commit && !e.Cancel) InvalidateEstimateMeasurementsAfterCellCommit();", changes);
         Assert.Contains("if (rows.Length == 0 && EstimateGrid.Items.Count != 0) return null;", code);
         Assert.Contains("if (!manual && measured is null) return;", code);
         Assert.Contains("IsMeasuredIdentity(_estimateMeasuredSource, EstimateGrid.ItemsSource)", code);
@@ -44,5 +44,42 @@ public sealed class EstimateColumnFitScrollSourceTests
         Assert.Contains("_estimateMeasuredStageVersion != _inlineStagesVersion", code);
         Assert.Contains("column.Header?.ToString()", code);
         Assert.Contains("if (HasActiveEstimateEdit()) return;", code);
+    }
+
+    [Fact]
+    public void ReuseOnlyRawBoundedShapesForTheSameMeasuredFontAndProjection()
+    {
+        var code = Source("EstimateView.ColumnLayout.cs");
+        var normal = code.Split("private void InvalidateEstimateMeasurementsAfterCellCommit()")[1]
+            .Split("private void RequestEstimateColumnFit()")[0];
+        Assert.Contains("_estimateMinimums = null;", normal); // still refit actual new content
+        Assert.Contains("RequestEstimateColumnFit();", normal);
+        Assert.DoesNotContain("_estimateWidthMeasure = null;", normal);
+        var explicitReset = code.Split("private Dictionary<DataGridColumn, double>? _estimateMeasuredMinimums")[1]
+            .Split("private long _estimateMeasuredStageVersion")[0];
+        Assert.Contains("if (value is null) _estimateWidthMeasure = null;", explicitReset);
+        var identity = code.Split("private bool EstimateMeasurementIdentityCurrent()")[1]
+            .Split("private IReadOnlyDictionary<DataGridColumn, double>? EstimateMeasuredMinimums()")[0];
+        Assert.Contains("IsMeasuredIdentity(_estimateMeasuredSource, EstimateGrid.ItemsSource)", identity);
+        Assert.Contains("IsMeasuredIdentity(_estimateMeasuredRows, _rows)", identity);
+        Assert.Contains("_estimateMeasuredFont.Equals(EstimateMeasurementFont())", identity);
+        Assert.Contains("_estimateMeasuredStageVersion != _inlineStagesVersion", identity);
+        Assert.Contains("ReferenceEquals(_estimateMeasuredColumns[index].Column, column)", identity);
+        Assert.Contains("_estimateMeasuredColumns[index].Header !=", identity);
+        var recalc = code.Split("private IReadOnlyDictionary<DataGridColumn, double>? EstimateMeasuredMinimums()")[1]
+            .Split("private Dictionary<DataGridColumn, double> MeasureEstimateColumns(")[0];
+        const string guard = "if (_estimateWidthMeasure is not null && !EstimateMeasurementIdentityCurrent())";
+        Assert.Contains(guard, recalc);
+        Assert.True(recalc.IndexOf(guard, StringComparison.Ordinal) <
+            recalc.IndexOf("_estimateMeasuredSource =", StringComparison.Ordinal));
+        Assert.Contains("new GridDisplayWidthMeasure(EstimateGrid, _estimateMeasuredFont.Pixels)", recalc);
+        Assert.Contains("MeasureEstimateColumns(visible, rows, measure: _estimateWidthMeasure)", recalc);
+        Assert.Contains("measure ??= new GridDisplayWidthMeasure(EstimateGrid);", code);
+        var shapes = Source("GridDisplayWidthMeasure.cs");
+        Assert.Contains("MaxCachedTextLength = 256", shapes);
+        Assert.Contains("_texts.Count < 4096 && text.Length <= MaxCachedTextLength", shapes);
+        Assert.Contains("_headerWords.Count < 256 && word.Length <= MaxCachedTextLength", shapes);
+        Assert.Contains("Math.Ceiling(shaped + inset)", shapes);
+        Assert.Contains("Math.Ceiling(Text(text) + 12 + extra)", shapes);
     }
 }

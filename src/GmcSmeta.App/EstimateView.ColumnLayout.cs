@@ -19,7 +19,21 @@ public partial class EstimateView
     private WeakReference<object>? _estimateMeasuredRows;
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Dpi, double Pixels) _estimateMeasuredFont;
     private (DataGridColumn Column, string Header)[] _estimateMeasuredColumns = [];
-    private Dictionary<DataGridColumn, double>? _estimateMeasuredMinimums;
+    private Dictionary<DataGridColumn, double>? _estimateMinimums;
+    private GridDisplayWidthMeasure? _estimateWidthMeasure;
+    // Existing direct invalidators (new rows, stages, delete and manual reset)
+    // discard both the fitted minima and the bounded exact-string shapes.
+    // A successful ordinary cell edit still recomputes every current minimum,
+    // but need not reshape unchanged strings against the same font/source.
+    private Dictionary<DataGridColumn, double>? _estimateMeasuredMinimums
+    {
+        get => _estimateMinimums;
+        set
+        {
+            _estimateMinimums = value;
+            if (value is null) _estimateWidthMeasure = null;
+        }
+    }
     private long _estimateMeasuredStageVersion;
 
     private void InitializeEstimateColumnLayout()
@@ -36,7 +50,7 @@ public partial class EstimateView
         });
         EstimateGrid.CellEditEnding += (_, e) =>
         {
-            if (e.EditAction == DataGridEditAction.Commit && !e.Cancel) InvalidateEstimateMeasurements();
+            if (e.EditAction == DataGridEditAction.Commit && !e.Cancel) InvalidateEstimateMeasurementsAfterCellCommit();
         };
         EstimateGrid.SizeChanged += (_, e) => { if (e.WidthChanged) RequestEstimateColumnFit(); };
         EstimateGrid.IsVisibleChanged += (_, _) => RequestEstimateColumnFit();
@@ -71,6 +85,7 @@ public partial class EstimateView
         {
             _estimateHeaderResizeActive = false;
             _estimateResizeStart = null;
+            _estimateWidthMeasure = null;
         };
         RequestEstimateColumnFit();
     }
@@ -94,6 +109,14 @@ public partial class EstimateView
     private void InvalidateEstimateMeasurements()
     {
         _estimateMeasuredMinimums = null;
+        RequestEstimateColumnFit();
+    }
+
+    private void InvalidateEstimateMeasurementsAfterCellCommit()
+    {
+        // Unlike a new/reset projection, the same font and exact row source
+        // may reuse raw text widths. Do not retain obsolete fitted minima.
+        _estimateMinimums = null;
         RequestEstimateColumnFit();
     }
 
@@ -121,10 +144,11 @@ public partial class EstimateView
         value is null ? reference is null : reference is not null &&
         reference.TryGetTarget(out var target) && ReferenceEquals(target, value);
 
-    private bool EstimateMeasurementsCurrent()
+    private bool EstimateMeasurementsCurrent() => _estimateMeasuredMinimums is not null && EstimateMeasurementIdentityCurrent();
+
+    private bool EstimateMeasurementIdentityCurrent()
     {
-        if (_estimateMeasuredMinimums is null ||
-            !IsMeasuredIdentity(_estimateMeasuredSource, EstimateGrid.ItemsSource) ||
+        if (!IsMeasuredIdentity(_estimateMeasuredSource, EstimateGrid.ItemsSource) ||
             !IsMeasuredIdentity(_estimateMeasuredRows, _rows) ||
             !_estimateMeasuredFont.Equals(EstimateMeasurementFont()) ||
             _estimateMeasuredStageVersion != _inlineStagesVersion) return false;
@@ -149,18 +173,24 @@ public partial class EstimateView
         // Loaded may precede the first realized frame. Never cache just the
         // headers for a nonempty document, now that recycling no longer refits.
         if (rows.Length == 0 && EstimateGrid.Items.Count != 0) return null;
+        // Prove the old identity before replacing its observed references.
+        // Otherwise even a matching string may need a different glyph shape.
+        if (_estimateWidthMeasure is not null && !EstimateMeasurementIdentityCurrent())
+            _estimateWidthMeasure = null;
         _estimateMeasuredSource = EstimateGrid.ItemsSource is { } source ? new WeakReference<object>(source) : null;
         _estimateMeasuredRows = new WeakReference<object>(_rows);
         _estimateMeasuredFont = EstimateMeasurementFont();
         _estimateMeasuredStageVersion = _inlineStagesVersion;
         _estimateMeasuredColumns = visible.Select(c => (c, c.Header?.ToString() ?? "")).ToArray();
-        return _estimateMeasuredMinimums = MeasureEstimateColumns(visible, rows);
+        _estimateWidthMeasure ??= new GridDisplayWidthMeasure(EstimateGrid, _estimateMeasuredFont.Pixels);
+        return _estimateMeasuredMinimums = MeasureEstimateColumns(visible, rows, measure: _estimateWidthMeasure);
     }
 
     private Dictionary<DataGridColumn, double> MeasureEstimateColumns(DataGridColumn[] visible,
-        IEnumerable<EditableEstimateRow> rows, string? basisHeader = null)
+        IEnumerable<EditableEstimateRow> rows, string? basisHeader = null, GridDisplayWidthMeasure? measure = null)
     {
-        var measure = new GridDisplayWidthMeasure(EstimateGrid);
+        // Opening/other one-off measurement retains its independent pass.
+        measure ??= new GridDisplayWidthMeasure(EstimateGrid);
         var widths = visible.ToDictionary(c => c, c => measure.Header(
             c == BasisColumn && basisHeader != null ? basisHeader : c.Header?.ToString() ?? ""));
         // Name/notes and normative references can be arbitrary prose. Keep
