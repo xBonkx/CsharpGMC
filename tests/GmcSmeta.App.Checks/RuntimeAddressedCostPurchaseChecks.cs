@@ -19,7 +19,8 @@ internal static class RuntimeAddressedCostPurchaseChecks
     private const int Count=30;
     private const double BudgetMs=50;
     private sealed record Paint(string Price,string Cost,string Margin,string Sale);
-    private sealed record Candidate(long Id,object Row,string Input,SqlWriteChange Change,Paint Expected,CostSummaryRow? SummaryPost=null);
+    private sealed record Candidate(long Id,object Row,string Input,SqlWriteChange Change,Paint Expected,
+        CostSummaryRow? SummaryPost=null,CostSummaryRow? SummaryBefore=null);
     private sealed record GroupPaint(string MaterialCost,string MaterialSell,string MaterialMargin,string TotalCost,string TotalSell);
     private sealed record GroupExpectation(IReadOnlyDictionary<long,GroupPaint> Systems,GroupPaint Total,CostSummaryAmounts Amounts);
     private static string Sum(decimal x)=>Math.Abs(x)>=0.005m?Money.Format(x):"";
@@ -32,6 +33,45 @@ internal static class RuntimeAddressedCostPurchaseChecks
     }
     private static object? Get(object o,string key)=>o.GetType().GetField(key,Members)?.GetValue(o) ??
         o.GetType().GetProperty(key,Members)?.GetValue(o);
+
+    private static (string Evidence,bool BeforePrepare) GroupDraftEvidence(EstimateView page,object burst,Candidate c,Guid session)
+    {
+        // WPF can reenter Prepare before routed Enter returns. A promoted
+        // draft retains the *same* original-row witness. The generic worker
+        // path never registers this witness; a failed early paint removes its
+        // slot before promotion. Require the exact retained live dictionary key.
+        if(Get(page,"_summaryMoneyDrafts") is not System.Collections.IDictionary drafts ||
+            Get(page,"_addressedSummaryBefore") is not {} beforeTable || c.SummaryBefore is null || c.SummaryPost is null ||
+            Get(burst,"Accepted") is not System.Collections.IEnumerable accepted)return ("missing",false);
+        var own=accepted.Cast<object>().Where(a=>Equals(Get(a,"Id"),c.Id)).Take(2).ToArray();
+        var beforePrepare=own.Length==0;
+        var lookup=beforeTable.GetType().GetMethod("TryGetValue",Members);
+        if(lookup is null)return ("missing",beforePrepare);
+        string? evidence=null;
+        foreach(System.Collections.DictionaryEntry slot in drafts)
+        {
+            var draft=slot.Value;
+            if(draft is null || slot.Key is not Guid key || key==Guid.Empty ||
+                Get(draft,"Rows") is not IReadOnlyDictionary<long,CostSummaryRow> images || images.Count!=1 ||
+                !images.TryGetValue(c.Id,out var post) || post!=c.SummaryPost ||
+                Get(draft,"Complete") is not true || Get(draft,"FixedDocument") is not true ||
+                Get(draft,"Inputs") is not IReadOnlyList<SqlWriteChange> changes)continue;
+            object?[] args=[draft,null];
+            if(lookup.Invoke(beforeTable,args) is not true || !ReferenceEquals(args[1],c.SummaryBefore))continue;
+            string? found=null;
+            if(beforePrepare && changes is [var input] && input==c.Change)found="provisional";
+            if(own is [var entry] && Get(entry,"Field") as string=="purchase_price" &&
+                Get(entry,"Command") is SqlWritePreparedCommand cmd && cmd.Adapter is SqlFinancialGraphCommand {IsAddressedPurchase:true} &&
+                cmd.Intent.ClientSessionId==session && cmd.Intent.OperationId==key && ReferenceEquals(changes,cmd.Intent.Changes) &&
+                changes.Count==2 && changes.Contains(c.Change) && changes.Any(change=>
+                    change.Target==new SqlWriteTarget(SqlWriteEntity.Position,c.Id,"formulas") && change.Expected.Equals(change.Desired)))
+                found="promoted";
+            if(found is null)continue;
+            if(evidence is not null)return ("ambiguous",beforePrepare);
+            evidence=found;
+        }
+        return (evidence??"missing",beforePrepare);
+    }
 
     internal static int Run(EstimateView page,string connection,string nonce)
     {
@@ -145,7 +185,7 @@ internal static class RuntimeAddressedCostPurchaseChecks
                     paint=new(SummaryMoneyDisplay.Unit(p.UCost,false,false,forceMissing:p.NoCost).Text,
                         Sum(p.MCost),SummaryMoneyDisplay.Margin(p.MCost,p.MSell).Text,Sum(p.MSell));
                 }
-                candidates.Add(new(id,row,input,price!,paint,summaryPost));
+                candidates.Add(new(id,row,input,price!,paint,summaryPost,sp));
                 if(candidates.Count==quota)break;
             }
             Console.WriteLine($"CANDIDATES {tab} selected={candidates.Count}/{quota} parent_proofs={proofs.Count} skipped_before_quota="+
@@ -240,19 +280,12 @@ internal static class RuntimeAddressedCostPurchaseChecks
                         Tile("SummaryTileWorkMarginValue")==Money.Format(amounts.WorkMargin) &&
                         Tile("SummaryTileMatValue")==Money.Format(amounts.DocumentMaterialSell) &&
                         Tile("SummaryTileWorkValue")==Money.Format(amounts.WorkSell);
-                    // The early display key carries one exact price change. The
-                    // real command, if already available, would carry a second
-                    // unchanged formula witness. No worker/pump permitted here.
-                    bool earlyDraft=Field("_summaryMoneyDrafts") is System.Collections.IDictionary drafts &&
-                        drafts.Values.Cast<object>().Any(d=>Get(d,"Rows") is IReadOnlyDictionary<long,CostSummaryRow> images &&
-                            images.ContainsKey(c.Id) && Get(d,"Inputs") is IReadOnlyList<SqlWriteChange> changes &&
-                            changes is [var input] && input==c.Change);
-                    bool noAggregateWorker=!(Field("_summaryMoneyRequest") is GridSearchRequestSlot request && request.IsPending);
-                    bool beforePrepare=Get(burst!,"Accepted") is System.Collections.IEnumerable acceptedNow &&
-                        !acceptedNow.Cast<object>().Any(a=>Equals(Get(a,"Id"),c.Id));
-                    bool marker=earlyDraft && noAggregateWorker && beforePrepare;
+                    var (evidence,beforePrepare)=GroupDraftEvidence(page,burst!,c,session);
+                    bool earlyDraft=evidence is "provisional" or "promoted";
+                    bool noAggregateWorker=Field("_summaryMoneyRequest") is GridSearchRequestSlot {IsPending:false};
+                    bool marker=earlyDraft && noAggregateWorker;
                     messages.Add($"GROUP_IMMEDIATE row={c.Id} groups={expectedPrefix.Systems.Count} group_exact={groupsExact} "+
-                        $"total_exact={totalExact} tiles_exact={tilesExact} early_draft={earlyDraft} before_prepare={beforePrepare} no_worker={noAggregateWorker}");
+                        $"total_exact={totalExact} tiles_exact={tilesExact} early_draft={earlyDraft} draft_evidence={evidence} before_prepare={beforePrepare} no_worker={noAggregateWorker}");
                     if(!groupsExact || !totalExact || !tilesExact || !marker)failed=true;
                 }
                 timings.Add((enterMs,next,targetVisibility,transition));
