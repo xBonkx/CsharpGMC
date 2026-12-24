@@ -1090,3 +1090,5 @@
 
 - 01.4 Historical КП sparse price readback and history · [№A1417](S1_ACCEPT_A1000.md#s01-accept-a1417)
 - 01.3 Root-only sale own readback takeover · [№A1418](S1_ACCEPT_A1000.md#s01-accept-a1418)
+
+- 01.3/01.5 Common ordinary numeric↔identity sequence · [№A1419](S1_ACCEPT_A1000.md#s01-accept-a1419)

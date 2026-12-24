@@ -490,7 +490,8 @@ public partial class EstimateView
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
         if (_scopedCellBurst is {} textBurst && (probeReadback || textBurst.SupersededOwnRead is not null) &&
-            OrdinaryIdentityTextPrefix(textBurst) && field is not ("name" or "unit")) return false;
+            OrdinaryIdentityTextPrefix(textBurst) && field is not ("name" or "unit") &&
+            !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,field,"materials")) return false;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
             return _scopedMaterialsCursor is { } financialCursor && MaterialsFinancialRootOperand(row,field,financialCursor) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)

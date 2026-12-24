@@ -209,25 +209,51 @@ public partial class EstimateView
             native.Name.Equals(name) && native.Unit.Equals(unit);
     }
 
-    // A real editor may displace only this visit's unpublished, fully acknowledged
-    // quantity-only read. The identity editor and its SQL/catalog proof stay native.
-    private bool ConfirmedMaterialQuantitiesBeforeText(ScopedCellBurst burst, SqlEstimateIdentityOriginal source, long nextId)
+    // One owner/cursor and the same exact native number on the parent and
+    // mounted tab. No displayed rounding or transient preview is a write original.
+    private SqlScopedNumericCell? MixedRootNumber(string mode,long id,string? field)
     {
-        if (_visibleEstimateMode!="materials" || _materialsMode!="kp" || !OrdinaryEstimateMoneyOwner ||
-            _doc.CompanyId is not null || source.Owner.CompanyId is not null || !ReferenceEquals(source,_scopedEstimateIdentity) ||
-            !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || burst.Arrival is not null || burst.AdoptedPrefix is not null ||
-            burst.CostTabOwner is null || burst.Running || burst.CompanyRows is not null || burst.PurchasePair is not null ||
-            burst.AddressedPurchaseLane || burst.FinancialRootBasis is not null || burst.LinkedPriceSeries is not null ||
-            burst.Accepted.Count is 0 or >= SqlWriteQueueMode.MaxPendingCommands ||
-            _scopedMaterialsCells is not {} materials || _scopedCells is not {} parent) return false;
-        var seen=new HashSet<long>();
-        return burst.Accepted.All(a=>(a.Id!=nextId || burst.Accepted.Count==1) && seen.Add(a.Id) && a.Field=="qty" &&
-            OwnCellReceipt(burst,a) &&
-            materials.Numbers.TryGetValue((a.Id,"qty"),out var cell) && parent.Numbers.TryGetValue((a.Id,"qty"),out var basis) &&
-            SqlPlainPositionRead.SameIdentity(cell.Identity,basis.Identity) && cell.Value.Equals(basis.Value) &&
-            cell.FormulaEvidence.Equals(basis.FormulaEvidence) &&
-            SqlEstimateIdentityCommand.IsConfirmedPlainCostQuantity(source,a.Command,a.Completion.Result.ScopedResult,cell,_scopedSession));
+        // Ordinary KP's generic purchase writer has a different proof from
+        // the direct vacant-root purchase writer of the two cost tabs.
+        if(!SqlEstimateIdentityCommand.IsPlainTextNumberField(field) || mode=="estimate" && field=="purchase_price" ||
+            _scopedCells?.Numbers.GetValueOrDefault((id,field!)) is not {} parent)return null;
+        var local=mode switch
+        {
+            "estimate"=>parent,
+            "materials"=>_scopedMaterialsCells?.Numbers.GetValueOrDefault((id,field!)),
+            "summary"=>_scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field!)),
+            _=>null
+        };
+        return local is not null && SqlPlainPositionRead.SameIdentity(local.Identity,parent.Identity) &&
+            local.Value.Equals(parent.Value) && local.FormulaEvidence.Equals(parent.FormulaEvidence) && local.FormulaEvidence.Value is null
+            ? local:null;
     }
+
+    private bool ConfirmedMixedRootLane(ScopedCellBurst burst,SqlEstimateIdentityOriginal source,string mode) =>
+        mode==_visibleEstimateMode && (mode=="estimate" || mode=="materials" && _materialsMode=="kp" || mode=="summary" && _summaryMode=="kp") &&
+        OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && source.Owner.CompanyId is null && ReferenceEquals(source,_scopedEstimateIdentity) &&
+        ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && burst.Arrival is null && burst.AdoptedPrefix is null &&
+        (mode=="estimate"?burst.CostTabOwner is null:burst.CostTabOwner is not null) && !burst.Running &&
+        burst.CompanyRows is null && burst.PurchasePair is null && !burst.AddressedPurchaseLane && burst.FinancialRootBasis is null && burst.LinkedPriceSeries is null &&
+        burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands;
+
+    private bool ConfirmedRootNumbersBeforeText(ScopedCellBurst burst,SqlEstimateIdentityOriginal source,long nextId,string mode)
+    {
+        if(!ConfirmedMixedRootLane(burst,source,mode))return false;
+        var seen=new HashSet<long>();
+        return burst.Accepted.All(a=>(a.Id!=nextId || burst.Accepted.Count==1 &&
+                (mode!="summary" || ConfirmedSummaryNumberDraft(a) is not null)) && seen.Add(a.Id) && OwnCellReceipt(burst,a) &&
+            MixedRootNumber(mode,a.Id,a.Field) is {} cell &&
+            SqlEstimateIdentityCommand.IsConfirmedPlainRootNumber(source,a.Command,a.Completion.Result.ScopedResult,cell,_scopedSession));
+    }
+
+    // Reverse direction is deliberately disjoint. A same-row rename changes
+    // the actual catalog identity, so its original numeric command cannot be reused.
+    private bool ConfirmedRootTextsBeforeNumber(ScopedCellBurst burst,long id,string? field,string mode) =>
+        _scopedEstimateIdentity is {} source && ConfirmedMixedRootLane(burst,source,mode) &&
+        MixedRootNumber(mode,id,field) is {} number && source.Rows.ContainsKey(id) && !source.HasChildren(id) &&
+        OrdinaryIdentityTextPrefix(burst,id) && burst.Accepted.All(a=>OwnCellReceipt(burst,a) &&
+            SqlEstimateIdentityCommand.IsConfirmedPlainRootText(source,a.Command,a.Completion.Result.ScopedResult,_scopedSession));
 
     private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode,bool resumingRead=false)
     {
@@ -248,8 +274,8 @@ public partial class EstimateView
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode,readingOwn:resumingRead) &&
               burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-              (mode=="materials" && (resumingRead || burst.SupersededOwnRead is not null) &&
-                    ConfirmedMaterialQuantitiesBeforeText(burst,original,id) ||
+              ((resumingRead || burst.SupersededOwnRead is not null) &&
+                    ConfirmedRootNumbersBeforeText(burst,original,id,mode) ||
                 !burst.Accepted.Any(a=>a.Id==id) && (linkedEstimate
                     ? burst.CompanyRows is null && burst.PurchasePair is null && burst.CostTabOwner is null &&
                         (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id)

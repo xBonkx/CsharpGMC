@@ -1374,7 +1374,8 @@ public partial class EstimateView
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (_scopedCellBurst is {} textBurst && (resumingRead || textBurst.SupersededOwnRead is not null) &&
-            OrdinaryIdentityTextPrefix(textBurst) && column is not ("name" or "unit")) return false;
+            OrdinaryIdentityTextPrefix(textBurst) && column is not ("name" or "unit") &&
+            !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,ScopedSummaryNumericField(column),"summary")) return false;
         if (column is "name" or "unit")
             return SummaryPanel.IsVisible && displayCurrent && !_summarySupplierDialogOpen &&
                 !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
@@ -1506,7 +1507,8 @@ public partial class EstimateView
         }
         if (edit.ScalarSupplier is not null && burst.Accepted.Count != 0 && !ScopedInputLaneAllows(burst, prepared)) return false;
         Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed = null;
-        if (!CostRowPriceIntentReady(burst, id, prepared, () => (composed = PrepareSummaryBurstPrice(edit, prepared)) is not null)) return false;
+        if (!(edit.CostTabIdentity is not null && burst.SupersededOwnRead is not null && ScopedInputLaneAllows(burst,prepared)) &&
+            !CostRowPriceIntentReady(burst,id,prepared,()=> (composed=PrepareSummaryBurstPrice(edit,prepared)) is not null))return false;
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
             () => field is ("name" or "unit") ? WithSummaryText(BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? ""), prepared) :
                 field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) :

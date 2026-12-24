@@ -21,7 +21,7 @@ public partial class EstimateView
     private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null,
         Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null, SqlWritePreparedCommand? RootWriter = null,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? RootReservation = null,
-        IReadOnlyDictionary<long,CostSummaryRow>? RootCombined = null, SummaryRow? RootDisplay = null)
+        IReadOnlyDictionary<long,CostSummaryRow>? RootCombined = null, SummaryRow? RootDisplay = null, SummaryMoneyDraft? TextBase = null)
     {
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
     }
@@ -222,6 +222,11 @@ public partial class EstimateView
         return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes, RootWriter: writer), preparedPaint,deferRefresh);
     }
 
+    private SummaryMoneyDraft? ConfirmedSummaryNumberDraft(ScopedCellInput input) =>
+        _summaryAggregateBaseline is {} baseline && ReferenceEquals(baseline.AmountSnapshot.Data,_costSummaryData) &&
+        _summaryMoneyDrafts.TryGetValue(input.Command.Intent.OperationId,out var draft) && draft is {Complete:true,Text:false,Rows.Count:1} &&
+        draft.Rows.ContainsKey(input.Id) && ReferenceEquals(draft.Inputs,input.Command.Intent.Changes) ? draft:null;
+
     private Action<PendingCellOutcome>? WithSummaryText(Action<PendingCellOutcome>? cell, SqlWritePreparedCommand prepared)
     {
         if (_costSummaryData is not { } data) return cell;
@@ -240,6 +245,19 @@ public partial class EstimateView
             }
             else if (identity.RequiresCompanyCostTabLeaf && FinancialBasisCurrent(_scopedSummaryFinancial,_scopedSummaryCursor))
                 company = _scopedSummaryFinancial!.Original;
+        }
+        if(identity is not null && _scopedCellBurst is {SupersededOwnRead:{Mode:"summary",Count:1},Accepted:[var number,var text]} mixed &&
+            number.Id==text.Id && ReferenceEquals(text.Command,prepared) && OwnCellReceipt(mixed,number) &&
+            _scopedEstimateIdentity is {} source && MixedRootNumber("summary",number.Id,number.Field) is {} prior &&
+            SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(number.Command,prepared,source,number.Completion.Result.ScopedResult,prior) &&
+            ConfirmedSummaryNumberDraft(number) is {} money)
+        {
+            // The first draft already calculated this native row's money.
+            // Apply the canonical text projection to that row only, never
+            // overlay two competing full postimages or recalculate the amount.
+            var numericImage=data with {Rows=[money.Rows[number.Id]]};
+            return WithSummaryDraft(cell,prepared,DeferredSummaryText(token=>SqlServerCostSummary.PreparedSummaryTextRows(
+                numericImage,prepared.Intent.Changes,identity,token:token),inputs:[]) with {TextBase=money});
         }
         // The label is already painted. Resolve even an unindexed snapshot on the projection
         // worker; the next independent editor need not wait for a scan or for the SQL receipt.
@@ -412,7 +430,14 @@ public partial class EstimateView
                 .Select(a=>_summaryMoneyDrafts[a.Command.Intent.OperationId]).ToArray() : drafts;
             var touchedWarm=arrival is not null ? tab!.Burst.Accepted.Select(a=>a.Id).ToArray() : null;
             if(prefixAmounts is not null) cache=cache with {Amounts=prefixAmounts};
-            var singles = financial.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner)).ToArray();
+            // A confirmed same-root text may replace precisely its own numeric
+            // draft's row image. Keep the two original command inputs for
+            // contract totals and separate receipts; reject stale draft links.
+            var textBases=financial.Where(d=>d.TextBase is not null).Select(d=>d.TextBase!).ToArray();
+            if(textBases.Any(b=>!financial.Any(d=>ReferenceEquals(d,b))) || textBases.Distinct(ReferenceEqualityComparer.Instance).Count()!=textBases.Length)
+            { RestoreFrame(retryOnIdle:true);return; }
+            var singles = financial.Where(d => !textBases.Any(b=>ReferenceEquals(b,d)) &&
+                (d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner))).ToArray();
             var combined = _summaryCombinedPrices.Values.ToArray();
             var stableDocument = drafts.All(d => d.FixedDocument);
             var repeatedRoot=financialRootDrafts && drafts.Where(d=>d.RootReservation is not null)

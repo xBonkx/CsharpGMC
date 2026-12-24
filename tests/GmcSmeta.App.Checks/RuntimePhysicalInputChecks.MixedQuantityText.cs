@@ -15,6 +15,90 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimePhysicalInputChecks
 {
+    // Real held acknowledged reader, real routed edits, independent native
+    // fields and two own inverse/redo tickets. Only reviewed disposable KP.
+    private static int RunMixedIdentityMatrix(EstimateView page,string connection,string nonce,int document,
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab)
+    {
+        if(document!=30072 || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
+            throw new InvalidOperationException("Only the reviewed disposable document 30072 is supported.");
+        string number=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_NUMBER")??"qty";
+        string text=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_TEXT")??"name";
+        bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
+        bool same=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_SAME_ROW")=="1";
+        if(number is not ("qty" or "price" or "purchase_price") || text is not ("name" or "unit") || reverse&&same || tab=="Estimate"&&number=="purchase_price")
+            throw new InvalidOperationException("Only native literal roots in the proven mixed directions.");
+        long a=71124,b=same?a:71125;long control=71126;
+        long[] ids=[71124,71125,control];
+        int Fail(string reason){Console.WriteLine("MIXED_IDENTITY_BLOCKED "+tab+" "+reason);return 1;}
+        ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
+        Program.PumpUntil(()=>idle()&&(tab=="Estimate" || (tab=="Materials"?state("_materialsData"):state("_costSummaryData")) is not null),"mixed identity open "+tab);
+        var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):
+            (DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
+        object Row(long id)=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
+        DataGridColumn Col(string f)=>grid.Columns.Single(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
+            (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==f||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==f));
+        var before=ReadNative(connection,nonce,document,ids);
+        if(before.Count!=ids.Length*NativeFields.Length || state("_scopedSession") is not Guid session)return Fail("native owner");
+        var scalar=new Sample(new(1,number,a,true)){Input=InputFor(new(1,number,a,true),before[(a,number)],"mixed")};
+        var label=new Sample(new(2,text,b,true)){Input=InputFor(new(2,text,b,true),before[(b,text)],Guid.NewGuid().ToString("N")[..8])};
+        var first=reverse?label:scalar;var second=reverse?scalar:label;
+        var nativeNumber=double.Parse(scalar.Input,CultureInfo.InvariantCulture);
+        var rowA=Row(a);var rowB=Row(b);
+        string[] wanted=rowA switch
+        {
+            EditableEstimateRow kp=>[EstimateVisualPolicy.AmountText(Money.Amount(number=="qty"?Money.FromDouble(nativeNumber):kp.Source.Qty,
+                number=="price"?Money.FromDouble(nativeNumber):kp.Source.Price))],
+            EstimateView.MaterialsRow {Source:{} source}=>MaterialPaint((EstimateView.MaterialsRow)typeof(EstimateView)
+                .GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,
+                    [number=="qty"?source with {Qty=Money.FromDouble(nativeNumber)}:number=="price"?source with {Price=Money.FromDouble(nativeNumber)}:
+                    source with {Plan=Money.FromDouble(nativeNumber)},"",null,null])!),
+            EstimateView.SummaryRow when state("_costSummaryData") is CostSummaryData data=>ExpectedSummary(data),
+            _=>[]
+        };
+        string[] ExpectedSummary(CostSummaryData data)
+        {
+            var delta=new SqlWriteChange(new(SqlWriteEntity.Position,a,number),SqlWriteValue.From(before[(a,number)]),SqlWriteValue.From(nativeNumber));
+            var result=SqlServerCostSummary.PreparedMoneyRows(data,[a],[delta]).GetValueOrDefault(a);
+            return result is null?[]:[SumText(result.MCost),SumText(result.MSell),SumText(result.MCost+result.WCost),
+                SumText(result.MSell+result.WSell),SummaryMoneyDisplay.Margin(result.MCost,result.MSell).Text];
+        }
+        string[] Paint()=>rowA switch
+        {
+            EditableEstimateRow kp=>[kp.DisplayAmountText],EstimateView.MaterialsRow material=>MaterialPaint(material),
+            EstimateView.SummaryRow summary=>SummaryPaint(summary),_=>[]
+        };
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History()=>
+            ((IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)state("_scopedUndo")!).ToArray();
+        int count=History().Length;
+        if(!Gesture(grid,reverse?rowB:rowA,Col(first.Slot.Field),first))return Fail("first editor");
+        var (read,reload)=ScopedEnterHarness.HoldConfirmedReadback(page);
+        var fifo=state("_scopedCellBurst");var queue=state("_scopedQueue");
+        if(History().Length!=count+1 || fifo is null || queue is null)return Fail("first receipt");
+        if(!Gesture(grid,reverse?rowA:rowB,Col(second.Slot.Field),second) || !read.IsCancellationRequested ||
+            !ReferenceEquals(fifo,state("_scopedCellBurst")) || !ReferenceEquals(queue,state("_scopedQueue")) || Member(fifo,"Accepted") is not IList entries || entries.Count!=2)
+            return Fail("second editor/FIFO");
+        bool money=wanted.Length>0&&Paint().SequenceEqual(wanted);
+        Program.PumpUntil(()=>reload.IsCompleted,"obsolete mixed identity read");reload.GetAwaiter().GetResult();
+        Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity terminal");
+        var after=ReadNative(connection,nonce,document,ids);
+        bool Native(IReadOnlyCollection<Sample> changes,Dictionary<(long Id,string Field),object?> observed)=>
+            observed.Count==before.Count && before.All(p=>observed.TryGetValue(p.Key,out var value) &&
+                (changes.SingleOrDefault(sample=>p.Key==(sample.Slot.Id,sample.Slot.Field)) is {} changed?MatchesNative(changed.Slot.Field,value,changed.Input):Equals(value,p.Value)));
+        bool receipts=!unsafeState()&&History().Length==count+2&&History().Skip(count).Zip(new[]{first,second}).All(pair=>
+            SqlWriteReceipt.IsConfirmed(session,pair.First.Command.Intent,pair.First.Result)&&pair.First.Command.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,pair.Second.Slot.Id,pair.Second.Slot.Field)));
+        if(!receipts || !Native([first,second],after) || !money)return Fail("money/receipts/native");
+        foreach(var (undo,expected) in new (bool,Sample[])[]{(true,[first]),(true,[]),(false,[first]),(false,[first,second])})
+        {
+            if(page.FindName(undo?"UndoButton":"RedoButton") is not Button {IsEnabled:true} button)return Fail("history unavailable");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity history");
+            if(unsafeState()||!Native(expected,ReadNative(connection,nonce,document,ids)))return Fail("history native");
+        }
+        Console.WriteLine($"PASS MIXED_IDENTITY {tab} {number}/{text} reverse={reverse} same={same} two exact receipts+four history; immediate row money and control exact");
+        return 0;
+    }
+
     // Observe the actual reload lease in this test window's dispatcher. Never
     // manufacture a lease or call private admission; input is real routed WPF.
     private static int RunMaterialQuantityText(EstimateView page,string connection,string nonce,int document,

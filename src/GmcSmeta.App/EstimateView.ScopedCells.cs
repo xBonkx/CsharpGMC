@@ -838,9 +838,14 @@ public partial class EstimateView
              ? requiredPrefix is null && predecessor is null && CanAppendLinkedPriceInput(burst,next)
             : requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             _scopedEstimateIdentity is {} mixedIdentity && next.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"} textTarget}] &&
-            ConfirmedMaterialQuantitiesBeforeText(burst,mixedIdentity,textTarget.Id) &&
-            burst.Accepted.All(a=>SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(a.Command,next,mixedIdentity,
-                a.Completion.Result.ScopedResult,_scopedMaterialsCells!.Numbers[(a.Id,"qty")])) ||
+            ConfirmedRootNumbersBeforeText(burst,mixedIdentity,textTarget.Id,_visibleEstimateMode) &&
+            burst.Accepted.All(a=>MixedRootNumber(_visibleEstimateMode,a.Id,a.Field) is {} basis &&
+                SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(a.Command,next,mixedIdentity,a.Completion.Result.ScopedResult,basis)) ||
+            requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+            _scopedEstimateIdentity is {} mixedText && next.Adapter is SqlPurchasePriceKeyCommand &&
+            next.Intent.Changes is [_,{Target:{Entity:SqlWriteEntity.Position,Id:var numberId,Field:var numberField}}] &&
+            ConfirmedRootTextsBeforeNumber(burst,numberId,numberField,_visibleEstimateMode) && MixedRootNumber(_visibleEstimateMode,numberId,numberField) is {} targetBasis &&
+            burst.Accepted.All(a=>SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(a.Command,next,mixedText,a.Completion.Result.ScopedResult,targetBasis)) ||
             requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>a.Command.FixtureNonce==burst.Nonce &&
                 ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
@@ -2058,7 +2063,8 @@ public partial class EstimateView
             (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary ||
                 !pair.AllowsNext(row.Id, field) && !HasIndependentPairNumberSource(groupBurst, pair, row, field))) return false;
         if (field is "name" or "unit") return CanEditIdentityCell(row, field);
-        if (_scopedCellBurst is {SupersededOwnRead:not null} textBurst && OrdinaryIdentityTextPrefix(textBurst)) return false;
+        if (_scopedCellBurst is {SupersededOwnRead:not null} textBurst && OrdinaryIdentityTextPrefix(textBurst) &&
+            !ConfirmedRootTextsBeforeNumber(textBurst,row.Id,field,"estimate")) return false;
         if (CanEditIdentityCell(row, field) || CanEditFinancialCell(row, field)) return true;
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||

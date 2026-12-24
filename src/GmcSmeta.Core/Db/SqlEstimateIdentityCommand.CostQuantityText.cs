@@ -1,54 +1,80 @@
+using GmcSmeta.Core.Domain;
+
 namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    // Prove the exact native preimage and actual owned acknowledgement: a stale
-    // visual value or an in-transaction receipt alone must never release the read.
-    internal static bool IsConfirmedPlainCostQuantity(SqlEstimateIdentityOriginal source,
-        SqlWritePreparedCommand earlier, SqlWriteExecutionResult? result, SqlScopedNumericCell basis, Guid session)
+    // One ordinary root, one literal native formula key. Procurement-backed,
+    // linked and formula-changing writers keep their own distinct guards.
+    internal static bool IsPlainTextNumberField(string? field) => field is "qty" or "price" or "purchase_price" or "work_price";
+    private static bool PlainTextNumberOwner(SqlEstimateIdentityOriginal source) => source.EstimateCells &&
+        source.Owner is {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:""};
+
+    private static bool PlainTextNumberBasis(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,SqlScopedNumericCell basis)
     {
-        if (!source.EstimateCells || source.Owner is not {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,
-                AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:""} owner ||
-            earlier.Adapter is not SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true} q ||
-            !ReferenceEquals(earlier.Intent,q.Intent) || earlier.FixtureNonce!=source.Nonce || q.FixtureNonce!=source.Nonce ||
-            !SqlWriteReceipt.IsConfirmed(session,earlier.Intent,result) || earlier.Intent.ProtocolEpoch!=owner.ProtocolEpoch ||
-            basis.Field!=q.Field || basis.FormulaEvidence.Value is not null ||
+        var owner=source.Owner;
+        if(!PlainTextNumberOwner(source) || prepared.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} q ||
+            !ReferenceEquals(prepared.Intent,q.Intent) || prepared.FixtureNonce!=source.Nonce || q.FixtureNonce!=source.Nonce ||
+            prepared.Intent.ProtocolEpoch!=owner.ProtocolEpoch || q.PositionIds.SingleOrDefault()!=basis.PositionId || basis.Field!=q.Field ||
+            !IsPlainTextNumberField(SqlPositionNumericPolicy.Column(q.Field)) || basis.FormulaEvidence.Value is not null ||
             basis.Identity is not {Schema32Fixture:true,ComponentNumeric:false,ParentId:null,StageSourceId:null} native ||
             native.ContractId!=owner.ContractId || native.ObjectId!=owner.ObjectId || native.ProtocolEpoch!=owner.ProtocolEpoch ||
             !source.Rows.TryGetValue(native.PositionId,out var row) || source.HasChildren(row.Id) ||
             row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} || row.System!=native.SystemId ||
-            !row.Name.Equals(native.Name) || !row.Unit.Equals(native.Unit) || !row.Quantity.Equals(basis.Value) ||
+            !row.Name.Equals(native.Name) || !row.Unit.Equals(native.Unit) || !row.Catalog.Equals(native.CatalogId) ||
+            q.Field==SqlPositionNumericField.Quantity && !row.Quantity.Equals(basis.Value) ||
             !SupportsCostTabRootText(source,row.Id,"name") || !native.Form.MatchesNative(owner.Form) ||
-            result.Receipt!.Changes is not [var formula,var value]) return false;
-        return formula.Target==Target(row.Id,"formula_qty") && formula.Before.Value is null && formula.After.Value is null &&
-            value.Target==Target(row.Id,"qty") && value.Before.Equals(basis.Value) && value.After.Value is double v &&
-            double.IsFinite(v) && !value.Before.Equals(value.After);
+            prepared.Intent.Changes is not [var formula,var value])return false;
+        var column=SqlPositionNumericPolicy.Column(q.Field);
+        try
+        {
+            return formula.Target==Target(row.Id,"formula_"+column) && formula.Expected.Value is null && formula.Desired.Value is null &&
+                SqlFormulaKeyEvidence.Read(row.Formulas,column).Value is null && value.Target==Target(row.Id,column) &&
+                value.Expected.Equals(basis.Value) && value.Desired.Value is (null or double) && !value.Expected.Equals(value.Desired) &&
+                (q.Field!=SqlPositionNumericField.Quantity || value.Desired.Value is double) &&
+                (value.Desired.Value is not double v || double.IsFinite(v)) &&
+                native.PositionDependencies(true).All(e=>prepared.Intent.Expectations.Contains(e) ||
+                    prepared.Intent.Changes.Any(c=>c.Target==e.Target && c.Expected.Equals(e.Expected)));
+        }
+        catch(System.IO.InvalidDataException){return false;}
     }
 
-    // Catalog/kind/group transitions and
-    // family changes retain their full route. Both real SQL scopes stay intact.
-    internal static bool CanFollowConfirmedCostQuantityWithText(SqlWritePreparedCommand earlier,
-        SqlWritePreparedCommand next,SqlEstimateIdentityOriginal source, SqlWriteExecutionResult? confirmed=null, SqlScopedNumericCell? basis=null)
+    internal static bool IsConfirmedPlainRootNumber(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand earlier,
+        SqlWriteExecutionResult? result,SqlScopedNumericCell basis,Guid session) =>
+        PlainTextNumberBasis(source,earlier,basis) && SqlWriteReceipt.IsConfirmed(session,earlier.Intent,result) &&
+        earlier.Adapter is SqlPurchasePriceKeyCommand q &&
+        SqlPlainPositionRead.SameIdentity(q.AdvanceOwnedLogical(session,result!).Identity,basis.Identity);
+
+    private bool IsPlainMixedText(SqlEstimateIdentityOriginal source) => selected is [var id] &&
+        MatchesOrdinaryTextQueueOriginal(source,id,field) && !IsCostTabKindChange &&
+        !Intent.Changes[0].Expected.Equals(Intent.Changes[0].Desired) &&
+        EstimateStatistics.IsWorkName(before[id].Name.Value as string??"")==EstimateStatistics.IsWorkName(after[id].Name.Value as string??"");
+
+    internal static bool IsConfirmedPlainRootText(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,
+        SqlWriteExecutionResult? result,Guid session)
     {
-        if (earlier.Adapter is not SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true} q ||
-            next.Adapter is not SqlEstimateIdentityCommand {IsCostTabRootText:true,IsCostTabKindChange:false} t ||
-            !ReferenceEquals(q.Intent,earlier.Intent) || !ReferenceEquals(t.Intent,next.Intent) ||
-            t.selected is not [var id] || !t.MatchesOrdinaryTextQueueOriginal(source,id,t.field) ||
-            earlier.FixtureNonce!=source.Nonce || next.FixtureNonce!=source.Nonce ||
-            earlier.Intent.ClientSessionId!=next.Intent.ClientSessionId || earlier.Intent.OperationId==next.Intent.OperationId ||
-            earlier.Intent.ProtocolEpoch!=source.Owner.ProtocolEpoch || next.Intent.ProtocolEpoch!=source.Owner.ProtocolEpoch)
-            return false;
-        // The text command's contract-membership fence is for grouped readers.
-        // Our distinct, literal quantity is already acknowledged in this FIFO.
+        if(!PlainTextNumberOwner(source) || prepared.Adapter is not SqlEstimateIdentityCommand t || !t.IsPlainMixedText(source) ||
+            !ReferenceEquals(t.Intent,prepared.Intent) || !SqlWriteReceipt.IsConfirmed(session,prepared.Intent,result) ||
+            result!.Receipt!.GeneratedIdentity is not {} payload)return false;
+        try
+        {
+            var catalog=t.DecodeProof(payload,new(t.Intent));
+            return catalog.Count==1 && catalog.TryGetValue(t.selected[0],out var change) &&
+                t.before[t.selected[0]].Catalog.MatchesNative(change.Before);
+        }
+        catch(System.IO.InvalidDataException){return false;}
+    }
+
+    // Only the already acknowledged prefix can release its local read lease.
+    // The executing commands still acquire every original scope and CAS witness.
+    internal static bool CanFollowConfirmedNumberWithText(SqlWritePreparedCommand earlier,SqlWritePreparedCommand next,
+        SqlEstimateIdentityOriginal source,SqlWriteExecutionResult? confirmed,SqlScopedNumericCell basis)
+    {
+        if(next.Adapter is not SqlEstimateIdentityCommand t || !t.IsPlainMixedText(source) || !ReferenceEquals(t.Intent,next.Intent) ||
+            !IsConfirmedPlainRootNumber(source,earlier,confirmed,basis,next.Intent.ClientSessionId) ||
+            earlier.Intent.OperationId==next.Intent.OperationId)return false;
+        var id=t.selected[0];bool same=basis.PositionId==id;
         var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
-        bool same=q.PositionIds.Single()==id;
-        if(same && (basis is null || basis.PositionId!=id || !source.Rows[id].Catalog.Equals(basis.Identity.CatalogId) ||
-            !IsConfirmedPlainCostQuantity(source,earlier,confirmed,basis,next.Intent.ClientSessionId) ||
-            !SqlPlainPositionRead.SameIdentity(q.AdvanceOwnedLogical(next.Intent.ClientSessionId,confirmed!).Identity,basis.Identity)))return false;
-        // The text writer rechecks the full native formula map. An absent qty
-        // key stayed absent: the literal writer preserves that raw map verbatim.
-        // Identity, membership and catalog are reads of the FINISHED qty writer;
-        // text may change them only under its normal guarded native transaction.
         bool Allowed(SqlWriteScopeRequest r,SqlWriteLockMode m)=>
             r.Key==membership && r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive ||
             same && (r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive &&
@@ -62,28 +88,39 @@ internal sealed partial class SqlEstimateIdentityCommand
             (r.Mode==SqlWriteLockMode.Exclusive || m==SqlWriteLockMode.Exclusive) && !Allowed(r,m));
     }
 
-    // Only after VerifyRootTextBatch matched the persisted assignment and references
-    // in this same Snapshot. Never treat a coincidentally equal numeric cell on a
-    // renamed position as a successful quantity readback.
-    internal bool MatchesQuantityThenText(SqlWritePreparedCommand quantity,SqlWriteExecutionResult qtyResult,
+    internal static bool CanFollowConfirmedTextWithNumber(SqlWritePreparedCommand earlier,SqlWritePreparedCommand next,
+        SqlEstimateIdentityOriginal source,SqlWriteExecutionResult? confirmed,SqlScopedNumericCell basis)
+    {
+        if(!IsConfirmedPlainRootText(source,earlier,confirmed,next.Intent.ClientSessionId) ||
+            !PlainTextNumberBasis(source,next,basis) || earlier.Intent.OperationId==next.Intent.OperationId ||
+            earlier.Intent.Changes[0].Target.Id==basis.PositionId)return false; // no inferred same-row catalog rebase
+        var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
+        return !earlier.DomainScope.Requests.Any(r=>next.DomainScope.TryGetMode(r.Key,out var m) &&
+            (r.Mode==SqlWriteLockMode.Exclusive || m==SqlWriteLockMode.Exclusive) &&
+            !(r.Key==membership && r.Mode==SqlWriteLockMode.Exclusive && m==SqlWriteLockMode.Shared));
+    }
+
+    // Only after VerifyRootTextBatch matched the persisted catalog and references
+    // in the same Snapshot. Check every native row field plus the numeric receipt.
+    internal bool MatchesNumberThenText(SqlWritePreparedCommand number,SqlWriteExecutionResult numberResult,
         SqlScopedNumericCell prior,SqlWritePreparedCommand text,SqlWriteExecutionResult textResult,
         SqlEstimateIdentityOriginal observed,SqlScopedNumericCell current,Guid session)
     {
-        if(!ReferenceEquals(this,text.Adapter) || current.Field!=SqlPositionNumericField.Quantity ||
+        if(!ReferenceEquals(this,text.Adapter) || current.Field!=prior.Field ||
             selected is not [var id] || current.PositionId!=id || prior.PositionId!=id ||
             !SqlWriteReceipt.IsConfirmed(session,Intent,textResult) || textResult.Receipt!.GeneratedIdentity is not {} payload ||
-            !CanFollowConfirmedCostQuantityWithText(quantity,text,original,qtyResult,prior) ||
+            !CanFollowConfirmedNumberWithText(number,text,original,numberResult,prior) ||
             observed.Owner!=original.Owner || observed.Nonce!=original.Nonce || !observed.EstimateCells ||
             !observed.Rows.TryGetValue(id,out var native) || observed.HasChildren(id) ||
             !SqlPlainPositionRead.SameIdentityOwner(prior.Identity,current.Identity) ||
-            !current.Value.Equals(qtyResult.Receipt!.Changes[1].After) || current.FormulaEvidence.Value is not null ||
+            !current.Value.Equals(numberResult.Receipt!.Changes[1].After) || current.FormulaEvidence.Value is not null ||
             !current.Identity.Name.Equals(native.Name) || !current.Identity.Unit.Equals(native.Unit) ||
             !current.Identity.CatalogId.Equals(native.Catalog))return false;
         try
         {
             var catalog=DecodeProof(payload,new(Intent))[id];
             return original.Rows[id].Catalog.MatchesNative(catalog.Before) && native.Catalog.MatchesNative(catalog.After) &&
-                native==(after[id] with {Quantity=current.Value,Catalog=native.Catalog});
+                native==(after[id] with {Quantity=prior.Field==SqlPositionNumericField.Quantity?current.Value:after[id].Quantity,Catalog=native.Catalog});
         }
         catch(System.IO.InvalidDataException){return false;}
     }
