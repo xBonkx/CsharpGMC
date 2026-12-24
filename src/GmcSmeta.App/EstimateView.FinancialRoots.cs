@@ -52,6 +52,7 @@ public partial class EstimateView
     private bool FinancialRootAvailable(long id,string mode,ScopedFinancialBasis basis,string field) =>
         _visibleEstimateMode==mode && FinancialRootBasisCurrent(basis,mode) &&
         (_financialRootPassive is null || CrossFinancialRootTargetAvailable(basis,id,field)) &&
+        (_scopedCellBurst is not {} mixed || !HasFinancialRootNotes(mixed) || mixed.CompanyRows!.Count-mixed.LastFinancialReservation!.Count==mixed.FinancialNoteReservations?.Count) &&
         // An older non-FIFO worker may be preparing before it increments its
         // pending SQL count; never reserve ahead of that unadmitted operation.
         (_scopedCellBurst is not null || !_scopedWritePending && _scopedConfirmedReadback is null) &&
@@ -124,6 +125,28 @@ public partial class EstimateView
                 double raw when double.IsFinite(raw) && raw>=0 && raw<=(double)NumberText.MaxNumber => Money.FromDouble(raw)==shown,
                 _=>false
             });
+    }
+
+    private static int FinancialRootSlotCount(ScopedCellBurst burst)=>
+        (burst.FinancialReservations?.Count??0)+(burst.CompanyRows?.Count??0)-(burst.LastFinancialReservation?.Count??0);
+    private static bool HasFinancialRootNotes(ScopedCellBurst burst)=>burst.CompanyRows is {} rows &&
+        burst.LastFinancialReservation is {} latest && rows.Count!=latest.Count;
+
+    private bool FinancialRootNoteEditorReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlNoteWriteBaseline? note)
+    {
+        basis=_scopedEstimateFinancial;note=null;
+        return basis is not null && _visibleEstimateMode=="estimate" && FinancialRootBasisCurrent(basis,"estimate") &&
+            _financialRootPassive is null && (_scopedCellBurst is not {} held || held.CostTabOwner is null &&
+                held.CompanyRows?.Contains(row.Id)!=true && held.FinancialReservations?.Count==held.LastFinancialReservation?.Count &&
+                held.FinancialReservations?.Count==held.Accepted.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)) &&
+            !row.IsSystem && !row.IsGroup && !row.IsVirtual && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&
+            RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(displayed,row) && EstimateTablePanel.IsVisible &&
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true && _scopedCells?.Notes.TryGetValue(row.Id,out note)==true &&
+            basis.FinancialRoots!.MatchesNoteNative(basis.Original,row.Id,note) && row.Source.Note==(note.OriginalNote.Value as string??"") &&
+            _scopedEstimateIdentity is {} identity && identity.Rows.TryGetValue(row.Id,out var native) && native.Catalog.Equals(note.CatalogId) &&
+            native.Name.Equals(note.Name) && native.Unit.Equals(note.Unit) && CompanyRowAvailable(row.Id,"estimate",addressed:false,financialRoot:basis) &&
+            EstimateEditorPolicy.CellAllowed("note",row.IsVirtual,row.IsSystem,row.IsSub,row.IsGroup,row.IsAreaSummary,false,
+                _estimate!.SmrMode=="pos",_estimate.BasisAllowed,_serverConflict,0);
     }
 
     // One immutable, display-only calculation for the first ordinary KP
@@ -232,7 +255,7 @@ public partial class EstimateView
     private bool PassiveFinancialWriterCurrent(ScopedCellBurst burst) =>
         _isKp && burst is {FinancialRootBasis:{ } parent,CostTabOwner:null,AddressedPurchaseLane:false,
             LinkedPriceSeries:null,Arrival:null,PurchasePair:null,
-            FinancialReservations:{Count:>0},CompanyRows:{Count:>0}} &&
+            FinancialReservations:{Count:>0},CompanyRows:{Count:>0}} && !HasFinancialRootNotes(burst) &&
         (burst.SupersededOwnRead is null || _financialRootPassive is {Active:true} cross &&
             ReferenceEquals(cross.Burst,burst) && InputVisitCurrent(burst.SupersededOwnRead)) &&
         FinancialRootBasisCurrent(parent,"estimate") && burst.FinancialRootOriginRows is not null &&
@@ -436,8 +459,8 @@ public partial class EstimateView
     }
 
     private static bool FinancialRootReservationSlot(ScopedCellBurst burst,long id) =>
-        burst.CompanyRows is {} rows && burst.FinancialReservations is {Count:<SqlWriteQueueMode.MaxPendingCommands} &&
-        burst.LastFinancialReservation is {} latest && rows.Contains(id)==latest.ContainsKey(id);
+        burst.CompanyRows is {} rows && burst.FinancialReservations is not null && FinancialRootSlotCount(burst)<SqlWriteQueueMode.MaxPendingCommands &&
+        burst.LastFinancialReservation is {} latest && rows.Contains(id)==latest.ContainsKey(id) && (!HasFinancialRootNotes(burst) || !rows.Contains(id));
 
     private bool TryFinancialRootLatest(ScopedFinancialBasis basis,long id,out FinancialReservation? latest)
     {
@@ -542,23 +565,29 @@ public partial class EstimateView
             !FinancialRootWriterBasisCurrent(burst) || burst.Arrival is not null ||
             !burst.Preparation.IsCompletedSuccessfully || burst.CompanyRows is not {} ids || burst.Pending.Count!=0 ||
             burst.FinancialReservations is not {} reservations || burst.LastFinancialReservation is not {} latest ||
-            reservations.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || reservations.Count!=burst.Accepted.Count ||
-            burst.Next!=reservations.Count || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
-            !ids.SetEquals(latest.Keys) || !ids.SetEquals(burst.Accepted.Select(a=>a.Id)))return false;
+            FinancialRootSlotCount(burst) is <1 or >SqlWriteQueueMode.MaxPendingCommands || FinancialRootSlotCount(burst)!=burst.Accepted.Count ||
+            burst.Next!=burst.Accepted.Count || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
+            latest.Keys.Any(id=>!ids.Contains(id)) || !ids.SetEquals(burst.Accepted.Select(a=>a.Id)))return false;
 
         // RecordScopedFinancialHistory indexes only the FIRST target of each
         // receipt. Same-root formula witnesses can replace that slot. Prove
         // every ordered own completion then match only the terminal index.
         var terminal=new Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();
-        for(int i=0;i<reservations.Count;i++)
+        int ordinal=0;
+        foreach(var a in burst.Accepted)
         {
-            var a=burst.Accepted[i];
-            if(a.Command.Adapter is not SqlFinancialGraphCommand graph ||
-                !series.OwnsCommand(graph,basis.Original,a.Id,a.Field,reservations[i]) ||
-                !OwnFinancialRootReceipt(burst,a,recorded:true,out var own) ||
-                !series.OwnsReceipt(graph,own!,_scopedSession))return false;
-            terminal[own!.Changes[0].Target]=(graph,own);
+            if(!OwnFinancialRootReceipt(burst,a,recorded:true,out var own))return false;
+            if(a.Command.Adapter is SqlFinancialGraphCommand graph)
+            {
+                if(ordinal>=reservations.Count || !series.OwnsCommand(graph,basis.Original,a.Id,a.Field,reservations[ordinal++]) ||
+                    !series.OwnsReceipt(graph,own!,_scopedSession))return false;
+            }
+            else if(a.Command.Adapter is not SqlSchema32NoteCommand note || a.Field!="note" || latest.ContainsKey(a.Id) ||
+                !ReferenceEquals(burst.FinancialNoteReservations?.GetValueOrDefault(a.Id),a.Command) ||
+                series.OwnNote(basis.Original,note,own!,_scopedSession,_scopedCells?.Notes)?.Target.Id!=a.Id)return false;
+            terminal[own!.Changes[0].Target]=(a.Command.Adapter,own);
         }
+        if(ordinal!=reservations.Count || (burst.FinancialNoteReservations?.Count??0)!=ids.Count-latest.Count)return false;
         return reservations.GroupBy(r=>r.Position).All(g=>ReferenceEquals(g.Last(),latest.GetValueOrDefault(g.Key))) &&
             terminal.Count==_scopedCellReadbacks.Count && terminal.All(p=>
                 _scopedCellReadbacks.TryGetValue(p.Key,out var held) &&
@@ -577,30 +606,38 @@ public partial class EstimateView
         (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") ||
             basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty")) &&
         _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
-        lease.Count==burst.FinancialReservations!.Count && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
+        lease.Count==FinancialRootSlotCount(burst) && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
 
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next,long id,string field)
     {
         if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
             !FinancialRootWriterBasisCurrent(burst) || burst.Arrival is not null ||
             burst.CompanyRows?.Contains(id)!=true || burst.FinancialReservations is not {} reservations ||
-            reservations.Count<=burst.Accepted.Count || next.Adapter is not SqlFinancialGraphCommand command ||
-            !series.OwnsCommand(command,basis.Original,id,field,reservations[burst.Accepted.Count]) ||
-            !ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch))return false;
-        var prior=new List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>(burst.Accepted.Count);
-        for(int i=0;i<burst.Accepted.Count;i++)
+            burst.LastFinancialReservation is not {} latest || !ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch))return false;
+        var noteNext=field=="note";
+        if(noteNext && (next.Adapter is not SqlSchema32NoteCommand note || !ReferenceEquals(next.Intent,note.Intent) ||
+            latest.ContainsKey(id) || !ReferenceEquals(burst.FinancialNoteReservations?.GetValueOrDefault(id),next) || series.NoteTarget(basis.Original,note,_scopedCells?.Notes)!=id))return false;
+        var prior=new List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>(reservations.Count);
+        int ordinal=0;
+        foreach(var a in burst.Accepted)
         {
-            var a=burst.Accepted[i];
-            if(a.Command.Intent.OperationId==next.Intent.OperationId || a.Command.Adapter is not SqlFinancialGraphCommand previous ||
-                !series.OwnsCommand(previous,basis.Original,a.Id,a.Field,reservations[i]) ||
-                !OwnFinancialRootReceipt(burst,a,recorded:false,out var receipt) ||
-                !series.OwnsReceipt(previous,receipt!,_scopedSession) ||
+            if(a.Command.Intent.OperationId==next.Intent.OperationId || !OwnFinancialRootReceipt(burst,a,recorded:false,out var receipt) ||
                 a.Id!=id && a.Command.DomainScope.ConflictsWith(next.DomainScope))return false;
-            prior.Add((previous,receipt!));
+            if(a.Command.Adapter is SqlFinancialGraphCommand previous)
+            {
+                if(noteNext && a.Id==id || ordinal>=reservations.Count || !series.OwnsCommand(previous,basis.Original,a.Id,a.Field,reservations[ordinal++]) ||
+                    !series.OwnsReceipt(previous,receipt!,_scopedSession))return false;
+                prior.Add((previous,receipt!));
+            }
+            else if(a.Id==id || a.Command.Adapter is not SqlSchema32NoteCommand priorNote || a.Field!="note" ||
+                latest.ContainsKey(a.Id) || !ReferenceEquals(burst.FinancialNoteReservations?.GetValueOrDefault(a.Id),a.Command) ||
+                series.OwnNote(basis.Original,priorNote,receipt!,_scopedSession,_scopedCells?.Notes)?.Target.Id!=a.Id)return false;
         }
+        if(!noteNext && (ordinal>=reservations.Count || next.Adapter is not SqlFinancialGraphCommand command ||
+            !series.OwnsCommand(command,basis.Original,id,field,reservations[ordinal]) ||
+            !series.FollowsConfirmedPrefix(command,prior,_scopedSession)))return false;
         // Overlap of this same physical root is serialized by the actual
         // confirmed chain; no different-root scope conflict is waived.
-        if(prior.Count!=0 && !series.FollowsConfirmedPrefix(command,prior,_scopedSession))return false;
         return burst.SupersededOwnRead is not {} lease ||
             InputVisitCurrent(lease) && lease.Count>0 && burst.Accepted.Count>=lease.Count &&
             burst.Accepted.Take(lease.Count).All(a=>OwnFinancialRootReceipt(burst,a,recorded:true,out _));
@@ -609,7 +646,7 @@ public partial class EstimateView
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next)
     {
         var roots=next.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
-            c.Target.Field is "price" or "purchase_price" or "qty").ToArray();
+            c.Target.Field is "price" or "purchase_price" or "qty" or "note").ToArray();
         return roots is [var root] && CanAppendFinancialRootInputs(burst,next,root.Target.Id,root.Target.Field);
     }
 }

@@ -1103,3 +1103,5 @@
 - 01.3/01.5 Protected formula ACK independent next root · [№A1424](S1_ACCEPT_A1000.md#s01-accept-a1424)
 
 - 01.3/01.5 Ordinary independent mixed multi-root pre-ACK FIFO · [№A1425](S1_ACCEPT_A1000.md#s01-accept-a1425)
+
+- 01.3/01.4/01.5 Company КП distinct financial + note mixed series · [№A1426](S1_ACCEPT_A1000.md#s01-accept-a1426)

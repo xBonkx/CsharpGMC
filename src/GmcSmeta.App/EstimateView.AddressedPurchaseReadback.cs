@@ -116,7 +116,7 @@ public partial class EstimateView
         CellReadback sparse,SqlEstimateIdentityOriginal identity,ScopedFinancialBasis prior,DocRow metadata,
         SqlWriteFeedCursor cursor,SqlFinancialGraphOriginal terminal,IReadOnlyDictionary<long,SqlWriteAppliedChange> values,
         IReadOnlySet<Guid> operations,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? noteValues,
-        Func<EstimateRow,SqlEstimateIdentityOriginal.Row,bool> matchesDisplay,CancellationToken token,bool allowSummaryAreaPurchase=false)
+        Func<EstimateRow,SqlEstimateIdentityOriginal.Row,bool> matchesDisplay,CancellationToken token,bool allowSummaryAreaPurchase=false,Func<long,SqlNoteWriteBaseline,bool>? noteNative=null)
     {
         var document=sparse.Document;var contract=document.ContractId;
         var rows=document.Rows.ToArray();
@@ -168,7 +168,8 @@ public partial class EstimateView
                     native.System!=old.SystemId || SqlEstimateIdentityOriginal.Summary(native) ||
                     !sparse.Cells.Notes.TryGetValue(old.Id,out var original) ||
                     old.Note!=(original.OriginalNote.Value as string??"") ||
-                    !AddressedNoteNative(prior,old.Id,original) || !AddressedNoteNative(prior,old.Id,note))
+                    !(noteNative?.Invoke(old.Id,original)??AddressedNoteNative(prior,old.Id,original)) ||
+                    !(noteNative?.Invoke(old.Id,note)??AddressedNoteNative(prior,old.Id,note)))
                     { StartupTrace.Mark("addressed_purchase_sparse_note_refused"); return null; }
                 rows[i]=positions[p]=old with {Note=note.OriginalNote.Value as string??""};
                 (notes??=new(sparse.Cells.Notes))[old.Id]=note;

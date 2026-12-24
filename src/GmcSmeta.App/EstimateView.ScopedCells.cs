@@ -127,6 +127,9 @@ public partial class EstimateView
         // Preparation preserves physical Enter order; Accepted owns actual SQL.
         internal List<FinancialReservation>? FinancialReservations;
         internal Dictionary<long,FinancialReservation>? LastFinancialReservation;
+        // Exact prepared non-money originals occupying slots of the same
+        // CompanyRows/Preparation FIFO; never a separate execution queue.
+        internal Dictionary<long,SqlWritePreparedCommand>? FinancialNoteReservations;
         internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -1529,7 +1532,7 @@ public partial class EstimateView
                     {
                         // A successor may already own the same key before its
                         // command is prepared. Only the last reserved key settles it.
-                        if(!reservations.Skip(burst.Next).Any(a=>a.Position==item.Id && a.Field==item.Field))
+                        if(!reservations.Skip(burst.Accepted.Take(burst.Next).Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)).Any(a=>a.Position==item.Id && a.Field==item.Field))
                             burst.Pending.Remove((item.Id,item.Field));
                     }
                     else if (item.NumericSuccessor?.Field != item.Field && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
@@ -2057,7 +2060,7 @@ public partial class EstimateView
     {
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
-        if (FinancialRootEditorReady(row,field,out _)) return true;
+        if (FinancialRootEditorReady(row,field,out _) || field=="note" && FinancialRootNoteEditorReady(row,out _,out _)) return true;
         if (_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
         if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
@@ -2222,6 +2225,16 @@ public partial class EstimateView
         if(field is ("price" or "purchase_price" or "qty") &&
             TrySubmitFinancialRoot(row,field,input,() => ownerBeforeAdmission?.Invoke()!=false &&
                 financialEditorCurrent?.Invoke()!=false,out var rootAccepted)) return rootAccepted;
+        if(field=="note" && FinancialRootNoteEditorReady(row,out var rootNoteBasis,out var rootNote))
+        {
+            if(ownerBeforeAdmission?.Invoke()==false)return false;
+            try
+            {
+                if(rootNote!.DesiredFromInput(input).Equals(rootNote.OriginalNote))return true;
+                return QueueCompanyRow(row,row.Id,row.Source.Name,input,rootNoteBasis,null,addressedNote:rootNote,financialField:"note");
+            }
+            catch(Exception ex){SetStatus(ex.Message,true);return false;}
+        }
         if(_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
         if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;

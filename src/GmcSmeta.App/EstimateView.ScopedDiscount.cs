@@ -809,7 +809,8 @@ public partial class EstimateView
                 {
                     if(financialRootRead is {} exact && identityBurstProof?.SetEquals(exact.Operations)==true &&
                         displayedFinancial?.FinancialRoots is {} retained)
-                        financialBasis=financialBasis with {FinancialRoots=retained.AdvanceOwn(financialBasis.Original,exact.Writes,exact.Operands,literalSession)};
+                        financialBasis=financialBasis with {FinancialRoots=exact.Writes.Length==0 && ReferenceEquals(financialBasis.Original,displayedFinancial.Original)?retained:
+                            retained.AdvanceOwn(financialBasis.Original,exact.Writes,exact.Operands,literalSession)};
                 }
                 else
                     financialBasis=financialBasis with {FinancialRoots=SqlFinancialGraphCommand.FinancialRootSeries.CaptureNative(conn,tx,financialBasis.Original,ct)};
@@ -824,11 +825,16 @@ public partial class EstimateView
             {
                 if(identityBurstProof is null && sparse is {FinancialRootOriginal:{} firstRoot} fullRead &&
                     checkpoint.Window is {} fullWindow && enabled.SetEquals(probeKinds!) &&
-                    fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand) &&
                     MatchesFinancialRootTerminalReceipts(fullRead.Writes,companyGraphs))
                 {
-                    identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,
-                        fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot);
+                    if(fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand))
+                        identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,
+                            fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot);
+                    else if(displayedFinancial is {FinancialRoots:{} noteSeries} held && ReferenceEquals(held.Original,firstRoot) && cells is not null &&
+                        SqlFinancialGraphCommand.CaptureFinancialRootNotes(firstRoot,noteSeries,fullRead.Writes,fullRead.Cells.Notes,literalSession,out var numbers) is {} noteWrites &&
+                        SqlFinancialGraphCommand.MatchesFinancialRootNotes(firstRoot,noteSeries,noteWrites,cells.Notes))
+                        identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,numbers,literalSession,ct,firstRoot,
+                            fullRead.Writes.Select(w=>w.Receipt).ToArray(),noteWrites.Keys.ToHashSet());
                     if(identityBurstProof is not null)StartupTrace.Mark("estimate_scoped_financial_root_series_full_exact");
                 }
                 if(pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} rootHistory} ownRoot &&

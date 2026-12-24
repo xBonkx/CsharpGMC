@@ -59,7 +59,7 @@ public partial class EstimateView
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> terminal)
     {
         if(writes.Count==0 || writes.Any(w=>w.Receipt.Changes.Count==0))return false;
-        var expected=writes.GroupBy(w=>w.Receipt.Changes[0].Target).ToDictionary(g=>g.Key,g=>g.Last());
+        var expected=writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).GroupBy(w=>w.Receipt.Changes[0].Target).ToDictionary(g=>g.Key,g=>g.Last());
         return expected.Count==terminal.Count && terminal.All(w=>w.Receipt.Changes.Count>0 &&
             expected.TryGetValue(w.Receipt.Changes[0].Target,out var held) &&
             ReferenceEquals(held.Adapter,w.Command) && ReferenceEquals(held.Receipt,w.Receipt));
@@ -71,17 +71,20 @@ public partial class EstimateView
     private static IReadOnlySet<Guid>? ConfirmFinancialRootFullRead(SqlConnection conn,SqlTransaction tx,string nonce,
         ScopedFinancialBasis current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
-        Guid session,CancellationToken token,SqlFinancialGraphOriginal? forwardBasis=null)
+        Guid session,CancellationToken token,SqlFinancialGraphOriginal? forwardBasis=null,
+        IReadOnlyList<SqlWriteReceipt>? verifiedWindow=null,IReadOnlySet<long>? noteRoots=null)
     {
-        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty ||
+        var receiptWindow=verifiedWindow??writes.Select(w=>w.Receipt).ToArray();
+        if(receiptWindow.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || writes.Count==0 && verifiedWindow is null || session==Guid.Empty ||
             current.Original.FixtureNonce!=nonce || current.Cursor.IsPartial ||
             !current.Cursor.IsCompletedContinuationOf(floor) ||
             page.Cursor.Version!=current.Cursor.Version || !page.Cursor.IsCompletedContinuationOf(current.Cursor) ||
             !page.HasValidContinuationFrom(floor) || page.MoreInWindow || page.HasSilentJournalEntries ||
             current.Cursor.ProtocolEpoch!=current.Original.Identity.ProtocolEpoch ||
             forwardBasis is not null && (forwardBasis.Identity!=current.Original.Identity ||
-                forwardBasis.FixtureNonce!=nonce || !ReferenceEquals(writes[0].Command.Original.Graph,forwardBasis.Graph)))return null;
-        if(CaptureFinancialRootEffects(writes,session,token) is not {} effects)return null;
+                forwardBasis.FixtureNonce!=nonce || writes.Count!=0 && !ReferenceEquals(writes[0].Command.Original.Graph,forwardBasis.Graph)))return null;
+        var effects=writes.Count==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(writes,session,token);
+        if(effects is null)return null;
         var graph=forwardBasis?.Graph;
         foreach(var (command,_) in writes)
         {
@@ -91,16 +94,17 @@ public partial class EstimateView
                 graph is not null && !ReferenceEquals(command.Original.Graph,graph))return null;
             graph=command.ExpectedGraph;
         }
-        var values=effects.Values;var operations=effects.Operations;var ids=effects.Last.Keys;
+        var values=effects.Values;var operations=receiptWindow.Select(w=>w.OperationId).ToHashSet();var ids=effects.Last.Keys;
+        if(operations.Count!=receiptWindow.Count)return null;
 
         // Prefer the existing strict proof. A guarded complete mixed window
         // is allowed only for acknowledgement on the FULL native read. Check
         // actual own receipt order, fingerprints, targets and disjointness.
         var qtyMaps=values.Values.Where(v=>v.Target.Field=="qty")
             .Select(v=>new SqlWriteTarget(SqlWriteEntity.Position,v.Target.Id,"formulas")).ToHashSet();
-        if(!page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,ownedQtyMaps:qtyMaps))
+        if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps))
         {
-            if(page.Notifications.Count<=writes.Count)return null;
+            if(page.Notifications.Count<=receiptWindow.Count)return null;
             int own=0;long previous=floor.Version;
             var seen=new HashSet<Guid>();
             foreach(var change in page.Notifications)
@@ -111,21 +115,22 @@ public partial class EstimateView
                 previous=change.CommitVersion;
                 if(change.ClientSessionId==session)
                 {
-                    if(own>=writes.Count)return null;
-                    var receipt=writes[own++].Receipt;
+                    if(own>=receiptWindow.Count)return null;
+                    var receipt=receiptWindow[own++];
                     if(change.OperationId!=receipt.OperationId || change.RequestFingerprint!=receipt.RequestFingerprint ||
                         !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(change.Targets))return null;
                 }
                 else if(operations.Contains(change.OperationId) || change.ClientSessionId==Guid.Empty || change.Targets.Count==0 ||
-                    change.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position || effects.Last.ContainsKey(t.Id) ||
+                    change.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position || effects.Last.ContainsKey(t.Id) || noteRoots?.Contains(t.Id)==true ||
                         t.Field is not ("price" or "purchase_price" or "qty" or "work_price" or "note")))
                     return null;
             }
-            if(own!=writes.Count)return null;
+            if(own!=receiptWindow.Count)return null;
         }
 
         try
         {
+            if(ids.Count==0)return operations; // every note was already verified in this full native Snapshot
             // The full read's optional root candidate capture carried exact
             // native operands in this same Snapshot. Reuse those operands
             // when complete; otherwise read just the affected roots together.
@@ -160,11 +165,12 @@ public partial class EstimateView
     private sealed record OwnFinancialRootRead(ScopedFinancialBasis Financial,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,
         FinancialRootEffects Effects,
-        (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] Writes)
+        (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] Writes,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? Notes=null,
+        IReadOnlySet<Guid>? AllOperations=null)
     {
         internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> Values=>Effects.Values;
         internal IReadOnlyDictionary<long,SqlWriteAppliedChange> FormulaMaps=>Effects.FormulaMaps;
-        internal IReadOnlySet<Guid> Operations=>Effects.Operations;
+        internal IReadOnlySet<Guid> Operations=>AllOperations??Effects.Operations;
     }
 
     private static OwnFinancialRootRead? ReadOwnFinancialRootReadback(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
@@ -174,14 +180,15 @@ public partial class EstimateView
         if(prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
             !cursor.IsCompletedContinuationOf(floor) ||
             sparse is not {FinancialRootOriginal:{} first,Journal:null,Expense:null,HeaderOriginal:null,MixedTotals:null,LinkedPriceSeries:null} ||
-            sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || sparse.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand) ||
+            sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || sparse.Writes.Any(w=>w.Adapter is not (SqlFinancialGraphCommand or SqlSchema32NoteCommand)) ||
             prior.Original is not {EstimateCells:true,SummaryLink:null} displayed ||
             displayed.Identity!=first.Identity || displayed.FixtureNonce!=nonce || first.FixtureNonce!=nonce ||
             displayed.Identity.ContractId!=contract || sparse.Document.ContractId!=contract || sparse.Document.Locked ||
             sparse.Document.MoneyFromStages || sparse.Document.SmrMode is not ("sum" or "pos" or "percent")) return null;
-        var writes=sparse.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
-        if(!ReferenceEquals(writes[0].Item1.Original.Graph,first.Graph))return null;
-        if(CaptureFinancialRootEffects(writes,session,token) is not {} effects)return null;
+        var writes=sparse.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
+        if(writes.Length!=0 && !ReferenceEquals(writes[0].Item1.Original.Graph,first.Graph))return null;
+        var effects=writes.Length==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(writes,session,token);
+        if(effects is null)return null;
         try
         {
             // Complete native plan/fact operands for ALL changed roots, never
@@ -189,8 +196,14 @@ public partial class EstimateView
             // current root range/terms proof with the entire ordered receipt window.
             // The shared core proof owns the complete typed window, including
             // the guarded qty raw-formula target (not the older scalar mask).
-            var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,effects.Last.Keys.ToArray(),
+            var operands=effects.Last.Count==0?new Dictionary<long,SqlMaterialMarkupOriginal>():SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,effects.Last.Keys.ToArray(),
                 snapshotRead:true,token:token,includeQuantity:true).ToDictionary(o=>o.PositionId);
+            if(writes.Length!=sparse.Writes.Length)
+            {
+                if(prior.FinancialRoots is not {} series || SqlFinancialGraphCommand.ReadOwnFinancialRootMixedSeries(conn,tx,displayed,series,
+                    sparse.Writes,operands,sparse.Cells.Notes,session,floor,page,cursor,token) is not {} mixed)return null;
+                return new(new(cursor,mixed.Original),operands,effects,writes,mixed.Notes,mixed.Operations);
+            }
             var financial=SqlFinancialGraphCommand.ReadOwnFinancialRootSeries(conn,tx,displayed,writes,operands,
                 session,floor,page,cursor,token);
             if(financial is null)return null;
@@ -369,12 +382,14 @@ public partial class EstimateView
             // addressed linked purchase. No totals or whole graph SQL here.
             if(verified.Values.Values.All(v=>v.Target.Field=="purchase_price"))
                 return ProjectOwnPurchaseReadback(sparse,identity,prior,metadata,cursor,verified.Financial.Original,
-                    verified.Values.Values.ToDictionary(v=>v.Target.Id),verified.Operations,null,MatchesRow,token);
+                    verified.Values.Values.ToDictionary(v=>v.Target.Id),verified.Operations,verified.Notes,MatchesRow,token,
+                    noteNative:verified.Notes is null?null:(id,note)=>prior.FinancialRoots?.MatchesNoteNative(prior.Original,id,note)==true);
 
             // Sale prices and quantity affect client sums and system headers. Use the
             // existing canonical sparse row/totals reader once for the WHOLE
             // affected set; do not calculate percentages or rounding here.
-            var ids=verified.Effects.Last.Keys.ToArray();
+            var numericIds=verified.Effects.Last.Keys.ToArray();
+            var ids=numericIds.Concat(verified.Notes?.Keys??Enumerable.Empty<long>()).ToArray();
             var nativeRows=new Dictionary<long,(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Sale)>(ids.Length);
             var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,
                 identityReady:(row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
@@ -386,7 +401,7 @@ public partial class EstimateView
             // material operand batch; no inferred JSON or per-row clone.
             var formulaMaps=verified.FormulaMaps;
             var quantities=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange Quantity,SqlWriteAppliedChange Formulas)>();
-            foreach(var id in ids)
+            foreach(var id in numericIds)
             {
                 token.ThrowIfCancellationRequested();
                 if(!nativeRows.TryGetValue(id,out var native) ||
@@ -425,7 +440,7 @@ public partial class EstimateView
                     return null;
                 count++;
             }
-            if(count!=ids.Length)return null;
+            if(count!=numericIds.Length)return null;
             // Do not retain any stale numeric original if another admitted
             // editing route also reads this native column.
             Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
@@ -447,8 +462,22 @@ public partial class EstimateView
                     cell.Field!=field || !cell.FormulaEvidence.Equals(priorToken) || !cell.Value.Equals(value.Before))return null;
                 (numbers??=new(sparse.Cells.Numbers))[(id,value.Target.Field)]=new(cell.Identity,cell.Field,value.After,nextToken);
             }
+            Dictionary<long,SqlNoteWriteBaseline>? notes=null;
+            if(verified.Notes is {} changedNotes)
+            {
+                var beforeRows=document.PositionsInOrder.Where(r=>changedNotes.ContainsKey(r.Id)).ToDictionary(r=>(long)r.Id);
+                var afterRows=projected.PositionsInOrder.Where(r=>changedNotes.ContainsKey(r.Id)).ToDictionary(r=>(long)r.Id);
+                foreach(var (id,note) in changedNotes)
+                {
+                    if(!nativeRows.TryGetValue(id,out var native) || !identity.Rows.TryGetValue(id,out var old) || native.Row!=old ||
+                        !sparse.Cells.Notes.TryGetValue(id,out var original) || !beforeRows.TryGetValue(id,out var before) ||
+                        !afterRows.TryGetValue(id,out var after) || before.Note!=(original.OriginalNote.Value as string??"") ||
+                        after.Note!=(note.OriginalNote.Value as string??"") || prior.FinancialRoots?.MatchesNoteNative(prior.Original,id,note)!=true)return null;
+                    (notes??=new(sparse.Cells.Notes))[id]=note;
+                }
+            }
             return (new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),
-                numbers is null?sparse.Cells:sparse.Cells with {Numbers=numbers});
+                numbers is null && notes is null?sparse.Cells:sparse.Cells with {Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes});
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
         {return null;}
