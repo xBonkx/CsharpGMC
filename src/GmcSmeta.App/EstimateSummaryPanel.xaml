@@ -167,7 +167,7 @@
          редактируются цены за ед./наименование/ед./кол-во, суммы считаются -->
     <local:SummaryTableFrame Grid.Row="2" CornerRadius="9" BorderThickness="1" BorderBrush="#DAE3EF" Background="White">
         <Grid ClipToBounds="True">
-        <DataGrid local:TableColumnMenu.Key="estimate-summary" x:Name="SummaryGrid" AutoGenerateColumns="False" IsReadOnly="False"
+        <DataGrid local:TableColumnMenu.Key="estimate-summary" x:Name="SummaryGrid" Style="{StaticResource EstimateViewportDataGrid}" AutoGenerateColumns="False" IsReadOnly="False"
               local:AdaptiveGridRowHeight.Enabled="True" local:AdaptiveGridRowHeight.AutoForWrappedValues="True" ColumnHeaderHeight="78" MinHeight="120"
               EnableRowVirtualization="True" EnableColumnVirtualization="True"
               VirtualizingPanel.VirtualizationMode="Recycling"
