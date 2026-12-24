@@ -276,36 +276,41 @@ internal sealed class SqlSectionOrderOriginal
     private const string OwnedStructureGraphBeforeAct =
         OwnedStructureGraphBeforeForeignAct + " AND (a.contract_id<>c.id";
 
+    // Check distinct sources of a structural violation in separate anti-joins.
+    // SQL can then start at an actual link or act line instead of probing
+    // the same relations once per owned position or section.
     private const string OwnedStructureGraphBeforeForeignAct = """
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
               LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
               LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
-              WHERE sy.contract_id=c.id AND (
-                (sy.stage_sys_src IS NOT NULL AND (c.stage_of IS NULL OR src.id IS NULL
+              WHERE sy.contract_id=c.id AND sy.stage_sys_src IS NOT NULL AND (c.stage_of IS NULL OR src.id IS NULL
                     OR src.contract_id<>r.id OR src.stage_sys_src IS NOT NULL
                     OR (sy.parent_id IS NULL AND src.parent_id IS NOT NULL)
                     OR (sy.parent_id IS NOT NULL AND (parent.id IS NULL OR parent.contract_id<>c.id
                         OR parent.stage_sys_src IS NULL OR src.parent_id IS NULL OR parent.stage_sys_src<>src.parent_id))))
-                OR EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id AND child.contract_id<>c.id)
-                OR EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.contracts d ON d.id=linked.contract_id
-                    WHERE linked.stage_sys_src=sy.id AND (d.stage_of IS NULL OR d.stage_of<>c.id))))
+          AND NOT EXISTS(SELECT 1 FROM dbo.systems child JOIN dbo.systems sy ON sy.id=child.parent_id
+              WHERE sy.contract_id=c.id AND child.contract_id<>c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.systems sy ON sy.id=linked.stage_sys_src
+              JOIN dbo.contracts d ON d.id=linked.contract_id
+              WHERE sy.contract_id=c.id AND (d.stage_of IS NULL OR d.stage_of<>c.id))
           AND NOT EXISTS(SELECT stage_sys_src FROM dbo.systems WHERE contract_id=c.id AND stage_sys_src IS NOT NULL
               GROUP BY stage_sys_src HAVING COUNT(*)>1)
           AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
               LEFT JOIN dbo.positions src ON src.id=p.stage_src
               LEFT JOIN dbo.systems srcsys ON srcsys.id=src.system_id
-              WHERE sy.contract_id=c.id AND (
-                (p.stage_src IS NOT NULL AND (c.stage_of IS NULL OR src.id IS NULL OR srcsys.id IS NULL
+              WHERE sy.contract_id=c.id AND p.stage_src IS NOT NULL AND (c.stage_of IS NULL OR src.id IS NULL OR srcsys.id IS NULL
                     OR srcsys.contract_id<>r.id OR sy.stage_sys_src IS NULL OR src.system_id<>sy.stage_sys_src))
-                OR EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
-                    JOIN dbo.contracts d ON d.id=dest.contract_id WHERE linked.stage_src=p.id
-                    AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))
-                OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
-                    WHERE al.position_id=p.id
+          AND NOT EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.positions p ON p.id=linked.stage_src
+              JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.systems dest ON dest.id=linked.system_id
+              JOIN dbo.contracts d ON d.id=dest.contract_id WHERE sy.contract_id=c.id AND linked.stage_src IS NOT NULL
+                AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+              JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+              WHERE sy.contract_id=c.id
         """;
 
     private const string OwnedStructureGraphAfterAct = """
-        ))))
+        ))
           -- Stage acts print their own sections, never the source KP's names
           -- or order. Admit local lines, but reject cross-owner references
           -- in either direction throughout the affected parent/stage group.
@@ -335,7 +340,7 @@ internal sealed class SqlSectionOrderOriginal
     // direct stage_of counterpart. Both contracts are already validated by
     // OwnedIdentityFrom; the bounded foreign proof keeps these rows native.
     private const string IndependentExtraDeleteStructureGraph = """
-        )))
+        )
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
               JOIN dbo.contracts owner ON owner.id=a.contract_id
               JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id

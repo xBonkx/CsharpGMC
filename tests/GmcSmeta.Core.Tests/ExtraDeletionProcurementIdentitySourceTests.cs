@@ -83,9 +83,11 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("AND c.locked=0", extra);
         Assert.Contains("WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts", extra);
         Assert.Contains("AS has_foreign_act_lines", extra);
-        Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0)", general);
-        Assert.DoesNotContain("al.position_id=p.id AND (a.contract_id<>c.id))))", extra);
-        Assert.Contains("WHERE al.position_id=p.id AND a.contract_id<>c.id", extra);
+        Assert.Contains("p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id", general);
+        Assert.Contains("WHERE sy.contract_id=c.id AND (a.contract_id<>c.id OR a.signed<>0)", general);
+        Assert.DoesNotContain("WHERE sy.contract_id=c.id AND (a.contract_id<>c.id OR a.signed<>0)", extra);
+        Assert.Contains("p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id", extra);
+        Assert.Contains("WHERE sy.contract_id=c.id AND a.contract_id<>c.id", extra);
         Assert.Contains("c.stage_rest=0 AND o.archived=0", extra);
         Assert.Contains("r.locked=0", extra);
         // The signed-line and exact parent<->stage cross-owner exceptions are
