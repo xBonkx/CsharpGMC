@@ -19,7 +19,17 @@ internal static class RuntimeAddressedCostPurchaseChecks
     private const int Count=30;
     private const double BudgetMs=50;
     private sealed record Paint(string Price,string Cost,string Margin,string Sale);
-    private sealed record Candidate(long Id,object Row,string Input,SqlWriteChange Change,Paint Expected);
+    private sealed record Candidate(long Id,object Row,string Input,SqlWriteChange Change,Paint Expected,CostSummaryRow? SummaryPost=null);
+    private sealed record GroupPaint(string MaterialCost,string MaterialSell,string MaterialMargin,string TotalCost,string TotalSell);
+    private sealed record GroupExpectation(IReadOnlyDictionary<long,GroupPaint> Systems,GroupPaint Total,CostSummaryAmounts Amounts);
+    private static string Sum(decimal x)=>Math.Abs(x)>=0.005m?Money.Format(x):"";
+    private static GroupPaint GroupValues(decimal mc,decimal ms,decimal wc,decimal ws,decimal otherCost=0m,decimal otherSell=0m)=>
+        new(Sum(mc),Sum(ms),SummaryMoneyDisplay.Margin(mc,ms).Text,Sum(mc+wc+otherCost),Sum(ms+ws+otherSell));
+    private static GroupPaint ReadGroup(EstimateView.SummaryRow row)
+    {
+        var shown=row.ShownMoney.Value;
+        return new(shown.MCostText,shown.MSellText,shown.MatMarginText,shown.TotalCostText,shown.TotalSellText);
+    }
     private static object? Get(object o,string key)=>o.GetType().GetField(key,Members)?.GetValue(o) ??
         o.GetType().GetProperty(key,Members)?.GetValue(o);
 
@@ -44,8 +54,12 @@ internal static class RuntimeAddressedCostPurchaseChecks
             return original;
         }
 
+        bool groupOnly=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_SUMMARY_GROUP_ONLY")=="1";
+        int quota=groupOnly && Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_COUNT") is {} count
+            ? int.Parse(count,CultureInfo.InvariantCulture):Count;
+        if(quota is <1 or >Count)throw new InvalidOperationException("Group measurement count must be 1..30");
         bool failed=false;
-        foreach(var tab in new[]{"Materials","Summary"})
+        foreach(var tab in groupOnly?new[]{"Summary"}:new[]{"Materials","Summary"})
         {
             Program.PumpUntil(Idle,tab+" preceding idle");
             if(Failed()) throw new InvalidOperationException("Unresolved preceding edit; never replay: "+State());
@@ -70,6 +84,20 @@ internal static class RuntimeAddressedCostPurchaseChecks
             var candidates=new List<Candidate>();
             var seen=new HashSet<long>();
             var summaryData=Field("_costSummaryData") as CostSummaryData;
+            Dictionary<long,EstimateView.SummaryRow>? headers=null;
+            EstimateView.SummaryRow? total=null;
+            if(groupOnly)
+            {
+                if(Field("_summaryMode") as string!="kp" || Field("_summarySort") as string!="kp" ||
+                    Field("ScopedSummaryUnfiltered") is not true || Field("_summaryPublishedAmounts") is not CostSummaryAmounts.Snapshot {Exact:true} ||
+                    summaryData is null || Field("_summaryPublishedKpGroups") is null)
+                {
+                    Console.WriteLine("GROUP_UNAVAILABLE requires authoritative unfiltered KP document order, cached groups and exact decimal certificate");
+                    return 1;
+                }
+                headers=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.IsSystemHeader).ToDictionary(r=>r.SystemId);
+                total=grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsTotalRow);
+            }
             foreach(var row in grid.Items.Cast<object>())
             {
                 long id=0; CostMaterialsPosition? mp=null; CostSummaryRow? sp=null;
@@ -94,7 +122,7 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 if(!proof.TryLiteral(parent,input,out var price) || price?.Desired.Value is not double desired)
                 {Skip("literal-declined-by-native-proof");continue;}
                 var plan=Money.FromDouble(desired);
-                Paint paint;
+                Paint paint;CostSummaryRow? summaryPost=null;
                 if(mp is not null)
                 {
                     var p=mp with {Plan=plan};
@@ -108,16 +136,42 @@ internal static class RuntimeAddressedCostPurchaseChecks
                     var nativeSummary=sp!;
                     var p=SqlServerCostSummary.FinalizeRow(nativeSummary with {Plan=plan,UCost=plan,MCost=nativeSummary.ComponentCost},
                         roundClientRows:summaryData!.RoundClientRows);
-                    string Sum(decimal x)=>Math.Abs(x)>=0.005m?Money.Format(x):"";
+                    summaryPost=p;
+                    if(groupOnly && (native.Value is not double || nativeSummary.Plan is null ||
+                        !headers!.TryGetValue(nativeSummary.SystemId,out var header) || header.CostUnitRaw.Length!=0 ||
+                        !header.MemberIds.Contains(id) || CostMissingPriceIndex.FlagsOf(nativeSummary)!=CostMissingPriceIndex.FlagsOf(p) ||
+                        !ExactDecimalSum.Fits(nativeSummary.MCost) || !ExactDecimalSum.Fits(p.MCost)))
+                    {Skip("not-exact-group-literal-or-uniform-header-or-missing-change");continue;}
                     paint=new(SummaryMoneyDisplay.Unit(p.UCost,false,false,forceMissing:p.NoCost).Text,
                         Sum(p.MCost),SummaryMoneyDisplay.Margin(p.MCost,p.MSell).Text,Sum(p.MSell));
                 }
-                candidates.Add(new(id,row,input,price!,paint));
-                if(candidates.Count==Count)break;
+                candidates.Add(new(id,row,input,price!,paint,summaryPost));
+                if(candidates.Count==quota)break;
             }
-            Console.WriteLine($"CANDIDATES {tab} selected={candidates.Count}/{Count} parent_proofs={proofs.Count} skipped_before_quota="+
+            Console.WriteLine($"CANDIDATES {tab} selected={candidates.Count}/{quota} parent_proofs={proofs.Count} skipped_before_quota="+
                 string.Join(",",skips.Select(p=>$"{p.Key}:{p.Value}")));
-            if(candidates.Count!=Count) failed=true;
+            if(candidates.Count!=quota) failed=true;
+            // Prepare independent authoritative expectations before the timing
+            // loop, by calculating the full real document for each exact prefix.
+            // The product's fast delta/preview method is never the oracle.
+            var groupExpected=new Dictionary<long,GroupExpectation>();
+            if(groupOnly)
+            {
+                var original=summaryData!;
+                var rows=original.Rows.ToArray();
+                var slots=rows.Select((r,i)=>(r.Id,i)).ToDictionary(x=>x.Id,x=>x.i);
+                var touched=new HashSet<long>();
+                foreach(var c in candidates)
+                {
+                    var post=c.SummaryPost!;rows[slots[c.Id]]=post;touched.Add(post.SystemId);
+                    var amounts=CostSummaryAmounts.Calculate(original with {Rows=rows});
+                    var sums=rows.Where(r=>touched.Contains(r.SystemId)).GroupBy(r=>r.SystemId).ToDictionary(g=>g.Key,g=>
+                        GroupValues(g.Sum(r=>r.MCost),g.Sum(r=>r.MSell),g.Sum(r=>r.WCost),g.Sum(r=>r.WSell)));
+                    groupExpected.Add(c.Id,new(sums,GroupValues(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,
+                        amounts.WorkSell,amounts.OtherCost,amounts.OtherSell),amounts));
+                }
+                Console.WriteLine($"GROUP_PREFIX_ORACLE real_rows={rows.Length} exact_prefixes={groupExpected.Count}/{quota} systems={touched.Count}");
+            }
             var actual=new List<Candidate>();
             var bursts=new HashSet<object>(ReferenceEqualityComparer.Instance);
             var timings=new List<(double Enter,double Next,string Target,bool Transition)>();
@@ -145,7 +199,9 @@ internal static class RuntimeAddressedCostPurchaseChecks
                     messages.Add($"BLOCKED {tab} row={c.Id} first_attempt=true target={targetVisibility} ms={next:F1} begin_ms={beginMs:F1} addressed_editor={Field(EditorKey()) is not null} {State()}");
                     if(editor is not null || GridEditInteraction.EditingCellContent(grid) is not null)
                     {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
-                    failed=true;previousEnter=null;continue;
+                    failed=true;previousEnter=null;
+                    if(groupOnly)break; // an exact prefix, never replay a blocked input
+                    continue;
                 }
                 editor.Text=c.Input;
                 var enter=Stopwatch.StartNew();previousEnter=enter;
@@ -171,6 +227,34 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 // No dispatcher pump between Enter and this check: pending amount and margin
                 // must already have been painted by the real WPF commit handler.
                 bool exact=show==c.Expected;
+                if(groupOnly)
+                {
+                    var expectedPrefix=groupExpected[c.Id];
+                    bool groupsExact=expectedPrefix.Systems.All(p=>ReadGroup(headers![p.Key])==p.Value);
+                    bool totalExact=ReadGroup(total!)==expectedPrefix.Total;
+                    var amounts=expectedPrefix.Amounts;
+                    string Tile(string n)=>(Field(n) as TextBlock)?.Text??"<absent>";
+                    bool tilesExact=Tile("SummaryTileCostValue")==Money.Format(amounts.TotalCost) &&
+                        Tile("SummaryTileSellValue")==Money.Format(amounts.DocumentSell) &&
+                        Tile("SummaryTileMatMarginValue")==Money.Format(amounts.MaterialMargin) &&
+                        Tile("SummaryTileWorkMarginValue")==Money.Format(amounts.WorkMargin) &&
+                        Tile("SummaryTileMatValue")==Money.Format(amounts.DocumentMaterialSell) &&
+                        Tile("SummaryTileWorkValue")==Money.Format(amounts.WorkSell);
+                    // The early display key carries one exact price change. The
+                    // real command, if already available, would carry a second
+                    // unchanged formula witness. No worker/pump permitted here.
+                    bool earlyDraft=Field("_summaryMoneyDrafts") is System.Collections.IDictionary drafts &&
+                        drafts.Values.Cast<object>().Any(d=>Get(d,"Rows") is IReadOnlyDictionary<long,CostSummaryRow> images &&
+                            images.ContainsKey(c.Id) && Get(d,"Inputs") is IReadOnlyList<SqlWriteChange> changes &&
+                            changes is [var input] && input==c.Change);
+                    bool noAggregateWorker=!(Field("_summaryMoneyRequest") is GridSearchRequestSlot request && request.IsPending);
+                    bool beforePrepare=Get(burst!,"Accepted") is System.Collections.IEnumerable acceptedNow &&
+                        !acceptedNow.Cast<object>().Any(a=>Equals(Get(a,"Id"),c.Id));
+                    bool marker=earlyDraft && noAggregateWorker && beforePrepare;
+                    messages.Add($"GROUP_IMMEDIATE row={c.Id} groups={expectedPrefix.Systems.Count} group_exact={groupsExact} "+
+                        $"total_exact={totalExact} tiles_exact={tilesExact} early_draft={earlyDraft} before_prepare={beforePrepare} no_worker={noAggregateWorker}");
+                    if(!groupsExact || !totalExact || !tilesExact || !marker)failed=true;
+                }
                 timings.Add((enterMs,next,targetVisibility,transition));
                 messages.Add($"ENTER {tab} row={c.Id} first_attempt=true target={targetVisibility} enter_ms={enterMs:F1} next_ms={next:F1} begin_ms={beginMs:F1} immediate={exact} "+
                     $"shown={show} expected={c.Expected}");
@@ -194,7 +278,7 @@ internal static class RuntimeAddressedCostPurchaseChecks
             }
             var settle=Stopwatch.StartNew();
             Program.PumpUntil(Idle,tab+" SQL/readback settle");
-            Console.WriteLine($"SETTLED {tab} submitted={actual.Count}/{Count} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");
+            Console.WriteLine($"SETTLED {tab} submitted={actual.Count}/{quota} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");
             if(Failed())failed=true;
             var nativeAfter=ReadNative();
             var effects=SqlLinkedFinancialGraph.Changes(before.Graph,nativeAfter.Graph).ToDictionary(c=>c.Target);
@@ -265,7 +349,7 @@ internal static class RuntimeAddressedCostPurchaseChecks
             {
                 var next=timings.Skip(1).Select(t=>t.Next).Order().ToArray();
                 var p95=next.Length==0?double.NaN:next[(int)Math.Ceiling(next.Length*.95)-1];
-                Console.WriteLine($"RESULT {tab} confirmed={confirmed}/{Count} native_exact={graphMatch} p95_next_ms={p95:F1} "+
+                Console.WriteLine($"RESULT {tab} confirmed={confirmed}/{quota} native_exact={graphMatch} p95_next_ms={p95:F1} "+
                     $"max_next_ms={(next.Length==0?double.NaN:next[^1]):F1} max_enter_ms={timings.Max(t=>t.Enter):F1} budget_ms={BudgetMs}");
             }
             if(Failed())break; // Unknown/refused input is never automatically repeated.
