@@ -707,7 +707,7 @@ public partial class MainWindow
     {
         if (_serverConn is null || ScopedShellNonce != nonce || _sqlConnectionString != connection ||
             _startupClosed) return;
-        if (PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
+        if (!CanLeaveScopedEstimate())
             throw new InvalidOperationException("Сначала завершите текущие правки и сверку.");
         if (KpCopyUndoAffects(restored.Id))
             throw new InvalidOperationException("Сначала сверьте отмену копии КП через F5.");
