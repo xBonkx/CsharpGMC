@@ -203,50 +203,26 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     public string Name { get => _name; set => ChangeAreaInput(ref _name, value); }
     public string Unit { get => _unit; set => ChangeAreaInput(ref _unit, value); }
-    public string QtyText
+    public string QtyText { get => _qty; set => ChangeNumeric(ref _qty, value, DirtyText.Qty); }
+    public string PriceText { get => _price; set => ChangeNumeric(ref _price, value, DirtyText.Price); }
+    public string PurchaseText { get => _purchase; set => ChangeNumeric(ref _purchase, value, DirtyText.Purchase); }
+    public string WorkText { get => _work; set => ChangeNumeric(ref _work, value, DirtyText.Work); }
+
+    // Only the rejected raw field is restored; its dirty bit must be cleared
+    // before notifying amount bindings, so native precision, not rounded text,
+    // feeds the existing calculation. Other pending edit tokens are untouched.
+    internal void RestoreRejectedNumericText(string field, string input)
     {
-        get => _qty;
-        set
+        switch (field)
         {
-            if (!ChangeNumeric(ref _qty, value, DirtyText.Qty)) return;
-            OnPropertyChanged(nameof(PreviewQtyText));
-            OnPropertyChanged(nameof(DisplayAmount));
-            OnPropertyChanged(nameof(DisplayAmountText));
-            OnPropertyChanged(nameof(DisplayWorkAmount));
-            OnPropertyChanged(nameof(DisplayWorkAmountText));
-        }
-    }
-    public string PriceText
-    {
-        get => _price;
-        set
-        {
-            if (!ChangeNumeric(ref _price, value, DirtyText.Price)) return;
-            OnPropertyChanged(nameof(DisplayAmount));
-            OnPropertyChanged(nameof(DisplayAmountText));
-            OnPropertyChanged(nameof(HasNoPrice));
-            OnPropertyChanged(nameof(DisplayPriceText));
-            OnPropertyChanged(nameof(PreviewPriceText));
-        }
-    }
-    public string PurchaseText
-    {
-        get => _purchase;
-        set { if (ChangeNumeric(ref _purchase, value, DirtyText.Purchase)) OnPropertyChanged(nameof(PreviewPurchaseText)); }
-    }
-    public string WorkText
-    {
-        get => _work;
-        set
-        {
-            if (ChangeNumeric(ref _work, value, DirtyText.Work))
-            {
-                OnPropertyChanged(nameof(WorkDisplayText));
-                OnPropertyChanged(nameof(PreviewWorkText));
-                OnPropertyChanged(nameof(HasNoWorkPrice));
-                OnPropertyChanged(nameof(DisplayWorkAmount));
-                OnPropertyChanged(nameof(DisplayWorkAmountText));
-            }
+            case "price" when _price == input:
+                ChangeNumeric(ref _price, EstimateVisualPolicy.Money(Source.Price), DirtyText.Price, true, nameof(PriceText)); break;
+            case "qty" when _qty == input:
+                ChangeNumeric(ref _qty, EstimateVisualPolicy.Quantity(Source.Qty), DirtyText.Qty, true, nameof(QtyText)); break;
+            case "purchase_price" when _purchase == input:
+                ChangeNumeric(ref _purchase, EstimateVisualPolicy.Money(Source.PurchasePrice), DirtyText.Purchase, true, nameof(PurchaseText)); break;
+            case "work_price" when _work == input:
+                ChangeNumeric(ref _work, EstimateVisualPolicy.Money(Source.WorkPrice), DirtyText.Work, true, nameof(WorkText)); break;
         }
     }
     private string? _sectionDiscountNote;
@@ -587,13 +563,41 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private bool ChangeNumeric(ref string field, string? value, DirtyText flag,
+    private void ChangeNumeric(ref string field, string? value, DirtyText flag, bool authoritative = false,
         [CallerMemberName] string? property = null)
     {
         value ??= "";
-        if (field == value) return false;
-        _dirtyText |= flag;
-        return Change(ref field, value, property);
+        if (field == value && (!authoritative || (_dirtyText & flag) == 0)) return;
+        if (authoritative) _dirtyText &= ~flag;
+        else _dirtyText |= flag;
+        Change(ref field, value, property);
+        switch (flag)
+        {
+            case DirtyText.Qty:
+                OnPropertyChanged(nameof(PreviewQtyText));
+                OnPropertyChanged(nameof(DisplayAmount));
+                OnPropertyChanged(nameof(DisplayAmountText));
+                OnPropertyChanged(nameof(DisplayWorkAmount));
+                OnPropertyChanged(nameof(DisplayWorkAmountText));
+                break;
+            case DirtyText.Price:
+                OnPropertyChanged(nameof(DisplayAmount));
+                OnPropertyChanged(nameof(DisplayAmountText));
+                OnPropertyChanged(nameof(HasNoPrice));
+                OnPropertyChanged(nameof(DisplayPriceText));
+                OnPropertyChanged(nameof(PreviewPriceText));
+                break;
+            case DirtyText.Purchase:
+                OnPropertyChanged(nameof(PreviewPurchaseText));
+                break;
+            case DirtyText.Work:
+                OnPropertyChanged(nameof(WorkDisplayText));
+                OnPropertyChanged(nameof(PreviewWorkText));
+                OnPropertyChanged(nameof(HasNoWorkPrice));
+                OnPropertyChanged(nameof(DisplayWorkAmount));
+                OnPropertyChanged(nameof(DisplayWorkAmountText));
+                break;
+        }
     }
 
     private void ChangeAreaInput(ref string field, string? value,

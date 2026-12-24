@@ -35,17 +35,7 @@ public partial class EstimateView
             if (!ownerCurrent() || _serverConflict || _scopedUnresolved is not null ||
                 _scopedCellBurst is not null || !ReferenceEquals(row.Source, source) ||
                 !_rows.Contains(row) || HasActiveEstimateEdit()) return;
-            switch (field)
-            {
-                case "price" when row.PriceText == input:
-                    row.PriceText = EstimateVisualPolicy.Money(source.Price); break;
-                case "qty" when row.QtyText == input:
-                    row.QtyText = EstimateVisualPolicy.Quantity(source.Qty); break;
-                case "purchase_price" when row.PurchaseText == input:
-                    row.PurchaseText = EstimateVisualPolicy.Money(source.PurchasePrice); break;
-                case "work_price" when row.WorkText == input:
-                    row.WorkText = EstimateVisualPolicy.Money(source.WorkPrice); break;
-            }
+            row.RestoreRejectedNumericText(field, input);
         }
         if (!HasActiveEstimateEdit()) Restore();
         else Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
