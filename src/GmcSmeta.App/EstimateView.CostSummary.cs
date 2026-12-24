@@ -2426,7 +2426,7 @@ public partial class EstimateView
             supplier.Click += async (_, _) =>
             {
                 if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
-                var value = PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == "sup");
+                var value = PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == "sup" && edit.SupplierOriginal.IsProcurementAbsent);
                 if (value is null || value == edit.OriginalText) return;
                 if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
                 await SubmitScopedSummarySupplierAsync(edit, value, Current);

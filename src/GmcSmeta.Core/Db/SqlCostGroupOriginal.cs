@@ -577,8 +577,8 @@ public sealed class SqlCostGroupOriginal
         IReadOnlyList<SqlProcurementFieldOriginal>? existing = null)
     {
         existing ??= [];
-        if (rows.Count == 0 || (long)rows.Count + existing.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions ||
-            groups.Count == 0 || groups.Count > 1 && existing.Count != 0)
+        if (!SqlMaterialSupplierCreateCommand.FitsCreationScope(existing.Count, rows.Count) ||
+            rows.Count + existing.Count < 2 || groups.Count == 0)
             throw new SqlWriteDependencyException("Недоступен полный состав группы закупок.");
         var first = rows[0];
         var keys = ExactMaterialSelectionKeys(groups, rows.Count + existing.Count);
@@ -588,13 +588,16 @@ public sealed class SqlCostGroupOriginal
         var multiple = keys.Length > 1;
         if (multiple)
         {
-            var members = rows.ToLookup(row => MaterialsMerge.IdentityKey(row.Name, row.Unit));
+            var members = rows.Select(row => MaterialsMerge.IdentityKey(row.Name, row.Unit))
+                .Concat(existing.Select(row => MaterialsMerge.IdentityKey(row.Identity.Name.Value as string, row.Identity.Unit.Value as string)))
+                .ToLookup(key => key);
             if (members.Count != keys.Length || keys.Any(key => members[key].Count() < 2))
                 throw new SqlWriteDependencyException("Нет полного исходного состава выбранных групп.");
         }
         var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.Same, null,
             multiple ? null : keys[0].Name, multiple ? null : keys[0].Unit, null, ids, ownedMaterials: true,
-            selectedMaterialKeys:multiple ? keys : null, selectedGroupIds:multiple ? ids : null)
+            selectedMaterialKeys:multiple ? keys : null, selectedGroupIds:multiple ? ids : null,
+            financialSelection: ids.Length > SqlPurchasePriceWriteCommand.MaxPositions)
         { ProtocolEpoch = first.ProtocolEpoch };
         if (result.ProtocolEpoch == Guid.Empty || rows.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
             row.ProtocolEpoch != first.ProtocolEpoch || row.Locked || row.ParentId is not null ||

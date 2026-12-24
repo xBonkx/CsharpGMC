@@ -1044,7 +1044,7 @@ public partial class EstimateView
         // Rechecking membership for every selected row by scanning Items is quadratic.
         var visible = largePrices ? new HashSet<MaterialsRow>(MaterialsGrid.Items.OfType<MaterialsRow>(),
             ReferenceEqualityComparer.Instance) : null;
-        var firstGroups = supplierGroupCreation && FirstMaterialsSupplierGroups(rows, ids);
+        var firstGroups = supplierGroupCreation && MultipleMaterialsSupplierGroups(rows, ids);
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {

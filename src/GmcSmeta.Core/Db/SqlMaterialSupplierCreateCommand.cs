@@ -69,8 +69,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateBatchByName(string nonce, SqlMaterialSupplierAbsence[] selection,
-        string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null) =>
-        CreateBatchCore(nonce, selection, null, RequireName(name), operation, session, groupKey: groupKey);
+        string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null,
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null) =>
+        CreateBatchCore(nonce, selection, null, RequireName(name), operation, session, groupKey: groupKey, sameGroups: sameGroups);
 
     internal static SqlMaterialSupplierCreateCommand CreateSummaryBatch(string nonce,
         (SqlMaterialSupplierAbsence Original, long? CatalogId)[] selection, SqlSupplierChoice? choice,
@@ -81,7 +82,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (!FitsSummaryCreation(selection.Length) ||
             sameGroup is not null && sameGroups is not null ||
             (sameGroup is not null || sameGroups is not null) &&
-                (choice is null || exactFirstName || selection.Length > SqlProcurementFieldCommand.MaxPositions) ||
+                (choice is null) != exactFirstName ||
             selection.Length > SqlProcurementFieldCommand.MaxPositions && choice is null && !exactFirstName ||
             selection.Any(row => row.CatalogId is <= 0) ||
             selection.Select(row => row.Original.PositionId).Distinct().Count() != selection.Length ||
@@ -98,7 +99,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal void RequireFirstSummaryGroup(SqlConnection conn, SqlTransaction tx)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (!summaryLeaves || materialGroup is null || selected is null || previous is not null ||
+        if (!summaryLeaves || materialGroup is null || selected is null && !exactFirstName || previous is not null ||
             createTargets.Length < 2) throw new SqlWriteDependencyException("Нет полного исходного состава группы.");
         materialGroup.RequireCurrent(conn, tx);
     }
@@ -119,7 +120,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         IReadOnlyDictionary<long, long?>? summaryCatalogs = null, (string Name, string Unit)? groupKey = null, bool exactFirstName = false,
         IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
     {
-        if (selection.Length < 2 || !FitsCreationScope(0, selection.Length))
+        if (selection.Length < 2 || !FitsCreationScope(0, selection.Length) || groupKey.HasValue && sameGroups is not null)
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
         var targets = selection.OrderBy(row => row.PositionId).ToArray();
         var first = targets[0];
@@ -195,8 +196,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             row.Value.Value is long id && id > 0 && !string.IsNullOrEmpty(row.SupplierName));
 
     internal static SqlMaterialSupplierCreateCommand ReassignByName(string nonce, SqlProcurementFieldOriginal[] selection,
-        string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null) =>
-        ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: false, groupKey: groupKey);
+        string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null,
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null) =>
+        ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: false, groupKey: groupKey, sameGroups: sameGroups);
 
     internal static SqlMaterialSupplierCreateCommand ReassignComponentByName(string nonce, SqlProcurementFieldOriginal original,
         string name, Guid operation, Guid session) =>
@@ -207,19 +209,21 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         ReassignByNameCore(nonce, [original], name, operation, session, summaryLeaves: true);
 
     internal static SqlMaterialSupplierCreateCommand ReassignSummaryBatchByName(string nonce,
-        SqlProcurementFieldOriginal[] selection, string name, Guid operation, Guid session)
+        SqlProcurementFieldOriginal[] selection, string name, Guid operation, Guid session,
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
     {
         if (selection.Length < 2)
             throw new SqlWriteDependencyException("Требуются несколько отдельных строк Сводной.");
-        return ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: true);
+        return ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: true, sameGroups: sameGroups);
     }
 
     private static SqlMaterialSupplierCreateCommand ReassignByNameCore(string nonce, SqlProcurementFieldOriginal[] selection,
         string name, Guid operation, Guid session, bool summaryLeaves, bool component = false,
-        (string Name, string Unit)? groupKey = null)
+        (string Name, string Unit)? groupKey = null, IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
     {
+        if (groupKey.HasValue && sameGroups is not null) throw new SqlWriteDependencyException("Повторный выбор группы.");
         if (component ? selection.Length != 1 || !CanReassignComponent(selection[0]) :
-                !CanReassign(selection, wideMaterials: !summaryLeaves) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
+                !CanReassign(selection, wideMaterials: true) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
                     row.Identity.ParentId is not null || row.LegalBase is not null || row.LegalOutOfKp == true)))
             throw new SqlWriteDependencyException("Нет подтверждённой закупки для назначения поставщика.");
         var rows = selection.OrderBy(r => r.PositionId).ToArray();
@@ -230,7 +234,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             (string)identity.Unit.Value!, row.DocumentLocked, row.DocumentLockedBy, row.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value! };
         RequireOriginal(nonce, owner, component);
-        var group = groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, [displayedGroup]) : null;
+        var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, sameGroups) :
+            groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, [displayedGroup]) : null;
         if (group is not null && rows.Any(target => !group.Matches(target.Identity.SystemId,
             target.Identity.Name.Value as string, target.Identity.Unit.Value as string, null)))
             throw new SqlWriteDependencyException("Выбраны строки за пределами отображаемой группы.");
@@ -639,9 +644,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             if (summaryLeaves && rows.Length == 1)
                 SqlServerCostSummary.LogSupplierAssignment(conn, tx, row.PositionId, delete ? old[0]?.Name ?? "" : requestedName!);
             else if (summaryLeaves)
-                SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx, Enumerable.Range(0, rows.Length)
-                    .Where(i => from[i] != to[i])
-                    .Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : requestedName!)).ToArray());
+                foreach (var part in Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i])
+                    .Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : requestedName!))
+                    .Chunk(SqlProcurementFieldCommand.MaxPositions))
+                    SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx, part);
             else if (delete && old.Distinct().Count() > 1)
                 SqlServerCostOperations.LogMaterialSupplierMixedUndo(conn, tx, row.ContractId, changed);
             else
@@ -682,11 +688,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     private void RequireSummaryLeaf(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
-        if (!summaryLeaves) return;
-        if (rows.Length == 1)
-            SqlProcurementFieldCommand.RequireSummarySingleton(conn, tx, original.PositionId, token);
-        else
-            SqlProcurementFieldCommand.RequireSummaryLeafSelection(conn, tx, rows.Select(row => row.PositionId).ToArray(), token);
+        if (!summaryLeaves && (rows.Length == 0 || original.ParentId is not null)) return;
+        SqlProcurementFieldCommand.RequireSummaryLeafSelection(conn, tx, rows.Select(row => row.PositionId).ToArray(), token, summaryLeaves);
     }
 
     private SqlServerSuppliers.Identity?[] AssignedToAll(SqlServerSuppliers.Identity supplier) =>

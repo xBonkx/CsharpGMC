@@ -8,7 +8,7 @@ public sealed class MaterialsMixedSupplierSourceTests
         var route = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
         var snapshot = route[route.IndexOf("CaptureMixedMaterialsSupplier(ScopedMaterialsSupplierBasis basis,", StringComparison.Ordinal)..
             route.IndexOf("private async Task AssignScopedMaterialsSupplierAsync()", StringComparison.Ordinal)];
-        Assert.Contains("_materialsMode != \"kp\"", snapshot);
+        Assert.Contains("_materialsMode is not (\"kp\" or \"sup\" or \"same\")", snapshot);
         Assert.Contains("HasChildren: false", snapshot);
         Assert.Contains("!remaining.Remove(source.Id)", snapshot);
         Assert.Contains("!ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey)", snapshot);

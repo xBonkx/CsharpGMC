@@ -89,6 +89,13 @@ internal static class SummarySelectedFirstSupplierChecks
             EstimateView.CaptureFirstSummaryGroups(visible,new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(fourNative)
                 { [6]=fourNative[6] with {NativeInvoiceFact=0d} }) is not null)
             throw new Exception("Stale, overlapping or non-vacant folded group was not rejected.");
+        var assigned = wa with { ProcurementId = 30, SupplierId = supplier.Id, SupplierName = supplier.Name, Source = "buy" };
+        var mixedNative = new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(fourNative) { [1] = assigned };
+        var mixedRows = visible.Select(r => r.MemberIds.Contains(1L) ? r with { SupplierMixed = true } : r).ToArray();
+        if (EstimateView.CaptureFirstSummaryGroups(mixedRows, mixedNative) is not { Length: 4 } ||
+            !EstimateView.SummarySupplierLeafMode("sup", true, original.Rows.Single(r => r.PositionId == 3), assigned) ||
+            EstimateView.SummarySupplierLeafMode("sup", true, original.Rows.Single(r => r.PositionId == 3), assigned with { NativeInvoiceFact = 0 }))
+            throw new Exception("Mixed roots and the existing supplier leaf require a clean native purchase.");
         var fourCmd=SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,[(d,null),(c,7L),(mergedB,null),(a,7L)],
             supplier,supplier.Name,Guid.NewGuid(),session,sameGroups:visible.Select(g=>(g.Name,g.Unit)).ToArray());
         var fourLabels=EstimateView.SummaryFirstSupplierPreview(four,SqlWriteExecutor.Prepare(fourCmd.Intent,fourCmd),

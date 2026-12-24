@@ -730,22 +730,18 @@ public sealed class MaterialsSupplierActionSourceTests
         var create = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs"));
         // A new typed supplier works on ordinary independent existing rows in
         // KP and same views; supplier cohorts still go through the transition.
-        Assert.Contains("_materialsMode is \"kp\" or \"same\" && selection.All(r => !r.IsGroup && !r.IsSub)", owned);
+        Assert.Contains("_materialsMode is \"kp\" or \"same\" or \"sup\" && selection.All(r => !r.IsGroup && !r.IsSub)", owned);
         Assert.Contains("SqlMaterialSupplierCreateCommand.ReassignByName(", owned);
         Assert.Contains("SqlMaterialSupplierCreateCommand.ReassignComponentByName(", owned);
         Assert.Contains("selection is [{ IsGroup: false, IsSub: true }]", owned);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CanReassignComponent", owned);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(", owned);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponentByName(", owned);
-        // The multi-group route is limited to complete vacant groups and a known supplier.
-        Assert.Contains("ids.All(basis.Absent.ContainsKey) && rows.All(r => r.IsGroup && !r.IsSub && !r.IsSystemHeader)", owned);
+        Assert.Contains("rows.All(r => r.IsGroup && !r.IsSub && !r.IsSystemHeader)", owned);
         Assert.Contains("rows.Sum(r => r.MemberIds.Length) == ids.Length", owned);
         Assert.Contains("selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true) is not null)", owned);
         Assert.Contains("CreateBatch(nonce, firstBatch, choice, operation, _scopedSession, groupKey, groupKeys)", owned);
-        var known = owned.IndexOf("CreateBatch(nonce, firstBatch", StringComparison.Ordinal);
-        var typed = owned.IndexOf("CreateBatchByName(nonce, firstBatch", known, StringComparison.Ordinal);
-        Assert.Contains("groupKeys is not null", owned[known..typed]);
-        Assert.Contains("throw new SqlWriteDependencyException", owned[known..typed]);
+        Assert.Contains("CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey, groupKeys)", owned);
         Assert.Contains("var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&", owned);
         Assert.Contains("ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&", owned);
         Assert.Contains("(groupKeys is not null || groupKey.HasValue || selection.All(row => !row.IsGroup && !row.IsSub)) &&", owned);

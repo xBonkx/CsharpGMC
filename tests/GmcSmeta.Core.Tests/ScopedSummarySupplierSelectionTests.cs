@@ -33,8 +33,8 @@ public sealed class ScopedSummarySupplierSelectionTests
     public void FirstSelectionRequiresAllAbsencesAndMakesOneAtomicUiSubmission()
     {
         var route = AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
-        Assert.Contains("result.Any(target => target.SelectedOriginal.IsProcurementAbsent)", route);
-        Assert.Contains("result.Length > SqlProcurementFieldCommand.MaxPositions", route);
+        Assert.Contains("targets.Count(t => t.SelectedOriginal.IsProcurementAbsent)", route);
+        Assert.Contains("FitsCreationScope(targets.Count - missing, missing)", route);
         Assert.Contains("if ((firstAssignment || mixedAssignment) && input.Length == 0) return;", route);
         Assert.Contains("!target.SelectedOriginal.MatchesAbsence(row, cursor.ProtocolEpoch, contract, target.Id)", route);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,", route);
@@ -322,6 +322,8 @@ public sealed class ScopedSummarySupplierSelectionTests
     [Theory]
     [InlineData(2)]
     [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(141)]
     public void TypedSummaryBatchKeepsEveryPhysicalPurchaseSourceAndOwnInverse(int count)
     {
         const string nonce = "abcdef0123456789abcdef0123456789";
@@ -357,7 +359,7 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.NotEqual(command.Intent.RequestFingerprint, Prepare(changed).Intent.RequestFingerprint);
         Assert.Throws<SqlWriteDependencyException>(() => Prepare(rows[..^1].Append(
             Original(epoch, count, 13, "shop", parent: 50)).ToArray()));
-        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Enumerable.Range(1, 33).Select(i =>
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Enumerable.Range(1, SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions + 1).Select(i =>
             Original(epoch, i, 13, "buy")).ToArray()));
     }
 
@@ -457,6 +459,14 @@ public sealed class ScopedSummarySupplierSelectionTests
         var ids = Enumerable.Range(1, SqlProcurementFieldCommand.MaxOwnedPositions).Select(i => 10_000L + i).ToArray();
         using var command = new SqlCommand();
         SqlProcurementFieldCommand.BindSummaryLeafProbe(command, ids);
+        Assert.Contains("linked.stage_src=selected.n.value", command.CommandText);
+        Assert.Contains("pr.cost_price IS NOT NULL", command.CommandText);
+        Assert.Contains("dbo.procurement AS pr WITH (HOLDLOCK)", command.CommandText);
+        using var root = new SqlCommand();
+        SqlProcurementFieldCommand.BindSummaryLeafProbe(root, [42], requireLeaves: false);
+        Assert.DoesNotContain("child.parent_id", root.CommandText);
+        Assert.Contains("linked.stage_src", root.CommandText);
+        Assert.Contains("pr.cost_price IS NOT NULL", root.CommandText);
         var parameter = Assert.Single(command.Parameters.Cast<SqlParameter>());
         Assert.Equal(SqlDbType.Xml, parameter.SqlDbType);
         Assert.Equal("@positions", parameter.ParameterName);
@@ -542,11 +552,66 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.All(undo.Intent.Changes, change => Assert.Null(change.Desired.Value));
     }
 
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(false, 2)]
+    public void WideGroupedSupplierRetainsBothKeysAndOnlyOwnPurchases(bool materials, int existingCount)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var op = Guid.NewGuid();
+        var existing = Enumerable.Range(1, existingCount).Select(i => Original(epoch, i, 13, "buy")).ToArray();
+        var vacant = Enumerable.Range(10, 40).Select(i => new SqlMaterialSupplierAbsence(1, i, epoch, 8, 9,
+            null, "Труба " + (i % 2 + 1), "м", false, null, null) { OrdinaryRootForm = "kp" }).ToArray();
+        (string Name,string Unit)[] keys = [("Труба 1","м"), ("Труба 2","м")];
+        var targets = vacant.Select(row => (row, (long?)null)).ToArray();
+        var cmd = materials ? SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, vacant, "Завод", op, session, sameGroups: keys)
+            : existingCount == 0 ? SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, targets, null, "Завод", op, session,
+                exactFirstName: true, sameGroups: keys)
+            : SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing, targets, null, "Завод", op, session,
+                wideMaterials: true, sameGroups: keys);
+        _ = SqlWriteExecutor.Prepare(cmd.Intent, cmd);
+        var range = Assert.Single(cmd.Intent.Expectations, x => x.Target.Field == "display_group");
+        var proofs = vacant.Select(r => new SqlMaterialSupplierCreateCommand.CreatedProof(100+r.PositionId,
+            new DateTime(123456+r.PositionId), "operator", new(55,"Завод"))).ToArray();
+        var receipt = new SqlWriteReceipt(cmd.Intent, cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            { GeneratedIdentity = cmd.EncodeBatchProof(proofs) };
+        var undo = cmd.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        _ = SqlWriteExecutor.Prepare(undo.Intent, undo);
+        Assert.Contains(range, undo.Intent.Expectations);
+        Assert.Equal(40 + existingCount, undo.Intent.Changes.Count);
+        Assert.Equal(proofs, undo.DecodeBatchProof(receipt.GeneratedIdentity!, new(cmd.Intent)));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(
+            vacant, [keys[0], ("Другая", "м")], existing));
+    }
+
+    [Fact]
+    public void ExistingGroupedSelectionKeepsGroupOnBothSupplierRoutes()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var rows = Enumerable.Range(1, 40).Select(i => Original(epoch, i, 13, "buy", name: "Труба")).ToArray();
+        (string Name,string Unit)[] keys = [("Труба","м")];
+        var known = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, rows,
+            Guid.NewGuid(), session, new SqlSupplierChoice(55, "Завод", epoch), Guid.NewGuid(), keys);
+        var typed = SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce, rows, "Завод",
+            Guid.NewGuid(), session, keys);
+        _ = SqlWriteExecutor.Prepare(known.Intent, known);
+        _ = SqlWriteExecutor.Prepare(typed.Intent, typed);
+        Assert.Contains(Assert.Single(known.Intent.Expectations, x => x.Target.Field == "display_group"), typed.Intent.Expectations);
+        Assert.Equal(40, LeafIds(known).Length);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(
+            nonce, rows, "Завод", Guid.NewGuid(), session, [("Другая","м")]));
+    }
+
     private static long[] LeafIds(SqlProcurementFieldCommand command) => command.Intent.Expectations
         .Where(e => e.Target.Field == "summary_supplier_leaf").Select(e => e.Target.Id).Order().ToArray();
 
     private static SqlProcurementFieldOriginal Original(Guid epoch, long pos, long? supplier, string source,
-        long? parent = null, bool locked = false, string form = "kp")
+        long? parent = null, bool locked = false, string form = "kp", string? name = null)
     {
         using var readerData = new DataTable();
         readerData.Columns.Add("epoch", typeof(Guid));
@@ -559,7 +624,7 @@ public sealed class ScopedSummarySupplierSelectionTests
         readerData.Columns.Add("contract", typeof(string));
         readerData.Columns.Add("systemname", typeof(string));
         readerData.Columns.Add("form", typeof(string));
-        readerData.Rows.Add(epoch, 8L, 9L, "Труба " + pos, "м", 4L, "", "КП", "Система", form);
+        readerData.Rows.Add(epoch, 8L, 9L, name ?? "Труба " + pos, "м", 4L, "", "КП", "Система", form);
         using var reader = readerData.CreateDataReader();
         Assert.True(reader.Read());
         var identity = new SqlNoteWriteBaseline(reader, 1, pos, schema32Fixture: true);

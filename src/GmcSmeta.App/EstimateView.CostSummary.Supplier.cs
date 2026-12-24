@@ -23,12 +23,16 @@ public partial class EstimateView
     }
 
     // A supplier branch is a view, not a selection or write scope. In that view
-    // only first assignment of the explicitly chosen, ordinary vacant leaf is admitted.
+    // only explicitly selected independent positions may move between branches.
     internal static bool SummarySupplierLeafMode(string mode, bool plainDocument, SummaryRow row,
         SqlServerCostSummary.SummarySupplierWitness witness) => MatchesScopedSummarySupplierRow(row, witness) &&
         (mode == "kp" || mode == "sup" && plainDocument && row is
-            { IsIndented: true, IsFact: false, IsTransport: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
-            VacantSummarySupplier(witness));
+            { IsIndented: true, IsFact: false, IsTransport: false, SupplierGroupKey: null } &&
+            IndependentSummarySupplier(witness));
+
+    private static bool IndependentSummarySupplier(SqlServerCostSummary.SummarySupplierWitness witness) =>
+        witness.IsProcurementAbsent ? VacantSummarySupplier(witness) && witness.Source.Length == 0 :
+        witness is { ProcurementId: > 0, NativeInvoiceFact: null, Form: "" or "kp", Source.Length: > 0 };
 
     private static bool VacantSummarySupplier(SqlServerCostSummary.SummarySupplierWitness witness) => witness is
         { IsProcurementAbsent: true, SupplierId: null, SupplierName: null, NativeInvoiceFact: null, Form: "" or "kp" };
@@ -205,7 +209,7 @@ public partial class EstimateView
                 if (createByName && (!creationAdmitted || directory is null ||
                     directory.Any(s => string.Equals(s.Name.Trim(), proposedName, StringComparison.OrdinalIgnoreCase))))
                     throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Проверьте справочник.");
-                if (edit.Mode == "sup" && (absence is null || !createByName && choice?.Name != proposedName))
+                if (edit.Mode == "sup" && absence is not null && !createByName && choice?.Name != proposedName)
                     throw new InvalidOperationException("Введите новое имя или точное имя существующего поставщика.");
                 return (Original: original, Absence: absence, Choice: choice, CreateByName: createByName, Peers: others);
             }, CancellationToken.None);
@@ -237,7 +241,7 @@ public partial class EstimateView
                         [(position, frozen.ProcurementId, frozen.SupplierId, frozen.SupplierName)],
                         result.Choice?.Id, result.Choice?.Name ?? "");
             }
-            if (edit.Mode == "sup" && firstLabels is null)
+            if (edit.Mode == "sup" && result.Absence is not null && firstLabels is null)
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав закупок. Обновите Сводную.");
             if (result.Peers.Count != 0 && result.Choice is { } known && prepared.Adapter is SqlMaterialSupplierCreateCommand
                 { IsKnownFirstSummaryRoot: true } && pending is not null && _summarySalePreviewOwner is { Cells.Count: 1 } labels &&
@@ -333,15 +337,15 @@ public partial class EstimateView
 
     internal static bool SameFirstSupplierMember(SummaryRow group, SqlServerCostSummary.SummarySupplierWitness member) =>
         group is { Kind: "pos", PositionId: 0, IsMerged: true, IsWork: false, HasKids: false, IsFact: false,
-            IsTransport: false, SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
-        group.MemberIds.Length <= SqlProcurementFieldCommand.MaxPositions && VacantSummarySupplier(member) &&
-        member is { Source.Length: 0, SystemId: > 0, ObjectId: > 0, PositionName: not null, Unit: not null } &&
+            IsTransport: false, SupplierGroupKey: null } &&
+        IndependentSummarySupplier(member) && (group.SupplierMixed || group.SupplierRaw == (member.SupplierName ?? "")) &&
+        member is { SystemId: > 0, ObjectId: > 0, PositionName: not null, Unit: not null } &&
         MaterialsMerge.IdentityKey(group.Name, group.Unit) == MaterialsMerge.IdentityKey(member.PositionName, member.Unit);
 
     internal static SummarySupplierTarget[]? CaptureFirstSummaryGroups(SummaryRow[] selection,
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> native)
     {
-        const int max = SqlProcurementFieldCommand.MaxPositions;
+        const int max = SqlProcurementFieldCommand.MaxOwnedPositions;
         if (selection.Length is < 1 or > max / 2) return null;
         var ids = new HashSet<long>();
         var keys = new HashSet<(string Name, string Unit)>();
@@ -357,14 +361,20 @@ public partial class EstimateView
                 members.Add(new(id, group, member));
             }
         }
-        return SqlMaterialSupplierCreateCommand.FitsSummaryCreation(members.Count) ? members.ToArray() : null;
+        return FitsSummarySupplierSelection(members) ? members.ToArray() : null;
+    }
+
+    private static bool FitsSummarySupplierSelection(IReadOnlyCollection<SummarySupplierTarget> targets)
+    {
+        var missing = targets.Count(t => t.SelectedOriginal.IsProcurementAbsent);
+        return missing == 0 || SqlMaterialSupplierCreateCommand.FitsCreationScope(targets.Count - missing, missing);
     }
 
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
     {
         if (_summaryMode == "same")
         {
-            if (!ScopedSummaryUnfiltered || !SummarySupplierSelectionDocument ||
+            if (!SummarySupplierSelectionDocument ||
                 _summarySupplierReadPending || _scopedWritePending || _estimate is not { Locked: false } doc ||
                 !ScopedSummaryInputReady(doc) || _scopedSummarySuppliers is not { } native ||
                 _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true ||
@@ -372,7 +382,6 @@ public partial class EstimateView
             return CaptureFirstSummaryGroups(selection, native);
         }
         if (_summaryMode is not ("kp" or "sup") || _scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
-            _summaryMode == "sup" && !SqlMaterialSupplierCreateCommand.FitsSummaryCreation(selection.Length) ||
             !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             return null;
         var seen = new HashSet<long>();
@@ -381,12 +390,10 @@ public partial class EstimateView
         {
             var row = selection[i];
             if (ScopedSummarySupplierOriginal(row) is not { Form: "" or "kp" } original ||
-                _summaryMode == "sup" && original.Source.Length != 0 ||
                 !seen.Add(row.PositionId)) return null; // never silently skip any selected row
             result[i] = new(row.PositionId, row, original);
         }
-        return _summaryMode != "sup" && result.Length > SqlProcurementFieldCommand.MaxPositions &&
-            result.Any(target => target.SelectedOriginal.IsProcurementAbsent) ? null : result;
+        return FitsSummarySupplierSelection(result) ? result : null;
     }
 
     private async Task ApplyScopedSummarySupplierSelectionAsync(SummarySupplierTarget[] batch, SummaryRow hit,
@@ -415,10 +422,11 @@ public partial class EstimateView
         var firstAssignment = missing.Length == batch.Length;
         var mode = _summaryMode;
         var groupedSelection = mode == "sup" || same;
-        if (mode is not ("kp" or "sup" or "same") || groupedSelection && (!firstAssignment || !SqlMaterialSupplierCreateCommand.FitsSummaryCreation(batch.Length)))
+        if (mode is not ("kp" or "sup" or "same") || !FitsSummarySupplierSelection(batch))
             return;
         var mixedAssignment = missing.Length != 0 && !firstAssignment;
-        var allowNewName = (batch.Length <= SqlProcurementFieldCommand.MaxPositions || groupedSelection && firstAssignment) &&
+        var groupKeys = same ? groups.Select(g => g.Key).ToArray() : null;
+        var allowNewName = (missing.Length != 0 || batch.Length <= SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions) &&
             _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
         var requiresCreation = missing.Length != 0;
 
@@ -436,7 +444,7 @@ public partial class EstimateView
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) == true &&
             (!requiresCreation || _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true) &&
             menuOwnerCurrent() && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, rows, hit) &&
-            (!same || ScopedSummaryUnfiltered && groups.All(g => g.Row.MemberIds.AsSpan().SequenceEqual(g.Ids) &&
+            (!same || groups.All(g => g.Row.MemberIds.AsSpan().SequenceEqual(g.Ids) &&
                 g.Key == MaterialsMerge.IdentityKey(g.Row.Name,g.Row.Unit))) &&
             batch.All(target => ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
                 (same ? SameFirstSupplierMember(target.Row, target.SelectedOriginal)
@@ -450,9 +458,9 @@ public partial class EstimateView
         {
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
             var dialog = new PromptDialog("Поставщик",
-                same && groups.Length > 1 ? $"Назначить выбранным группам ({groups.Length} групп, {batch.Length} позиций). Введите точное имя из справочника." :
-                same ? $"Назначить всей группе «{hit.Name}» ({batch.Length} позиций). Введите точное имя из справочника." :
-                groupedSelection ? $"Первое назначение для {batch.Length} выбранных позиций. Введите новое имя или точное имя из справочника." :
+                same ? $"Поставщик для {groups.Length} групп ({batch.Length} позиций). " +
+                    (allowNewName ? "Можно ввести новое имя." : "Выберите поставщика из справочника.") :
+                groupedSelection && firstAssignment ? $"Первое назначение для {batch.Length} выбранных позиций. Введите новое имя или точное имя из справочника." :
                 mixedAssignment ? $"Поставщик для {batch.Length} позиций. Для {missing.Length} строк создастся закупка. Можно ввести новое имя." :
                     firstAssignment ? $"Первое назначение для {batch.Length} позиций. Введите имя поставщика, можно нового." :
                     allowNewName ? $"Поставщик для {batch.Length} позиций. Можно ввести новое имя; пустое поле — снять назначение." :
@@ -502,18 +510,16 @@ public partial class EstimateView
                             firstDirectory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
                             throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
                         var exact = string.Equals(known?.Name, input, StringComparison.Ordinal) ? known : null;
-                        if (same && exact is null)
-                            throw new SqlWriteDependencyException("Для группы выберите точное имя существующего поставщика.");
                         if (groupedSelection && exact is null && (known is not null || !allowNewName))
                             throw new SqlWriteDependencyException("Введите новое имя или точное имя существующего поставщика.");
                         var creationTargets = missing.Select(target => (absences[target.Id], target.SelectedOriginal.CatalogId)).ToArray();
                         var create = mixedAssignment
                             ? SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, ReadExisting().ToArray(),
-                                creationTargets, exact, input, Guid.NewGuid(), session)
+                                creationTargets, exact, input, Guid.NewGuid(), session, wideMaterials: true, sameGroups: groupKeys)
                             : SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, creationTargets,
-                                exact, input, Guid.NewGuid(), session, exactFirstName: groupedSelection && exact is null,
-                                sameGroups: same ? groups.Select(g=>g.Key).ToArray() : null);
-                        if (same) create.RequireFirstSummaryGroup(conn, tx);
+                                exact, input, Guid.NewGuid(), session, exactFirstName: exact is null && (groupedSelection || batch.Length > SqlProcurementFieldCommand.MaxPositions),
+                                sameGroups: groupKeys);
+                        if (same && firstAssignment) create.RequireFirstSummaryGroup(conn, tx);
                         return SqlWriteExecutor.Prepare(create.Intent, create);
                     }
                     var native = ReadExisting();
@@ -524,14 +530,14 @@ public partial class EstimateView
                             directory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
                             throw new InvalidOperationException("Назначение возможно только для однозначного имени из справочника.");
                         var typed = SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce, native.ToArray(),
-                            input, Guid.NewGuid(), session);
+                            input, Guid.NewGuid(), session, groupKeys);
                         return SqlWriteExecutor.Prepare(typed.Intent, typed);
                     }
                     if (native.All(row => Equals(row.Value.Value, choice?.Id))) return null;
                     resolvedName = choice?.Name ?? "";
                     resolvedId = choice?.Id;
                     var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, native,
-                        Guid.NewGuid(), session, choice, Guid.NewGuid());
+                        Guid.NewGuid(), session, choice, Guid.NewGuid(), groupKeys);
                     return SqlWriteExecutor.Prepare(command.Intent, command);
 
                     IReadOnlyList<SqlProcurementFieldOriginal> ReadExisting()
@@ -552,7 +558,7 @@ public partial class EstimateView
                     if (groupedSelection)
                         labels = SummaryFirstSupplierPreview(capturedData, captured, firstWitnesses, groupedSelection: true);
                 }
-                if (groupedSelection && labels?.Count != ids.Length)
+                if (groupedSelection && firstAssignment && labels?.Count != ids.Length)
                     throw new SqlWriteDependencyException("Не подтверждён весь состав выбранных закупок. Обновите Сводную.");
                 return captured;
             });

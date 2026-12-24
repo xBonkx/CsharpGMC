@@ -221,7 +221,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     // absent procurement need different evidence, not a series of single writes.
     internal static SqlProcurementFieldCommand AssignOwnedSummarySupplierSelection(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
-        SqlSupplierChoice? desired, Guid atomicGroupId)
+        SqlSupplierChoice? desired, Guid atomicGroupId,
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
     {
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
@@ -237,7 +238,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return CreateCore(rows, operation, session, rows.Select(row => row.PositionId).Distinct().ToDictionary(id => id, _ => ""),
             default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce,
             explicitValues: row => (SqlWriteValue.From(desired?.Id), row.Companion!),
-            materialSupplier: true, summaryLeaves: true);
+            materialSupplier: true, summaryLeaves: true,
+            materialGroup: sameGroups is null ? null : SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, sameGroups));
     }
 
     // The order dialog specifies stage and source explicitly, unlike inline
@@ -534,60 +536,47 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     private void RequireSummaryLeaves(SqlConnection connection, SqlTransaction transaction, CancellationToken token)
     {
-        if (!summaryLeaves) return;
-        if (originals.Length == 1)
-        {
-            RequireSummarySingleton(connection, transaction, originals[0].PositionId, token);
-            return;
-        }
-        RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token);
+        if (!summaryLeaves && !(materialSupplier && (materialGroup is not null || supplierTransition is not null) &&
+            originals.All(row => row.LegalOwner is null && row.NativeParentId is null && !row.DocumentLocked))) return;
+        RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token, summaryLeaves);
     }
 
     internal static void RequireSummaryLeafSelection(SqlConnection connection, SqlTransaction transaction,
-        IReadOnlyList<long> positions, CancellationToken token)
+        IReadOnlyList<long> positions, CancellationToken token, bool requireLeaves = true)
     {
-        // Every selected leaf is proved together under the same caller-owned
-        // transaction (exclusive contract Membership for writes, Snapshot for ACK).
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
-        BindSummaryLeafProbe(command, positions);
-        RequireNoSummaryChildren(command, token);
-    }
-
-    internal static void BindSummaryLeafProbe(SqlCommand command, IReadOnlyList<long> positions)
-    {
-        if (positions.Count is < 2 or > MaxOwnedPositions ||
-            positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
-            throw new ArgumentException("Exact distinct Summary leaves required.", nameof(positions));
-        // Typed input: one SQL parameter, even when the complete selection exceeds 2100.
-        // Match every child of every supplied root; a child in another system also refuses the batch.
-        command.CommandText = """
-            SELECT TOP (1) 1
-            FROM @positions.nodes('/ids/i') AS selected(n)
-            WHERE EXISTS (SELECT 1 FROM dbo.positions AS child
-                WHERE child.parent_id=selected.n.value('(@id)[1]','bigint'));
-            """;
-        command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("ids",
-            positions.Select(id => new XElement("i", new XAttribute("id", id)))).ToString(SaveOptions.DisableFormatting);
-    }
-
-    internal static void RequireSummarySingleton(SqlConnection connection, SqlTransaction transaction,
-        long positionId, CancellationToken token)
-    {
-        // The supplier route already holds exclusive contract Membership for
-        // writes. Prove the same leaf again after audit/DML and on owner ACK;
-        // a child exists even if it supplies no financial amount.
-        using var command = new SqlCommand(
-            "SELECT TOP (1) 1 FROM dbo.positions WHERE parent_id=@position", connection, transaction);
-        command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-        RequireNoSummaryChildren(command, token);
-    }
-
-    private static void RequireNoSummaryChildren(SqlCommand command, CancellationToken token)
-    {
+        BindSummaryLeafProbe(command, positions, requireLeaves);
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var reader = SqlReadCancellation.ExecuteReader(command, token);
         if (reader.Read())
-            throw new SqlWriteDependencyException("Состав строки Сводной изменился: появились комплектующие.");
+            throw new SqlWriteDependencyException(requireLeaves
+                ? "Назначение отменено. У позиции есть комплектующие, связанный этап или фактическая цена."
+                : "Назначение отменено. У позиции есть связанный этап или фактическая цена.");
+    }
+
+    internal static void BindSummaryLeafProbe(SqlCommand command, IReadOnlyList<long> positions, bool requireLeaves = true)
+    {
+        if (positions.Count is < 1 or > MaxOwnedPositions ||
+            positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
+            throw new ArgumentException("Exact distinct Summary leaves required.", nameof(positions));
+        // Typed input: one SQL parameter, even when the complete selection exceeds 2100.
+        // A Materials root may have children. Summary and mixed creation require leaves.
+        // Snapshot ACK must read the same version as the other witnesses.
+        var hint = command.Transaction?.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (HOLDLOCK)";
+        var children = requireLeaves ? $"""
+            EXISTS (SELECT 1 FROM dbo.positions AS child{hint}
+                WHERE child.parent_id=selected.n.value('(@id)[1]','bigint')) OR
+            """ : "";
+        command.CommandText = $"""
+            SELECT TOP (1) 1
+            FROM @positions.nodes('/ids/i') AS selected(n)
+            WHERE {children} EXISTS (SELECT 1 FROM dbo.positions AS linked{hint}
+                WHERE linked.stage_src=selected.n.value('(@id)[1]','bigint'))
+               OR EXISTS (SELECT 1 FROM dbo.procurement AS pr{hint}
+                WHERE pr.position_id=selected.n.value('(@id)[1]','bigint') AND pr.cost_price IS NOT NULL);
+            """;
+        command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("ids",
+            positions.Select(id => new XElement("i", new XAttribute("id", id)))).ToString(SaveOptions.DisableFormatting);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
