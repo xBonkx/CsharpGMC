@@ -195,6 +195,37 @@ public sealed class CostSummarySearchIndexTests
     }
 
     [Fact]
+    public void NativeOpeningProofRequiresExactRowsOwnerAndLabelSnapshot()
+    {
+        var rows = Enumerable.Range(1, 24).Select(Row).OrderBy(row => row.SystemId).ToList();
+        var raw = new CostSummaryData([], rows, [], [], 0m);
+        var data = SqlServerCostSummary.FinalizePrivateSummaryRows(rows, default, openingBounds: true)!.Attach(raw);
+        var labels = new Dictionary<long, string> { [1] = "Старая", [2] = "П2" };
+        var before = new CostSummarySearchIndex(data.Rows, labels);
+        Assert.True(before.OwnsOpening(data, labels, default));
+        Assert.False(before.OwnsOpening(data with { Rows = data.Rows }, labels, default));
+        Assert.False(new CostSummarySearchIndex(data.Rows.ToArray(), labels).OwnsOpening(data, labels, default));
+        labels[1] = "Новая";
+        Assert.False(before.OwnsOpening(data, labels, default));
+        var after = before.Refresh(data.Rows, labels, out var same);
+        Assert.True(same);
+        Assert.True(after.OwnsOpening(data, labels, default));
+        Assert.NotEmpty(after.Filter("новая", null, false, CostMissingPrice.None));
+        Assert.NotEmpty(before.Filter("старая", null, false, CostMissingPrice.None));
+        // Rebase equal row objects to a new native container without allowing
+        // the old native owner to authorize its first frame.
+        var next = data.Rows.ToList();
+        var native = (SqlServerCostSummary.OpeningRows)data.Rows;
+        var bounds = next.Select(row => row.SystemId).Distinct().ToDictionary(id => id, id => native.For(id));
+        var newOwner = new SqlServerCostSummary.OpeningRows(next, bounds).Attach(raw with { Rows = next });
+        var rebased = after.Refresh(newOwner.Rows, labels, out same);
+        Assert.True(same);
+        Assert.True(rebased.OwnsOpening(newOwner, labels, default));
+        Assert.False(rebased.OwnsOpening(data, labels, default));
+        Assert.True(after.OwnsOpening(data, labels, default));
+    }
+
+    [Fact]
     public void CancelledRefreshDoesNotReplacePreviousIndex()
     {
         var rows = new[] { Row(1) };

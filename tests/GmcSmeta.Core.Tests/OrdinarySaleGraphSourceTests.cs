@@ -1,4 +1,6 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using System.Data;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -19,6 +21,32 @@ public sealed class OrdinarySaleGraphSourceTests
         Row("name","Материал"); Row("qty",1d); Row("price",2.67500049d); Row(field,value);
         var owner = new SqlSectionIdentity(1,2,Guid.NewGuid(),"plain",kind,null,null,null,"",null,null,null,false,true);
         return new(Guid.NewGuid().ToString("N"),owner,new(1,c));
+    }
+
+    [Theory]
+    [InlineData(null,"Absent",false)]
+    [InlineData("{}","Absent",false)]
+    [InlineData("{\"round_rows\":true}","Enabled",true)]
+    [InlineData("{\"round_rows\":false}","Disabled",false)]
+    [InlineData("{broken","Malformed",false)]
+    [InlineData("{\"round_rows\":null}","Malformed",false)]
+    [InlineData("{\"round_rows\":0}","Malformed",false)]
+    [InlineData("{\"round_rows\":false,\"round_rows\":false}","Malformed",false)]
+    [InlineData("{\"round_rows\":true,\"round_rows\":false}","Malformed",true)]
+    public void FullTagAndNativeGraphReadersShareExactDecision(string? json,string state,bool effective)
+    {
+        using var table=new DataTable();table.Columns.Add("key",typeof(string));table.Columns.Add("rules",typeof(string));
+        table.Rows.Add("plain",(object?)json??DBNull.Value);
+        using var reader=table.CreateDataReader();var tags=TagRules.Read(reader);
+        var decision=tags.RowRounding("plain");
+        Assert.Equal(state,decision.Rule.ToString());
+        Assert.Equal(effective,tags.Has("plain","round_rows"));
+        Assert.Equal(effective,decision.Effective);
+        var summary=SqlServerCostSummary.ClientRowRounding(1,new(1,"kp","plain",0,0,0,0,0,0,1),tags);
+        Assert.Equal(decision,summary);
+        Assert.Equal(decision,Native(json).Graph.RowRounding("plain"));
+        Assert.Null(Native(json,key:"Plain").Graph.RowRounding("plain"));
+        Assert.Null(Native(json).Graph.RowRounding("another"));
     }
 
     [Theory]

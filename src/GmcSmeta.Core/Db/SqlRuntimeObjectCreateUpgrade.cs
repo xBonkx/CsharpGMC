@@ -34,6 +34,11 @@ internal static class SqlRuntimeObjectCreateUpgrade
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyCreateCommand.FixtureKind,SqlCompanyCreateCommand.ReviewedShape,
             (c,t)=>{ _=SqlCompanyCreateCommand.EnsureRequiredRanges(c,t); },prepareWhenEnabled:true);
 
+    internal static bool EnableCompanyDelete(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch) =>
+        EnableKind(conn,tx,target,deployment,epoch,SqlCompanyDeleteCommand.FixtureKind,SqlCompanyDeleteCommand.ReviewedShape,
+            (c,t)=>{ _=SqlCompanyDeleteCommand.EnsureRequiredRanges(c,t); },prepareWhenEnabled:true);
+
     internal static bool EnableCompanyContact(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyContactCommand.FixtureKind,SqlCompanyContactCommand.ReviewedShape);

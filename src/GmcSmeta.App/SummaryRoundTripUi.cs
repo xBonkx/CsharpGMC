@@ -42,12 +42,12 @@ internal static class SummaryRoundTripUi
         menu.IsOpen = true;
     }
 
-    internal static void AddPriceExchange(ContextMenu menu, Action export, Action import, bool transport = false, bool plan = false)
+    internal static void AddPriceExchange(ContextMenu menu, Action export, Action import, bool transport = false, bool plan = false, bool mixed=false)
     {
-        var group = new MenuItem { Header = plan ? "План закупки материалов КП (обмен S-01)" : transport ? "Транспорт КП (обмен S-01)" : "Цены обычных материалов КП (обмен S-01)",
-            ToolTip = plan ? $"Можно изменить до {SqlSummaryPriceExchange.MaxPlanChanges} плановых цен обычных позиций без факта и комплектующих. Пустая ячейка удаляет плановую цену; 0 сохраняет нулевую цену." : transport ? "Закуп и сумма клиенту вместе. Пустая ячейка закупа удаляет стоимость, пустая сумма клиенту — 0. Смена закупа очищает прежний расчёт." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
-        var download = new MenuItem { Header = plan ? "Выгрузить плановые цены для правки…" : transport ? "Выгрузить суммы транспорта для правки…" : "Выгрузить цены клиенту для правки…" };
-        var upload = new MenuItem { Header = plan ? "Загрузить изменения плановых цен…" : transport ? "Загрузить суммы транспорта…" : "Загрузить изменения цен…" };
+        var group = new MenuItem { Header = mixed ? "Цены клиенту + план закупки КП (обмен S-01)" : plan ? "План закупки материалов КП (обмен S-01)" : transport ? "Транспорт КП (обмен S-01)" : "Цены обычных материалов КП (обмен S-01)",
+            ToolTip = mixed ? "Одна книга, два листа, одна запись и отмена. Только самостоятельные строки без закупки, связей и формул изменяемых цен." : plan ? $"Можно изменить до {SqlSummaryPriceExchange.MaxPlanChanges} плановых цен обычных позиций без факта и комплектующих. Пустая ячейка удаляет плановую цену; 0 сохраняет нулевую цену." : transport ? "Закуп и сумма клиенту вместе. Пустая ячейка закупа удаляет стоимость, пустая сумма клиенту — 0. Смена закупа очищает прежний расчёт." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
+        var download = new MenuItem { Header = mixed ? "Выгрузить цены клиенту и план для правки…" : plan ? "Выгрузить плановые цены для правки…" : transport ? "Выгрузить суммы транспорта для правки…" : "Выгрузить цены клиенту для правки…" };
+        var upload = new MenuItem { Header = mixed ? "Загрузить оба вида цен…" : plan ? "Загрузить изменения плановых цен…" : transport ? "Загрузить суммы транспорта…" : "Загрузить изменения цен…" };
         download.Click += (_, _) => export();
         upload.Click += (_, _) => import();
         group.Items.Add(download); group.Items.Add(upload); menu.Items.Insert(1,group);

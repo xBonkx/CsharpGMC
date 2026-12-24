@@ -75,6 +75,7 @@ public sealed record EstimateDocument(
     public bool MoneyFromStages { get; init; }
     // Null for synthetic snapshots that do not carry the SQL form rules.
     public bool? RoundRows { get; init; }
+    internal TagRules.RoundRowsDecision? RowRounding { get; init; }
     public bool BasisAllowed { get; init; }
     // Cold-open SQL already visits every displayed root. Keep its purchase flag
     // on that exact list so replacement/sparse snapshots cannot inherit it.
@@ -395,7 +396,8 @@ public static partial class EstimateReader
         bool captureNativeSectionOrders = false, bool openingBounds = false, OrdinarySalesRead? saleRead = null)
     {
         token.ThrowIfCancellationRequested();
-        var roundRows = rules.Has(head.Form, "round_rows");
+        var rowRounding = rules.RowRounding(head.Form);
+        var roundRows = rowRounding.Effective;
         var vatTop = rules.Has(head.Form, "vat_top");
         // Форма «ДНС» (r4) и теги с num_manual: номер в колонке «№» — из документа заказчика.
         var numManual = string.Equals(head.Form, "r4", StringComparison.Ordinal) ||
@@ -495,7 +497,7 @@ public static partial class EstimateReader
             {
                 token.ThrowIfCancellationRequested();
                 var rowNum = numManual ? p.Num : p.OutOfKp ? "" : (num++).ToString();
-                var row = MakeRow(p, level, roundRows, sort++, rowNum, workCodes, saleRead);
+                var row = MakeRow(p, level, sort++, rowNum, workCodes, saleRead);
                 rows.Add(row);
                 inOrder.Add(row);
                 hasRootPurchase |= row.PurchasePrice.HasValue;
@@ -517,7 +519,7 @@ public static partial class EstimateReader
                 foreach (var s in children)
                 {
                     token.ThrowIfCancellationRequested();
-                    var child = MakeRow(s, level + 1, roundRows, sort++, numManual ? s.Num : "", workCodes);
+                    var child = MakeRow(s, level + 1, sort++, numManual ? s.Num : "", workCodes);
                     rows.Add(child);
                     inOrder.Add(child);
                     exactFamily &= s.ClipboardExact && !child.IsAreaSummary;
@@ -560,6 +562,7 @@ public static partial class EstimateReader
                 rules.Has(head.Form, "num_manual"),
             MoneyFromStages = head.MoneyFromStages,
             RoundRows = roundRows,
+            RowRounding = rowRounding,
             BasisAllowed = AreaCellPresentation.IsBasisAllowed(head.Form, rules.Has(head.Form, "basis")),
             NativeSectionOrders = captureNativeSectionOrders
                 ? systems.ToDictionary(s => s.Id, s => s.OrderWasNull ? (int?)null : s.Order) : null,
@@ -584,7 +587,7 @@ public static partial class EstimateReader
         children is decimal group && own==0m ? group!=0m ? $"СМР раздела {Money.Format(group)}" : "СМР раздела —" :
         own!=0m ? $"СМР {Money.Format(own)}" : "СМР —";
 
-    private static EstimateRow MakeRow(PositionRow p, int level, bool roundRows, int sortKey, string num, bool workCodes = false, OrdinarySalesRead? saleRead = null)
+    private static EstimateRow MakeRow(PositionRow p, int level, int sortKey, string num, bool workCodes = false, OrdinarySalesRead? saleRead = null)
     {
         // Показ всегда до копеек (как колонка «Сумма» в Python); итоги считает Totals — там точная сумма.
         var amount = Money.Amount(p.Qty, p.Price);

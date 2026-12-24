@@ -120,7 +120,7 @@ internal sealed class SqlCompanyContactCommand : ISqlWriteAdapter
         if(!ReviewedShape(conn,tx)) throw new SqlWriteDependencyException("Не подтверждена структура контактов организации.");
     }
 
-    private static NativeRow? Read(SqlConnection conn,SqlTransaction tx,long id)
+    internal static NativeRow? ReadNativeLocked(SqlConnection conn,SqlTransaction tx,long id)
     {
         using var cmd=new SqlCommand("SELECT "+SqlServerWorkspaceNavigation.CompanyNativeColumns+
             ",c.logo FROM dbo.companies c WITH(UPDLOCK,HOLDLOCK,ROWLOCK,FORCESEEK) WHERE c.id=@id;",conn,tx);
@@ -151,13 +151,13 @@ internal sealed class SqlCompanyContactCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current=Read(conn,tx,Original.Item.Id);
+        var current=ReadNativeLocked(conn,tx,Original.Item.Id);
         RequireCurrent(current);
         var expected=ExpectedResult(current!);
         SqlServerWorkspaceReferenceWrites.ApplyCompanyContacts(conn,tx,current!.Id,current.Name,intent.Changes);
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-        if(Read(conn,tx,current.Id)!=expected)
+        if(ReadNativeLocked(conn,tx,current.Id)!=expected)
             throw new SqlWriteDependencyException("SQL не подтвердил точные контакты и сохранение остальных реквизитов.");
         return receipt;
     }

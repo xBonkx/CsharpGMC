@@ -20,9 +20,11 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,2,resume:true); Scenario(false,9,resume:true); Scenario(true,9,resume:true);
         Scenario(false,3,mixedAfter:1); Scenario(true,3,mixedAfter:1); Scenario(true,9,rejectMiddle:true,mixedAfter:2);
         Scenario(false,reverse:true); Scenario(true,reverse:true);
+        Scenario(false,sameRoot:true); Scenario(true,sameRoot:true);
+        Scenario(false,reverse:true,sameRoot:true); Scenario(true,reverse:true,sameRoot:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -109,23 +111,24 @@ internal static class MaterialsScopedEnterChecks
                 ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
                 var footer=(TextBlock)h.Page.FindName("MaterialsText");
                 ScopedEnterHarness.Wait(()=>a.DisplayAmount==24 && footer.Text==EstimateVisualPolicy.AmountText(start+4),"A price on warm КП");
-                Check(ScopedEnterHarness.Begin(kp,a,qty) is null,"Material A cannot lend its own root");
+                var target=sameRoot?a:b;
                 h.Set("_serverConflict",true);
-                Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"Conflict admits a cost → КП price prefix");
+                Check(ScopedEnterHarness.Begin(kp,target,qty) is null,"Conflict admits a cost → КП price prefix");
                 h.Set("_serverConflict",false);
                 var seen=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
-                Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"Foreign checkpoint lent its price");
+                Check(ScopedEnterHarness.Begin(kp,target,qty) is null,"Foreign checkpoint lent its price");
                 h.Set("_materialsFeedObserved",seen);
-                var edit=ScopedEnterHarness.Begin(kp,b,qty)??throw new Exception("Independent КП qty B waits for material A");
+                var edit=ScopedEnterHarness.Begin(kp,target,qty)??throw new Exception("Warm КП qty waits for material A");
                 edit.Text="3"; ScopedEnterHarness.Enter(kp);
-                Check(h.Submitted.Length==1 && a.DisplayAmount==24 && b.DisplayAmount==30 && a.PreviewPriceText==EstimateVisualPolicy.Money(12),
-                    "A+B not painted before A ACK");
-                ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(start+14),"A+B exact КП monetary footer while A held");
-                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП B qty after Materials A");
-                Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==b.Id && d.Target.Field=="qty") &&
-                    h.Submitted[1].Intent.ClientSessionId==h.Session,"Reverse transfer lost B's native target or owner");
+                Check(h.Submitted.Length==1 && a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m) &&
+                    a.PreviewPriceText==EstimateVisualPolicy.Money(12),"A+B not painted before A ACK");
+                ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(start+(sameRoot?16m:14m)),"A+B exact КП monetary footer while A held");
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП qty after Materials A");
+                Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==target.Id && d.Target.Field=="qty" &&
+                    d.Expected.Value is 2d && d.Desired.Value is 3d) &&
+                    h.Submitted[1].Intent.ClientSessionId==h.Session,"Reverse transfer lost native target or owner");
                 h.FinishCrossTab(2,unknown,false);
-                Console.WriteLine($"PASS warm Materials price → КП qty, real A+B amounts, receipt and own Undo; unknown={unknown}");
+                Console.WriteLine($"PASS warm Materials price → КП qty, real A+B amounts, receipt and own Undo; sameRoot={sameRoot}; unknown={unknown}");
                 return;
             }
             var box=ScopedEnterHarness.Begin(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="qty"))??throw new Exception("КП qty A unavailable");
@@ -133,7 +136,29 @@ internal static class MaterialsScopedEnterChecks
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),"КП A before held writer");
             ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
             ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+10) && rows[0].LinkedSaleSource?.Qty==3,"warm Materials exact A");
-            Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"Sibling must not admit same A");
+            if (sameRoot)
+            {
+                h.Set("_serverConflict",true);
+                Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"Conflict admits same-root prefix");
+                h.Set("_serverConflict",false);
+                var observed=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
+                Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"Foreign checkpoint admits same root");
+                h.Set("_materialsFeedObserved",observed);
+                Edit(0,"Цена клиенту","12");
+                Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) &&
+                    rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].PendingAmountText==Money.Format(36) &&
+                    rows[0].PendingPurchaseAmount==Money.Format(9),"same-root joint row must use both actual inputs before ACK");
+                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible &&
+                    panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"same root Material tile and contract before quantity ACK");
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered same-root price after quantity");
+                Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                    d.Target.Id==rows[0].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
+                    "same root must use untouched native customer price, not borrowed quantity");
+                h.FinishCrossTab(2,unknown,false);
+                Console.WriteLine($"PASS warm КП qty → Materials same-root sale, exact joint row and contract before ACK; unknown={unknown}");
+                return;
+            }
             h.Set("_serverConflict",true);
             Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null,"Conflict must not borrow a warm visit");
             h.Set("_serverConflict",false);

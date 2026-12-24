@@ -536,13 +536,24 @@ public partial class EstimateView
         _scopedCells is {} kp && RowViewIndex.ByPositionId.TryGetValue((int)id,out var peer) &&
         CanProjectIndependentLeaf(peer.Source,"price",kp) ? peer : null;
 
-    private bool WarmOpposingSale(ScopedCellBurst burst,WarmQtyArrival prefix,long id,SqlScopedNumericCell other) =>
-        _doc.CompanyId is null && prefix.First.Id==id && prefix.First.Field=="qty" &&
-        burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) &&
-        first.PricePreview is not null && !first.Completion.IsCompleted && PendingOrConfirmedPrice(first) &&
-        ReferenceEquals(prefix.Source,RowViewIndex.MountedPosition((int)id)) &&
-        first.Command.Adapter is SqlPurchasePriceKeyCommand quantity &&
-        quantity.CanFollowLiteralEstimateField(other) && prefix.Basis() && prefix.Owns();
+    private bool WarmOpposingSale(ScopedCellBurst burst,WarmQtyArrival prefix,long id,SqlScopedNumericCell other)
+    {
+        var native=prefix.Mode=="materials" ? _scopedMaterialsCells : _scopedSummaryNumbers;
+        return _doc.CompanyId is null && prefix.First.Id==id && prefix.First.Field=="qty" &&
+            burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) &&
+            first.PricePreview is not null && !first.Completion.IsCompleted && PendingOrConfirmedPrice(first) &&
+            ReferenceEquals(prefix.Source,RowViewIndex.MountedPosition((int)id)) &&
+            first.Command.Adapter is SqlPurchasePriceKeyCommand quantity &&
+            quantity.CanFollowLiteralEstimateField(other) && prefix.Basis() && prefix.Owns() &&
+            ReferenceEquals(native?.Numbers.GetValueOrDefault((id,"price")),other) && Same("qty") && Same("price");
+
+        // Both views retain the same exact SQL-native originals; a formatted
+        // quantity in the borrowed row is presentation, not a writer baseline.
+        bool Same(string field) => native?.Numbers.GetValueOrDefault((id,field)) is {} cost &&
+            _scopedCells?.Numbers.GetValueOrDefault((id,field)) is {} kp &&
+            kp.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch && SqlPlainPositionRead.SameIdentity(kp.Identity,cost.Identity) &&
+            kp.FormulaEvidence.Value is null && cost.FormulaEvidence.Value is null && kp.Value.Equals(cost.Value);
+    }
 
     private sealed record WarmSummaryQty(ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns,
         SummaryRow Row,SummaryRow Money,EstimateDocument Image,CostSummaryAmounts.Snapshot Amounts)
@@ -584,14 +595,17 @@ public partial class EstimateView
     }
 
     private sealed record WarmInputPrefix(string Mode,ScopedCellInput First,EditableEstimateRow Source,
-        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Basis,Func<bool> Owns):WarmQtyArrival(Mode,First,Source,Basis,Owns)
+        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,CostMaterialsData NativeImage,Func<bool> Basis,Func<bool> Owns)
+        :WarmQtyArrival(Mode,First,Source,Basis,Owns)
     {
         internal (int Count,EstimateDocument Image,Func<bool> Owns)? Prepared { get; set; }
         internal override bool ExactCount(EstimateView view,ScopedCellBurst burst) => view._materialsSalePreviews.Count==Paints.Count;
         internal void Retain(EstimateView view,MaterialsRow row,MaterialDisplayCell? cell)
         {
             if(view._materialsSalePreviews.TryGetValue((row,cell),out var paint))
-                Paints.TryAdd((row.PositionId,cell is null?"qty":"price"),(row,(entry,settled)=>cell==(ReferenceEquals(entry,First) ? (MaterialDisplayCell?)null : MaterialDisplayCell.Sale) &&
+                Paints.TryAdd((row.PositionId,cell is null or MaterialDisplayCell.Quantity?"qty":"price"),(row,(entry,settled)=>
+                    cell==(ReferenceEquals(entry,First) ? (First.NumericSuccessor?.OtherFieldOriginal is null ?
+                        (MaterialDisplayCell?)null : MaterialDisplayCell.Quantity) : MaterialDisplayCell.Sale) &&
                     ReferenceEquals(paint,view._materialsSalePreviews.GetValueOrDefault((row,cell))) &&
                     paint.Visit==view._materialsFeedVisit && ReferenceEquals(paint.Snapshot,view._materialsData) &&
                     paint is {Uncertain:false,SupersededFinancial:false,Batch:{} batch} && (paint.SettledAfter!=long.MaxValue)==settled &&

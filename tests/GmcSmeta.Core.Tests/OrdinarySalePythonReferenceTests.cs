@@ -58,7 +58,7 @@ public class OrdinarySalePythonReferenceTests
     [InlineData("{\"round_rows\":true}",true)]
     public void OnlyOneBooleanPropertyProvesTheRule(string? json,bool? proof)
     {
-        Assert.Equal(proof,TagRules.ParseExplicitRoundRows(json));
+        Assert.Equal(proof,TagRules.ParseRoundRows(json).Explicit);
         using var table=new DataTable();table.Columns.Add("key",typeof(string));table.Columns.Add("rules",typeof(string));
         table.Rows.Add("A",(object?)json??DBNull.Value);
         using var reader=table.CreateDataReader();var tags=TagRules.Read(reader);
@@ -71,7 +71,10 @@ public class OrdinarySalePythonReferenceTests
     {
         using var table=new DataTable();table.Columns.Add("key",typeof(string));table.Columns.Add("rules",typeof(string));
         table.Rows.Add("A","{}");table.Rows.Add("A","{\"round_rows\":false}");
-        using var reader=table.CreateDataReader();Assert.Null(TagRules.Read(reader).ExplicitRoundRows("A"));
+        using var reader=table.CreateDataReader();var tags=TagRules.Read(reader);
+        Assert.Null(tags.ExplicitRoundRows("A"));
+        Assert.Equal(TagRules.RoundRowsRule.Malformed,tags.RowRounding("A").Rule);
+        Assert.False(tags.RowRounding("A").Effective);
         foreach(var value in new object?[]{null,DBNull.Value,1,1m,"1",float.NaN,double.NaN,double.PositiveInfinity})
             Assert.Null(OrdinarySaleEvidence.Capture(2,3,7,false,value,2.675d));
         Assert.Null(OrdinarySaleEvidence.Capture(2,3,7,false,double.MaxValue,2d));

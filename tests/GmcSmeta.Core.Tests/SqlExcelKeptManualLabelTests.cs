@@ -49,8 +49,16 @@ public sealed class SqlExcelKeptManualLabelTests
     public void ConflictingLabelsUnprovenAliasesAndActualFieldEditsRemainIneligible()
     {
         var b=Workbook();
-        foreach(var old in new[]{Old with {IsImported=false},Old with {SourceRow=null},Old with {Quantity=3},
-            Old with {Price=0},Old with {Note="другое"},
+        foreach(var retained in new[]{Old with {Quantity=3},Old with {Price=0},Old with {Note="другое"}})
+        {
+            var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Compare(b,retained).Selection);
+            var kept=Assert.Single(selected.Kept);
+            Assert.True(kept.RetainsOrdinaryValues);
+            Assert.Equal(retained,kept.Existing);
+            Assert.Null(selected.ChangedOrdinals);
+        }
+        foreach(var old in new[]{Old with {IsImported=false},Old with {SourceRow=null},Old with {SourceRow=8,Quantity=3},
+            Old with {Quantity=3,ExtraJson=ExcelSourceIdentity.Initial("{}","Насос",2)},
             Old with {ExtraJson=ExcelSourceIdentity.Applied(Old.ExtraJson,"Новое имя Excel",1)},
             Old with {ExtraJson=ExcelSourceIdentity.Applied(ExcelSourceIdentity.Initial("{}","Старое",1),"Насос",1)},
             Old with {HasSignedAct=true}})

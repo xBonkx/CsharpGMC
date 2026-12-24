@@ -120,6 +120,8 @@ public static class SqlServerWorkspaceReferenceWrites
 
     internal static void RecordCompanyCreation(SqlConnection conn,SqlTransaction tx,long id,string name)=>
         Log(conn,tx,"company",id,"create",name);
+    internal static void RecordCompanyDeletion(SqlConnection conn,SqlTransaction tx,long id,string name)=>
+        Log(conn,tx,"company",id,"delete",name);
 
     private static long ReadConfirmedCompanyId(SqlCommand cmd, long expectedId)
     {
@@ -154,26 +156,33 @@ public static class SqlServerWorkspaceReferenceWrites
     }
 
     // Reference checks and deletion remain in the caller's single transaction.
-    internal static void ApplyCompanyDelete(SqlConnection conn,SqlTransaction tx,long id, Action? afterWrite = null)
+    internal static void ApplyCompanyDelete(SqlConnection conn,SqlTransaction tx,long id, Action? afterWrite = null,
+        IReadOnlyDictionary<int,string>? references = null)
     {
         if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
-        using (var check = new SqlCommand(
-            "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id) THEN 1 ELSE 0 END", conn, tx))
+        var agreementsEnabled=false;
+        if(references is not null)
+            SqlCompanyReferenceRanges.RequireDeletionAbsence(conn,tx,references,id);
+        else
         {
-            check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
-                throw new InvalidOperationException("Организация используется документами. Сначала переназначьте их вручную.");
-        }
-        // Legal agreements can exist without any annex and still own the
-        // company reference. Archived agreements are historical references too.
-        var agreementsEnabled = SqlServerAgreements.Enabled(conn, tx);
-        if (agreementsEnabled)
-        {
-            using var check = new SqlCommand(
-                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id) THEN 1 ELSE 0 END", conn, tx);
-            check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
-                throw new InvalidOperationException("Организация используется юридическими договорами. Удаление запрещено.");
+            using (var check = new SqlCommand(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id) THEN 1 ELSE 0 END", conn, tx))
+            {
+                check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+                if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
+                    throw new InvalidOperationException("Организация используется документами. Сначала переназначьте их вручную.");
+            }
+            // Legal agreements can exist without any annex and still own the
+            // company reference. Archived agreements are historical references too.
+            agreementsEnabled = SqlServerAgreements.Enabled(conn, tx);
+            if (agreementsEnabled)
+            {
+                using var check = new SqlCommand(
+                    "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id) THEN 1 ELSE 0 END", conn, tx);
+                check.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+                if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
+                    throw new InvalidOperationException("Организация используется юридическими договорами. Удаление запрещено.");
+            }
         }
         using var cmd = new SqlCommand("""
             SET NOCOUNT ON;
@@ -183,10 +192,12 @@ public static class SqlServerWorkspaceReferenceWrites
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         // OUTPUT precedes AFTER triggers. Confirm the deleted physical ID and
         // absence of both kinds of references in the same drained DML batch.
-        var absenceFailure =
-            "EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)" +
-            " OR EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)" +
-            (agreementsEnabled ? " OR EXISTS(SELECT 1 FROM dbo.agreements WHERE company_id=@id)" : "");
+        var absenceFailure = references is not null
+            ? "EXISTS(SELECT 1 FROM dbo.companies WITH(HOLDLOCK,ROWLOCK,FORCESEEK) WHERE id=@id) OR "+
+                SqlCompanyReferenceRanges.DeletionPresencePredicate(references)
+            : "EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)" +
+                " OR EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)" +
+                (agreementsEnabled ? " OR EXISTS(SELECT 1 FROM dbo.agreements WHERE company_id=@id)" : "");
         var postcondition = " IF (SELECT COUNT_BIG(*) FROM @removed WHERE id=@id)<>1 OR " +
             absenceFailure + " THROW 51005,'Company deletion or reference postcondition failed',1;";
         if (SqlDmlCount.Execute(cmd, postcondition) != 1)

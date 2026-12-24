@@ -23,12 +23,31 @@ internal static class SqlCompanyReferenceRanges
                     AND other.constraint_column_id<>k.constraint_column_id))
         """;
     private const string Wanted="(VALUES(1,N'dbo.contracts'),(2,N'dbo.agreements')) wanted(slot,tbl)";
-    internal static readonly string ProofSql=
-        "WITH native_indexes AS ("+SqlCatalogFillWorkRanges.BuildLeadingRangeProof(Ranges).Trim().TrimEnd(';')+
-        ") SELECT wanted.slot,proof.name FROM "+Wanted+
+    private static readonly string IndexCte=
+        "WITH native_indexes AS ("+SqlCatalogFillWorkRanges.BuildLeadingRangeProof(Ranges).Trim().TrimEnd(';')+") ";
+    internal static readonly string ProofSql=IndexCte+
+        "SELECT wanted.slot,proof.name FROM "+Wanted+
         " LEFT JOIN native_indexes idx ON idx.slot=wanted.slot " +
         " CROSS APPLY(SELECT CASE WHEN "+TrustedForeignKeyPredicate+
         " THEN N'' ELSE idx.name END AS name) proof WHERE proof.name IS NOT NULL;";
+
+    // Deletion must actually prove absence, even for trusted references. The
+    // old database may use ON DELETE SET NULL; the held empty ranges prevent
+    // any referential action. Unknown inbound relationships are never allowed.
+    internal const string KnownInboundPredicate="""
+        NOT EXISTS(SELECT 1 FROM sys.foreign_keys f
+            WHERE f.referenced_object_id=OBJECT_ID(N'dbo.companies',N'U')
+              AND NOT EXISTS(SELECT 1 FROM sys.foreign_key_columns k
+                JOIN sys.columns p ON p.object_id=k.parent_object_id AND p.column_id=k.parent_column_id
+                JOIN sys.columns c ON c.object_id=k.referenced_object_id AND c.column_id=k.referenced_column_id
+                WHERE k.constraint_object_id=f.object_id
+                  AND f.parent_object_id IN(OBJECT_ID(N'dbo.contracts',N'U'),OBJECT_ID(N'dbo.agreements',N'U'))
+                  AND p.name=N'company_id' AND c.name=N'id'
+                  AND NOT EXISTS(SELECT 1 FROM sys.foreign_key_columns other WHERE other.constraint_object_id=f.object_id
+                    AND other.constraint_column_id<>k.constraint_column_id)))
+        """;
+    internal static readonly string DeleteProofSql=IndexCte+
+        "SELECT slot,name FROM native_indexes WHERE "+KnownInboundPredicate+";";
 
     private const string NativeKeysSql="""
         SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM
@@ -40,21 +59,28 @@ internal static class SqlCompanyReferenceRanges
         THEN 1 ELSE 0 END;
         """;
 
-    internal static Dictionary<int,string> ReadProof(SqlConnection conn,SqlTransaction tx)=>
-        SqlCatalogFillWorkRanges.IndexNames(conn,tx,ProofSql,default);
+    internal static Dictionary<int,string> ReadProof(SqlConnection conn,SqlTransaction tx,bool requireIndexes=false)=>
+        SqlCatalogFillWorkRanges.IndexNames(conn,tx,requireIndexes?DeleteProofSql:ProofSql,default);
 
     internal static bool Complete(IReadOnlyDictionary<int,string> proof)=>
         proof.Count==2 && proof.ContainsKey(1) && proof.ContainsKey(2);
+    internal static bool Indexed(IReadOnlyDictionary<int,string> proof)=>
+        Complete(proof) && proof.Values.All(name=>name.Length>0);
 
     // In a fresh install or authorized idle upgrade, prepare only missing
     // ranges whose native key columns are proven. Never repair a named but
     // incompatible index, create a foreign key or change any document.
-    internal static bool Ensure(SqlConnection conn,SqlTransaction tx)
+    internal static bool Ensure(SqlConnection conn,SqlTransaction tx,bool requireIndexes=false)
     {
         if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Company range preparation requires the administrative transaction.");
-        var proof=ReadProof(conn,tx);
-        if(Complete(proof)) return true;
+        var proof=ReadProof(conn,tx,requireIndexes);
+        if(requireIndexes?Indexed(proof):Complete(proof)) return true;
+        if(requireIndexes)
+        {
+            using var inbound=new SqlCommand("SELECT CASE WHEN "+KnownInboundPredicate+" THEN 1 ELSE 0 END;",conn,tx);
+            if(!Equals(inbound.ExecuteScalar(),1)) return false;
+        }
         using(var shape=new SqlCommand(NativeKeysSql,conn,tx))
             if(!Equals(shape.ExecuteScalar(),1)) return false;
         foreach(var slot in new[]{1,2})
@@ -64,38 +90,50 @@ internal static class SqlCompanyReferenceRanges
                 { CommandTimeout=120 };
             create.ExecuteNonQuery();
         }
-        if(!Complete(ReadProof(conn,tx)))
+        var confirmed=ReadProof(conn,tx,requireIndexes);
+        if(!(requireIndexes?Indexed(confirmed):Complete(confirmed)))
             throw new InvalidOperationException("Не подтверждены адресные связи организаций.");
         return true;
     }
 
     // Only the untrusted side needs a range read. Trusted FKs already proved
     // there cannot have been a dangling owner before the insert.
-    internal static string? CreationAbsenceSql(IReadOnlyDictionary<int,string> proof)
+    private static string PresencePredicate(IReadOnlyDictionary<int,string> proof,bool requireIndexes)
     {
-        if(!Complete(proof))
+        if(!(requireIndexes?Indexed(proof):Complete(proof)))
             throw new SqlWriteDependencyException("Не подтверждены адресные связи организаций.");
         var checks=Ranges.Select((range,i)=>(range,Index:proof[i+1]))
             .Where(item=>item.Index.Length!=0)
             .Select(item=>"EXISTS(SELECT 1 FROM dbo."+item.range.Table+" AS d "+
                 SqlCatalogFillWorkRanges.Seek(item.Index,item.range.Key,hold:true)+" WHERE d.company_id=@id)");
-        var predicate=string.Join(" OR ",checks);
-        return predicate.Length==0?null:"SELECT CASE WHEN "+predicate+" THEN 1 ELSE 0 END;";
+        return string.Join(" OR ",checks);
     }
+    private static string? PresenceSql(string predicate)=>
+        predicate.Length==0?null:"SELECT CASE WHEN "+predicate+" THEN 1 ELSE 0 END;";
+    internal static string? CreationAbsenceSql(IReadOnlyDictionary<int,string> proof)=>
+        PresenceSql(PresencePredicate(proof,false));
+    internal static string DeletionPresencePredicate(IReadOnlyDictionary<int,string> proof)=>
+        PresencePredicate(proof,true);
 
     internal static void RequireCreationAbsence(SqlConnection conn,SqlTransaction tx,
-        IReadOnlyDictionary<int,string> proof,long id)
+        IReadOnlyDictionary<int,string> proof,long id)=>
+        RequireAbsence(conn,tx,id,CreationAbsenceSql(proof),
+            "Новый ID организации уже используется документом. Создание отменено.");
+    internal static void RequireDeletionAbsence(SqlConnection conn,SqlTransaction tx,
+        IReadOnlyDictionary<int,string> proof,long id)=>
+        RequireAbsence(conn,tx,id,PresenceSql(DeletionPresencePredicate(proof)),
+            "Организация используется документами. Удаление запрещено.");
+
+    private static void RequireAbsence(SqlConnection conn,SqlTransaction tx,long id,string? sql,string failure)
     {
         if(id<=0 || !ReferenceEquals(tx.Connection,conn) ||
            tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Serializable))
-            throw new SqlWriteDependencyException("Нет защищённого ID новой организации.");
-        if(CreationAbsenceSql(proof) is not { } sql) return;
+            throw new SqlWriteDependencyException("Нет защищённого ID организации.");
+        if(sql is null) return;
         // An absence seek acquires a key-range lock held through the receipt
-        // and COMMIT. An existing dangling row fails the entire insert.
-        // Parameterized FORCESEEK cannot degrade to a table scan.
+        // and COMMIT. Parameterized FORCESEEK cannot degrade to a table scan.
         using var check=new SqlCommand(sql,conn,tx);
         check.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
-        if(!Equals(check.ExecuteScalar(),0))
-            throw new SqlWriteDependencyException("Новый ID организации уже используется документом. Создание отменено.");
+        if(!Equals(check.ExecuteScalar(),0)) throw new SqlWriteDependencyException(failure);
     }
 }

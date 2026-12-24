@@ -9,8 +9,8 @@ public sealed partial class CompanyWindow
 {
     private readonly Guid _contactSession=Guid.NewGuid();
     private readonly OrderedWriteGate _contactOrder=new();
-    private bool _contactCapability,_createCapability,_creatingCompany;
-    private Button? _newCompanyButton,_chooseCompanyLogo,_clearCompanyLogo;
+    private bool _contactCapability,_createCapability,_deleteCapability,_creatingCompany;
+    private Button? _newCompanyButton,_deleteCompanyButton,_chooseCompanyLogo,_clearCompanyLogo;
     private Button? _contactSave,_contactUndoButton,_contactRefresh;
     private TextBlock? _contactHint;
     private sealed record ContactAttempt(ISqlWriteAdapter Adapter,SqlWriteIntent Intent,SqlWriteFeedCursor Cursor,
@@ -18,6 +18,7 @@ public sealed partial class CompanyWindow
     {
         internal SqlCompanyContactCommand? Command=>Adapter as SqlCompanyContactCommand;
         internal SqlCompanyCreateCommand? Creation=>Adapter as SqlCompanyCreateCommand;
+        internal SqlCompanyDeleteCommand? Deletion=>Adapter as SqlCompanyDeleteCommand;
     }
     private ContactAttempt? _pendingContact,_contactUndo;
 
@@ -31,9 +32,16 @@ public sealed partial class CompanyWindow
         return WorkspaceWindowUi.Buttons(save,_contactUndoButton,refresh,close);
     }
 
-    private SqlCompanyContactCommand.Basis? SelectedContactBasis()
+    private SqlCompanyContactCommand.Basis? SelectedContactBasis()=>!_contactCapability?null:SelectedCompanyBasis();
+
+    private SqlCompanyContactCommand.Basis? SelectedDeletionBasis()=>
+        !_deleteCapability || _dirty ||
+        _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry { Uses:0,AgreementUses:0 }
+            ?null:SelectedCompanyBasis();
+
+    private SqlCompanyContactCommand.Basis? SelectedCompanyBasis()
     {
-        if(_ownedCompanies is not { } owned || !_contactCapability || _pendingContact is not null ||
+        if(_ownedCompanies is not { } owned || _pendingContact is not null ||
             !OwnedCompanyOwnerCurrent(owned) || _companiesCursor is not { } cursor ||
             _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry { NativeContacts: { } native } entry ||
             entry.Id!=_editingId || native.Id!=entry.Id) return null;
@@ -56,6 +64,7 @@ public sealed partial class CompanyWindow
         foreach(var field in _fields.Values) field.IsReadOnly=!creating;
         phone.IsReadOnly=email.IsReadOnly=!(editable||creating);
         if(_newCompanyButton is not null) _newCompanyButton.IsEnabled=CanStartCompanyCreation()&&!_dirty;
+        if(_deleteCompanyButton is not null) _deleteCompanyButton.IsEnabled=SelectedDeletionBasis() is not null;
         if(_chooseCompanyLogo is not null) _chooseCompanyLogo.IsEnabled=creating;
         if(_clearCompanyLogo is not null) _clearCompanyLogo.IsEnabled=creating;
         _contactSave.IsEnabled=(editable||creating) && _dirty;
@@ -69,18 +78,30 @@ public sealed partial class CompanyWindow
             : "Только просмотр: точный исходный снимок контактов недоступен.";
     }
 
-    private async Task SaveOwnedContactsAsync(bool undo)
+    private async Task SaveOwnedContactsAsync(bool undo,bool delete=false)
     {
         using var operation=_operation.TryEnter(this);
         if(operation is null || _closed || _ownedCompanies is not { } owned ||
             !OwnedCompanyOwnerCurrent(owned) || _companiesCursor is not { } cursor) return;
-        var basis=SelectedContactBasis();
-        var creating=!undo && CanEditNewCompany();
+        var basis=delete?SelectedDeletionBasis():SelectedContactBasis();
+        var creating=!undo && !delete && CanEditNewCompany();
         if(!creating && basis is null) return;
         try
         {
             ContactAttempt attempt;
-            if(creating)
+            if(delete)
+            {
+                if(undo || basis is null || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry item ||
+                    !ConfirmCompanyDeletion(item)) return;
+                // The explicit dialog may pump events. Check the same native
+                // row and cursor again before submitting the irreversible write.
+                var current=SelectedDeletionBasis();
+                if(current is null || !ReferenceEquals(current.Cursor,basis.Cursor) ||
+                    !ReferenceEquals(current.Item,basis.Item) || !ReferenceEquals(_list.SelectedItem,item)) return;
+                var deletion=new SqlCompanyDeleteCommand(basis,Guid.NewGuid(),_contactSession);
+                attempt=new(deletion,deletion.Intent,cursor,false);
+            }
+            else if(creating)
             {
                 if(CaptureCompanyEditor(null) is not { } input) return;
                 SqlCompanyCreateCommand creation;
@@ -150,7 +171,7 @@ public sealed partial class CompanyWindow
         }
         catch(Exception ex)
         {
-            if(_pendingContact is null) { _contactCapability=false; _createCapability=false; } // require a new authoritative basis after refusal
+            if(_pendingContact is null) { _contactCapability=false; _createCapability=false; _deleteCapability=false; } // require a new authoritative basis after refusal
             if(!_closed) WorkspaceWindowUi.Error(this,ex,"Контакты организации");
         }
         finally { UpdateContactActions(); }
@@ -186,6 +207,11 @@ public sealed partial class CompanyWindow
             var row=displayed?.NativeContacts;
             matches=row is not null && command.Matches(new(owned.Nonce,fresh.Cursor,row));
             _editingId=command.Original.Item.Id;
+        }
+        else if(pending.Deletion is { } deletion)
+        {
+            matches=!fresh.Rows.Any(x=>x.Id==deletion.Original.Item.Id);
+            _editingId=matches?0:deletion.Original.Item.Id;
         }
         else
         {

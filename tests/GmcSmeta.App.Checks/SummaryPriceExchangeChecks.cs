@@ -134,6 +134,60 @@ internal static class SummaryPriceExchangeChecks
         var planData=summary with {Origin=new(1,"server","db","fixture",false),
             Rows=summary.Rows.Select(r=>r with {Qty=2m,Plan=r.Id==10?1.25m:null,UCost=r.Id==10?1.25m:null,
                 MCost=r.Id==10?2.50m:0m,ProcurementIdentityKnown=true,NativeProcurementId=r.Id==10?91L:null}).ToArray()};
+        var mixedCells=planCells.ToDictionary(c=>c.Key,c=>c.Value);
+        foreach(var id in new long[]{10,11})
+            mixedCells[new(SqlWriteEntity.Position,id,"formulas")]=SqlWriteValue.From(" { \"qty\": \"=2\" } ");
+        var mixedOriginal=planOriginal with {Graph=new(1,mixedCells)};
+        var mixedData=planData with {Rows=planData.Rows.Select(r=>r with {NativeProcurementId=null}).ToArray()};
+        var mixedNumbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+        using(var witness=new System.Data.DataTable())
+        {
+            foreach(var (name,type) in new (string,Type)[]{("epoch",typeof(Guid)),("system",typeof(long)),("object",typeof(long)),
+                ("name",typeof(string)),("unit",typeof(string)),("catalog",typeof(long)),("note",typeof(string)),
+                ("contract",typeof(string)),("section",typeof(string)),("form",typeof(string))}) witness.Columns.Add(name,type);
+            foreach(var row in mixedData.Rows)
+            {
+                witness.Rows.Clear();
+                witness.Rows.Add(epoch,2L,9L,row.Name,row.Unit,DBNull.Value,DBNull.Value,"КП","Раздел","");
+                using var nr=witness.CreateDataReader(); nr.Read();
+                var identity=new SqlNoteWriteBaseline(nr,1,row.Id,schema32Fixture:true);
+                var map=mixedCells[new(SqlWriteEntity.Position,row.Id,"formulas")];
+                foreach(var (field,column) in new[]{(SqlPositionNumericField.SalePrice,"price"),(SqlPositionNumericField.PurchasePrice,"purchase_price")})
+                    mixedNumbers[(row.Id,column)]=new(identity,field,mixedCells[new(SqlWriteEntity.Position,row.Id,column)],
+                        SqlFormulaKeyEvidence.Read(map,column));
+            }
+        }
+        var mixedOffers=SqlSummaryPriceExchange.CapturePrices(mixedOriginal,mixedData,cursor,"server","db");
+        var mixedSource=SqlSummaryPriceExchange.CaptureMixed(mixedOffers.Sale,mixedOffers.Plan,mixedNumbers)
+            ?? throw new Exception("Missing ordinary mixed source.");
+        using(var mixedBook=SummaryPriceExchangeWorkbook.CreateMixed(mixedSource))
+        {
+            var untouched=SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,mixedSource);
+            Require(untouched.Sale.Count+untouched.Plan.Count==0 && mixedBook.Worksheets.Count==2,
+                "Mixed workbook changed untouched originals.");
+            mixedBook.Worksheet(1).Cell("F3").Value=15.75;
+            mixedBook.Worksheet(2).Cell("F3").Clear();
+            mixedBook.Worksheet(2).Cell("F4").Value=0d;
+            var mixedPath=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
+            try
+            {
+                mixedBook.SaveAs(mixedPath);
+                var edits=SummaryPriceExchangeWorkbook.ReadMixed(mixedPath,mixedSource);
+                Require(edits.Sale.Count==1 && edits.Plan.Count==2 &&
+                    SummaryPriceExchangeWorkbook.MixedPreview(mixedSource,edits.Sale,edits.Plan).ApplicableCount==3,
+                    "Mixed workbook partial changes.");
+                var mixedWriter=SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixedSource,edits.Sale,edits.Plan,Guid.NewGuid(),session);
+                var mixedReceipt=new SqlWriteReceipt(mixedWriter.Intent,mixedWriter.Intent.Changes.Select(c=>
+                    new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+                Require(SqlLinkedFinancialGraph.Same(mixedOriginal.Graph,mixedWriter.CreateInverse(session,
+                    new(SqlWriteExecutionState.ConfirmedApplied,mixedReceipt),Guid.NewGuid()).ExpectedGraph),
+                    "Mixed workbook lost its one exact inverse.");
+                mixedBook.Worksheet(2).Cell("E4").Value="99";
+                try { SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,mixedSource); throw new Exception("Stale mixed sheet admitted."); }
+                catch(InvalidDataException) { }
+            }
+            finally { File.Delete(mixedPath); }
+        }
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&

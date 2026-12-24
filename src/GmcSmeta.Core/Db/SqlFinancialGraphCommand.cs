@@ -191,6 +191,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly bool numberedMainPrice;
     private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
     private readonly SummaryPlanClearTarget[]? summaryPlanClear;
+    private readonly bool independentWorkbookGuard;
     internal bool IsSummaryWorkClear { get; }
     internal bool IsSummaryMainSaleClear { get; }
     internal IEnumerable<long> PositionIds=>Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct();
@@ -203,11 +204,13 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         IEnumerable<SqlWriteExpectation>? extraDependencies=null,IReadOnlyList<SqlWriteChange>? witnesses=null,
         long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null,bool numberedMainPrice=false,
         SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false,
-        SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false,bool catalogPurchase=false)
+        SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false,bool catalogPurchase=false,
+        bool independentWorkbookGuard=false)
     {
         this.catalogPurchase=catalogPurchase;
         this.materialsPlannedPurchase=materialsPlannedPurchase;
         this.summaryPlanClear=summaryPlanClear;
+        this.independentWorkbookGuard=independentWorkbookGuard;
         IsSummaryWorkClear=summaryWorkClear;
         IsSummaryMainSaleClear=summaryMainSaleClear;
         if (original.IsNumberedMain && !numberedMainPrice && !original.EstimateCells)
@@ -390,27 +393,11 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
         if (o.IsNumberedMain && !o.EstimateCells && (inputs.Count != 1 || !nullActPriceIsZero || !SupportsCell(o,inputs.Keys.Single(),field)))
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
-        var witnesses=new List<SqlWriteChange>();var direct=new List<SqlWriteChange>();var changed=new Dictionary<long,string>();var refresh=false;
-        foreach(var pair in inputs)
-        {
-            Own(o,pair.Key);
-            var target=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,field);var ft=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,"formulas");
-            var old=o.Graph.Cells[target];var raw=o.Graph.Cells[ft];
-            var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,pair.Value,field);
-            // A company sale workbook admitted only a missing price formula
-            // key. Reuse the same numeric preparation but preserve all native
-            // unrelated formula bytes (including SQL NULL) rather than
-            // normalizing the container as a side effect of a numeric import.
-            if (companySaleRows is not null) next.Formulas=raw;
-            witnesses.Add(new(target,old,next.Price));witnesses.Add(new(ft,raw,next.Formulas));
-            if(old.Equals(next.Price)&&raw.Equals(next.Formulas)) continue;
-            direct.Add(new(target,old,next.Price));direct.Add(new(ft,raw,next.Formulas));changed.Add(pair.Key,pair.Value);
-            if(field=="price" && !summaryMainSaleClear && (old.Value is null?(decimal?)null:Convert.ToDecimal(old.Value,CultureInfo.InvariantCulture)) !=
-                (next.Price.Value is null?(decimal?)null:Convert.ToDecimal(next.Price.Value,CultureInfo.InvariantCulture))) refresh=true;
-        }
+        var (direct,witnesses)=PrepareFinancialCellBatch(o,field,inputs,preserveFormulaMap:companySaleRows is not null);
         var linkedIds=direct.Where(c=>c.Target.Field=="price" &&
             (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
+        var refresh=!summaryMainSaleClear && linkedIds.Count!=0;
         var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
         // The worker verifies this whole graph after taking the owner's membership scope,
         // and verifies the whole postimage after its journal write. With no stage there is
@@ -432,9 +419,33 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
                 unnumberedBase:o.SummaryLink is null && o.Identity.Kind == "dop" ? o.Identity.BaseContractId : null, linked:o) :
                 materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
-            summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear)
+            summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear,
+            independentWorkbookGuard:companySaleRows is not null)
             { directCompanySale=field=="price" && inputs.Count==1 && nullActPriceIsZero && summaryPlan is null &&
                 materialsPlan is null && !summaryMainSaleClear && companySaleRows is null && o.Identity.CompanyId is >0 };
+    }
+
+    // The existing scalar/group preparation is field-specific, not
+    // transaction-specific. A reviewed mixed workbook can combine its
+    // complete batches in one graph and journal without a second writer.
+    private static (List<SqlWriteChange> Direct,List<SqlWriteChange> Witnesses) PrepareFinancialCellBatch(
+        SqlFinancialGraphOriginal o,string field,IReadOnlyDictionary<long,string> inputs,bool preserveFormulaMap=false)
+    {
+        var witnesses=new List<SqlWriteChange>();var direct=new List<SqlWriteChange>();
+        foreach(var pair in inputs)
+        {
+            Own(o,pair.Key);
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,field);var ft=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,"formulas");
+            var old=o.Graph.Cells[target];var raw=o.Graph.Cells[ft];
+            var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,pair.Value,field);
+            // A reviewed literal workbook admitted only a missing formula
+            // key. Preserve every unrelated physical byte (including NULL).
+            if (preserveFormulaMap) next.Formulas=raw;
+            witnesses.Add(new(target,old,next.Price));witnesses.Add(new(ft,raw,next.Formulas));
+            if(old.Equals(next.Price)&&raw.Equals(next.Formulas)) continue;
+            direct.Add(new(target,old,next.Price));direct.Add(new(ft,raw,next.Formulas));
+        }
+        return (direct,witnesses);
     }
 
     internal static SqlFinancialGraphCommand CreatePriceLike(SqlFinancialGraphOriginal o,PriceLikeBatchPlan.Plan plan,string field,
@@ -529,12 +540,12 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         Require(intent);
         // Acquire the exact root's range before validating its graph original,
         // so no intervening native quantity/role write can become our baseline.
-        if (estimateRootQuantity is not null || catalogPurchase) externalGuard?.Invoke(conn,tx);
+        if (estimateRootQuantity is not null || catalogPurchase || independentWorkbookGuard) externalGuard?.Invoke(conn,tx);
         if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
             !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
         group?.RequireCurrent(conn,tx);
-        if (estimateRootQuantity is null && !catalogPurchase) externalGuard?.Invoke(conn,tx);
+        if (estimateRootQuantity is null && !catalogPurchase && !independentWorkbookGuard) externalGuard?.Invoke(conn,tx);
         var money=new List<SqlServerStages.StageMoneyRefresh>();
         if(inverse)
         {
@@ -562,7 +573,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             witnesses:Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray(),
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
-            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase)
+            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase,
+            independentWorkbookGuard:independentWorkbookGuard)
             {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale};
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)

@@ -36,6 +36,7 @@ public static partial class EstimateReader
                 owner.Id != document.ContractId || owner.ObjectId != financial.Identity.ObjectId ||
                 financial.Identity.ContractId != owner.Id || financial.Identity.Form != document.Form ||
                 document is not { Locked:false, MoneyFromStages:false, RoundRows:false, VatTop:false, VatRate:0m } ||
+                document.RowRounding is not { Explicit:false } ||
                 document.Totals is not { DiscountPercent:0m, DiscountAmount:0m, VatRate:0m } ||
                 SqlLinkedFinancialGraph.OrdinarySaleSource(tx,financial) is not { } source) return null;
             return Freeze(document,cursor,candidates,

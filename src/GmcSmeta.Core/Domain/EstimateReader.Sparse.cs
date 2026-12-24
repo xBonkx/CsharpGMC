@@ -272,8 +272,12 @@ public static partial class EstimateReader
     {
         token.ThrowIfCancellationRequested();
         if (fresh.Count != expectedCount) return null;
-        var roundRows = rules.Has(current.Form, "round_rows");
-        if (saleRead is not null && rules.ExplicitRoundRows(current.Form) is not false) saleRead = null;
+        var rounding=rules.RowRounding(current.Form);
+        // A sparse publication retains untouched rows. Do not mix their old
+        // rule provenance with a new decision, even when the effective bool agrees.
+        if (current.RowRounding != rounding || current.RoundRows != rounding.Effective || totals.Form!=current.Form) return null;
+        var roundRows = rounding.Effective;
+        if (saleRead is not null && rounding.Explicit is not false) saleRead = null;
         var rows = new List<EstimateRow>(current.Rows.Count);
         var replaced = 0;
         foreach (var row in current.Rows)
@@ -282,7 +286,7 @@ public static partial class EstimateReader
             {
                 // Сдвиг структуры не подставляется точечно — только полный reload.
                 if (p.SystemId != row.SystemId || p.ParentId != row.ParentPositionId) return null;
-                rows.Add(MakeRow(p, row.Level, roundRows, row.SortKey, row.Num,saleRead:saleRead));
+                rows.Add(MakeRow(p, row.Level, row.SortKey, row.Num,saleRead:saleRead));
                 replaced++;
             }
             else rows.Add(row);
@@ -325,6 +329,6 @@ public static partial class EstimateReader
 
         token.ThrowIfCancellationRequested();
 
-        return current with { Rows = rows, PositionsInOrder = ownPositions?.Invoke(inOrder,rows) ?? inOrder, Totals = totals, Statistics = statistics, RoundRows = roundRows };
+        return current with { Rows = rows, PositionsInOrder = ownPositions?.Invoke(inOrder,rows) ?? inOrder, Totals = totals, Statistics = statistics };
     }
 }

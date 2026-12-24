@@ -77,12 +77,12 @@ public class MoneyTests
         using var reader = tags.CreateDataReader();
         var rules = TagRules.Read(reader);
         var terms = new ContractTotals(4,"kp","A",20,0,0,0,0,0,0);
-        Assert.True(SqlServerCostSummary.ClientRowHalfUp(4,terms,rules));
-        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,terms with { Form = "B" },rules));
-        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,terms with { Form = "unlisted" },rules));
-        Assert.False(SqlServerCostSummary.ClientRowHalfUp(5,terms,rules));
-        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,terms with { Kind = "main" },rules));
-        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,null,rules));
+        Assert.True(SqlServerCostSummary.ClientRowRounding(4,terms,rules)?.Effective);
+        Assert.False(SqlServerCostSummary.ClientRowRounding(4,terms with { Form = "B" },rules)?.Effective);
+        Assert.False(SqlServerCostSummary.ClientRowRounding(4,terms with { Form = "unlisted" },rules)?.Effective);
+        Assert.Null(SqlServerCostSummary.ClientRowRounding(5,terms,rules));
+        Assert.Null(SqlServerCostSummary.ClientRowRounding(4,terms with { Kind = "main" },rules));
+        Assert.Null(SqlServerCostSummary.ClientRowRounding(4,null,rules));
     }
 
     [Fact]

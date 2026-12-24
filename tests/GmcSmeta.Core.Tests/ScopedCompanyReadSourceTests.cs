@@ -21,18 +21,23 @@ public sealed class ScopedCompanyReadSourceTests
         var company = windows[windows.IndexOf("public sealed partial class CompanyWindow", StringComparison.Ordinal)..
             windows.IndexOf("public sealed class TagsWindow", StringComparison.Ordinal)];
         Assert.Contains("IsReadOnly = readOnly", company);
-        Assert.Contains("if(readOnly) add.IsEnabled=false;",company);
-        Assert.Contains("readOnly?WorkspaceWindowUi.Buttons(add):WorkspaceWindowUi.Buttons(",company);
+        Assert.Contains("if(readOnly) add.IsEnabled=delete.IsEnabled=false;",company);
+        Assert.Contains("var leftButtons=WorkspaceWindowUi.Buttons(add,delete)",company);
         Assert.Contains("_ownedCompanies is null && !_closed", company);
         Assert.Contains("await LoadOwnedCompaniesAsync(owned", company);
         Assert.Contains("!result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned,floor))", company);
         var delete=company[company.IndexOf("private async Task DeleteAsync()",StringComparison.Ordinal)..];
-        Assert.Contains("if (_ownedCompanies is not null) return;",delete); // Existing organization deletion stays legacy-only.
+        Assert.Contains("if(_ownedCompanies is not null) { await SaveOwnedContactsAsync(false,delete:true); return; }",delete);
         Assert.Contains("if(_ownedCompanies is not null) { await SaveOwnedContactsAsync(false); return; }",company);
         var contacts=File.ReadAllText(Path.Combine(app,"CompanyWindow.ScopedContacts.cs"));
         Assert.Contains("NativeContacts: { } native",contacts);
         Assert.Contains("phone.IsReadOnly=email.IsReadOnly=!(editable||creating)",contacts);
-        Assert.Contains("!_contactCapability",contacts);
+        Assert.Contains("!_contactCapability?null:SelectedCompanyBasis()",contacts);
+        Assert.Contains("!_deleteCapability || _dirty",contacts);
+        Assert.Contains("CompanyEntry { Uses:0,AgreementUses:0 }",contacts);
+        Assert.Contains("_deleteCompanyButton.IsEnabled=SelectedDeletionBasis() is not null",contacts);
+        Assert.Contains("!ConfirmCompanyDeletion(item)",contacts);
+        Assert.Contains("!ReferenceEquals(current.Item,basis.Item)",contacts);
         Assert.Contains("_createCapability && _pendingContact is null",contacts);
         Assert.Contains("_ownedCompanies is { } owned && OwnedCompanyOwnerCurrent(owned)",contacts);
         Assert.Contains("_newCompanyButton.IsEnabled=CanStartCompanyCreation()&&!_dirty",contacts);
@@ -62,7 +67,10 @@ public sealed class ScopedCompanyReadSourceTests
         Assert.Contains("ReadCompanies(conn, ct, tx,captureContacts:native)", owned);
         Assert.Contains("SqlCompanyContactCommand.ReviewedShape(conn,tx)",owned);
         Assert.Contains("kinds.Contains(SqlCompanyCreateCommand.FixtureKind)",owned);
-        Assert.Contains("create && native && SqlCompanyCreateCommand.ReviewedShape(conn,tx,contactShapeProven:true)",owned);
+        Assert.Contains("create && native && SqlCompanyCreateCommand.ReviewedShape(conn,tx,contactShapeProven:true,",owned);
+        Assert.Contains("inboundIndexesProven:deleteReady",owned);
+        Assert.Contains("kinds.Contains(SqlCompanyDeleteCommand.FixtureKind)",owned);
+        Assert.Contains("delete && native && SqlCompanyDeleteCommand.ReviewedShape(conn,tx,contactShapeProven:true)",owned);
         Assert.DoesNotContain("Revision", owned);
         Assert.DoesNotContain("ExecuteNonQuery", owned);
         var reader = source[next..source.IndexOf("internal static CompanyEntry ReadCompany", next, StringComparison.Ordinal)];

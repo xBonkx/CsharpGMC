@@ -64,6 +64,7 @@ public sealed record CostSummaryData(
     public ContractTotals? DocumentTotals { get; init; }
     // Proven by the full reader for this KP, inherited by its detached previews.
     internal bool RoundClientRows { get; init; }
+    internal TagRules.RoundRowsDecision? RowRounding { get; init; }
     public CostSummaryAmounts Amounts => CostSummaryAmounts.Calculate(this);
     public decimal TotalCost => Amounts.TotalCost;
     public decimal TotalSell => Amounts.DocumentSell;
@@ -105,8 +106,8 @@ public static partial class SqlServerCostSummary
         return source.Select(row => FinalizeRow(row)).ToList();
     }
 
-    internal static bool ClientRowHalfUp(int contractId, ContractTotals? terms, TagRules rules) =>
-        contractId > 0 && terms is { Kind: "kp" } && terms.Id == contractId && rules.Has(terms.Form, "round_rows");
+    internal static TagRules.RoundRowsDecision? ClientRowRounding(int contractId, ContractTotals? terms, TagRules rules) =>
+        contractId > 0 && terms is { Kind: "kp" } && terms.Id == contractId ? rules.RowRounding(terms.Form) : null;
 
     // Late, display-only evidence. Keep it separate from record equality and never
     // attach a native proof to a projected 'with' row or an earlier first-paint image.
@@ -142,7 +143,7 @@ public static partial class SqlServerCostSummary
         if (!CostSummaryOrigin.Matches(data,conn,contract) || financial.Identity.ContractId!=contract ||
             data.DocumentTotals?.Form!=financial.Identity.Form || financial.FixtureNonce!=nonce ||
             financial.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || rules.Has(financial.Identity.Form,"vat_top") ||
-            rules.ExplicitRoundRows(financial.Identity.Form) is not false ||
+            data.RowRounding is not { Explicit:false } || data.RowRounding!=rules.RowRounding(financial.Identity.Form) ||
             SqlLinkedFinancialGraph.OrdinarySaleSource(tx,financial) is not { } source) return null;
         return BindOrdinarySalePublication(data,nonce,cursor,row =>
         {

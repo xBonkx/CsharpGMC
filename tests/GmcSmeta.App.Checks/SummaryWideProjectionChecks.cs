@@ -123,15 +123,48 @@ internal static class SummaryWideProjectionChecks
             catch(OperationCanceledException) when(stopGrouped.IsCancellationRequested) { }
         }
 
-        // Even a genuine range owner cannot bypass the actual text/missing-price filter.
+        // A wide active filter can now publish the actual sorted matches.
+        // Every header must already describe ALL its matching members; no
+        // unfiltered/provisional rows, and the same instances become final.
         foreach (var filter in new[] { input with { Search = "Позиция 21", SearchIndex = index },
-            input with { MissingOnly = true, MissingMask = CostMissingPrice.MaterialPrice, SearchIndex = index } })
+            input with { MissingOnly = true, MissingMask = CostMissingPrice.MaterialPrice, SearchIndex = index },
+            input with { Search = "Позиция 2", MissingOnly = true, MissingMask = CostMissingPrice.MaterialPrice, SearchIndex = index },
+            input with { Search = "Позиция", SearchIndex = index } })
+        foreach (var mode in new[] { "kp", "sup", "same" })
         {
-            var result = EstimateView.BuildSummaryProjection(filter, default,
-                _ => throw new Exception("An unresolved filter published a sorted prefix."), 24);
-            var baseline = EstimateView.BuildSummaryProjection(filter with { Data = detached }, default);
-            if (!result.Filtered || !SummaryRowSequence.Same(result.Rows, baseline.Rows) || result.Shown != baseline.Shown)
-                throw new Exception("Retail sorting lost the text or missing-price predicate.");
+            var route = filter with { Mode = mode };
+            EstimateView.SummaryRow[]? first = null;
+            const int budget = 24;
+            var result = EstimateView.BuildSummaryProjection(route, default,
+                rows => { if (first is not null) throw new Exception("Duplicate filtered prefix."); first = rows; }, budget);
+            var baseline = EstimateView.BuildSummaryProjection(route with { Data = detached }, default,
+                _ => throw new Exception("A detached filter published a prefix."), budget);
+            if (first is not { Length: budget } ||
+                !first.SequenceEqual(result.Rows.Take(budget), ReferenceEqualityComparer.Instance) ||
+                !SummaryRowSequence.Same(result.Rows, baseline.Rows) || result.Shown != baseline.Shown ||
+                result.Filtered != baseline.Filtered || result.Amounts != baseline.Amounts ||
+                result.MCost != baseline.MCost || result.MSell != baseline.MSell ||
+                result.WCost != baseline.WCost || result.WSell != baseline.WSell)
+                throw new Exception("Filtered opening changed exact matches, amounts or row ownership.");
+        }
+        // Different label inputs and a detached index cannot authorize early
+        // publication, even if they happen to have identical current matches.
+        var textRoute = input with { Search = "Позиция 21", SearchIndex = index };
+        foreach (var stale in new[] {
+            textRoute with { Labels = new Dictionary<long, string>(labels) { [3] = "Новая" } },
+            textRoute with { SearchIndex = new CostSummarySearchIndex(data.Rows.ToArray(), labels) },
+            textRoute with { SystemIds = subtree } })
+            EstimateView.BuildSummaryProjection(stale, default,
+                _ => throw new Exception("Unproved label/owner/picker filter published a prefix."), 24);
+        using (var stopFiltered = new CancellationTokenSource())
+        {
+            try
+            {
+                EstimateView.BuildSummaryProjection(textRoute with { Mode = "same" }, stopFiltered.Token,
+                    _ => stopFiltered.Cancel(), 24);
+                throw new Exception("Filtered first frame must precede formatting of the full view.");
+            }
+            catch (OperationCanceledException) when (stopFiltered.IsCancellationRequested) { }
         }
         using var cts = new CancellationTokenSource();
         try { EstimateView.BuildSummaryProjection(input, cts.Token, _ => cts.Cancel(), 24); }

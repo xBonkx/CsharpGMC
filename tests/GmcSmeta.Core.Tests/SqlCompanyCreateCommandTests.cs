@@ -93,7 +93,7 @@ public sealed class SqlCompanyCreateCommandTests
         Assert.Contains("matches&&!pending.Undo&&pending.Command is not null",window);
         var read=File.ReadAllText(Path.Combine(db,"SqlServerWorkspaceNavigation.cs"));
         Assert.Contains("creation.ReadConfirmedId(conn,tx,creationReceipt,ct)",read);
-        Assert.Contains("createReady,created",read);
+        Assert.Contains("createReady,deleteReady,created",read);
         var installer=File.ReadAllText(Path.Combine(db,"SqlRuntimeInstaller.cs"));
         Assert.Contains("kind!=SqlCompanyCreateCommand.FixtureKind || companyCreateReady",installer);
         Assert.Contains("SqlCompanyCreateCommand.EnsureRequiredRanges(conn,tx,contactShapeProven:true)",installer);

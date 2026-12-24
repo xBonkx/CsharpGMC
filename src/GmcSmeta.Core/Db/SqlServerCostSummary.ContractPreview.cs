@@ -12,7 +12,8 @@ public static partial class SqlServerCostSummary
         IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null)
     {
         token.ThrowIfCancellationRequested();
-        if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr) return null;
+        if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr ||
+            source.RowRounding is { } rounding && estimate.RowRounding!=rounding) return null;
         return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source, fifo: fifo, share: share);
     }
 

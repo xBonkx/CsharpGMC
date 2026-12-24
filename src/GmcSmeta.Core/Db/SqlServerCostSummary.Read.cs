@@ -677,8 +677,9 @@ public static partial class SqlServerCostSummary
                 knownSnapshotRules: openingRules).SingleOrDefault();
         }
         token.ThrowIfCancellationRequested();
-        var roundClientRows = transaction is not null && rehearsalSchema == 32 && (openingSummary || clientCapture is not null) &&
-            ClientRowHalfUp(contractId, documentTotals, rules);
+        var rowRounding = transaction is not null && rehearsalSchema == 32 && (openingSummary || clientCapture is not null)
+            ? ClientRowRounding(contractId, documentTotals, rules) : null;
+        var roundClientRows = rowRounding?.Effective == true;
         OpeningRows? openingBounds;
         using (StartupTrace.Measure("cost_summary_financial_projection"))
             openingBounds = FinalizePrivateSummaryRows(rows, token, components, openingHasBounds, roundClientRows);
@@ -688,7 +689,7 @@ public static partial class SqlServerCostSummary
             PlanComponents = planComponents.AsReadOnly(),
             SystemParents = openingBounds is null ? systemParents :
                 new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(systemParents),
-            Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals, RoundClientRows = roundClientRows
+            Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals, RoundClientRows = roundClientRows, RowRounding = rowRounding
         };
         return openingBounds?.Attach(data) ?? data;
     }

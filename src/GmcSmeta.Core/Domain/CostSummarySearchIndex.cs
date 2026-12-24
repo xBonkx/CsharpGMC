@@ -10,7 +10,7 @@ public sealed class CostSummarySearchIndex
 {
     private readonly GridSnapshotBuffer<Entry> _entries;
     private readonly SqlServerCostSummary.OpeningRows? _openingRows;
-    // Keep provenance only for privately owned immutable preview lists.
+    // Keep provenance for native opening rows and privately owned preview lists.
     // Labels are copied so a caller mutating a dictionary cannot invalidate
     // the proof used to skip unchanged row slots.
     private readonly IReadOnlyList<CostSummaryRow>? _ownedSource;
@@ -28,10 +28,9 @@ public sealed class CostSummarySearchIndex
             return CreateEntry(row, labels.GetValueOrDefault(row.SystemId, ""));
         }).ToArray());
         if (rows is IReadOnlyList<CostSummaryRow> list && CostRowPreview.IsOwnedSnapshot(list))
-        {
             _ownedSource = list;
+        if (_ownedSource is not null || _openingRows is not null)
             _labelSnapshot = new Dictionary<long, string>(labels);
-        }
     }
 
     private CostSummarySearchIndex(GridSnapshotBuffer<Entry> entries, IReadOnlyList<CostSummaryRow> rows,
@@ -40,10 +39,9 @@ public sealed class CostSummarySearchIndex
         _entries = entries;
         _openingRows = rows as SqlServerCostSummary.OpeningRows;
         if (CostRowPreview.IsOwnedSnapshot(rows))
-        {
             _ownedSource = rows;
+        if (_ownedSource is not null || _openingRows is not null)
             _labelSnapshot = reusableLabels ?? new Dictionary<long, string>(labels);
-        }
     }
 
     private static Entry CreateEntry(CostSummaryRow row, string label) =>
@@ -82,10 +80,18 @@ public sealed class CostSummarySearchIndex
         }
         // A new owned list with identical entries can still be the exact
         // predecessor of the next edit. Retain its identity without cloning entries.
-        if (next is null && (!CostRowPreview.IsOwnedSnapshot(rows) || ReferenceEquals(_ownedSource, rows)))
+        if (next is null && (!CostRowPreview.IsOwnedSnapshot(rows) || ReferenceEquals(_ownedSource, rows)) &&
+            (rows is not SqlServerCostSummary.OpeningRows || ReferenceEquals(_openingRows, rows) && sameLabels))
             return this;
         return new(next?.Freeze() ?? _entries, rows, labels, sameLabels ? _labelSnapshot : null);
     }
+
+    // Filtered first paint needs both the exact native membership and the
+    // labels used by the search (a label alone can create or remove a match).
+    internal bool OwnsOpening(CostSummaryData data, IReadOnlyDictionary<long, string> labels,
+        System.Threading.CancellationToken token) =>
+        _openingRows is { } native && ReferenceEquals(data.Rows, native) && native.IsOwner(data) &&
+        _labelSnapshot is not null && CostReadbackEquality.Mapping(_labelSnapshot, labels, token);
 
     // A cold owned SQL Summary already certified the contiguous system ranges while
     // finalizing precisely these rows. Never infer them from IDs or equal contents.

@@ -97,7 +97,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 additions.Count!=appendSelection.Added.PositionCount || additions.Select(row=>row.Ordinal).Distinct().Count()!=additions.Count)
                 throw new SqlWriteDependencyException("Не подтверждён общий состав изменений и добавлений Excel.");
             appended=additions.ToDictionary(row=>row.Ordinal);
-            preservedRows=appendSelection.Kept.Where(row=>row.PreserveParentQuantity || row.ReviewedRetained).ToDictionary(row=>row.Source.Ordinal);
+            preservedRows=appendSelection.Kept.Where(row=>row.PreserveParentQuantity || row.RetainsOrdinaryValues).ToDictionary(row=>row.Source.Ordinal);
         }
         var edits = new List<Edit>(selected.Count);
         foreach (var difference in plan.Differences)
@@ -114,10 +114,11 @@ internal sealed class ScopedExcelQuantityBatchEvidence
             {
                 // These exact rows belong to the immutable kept graph, NEVER
                 // the qty writer, even when the legacy matcher offers a change.
-                bool proved=kept.ReviewedRetained ?
-                    difference.ReviewedRetained && reviewProof is not null && plan.IsReviewedMapping(expectedOwner,difference) &&
-                    SupportsDifference(difference) && native.Rows.TryGetValue(kept.Existing.Id,out var keptNative) &&
-                    NativeMatches(keptNative,kept.Existing) :
+                bool proved=kept.RetainsOrdinaryValues ?
+                    (difference.ReviewedRetained ?
+                        reviewProof is not null && plan.IsReviewedMapping(expectedOwner,difference) && SupportsDifference(difference) :
+                        ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(difference)) &&
+                    native.Rows.TryGetValue(kept.Existing.Id,out var keptNative) && NativeMatches(keptNative,kept.Existing) :
                     kept.PreserveParentQuantity && kept.Existing.Quantity!=retained.Quantity &&
                     appendSelection?.ParentTargets.Any(parent=>parent.Id==kept.Existing.Id)==true;
                 if(kept.Source!=retained || kept.Existing!=difference.Existing || selected.Contains(retained.Ordinal) ||
@@ -126,7 +127,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 continue;
             }
             if (!SupportsDifference(difference) || (difference.ExplicitlySkipped || difference.ReviewedRetained) && reviewProof is null ||
-                appendSelection is not null && difference.ReviewedRetained)
+                appendSelection is not null && (difference.ReviewedRetained || ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(difference)))
                 throw new SqlWriteDependencyException("Запись недоступна: в Excel есть спорные или связанные строки.");
             if (difference.Source is not { } source || !selected.Remove(source.Ordinal)) continue;
             // A shifted sibling may own qty + extra_json and a separate typed order

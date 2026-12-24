@@ -21,6 +21,7 @@ public partial class EstimateView
             _summaryFeedObserved is not { IsPartial:false } observed || !observed.IsCompletedContinuationOf(cursor) ||
             _summaryFeedKinds is not { } kinds) return;
         var basis = _scopedSummaryFinancial;
+        var numbers = _scopedSummaryNumbers;
         var articles = _scopedSummaryArticles;
         bool SaleAvailable() => kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             FinancialBasisCurrent(basis,cursor) && basis!.Original.Identity.ObjectId==_objectId && basis.Original.FixtureNonce==nonce;
@@ -43,7 +44,7 @@ public partial class EstimateView
             load == _summaryLoadVersion && filter == _summaryTransportFilterVersion &&
             nonce == _scopedReadNonce && session == _scopedSession && connection == _sqlConnectionString &&
             ReferenceEquals(estimate,_estimate) && ReferenceEquals(document,_doc) && ReferenceEquals(data,_costSummaryData) &&
-            ReferenceEquals(basis,_scopedSummaryFinancial) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(basis,_scopedSummaryFinancial) && ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
             ReferenceEquals(cursor,_summaryFeedBasis) && ReferenceEquals(owner,_scopedCursor) &&
             ReferenceEquals(kinds,_summaryFeedKinds) && _summaryFeedObserved is { } current &&
             current.Version == observed.Version && current.IsCompletedContinuationOf(observed);
@@ -62,17 +63,24 @@ public partial class EstimateView
                 Offer(SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce));
             if (SaleAvailable())
             {
-                var offers=await Task.Run(() => SqlSummaryPriceExchange.CapturePrices(basis!.Original,data,cursor,settings.DataSource,settings.InitialCatalog));
+                var offers=await Task.Run(() =>
+                {
+                    var (sale,plan)=SqlSummaryPriceExchange.CapturePrices(basis!.Original,data,cursor,settings.DataSource,settings.InitialCatalog);
+                    return (Sale:sale,Plan:plan,Mixed:SqlSummaryPriceExchange.CaptureMixed(sale,plan,numbers?.Numbers));
+                });
                 Offer(offers.Sale); Offer(offers.Plan);
+                if (offers.Mixed is { } mixed && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
+                    SummaryRoundTripUi.AddPriceExchange(menu,()=>_ = Exchange(mixed.Plan,false,mixed),
+                        ()=>_ = Exchange(mixed.Plan,true,mixed),mixed:true);
             }
 
-            async Task Exchange(SqlSummaryPriceExchange.Source source,bool import)
+            async Task Exchange(SqlSummaryPriceExchange.Source source,bool import,SqlSummaryPriceExchange.MixedSource? mixed=null)
             {
                 if (_summaryExcelCancellation is not null || !Ready()) return;
                 using var cancel = new CancellationTokenSource();
                 _summaryExcelCancellation = cancel;
                 var ct = cancel.Token;
-                var caption = source.IsPlan ? "План закупки материалов КП" : source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
+                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? "План закупки материалов КП" : source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
                 bool Current() => !ct.IsCancellationRequested && Ready();
                 SqlWriteFeedCursor? verified = null;
                 bool Verified() => Current() && (verified is null || verified.IsCompletedContinuationOf(_summaryFeedObserved) &&
@@ -89,44 +97,56 @@ public partial class EstimateView
                     verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
                         (conn,tx,ct) =>
                         {
-                            if (source.IsPlan) SqlFinancialGraphCommand.RequireSummaryPlanExchangeSources(conn,tx,source,ct);
+                            if (mixed is not null) SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,mixed,ct);
+                            else if (source.IsPlan) SqlFinancialGraphCommand.RequireSummaryPlanExchangeSources(conn,tx,source,ct);
                             return SqlFinancialGraphOriginal.Capture(conn,tx,source.Contract,nonce);
                         },
                         fresh => fresh.Identity == basis!.Original.Identity &&
                             SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph &&
-                            (source.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesCompanySaleSource(source,fresh)),token);
+                            (source.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesCompanySaleSource(source,fresh)),token,
+                        alwaysRead:mixed is not null);
                 }
                 try
                 {
                     if (!import)
                     {
                         await ContractDocumentSave.XlsxAsync(window,$"{caption} {source.Contract}",
-                            () => SummaryPriceExchangeWorkbook.Create(source),ct,Verified,RequireFresh);
+                            () => mixed is null ? SummaryPriceExchangeWorkbook.Create(source) :
+                                SummaryPriceExchangeWorkbook.CreateMixed(mixed),ct,Verified,RequireFresh);
                         return;
                     }
                     var picker = new OpenFileDialog { Title = caption + ": загрузить изменения (S-01)",
                         Filter = "Excel (*.xlsx)|*.xlsx", CheckFileExists = true, Multiselect = false };
                     if (picker.ShowDialog(window) != true || !Current()) return;
                     var path = picker.FileName;
-                    var (prices,preview,prepared) = await Task.Run(() =>
+                    var (prices,sales,preview,prepared) = await Task.Run(() =>
                     {
+                        if (mixed is not null)
+                        {
+                            var (sell,plan)=SummaryPriceExchangeWorkbook.ReadMixed(path,mixed);
+                            var view=SummaryPriceExchangeWorkbook.MixedPreview(mixed,sell,plan);
+                            if (sell.Count+plan.Count==0)
+                                return (plan,sell,view,(SqlWritePreparedCommand?)null);
+                            var batch=SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixed,sell,plan,Guid.NewGuid(),session);
+                            return (plan,sell,view,SqlWriteExecutor.Prepare(batch.Intent,batch));
+                        }
                         var changes = SummaryPriceExchangeWorkbook.Read(path,source);
                         var display = SummaryPriceExchangeWorkbook.Preview(source,changes);
-                        if (changes.Count == 0) return (changes,display,(SqlWritePreparedCommand?)null);
+                        if (changes.Count == 0) return (changes,(IReadOnlyDictionary<long,string>?)null,display,(SqlWritePreparedCommand?)null);
                         if (source.Transport is not null)
                         {
                             var transport = SqlSummaryPriceExchange.TransportCommand(source,changes,nonce,session);
-                            return (changes,display,SqlWriteExecutor.Prepare(transport.Intent,transport));
+                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(transport.Intent,transport));
                         }
                         if (source.IsPlan)
                         {
                             var planned=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,changes,Guid.NewGuid(),session);
-                            return (changes,display,SqlWriteExecutor.Prepare(planned.Intent,planned));
+                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(planned.Intent,planned));
                         }
                         var command = source.CompanySaleBasis is not null
                             ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)
                             : SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
-                        return (changes,display,SqlWriteExecutor.Prepare(command.Intent,command));
+                        return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(command.Intent,command));
                     },ct);
                     if (!Current()) throw new SqlWriteDependencyException("Снимок КП изменился. Откройте обмен заново.");
                     if (prepared is null) { SetStatus("В книге нет изменений.",false); return; }
@@ -134,14 +154,15 @@ public partial class EstimateView
                     if (!Verified()) throw new SqlWriteDependencyException("Изменились исходные данные КП; обновите Сводную.");
                     IReadOnlyDictionary<long,CostSummaryRow>? money=null;
                     string? detail=null;
-                    var ids=source.Transport is null ? prices.Keys.ToArray() : Array.Empty<long>();
+                    var ids=source.Transport is null ? prices.Keys.Union(sales?.Keys??[]).ToArray() : Array.Empty<long>();
                     if (source.Transport is null)
                     {
                         var paint=await Task.Run(() =>
                         {
                             var images=SqlServerCostSummary.PreparedMoneyRows(data,ids,prepared.Intent.Changes);
                             if (!source.IsPlan) return (Images:images,Before:0m,After:0m);
-                            if (images.Count!=ids.Length || ids.Any(id=>!images.TryGetValue(id,out var next) || next.Plan.HasValue != (prices[id].Length != 0)))
+                            if (images.Count!=ids.Length || prices.Any(pair=>!images.TryGetValue(pair.Key,out var next) ||
+                                next.Plan.HasValue != (pair.Value.Length != 0)))
                                 throw new SqlWriteDependencyException("План и суммы строк не совпадают с исходным снимком.");
                             return (Images:images,Before:data.Rows.Where(r=>images.ContainsKey(r.Id)).Sum(r=>r.MCost),
                                 After:images.Values.Sum(r=>r.MCost));
@@ -158,13 +179,14 @@ public partial class EstimateView
                     void ShowPrices()
                     {
                         if (money is null || !OwnerCurrent()) return;
-                        var label=BeginSummaryExchangePreview(source.IsPlan,money,OwnerCurrent);
+                        var label=mixed is null ? BeginSummaryExchangePreview(source.IsPlan,money,OwnerCurrent) :
+                            BeginSummaryMixedExchangePreview(money,prices.Keys.ToHashSet(),sales!.Keys.ToHashSet(),OwnerCurrent);
                         if (!OwnerCurrent()) { NotifyPendingCellOutcome(label,PendingCellOutcome.Rejected); return; }
                         pending=WithSummaryAggregate(label,prepared,money);
                     }
                     await SubmitScopedCellAsync(prepared,ids,
                         caption,source.IsPlan ? "purchase_price" : source.Transport is null ? "price" : "transport_amount",
-                        $"Изменено значений: {prices.Count}",ownerBeforeAdmission:OwnerCurrent,
+                        $"Изменено значений: {prices.Count+(sales?.Count??0)}",ownerBeforeAdmission:OwnerCurrent,
                         cellOutcome:money is not null ? outcome=>NotifyPendingCellOutcome(pending,outcome) : null,
                         displayAccepted:money is not null ? ShowPrices : null);
                 }
@@ -176,7 +198,15 @@ public partial class EstimateView
         catch (Exception ex) { if (Ready()) SetStatus("Обмен ценами: " + ex.Message,true); }
     }
 
-    internal Action<PendingCellOutcome>? BeginSummaryExchangePreview(bool plan, IReadOnlyDictionary<long,CostSummaryRow> images, Func<bool> current)
+    internal Action<PendingCellOutcome>? BeginSummaryMixedExchangePreview(IReadOnlyDictionary<long,CostSummaryRow> images,
+        IReadOnlySet<long> plans,IReadOnlySet<long> sales,Func<bool> current) =>
+        BeginSummaryExchangePreviewCore(images,plans.Contains,sales.Contains,current);
+
+    internal Action<PendingCellOutcome>? BeginSummaryExchangePreview(bool plan, IReadOnlyDictionary<long,CostSummaryRow> images, Func<bool> current) =>
+        BeginSummaryExchangePreviewCore(images,_=>plan,_=>!plan,current);
+
+    private Action<PendingCellOutcome>? BeginSummaryExchangePreviewCore(IReadOnlyDictionary<long,CostSummaryRow> images,
+        Func<long,bool> plan,Func<long,bool> sale,Func<bool> current)
     {
         if (!current()) return null;
         var rows=GridViewportOffsets.VisibleItems(SummaryGrid).OfType<SummaryRow>().Where(r=>r.IsPositionRow &&
@@ -184,8 +214,21 @@ public partial class EstimateView
         return BeginSummaryDisplay(rows,r=>
         {
             var next=images[r.PositionId];
-            var unit=SummaryMoneyDisplay.Unit(plan ? next.Plan : next.UPrice,false,isPrice:!plan);
-            return r.BeginSalePricePreview(unit.Text,plan ? "m_ucost" : "m_uprice",marked:unit.Marked,money:SummaryMoneyForDisplay(r,images));
+            var money=SummaryMoneyForDisplay(r,images);
+            Action<PendingCellOutcome>? Plan()
+            {
+                if (!plan(r.PositionId)) return null;
+                var unit=SummaryMoneyDisplay.Unit(next.Plan,false,isPrice:false);
+                return r.BeginSalePricePreview(unit.Text,"m_ucost",marked:unit.Marked,money:money);
+            }
+            Action<PendingCellOutcome>? Sale()
+            {
+                if (!sale(r.PositionId)) return null;
+                var unit=SummaryMoneyDisplay.Unit(next.UPrice,false,isPrice:true);
+                return r.BeginSalePricePreview(unit.Text,"m_uprice",marked:unit.Marked,money:money);
+            }
+            var p=Plan();var s=current()?Sale():null;
+            return outcome=>{p?.Invoke(outcome);s?.Invoke(outcome);};
         },current);
     }
 }

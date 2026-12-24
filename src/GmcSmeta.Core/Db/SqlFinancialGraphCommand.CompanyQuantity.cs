@@ -19,7 +19,7 @@ internal sealed partial class SqlFinancialGraphCommand
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
-        int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0, int lockedPositionsCount = 0)
+        int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0, int lockedPositionsCount = 0, bool standaloneWorkbook = false)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
@@ -31,6 +31,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 companyFreeFamily || retainedRootPlan || rootIdentity))
             throw new ArgumentException("Only a reviewed independent write batch may pin multiple roots.");
         var selectedCount = snapshotPositionsCount + lockedPositionsCount;
+        if (standaloneWorkbook && selectedCount==0)
+            throw new ArgumentException("Standalone workbook requires exact selected roots.");
         var position = selectedCount!=0
             ? "AND p.id IN ("+string.Join(",",Enumerable.Range(0,selectedCount).Select(i=>"@root"+i))+")"
             : lockAbsence || exactPosition ? "AND p.id=@position" : "";
@@ -40,7 +42,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var excludeKnown = knownChildrenCount==0 ? "" : " AND child.id NOT IN ("+
             string.Join(",",Enumerable.Range(0,knownChildrenCount).Select(i=>"@child"+i))+")";
         var parentMatch = knownChildrenCount==0 ? "child.parent_id=p.id" : "(child.parent_id=p.id"+excludeKnown+")";
-        var ownerCompany = companyFreeFamily ? "c.company_id IS NULL" : "c.company_id=@company";
+        var ownerCompany = companyFreeFamily || standaloneWorkbook ? "c.company_id IS NULL" : "c.company_id=@company";
         var otherProcurement=retainedRootPlan?" AND pr.id<>@retainedRootPlan":"";
         // The snapshot can seek each link separately. Keep the existing
         // write-time predicate and its absence locks exactly as reviewed.
@@ -80,7 +82,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false,
         IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null,IReadOnlyList<long>? snapshotPositions=null,
-        IReadOnlyList<long>? lockedPositions=null)
+        IReadOnlyList<long>? lockedPositions=null,bool standaloneWorkbook=false)
     {
         if(retainedRootPlan is <=0 || knownChildren is not null && (knownChildren.Count>SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Count==0 && retainedRootPlan is null || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
@@ -93,14 +95,17 @@ internal sealed partial class SqlFinancialGraphCommand
             snapshotPositions is not null || lockedPositions.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
             lockedPositions.Any(id=>id<=0) || lockedPositions.Distinct().Count()!=lockedPositions.Count))
             throw new SqlWriteDependencyException("Не подтверждён набор самостоятельных строк для записи.");
+        if (standaloneWorkbook && (identity.CompanyId is not null || !IsIndependentOrdinaryQuantityOwner(identity) ||
+            snapshotPositions is null && lockedPositions is null))
+            throw new SqlWriteDependencyException("Недоступны самостоятельные строки книги КП.");
         var companyFreeFamily=knownChildren is not null && identity.CompanyId is null;
         var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:lockedPositions is not null || position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
             summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0,
             companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue,snapshotPositionsCount:snapshotPositions?.Count??0,
-            lockedPositionsCount:lockedPositions?.Count??0),conn,tx);
+            lockedPositionsCount:lockedPositions?.Count??0,standaloneWorkbook:standaloneWorkbook),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
-        if(!companyFreeFamily) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
+        if(!companyFreeFamily && !standaloneWorkbook) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
         if (summaryOperands) cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = identity.ProtocolEpoch;
         if(position is long id) cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
         if(retainedRootPlan is long plan) cmd.Parameters.Add("@retainedRootPlan",SqlDbType.BigInt).Value=plan;
@@ -152,16 +157,22 @@ internal sealed partial class SqlFinancialGraphCommand
     // workbook row. Both before DML and after journal use the same absence
     // predicates as the existing independent company root writer.
     private static void RequireCompanySaleExchangeRows(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        IReadOnlyList<long> positions)
+        IReadOnlyList<long> positions) => RequireIndependentExchangeRows(conn,tx,owner,positions,standalone:false);
+
+    private static void RequireIndependentExchangeRows(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        IReadOnlyList<long> positions,bool standalone,CancellationToken token=default,bool snapshot=false)
     {
-        if (!IsIndependentCompanyQuantityOwner(owner) || positions.Count is <1 or >SqlSummaryPriceExchange.MaxRows ||
-            !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
+        if (!(standalone ? owner.CompanyId is null && IsIndependentOrdinaryQuantityOwner(owner) :
+                IsIndependentCompanyQuantityOwner(owner)) || positions.Count is <1 or >SqlSummaryPriceExchange.MaxRows ||
+            !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=(snapshot ? IsolationLevel.Snapshot : IsolationLevel.ReadCommitted))
             throw new SqlWriteDependencyException("Не подтверждён состав цен КП.");
         var budget=new SqlFeedProjectionBudget();
         foreach (var batch in positions.Chunk(SqlWriteQueueMode.MaxPendingCommands))
         {
-            using var cmd=CompanyQuantityCommand(conn,tx,owner,null,lockedPositions:batch);
-            if (!ReadExactIndependentCompanyRows(cmd,batch,default,budget))
+            using var cmd=snapshot
+                ? CompanyQuantityCommand(conn,tx,owner,null,snapshotPositions:batch,standaloneWorkbook:standalone)
+                : CompanyQuantityCommand(conn,tx,owner,null,lockedPositions:batch,standaloneWorkbook:standalone);
+            if (!ReadExactIndependentCompanyRows(cmd,batch,token,budget))
                 throw new SqlWriteDependencyException("Строка КП изменилась или получила зависимость. Цены не сохранены.");
         }
     }

@@ -130,8 +130,8 @@ public static partial class SqlServerExcelExistingUpdate
                         if (section.UnchangedRows>0)summary+=$". Проверено существующих строк без записи: {section.UnchangedRows}";
                         int skipped=plan.Differences.Count(row=>row.ExplicitlySkipped);
                         if(skipped!=0)summary+=$". Пропущено по вашему выбору: {skipped}";
-                        int retained=plan.Differences.Count(row=>row.ReviewedRetained);
-                        if(retained!=0)summary+=$". Сопоставлено с сохранением всех полей КП: {retained}";
+                        int retained=selection.Kept.Count(row=>row.RetainsOrdinaryValues);
+                        if(retained!=0)summary+=$". Сохранено из КП без записи ручных полей: {retained}";
                         summary+=section.NewCatalogNotice;
                         reason="";
                     }
@@ -141,7 +141,8 @@ public static partial class SqlServerExcelExistingUpdate
             }
             // A packet containing genuinely new sections or component rows
             // never degrades into a partial quantity-only write on append failure.
-            if(combined && section is null && (choices is not null || !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference)))
+            if(combined && section is null && (choices is not null || selection!.Kept.Any(row=>row.RetainsOrdinaryValues) ||
+                !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference)))
             {
                 apply=null;
                 if(reason.Length==0)reason="Не подтверждён атомарный пакет добавлений и изменений объёма Excel.";
@@ -152,7 +153,13 @@ public static partial class SqlServerExcelExistingUpdate
                 foreach (var difference in plan.Differences)
                     difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
             }
-            var published = plan.Differences.Select(row => row.ExplicitlySkipped || row.ReviewedRetained ? row : section is not null && row is { Source:not null, Existing:null } ?
+            var retainedOrdinals=section is null ? null : selection!.Kept.Where(row=>row.RetainsOrdinaryValues)
+                .Select(row=>row.Source.Ordinal).ToHashSet();
+            var published = plan.Differences.Select(row => row.ExplicitlySkipped || row.ReviewedRetained ? row :
+                row.Source is {} preserved && retainedOrdinals?.Contains(preserved.Ordinal)==true ?
+                new ExcelExistingDifference{Kind=ExcelExistingChangeKind.Conflict,Source=preserved,Existing=row.Existing,
+                    Explanation="Исходная строка Excel совпала. Текущий объём, маркировка, цены, примечание и другие поля КП сохранены без записи."} :
+                section is not null && row is { Source:not null, Existing:null } ?
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
                     Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :
                         section.AddsToExistingSection(row.Source.SectionPath) ? "Будет добавлена в существующий раздел. Остальные позиции не изменятся." :

@@ -25,7 +25,7 @@ internal static class SqlKpExportProjection
     internal static async Task<SqlWriteFeedCursor> VerifyAsync<T>(string connection, string nonce,
         SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds,
         Func<SqlConnection, SqlTransaction, CancellationToken, T> read,
-        Func<T, bool> matches, CancellationToken token) where T : class
+        Func<T, bool> matches, CancellationToken token,bool alwaysRead=false) where T : class
     {
         if (cursor is not { IsPartial: false } || kinds is null)
             throw new SqlWriteDependencyException("Нет полного снимка экспорта.");
@@ -41,6 +41,10 @@ internal static class SqlKpExportProjection
                 fresh = read(conn, tx, ct) ?? throw new SqlWriteDependencyException("Не получены данные экспорта.");
                 return true; // exact equality is still required below before returning this cursor
             });
+            // Some newly combined source capabilities (not just unchanged
+            // values) still need a native range proof on the same Snapshot.
+            if (alwaysRead && fresh is null) fresh=read(conn,tx,ct)
+                ?? throw new SqlWriteDependencyException("Не получены данные экспорта.");
             return (Cursor: validated, Fresh: fresh);
         }, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();

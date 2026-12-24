@@ -204,41 +204,50 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static SqlFinancialGraphCommand CreateSummaryPlanExchange(SqlSummaryPriceExchange.Source source,
         IReadOnlyDictionary<long,string> changes, Guid operation, Guid session)
     {
+        var (basis,targets)=RequireSummaryPlanExchange(source,changes,includeAll:false);
+        return CreateCellsCore(basis,"purchase_price",changes,operation,session,nullActPriceIsZero:true,summaryPlan:targets);
+    }
+
+    private static (SqlFinancialGraphOriginal Basis,SummaryPlanClearTarget[] Targets) RequireSummaryPlanExchange(
+        SqlSummaryPriceExchange.Source source,IReadOnlyDictionary<long,string> changes,bool includeAll)
+    {
         if (source.PlanBasis is not { } basis || source.Transport is not null ||
-            changes.Count is < 1 or > SqlSummaryPriceExchange.MaxPlanChanges ||
+            changes.Count > SqlSummaryPriceExchange.MaxPlanChanges || !includeAll && changes.Count==0 ||
             source.Rows.Length is < 1 or > SqlSummaryPriceExchange.MaxRows ||
             basis.Identity is not { Kind:"kp", Locked:false, Schema32Fixture:true, CompanyId:null, StageOf:null,
                 AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } owner ||
             owner.ContractId!=source.Contract || owner.ObjectId!=source.Object || owner.Form!=source.Form ||
             basis.Graph.OwnerId!=owner.ContractId) throw Invalid();
-        var ids=changes.Keys.ToHashSet();
+        var ids=(includeAll ? source.Rows.Select(r=>r.Id) : changes.Keys).ToHashSet();
         if (basis.Graph.Cells.Any(c=>c.Key.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
                 c.Key.Entity==SqlWriteEntity.Contract && c.Key.Id!=owner.ContractId ||
                 c.Key.Entity==SqlWriteEntity.Position && c.Key.Field is ("parent_id" or "stage_src") &&
                 c.Value.Value is long linked && ids.Contains(linked))) throw Invalid();
 
         var targets=new List<SummaryPlanClearTarget>(changes.Count);
-        var procurements=new HashSet<long>();
+        var procurements=new HashSet<long>();var seen=0;
         long previous=0;
         foreach (var row in source.Rows)
         {
             // The very same order is consumed by the HOLDLOCK/receipt range reader.
             if (row.Id<=previous || row.ProcurementId is long pr && (pr<=0 || !procurements.Add(pr))) throw Invalid();
             previous=row.Id;
-            if (!changes.TryGetValue(row.Id,out var input)) continue;
-            if (input == string.Empty ? row.Price is null :
+            var edited=changes.TryGetValue(row.Id,out var input);
+            if (!edited && !includeAll) continue;
+            if (edited && (input == string.Empty ? row.Price is null :
                 !decimal.TryParse(input,System.Globalization.NumberStyles.AllowDecimalPoint,
                     System.Globalization.CultureInfo.InvariantCulture,out var amount) || amount>NumberText.MaxNumber ||
                 decimal.Round(amount,6)!=amount || (decimal)(double)amount!=amount || SqlSummaryPriceExchange.PriceText(amount)!=input ||
-                row.Price==amount) throw Invalid();
+                row.Price==amount)) throw Invalid();
+            if (edited) seen++;
             var target=row.PlanProof;
             if (!TryGetSummaryMaterialClearEvidence(basis,target.Row,"purchase_price",out var prior,out var formula) ||
                 !prior.MatchesNative(row.Price is decimal before ? (object)(double)before : null) || formula.Value is not null)
                 throw Invalid();
             targets.Add(target);
         }
-        if (targets.Count!=changes.Count) throw Invalid();
-        return CreateCellsCore(basis,"purchase_price",changes,operation,session,nullActPriceIsZero:true,summaryPlan:targets.ToArray());
+        if (seen!=changes.Count) throw Invalid();
+        return (basis,targets.ToArray());
         static SqlWriteDependencyException Invalid() => new("Не подтверждены все плановые цены обычных позиций без факта по счёту. Ничего не изменено.");
     }
 

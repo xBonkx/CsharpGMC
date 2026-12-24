@@ -48,7 +48,9 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("owned.IsOwner(data)", build);
         Assert.Contains("BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows)", build);
         Assert.Contains("options.Mode is \"kp\" or \"sup\" or \"same\"", build);
-        Assert.Contains("var checkedPrefix = plain && native is not null", build);
+        Assert.Contains("var checkedPrefix = native is not null", build);
+        Assert.Contains("input.SystemIds is null && input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true", build);
+        Assert.Contains("!options.MissingOnly && string.IsNullOrWhiteSpace(options.Search)", build);
         Assert.Contains("prefix is not null && input.Mode == \"kp\" && plain ? native : null", build);
         Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null ? CollectFirstRow : null)", build);
         Assert.Contains("opening ?? BuildSummaryProjection", build);

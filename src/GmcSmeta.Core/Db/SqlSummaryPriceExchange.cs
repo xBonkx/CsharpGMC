@@ -29,6 +29,45 @@ internal static class SqlSummaryPriceExchange
         internal bool IsPlan => PlanBasis is not null;
         internal int ChangeLimit => IsPlan ? MaxPlanChanges : MaxChanges;
     }
+    internal sealed record MixedSource(Source Sale,Source Plan);
+
+    // Reuse the already published plain-root native numeric originals. A
+    // mixed book is the intersection of the two exact standalone sources,
+    // not every row in either separate book. Both kinds must be editable.
+    internal static MixedSource? CaptureMixed(Source? sale,Source? plan,
+        IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? numbers)
+    {
+        if (sale is null || plan?.PlanBasis is not { } basis || numbers is null ||
+            !OnlyOrdinaryOwner(basis) || sale.IsPlan || sale.CompanySaleBasis is not null ||
+            sale.Transport is not null || plan.Transport is not null ||
+            sale.Contract!=plan.Contract || sale.Object!=plan.Object || sale.Form!=plan.Form ||
+            sale.Graph!=plan.Graph) return null;
+        var sell=sale.Rows.ToDictionary(r=>r.Id);
+        var pairs=plan.Rows.Where(p=>p.ProcurementId is null && sell.TryGetValue(p.Id,out var s) &&
+            SameMixedRow(s,p) && numbers.TryGetValue((p.Id,"price"),out var price) &&
+            numbers.TryGetValue((p.Id,"purchase_price"),out var purchase) &&
+            PlainCell(price,s,SqlPositionNumericField.SalePrice) &&
+            PlainCell(purchase,p,SqlPositionNumericField.PurchasePrice) &&
+            SqlPlainPositionRead.SameIdentity(price.Identity,purchase.Identity)).ToArray();
+        if (pairs.Length==0) return null;
+        var stamp=SqlActSignatureCommand.Digest(new {Sale=sale.Owner,Plan=plan.Owner,Ids=pairs.Select(r=>r.Id).ToArray()});
+        return new(sale with {Owner="mixed-sale:"+stamp,Rows=pairs.Select(r=>sell[r.Id]).ToArray()},
+            plan with {Owner="mixed-plan:"+stamp,Rows=pairs});
+
+        bool PlainCell(SqlScopedNumericCell cell,Row row,SqlPositionNumericField field) =>
+            cell.Field==field && cell.Identity is { Schema32Fixture:true, EstimateScalarOnly:false, ParentId:null,
+                ComponentNumeric:false, StageSourceId:null } && cell.Identity.ProtocolEpoch==basis.Identity.ProtocolEpoch &&
+            cell.ContractId==basis.Identity.ContractId && cell.PositionId==row.Id &&
+            cell.Identity.ObjectId==basis.Identity.ObjectId && cell.Identity.SystemId==row.System &&
+            cell.Identity.Name.MatchesNative(row.Name) && cell.Identity.Unit.MatchesNative(row.Unit) &&
+            cell.Identity.Form.MatchesNative(basis.Identity.Form) && cell.FormulaEvidence.Value is null &&
+            cell.Value.MatchesNative(row.Price is decimal p ? (object)(double)p : null);
+    }
+
+    internal static bool SameMixedRow(Row sale,Row plan) =>
+        sale.Id==plan.Id && sale.System==plan.System && sale.Name==plan.Name && sale.Unit==plan.Unit &&
+        sale.Section==plan.Section && sale.ProcurementId is null && plan.ProcurementId is null;
+
     internal static string PriceText(decimal n) => n.ToString("0.######", CultureInfo.InvariantCulture);
 
     internal static Source? Capture(SqlFinancialGraphOriginal original, CostSummaryData data,

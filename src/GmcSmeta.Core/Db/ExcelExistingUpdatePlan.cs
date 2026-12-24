@@ -187,6 +187,22 @@ public sealed class ExcelExistingUpdatePlan
     internal static bool RetainsReviewedQuantity(ExcelExistingSourceRow source,ExcelExistingDbRow row) =>
         row.Quantity==source.Quantity || !HasUnchangedImportQuantity(row);
 
+    // Re-import of the same original ordinary row may keep operator-entered
+    // values while independently new rows are added. This is not a quantity
+    // update: the workbook still has the exact previous imported quantity.
+    internal static bool IsExactOrdinaryPreservedSource(ExcelExistingDifference difference) =>
+        difference is {Kind:ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Conflict,
+            Action:ExcelExistingAction.Skip,SafeForBulk:false,CanConfirmLegacySource:false,
+            Source:{StableId:null,ParentOrdinal:null,ParentName:"",SourceRow:>0} source,
+            Existing:{IsImported:true,SourceRow:>0,ParentId:null,ParentName:"",HasChildren:false,
+                HasDependencies:false,HasSignedAct:false,AreaMember:false,Formulas:"" or "{}"} old} &&
+        old.SourceRow==source.SourceRow && old.SectionPath==source.SectionPath && old.Number==source.Number && old.Unit==source.Unit &&
+        ExcelSourceIdentity.FirstName(old.ExtraJson)==source.Name && ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name)==source.Name &&
+        ReadImportedQuantity(old.ExtraJson,exactKeys:true)==source.Quantity &&
+        old.Quantity is >=0 and <=NumberText.MaxNumber && source.Quantity is >=0 and <=NumberText.MaxNumber &&
+        (old.Quantity!=source.Quantity || old.Name!=source.Name &&
+            (old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice || old.WorkPrice!=source.WorkPrice || old.Note!=source.Note));
+
     internal sealed record ScopedMappingChoice(string PlanId,int Ordinal,long ExistingId)
     {
         internal bool Skipped => ExistingId==0;

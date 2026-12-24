@@ -20,6 +20,18 @@ internal static partial class SqlLinkedFinancialGraph
         private readonly WeakReference<SqlTransaction>? ordinaryRead;
         internal bool IsOrdinaryReadIn(SqlTransaction tx) => ordinaryRead is not null &&
             ordinaryRead.TryGetTarget(out var read) && ReferenceEquals(read, tx) && tx.Connection is not null;
+        // A missing projection is not an absent rule. The complete native
+        // graph already carries the exact owner's tag id, key and raw JSON.
+        internal TagRules.RoundRowsDecision? RowRounding(string form)
+        {
+            if (!Cells.TryGetValue(new(SqlWriteEntity.Contract,OwnerId,"form"),out var ownerForm) ||
+                !(ownerForm.MatchesNative(form) || ownerForm.Value is null && form.Length==0) ||
+                !Cells.TryGetValue(new(SqlWriteEntity.Contract,OwnerId,"material_tag_id"),out var tag)) return null;
+            if (tag.Value is null) return TagRules.ParseRoundRows(null);
+            if (tag.Value is not long id || id<=0 || !Cells.TryGetValue(new(SqlWriteEntity.Tag,id,"key"),out var key) ||
+                !key.MatchesNative(form) || !Cells.TryGetValue(new(SqlWriteEntity.Tag,id,"rules"),out var rules)) return null;
+            return rules.Value is null or string ? TagRules.ParseRoundRows(rules.Value as string) : null;
+        }
         private readonly bool? hasOtherContract;
         internal bool HasOtherContract => hasOtherContract ?? Cells.Keys.Any(k => k.Entity == SqlWriteEntity.Contract && k.Id != OwnerId);
 
@@ -276,10 +288,7 @@ internal static partial class SqlLinkedFinancialGraph
                 Is(SqlWriteEntity.Contract,graph.OwnerId,"stage_rest",false) && Is(SqlWriteEntity.Contract,graph.OwnerId,"stage_of",null) &&
                 Is(SqlWriteEntity.Contract,graph.OwnerId,"stage_sum",null) && Is(SqlWriteEntity.Contract,graph.OwnerId,"form",owner.Form) &&
                 Is(SqlWriteEntity.Contract,graph.OwnerId,"smr_mode","sum") &&
-                graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,graph.OwnerId,"material_tag_id"),out var tag) &&
-                tag.Value is long id && id > 0 && Is(SqlWriteEntity.Tag,id,"key",owner.Form) &&
-                graph.Cells.TryGetValue(new(SqlWriteEntity.Tag,id,"rules"),out var rules) &&
-                rules.Value is string raw && TagRules.ParseExplicitRoundRows(raw) is false;
+                graph.RowRounding(owner.Form) is { Explicit:false };
         }
 
         internal OrdinarySaleEvidence? Capture(SqlTransaction tx,long systemId,long positionId,object? rawQty,object? rawPrice) =>

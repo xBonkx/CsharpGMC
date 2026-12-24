@@ -36,6 +36,20 @@ internal static class SummaryPriceExchangeWorkbook
     internal static XLWorkbook Create(SqlSummaryPriceExchange.Source source)
     {
         var book = new XLWorkbook();
+        AddSheet(book,source);
+        return book;
+    }
+
+    internal static XLWorkbook CreateMixed(SqlSummaryPriceExchange.MixedSource source)
+    {
+        var book = new XLWorkbook();
+        AddSheet(book,source.Sale);
+        AddSheet(book,source.Plan);
+        return book;
+    }
+
+    private static void AddSheet(XLWorkbook book,SqlSummaryPriceExchange.Source source)
+    {
         var sheet = book.AddWorksheet(SheetName(source));
         var headers = Columns(source);
         var meta = Metadata(source);
@@ -54,10 +68,16 @@ internal static class SummaryPriceExchangeWorkbook
         sheet.Range(3,6,2+source.Rows.Length,6).Style.Fill.BackgroundColor = XLColor.LightYellow;
         sheet.Columns(1,7).Width = 19; sheet.Column(2).Width = 34; sheet.Column(3).Width = 52;
         sheet.Column(7).Hide(); sheet.SheetView.FreezeRows(2);
-        return book;
     }
 
-    internal static IReadOnlyDictionary<long,string> Read(string path, SqlSummaryPriceExchange.Source source)
+    internal static IReadOnlyDictionary<long,string> Read(string path, SqlSummaryPriceExchange.Source source) =>
+        ReadFile(path,book=>Changes(book,source));
+
+    internal static (IReadOnlyDictionary<long,string> Sale,IReadOnlyDictionary<long,string> Plan) ReadMixed(
+        string path,SqlSummaryPriceExchange.MixedSource source) =>
+        ReadFile(path,book=>MixedChanges(book,source));
+
+    private static T ReadFile<T>(string path,Func<XLWorkbook,T> read)
     {
         using var stream = File.OpenRead(path);
         if (stream.Length is <= 0 or > 8_000_000) throw Invalid();
@@ -68,13 +88,30 @@ internal static class SummaryPriceExchangeWorkbook
         }
         stream.Position = 0;
         using var book = new XLWorkbook(stream);
-        return Changes(book, source);
+        return read(book);
     }
 
     internal static IReadOnlyDictionary<long,string> Changes(XLWorkbook book, SqlSummaryPriceExchange.Source source)
     {
-        if (book.Worksheets.Count != 1 || !book.Worksheets.TryGetWorksheet(SheetName(source), out var sheet) ||
-            sheet.MergedRanges.Any() || sheet.LastRowUsed()?.RowNumber() != 2+source.Rows.Length ||
+        if (book.Worksheets.Count != 1 || !book.Worksheets.TryGetWorksheet(SheetName(source), out var sheet))
+            throw Invalid();
+        return SheetChanges(sheet,source);
+    }
+
+    internal static (IReadOnlyDictionary<long,string> Sale,IReadOnlyDictionary<long,string> Plan) MixedChanges(
+        XLWorkbook book,SqlSummaryPriceExchange.MixedSource source)
+    {
+        if (book.Worksheets.Count!=2 || !book.Worksheets.TryGetWorksheet(SheetName(source.Sale),out var sale) ||
+            !book.Worksheets.TryGetWorksheet(SheetName(source.Plan),out var plan)) throw Invalid();
+        var sales=SheetChanges(sale,source.Sale);var plans=SheetChanges(plan,source.Plan);
+        if (sales.Count+plans.Count>SqlSummaryPriceExchange.MaxChanges)
+            throw new InvalidDataException($"За один импорт можно изменить не более {SqlSummaryPriceExchange.MaxChanges} цен.");
+        return (sales,plans);
+    }
+
+    private static IReadOnlyDictionary<long,string> SheetChanges(IXLWorksheet sheet,SqlSummaryPriceExchange.Source source)
+    {
+        if (sheet.MergedRanges.Any() || sheet.LastRowUsed()?.RowNumber() != 2+source.Rows.Length ||
             sheet.LastColumnUsed()?.ColumnNumber() != 7 || source.Transport is null && !sheet.Cell(1,7).IsEmpty()) throw Invalid();
         static string Text(IXLCell cell) => cell.HasFormula ? throw Invalid() : cell.DataType switch
         { XLDataType.Blank => "", XLDataType.Text => cell.GetString(), _ => throw Invalid() };
@@ -128,6 +165,13 @@ internal static class SummaryPriceExchangeWorkbook
             rows.Add(new(new(null,null,null,null,"transport_note",old,"Очистить"),"Транспорт",old,SummaryRoundTripPlan.Status.Apply));
         }
         return new(new(s.Contract,s.Object,""),"",rows);
+    }
+
+    internal static SummaryRoundTripPlan.Preview MixedPreview(SqlSummaryPriceExchange.MixedSource s,
+        IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans)
+    {
+        var sale=Preview(s.Sale,sales);
+        return sale with {Changes=sale.Changes.Concat(Preview(s.Plan,plans).Changes).ToArray()};
     }
 
     private static InvalidDataException Invalid() =>

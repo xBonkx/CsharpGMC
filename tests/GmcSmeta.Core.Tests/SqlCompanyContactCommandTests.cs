@@ -124,7 +124,7 @@ public sealed class SqlCompanyContactCommandTests
         Assert.DoesNotContain("BumpRevision",narrow);
         var command=SourceFile("src/GmcSmeta.Core/Db/SqlCompanyContactCommand.cs");
         var journal=command.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
-        Assert.True(journal>0 && command.IndexOf("Read(conn,tx,current.Id)!=expected",StringComparison.Ordinal)>journal);
+        Assert.True(journal>0 && command.IndexOf("ReadNativeLocked(conn,tx,current.Id)!=expected",StringComparison.Ordinal)>journal);
         var installer=SourceFile("src/GmcSmeta.Core/Db/SqlRuntimeInstaller.cs");
         Assert.Contains("kind!=SqlCompanyContactCommand.FixtureKind || companyContactReady",installer);
     }

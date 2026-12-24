@@ -76,10 +76,11 @@ public sealed partial class CompanyWindow : Window
         var left = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
         Grid.SetColumn(left, 0); layout.Children.Add(left);
         var add=WorkspaceWindowUi.Button("Добавить",(_,_)=>New());
+        var delete=WorkspaceWindowUi.Button("Удалить",async (_,_)=>await DeleteAsync());
         _newCompanyButton=readOnly?add:null;
-        if(readOnly) add.IsEnabled=false;
-        var leftButtons=readOnly?WorkspaceWindowUi.Buttons(add):WorkspaceWindowUi.Buttons(
-            add,WorkspaceWindowUi.Button("Удалить",async (_,_)=>await DeleteAsync()));
+        _deleteCompanyButton=readOnly?delete:null;
+        if(readOnly) add.IsEnabled=delete.IsEnabled=false;
+        var leftButtons=WorkspaceWindowUi.Buttons(add,delete);
         DockPanel.SetDock(leftButtons,Dock.Bottom); left.Children.Add(leftButtons);
         left.Children.Add(_list);
 
@@ -235,6 +236,7 @@ public sealed partial class CompanyWindow : Window
         _companiesCursor=result.Cursor;
         _contactCapability=result.ContactEditable;
         _createCapability=result.CreateEditable;
+        _deleteCapability=result.DeleteEditable;
         _creatingCompany=false;
         _loading=true;
         _dirty=false;
@@ -265,6 +267,7 @@ public sealed partial class CompanyWindow : Window
         _companies = [];
         _contactCapability=false;
         _createCapability=false;
+        _deleteCapability=false;
         _creatingCompany=false;
         _dirty=false;
         _editingId = 0;
@@ -488,9 +491,22 @@ public sealed partial class CompanyWindow : Window
         return false;
     }
 
+    private bool ConfirmCompanyDeletion(SqlServerWorkspaceNavigation.CompanyEntry item)
+    {
+        if (item.Uses > 0 || item.AgreementUses > 0)
+        {
+            MessageBox.Show(this,
+                $"«{item.Name}»: документов — {item.Uses}, юридических договоров — {item.AgreementUses}. Удаление запрещено.",
+                "Организации", MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+        return MessageBox.Show(this,$"Удалить «{item.Name}»?", "Организации",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)==MessageBoxResult.Yes;
+    }
+
     private async Task DeleteAsync()
     {
-        if (_ownedCompanies is not null) return;
+        if(_ownedCompanies is not null) { await SaveOwnedContactsAsync(false,delete:true); return; }
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;
@@ -503,15 +519,7 @@ public sealed partial class CompanyWindow : Window
         if (_editingId == 0) return;
         var item = _companies.FirstOrDefault(c => c.Id == _editingId);
         if (item is null) return;
-        if (item.Uses > 0 || item.AgreementUses > 0)
-        {
-            MessageBox.Show(this,
-                $"«{item.Name}»: документов — {item.Uses}, юридических договоров — {item.AgreementUses}. Удаление запрещено.",
-                "Организации", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-        if (MessageBox.Show(this, $"Удалить «{item.Name}»?", "Организации",
-                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if(!ConfirmCompanyDeletion(item)) return;
         if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;
         _revision = "";
         try

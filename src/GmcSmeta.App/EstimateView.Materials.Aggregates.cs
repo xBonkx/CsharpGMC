@@ -15,17 +15,28 @@ public partial class EstimateView
         internal (int Child, int Parent)? DirectComponent { get; set; }
         internal SqlWritePreparedCommand? NativeWriter { get; set; }
         internal IReadOnlyList<SqlWriteChange>? Inputs { get; init; }
-        // Only two independently admitted, literal prices on the same immutable ordinary row may compose.
+        internal SqlScopedNumericCell? OtherFieldOriginal { get; set; }
+        // The same native row may compose a sale with a plan, or with an
+        // already accepted literal quantity. In both cases join unit operands
+        // on the immutable original; the normal renderer computes sums once.
         internal static CostMaterialsPosition? Join(long id, MaterialMoneyBatch a, MaterialMoneyBatch b)
         {
-            if (a.Scalar == MaterialDisplayCell.Cost) (a,b) = (b,a);
-            if (a.Scalar != MaterialDisplayCell.Sale || b.Scalar != MaterialDisplayCell.Cost ||
+            if (b.Scalar == MaterialDisplayCell.Sale) (a,b) = (b,a);
+            if (a.Scalar != MaterialDisplayCell.Sale || b.Scalar is not (MaterialDisplayCell.Cost or MaterialDisplayCell.Quantity) ||
                 a.After.Count != 1 || b.After.Count != 1 ||
                 !a.Before.TryGetValue(id, out var source) || source is not { ParentId: null, Fact: null, NativeProcurementId: null, Work: false, IsAreaSummary: false } ||
                 !ReferenceEquals(source, b.Before.GetValueOrDefault(id)) ||
-                !a.After.TryGetValue(id, out var sale) || !b.After.TryGetValue(id, out var cost) ||
-                sale != (source with { Price = sale.Price }) || cost != (source with { Plan = cost.Plan })) return null;
-            return sale with { Plan = cost.Plan };
+                !a.After.TryGetValue(id, out var sale) || !b.After.TryGetValue(id, out var other) ||
+                sale != (source with { Price = sale.Price })) return null;
+            if (b.Scalar==MaterialDisplayCell.Cost)
+                return other == (source with { Plan=other.Plan }) ? sale with { Plan=other.Plan } : null;
+            return a.OtherFieldOriginal is {} native && a.NativeWriter is {} sell && b.NativeWriter is {} qty &&
+                ReferenceEquals(a.Inputs,sell.Intent.Changes) && ReferenceEquals(b.Inputs,qty.Intent.Changes) &&
+                sell.Adapter is SqlPurchasePriceKeyCommand price && qty.Adapter is SqlPurchasePriceKeyCommand quantity &&
+                price.FollowsLiteralEstimateField(quantity,native) && SqlServerCostSummary.MatchesRootSaleSnapshot(sell,source,sale) &&
+                qty.Intent.Changes is [_,{Target.Field:"qty",Expected.Value:double before,Desired.Value:double after}] &&
+                source.Qty==GmcSmeta.Core.Money.FromDouble(before) && other.Qty==GmcSmeta.Core.Money.FromDouble(after) &&
+                other == (source with { Qty=other.Qty }) ? sale with { Qty=other.Qty } : null;
         }
     }
     private SqlWritePreparedCommand? CurrentMoneyWriter(SqlWritePreparedCommand? single, SqlWriteFeedCursor? cursor) =>
@@ -168,7 +179,12 @@ public partial class EstimateView
         var baseline = grouped?.Total ?? ordered!.Total;
         var estimate = _estimate; var owner = _scopedCursor;
         var cursor = _scopedMaterialsCursor; var observed = _materialsFeedObserved;
+        var financial = _scopedMaterialsFinancial;
+        var rowRounding = estimate is not null && FinancialBasisCurrent(financial,cursor)
+            ? financial!.Original.Graph.RowRounding(financial.Original.Identity.Form) : null;
         bool SameContractBasis() => estimate is not null && estimate.ContractId == _contractId &&
+            (rowRounding is null || ReferenceEquals(financial,_scopedMaterialsFinancial) &&
+                estimate.Form==financial!.Original.Identity.Form && estimate.RowRounding==rowRounding) &&
             !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&
             !_serverConflict && _scopedUnresolved is null && _saveError is null &&
             _scopedReadNonce is not null && _publishedEstimateRevision == _serverRevision &&
@@ -220,6 +236,10 @@ public partial class EstimateView
             // The latest image was produced for this same admitted prefix. Apply
             // only subsequent native operations; never re-project already prepared A…K.
             var prepared=warm ? tab!.Burst.AdoptedPrefix!.Prepared : null;
+            // The first shared quantity image already has its native row
+            // projection. Reusing the old Materials data would compare the
+            // same-root sale against the pre-edit quantity.
+            var suffixMaterials=prepared is {Count:1} ? tab!.Burst.AdoptedPrefix!.NativeImage : data;
             var suffix=prepared is {} saved && saved.Count>0 && saved.Count<=tab!.Burst.Accepted.Count && saved.Owns()
                 ? tab.Burst.Accepted.Skip(saved.Count).Select(e=>e.Command.Intent.Changes).ToArray() : null;
             bool Publishable() => (warm ? OwnWarm() : AllPending()) && (suffix is null || prepared is {} basis && basis.Owns());
@@ -258,7 +278,7 @@ public partial class EstimateView
                     if (suffix is not null && prepared is {} basis)
                     {
                         if(suffix.Length==0) { Capture(basis.Image); total=basis.Image.Totals; }
-                        else total=SqlServerCostSummary.PreviewMaterialsContract(basis.Image,data,suffix,request.Token,share:Capture);
+                        else total=SqlServerCostSummary.PreviewMaterialsContract(basis.Image,suffixMaterials,suffix,request.Token,share:Capture);
                     }
                     else if (componentFamily)
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,batches.Select(Component),request.Token,share: Capture);

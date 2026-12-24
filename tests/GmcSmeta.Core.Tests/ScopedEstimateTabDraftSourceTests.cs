@@ -214,6 +214,29 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void WarmMaterialSameRootUsesTheCanonicalJointOperandsAndRetainedQuantitySnapshot()
+    {
+        var cells=Read("EstimateView.ScopedCells.cs");
+        Assert.Contains("ReferenceEquals(native?.Numbers.GetValueOrDefault((id,\"price\")),other)",cells);
+        Assert.Contains("kp.Value.Equals(cost.Value)",cells);
+        Assert.Contains("cell is null or MaterialDisplayCell.Quantity?\"qty\":\"price\"",cells);
+        var material=Read("EstimateView.Materials.cs");
+        Assert.Contains("ReferenceEquals(frozen.Row,row) && WarmOpposingSale(series,frozen,source.Id,cell)",material);
+        Assert.Contains("!nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)",material);
+        Assert.Contains("quantityBatch=prefix.Batch with { Scalar=MaterialDisplayCell.Quantity }",material);
+        Assert.Contains("combined=row.ComposeScalarPrice(quantityBatch,incoming)",material);
+        Assert.Contains("predecessor:dependent?prefix.First:null,otherFieldOriginal:sameField",material);
+        var aggregate=Read("EstimateView.Materials.Aggregates.cs");
+        Assert.Contains("price.FollowsLiteralEstimateField(quantity,native)",aggregate);
+        Assert.Contains("other == (source with { Qty=other.Qty }) ? sale with { Qty=other.Qty }",aggregate);
+        Assert.Contains("tab!.Burst.AdoptedPrefix!.NativeImage : data",aggregate);
+        Assert.Contains("PreviewMaterialsContract(basis.Image,suffixMaterials,suffix",aggregate);
+        var warm=Read("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("nativeImage=updated",warm);
+        Assert.Contains("batch,firstImage,Basis",warm);
+    }
+
+    [Fact]
     public void StandaloneMaterialGroupCanBorrowTheWarmEstimateOnlyBetweenItsRealAdmissionAndReceipt()
     {
         var dispatch=Read("EstimateView.ScopedDiscount.cs").Split("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(")[1];

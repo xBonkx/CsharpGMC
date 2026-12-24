@@ -11,7 +11,17 @@ namespace GmcSmeta.Core.Domain;
 public sealed class TagRules
 {
     private readonly Dictionary<string, HashSet<string>> _rules = new(StringComparer.Ordinal);
-    private readonly Dictionary<string,bool?> _roundRows = new(StringComparer.Ordinal);
+    internal enum RoundRowsRule { Absent, Disabled, Enabled, Malformed }
+    // Keep proven state separate from the historical effective rule. E.g. a
+    // duplicate true property still enabled rounding before it proved a rule.
+    internal readonly record struct RoundRowsDecision(RoundRowsRule Rule, bool Effective)
+    {
+        internal bool? Explicit => Rule switch
+        {
+            RoundRowsRule.Disabled => false, RoundRowsRule.Enabled => true, _ => null
+        };
+    }
+    private readonly Dictionary<string,RoundRowsDecision> _roundRows = new(StringComparer.Ordinal);
 
     public static TagRules Load(DbConnection conn)
     {
@@ -86,52 +96,45 @@ public sealed class TagRules
         if (key.Length == 0) return;
         var json = r.IsDBNull(1) ? "" : r.GetString(1);
         var set = new HashSet<string>(StringComparer.Ordinal);
-        bool? roundRows=null;
-        if (json.Length > 0)
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(json);
-                roundRows=ExplicitRoundRows(doc.RootElement,set);
-            }
-            catch (System.Text.Json.JsonException)
-            {
-                // битые правила = нет правил; так же ведёт себя Python-версия
-            }
-        }
+        var roundRows=ParseRoundRows(json,set);
         // Duplicate rows for a form do not prove a rule, even when the last
-        // row has valid JSON. Preserve Has()'s historical behaviour for all other paths.
-        _roundRows[key]=_rules.ContainsKey(key) ? null : roundRows;
+        // row has valid JSON. Preserve Has()'s historical behaviour.
+        _roundRows[key]=_rules.ContainsKey(key) ? roundRows with { Rule=RoundRowsRule.Malformed } : roundRows;
         _rules[key] = set;
     }
 
-    // Unlike Has(), false means that this exact form explicitly supplied false.
-    internal bool? ExplicitRoundRows(string form) => string.IsNullOrEmpty(form) ? null : _roundRows.GetValueOrDefault(form);
+    internal RoundRowsDecision RowRounding(string form) => string.IsNullOrEmpty(form) ? default : _roundRows.GetValueOrDefault(form);
+    internal bool? ExplicitRoundRows(string form) => RowRounding(form).Explicit;
 
-    internal static bool? ParseExplicitRoundRows(string? rulesJson)
+    internal static RoundRowsDecision ParseRoundRows(string? rulesJson,HashSet<string>? enabled=null)
     {
-        if (string.IsNullOrWhiteSpace(rulesJson)) return null;
-        try { using var doc=JsonDocument.Parse(rulesJson); return ExplicitRoundRows(doc.RootElement); }
-        catch (JsonException) { return null; }
-    }
-
-    private static bool? ExplicitRoundRows(JsonElement rules,HashSet<string>? enabled=null)
-    {
-        if (rules.ValueKind!=JsonValueKind.Object) return null;
-        bool? exact=null;
-        bool ambiguous=false;
-        foreach (var p in rules.EnumerateObject())
+        if (string.IsNullOrEmpty(rulesJson)) return default;
+        try
         {
-            if (p.Value.ValueKind==JsonValueKind.True) enabled?.Add(p.Name);
-            if (!p.NameEquals("round_rows")) continue;
-            if (exact.HasValue || p.Value.ValueKind is not (JsonValueKind.False or JsonValueKind.True)) ambiguous=true;
-            else exact=p.Value.GetBoolean();
+            using var doc=JsonDocument.Parse(rulesJson);
+            if (doc.RootElement.ValueKind!=JsonValueKind.Object) return new(RoundRowsRule.Malformed,false);
+            var rule=RoundRowsRule.Absent;
+            bool effective=false;
+            foreach (var p in doc.RootElement.EnumerateObject())
+            {
+                if (p.Value.ValueKind==JsonValueKind.True) enabled?.Add(p.Name);
+                if (!p.NameEquals("round_rows")) continue;
+                if (p.Value.ValueKind==JsonValueKind.True) effective=true;
+                rule=rule!=RoundRowsRule.Absent ? RoundRowsRule.Malformed : p.Value.ValueKind switch
+                {
+                    JsonValueKind.False => RoundRowsRule.Disabled,
+                    JsonValueKind.True => RoundRowsRule.Enabled,
+                    _ => RoundRowsRule.Malformed
+                };
+            }
+            return new(rule,effective);
         }
-        return ambiguous ? null : exact;
+        catch (JsonException) { return new(RoundRowsRule.Malformed,false); }
     }
 
     /// <summary>Включено ли правило у формы документа («vat_top», «round_rows», «num_manual»…).</summary>
     public bool Has(string form, string rule) =>
+        rule=="round_rows" ? RowRounding(form).Effective :
         form.Length > 0 && _rules.TryGetValue(form, out var set) && set.Contains(rule);
 
     internal bool HasOnly(string form, string rule) =>

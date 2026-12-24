@@ -350,7 +350,8 @@ public sealed class SqlFinancialArticleSnapshot
                 observed = DomainTotals.ReadSqlBatch(conn,
                     new ContractReadScope(new[] { checked((int)View.ContractId) }), out var rules,
                     rehearsalSchema: schema32Fixture ? 32 : 28, token: token, transaction: tx, clientCapture: capture).SingleOrDefault();
-                if (observed is null || rules.Has(observed.Form, "vat_top") != totals.VatTop)
+                if (observed is null || rules.Has(observed.Form, "vat_top") != totals.VatTop ||
+                    summary.RowRounding is { } rounding && rounding!=rules.RowRounding(observed.Form))
                     return Resync("FinancialClientContextChanged");
                 nextBasis = capture.Basis;
                 if (nextBasis is not null && (View.FinancialRows is null || !nextBasis.MatchesRoots(View.FinancialRows) ||

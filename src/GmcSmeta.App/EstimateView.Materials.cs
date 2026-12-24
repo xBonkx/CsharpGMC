@@ -532,16 +532,19 @@ public partial class EstimateView
             !cell.Value.Equals(reference.Value) || !cell.FormulaEvidence.Equals(reference.FormulaEvidence)) return false;
         // A real BeginningEdit can retire an unpublished read only after the
         // typed original and its plain source have passed the ordinary checks.
-        bool IndependentWarmSale(ScopedCellBurst series,WarmInputPrefix frozen) => field=="price" && !frozen.Contains(source.Id) &&
+        bool WarmMaterialSale(ScopedCellBurst series,WarmInputPrefix frozen) => field=="price" &&
             WarmSalePeer(series,source.Id,cell) is {} other &&
-            other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId;
+            other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId &&
+            (!frozen.Contains(source.Id) && CostRowPriceInputReady(series,cell) ||
+                ReferenceEquals(frozen.Row,row) && WarmOpposingSale(series,frozen,source.Id,cell));
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
-            (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && IndependentWarmSale(held,adopted) &&
+            (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialSale(held,adopted) &&
                 ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id));
         return _scopedCellBurst is { } burst
-            ? (ScopedCellBurstCurrent(burst, "materials") || WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && IndependentWarmSale(burst,prefix)) &&
-                burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && CostRowPriceInputReady(burst, cell)
+            ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+                (ScopedCellBurstCurrent(burst, "materials") && CostRowPriceInputReady(burst,cell) ||
+                 WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && WarmMaterialSale(burst,prefix))
             : ScopedEstimateReady(document);
     }
 
@@ -574,11 +577,27 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
-            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not WarmInputPrefix prefix || prefix.Contains(id) ||
+            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not WarmInputPrefix prefix ||
                 source is null || row.Source is not {} targetNative ||
                 PreparedMaterialMoneyRow(row,editor.Ids,prepared,"price") is not {PreparedMoneyBatch:{} incoming} price ||
                 !incoming.After.TryGetValue(id,out var after) || !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after))
                 return false;
+            var dependent=prefix.First.Id==id;
+            SqlScopedNumericCell? sameField=null;
+            MaterialsRow? combined=null;
+            var quantityBatch=prefix.Batch;
+            incoming.Scalar=MaterialDisplayCell.Sale; incoming.NativeWriter=prepared;
+            if (dependent)
+            {
+                if (!ReferenceEquals(prefix.Row,row) || editor.Originals?.Numbers.GetValueOrDefault((id,"price")) is not {} nativePrice ||
+                    !WarmOpposingSale(burst,prefix,id,nativePrice) || prefix.First.Command.Adapter is not SqlPurchasePriceKeyCommand firstQty ||
+                    prepared.Adapter is not SqlPurchasePriceKeyCommand nextSale || !nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)) return false;
+                sameField=incoming.OtherFieldOriginal=nativePrice;
+                quantityBatch=prefix.Batch with { Scalar=MaterialDisplayCell.Quantity };
+                combined=row.ComposeScalarPrice(quantityBatch,incoming);
+                if (combined is null) return false;
+            }
+            else if (prefix.Contains(id)) return false;
             var adopt=burst.AdoptedPrefix is null;
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,()=>
             {
@@ -588,18 +607,19 @@ public partial class EstimateView
                 if (adopt)
                 {
                     var paintOwner=new MaterialPaintOwner(editor.Visit,_contractId,editor.Nonce,editor.Snapshot);
-                    prefix.Money.PreparedMoneyBatch=prefix.Batch;
-                    var first=PaintMaterialsCell(prefix.Row,prefix.Money.MarkupText,MaterialDisplayCell.Markup,paintOwner,prefix.Money);
+                    prefix.Money.PreparedMoneyBatch=quantityBatch;
+                    var first=PaintMaterialsCell(prefix.Row,prefix.Money.MarkupText,
+                        dependent?MaterialDisplayCell.Quantity:MaterialDisplayCell.Markup,paintOwner,prefix.Money);
                     if(first is null) { InvalidateScopedBurstMoney(burst); return null; }
-                    prefix.Retain(this,prefix.Row,null);
+                    prefix.Retain(this,prefix.Row,quantityBatch.Scalar);
                     prefix.First.PricePreview+=first;
                     prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
                 }
-                incoming.Scalar=MaterialDisplayCell.Sale; incoming.NativeWriter=prepared;
-                var settle=BeginMaterialsCellDisplay(editor,price.PriceText,MaterialDisplayCell.Sale,price);
+                var settle=BeginMaterialsCellDisplay(editor,price.PriceText,MaterialDisplayCell.Sale,price,combined);
                 if(settle is not null) prefix.Retain(this,row,MaterialDisplayCell.Sale);
                 return settle;
-            },CaptureCostGridIdleRow(grid,row,Owns),handoff:(prefix,Owns));
+            },CaptureCostGridIdleRow(grid,row,Owns),handoff:(prefix,Owns),
+                predecessor:dependent?prefix.First:null,otherFieldOriginal:sameField);
         }
         if (burst.Accepted.Count != 0 && (editor.Field=="cost_note" ||
             burst.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})) &&

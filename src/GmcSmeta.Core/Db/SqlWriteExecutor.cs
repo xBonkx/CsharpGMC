@@ -113,6 +113,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlCompanyContactCommand contacts || contacts.FixtureNonce!=prepared.FixtureNonce ||
              !ReferenceEquals(contacts.Intent,intent)))
             throw new InvalidOperationException("Контакты требуют своей точной команды организации.");
+        if(intent.Kind==SqlCompanyDeleteCommand.FixtureKind &&
+            (adapter is not SqlCompanyDeleteCommand companyDelete || companyDelete.FixtureNonce!=prepared.FixtureNonce ||
+             !ReferenceEquals(companyDelete.Intent,intent)))
+            throw new InvalidOperationException("Удаление требует своей точной команды организации.");
         if (adapter is SqlServerRateTransfer.OwnedCommand rateTransfer &&
             (!SqlWriteProtocolAdmission.IsFixture32Kind(rateTransfer.Kind) || prepared.FixtureNonce is null ||
              !string.Equals(prepared.FixtureNonce, rateTransfer.FixtureNonce, StringComparison.Ordinal)))
@@ -278,6 +282,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(catalogRename.ApplyAndRecord(conn, tx, intent)), false);
             if(adapter is SqlCompanyCreateCommand companyCreate)
                 return (SqlWriteJournalResult.Recorded(companyCreate.ApplyAndRecord(conn,tx,intent)),false);
+            if(adapter is SqlCompanyDeleteCommand companyDeletion)
+                return (SqlWriteJournalResult.Recorded(companyDeletion.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyContactCommand companyContacts)
                 return (SqlWriteJournalResult.Recorded(companyContacts.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlTagUpdateCommand tag)

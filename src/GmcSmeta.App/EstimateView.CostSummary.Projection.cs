@@ -135,8 +135,7 @@ public partial class EstimateView
         new(CaptureSummaryIndices(), _summaryPublishedAmounts, _summaryPublishedKpGroups);
 
     private static bool CanOfferSummaryPrefix(SummaryProjectionOptions options) =>
-        options.Mode is "kp" or "sup" or "same" && !options.MissingOnly && string.IsNullOrWhiteSpace(options.Search) &&
-        options.Systems.Count == 0; // the confirmed picker may drop obsolete IDs during publication
+        options.Mode is "kp" or "sup" or "same" && options.Systems.Count == 0; // the confirmed picker may drop obsolete IDs during publication
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
@@ -152,6 +151,7 @@ public partial class EstimateView
             };
         SummaryProjection? opening = null;
         var early = firstRows is not null && CanOfferSummaryPrefix(options) &&
+            !options.MissingOnly && string.IsNullOrWhiteSpace(options.Search) &&
             data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data);
         var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
         {
@@ -320,7 +320,10 @@ public partial class EstimateView
         // actual members before emitting any row, never a provisional header.
         var ordinaryKpPrefix = plain && input.Mode == "kp" && input.Sort == "kp" &&
             input.CollapsedSystems.Count == 0 && input.CachedKpGroups is null;
-        var checkedPrefix = plain && native is not null && input.Mode is "kp" or "sup" or "same";
+        // An active filter must consume all real matches before grouping and
+        // sorting, but only the first viewport needs row formatting up front.
+        var checkedPrefix = native is not null && input.Mode is "kp" or "sup" or "same" &&
+            (plain || input.SystemIds is null && input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true);
         List<SummaryRow>? prefix = firstRows is not null && firstPaintRows > 0 &&
             data.Rows.Count > firstPaintRows && (ordinaryKpPrefix || checkedPrefix) ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)

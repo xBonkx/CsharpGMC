@@ -834,7 +834,7 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Equal(new[]{7L},selection.ExistingSections);
         Assert.Equal(sources[^1],Assert.Single(selection.Appended!));
         var kept=Assert.Single(selection.Kept);
-        Assert.True(kept.ReviewedRetained);
+        Assert.True(kept.RetainsOrdinaryValues);
         Assert.Equal(b,kept.Existing);
         Assert.Equal(sources[0],kept.Source);
         Assert.Null(Select(reviewed,Owner with {CompanyId=999}));
@@ -866,6 +866,47 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
         Assert.Equal(writer.Intent.Changes.Select(x=>new SqlWriteChange(x.Target,x.Desired,x.Expected)),undo.Intent.Changes);
         Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
+    }
+
+    [Fact]
+    public void OriginalImportedManualValuesRemainNativeWhileOtherActualQuantityAndKnownCatalogAppendAreOnePacket()
+    {
+        var manual=Existing(45) with {Quantity=7m,Price=775m,PurchasePrice=null,Note="Не заменять"};
+        var other=Existing(91,"Хомут") with {Name="Хомут",Number="2"};
+        var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=1,LastRow=8};
+        var section=new ExcelImportSection{Name="Раздел"};block.Sections.Add(section);
+        section.Positions.Add(new(){Name="Труба",Number="1",Unit="м",Quantity=2m,Price=12m,SourceRow=3});
+        section.Positions.Add(new(){Name="Хомут",Number="2",Unit="м",Quantity=3m,SourceRow=4});
+        section.Positions.Add(new(){Name="ШИНА  X",Number="3",Unit="м",Quantity=2m,SourceRow=5});
+        var sources=ExcelExistingUpdatePlan.Flatten([block]).ToArray();
+        var rows=new[]{manual,other};
+        var plan=Plan(rows,sources);
+        var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,
+            [new(7,null,"Раздел",null)],includeQuantity:true));
+        Assert.Equal(new[]{2},selection.ChangedOrdinals);
+        Assert.Null(selection.ReviewProof); // exact original import marker, not invented user review
+        var kept=Assert.Single(selection.Kept);
+        Assert.True(kept.RetainsOrdinaryValues);
+        Assert.Equal(manual,kept.Existing);
+        Assert.Equal(sources[0],kept.Source);
+        Assert.Equal(Catalog.Key("Шина X","м"),Assert.Single(SqlExcelAppendCommand.SpecificationCatalogKeys(selection.Added)));
+        Assert.Null(SqlExcelAppendCommand.PlanCatalogCreations(selection.Added,[]));
+        var native=new SqlEstimateIdentityOriginal(Nonce,Owner,rows.Select(Raw).ToArray());
+        var evidence=ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,native,[2],appendSelection:selection);
+        Assert.Equal(other.Id,Assert.Single(evidence.Edits).Existing.Id);
+        Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,native,
+            [2],appendSelection:selection with {Kept=[]}));
+        var stale=new SqlEstimateIdentityOriginal(Nonce,Owner,[Raw(manual) with {Quantity=SqlWriteValue.From(8d)},Raw(other)]);
+        Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,stale,[2],appendSelection:selection));
+        var session=Guid.NewGuid();
+        var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),session);
+        Assert.All(writer.Intent.Changes,c=>Assert.True(c.Target.Id==other.Id && (c.Target.Field is "qty" or "extra_json")));
+        var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
+        Assert.Equal(writer.Intent.Changes.Select(x=>new SqlWriteChange(x.Target,x.Desired,x.Expected)),undo.Intent.Changes);
+        Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
+        section.Positions[0].Quantity=4m;
+        var changed=Plan(rows,ExcelExistingUpdatePlan.Flatten([block]).ToArray());
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,changed.Differences,[new(7,null,"Раздел",null)],includeQuantity:true));
     }
 
     [Fact]

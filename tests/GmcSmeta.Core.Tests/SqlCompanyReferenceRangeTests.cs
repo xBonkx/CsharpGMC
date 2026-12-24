@@ -48,6 +48,28 @@ public sealed class SqlCompanyReferenceRangeTests
         Assert.EndsWith("THEN 1 ELSE 0 END;",sql);
     }
 
+    [Fact]
+    public void DeleteAlwaysRequiresTwoExactIndexesAndRejectsUnreviewedInboundForeignKeys()
+    {
+        Assert.Contains("SELECT slot,name FROM native_indexes WHERE",SqlCompanyReferenceRanges.DeleteProofSql);
+        Assert.Contains("f.referenced_object_id=OBJECT_ID(N'dbo.companies',N'U')",SqlCompanyReferenceRanges.KnownInboundPredicate);
+        Assert.Contains("f.parent_object_id IN(OBJECT_ID(N'dbo.contracts',N'U'),OBJECT_ID(N'dbo.agreements',N'U'))",SqlCompanyReferenceRanges.KnownInboundPredicate);
+        Assert.Contains("p.name=N'company_id' AND c.name=N'id'",SqlCompanyReferenceRanges.KnownInboundPredicate);
+        Assert.Contains("other.constraint_column_id<>k.constraint_column_id",SqlCompanyReferenceRanges.KnownInboundPredicate);
+        // ON DELETE SET NULL (legacy) cannot be trusted as proof of unused.
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCompanyReferenceRanges.DeletionPresencePredicate(
+            new Dictionary<int,string>{[1]="",[2]="index"}));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCompanyReferenceRanges.DeletionPresencePredicate(
+            new Dictionary<int,string>{[1]="index"}));
+        var both=new Dictionary<int,string>{[1]="contract", [2]="agreement"};
+        Assert.True(SqlCompanyReferenceRanges.Indexed(both));
+        var sql=SqlCompanyReferenceRanges.DeletionPresencePredicate(both);
+        Assert.Contains("dbo.contracts AS d WITH (HOLDLOCK,ROWLOCK,FORCESEEK ([contract] (company_id))) WHERE d.company_id=@id",sql);
+        Assert.Contains("dbo.agreements AS d WITH (HOLDLOCK,ROWLOCK,FORCESEEK ([agreement] (company_id))) WHERE d.company_id=@id",sql);
+        Assert.DoesNotContain("UPDATE",sql);
+        Assert.DoesNotContain("TABLOCK",sql);
+    }
+
     [Theory]
     [InlineData(true,"contracts")]
     [InlineData(false,"agreements")]

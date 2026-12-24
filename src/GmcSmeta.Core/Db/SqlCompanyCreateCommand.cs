@@ -66,11 +66,11 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
     }
     internal static bool EnsureRequiredRanges(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)=>
         ReviewedColumns(conn,tx,contactShapeProven) && SqlCompanyReferenceRanges.Ensure(conn,tx);
-    internal static bool ReviewedNativeShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)=>
-        ReviewedColumns(conn,tx,contactShapeProven) && SqlCompanyReferenceRanges.Complete(SqlCompanyReferenceRanges.ReadProof(conn,tx));
     internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx)=>ReviewedShape(conn,tx,false);
-    internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven)=>
-        ReviewedNativeShape(conn,tx,contactShapeProven) && HasJournalSlot(conn,tx);
+    internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven,bool inboundIndexesProven=false)=>
+        ReviewedColumns(conn,tx,contactShapeProven) &&
+        (inboundIndexesProven || SqlCompanyReferenceRanges.Complete(SqlCompanyReferenceRanges.ReadProof(conn,tx))) &&
+        HasJournalSlot(conn,tx);
     private static bool HasJournalSlot(SqlConnection conn,SqlTransaction tx)
     {
         using var slot=new SqlCommand("SELECT CASE WHEN "+SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+

@@ -102,7 +102,7 @@ internal sealed partial class SqlExcelAppendCommand
     private string MarkerSections(SectionProof p) => JsonSerializer.Serialize((AddsExistingRoot ? p.Ids.Skip(sectionCount) : p.Ids.Take(sectionCount)).Order());
     private static SqlWriteDependencyException Stale() => new("Не подтверждены исходный состав КП, каталог или собственная квитанция Excel. Обновите КП.");
 
-    internal sealed record KeptRow(ExcelExistingSourceRow Source, ExcelExistingDbRow Existing,bool PreserveParentQuantity=false,bool ReviewedRetained=false);
+    internal sealed record KeptRow(ExcelExistingSourceRow Source, ExcelExistingDbRow Existing,bool PreserveParentQuantity=false,bool RetainsOrdinaryValues=false);
     internal sealed record ChildOrderShift(long Id,int Before,int After);
     internal sealed record ChildAppendSpan(long SectionId,int Count,int? Order=null);
     internal sealed record ChildAppendTarget(long Id,string Name,int ExistingChildren,
@@ -229,12 +229,14 @@ internal sealed partial class SqlExcelAppendCommand
                 var key=Key(section.Name,p.Name,p.Unit);
                 bool reviewed=exists && !family && reviewedMapping?.Invoke(diff)==true;
                 if(!keys.TryAdd(key,reviewed) && (!reviewed || !keys[key]))return null;
-                if(diff.ReviewedRetained)
+                bool originalPreserved=exists && !family && ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(diff);
+                if(diff.ReviewedRetained || originalPreserved)
                 {
-                    if(!reviewed || reviewProof is null || !PlainOrBasis(p) || source.StableId is not null ||
-                        diff.Existing is not {} kept || kept.SystemId!=owner!.Value.Id ||
-                        !ScopedExcelQuantityBatchEvidence.SupportsDifference(diff))return null;
-                    keep.Add(new(source,kept,ReviewedRetained:true));
+                    if(!PlainOrBasis(p) || source.StableId is not null || diff.Existing is not {} kept ||
+                        kept.SystemId!=owner!.Value.Id ||
+                        (diff.ReviewedRetained ? !reviewed || reviewProof is null || !ScopedExcelQuantityBatchEvidence.SupportsDifference(diff) :
+                         duplicateKeys.Contains(key) || duplicateKeys.Contains(Key(section.Name,kept.Name,kept.Unit))))return null;
+                    keep.Add(new(source,kept,RetainsOrdinaryValues:true));
                     continue;
                 }
                 if(includeQuantity && exists && !family && diff is {Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,
@@ -428,11 +430,11 @@ internal sealed partial class SqlExcelAppendCommand
             ct.ThrowIfCancellationRequested();
             var old=match.Existing;
             if(!rd.Read() || SqlInteger.ReadInt64(rd,0)!=match.Existing.Id || SqlInteger.ReadInt64(rd,1)!=match.Existing.SystemId ||
-                !ExactSpecNumber(Value(2),match.PreserveParentQuantity || match.ReviewedRetained ? old.Quantity : match.Source.Quantity) || !ExactSpecNumber(Value(3),old.Price) ||
+                !ExactSpecNumber(Value(2),match.PreserveParentQuantity || match.RetainsOrdinaryValues ? old.Quantity : match.Source.Quantity) || !ExactSpecNumber(Value(3),old.Price) ||
                 !ExactSpecNumber(Value(4),old.PurchasePrice) || !ExactSpecNumber(Value(5),old.WorkPrice) ||
-                // A reviewed no-write mapping keeps native basis too. Original.Digest binds
+                // Exact retained ordinary source/mapping keeps native basis too. Original.Digest binds
                 // its exact original value instead of comparing it with the workbook's basis.
-                !match.ReviewedRetained && !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();
+                !match.RetainsOrdinaryValues && !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();
         }
         if(rd.Read() || rd.NextResult())throw Stale();
         // ExistingDigest in the SAME snapshot binds every native original (including

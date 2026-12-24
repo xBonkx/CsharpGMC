@@ -612,9 +612,11 @@ public partial class EstimateView
                 }
                 var checkedMaterials=tab.DiscountMaterials;
                 MaterialMoneyBatch? discountBatch=null;
+                CostMaterialsData? nativeImage=null;
                 var patch = await Task.Run(() =>
                 {
                     if ((checkedMaterials ?? delta.Materials(materials, token)) is not { } updated) return null;
+                    nativeImage=updated;
                     var before = materials.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
                     var after = updated.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
                     discountBatch=new(before,after);
@@ -640,7 +642,7 @@ public partial class EstimateView
                 undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
                 MaterialsFillTiles(patch.Tiles);
                 painted = Owns();
-                if (painted && grouping=="kp" && RootSource() is {} warm && discountBatch is {} firstBatch &&
+                if (painted && grouping=="kp" && RootSource() is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
                     patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==warm.Input.Id)
                         is {Key: {IsSub:false,HasChildren:false,HasFact:false,Source:{NativeProcurementId:null}} original, Value:{} money})
                 {
@@ -653,7 +655,7 @@ public partial class EstimateView
                         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(tab.Grid.ItemsSource,tab.Rows) &&
                         ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
                         _publishedEstimateRevision==_serverRevision && Same(_scopedFeedCursor ?? burst.Cursor);
-                    tab.InputPrefix=new WarmInputPrefix(mode,input,source,original,money,batch,Basis,
+                    tab.InputPrefix=new WarmInputPrefix(mode,input,source,original,money,batch,firstImage,Basis,
                         ()=>Current() && _materialsSalePreviews.Count==0 && ReferenceEquals(original.LinkedSaleSource,money.Source))
                         {Prepared=(1,image,Basis)};
                 }

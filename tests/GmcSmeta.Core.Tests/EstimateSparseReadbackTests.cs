@@ -62,6 +62,27 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.False(reader.NextResult());
     }
 
+    [Theory]
+    [InlineData("{\"round_rows\":true}","{\"round_rows\":false}")]
+    [InlineData("{\"round_rows\":false}","{}")]
+    [InlineData("{}","{damaged")]
+    [InlineData("{damaged","{\"round_rows\":false}")]
+    public void ChangedRoundingDecisionCannotKeepOldUnaddressedRows(string beforeRules,string afterRules)
+    {
+        Database.Exec(_conn,$"UPDATE tags SET rules='{beforeRules}' WHERE [key]='tst'");
+        Database.Exec(_conn,$"UPDATE positions SET qty=1,price=1.005 WHERE id={_top}");
+        var before=EstimateReader.Load(_conn,_contract);
+        Database.Exec(_conn,$"UPDATE tags SET rules='{afterRules}' WHERE [key]='tst'");
+        Database.Exec(_conn,$"UPDATE positions SET qty=2 WHERE id={_otherSystemRow}");
+        Assert.Null(EstimateReader.ReadSparse(_conn,_contract,before,[_otherSystemRow]));
+        var full=EstimateReader.Load(_conn,_contract);
+        Assert.NotEqual(before.RowRounding,full.RowRounding);
+        Assert.Equal(TagRules.ParseRoundRows(afterRules),full.RowRounding);
+        Database.Exec(_conn,$"UPDATE positions SET qty=3 WHERE id={_otherSystemRow}");
+        var sparse=Assert.IsType<EstimateDocument>(EstimateReader.ReadSparse(_conn,_contract,full,[_otherSystemRow]));
+        AssertDocumentsEqual(EstimateReader.Load(_conn,_contract),sparse);
+    }
+
     [Fact]
     public void OpeningSectionReusesExactRoundedTopRowsIncludingSubsectionsOnlyOnce()
     {
@@ -331,6 +352,7 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.Equal(full.SmrPercent, sparse.SmrPercent);
         Assert.Equal(full.MoneyFromStages, sparse.MoneyFromStages);
         Assert.Equal(full.RoundRows, sparse.RoundRows);
+        Assert.Equal(full.RowRounding,sparse.RowRounding);
         Assert.Equal(full.BasisAllowed, sparse.BasisAllowed);
         Assert.Equal(full.PrintManualNumbering, sparse.PrintManualNumbering);
         Assert.Equal(full.KpPhase, sparse.KpPhase);

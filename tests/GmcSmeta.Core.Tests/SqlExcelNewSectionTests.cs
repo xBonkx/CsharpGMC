@@ -109,11 +109,53 @@ public sealed class SqlExcelNewSectionTests
         var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
         var inverse=SqlKpCopyUndoSql.AppendedShape([71,122,123],6,layout.RowsPerSection,layout.ParentOrdinals);
         Assert.Equal(new[]{122L,123L},inverse.Rows.Select(x=>x.Id));
-        foreach(var blocked in new[]{ old with {Quantity=row.Quantity+1},old with {SourceRow=8},
+        var manual=old with {Quantity=row.Quantity+1};
+        var retained=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,manual));
+        Assert.True(Assert.Single(retained.Kept).RetainsOrdinaryValues);
+        Assert.Equal(manual,Assert.Single(retained.Kept).Existing);
+        Assert.Null(retained.ChangedOrdinals);
+        foreach(var blocked in new[]{ old with {Quantity=row.Quantity+1,ExtraJson=ExcelSourceIdentity.Initial("{}",old.Name,99m)},old with {SourceRow=8},
             old with {ExtraJson=ExcelSourceIdentity.Initial("{}",old.Name,99m)},old with {HasSignedAct=true},
             old with {HasDependencies=true},old with {Formulas="{\"qty\":\"=2\"}"} })
             Assert.Null(SelectMixed(block,blocked));
         Assert.Null(SelectMixed(block,old,old with {Id=121}));
+    }
+
+    [Fact]
+    public void KnownCatalogKeyForNewRootUsesTheSameStagedIdentityWhileManualOriginalValuesStayOutsideUndo()
+    {
+        var (block,row)=MixedBlock();
+        block.Sections.RemoveAt(1);
+        var original=row with {IsImported=true,SourceRow=2,ExtraJson=ExcelSourceIdentity.Initial("{}",row.Name,row.Quantity),
+            Name="Ручная маркировка ЩР",Quantity=7m,Price=123.25m,PurchasePrice=null,WorkPrice=0m,Note="Ручная пометка коллеги"};
+        var added=new ExcelImportPosition {Name="ШКАФ   X",Unit="ШТ.",Number="2",Quantity=1,Price=200,SourceRow=5};
+        block.Sections[0].Positions.Add(added);
+        var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,original));
+        var kept=Assert.Single(selection.Kept);
+        Assert.True(kept.RetainsOrdinaryValues);
+        Assert.Equal(original,kept.Existing);
+        Assert.Null(selection.ChangedOrdinals);
+        Assert.Equal(new[]{14L},selection.ExistingSections);
+        var catalogKey=Catalog.Key("Шкаф X","шт");
+        Assert.Equal(catalogKey,Assert.Single(SqlExcelAppendCommand.SpecificationCatalogKeys(selection.Added)));
+        Assert.Null(SqlExcelAppendCommand.PlanCatalogCreations(selection.Added,[])); // exact existing native key, never create a second card
+        using var stage=SqlServerExcelPositionBatch.NewTable();
+        int index=0;long chars=0;
+        SqlServerExcelPositionBatch.AddSectionRows(stage,14,Assert.Single(selection.Added.Sections),ref index,ref chars,_=>throw new InvalidOperationException(),default);
+        var staged=Assert.Single(stage.Rows.Cast<System.Data.DataRow>());
+        Assert.Equal(catalogKey,staged["catalog_key"]);
+        Assert.Equal(added.Name,staged["name"]);
+        Assert.Equal(added.Unit,staged["unit"]);
+        var inverse=SqlKpCopyUndoSql.AppendedRootsShape([new(14,12)],[122],[1]);
+        Assert.Equal(122L,Assert.Single(inverse).Id);
+        Assert.DoesNotContain(inverse,p=>p.Id==original.Id);
+        // Neither the manually changed amount nor a similar alias proves a replacement
+        // when the workbook itself changes its original quantity or the physical row.
+        block.Sections[0].Positions[0].Quantity=3m;
+        Assert.Null(SelectMixed(block,original));
+        block.Sections[0].Positions[0].Quantity=row.Quantity;
+        Assert.Null(SelectMixed(block,original with {SourceRow=8}));
+        Assert.Null(SelectMixed(block,original,original with {Id=121,ExtraJson=ExcelSourceIdentity.Initial("{}","Сосед",2m)}));
     }
 
     [Fact]

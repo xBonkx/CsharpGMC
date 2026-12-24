@@ -5,7 +5,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier, SupplierRequest, Markup, Color }
+    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier, SupplierRequest, Markup, Color, Quantity }
 
     public sealed partial class MaterialsRow
     {
@@ -360,7 +360,8 @@ public partial class EstimateView
         var token = scalar is not null ? row.BeginScalarPrice(text, cell, markup!, combined) : row.BeginSalePreview(text, cell, markup);
         var wasFinancial = _materialsSalePreviews.TryGetValue(key, out var previous) && previous.Financial;
         var preview = new MaterialsSalePreview(token, owner.Visit) { Snapshot = owner.Snapshot, Batch = markup?.PreparedMoneyBatch,
-            SupersededFinancial = wasFinancial, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or MaterialDisplayCell.Fact or MaterialDisplayCell.Markup };
+            SupersededFinancial = wasFinancial, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or
+                MaterialDisplayCell.Fact or MaterialDisplayCell.Markup or MaterialDisplayCell.Quantity };
         _materialsSalePreviews[key] = preview;
         if (wasFinancial || preview.Financial) QueueMaterialsAggregate();
         row.NotifySalePreview();
