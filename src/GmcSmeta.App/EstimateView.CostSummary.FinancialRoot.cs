@@ -6,8 +6,11 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private sealed record CrossSummaryPainted(SummaryProjection Result,CostMissingPriceIndex Missing,SummaryProjectionOptions Options);
+    private sealed record CrossSummaryHeader(SummaryRow Header,SummaryRow Total,long SystemId,string Title,long[] Members,bool Collapsed);
+    private sealed record CrossSummarySparse(SummaryProjection Projection,IReadOnlyDictionary<SummaryRow,SummaryRow> Labels);
     private sealed record CrossSummaryFinancialFrame(CrossFinancialCostSource Source,CostSummaryData Data,SummaryProjection Baseline,
-        SummaryRow Row,SummaryRow Paint,PreparedSummaryProjection Projection,
+        SummaryRow Row,SummaryRow Paint,CrossSummaryPainted Projection,
         IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner);
     private sealed record CrossSummaryJoint(CrossSummaryFinancialFrame Frame,SummaryProjection Projection,
         IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent);
@@ -20,7 +23,7 @@ public partial class EstimateView
         ClearSummaryAggregateLabels();
         foreach(var (row,label) in labels)
         {
-            if(!owner())return false;
+            if(!owner() || !GridSelectionScope.IsCurrentRow(SummaryGrid,row))return false;
             SummaryAggregateLabels.Add(row,label);
             _summaryPaintedGroups.Add(row);
             row.NotifyAggregateMoney();
@@ -33,30 +36,72 @@ public partial class EstimateView
         return owner();
     }
 
+    private CrossSummaryHeader? CaptureCrossSummaryHeader(SummaryRow row,SummaryProjectionOptions options)
+    {
+        if(SummaryGrid is not {} grid || _summaryAggregateBaseline is not {} baseline ||
+            _summaryPublishedKpGroups is not {} groups ||
+            MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} headers ||
+            headers.Systems.GetValueOrDefault(row.SystemId) is not
+                {SupplierGroupKey:null,MemberIds:{Length:>0 and <=256}} header || !header.MemberIds.Contains(row.PositionId) ||
+            !GridSelectionScope.IsCurrentRow(grid,header) || !GridSelectionScope.IsCurrentRow(grid,headers.Total))return null;
+        return new(header,headers.Total,header.SystemId,header.Name,header.MemberIds.ToArray(),options.CollapsedSystems.Contains(header.SystemId));
+    }
+
+    // One canonical affected system, using the same exact delta snapshot
+    // and existing header accumulator for BOTH warm source and target.
+    // No new search/group/row projection, or rounded display arithmetic.
+    private static CrossSummarySparse? PrepareCrossSummarySparse(SummaryProjection previous,CostSummaryData next,
+        CrossSummaryHeader scope,IReadOnlyDictionary<SummaryRow,SummaryRow>? priorLabels,CancellationToken token)
+    {
+        if(previous.Filtered || !previous.AmountSnapshot.Exact ||
+            CostSummaryAmounts.TryUpdateSnapshot(previous.AmountSnapshot,next,token) is not {Exact:true} amounts)return null;
+        var members=new List<SummaryRec>(scope.Members.Length);
+        foreach(var id in scope.Members)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!CostRowPreview.TryGetUniqueById(next.Rows,id,SqlServerCostSummary.PreviewRowId,out var member) ||
+                member.SystemId!=scope.SystemId)return null;
+            members.Add(ToRec(member));
+        }
+        var labels=priorLabels is null?new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance):
+            new Dictionary<SummaryRow,SummaryRow>(priorLabels,ReferenceEqualityComparer.Instance);
+        labels[scope.Header]=SummaryRowFromGroup(scope.SystemId,null,scope.Title,members,AccumulateSummaryGroup(members),scope.Collapsed);
+        var a=amounts.Amounts;
+        var totalLabel=SetSummaryAmounts(new(),a.MaterialCost,a.MaterialSell,a.WorkCost,a.WorkSell);
+        totalLabel.TotalCostText=SumText(a.TotalCost);totalLabel.TotalSellText=SumText(a.PositionSell);
+        labels[scope.Total]=totalLabel;
+        var projection=previous with {AmountSnapshot=amounts,MCost=a.MaterialCost,MSell=a.MaterialSell,WCost=a.WorkCost,WSell=a.WorkSell};
+        return new(projection,labels);
+    }
+
     private CrossFinancialRootPaint? PrepareSummaryCrossFinancialRootPaint(CrossFinancialCostSource source)
     {
         if(_crossSummaryFinancialFrame is not null || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
             _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
             _costSummaryData is not {} data || _summaryAggregateBaseline is not {} baseline || baseline.Filtered ||
             !ReferenceEquals(data,baseline.AmountSnapshot.Data) || !ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) ||
-            SummaryGrid is not {ItemsSource:{} items} grid ||
+            SummaryGrid is not {ItemsSource:{} items} grid || _summaryPublishedKpGroups is not {} groups ||
+            MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} mounted ||
             !CostRowPreview.TryGetUniqueById(data.Rows,source.Ticket.Position,SqlServerCostSummary.PreviewRowId,out var native) ||
             native is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false} ||
             native.NativeProcurementId!=source.Ticket.Before.ProcurementId ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Quantity,native.Qty,true) ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Sale.Price,native.UPrice,true) ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Plan.Price,native.Plan,false) ||
-            grid.Items.OfType<SummaryRow>().FirstOrDefault(r=>r.IsPositionRow && r.PositionId==native.Id) is not
+            mounted.Positions.GetValueOrDefault(native.Id) is not
                 {MemberIds:[var id],Kind:"pos",IsWork:false,IsFact:false,HasKids:false} row || id!=native.Id ||
+            !GridSelectionScope.IsCurrentRow(grid,row) ||
             row.SystemId!=native.SystemId || row.Name!=native.Name || row.Unit!=native.Unit ||
             row.QtyRaw!=NumberText.QtyText(native.Qty) || row.PriceUnitRaw!=SummaryMoneyDisplay.Unit(native.UPrice,false,true).Raw ||
             row.CostUnitRaw!=SummaryMoneyDisplay.Unit(native.UCost,false,false,forceMissing:native.NoCost).Raw)return null;
         var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[source.Ticket.Change]);
-        if(!money.ContainsKey(id))return null;
+        if(!money.TryGetValue(id,out var post))return null;
         var visit=_summaryFeedVisit;var load=_summaryLoadVersion;var filter=_summaryTransportFilterVersion;
         var generation=_summaryViewRestoreGeneration;var options=CaptureSummaryProjectionOptions();
         var cursor=_scopedSummaryCursor;var seen=_summaryFeedObserved;var kinds=_summaryFeedKinds;
-        var cache=CaptureSummaryPreparationCache();var plans=_scopedSummaryPlans;
+        var cache=CaptureSummaryPreparationCache();var plans=_scopedSummaryPlans;var missing=_summaryMissingIndex;
+        var scope=CostMissingPriceIndex.FlagsOf(native)==CostMissingPriceIndex.FlagsOf(post)?CaptureCrossSummaryHeader(row,options):null;
+        var sparsePaint=SummaryRowFromRec(ToRec(post),options.MarkKinds,row.IsOdd,row.IsIndented);
         SummaryRow? paint=null;CrossSummaryFinancialFrame? frame=null;
         bool linked=false,retired=false;
         bool Owner()=>!retired && CrossFinancialSourceCurrent(source) && !_detached &&
@@ -68,7 +113,7 @@ public partial class EstimateView
             ReferenceEquals(source.Tab,_scopedSummaryFinancial) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
             ReferenceEquals(cursor,_summaryFeedBasis) && ReferenceEquals(seen,_summaryFeedObserved) &&
             ReferenceEquals(kinds,_summaryFeedKinds) && ReferenceEquals(plans,_scopedSummaryPlans) &&
-            ReferenceEquals(data,_costSummaryData) && ReferenceEquals(baseline,_summaryAggregateBaseline) &&
+            ReferenceEquals(missing,_summaryMissingIndex) && ReferenceEquals(data,_costSummaryData) && ReferenceEquals(baseline,_summaryAggregateBaseline) &&
             ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(items,grid.ItemsSource) &&
             GridSelectionScope.IsCurrentRow(grid,row) && (!linked || row.OwnsCrossFinancialMoney(paint!));
         bool Current()=>frame is not null && ReferenceEquals(frame,_crossSummaryFinancialFrame) && Owner() &&
@@ -97,24 +142,47 @@ public partial class EstimateView
             using var request=_summaryMoneyRequest.Begin();
             try
             {
-                var computed=await Task.Run(()=>
+                var parentTask=PrepareCrossFinancialParent(source,request.Token);
+                var costTask=Task.Run(()=>
                 {
                     var token=request.Token;
-                    var parent=PrepareCrossFinancialParent(source,token);
-                    if(parent is null || SqlServerCostSummary.OverlaySummaryMoney(data,[money],CostMissingPrice.None,out var same,token) is not {} next ||
-                        !same)return (Parent:parent,Projection:(PreparedSummaryProjection?)null);
-                    next=next with {DocumentTotals=parent.Document.Totals,SmrContract=parent.Document.Totals.Smr,Origin=null};
-                    return (Parent:parent,Projection:PrepareSummaryProjection(next,options,token,cache));
+                    if(SqlServerCostSummary.OverlaySummaryMoney(data,[money],CostMissingPrice.None,out var same,token) is not {} next ||
+                        !same)return (Data:(CostSummaryData?)null,Sparse:(CrossSummarySparse?)null);
+                    // The existing amount snapshot and group use exact native
+                    // row deltas. Only document scalars await the shared KP
+                    // task; they do not require a second row calculation.
+                    return (Data:next,Sparse:scope is null?null:PrepareCrossSummarySparse(baseline,next,scope,null,token));
                 },request.Token);
-                if(computed.Parent is not {} parent || computed.Projection is not {Result.AmountSnapshot.Exact:true} projection ||
+                await Task.WhenAll(parentTask,costTask);
+                var computed=await costTask;
+                if(await parentTask is not {} parent || computed.Data is not {} next ||
                     !request.IsCurrent || !Owner())return;
-                var byIdentity=projection.Result.Rows.ToDictionary(SummaryRowSequence.Identity,StringComparer.Ordinal);
-                if(!byIdentity.TryGetValue(SummaryRowSequence.Identity(row),out paint))return;
-                var live=grid.Items.OfType<SummaryRow>().Where(r=>r.IsTotalRow ||
-                    r.IsSystemHeader && r.MemberIds.Contains(id)).ToArray();
-                if(live.Length!=2 || live.Any(r=>!byIdentity.ContainsKey(SummaryRowSequence.Identity(r))))return;
-                var labels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
-                foreach(var header in live)labels.Add(header,byIdentity[SummaryRowSequence.Identity(header)]);
+                next=next with {DocumentTotals=parent.Document.Totals,SmrContract=parent.Document.Totals.Smr,Origin=null};
+                CrossSummaryPainted projection;
+                IReadOnlyDictionary<SummaryRow,SummaryRow> labels;
+                if(computed.Sparse is {} sparse &&
+                    CostSummaryAmounts.TryUpdateSnapshot(sparse.Projection.AmountSnapshot,next,request.Token) is {Exact:true} amounts)
+                {
+                    projection=new(sparse.Projection with {AmountSnapshot=amounts},missing,options);
+                    labels=sparse.Labels;
+                    paint=sparsePaint;
+                    StartupTrace.Mark("cross_financial_summary_sparse_source");
+                }
+                else
+                {
+                    // A missing-price flag or unsupported affected group
+                    // still uses the established full background projection.
+                    var full=await Task.Run(()=>PrepareSummaryProjection(next,options,request.Token,cache),request.Token);
+                    if(!request.IsCurrent || !Owner() || !full.Result.AmountSnapshot.Exact)return;
+                    var byIdentity=full.Result.Rows.ToDictionary(SummaryRowSequence.Identity,StringComparer.Ordinal);
+                    if(!byIdentity.TryGetValue(SummaryRowSequence.Identity(row),out paint))return;
+                    var live=grid.Items.OfType<SummaryRow>().Where(r=>r.IsTotalRow ||
+                        r.IsSystemHeader && r.MemberIds.Contains(id)).ToArray();
+                    if(live.Length!=2 || live.Any(r=>!byIdentity.ContainsKey(SummaryRowSequence.Identity(r))))return;
+                    var fullLabels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
+                    foreach(var header in live)fullLabels.Add(header,byIdentity[SummaryRowSequence.Identity(header)]);
+                    labels=fullLabels;projection=new(full.Result,full.Missing,full.Options);
+                }
                 row.LinkMoney(paint);linked=true;
                 if(!Owner() || !PublishCrossSummaryMoney(projection.Result,projection.Missing,labels,parent.Document.Totals,Owner))return;
                 frame=new(source,data,baseline,row,paint,projection,labels,parent,Owner);
@@ -140,29 +208,11 @@ public partial class EstimateView
             row.PositionId!=native.Id || !GridSelectionScope.IsCurrentRow(SummaryGrid,row) ||
             !images.TryGetValue(native.Id,out var post) || CostMissingPriceIndex.FlagsOf(native)!=CostMissingPriceIndex.FlagsOf(post) ||
             ExtendCrossFinancialParent(frame.Source,frame.Parent,ticket) is not {} parent ||
-            SqlServerCostSummary.OverlaySummaryMoney(frame.Projection.Input.Data,[images],CostMissingPrice.None,out var same,default) is not {} next ||
-            !same)return null;
+            SqlServerCostSummary.OverlaySummaryMoney(frame.Projection.Result.AmountSnapshot.Data,[images],CostMissingPrice.None,out var same,default) is not {} next ||
+            !same || CaptureCrossSummaryHeader(row,frame.Projection.Options) is not {} scope)return null;
         next=next with {DocumentTotals=parent.Document.Totals,SmrContract=parent.Document.Totals.Smr,Origin=null};
-        if(CostSummaryAmounts.TryUpdateSnapshot(frame.Projection.Result.AmountSnapshot,next) is not {Exact:true} amounts ||
-            SummaryGrid.Items.OfType<SummaryRow>().FirstOrDefault(r=>r.IsSystemHeader && r.SystemId==native.SystemId) is not
-                {SupplierGroupKey:null,MemberIds:{Length:>0 and <=256}} header || !header.MemberIds.Contains(native.Id))return null;
-        var members=new List<SummaryRec>(header.MemberIds.Length);
-        foreach(var id in header.MemberIds)
-        {
-            if(!CostRowPreview.TryGetUniqueById(next.Rows,id,SqlServerCostSummary.PreviewRowId,out var member) ||
-                member.SystemId!=header.SystemId)return null;
-            members.Add(ToRec(member));
-        }
-        var labels=new Dictionary<SummaryRow,SummaryRow>(frame.Labels,ReferenceEqualityComparer.Instance);
-        var collapsed=frame.Projection.Options.CollapsedSystems.Contains(header.SystemId);
-        labels[header]=SummaryRowFromGroup(header.SystemId,null,header.Name,members,AccumulateSummaryGroup(members),collapsed);
-        if(labels.Keys.SingleOrDefault(r=>r.IsTotalRow) is not {} total)return null;
-        var a=amounts.Amounts;
-        var totalLabel=SetSummaryAmounts(new(),a.MaterialCost,a.MaterialSell,a.WorkCost,a.WorkSell);
-        totalLabel.TotalCostText=SumText(a.TotalCost);totalLabel.TotalSellText=SumText(a.PositionSell);
-        labels[total]=totalLabel;
-        var projection=frame.Projection.Result with {AmountSnapshot=amounts,MCost=a.MaterialCost,MSell=a.MaterialSell,WCost=a.WorkCost,WSell=a.WorkSell};
-        return new(frame,projection,labels,parent);
+        return PrepareCrossSummarySparse(frame.Projection.Result,next,scope,frame.Labels,default) is {} sparse
+            ? new(frame,sparse.Projection,sparse.Labels,parent):null;
     }
 
     private sealed record SummaryFinancialRootOffer(ScopedFinancialBasis Basis,
@@ -209,8 +259,7 @@ public partial class EstimateView
             return null;
         if(CrossFinancialRootOffer("summary",basis) is {} cross &&
             (_crossSummaryFinancialFrame is not {} borrowed || !ReferenceEquals(borrowed.Source.Burst,cross) ||
-             !borrowed.Owner() || !grid.Items.OfType<SummaryRow>().Any(r=>r.IsSystemHeader && r.SystemId==row.SystemId &&
-                r.MemberIds.Length is >0 and <=256 && r.MemberIds.Contains(id))))return null;
+             !borrowed.Owner() || CaptureCrossSummaryHeader(row,borrowed.Projection.Options) is null))return null;
         if(!TryFinancialRootProjection(basis,id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
             !SummaryFinancialRootPaintCurrent(row,latest))return null;

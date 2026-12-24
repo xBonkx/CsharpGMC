@@ -7,7 +7,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private sealed record CrossMaterialsFinancialFrame(CrossFinancialCostSource Source,CostMaterialsData Data,
-        MaterialsRow Row,MaterialsRow Paint,MaterialMoneyBatch Batch,MaterialAggregate Aggregate,
+        MaterialsRow Row,MaterialsRow Header,MaterialsRow Paint,MaterialMoneyBatch Batch,MaterialAggregate Aggregate,
         EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner);
     private CrossMaterialsFinancialFrame? _crossMaterialsFinancialFrame;
 
@@ -20,9 +20,11 @@ public partial class EstimateView
             _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,source.Tab.Cursor) ||
             !MatchesScopedMaterialsMarkup(native.Id,markup) || native.NativeProcurementId!=source.Ticket.Before.ProcurementId ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Quantity,native.Qty,true) ||
-            _materialsBuilt.FirstOrDefault(r=>r.PositionId==native.Id && !r.IsSub && !r.IsGroup && !r.IsSystemHeader) is not
-                {HasChildren:false,HasFact:false,Source:{} shown} row || !ReferenceEquals(shown,native) ||
-            !GridSelectionScope.IsCurrentRow(grid,row) ||
+            (_materialsKpRowIndex?.Matches(_materialsBuilt)==true?_materialsKpRowIndex.Position(native.Id):
+                _materialsBuilt.FirstOrDefault(r=>r.PositionId==native.Id && !r.IsSub && !r.IsGroup && !r.IsSystemHeader)) is not
+                {IsSub:false,IsGroup:false,IsSystemHeader:false,HasChildren:false,HasFact:false,Source:{} shown,
+                    Parent:{IsSystemHeader:true} header} row || !ReferenceEquals(shown,native) || header.SystemId!=native.SystemId ||
+            !GridSelectionScope.IsCurrentRow(grid,row) || !GridSelectionScope.IsCurrentRow(grid,header) ||
             ProjectFinancialRootMaterialMoney([source.Ticket.Change],source.Ticket.Field,native,row) is not {PreparedMoneyBatch:{} projected} paint ||
             projected.After.GetValueOrDefault(native.Id) is not {} after)return null;
         var cell=source.Ticket.Field=="qty"?MaterialDisplayCell.Quantity:MaterialDisplayCell.Sale;
@@ -44,7 +46,8 @@ public partial class EstimateView
             ReferenceEquals(kinds,_materialsFeedKinds) && ReferenceEquals(markup,_scopedMaterialsMarkup) &&
             ReferenceEquals(data,_materialsData) && ReferenceEquals(built,_materialsBuilt) && ReferenceEquals(grouped,_materialsKpCounts) &&
             ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
-            ReferenceEquals(row.Source,native) && GridSelectionScope.IsCurrentRow(grid,row) &&
+            ReferenceEquals(row.Source,native) && ReferenceEquals(row.Parent,header) &&
+            GridSelectionScope.IsCurrentRow(grid,row) && GridSelectionScope.IsCurrentRow(grid,header) &&
             (!linked || row.OwnsCrossFinancialMoney(paint));
         bool Current()=>frame is not null && ReferenceEquals(frame,_crossMaterialsFinancialFrame) && Owner() &&
             frame.Aggregate.Headers.All(p=>ReferenceEquals(p.Key.AggregateMoney,p.Value)) &&
@@ -69,14 +72,14 @@ public partial class EstimateView
             using var request=_materialsAggregateWork.Begin();
             try
             {
-                var computed=await Task.Run(()=>
-                {
-                    var token=request.Token;
-                    var parent=PrepareCrossFinancialParent(source,token);
-                    var aggregate=parent is null?null:ProjectMaterialsAggregate(data,"kp",built,[batch],grouped,null,token);
-                    return (Parent:parent,Aggregate:aggregate);
-                },request.Token);
-                if(computed.Parent is not {} parent || computed.Aggregate is not {} aggregate ||
+                // The parent task is already running on the source ticket.
+                // Independently patch the one exact warm section using the
+                // grouped counts; no second full row sum or header walk.
+                var parentTask=PrepareCrossFinancialParent(source,request.Token);
+                var aggregateTask=Task.Run(()=>ProjectMaterialsAggregate(data,"kp",[header],[batch],grouped,null,
+                    request.Token,exactOnly:true),request.Token);
+                await Task.WhenAll(parentTask,aggregateTask);
+                if(await parentTask is not {} parent || await aggregateTask is not {} aggregate ||
                     !request.IsCurrent || !Owner())return;
                 row.LinkMoney(paint);linked=true;
                 if(!Owner())return;
@@ -84,10 +87,11 @@ public partial class EstimateView
                 if(!Owner())return;
                 PaintMaterialsContractPreview(parent.Document.Totals,parent.Document,publicationCurrent:Owner);
                 if(!Owner())return;
-                frame=new(source,data,row,paint,batch,aggregate,parent,Owner);
+                frame=new(source,data,row,header,paint,batch,aggregate,parent,Owner);
                 _crossMaterialsFinancialFrame=frame;
                 if(Current())
                 {
+                    StartupTrace.Mark("cross_financial_materials_sparse_source");
                     StartupTrace.Mark("cross_financial_materials_source_exact");
                     CrossFinancialRootPaintReady(source.Burst,result);
                 }
@@ -221,9 +225,11 @@ public partial class EstimateView
             if(_crossMaterialsFinancialFrame is not {} frame || !ReferenceEquals(frame.Source.Burst,cross) ||
                 !ReferenceEquals(frame.Source.Tab,plan.Financial) || !frame.Owner() ||
                 !ReferenceEquals(frame.Source.Parent,writerBasis) || _materialsKpCounts is not {} grouped ||
+                row.Parent is not {IsSystemHeader:true} header || header.SystemId!=source.SystemId ||
+                !GridSelectionScope.IsCurrentRow(grid,header) ||
                 ExtendCrossFinancialParent(frame.Source,frame.Parent,reservation) is not {} parentImage ||
-                ProjectMaterialsAggregate(editor.Snapshot,"kp",_materialsBuilt,[frame.Batch,batch],grouped,null,
-                    CancellationToken.None,exactOnly:true) is not {} exact)return false;
+                ProjectMaterialsAggregate(editor.Snapshot,"kp",ReferenceEquals(frame.Header,header)?[header]:[frame.Header,header],
+                    [frame.Batch,batch],grouped,null,CancellationToken.None,exactOnly:true) is not {} exact)return false;
             borrowed=frame;jointAggregate=exact;jointParent=parentImage;
         }
 

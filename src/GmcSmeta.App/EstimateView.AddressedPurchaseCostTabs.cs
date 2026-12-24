@@ -20,7 +20,7 @@ public partial class EstimateView
     // same incremental proof used by ordinary KP price/quantity previews.
     private sealed record CrossFinancialCostSource(ScopedCellBurst Burst,ScopedFinancialBasis Parent,ScopedFinancialBasis Tab,
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation Ticket,SqlWritePreparedCommand Command,
-        Guid Session,EstimateDeletePreview.RootSaleProjection? Reused);
+        Guid Session,Task<EstimateDeletePreview.RootSaleProjection?> ParentProjection);
 
     private CrossFinancialRootPaint? PrepareCrossFinancialRootPaint(ScopedCellBurst burst,ScopedFinancialBasis tab,string mode)
     {
@@ -33,10 +33,10 @@ public partial class EstimateView
             !SameFinancialRootNativeParent(tab,ticket.Position) ||
             tab.FinancialRoots?.Operands.TryGetValue(ticket.Position,out var peer)!=true ||
             !SqlFinancialGraphCommand.SameFinancialRootOperands(ticket.Before,peer))return null;
-        var reused=ReferenceEquals(_rootSaleBurst,burst) && _rootSaleMoney is {Applied:1} ready &&
-            ReferenceEquals(ready.Source,burst.Document) && _cellMoneyEdits is [{FinancialReservation:{} painted}] &&
-            ReferenceEquals(painted,ticket)?ready:null;
-        var source=new CrossFinancialCostSource(burst,parent,tab,ticket,accepted.Command,_scopedSession,reused);
+        // One task belongs to the source reservation, not the current tab.
+        // Never start a second owner-wide parent fold on warm navigation.
+        if(TryFinancialRootParentProjection(burst,ticket) is not {} parentProjection)return null;
+        var source=new CrossFinancialCostSource(burst,parent,tab,ticket,accepted.Command,_scopedSession,parentProjection);
         if(!CrossFinancialSourceCurrent(source))return null;
         return mode switch {"materials"=>PrepareMaterialsCrossFinancialRootPaint(source),"summary"=>PrepareSummaryCrossFinancialRootPaint(source),_=>null};
     }
@@ -63,9 +63,13 @@ public partial class EstimateView
             _=>false
         });
 
-    private static EstimateDeletePreview.RootSaleProjection? PrepareCrossFinancialParent(CrossFinancialCostSource source,CancellationToken token) =>
-        source.Reused ?? EstimateDeletePreview.RootSaleProjection.Capture(source.Burst.Document,token)?.Append(
-            new EstimateEditPreview.Edit((int)source.Ticket.Position,source.Ticket.Field,source.Ticket.Input){FinancialReservation=source.Ticket});
+    private static async Task<EstimateDeletePreview.RootSaleProjection?> PrepareCrossFinancialParent(
+        CrossFinancialCostSource source,CancellationToken token)
+    {
+        // Cancellation retires this view's wait, not the shared source proof.
+        var parent=await source.ParentProjection.WaitAsync(token).ConfigureAwait(false);
+        return parent is {Applied:1} && ReferenceEquals(parent.Source,source.Burst.Document)?parent:null;
+    }
 
     private static EstimateDeletePreview.RootSaleProjection? ExtendCrossFinancialParent(CrossFinancialCostSource source,
         EstimateDeletePreview.RootSaleProjection parent,SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket)
@@ -256,7 +260,32 @@ public partial class EstimateView
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryMoneyDraft,CostSummaryRow> _addressedSummaryBefore=new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryProjection,AddressedSummaryHeaders> _addressedSummaryHeaders=new();
     private sealed record AddressedSummaryHeaders(object Items,long Generation,
-        IReadOnlyDictionary<long,SummaryRow> Systems,SummaryRow Total);
+        IReadOnlyDictionary<long,SummaryRow> Systems,SummaryRow Total,IReadOnlyDictionary<long,SummaryRow?> Positions);
+
+    // One header lookup per exact mounted KP view, shared by ordinary
+    // addressed purchases and warm cross-tab sparse projections.
+    private AddressedSummaryHeaders? MountedSummaryHeaders(SummaryProjection baseline,DataGrid grid,
+        IReadOnlyDictionary<long,SummaryKpGroupProjection> groups,long generation)
+    {
+        if(grid.ItemsSource is not {} items)return null;
+        if(_addressedSummaryHeaders.TryGetValue(baseline,out var cached) &&
+            ReferenceEquals(cached.Items,items) && cached.Generation==generation)return cached;
+        var bySystem=new Dictionary<long,SummaryRow>();
+        var positions=new Dictionary<long,SummaryRow?>();
+        SummaryRow? total=null;
+        foreach(var r in grid.Items.OfType<SummaryRow>())
+        {
+            if(r.IsSystemHeader && (r.SupplierGroupKey is not null || !bySystem.TryAdd(r.SystemId,r)))return null;
+            if(r.IsTotalRow) {if(total is not null)return null;total=r;}
+            if(r.IsPositionRow && r.MemberIds is [var id] && id>0 && id==r.PositionId &&
+                !positions.TryAdd(id,r))positions[id]=null;
+        }
+        if(total is null || !groups.Keys.ToHashSet().SetEquals(bySystem.Keys))return null;
+        var headers=new AddressedSummaryHeaders(items,generation,bySystem,total,positions);
+        _addressedSummaryHeaders.Remove(baseline);
+        _addressedSummaryHeaders.Add(baseline,headers);
+        return headers;
+    }
 
     private bool TryPaintAddressedSummaryDrafts(SummaryProjection baseline)
     {
@@ -301,22 +330,7 @@ public partial class EstimateView
             ReferenceEquals(groups,_summaryPublishedKpGroups) && ReferenceEquals(member,_summaryPublishedKpMembership) &&
             ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(items,grid.ItemsSource);
 
-        // Only one lookup per authoritative view; no scan of every position on
-        // every Enter, no changes to confirmed row values or editor membership.
-        if (!_addressedSummaryHeaders.TryGetValue(baseline,out var headers) ||
-            !ReferenceEquals(headers.Items,items) || headers.Generation!=generation)
-        {
-            var bySystem=new Dictionary<long,SummaryRow>();
-            SummaryRow? total=null;
-            foreach(var r in grid.Items.OfType<SummaryRow>())
-            {
-                if(r.IsSystemHeader && (r.SupplierGroupKey is not null || !bySystem.TryAdd(r.SystemId,r)))return false;
-                if(r.IsTotalRow) {if(total is not null)return false;total=r;}
-            }
-            if(total is null || !groups.Keys.ToHashSet().SetEquals(bySystem.Keys))return false;
-            _addressedSummaryHeaders.Remove(baseline);
-            _addressedSummaryHeaders.Add(baseline,headers=new(items,generation,bySystem,total));
-        }
+        if(MountedSummaryHeaders(baseline,grid,groups,generation) is not {} headers)return false;
 
         // Every draft must be from this exact addressed literal path, with a
         // distinct physical root and unchanged filter/missing-price flags.
