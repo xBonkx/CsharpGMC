@@ -3,6 +3,21 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EstimateDocumentActionsSourceTests
 {
     [Fact]
+    public void PendingDocumentActionsKeepTheirVisitAndRequireExplicitResolution()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        Assert.Contains("reportVersion == DocumentSwitchRecoveryVersion && CanOfferDocumentSwitchRecovery", menu);
+        Assert.Contains("ShowCellRecoveryReport(main)", menu);
+        Assert.DoesNotContain("Acknowledge(", menu);
+        Assert.Contains("ReferenceEquals(rows, EstimateGrid.ItemsSource) && EstimateGrid.CurrentCell.Equals(cell)", menu);
+        Assert.Contains("GridEditInteraction.TryCommitEditor(EstimateGrid)", menu);
+        Assert.Contains("!ReferenceEquals(_documentActionsMenu, menu) || !SameVisit()", menu);
+        Assert.Contains("menu.Closed += (_, _) => pending.Stop()", menu);
+        Assert.Contains("foreach (var update in refresh) update()", menu);
+        Assert.Contains("if (!item.IsEnabled || !allowed())", menu);
+    }
+
+    [Fact]
     public void OrdinaryStageDeleteUsesOnlyTheExistingConfirmedTrashAndRestoreRoute()
     {
         var menu = Source("EstimateView.InlineStages.cs");
@@ -467,7 +482,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await MoveScopedSelectionAsync(direction)", Source("EstimateView.Sections.cs"));
         Assert.Contains("await MoveScopedSectionToAnchorAsync()", Source("EstimateView.SectionOrder.cs"));
         Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,", scoped);
-        Assert.Contains("cursor, pendingReadback?.Receipt.GeneratedIdentity, out systemTerminal);", scoped);
+        Assert.Contains("cursor, pendingReadback?.Receipt.GeneratedIdentity, out systemTerminal,", scoped);
         Assert.Contains("positions.CreateInverse(_scopedSession", scoped);
         var stages = Source("EstimateView.ScopedStages.cs");
         Assert.Contains("CaptureOwnedStageDistributionAsync", stages);

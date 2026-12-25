@@ -57,6 +57,12 @@ public partial class EstimateView
         var annex = ordinary && _doc.Kind == "main";
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
 
+        var refresh = new List<Action>();
+        var visit = _scopedEstimateVisit;
+        var nonce = _scopedReadNonce;
+        bool SameVisit() => Current() && visit == _scopedEstimateVisit && nonce == _scopedReadNonce;
+        bool Waiting() => CacheReadOrWriteInProgress || NestedCacheAsyncInProgress || _saveAwaitingReadback;
+
         void Group(string name)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
@@ -68,12 +74,17 @@ public partial class EstimateView
             if (!visible) return;
             var item = glyph is null ? new MenuItem { Header = caption }
                 : ContextMenuIcons.Create(caption, glyph, danger: danger);
-            item.IsEnabled = allowed();
-            if (!item.IsEnabled && disabledReason is not null)
+            void Update()
             {
-                item.ToolTip = disabledReason();
-                ToolTipService.SetShowOnDisabled(item, true);
+                item.IsEnabled = allowed();
+                item.ToolTip = item.IsEnabled ? null :
+                    HasCellRecovery && CanOfferDocumentSwitchRecovery ? "Откройте «Несохранённые правки…» и проверьте введённые значения." :
+                    HasActiveEstimateEdit() ? "Завершите редактирование строки." :
+                    Waiting() ? "Дождитесь сохранения или обновления сметы." : disabledReason?.Invoke();
+                if (item.ToolTip is not null) ToolTipService.SetShowOnDisabled(item, true);
             }
+            Update();
+            refresh.Add(Update);
             item.Click += (s, args) =>
             {
                 if (!item.IsEnabled || !allowed())
@@ -88,6 +99,24 @@ public partial class EstimateView
         }
 
         Group("Документ");
+        if (nonce is not null && HasCellRecovery)
+        {
+            var reportVersion = DocumentSwitchRecoveryVersion;
+            Add("Несохранённые правки…", (_, _) => ShowCellRecoveryReport(main), "History",
+                () => SameVisit() && reportVersion == DocumentSwitchRecoveryVersion && CanOfferDocumentSwitchRecovery,
+                disabledReason: () => "Дождитесь сверки. Все правки можно посмотреть через контекстное меню таблицы.");
+        }
+        if (nonce is not null && _visibleEstimateMode == "estimate" && HasGridEdit(EstimateGrid))
+        {
+            var cell = EstimateGrid.CurrentCell;
+            var rows = EstimateGrid.ItemsSource;
+            Add("Завершить редактирование строки", (_, _) =>
+            {
+                if (!GridEditInteraction.TryCommitEditor(EstimateGrid) && SameVisit())
+                    SetStatus("Проверьте значение в редактируемой строке.", true);
+            }, "Check", () => SameVisit() && EstimateGrid.IsVisible && HasGridEdit(EstimateGrid) &&
+                ReferenceEquals(rows, EstimateGrid.ItemsSource) && EstimateGrid.CurrentCell.Equals(cell));
+        }
         var propertiesPanel = ScopedContractHeaderPanel();
         Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" :
                 IsLinkedApplicationHeader(document) ? "Свойства: название и примечание приложения…" : "Свойства: название, организация, примечание…",
@@ -230,6 +259,27 @@ public partial class EstimateView
         else Add("Удалить документ…", DeleteContract_Click, "Trash", () => _scopedReadNonce is null && ordinary && Write(false),
             danger: true, disabledReason: _scopedReadNonce is null ? null : () => MainWindow.ScopedDocumentDeleteUnavailable);
 
+        // Re-evaluate the original predicates once after a transient load/save.
+        // Never rebind a menu opened for an older revision to a new snapshot.
+        if (nonce is not null && Waiting())
+        {
+            var pending = new System.Windows.Threading.DispatcherTimer
+                { Interval = TimeSpan.FromMilliseconds(250) };
+            pending.Tick += (_, _) =>
+            {
+                if (!menu.IsOpen || !ReferenceEquals(_documentActionsMenu, menu) || !SameVisit())
+                {
+                    pending.Stop();
+                    menu.IsOpen = false;
+                    return;
+                }
+                if (Waiting()) return;
+                pending.Stop();
+                foreach (var update in refresh) update();
+            };
+            menu.Opened += (_, _) => pending.Start();
+            menu.Closed += (_, _) => pending.Stop();
+        }
         _documentActionsMenu = menu;
         menu.Closed += (_, _) =>
         {
