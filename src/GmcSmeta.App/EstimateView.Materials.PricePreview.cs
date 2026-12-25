@@ -1,5 +1,6 @@
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -465,6 +466,39 @@ public partial class EstimateView
         _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) == true &&
         MaterialsBurstScalarReady(root, "purchase_price") &&
         leaf.IsCurrent(root.PositionId, _materialsById, basis.Numbers, _contractId, cursor.ProtocolEpoch);
+
+    // The ordinary plan may be written without an unsigned expectation on
+    // a signed document. Only an already mounted, exact warm KP root can
+    // freeze the stronger expectation before the FIRST plan ticket. The
+    // actual next independent KP editor still proves its own native scope.
+    private bool WarmOrdinaryMaterialPlanOriginReady(MaterialsRow root) =>
+        _scopedCellBurst is null && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+        !_refreshing && _reloadCancellation is null && !_estimateProjectionPublishing && PreparedGroupMoneyReady &&
+        _publishedEstimateRevision == _serverRevision && _materialsRevision == _serverRevision &&
+        _materialsData is { Locked:false } data && _materialsKpContract == _contractId &&
+        ReferenceEquals(data,_materialsKpPublished) && _materialsById.Count == data.Positions.Count &&
+        _scopedCursor is { IsPartial:false } owner && _scopedMaterialsCursor is { IsPartial:false } cursor &&
+        cursor.IsSameCompletedCheckpoint(owner) && ReferenceEquals(cursor,_materialsFeedBasis) &&
+        _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)==true &&
+        (_scopedFeedCursor??owner).IsSameCompletedCheckpoint(owner) &&
+        _scopedReadNonce is {} nonce && _materialsFeedKinds is {} kinds &&
+        _scopedFeedKinds is {} kpKinds && kinds.SetEquals(kpKinds) && kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+        _scopedEstimateIdentity is {Owner:{Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,
+            AgreementId:null,BaseContractId:null,StageOf:null}} identity &&
+        identity.Owner==_scopedStructureIdentity && identity.Owner.ObjectId==_objectId &&
+        identity.Owner.ContractId==_contractId && identity.Owner.ProtocolEpoch==owner.ProtocolEpoch &&
+        identity.Rows.GetValueOrDefault(root.PositionId) is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
+        HasPublishedIndependentLeaf(root.PositionId,owner,nonce) &&
+        root.Source is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Supplier.Length:0} cost &&
+        !root.HasChildren && !root.HasFact && !root.IsGroup && !root.IsSub && !root.IsSystemHeader &&
+        _materialsById.TryGetValue(root.PositionId,out var retained) && ReferenceEquals(retained,cost) &&
+        root.PositionId is >0 and <=int.MaxValue && _rowViewIndex is {} index && ReferenceEquals(index.Rows,_rows) &&
+        index.MountedPosition((int)root.PositionId) is {IsVirtual:false,IsGroup:false,IsSystem:false,IsSub:false,
+            IsAreaSummary:false,OutOfKp:false} target && _scopedCells is {} kp &&
+        target.PreviewPurchaseText==target.PurchaseText &&
+        target.PurchaseText==EstimateVisualPolicy.Money(target.Source.PurchasePrice) &&
+        CanProjectIndependentLeaf(target.Source,"price",kp) && SameWarmMaterialPlanNative(owner.ProtocolEpoch,target.Source,cost) &&
+        MaterialsBurstScalarReady(root,"purchase_price");
 
     private bool MaterialsComponentBurstReady(MaterialsRow row)
     {

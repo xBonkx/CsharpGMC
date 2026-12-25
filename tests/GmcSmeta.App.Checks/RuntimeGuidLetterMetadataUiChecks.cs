@@ -1,0 +1,284 @@
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+/// <summary>Routed WPF button acceptance on the exact isolated gen2 letter
+/// fixture after its 16 native-command checks. No file paths are resolved,
+/// no direct editor writer call is made, and no unknown outcome is retried.</summary>
+internal static class RuntimeGuidLetterMetadataUiChecks
+{
+    private const string Database="GmcSmetaPilot_Test_Dot_LetterGuid_20261225";
+    private const string Deployment="e8d119be37fd4a43afd8906a808bcbbd";
+    private static readonly Guid DatabaseId=Guid.Parse("863d5b11-42e6-49aa-81c6-3eae65362b96");
+    private static readonly Guid Epoch=Guid.Parse("c9680e07-04a3-4838-a30d-32f7d359f94c");
+    private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
+    private static readonly Guid[] Files=[
+        Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
+        Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),
+        Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
+    private const int Owner=4,Document=4,StartRevision=17,StartOperations=16;
+    private static void Need(bool condition,string why)
+    {
+        if(!condition)throw new InvalidOperationException("GUID_LETTER_METADATA_UI: "+why);
+    }
+    private static string Env(string name)=>Environment.GetEnvironmentVariable(name)
+        ??throw new InvalidOperationException("Missing "+name);
+    private static string ExactConnection()
+    {
+        Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES" && Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId &&
+            Env("GMC_COST_DEPLOYMENT")==Deployment && Guid.Parse(Env("GMC_COST_EPOCH"))==Epoch,"exact installed disposable fixture required");
+        string cs=Env("GMC_SMETA_SQL_CONNECTION");
+        var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+        using var conn=new SqlConnection(target.ConnectionString);conn.Open();target.RequireIdentity(conn);
+        return cs;
+    }
+    private static T AwaitResult<T>(Task<T> task,string label)
+    {
+        Program.PumpUntil(()=>task.IsCompleted,label);
+        return task.GetAwaiter().GetResult();
+    }
+    private static string Json(LetterDocument document)=>JsonSerializer.Serialize(document,LettersRules.Json);
+    private static IEnumerable<T> Visuals<T>(DependencyObject root) where T:DependencyObject
+    {
+        if(root is T selected)yield return selected;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            foreach(var child in Visuals<T>(VisualTreeHelper.GetChild(root,i)))yield return child;
+    }
+
+    private static void Click(Button button)
+    {
+        Need(button.IsEnabled && button.IsVisible,"actual button unavailable: "+button.Name+" "+button.Content);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+    private static void RenameDialog(LetterEditorWindow window,Button rename,string original,string? newText)
+    {
+        bool answered=false;
+        Exception? promptError=null;
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        var started=System.Diagnostics.Stopwatch.StartNew();
+        timer.Tick+=(_,_) =>
+        {
+            // Only the actual owned PromptDialog. Never dismiss an unrelated
+            // message box or synthesize an OS key to a different window.
+            var prompt=Application.Current.Windows.OfType<PromptDialog>()
+                .SingleOrDefault(w=>ReferenceEquals(w.Owner,window) && w.IsVisible);
+            if(prompt is null)return;
+            try
+            {
+                if(!prompt.IsLoaded && started.Elapsed<TimeSpan.FromSeconds(5))return;
+                var box=Visuals<TextBox>(prompt).Single();
+                var ok=Visuals<Button>(prompt).Single(b=>b.IsDefault);
+                Need(prompt.RawValue==original,"rename dialog did not carry exact native original");
+                if(newText is not null)box.Text=newText;
+                answered=true;timer.Stop();Click(ok);
+            }
+            catch(Exception ex)
+            {
+                promptError=ex;timer.Stop();
+                if(prompt.IsVisible)prompt.DialogResult=false;
+            }
+        };
+        timer.Start();
+        try { Click(rename); }
+        finally { timer.Stop(); }
+        if(promptError is not null)throw new InvalidOperationException("Owned rename dialog failed",promptError);
+        Need(answered,"actual rename dialog was not reached");
+    }
+
+    private sealed record Journal(Guid Operation,Guid Session,byte[] Fingerprint,int Version,byte Outcome,byte[] Receipt,byte[] Generated);
+    private static HashSet<Guid> JournalIds(string cs,string nonce)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var cmd=new SqlCommand("SELECT operation_id FROM dbo.gmc_write_operations;",conn);
+        using var reader=cmd.ExecuteReader();
+        var result=new HashSet<Guid>();
+        while(reader.Read())Need(result.Add(reader.GetGuid(0)),"duplicate journal PK");
+        return result;
+    }
+    private static Journal ReadJournal(string cs,string nonce,Guid operation)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var cmd=new SqlCommand("""
+            SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity
+            FROM dbo.gmc_write_operations WHERE operation_id=@operation;
+            """,conn);
+        cmd.Parameters.AddWithValue("@operation",operation);
+        using var r=cmd.ExecuteReader();
+        Need(r.Read()&&r.GetGuid(0)==operation&&!r.IsDBNull(5)&&!r.IsDBNull(6),"missing committed native journal");
+        var result=new Journal(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),r.GetInt32(3),r.GetByte(4),
+            (byte[])r.GetValue(5),(byte[])r.GetValue(6));
+        Need(!r.Read(),"ambiguous operation");
+        return result;
+    }
+
+    internal static int Run()
+    {
+        LetterEditorWindow? window=null;
+        bool open=false,closed=false;
+        try
+        {
+            string cs=ExactConnection();
+            using var lease=AwaitResult(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
+                cs,Deployment,Epoch,default,SqlRuntimeSecurity.GuidContractVersion),"actual gen2 runtime startup");
+            Need(SqlRuntimeAdmission.GuidReaderReady &&
+                lease.Objects.Any(o=>o.Id==Owner&&!o.Archived) &&
+                lease.Documents.Any(d=>d.Id==Document&&d.ObjectId==Owner&&d.Kind=="main"&&!d.IsStage&&!d.StageRest),
+                "exact active GUID runtime main required");
+            SqlServerLetters.DraftBasis ReadCard(SqlWriteFeedCursor floor)
+            {
+                var headers=AwaitResult(SqlServerLetters.ObjectHeadersAsync(cs,lease.Nonce,floor,Owner,default,Document),"native letter header");
+                Need(!headers.More&&headers.Headers.Count==1&&headers.Headers[0].Key?.LetterId==LetterId,"unexpected archive contents");
+                var card=AwaitResult(SqlServerLetters.ObjectLetterCardAsync(cs,lease.Nonce,headers.Cursor,headers.Headers[0],default),"native letter card");
+                var current=card.Draft??throw new InvalidOperationException("Actual card is read-only");
+                Need(current.FileMetadataReady&&current.FileOrderReady&&current.Key.BoundObject==Owner&&current.Key.BoundContract==Document&&
+                    current.Cursor.IsCompletedContinuationOf(floor),"exact native scoped metadata/order proof missing");
+                return current;
+            }
+            var basis=ReadCard(lease.Cursor);
+            var seed=basis.Document();string original=basis.Raw;
+            var known=JournalIds(cs,lease.Nonce);
+            Need(basis.Key.Revision==StartRevision&&basis.History.Count==StartRevision&&known.Count==StartOperations&&
+                seed.Files.Select(f=>f.Id).SequenceEqual(Files)&&seed.Files[0].Title=="  A  "&&
+                seed.Files[0].Included&&!seed.Files[1].Included&&seed.Files[2].Included,
+                "requires the exact restored revision17/history17 native-check fixture; do not replay");
+            open=true;
+            window=LetterEditorWindow.EditScopedDraft(basis,LettersPdf.SnapshotBodyText(seed.Body),cs,new OrderedWriteGate(),
+                ()=>open&&!closed&&SqlRuntimeAdmission.GuidReaderReady);
+            var editor=window;
+            editor.Closed+=(_,_)=>{closed=true;open=false;};
+            editor.Show();
+            Program.PumpUntil(()=>editor.IsLoaded&&editor.IsVisible,"bound draft window loaded");
+            var tabs=(TabControl)editor.FindName("LetterTabs");
+            var actions=(Panel)editor.FindName("EditorActions");
+            tabs.SelectedIndex=2;
+            var grid=(DataGrid)editor.FindName("FilesGrid");
+            Program.PumpUntil(()=>grid.IsVisible&&grid.Items.Count==3,"existing files tab loaded");
+            Need(grid.IsReadOnly&&grid.IsEnabled&&!grid.CanUserSortColumns,"native metadata table is not physical read-only order");
+            Button ButtonNamed(string name)=>(Button)editor.FindName(name);
+            var rename=ButtonNamed("FileRenameButton");var include=ButtonNamed("FileToggleButton");
+            var up=ButtonNamed("FileUpButton");var down=ButtonNamed("FileDownButton");
+            var undo=actions.Children.OfType<Button>().Single(b=>Equals(b.Content,"Отменить сохранение"));
+            var redo=actions.Children.OfType<Button>().Single(b=>Equals(b.Content,"Повторить сохранение"));
+            Need(ButtonNamed("FileAddButton").Visibility==Visibility.Collapsed&&ButtonNamed("FileOpenButton").Visibility==Visibility.Collapsed,
+                "storage command unexpectedly enabled");
+            bool Idle()=>!closed&&tabs.IsEnabled&&actions.IsEnabled;
+            void Select(Guid id)
+            {
+                Need(Idle(),"editor not ready for next independent command");
+                grid.SelectedItem=grid.Items.OfType<LetterAttachment>().Single(f=>f.Id==id);
+                Need(grid.SelectedItem is LetterAttachment chosen&&chosen.Id==id,"selected native file GUID mismatch");
+            }
+            void VisibleExact(SqlServerLetters.DraftBasis current)
+            {
+                var visible=editor.DraftInput();
+                Need(visible.Revision==current.Key.Revision&&Json(visible)==current.Raw,"editor did not publish the exact confirmed payload");
+                Need(grid.Items.OfType<LetterAttachment>().Select(f=>(f.Id,f.Title,f.Included))
+                    .SequenceEqual(current.Document().Files.Select(f=>(f.Id,f.Title,f.Included))),"visible file order/metadata mismatch");
+            }
+
+            // Real prompt with unchanged padded title: not even a root
+            // history append or journal operation may occur.
+            Select(Files[0]);RenameDialog(editor,rename,"  A  ",null);
+            Program.PumpUntil(Idle,"unchanged rename finished");
+            Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&!undo.IsEnabled&&!redo.IsEnabled,
+                "unchanged padded dialog performed a write");
+            VisibleExact(basis);
+            Console.WriteLine("GUID_LETTER_METADATA_UI unchanged_rename zero_journal=True");
+
+            Guid? uiSession=null;int operations=0;
+            void ActionCheck(string label,Action click,string expectedRaw,bool isUndo)
+            {
+                var prior=basis;
+                var expected=JsonSerializer.Deserialize<LetterDocument>(expectedRaw,LettersRules.Json)
+                    ??throw new InvalidOperationException("Invalid expected synthetic payload");
+                expected.Revision=prior.Key.Revision;
+                var previous=prior.Document();
+                var expectedFiles=new List<(SqlWriteTarget Target,object Before,object After)>();
+                for(int i=0;i<previous.Files.Count;i++)
+                {
+                    var file=previous.Files[i];int next=expected.Files.FindIndex(f=>f.Id==file.Id);
+                    Need(next>=0,"unexpected file deletion");
+                    var desired=expected.Files[next];
+                    if(file.Title!=desired.Title)expectedFiles.Add((new(SqlWriteEntity.LetterFile,file.Id,"title"),file.Title,desired.Title));
+                    if(file.Included!=desired.Included)expectedFiles.Add((new(SqlWriteEntity.LetterFile,file.Id,"included"),file.Included,desired.Included));
+                    if(next!=i)expectedFiles.Add((new(SqlWriteEntity.LetterFile,file.Id,"position"),i,next));
+                }
+                Need(expectedFiles.Count is 1 or 2&&Idle(),"invalid owned action or previous action incomplete");
+                click();
+                Program.PumpUntil(Idle,label+" editor ACK");
+                var ids=JournalIds(cs,lease.Nonce);
+                var added=ids.Except(known).ToArray();
+                Need(known.IsSubsetOf(ids)&&added.Length==1,label+" did not generate precisely one new journal operation");
+                var row=ReadJournal(cs,lease.Nonce,added[0]);
+                uiSession??=row.Session;
+                Need(row.Session==uiSession&&row.Outcome==1&&row.Version==SqlWriteReceiptCodec.Version,
+                    label+" not confirmed in original UI session");
+                // Reconstruct only the expected immutable intent from the
+                // real operation/session IDs and exact preimage; never submit.
+                var expectedCommand=SqlServerLetters.DraftCommand.Create(prior,expected,row.Operation,row.Session)
+                    ??throw new InvalidOperationException("Expected nontrivial metadata change");
+                var intent=expectedCommand.Intent;
+                Need(row.Fingerprint.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)),label+" exact request fingerprint mismatch");
+                var receipt=SqlWriteReceiptCodec.Decode(row.Receipt,intent);
+                Need(receipt.Changes.Count==expectedFiles.Count+2&&expectedFiles.All(e=>
+                    receipt.Changes.Count(c=>c.Target==e.Target&&c.Before.MatchesNative(e.Before)&&c.After.MatchesNative(e.After))==1),
+                    label+" exact GUID file receipt mismatch");
+                var history=SqlWriteGeneratedIds.Decode(row.Generated,intent,lease.Nonce,1).Single();
+                basis=ReadCard(prior.Cursor);
+                Need(basis.Key.Revision==prior.Key.Revision+1&&basis.Created==prior.Created&&basis.Raw==expectedRaw&&
+                    basis.History.Count==prior.History.Count+1&&basis.History.Take(prior.History.Count).SequenceEqual(prior.History)&&
+                    basis.History[^1].Id==history&&basis.History[^1].Digest==basis.Digest,
+                    label+" native root/file/history postimage mismatch");
+                VisibleExact(basis);
+                Need(undo.IsEnabled==!isUndo&&redo.IsEnabled==isUndo,label+" actual own history buttons mismatch");
+                known=ids;operations++;
+                Console.WriteLine($"GUID_LETTER_METADATA_UI operation={label} native_rows={expectedFiles.Count} receipt=exact history={history}");
+            }
+
+            foreach(var (label,file,edit,click) in new (string,Guid,Action<LetterDocument>,Action)[]
+            {
+                ("rename",Files[0],d=>d.Files[0].Title="S01 UI renamed",()=>RenameDialog(editor,rename,"  A  "," S01 UI renamed ")),
+                ("include",Files[1],d=>d.Files[1].Included=!d.Files[1].Included,()=>Click(include)),
+                ("down",Files[0],d=>(d.Files[0],d.Files[1])=(d.Files[1],d.Files[0]),()=>Click(down)),
+                ("up",Files[2],d=>(d.Files[1],d.Files[2])=(d.Files[2],d.Files[1]),()=>Click(up))
+            })
+            {
+                string before=basis.Raw;var desired=basis.Document();edit(desired);string after=Json(desired);
+                Select(file);
+                ActionCheck(label,click,after,false);
+                ActionCheck(label+"_own_undo",()=>Click(undo),before,true);
+                ActionCheck(label+"_own_redo",()=>Click(redo),after,false);
+                ActionCheck(label+"_restore",()=>Click(undo),before,true);
+                Need(basis.Raw==original,label+" did not restore exact initial payload");
+            }
+            Need(operations==16&&basis.History.Count==StartRevision+operations&&basis.Raw==original,
+                "unexpected final native history sequence");
+            editor.Close();Program.PumpUntil(()=>closed,"normal unchanged editor close");
+            Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor)),
+                "closing restored editor performed another write");
+            Console.WriteLine($"GUID_LETTER_METADATA_UI_RESULT operations={operations} exact_native=True restored=True routed_wpf_buttons=True physical_os_input=False");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally
+        {
+            open=false;
+            if(window is not null&&!closed)
+            {
+                // Cleanup only. A failed/unknown command is never saved or
+                // retried to dismiss the fixture window.
+                typeof(LetterEditorWindow).GetField("_closeApproved",BindingFlags.Instance|BindingFlags.NonPublic)?.SetValue(window,true);
+                window.Close();
+            }
+        }
+    }
+}

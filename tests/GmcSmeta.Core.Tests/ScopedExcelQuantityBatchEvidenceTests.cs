@@ -680,6 +680,104 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Throws<SqlWriteDependencyException>(()=>protectedPlan.ResolveScopedQuantityMapping(Owner,choice,allowFamilyAppend:false));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QuantityOnlyReviewedAllOmittedDirectChildrenKeepsOneRealParentOrdinal(bool canAppend)
+    {
+        var old=Existing();
+        var parent=Existing(11,"group") with {Name="manual parent",Quantity=7m,HasChildren=true,
+            HasDependencies=true,OrdinaryFamilyChildCount=2,SourceRow=10};
+        var first=Existing(12,"part A") with {Name="manual A",Quantity=8m,ParentId=parent.Id,
+            ParentName=parent.Name,HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=11};
+        var second=Existing(13,"part B") with {Name="manual B",Quantity=5m,ParentId=parent.Id,
+            ParentName=parent.Name,HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=12,
+            Formulas="{\"qty\":\"=2+3\"}",Note="native note"};
+        var native=new[]{old,parent,first,second};
+        var incoming=new[]{Incoming(old) with {StableId=null},
+            Incoming(parent,2,"group") with {StableId=null,Quantity=2m,SourceRow=4}};
+        SqlEstimateIdentityOriginal.Row Actual(ExcelExistingDbRow row)=>Raw(row) with
+            {Formulas=SqlWriteValue.From(row.Formulas.Length==0?null:row.Formulas)};
+        var raw=native.Select(Actual).ToArray();
+
+        var plan=Plan(native,incoming);
+        Assert.Equal(parent,Assert.Single(plan.Differences,row=>row.Source?.Ordinal==2).Existing);
+        Assert.True(plan.HasUnreviewedRequiredFamilyParents);
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan,raw,[1]));
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner,allowFamilyAppend:canAppend));
+        var root=Assert.Single(offer.Rows);
+        Assert.Equal(parent,Assert.Single(root.Candidates));
+        Assert.Empty(root.CoveredFamily!);
+        Assert.Empty(root.FamilyFor(parent.Id)!);
+        Assert.Null(root.FamilyReviewFor(parent.Id));
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,[],allowFamilyAppend:canAppend));
+
+        // The existing dialog must confirm the one real parent mapping; zero
+        // source children is explicit, never a choice of their fabricated IDs.
+        var choice=offer.Choose([],2,parent.Id,root.FamilyFor(parent.Id));
+        Assert.Empty(Assert.Single(choice).FamilyChoices!);
+        var reviewed=plan.ResolveScopedQuantityMapping(Owner,choice,allowFamilyAppend:canAppend);
+        Assert.True(reviewed.HasReviewedFamily);
+        var kept=Assert.Single(reviewed.Differences,row=>row.Source?.Ordinal==2);
+        Assert.True(kept.ReviewedRetained);
+        Assert.True(reviewed.IsReviewedMapping(Owner,kept));
+        Assert.Equal(ExcelExistingAction.Skip,kept.Action);
+        Assert.DoesNotContain(reviewed.Differences,row=>row.Source is not null && row.Existing is null);
+        foreach(var child in new[]{first,second})
+        {
+            var omitted=Assert.Single(reviewed.Differences,row=>row.Existing==child);
+            Assert.Null(omitted.Source);
+            Assert.Equal(ExcelExistingChangeKind.DeletedInSource,omitted.Kind);
+            Assert.Equal(ExcelExistingAction.Skip,omitted.Action);
+        }
+        var evidence=Prepare(reviewed,raw,[1]);
+        var mapped=Assert.Single(evidence.ReviewedFamily);
+        Assert.Equal(2,mapped.Source.Ordinal);
+        Assert.Equal(parent,mapped.Existing);
+        Assert.True(mapped.RetainsOrdinaryValues);
+        Assert.Equal(new[]{first,second},evidence.ReviewedOmittedChildren);
+        Assert.Equal(new[]{parent,first,second},evidence.ReviewedNativeFamily);
+        var edit=Assert.Single(evidence.Edits);
+        Assert.Equal(old.Id,edit.Existing.Id);
+        Assert.Equal(new[]{"qty","extra_json"},edit.Changes.Select(change=>change.Target.Field));
+        Assert.All(edit.Changes,change=>Assert.Equal(old.Id,change.Target.Id));
+        Assert.Equal(SqlWriteValue.From(3d),edit.Changes[0].Desired);
+        Assert.Same(evidence.ReviewedScope,evidence.SelectOrdinals([1]).ReviewedScope);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw,[2]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw,[3]));
+
+        foreach(var child in new[]{first,second})
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw.Where(row=>row.Id!=child.Id).ToArray(),[1]));
+            Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw.Select(row=>row.Id==child.Id?
+                row with{Quantity=SqlWriteValue.From(Math.BitIncrement((double)child.Quantity))}:row).ToArray(),[1]));
+        }
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw.Select(row=>row.Id==second.Id?
+            row with{Formulas=SqlWriteValue.From("{\"qty\":\"=5\"}")}:row).ToArray(),[1]));
+        var peer=Plan(native.Select(row=>row.Id==second.Id?row with{Note="peer note"}:row).ToArray(),incoming);
+        Assert.Throws<SqlWriteDependencyException>(()=>peer.ResolveScopedQuantityMapping(Owner,choice,allowFamilyAppend:canAppend));
+        var protectedPlan=Plan(native.Select(row=>row.Id==second.Id?row with{HasSignedAct=true}:row).ToArray(),incoming);
+        var protectedOffer=protectedPlan.ScopedQuantityMapping(Owner,allowFamilyAppend:canAppend);
+        Assert.True(protectedOffer is null || Assert.Single(protectedOffer.Rows).Candidates.Count==0);
+        // No all-omitted family inference for an unresolved duplicate parent or
+        // when this is not the independent quantity-only scenario.
+        var twin=parent with {Id=21,SourceRow=21,OrdinaryFamilyChildCount=1};
+        var twinChild=first with {Id=22,ParentId=twin.Id,SourceRow=22};
+        var ambiguous=Plan(native.Concat(new[]{twin,twinChild}).ToArray(),incoming).ScopedQuantityMapping(Owner,allowFamilyAppend:canAppend);
+        Assert.False(ambiguous?.Rows.Any(row=>row.CoveredFamily is {Count:0})==true);
+        var extra=Incoming(old,3,"new unmatched root") with {StableId=null,Number="99",SourceRow=99};
+        var withAppend=Plan(native,incoming.Append(extra).ToArray()).ScopedQuantityMapping(Owner,allowFamilyAppend:canAppend);
+        Assert.False(withAppend?.Rows.Any(row=>row.CoveredFamily is {Count:0})==true);
+
+        var preview=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"ExcelExistingUpdatePreviewWindow.cs"));
+        Assert.Contains("Family.Count==0 && Row?.OrdinaryFamilyChildCount is int retainedCount && retainedCount>0",preview);
+        Assert.Contains("Комплектующих в Excel: 0. Все {retainedCount} существующих комплектующих SQL и родитель останутся без изменений.",preview);
+        Assert.Contains("choices.SelectedIndex = -1;",preview);
+        Assert.Contains("offer.Choose(_mappingChoices,source.Ordinal,old?.Id??0,chosen.Family)",preview);
+        Assert.Contains("scope.Read(block.Block,token,pairs)",preview);
+    }
+
     [Fact]
     public void ReviewedSubsetNativeDigestIncludesOmittedChildAndRejectsLateRawOrMembershipDrift()
     {

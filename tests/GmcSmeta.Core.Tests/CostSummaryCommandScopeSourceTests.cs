@@ -59,14 +59,31 @@ public sealed class CostSummaryCommandScopeSourceTests
         var plan = source[source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryNumeric", StringComparison.Ordinal)..
             source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup", StringComparison.Ordinal)];
         var guarded = plan.IndexOf("var directRootPrice = group is null && (plan.Mode == \"kp\"", StringComparison.Ordinal);
-        var terminal = plan.IndexOf("? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(plan.Nonce, rows[0], operation, session, input)", StringComparison.Ordinal);
-        var ordinary = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogical(", StringComparison.Ordinal);
-        var grouped = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(", StringComparison.Ordinal);
-        Assert.True(guarded >= 0 && terminal > guarded && ordinary > terminal && grouped > ordinary);
-        Assert.Contains("plan.Mode == \"sup\" && plan.Kind == \"pos\" && rows.Length == 1 && plan.ScalarSupplier is not null", plan[guarded..terminal]);
-        Assert.Contains("Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice", plan[guarded..terminal]);
-        Assert.Contains("Identity: { ParentId: null, ComponentNumeric: false }", plan[guarded..terminal]);
-        Assert.Contains("var command = directRootPrice", plan[guarded..terminal]);
+        var dispatch = plan.IndexOf("var command = group is null", StringComparison.Ordinal);
+        var terminal = plan.IndexOf("? CreateDirectScopedRootNumber(plan.Nonce,rows[0],operation,session,input,directCostPrice:directRootPrice,", StringComparison.Ordinal);
+        var grouped = plan.IndexOf(": SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(", StringComparison.Ordinal);
+        Assert.True(guarded >= 0 && dispatch > guarded && terminal > dispatch && grouped > terminal);
+        Assert.Contains("plan.Mode == \"sup\" && plan.Kind == \"pos\" && rows.Length == 1 && plan.ScalarSupplier is not null", plan[guarded..dispatch]);
+        Assert.Contains("Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice", plan[guarded..dispatch]);
+        Assert.Contains("Identity: { ParentId: null, ComponentNumeric: false }", plan[guarded..dispatch]);
+        Assert.Contains("estimateFormula:protectFormula,protectCostQuantity:true", plan[terminal..grouped]);
+        Assert.Contains("plan.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true", plan[grouped..]);
+
+        // Both editors now reach the same factory. Test the selected proof,
+        // not an unrelated occurrence of the adapter anywhere in the UI.
+        var common = Source("EstimateView.CostTabIdentity.cs");
+        var factoryStart = common.IndexOf("private static SqlPurchasePriceKeyCommand CreateDirectScopedRootNumber(", StringComparison.Ordinal);
+        var factoryEnd = common.IndexOf("private SqlWritePreparedCommand? PrepareConfirmedMixedNumber(", StringComparison.Ordinal);
+        Assert.True(factoryStart >= 0 && factoryEnd > factoryStart);
+        var factory = common[factoryStart..factoryEnd];
+        var direct = factory.IndexOf("directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input):", StringComparison.Ordinal);
+        var ordinary = factory.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation,session,input,requireInEstimate:true,", StringComparison.Ordinal);
+        Assert.True(direct >= 0 && ordinary > direct);
+        Assert.Contains("formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity", factory[ordinary..]);
+        var materials = Source("EstimateView.Materials.cs");
+        Assert.Contains(": CreateDirectScopedRootNumber(nonce,rows[0],operation,_scopedSession,value,", materials);
+        Assert.Contains("directCostPrice:!clearSalePrice && rows[0].Identity is {ParentId:null,ComponentNumeric:false} &&", materials);
+        Assert.Contains("rows[0].Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)", materials);
     }
 
     [Fact]
@@ -183,8 +200,31 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.True(physical>=0 && check>physical && journal>check && terminal>journal);
         Assert.Contains("PlainOwnedRootReceiptEligibility",sql);
         Assert.Contains("terminalGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System }",sql);
-        Assert.Contains("materialsSaleGroup || summarySaleGroup || materialPlan",sql);
-        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySaleGroup;",sql);
+        var guardStart=sql.IndexOf("if (summarySaleGroup && (!recordTerminalGroup || !logicalKey || markup || intent.AtomicGroupId is null ||",StringComparison.Ordinal);
+        var guardEnd=sql.IndexOf("if (materialsSaleGroup",StringComparison.Ordinal);
+        Assert.True(guardStart>=0 && guardEnd>guardStart);
+        var guard=sql[guardStart..guardEnd];
+        Assert.Contains("edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false })",guard);
+        Assert.Contains("!terminalGroup!.PositionIds.SequenceEqual(edits.Select(e => e.Original.PositionId))",guard);
+        Assert.Contains("throw new ArgumentException",guard);
+
+        // Always run the terminal batch for owned groups, including no-op
+        // changes, and attach the complete selector AFTER writing the journal.
+        var inputStart=sql.IndexOf("var terminalInput = recordTerminalGroup &&",StringComparison.Ordinal);
+        var inputEnd=sql.IndexOf("if (changedCount > 0)",inputStart,StringComparison.Ordinal);
+        Assert.True(inputStart>=0 && inputEnd>inputStart);
+        Assert.Contains("|| materialsSaleGroup || summarySaleGroup || summaryWorkDirect || clipboardPrice || materialPlan is not null ||",sql[inputStart..inputEnd]);
+        var membershipStart=sql.IndexOf("var verifyTerminalGroup =",StringComparison.Ordinal);
+        var membershipEnd=sql.IndexOf("var finalRead =",StringComparison.Ordinal);
+        Assert.True(membershipStart>=0 && membershipEnd>membershipStart);
+        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySaleGroup || summaryWorkDirect;",sql[membershipStart..membershipEnd]);
+        var terminalDecode=sql.IndexOf("Actual(reader, verifyGroup: true)",terminal,StringComparison.Ordinal);
+        var actualScope=sql.IndexOf("if (verifyGroup)",terminalDecode,StringComparison.Ordinal);
+        var members=sql.IndexOf("terminalGroup!.ReadCurrentResult(reader);",actualScope,StringComparison.Ordinal);
+        Assert.True(terminalDecode>terminal && actualScope>terminalDecode && members>actualScope);
+        Assert.Contains("!witness.Matches(reader, 2, afterPrice)",sql[terminalDecode..actualScope]);
+        Assert.Contains("!witness.Matches(reader, 4, afterMap)",sql[terminalDecode..actualScope]);
+        Assert.Contains("if (!reader.NextResult()) throw new InvalidDataException",sql[actualScope..members]);
     }
 
     [Fact]

@@ -463,7 +463,25 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;",parent);
         Assert.Contains("if (companySparse is null && checkCells",parent);
         Assert.Contains("SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity",parent);
-        Assert.Contains("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? ReadScopedFinancialBasisForMarkupPublication",parent);
+        // The separate mixed-supplier receipt is a guarded later fallback,
+        // not a replacement for the verified company scalar's exact basis.
+        var supplierStart=parent.IndexOf("ScopedFinancialBasis? retainedMixedSupplierFinancial=null;",StringComparison.Ordinal);
+        var basisStart=parent.IndexOf("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication",StringComparison.Ordinal);
+        Assert.True(supplierStart>=0 && basisStart>supplierStart);
+        var supplier=parent[supplierStart..basisStart];
+        Assert.Contains("HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}",supplier);
+        Assert.Contains("ReferenceEquals(supplierBefore.Cursor,supplierFloor)",supplier);
+        Assert.Contains("identityCells is {EstimateCells:true} supplierIdentity && supplierIdentity.Owner==structureIdentity",supplier);
+        Assert.Contains("!checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=supplierFloor.Version",supplier);
+        Assert.Contains("mixedSupplierKinds is not null && enabled.SetEquals(mixedSupplierKinds)",supplier);
+        Assert.Contains("stageReadbacks.Length==0 && !hasCellReadbacks",supplier);
+        Assert.Contains("beforeSupplier.Totals==document.Totals && beforeSupplier.Positions==document.Positions",supplier);
+        Assert.Contains("EstimateReader.SameFinancialReuseTerms(beforeSupplier,document)",supplier);
+        Assert.Contains("mixedSupplierPage.Cursor.IsSameCompletedCheckpoint(cursor)",supplier);
+        var witnessStart=supplier.IndexOf("mixedSupplier.AdvanceOwnMixedSupplierPublication(",StringComparison.Ordinal);
+        var terminalWitness=supplier.IndexOf("SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,ct)",StringComparison.Ordinal);
+        var retain=supplier.IndexOf("retainedMixedSupplierFinancial=new(cursor,retained);",StringComparison.Ordinal);
+        Assert.True(witnessStart>=0 && terminalWitness>witnessStart && retain>terminalWitness);
         Assert.Contains("companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands",parent);
         Assert.Contains("companySparse?.IdentityReceipts is null && companyGraphs.Length > 0",parent);
         Assert.Contains("SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootsCurrent,TermsCurrent)",sparse);

@@ -1079,11 +1079,14 @@ public partial class EstimateView
     }
 
     private bool SameWarmMaterialPlanNative(ScopedCellBurst burst,EstimateRow row,CostMaterialsPosition cost) =>
+        SameWarmMaterialPlanNative(burst.Cursor.ProtocolEpoch,row,cost);
+
+    private bool SameWarmMaterialPlanNative(Guid epoch,EstimateRow row,CostMaterialsPosition cost) =>
         row.Id==cost.Id && row.SystemId==cost.SystemId && row.Name==cost.Name && row.Unit==cost.Unit && row.Qty==cost.Qty &&
         row.Price==cost.Price && row.PurchasePrice==cost.Plan && cost is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
-        _scopedCells is {} kp && _scopedMaterialsCells is {} materials && SameWarmRootNumbers(kp,materials,row.Id,burst.Cursor.ProtocolEpoch) &&
+        _scopedCells is {} kp && _scopedMaterialsCells is {} materials && SameWarmRootNumbers(kp,materials,row.Id,epoch) &&
         kp.Numbers.GetValueOrDefault((row.Id,"purchase_price")) is {} p && materials.Numbers.GetValueOrDefault((row.Id,"purchase_price")) is {} c &&
-        p.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch && SqlPlainPositionRead.SameIdentity(p.Identity,c.Identity) &&
+        p.Identity.ProtocolEpoch==epoch && SqlPlainPositionRead.SameIdentity(p.Identity,c.Identity) &&
         p.FormulaEvidence.Value is null && c.FormulaEvidence.Value is null && p.Value.Equals(c.Value) &&
         (p.Value.Value is double native ? double.IsFinite(native) && native>=0 && native<=(double)GmcSmeta.Core.NumberText.MaxNumber &&
             GmcSmeta.Core.Money.FromDouble(native)==row.PurchasePrice : p.Value.Value is null && row.PurchasePrice is null);

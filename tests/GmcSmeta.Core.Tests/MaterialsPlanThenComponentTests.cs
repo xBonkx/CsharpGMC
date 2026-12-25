@@ -77,6 +77,66 @@ public sealed class MaterialsPlanThenComponentTests
     }
 
     [Fact]
+    public void WarmOrdinaryPlanReusesUnsignedNativeExpectationBeforeIndependentWork()
+    {
+        var open=new CostMaterialsData([],[],0,null,false);
+        var plain=Number(1,null,3d,"7");
+        var guarded=SqlServerCostSummary.ProtectMaterialPlanOrigin(plain,open);
+        var unlocked=new SqlWriteExpectation(new(SqlWriteEntity.Contract,12,"locked"),SqlWriteValue.From(false));
+        Assert.DoesNotContain(unlocked,plain.Intent.Expectations);
+        Assert.Contains(unlocked,guarded.Intent.Expectations);
+        Assert.False(SqlServerCostSummary.UnsignedMaterialOwner(Prepare(plain),12));
+        Assert.True(SqlServerCostSummary.UnsignedMaterialOwner(Prepare(guarded),12));
+        Assert.Equal(plain.Intent.OperationId,guarded.Intent.OperationId);
+        Assert.NotEqual(plain.Intent.RequestFingerprint,guarded.Intent.RequestFingerprint);
+        Assert.True(plain.Intent.Changes.SequenceEqual(guarded.Intent.Changes));
+        Assert.Same(plain,SqlServerCostSummary.ProtectMaterialPlanOrigin(plain,open with {Locked=true}));
+        SqlPurchasePriceKeyCommand Work(long id)
+        {
+            var native=Original(id,null,2d);
+            return SqlPurchasePriceKeyCommand.CreateOwnedLogical(Nonce,
+                new SqlScopedNumericCell(native.Identity,SqlPositionNumericField.WorkPrice,native.Value,native.FormulaEvidence),
+                Guid.NewGuid(),_session,"4",requireInEstimate:true);
+        }
+        var work=Work(2);
+        Assert.True(guarded.AllowsEstimatePriceAfterMaterialPurchase(work));
+        Assert.False(Prepare(guarded).DomainScope.ConflictsWith(Prepare(work).DomainScope));
+        Assert.False(guarded.AllowsEstimatePriceAfterMaterialPurchase(Work(1)));
+        var inverse=guarded.CreateInverse(_session,Confirm(guarded),Guid.NewGuid());
+        Assert.Contains(unlocked,inverse.Intent.Expectations);
+        Assert.True(SqlServerCostSummary.UnsignedMaterialOwner(Prepare(inverse),12));
+    }
+
+    [Fact]
+    public void WarmPlanCandidateIsCurrentUnsignedNativeMountedRootNotJustVisibleText()
+    {
+        const string relative="src/GmcSmeta.App/EstimateView.Materials.PricePreview.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null&&!File.Exists(Path.Combine(root.FullName,relative)))root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        var guard=source.Split("private bool WarmOrdinaryMaterialPlanOriginReady(",StringSplitOptions.None)[1]
+            .Split("private bool MaterialsComponentBurstReady(",StringSplitOptions.None)[0];
+        foreach(var proof in new[]{"_scopedCellBurst is null","OrdinaryEstimateMoneyOwner","_doc.CompanyId is null",
+            "Locked:false","AgreementId:null,BaseContractId:null,StageOf:null","identity.Owner==_scopedStructureIdentity",
+            "cursor.IsSameCompletedCheckpoint(owner)","ReferenceEquals(cursor,_materialsFeedBasis)",
+            "_materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)==true","kinds.SetEquals(kpKinds)",
+            "ReferenceEquals(data,_materialsKpPublished)","Parent:null,StageSource:null,SourceOwner:null",
+            "HasPublishedIndependentLeaf(root.PositionId,owner,nonce)","NativeProcurementId:null,Fact:null",
+            "!root.HasChildren","!root.HasFact","Supplier.Length:0","ReferenceEquals(retained,cost)",
+            "index.MountedPosition","CanProjectIndependentLeaf(target.Source,\"price\",kp)",
+            "SameWarmMaterialPlanNative(owner.ProtocolEpoch,target.Source,cost)"})
+            Assert.Contains(proof,guard);
+        var caller=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.App/EstimateView.Materials.cs"));
+        Assert.Contains("MaterialsPlanSeriesOriginReady(row) || WarmOrdinaryMaterialPlanOriginReady(row)",caller);
+        Assert.Contains("command = SqlServerCostSummary.ProtectMaterialPlanOrigin(command,firstPlanOrigin)",caller);
+        var shared=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.App/EstimateView.ScopedCells.cs"));
+        Assert.Contains("SameWarmMaterialPlanNative(burst.Cursor.ProtocolEpoch,row,cost)",shared);
+        Assert.Contains("SameWarmRootNumbers(kp,materials,row.Id,epoch)",shared);
+        Assert.Contains("p.FormulaEvidence.Value is null && c.FormulaEvidence.Value is null && p.Value.Equals(c.Value)",shared);
+    }
+
+    [Fact]
     public void GuardBelongsToTheFirstTicketBeforeAdmissionAndNeverRetrofittedToARegularReceipt()
     {
         var open = new CostMaterialsData([],[],0,null,false);

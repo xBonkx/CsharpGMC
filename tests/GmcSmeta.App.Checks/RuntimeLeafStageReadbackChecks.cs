@@ -12,21 +12,21 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// The restored test copy already has this nonfixed inherited stage and both
-// reviewed source rows. No synthetic document, scope change, or direct DML.
+// The exact disposable copy has a newly created stage and both inherited
+// roots from the real fixture setup adapters. Never alter the old orphan stage.
 internal static class RuntimeLeafStageReadbackChecks
 {
-    internal const int Stage=40,Parent=13;
-    private static readonly long[] Rows=[51445,51446];
+    internal const int Parent=RuntimeLeafStageFixtureChecks.Parent;
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
 
     internal static void RequireTarget(string database,Guid guid,int document)
     {
-        if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
-            Environment.GetEnvironmentVariable("GMC_INPUT_LEAF_STAGE_ONLY")!="1" || document!=Stage ||
-            !((database=="GmcSmetaPilot_Test_Dot_20261225_1057" && guid==Guid.Parse("17cc2a26-0c3b-4aec-a729-45a71e4b0884")) ||
-                (database=="GmcSmetaPilot_Test_Dot_CacheA_20261225" && guid==Guid.Parse("d5a62e53-a783-4d9d-8327-7015872b66cf"))))
-            throw new InvalidOperationException("Exact approved disposable stage40/parent13 required.");
+        if(!RuntimeLeafStageFixtureChecks.IsTarget(database,guid) ||
+            Environment.GetEnvironmentVariable("GMC_INPUT_LEAF_STAGE_ONLY")!="1" ||
+            Environment.GetEnvironmentVariable("GMC_INPUT_LEAF_STAGE_FIXTURE_SETUP")=="1" ||
+            document<=0 || document==Parent || document==40 ||
+            !Guid.TryParse(Environment.GetEnvironmentVariable("GMC_LEAF_STAGE_CREATION_OP"),out var operation) || operation==Guid.Empty)
+            throw new InvalidOperationException("Exact new disposable stage/parent38 and its creation marker required.");
     }
 
     private static object? Get(object o,string key)=>o.GetType().GetField(key,Members)?.GetValue(o) ??
@@ -40,6 +40,7 @@ internal static class RuntimeLeafStageReadbackChecks
     {
         RequireTarget(new SqlConnectionStringBuilder(connection).InitialCatalog,
             Guid.Parse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID")!),document);
+        int stage=document;var creationOperation=Guid.Parse(Environment.GetEnvironmentVariable("GMC_LEAF_STAGE_CREATION_OP")!);
         object? Field(string key)=>Get(page,key);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Failed()=>Field("_serverConflict") is true || Field("_saveError") is not null || Field("_scopedUnresolved") is not null;
@@ -52,7 +53,7 @@ internal static class RuntimeLeafStageReadbackChecks
             var value=Get(basis,"Original") as SqlFinancialGraphOriginal??throw new InvalidOperationException("No stage financial graph.");
             Require(ReferenceEquals(Get(basis,"Cursor"),Field("_scopedCursor")) &&
                 SqlFinancialGraphCommand.HasLinkedRootPublicationGraph(value) &&
-                value.Identity.StageOf==Parent && value.Identity.ContractId==Stage &&
+                value.Identity.StageOf==Parent && value.Identity.ContractId==stage &&
                 value.FixtureNonce==nonce && value.ClientStageMoney?.Owns(value.Graph)==true,
                 "Stage owner/checkpoint/client money changed.");
             return value;
@@ -60,7 +61,7 @@ internal static class RuntimeLeafStageReadbackChecks
 
         ((RadioButton)page.FindName("EstimateModeTab")).IsChecked=true;
         Program.PumpUntil(Idle,"real leaf stage first publication");
-        Require(!Failed() && Display() is {ContractId:Stage,MoneyFromStages:false,Locked:false,RoundRows:not null},
+        Require(!Failed() && Display() is {MoneyFromStages:false,Locked:false,RoundRows:not null} initial && initial.ContractId==stage,
             "Real unfixed stage not ready.");
         var original=Published();
         var session=(Guid)Field("_scopedSession")!;
@@ -71,18 +72,24 @@ internal static class RuntimeLeafStageReadbackChecks
         SqlLinkedFinancialGraph.Snapshot expectedStage,expectedParent;
         using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
         {
-            expectedStage=SqlLinkedFinancialGraph.Read(conn,tx,Stage);
+            RuntimeLeafStageFixtureChecks.RequireCreationMarker(conn,tx,stage,creationOperation);
+            expectedStage=SqlLinkedFinancialGraph.Read(conn,tx,stage);
             expectedParent=SqlLinkedFinancialGraph.Read(conn,tx,Parent);
             tx.Commit();
         }
         var originalStage=expectedStage;var originalParent=expectedParent;
         Require(SqlLinkedFinancialGraph.Same(expectedStage,original.Graph),"Initial stage graph mismatch.");
-        var sources=new long[]{5103,5102};
-        for(int i=0;i<Rows.Length;i++)
-            Require(expectedStage.Cells[new(SqlWriteEntity.Position,Rows[i],"stage_src")].MatchesNative(sources[i]) &&
-                expectedStage.Cells[Formula(Rows[i])].MatchesNative("{}") &&
-                expectedStage.Cells[Price(Rows[i])].Value is double && expectedParent.Cells.ContainsKey(Price(sources[i])),
-                "Reviewed native stage selection changed.");
+        var sources=RuntimeLeafStageFixtureChecks.Sources;
+        var rows=sources.Select(source=>expectedStage.Cells.Single(p=>
+            p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} && p.Value.MatchesNative(source)).Key.Id).ToArray();
+        Require(rows.Distinct().Count()==sources.Length &&
+            expectedStage.Cells.Keys.Count(k=>k is {Entity:SqlWriteEntity.Position,Field:"system_id"})==sources.Length,
+            "Expected only the exact fixture allocations.");
+        for(int i=0;i<rows.Length;i++)
+            Require(expectedStage.Cells[Formula(rows[i])].MatchesNative("{}") &&
+                expectedStage.Cells[Price(rows[i])].MatchesNative(0d) &&
+                expectedStage.Cells[new(SqlWriteEntity.Position,rows[i],"qty")].MatchesNative(1d) &&
+                expectedParent.Cells[Price(sources[i])].MatchesNative(0d),"Reviewed native stage allocation changed.");
 
         EditableEstimateRow Row(long id)=>grid.Items.OfType<EditableEstimateRow>()
             .Single(r=>r.Id==id&&!r.IsSystem&&!r.IsSub&&!r.IsGroup&&!r.IsVirtual&&!r.OutOfKp&&!r.IsAreaSummary);
@@ -92,7 +99,7 @@ internal static class RuntimeLeafStageReadbackChecks
             ((TextBlock)page.FindName("TotalText")).Text==N2(d.Totals.Total) &&
             ((TextBlock)page.FindName("VatText")).Text.EndsWith(N2(d.Totals.Vat)+" \u20BD",StringComparison.Ordinal);
         bool Line(long id,decimal price,decimal amount)=>
-            Row(id).PreviewPriceText==(price==0m?"-":EstimateVisualPolicy.Money(price)) &&
+            Row(id).PreviewPriceText==(price==0m?"\u2014":EstimateVisualPolicy.Money(price)) &&
             Row(id).DisplayAmountText==EstimateVisualPolicy.AmountText(amount);
 
         void Enter(long id,string input)
@@ -114,7 +121,7 @@ internal static class RuntimeLeafStageReadbackChecks
 
         // Test the durable writer and its actual retained publication, not
         // just decimal UI values. The parent native graph includes ALL of its
-        // fixed signed stages, source rows, acts and current editable stage.
+        // original source rows, terms and current editable stage.
         void Receipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,long id,SqlWriteValue desired,string phase)
         {
             var intent=step.Command.Intent;
@@ -140,21 +147,23 @@ internal static class RuntimeLeafStageReadbackChecks
                 var persisted=SqlWriteReceiptCodec.Decode((byte[])reader.GetValue(4),intent);
                 Require(persisted.Changes.SequenceEqual(step.Result.Receipt!.Changes)&&!reader.Read(),"Native journal receipt differs.");
             }
-            Require(SqlLinkedFinancialGraph.Same(expectedStage,SqlLinkedFinancialGraph.Read(conn,tx,Stage)) &&
+            Require(SqlLinkedFinancialGraph.Same(expectedStage,SqlLinkedFinancialGraph.Read(conn,tx,stage)) &&
                 SqlLinkedFinancialGraph.Same(expectedParent,SqlLinkedFinancialGraph.Read(conn,tx,Parent)),
-                "Stage changed native siblings/parent/signed terms or failed to save.");
-            var totals=Totals.ReadOneWithRules(conn,Stage,default,tx).Totals;
+                "Stage changed native siblings/parent/source terms or failed to save.");
+            var totals=Totals.ReadOneWithRules(conn,stage,default,tx,rehearsalSchema:32).Totals;
             tx.Commit();
             var shown=Display();var source=Row(id).Source;
             var sale=Money.FromDouble((double)desired.Value!);
-            Require(!Failed() && totals is not null && totals==shown.Totals && Footer(shown) &&
-                source.Price==sale && Line(id,sale,Money.Amount(source.Qty,sale)),"Native stage totals/row/footer differ.");
-            Console.WriteLine($"LEAF_STAGE {phase} stage={Stage} row={id} graph_retained=true journal_exact=true parent_signed_exact=true footer_exact=true");
+            bool healthy=!Failed(), totalsExact=totals is not null && totals==shown.Totals, footerExact=Footer(shown);
+            bool priceExact=source.Price==sale, lineExact=Line(id,sale,Money.Amount(source.Qty,sale));
+            Require(healthy && totalsExact && footerExact && priceExact && lineExact,
+                $"Native stage display differs: healthy={healthy} totals={totalsExact} footer={footerExact} source_price={priceExact} line={lineExact} price={Row(id).PreviewPriceText} amount={Row(id).DisplayAmountText}.");
+            Console.WriteLine($"LEAF_STAGE {phase} stage={stage} row={id} graph_retained=true journal_exact=true parent_source_exact=true footer_exact=true");
         }
 
-        for(int i=0;i<Rows.Length;i++)
+        for(int i=0;i<rows.Length;i++)
         {
-            long id=Rows[i];var old=expectedStage.Cells[Price(id)];
+            long id=rows[i];var old=expectedStage.Cells[Price(id)];
             var next=SqlWriteValue.From((double)old.Value! + 1.25d);
             decimal price=Money.FromDouble((double)next.Value!);
             var displayed=Display();var row=Row(id).Source;var amount=Money.Amount(row.Qty,price);
@@ -168,7 +177,7 @@ internal static class RuntimeLeafStageReadbackChecks
                 using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) "+
                     "JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.id=@id AND sy.contract_id=@stage AND p.parent_id IS NULL AND p.stage_src=@source",conn,tx)
                     {CommandTimeout=5};
-                hold.Parameters.AddWithValue("@id",id);hold.Parameters.AddWithValue("@stage",Stage);hold.Parameters.AddWithValue("@source",sources[i]);
+                hold.Parameters.AddWithValue("@id",id);hold.Parameters.AddWithValue("@stage",stage);hold.Parameters.AddWithValue("@source",sources[i]);
                 Require(Convert.ToInt64(hold.ExecuteScalar())==id,"Cannot hold exact inherited stage row.");
                 Enter(id,price.ToString("0.00",CultureInfo.InvariantCulture));
                 Program.PumpUntil(()=>Failed() || Footer(oracle)&&Line(id,price,amount),"pending leaf stage money before SQL");
@@ -192,12 +201,12 @@ internal static class RuntimeLeafStageReadbackChecks
             Require(!Failed() && History(!undo).Length>0,"Stage own history refused.");
             Receipt(History(!undo)[^1],id,desired,name);
         }
-        long last=Rows[^1];
+        long last=rows[^1];
         var terminal=expectedStage.Cells[Price(last)];
         Reverse(true,last,originalStage.Cells[Price(last)]);
         Reverse(false,last,terminal);
         Reverse(true,last,originalStage.Cells[Price(last)]);
-        Reverse(true,Rows[0],originalStage.Cells[Price(Rows[0])]);
+        Reverse(true,rows[0],originalStage.Cells[Price(rows[0])]);
         Require(History().Length==historyStart && SqlLinkedFinancialGraph.Same(originalStage,expectedStage) &&
             SqlLinkedFinancialGraph.Same(originalParent,expectedParent),"Native disposable stage baseline not restored.");
         Console.WriteLine("LEAF_STAGE PASS two actual held edits, own Undo/Redo, full native baseline restored; no cross-FIFO latency claim");

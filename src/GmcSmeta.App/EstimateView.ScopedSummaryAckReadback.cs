@@ -182,6 +182,7 @@ public partial class EstimateView
             receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement || c.Target.Field!="cost_price"))return null;
         var cursor=terminal.Cursor;var suppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(originalSuppliers);
         var procurements=new Dictionary<long,long>();var seen=new HashSet<long>();var changes=receipt.Changes.ToDictionary(c=>c.Target);
+        var facts=new Dictionary<long,SqlProcurementFieldOriginal>();
         bool presenceChanged=false;
         foreach(var (before,after) in native)
         {
@@ -197,19 +198,20 @@ public partial class EstimateView
             var next=witness with {NativeInvoiceFact=(double?)after.Value.Value};
             if(!next.MatchesFact(after,cursor.ProtocolEpoch,owner.ContractId,id))return null;
             presenceChanged|=witness.NativeInvoiceFact.HasValue!=next.NativeInvoiceFact.HasValue;
-            suppliers[id]=next;
+            suppliers[id]=next;facts.Add(id,after);
         }
-        // The invoice receipt does NOT carry the source string or supplier
-        // directory identity. Confirm that retained writer-role evidence only
-        // for the affected roots; do not infer it from unchanged display cost.
-        var retained=SqlProcurementFieldOriginal.ReadCurrent(conn,tx,ids.Select(id=>(owner.ContractId,id)).ToArray(),
-            SqlProcurementField.Supplier,schema32Fixture:true,materialSupplier:true);
-        if(retained.Count!=ids.Count || !retained.Select(row=>row.PositionId).ToHashSet().SetEquals(ids) ||
-            retained.Any(row=>!suppliers.TryGetValue(row.PositionId,out var w) ||
-                !w.Matches(row,cursor.ProtocolEpoch,owner.ContractId,row.PositionId)))return null;
+        // The actual fact receipt reader verified the more restrictive
+        // material-supplier native eligibility and owner in this Snapshot.
+        // The selected financial root packet can now independently capture
+        // the full retained supplier ID/name/source witness with its existing
+        // mapper, instead of reading the same physical roots a second time.
+        var currentSupplier=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>();
         var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurements),
-            ids,token,roundClientRows:old.Data.RoundClientRows);
-        if(observed.Any(r=>!suppliers.TryGetValue(r.Id,out var w) || !SummaryProcurementRowMatches(r,w)))return null;
+            ids,token,roundClientRows:old.Data.RoundClientRows,supplierWitnesses:currentSupplier);
+        var supplierBudget=new SqlFeedProjectionBudget();
+        if(currentSupplier.Count!=ids.Count || observed.Any(r=>!facts.TryGetValue(r.Id,out var fact) ||
+            !suppliers.TryGetValue(r.Id,out var expected) || !currentSupplier.TryGetValue(r.Id,out var current) ||
+            !SqlServerCostSummary.MatchesSelectedSummaryFactSupplier(expected,current,r,fact,owner,supplierBudget)))return null;
         if(SqlServerCostSummary.TryPatchPlanningRows(old.Data,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.FactCost),
             observed,out _,token) is not {} projected)return null;
         OwnedSummarySnapshot? snapshot;

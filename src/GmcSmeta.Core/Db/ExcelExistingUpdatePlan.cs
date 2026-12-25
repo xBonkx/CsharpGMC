@@ -245,7 +245,7 @@ public sealed class ExcelExistingUpdatePlan
         }
     }
     internal bool HasReviewedFamily => _reviewedChildAppends.Count!=0 ||
-        Differences.Any(d=>d.ReviewedRetained && d.Source?.ParentOrdinal is not null);
+        Differences.Any(d=>d.ReviewedRetained && (d.Source?.ParentOrdinal is not null || d.Existing?.HasChildren==true));
     private HashSet<int> RequiredParentFamilyReviews(IReadOnlyDictionary<int,int[]>? familyChildren=null)
     {
         familyChildren??=_sourceRows.Where(row=>row.ParentOrdinal is not null).GroupBy(row=>row.ParentOrdinal!.Value)
@@ -257,7 +257,20 @@ public sealed class ExcelExistingUpdatePlan
         // review of a retained subset, never an implicit deletion.
         var subset=Differences.Where(row=>row.Source is {} source && familyChildren.TryGetValue(source.Ordinal,out var children) &&
             row.Existing?.OrdinaryFamilyChildCount is int count && count>children.Length).Select(row=>row.Source!.Ordinal);
-        return repeated.Concat(subset).ToHashSet();
+        // Zero incoming children is also an explicit retained subset, but only
+        // for an already matched physical root in an independent qty-only plan.
+        // No root inference, new source rows, or append becomes authorized here.
+        var allOmitted=Array.Empty<int>();
+        if(!Differences.Any(row=>row is {Source:not null,Existing:null}) &&
+            Differences.Any(row=>row is {Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,SafeForBulk:true,
+                Source:{ParentOrdinal:null},Existing:{ParentId:null,HasChildren:false,HasDependencies:false,HasSignedAct:false,AreaMember:false}}))
+            allOmitted=Differences.Where(row=>row is {Source:{StableId:null,ParentOrdinal:null,ParentName:""} source,
+                    Existing:{HasChildren:true,OrdinaryFamilyChildCount:>0} parent,CanConfirmLegacySource:false} &&
+                !familyChildren.ContainsKey(source.Ordinal) && source.SectionPath==parent.SectionPath &&
+                source.Unit==parent.Unit && source.Name==ExcelSourceIdentity.MatchName(parent.ExtraJson,parent.Name) &&
+                IsRetainableFamilyMember(parent,null,parent.OrdinaryFamilyChildCount!.Value))
+                .Select(row=>row.Source!.Ordinal).ToArray();
+        return repeated.Concat(subset).Concat(allOmitted).ToHashSet();
     }
 
     internal bool HasUnreviewedRequiredFamilyParents => _reviewedQuantityOwner is null && RequiredParentFamilyReviews().Count!=0;
@@ -285,7 +298,7 @@ public sealed class ExcelExistingUpdatePlan
             Differences.Any(d=>d.ReviewedNewChild || d is {Kind:ExcelExistingChangeKind.Added,Source:not null}))return null;
         var mapped=Differences.Where(d=>d.ReviewedRetained && d.Source is not null && d.Existing is not null &&
             (d.Source.ParentOrdinal is not null || d.Existing.HasChildren)).ToArray();
-        if(mapped.Length is <2 or >SqlEstimateIdentityCommand.MaxExcelPreservedRows ||
+        if(mapped.Length is <1 or >SqlEstimateIdentityCommand.MaxExcelPreservedRows ||
             mapped.Any(d=>!IsReviewedMapping(owner,d) || d.Action!=ExcelExistingAction.Skip) ||
             mapped.Select(d=>d.Existing!.Id).Distinct().Count()!=mapped.Length ||
             mapped.Select(d=>d.Source!.Ordinal).Distinct().Count()!=mapped.Length)return null;
@@ -293,6 +306,7 @@ public sealed class ExcelExistingUpdatePlan
         var children=mapped.Where(d=>d.Source!.ParentOrdinal is not null).ToLookup(d=>d.Source!.ParentOrdinal!.Value);
         if(roots.Count==0 || children.Any(group=>!roots.ContainsKey(group.Key)))return null;
         var nativeChildren=_originalRows.Where(row=>row.ParentId.HasValue).ToLookup(row=>row.ParentId!.Value);
+        var sourceParents=_sourceRows.Where(row=>row.ParentOrdinal.HasValue).Select(row=>row.ParentOrdinal!.Value).ToHashSet();
         var mappedIds=mapped.Select(d=>d.Existing!.Id).ToHashSet();
         var differencesByNative=Differences.Where(d=>d.Existing is not null).ToLookup(d=>d.Existing!.Id);
         var omitted=new List<ExcelExistingDbRow>();var allIds=new HashSet<long>(mappedIds);
@@ -302,7 +316,8 @@ public sealed class ExcelExistingUpdatePlan
             var members=children[ordinal].ToArray();
             var actual=nativeChildren[parent.Id].ToArray();
             var matched=members.Select(d=>d.Existing!.Id).ToHashSet();
-            if(members.Length==0 || actual.Length<members.Length || !MatchesRetainedFamilyMember(difference.Source!,parent,null,actual.Length) ||
+            if(actual.Length==0 || members.Length==0 && sourceParents.Contains(ordinal) ||
+                actual.Length<members.Length || !MatchesRetainedFamilyMember(difference.Source!,parent,null,actual.Length) ||
                 actual.Select(row=>row.Id).Distinct().Count()!=actual.Length ||
                 !matched.IsSubsetOf(actual.Select(row=>row.Id)) ||
                 members.Any(child=>!MatchesRetainedFamilyMember(child.Source!,child.Existing!,parent,0,allowReviewedRename:true)) ||
@@ -451,12 +466,17 @@ public sealed class ExcelExistingUpdatePlan
         // against the candidate physical parent, not the comparison's labels.
         var familyChildren=_sourceRows.Where(row=>row.ParentOrdinal is not null)
             .GroupBy(row=>row.ParentOrdinal!.Value).ToDictionary(g=>g.Key,g=>g.Select(row=>row.Ordinal).ToArray());
+        var requiredReviews=RequiredParentFamilyReviews(familyChildren);
+        // Keep the actual source family empty; this is a reviewed root with
+        // native-only children, never a synthesized source child.
+        foreach(var ordinal in requiredReviews)
+            familyChildren.TryAdd(ordinal,Array.Empty<int>());
         var disputedParents=Differences.Where(d=>d.Source is {} child && child.ParentOrdinal is not null &&
                 !ScopedExcelQuantityBatchEvidence.SupportsDifference(d))
             .Select(d=>d.Source!.ParentOrdinal!.Value)
             .Concat(Differences.Where(d=>d.Source is {} root && familyChildren.ContainsKey(root.Ordinal) &&
                 (d.Kind==ExcelExistingChangeKind.Ambiguous || renames.Contains(root.Ordinal)))
-                .Select(d=>d.Source!.Ordinal)).Concat(RequiredParentFamilyReviews(familyChildren)).ToHashSet();
+                .Select(d=>d.Source!.Ordinal)).Concat(requiredReviews).ToHashSet();
         var excludedChildren=disputedParents.SelectMany(parent=>familyChildren[parent]).ToHashSet();
         // Auto comparison is label-based, so its tentative children may
         // belong to another unresolved parent's actual native family.
@@ -509,7 +529,10 @@ public sealed class ExcelExistingUpdatePlan
                     foreach(var parent in MappingCandidatesCore(source.Ordinal,ct,reviewingFamilyOrdinals))
                     {
                         var children=nativeChildren[parent.Id].ToArray();
-                        if(occupied.Contains(parent.Id) || parent.SystemId!=system ||
+                        // An empty source family is offered only for its
+                        // existing exact match, not for another plausible root.
+                        if(covered.Length==0 && (diff.Existing!=parent || children.Length==0) ||
+                            occupied.Contains(parent.Id) || parent.SystemId!=system ||
                             children.Length>=ScopedExcelQuantityBatchEvidence.MaxSelected ||
                             !MatchesRetainedFamilyMember(source,parent,null,children.Length) ||
                             children.Any(child=>occupied.Contains(child.Id) || !IsRetainableFamilyMember(child,parent,0)))continue;
@@ -530,7 +553,7 @@ public sealed class ExcelExistingUpdatePlan
                             if(matching.Length!=1 || !used.Add(matching[0].Id))break;
                             pairs.Add(new(member,matching[0]));
                         }
-                        if(!expands && pairs.Count==children.Length)
+                        if(!expands && (pairs.Count==children.Length || covered.Length==0))
                             families.Add(parent.Id,pairs.AsReadOnly());
                         else
                         {

@@ -52,7 +52,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             (FamilyReview is null ? "" : FamilyReview.AllowsNewChildren ?
                 "\nВыберите существующие SQL ID и отдельно каждую новую комплектующую." :
                 "\nНужно выбрать SQL ID каждой комплектующей отдельно.");
-        internal string FamilyText => Family is null ? "" : "\n"+string.Join("\n",Family.Select(pair=>pair.Existing is {} existing ?
+        internal string FamilyText => Family is null ? "" :
+            Family.Count==0 && Row?.OrdinaryFamilyChildCount is int retainedCount && retainedCount>0 ?
+                $"\nКомплектующих в Excel: 0. Все {retainedCount} существующих комплектующих SQL и родитель останутся без изменений." :
+            "\n"+string.Join("\n",Family.Select(pair=>pair.Existing is {} existing ?
             $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} → SQL ID {existing.Id}: {existing.Name} / {existing.Unit}, объём {existing.Quantity}, цена {existing.Price}" :
             $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} / {pair.Source.Quantity} → добавить новую комплектующую")) +
             (Row?.OrdinaryFamilyChildCount is int count && count>Family.Count ?

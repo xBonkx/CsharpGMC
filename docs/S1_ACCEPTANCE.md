@@ -1336,3 +1336,10 @@
 - 04.5.2 Reviewed explicit child subset with independent quantity only. - [A1625](S1_ACCEPT_A1000.md#s01-accept-a1625)
 - 11.3.4 Stable Summary supplier assignment reuses exact complete work pairs. - [A1626](S1_ACCEPT_A1000.md#s01-accept-a1626)
 - 13.4.4.2/09.7.1/01.6 Leaf stage exact ACK and real warm pos pair diagnostic. - [A1627](S1_ACCEPT_A1000.md#s01-accept-a1627)
+
+- 01.7 True enabled-edge cross-tab diagnostic, no readiness polling. - [A1628](S1_ACCEPT_A1000.md#s01-accept-a1628)
+- 09.7.1/01.3/01.6 Ordinary warm plan A preadmission reuses existing unsigned intent. - [A1629](S1_ACCEPT_A1000.md#s01-accept-a1629)
+- 07.5 Existing metadata buttons - actual routed WPF acceptance. - [A1630](S1_ACCEPT_A1000.md#s01-accept-a1630)
+- 04.5.2 Explicit reviewed parent with zero Excel components and independent qty only. - [A1631](S1_ACCEPT_A1000.md#s01-accept-a1631)
+- 11.3.3/11.3.4 Selected Summary invoice fact readback root packet reuse. - [A1632](S1_ACCEPT_A1000.md#s01-accept-a1632)
+- 13.4.4.2 Existing valid direct leaf stage exact retained graph - live acceptance. - [A1633](S1_ACCEPT_A1000.md#s01-accept-a1633)

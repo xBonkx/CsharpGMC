@@ -254,7 +254,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         ExcelExistingUpdatePlan.ReviewedQuantityFamily family,CancellationToken token)
     {
         var native=family.NativeRows;
-        if(family.Mapped.Count<2 || native.Count is <2 or >MaxExcelPreservedRows || native.Select(row=>row.Id).Distinct().Count()!=native.Count ||
+        if(family.Mapped.Count<1 || native.Count is <2 or >MaxExcelPreservedRows || native.Select(row=>row.Id).Distinct().Count()!=native.Count ||
             family.Mapped.Any(row=>!row.RetainsOrdinaryValues) || family.OmittedChildren.Any(row=>row.ParentId is null))
             throw new SqlWriteDependencyException("Incomplete reviewed Excel family.");
         var locks=tx.IsolationLevel==IsolationLevel.ReadCommitted ? " WITH(ROWLOCK,HOLDLOCK,FORCESEEK)" : "";

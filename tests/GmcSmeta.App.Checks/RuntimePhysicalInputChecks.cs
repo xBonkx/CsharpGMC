@@ -875,6 +875,7 @@ internal static partial class RuntimePhysicalInputChecks
                 state(target=="Materials"?"_scopedMaterialsFinancial":"_scopedSummaryFinancial") is not null,target+" active warm");
             page.UpdateLayout();
             var targetGrid=Grid(target);
+            var warmItems=targetGrid.ItemsSource;
             var targetIds=targetGrid.Items.Cast<object>().Select(PhysicalId).Where(id=>id>0).ToHashSet();
             var warmSummary=state("_costSummaryData") as CostSummaryData;
             var warmMaterials=state("_materialsData") as CostMaterialsData;
@@ -975,31 +976,88 @@ internal static partial class RuntimePhysicalInputChecks
                         Member(burst,"CompanyRows") is HashSet<long> roots&&roots.SetEquals([a])&&queue is ContractCellSaveQueue {Blocked:false};
                     if(!first.FinancialLane||unsafeState())throw new InvalidOperationException("Source reservation not retained; never replay");
                     bool warmRetained=ReferenceEquals(warmBasis,state(target=="Materials"?"_scopedMaterialsFinancial":"_scopedSummaryFinancial"));
-                    var clock=Stopwatch.StartNew();
-                    Radio(target).IsChecked=true;
-                    selectMs=clock.Elapsed.TotalMilliseconds;
-                    selected=warmRetained&&Equals(state("_visibleEstimateMode"),target.ToLowerInvariant())&&Radio(target).IsChecked==true;
+                    var clock=new Stopwatch();
                     bool Active()=>state("_financialRootPassive") is {} lease&&Member(lease,"Active") is true&&state("_financialRootPassiveCover") is null&&
                         ReferenceEquals(state("_scopedCellBurst"),burst);
-                    Program.PumpUntil(()=>Active()||unsafeState()||clock.Elapsed>=TimeSpan.FromSeconds(3),target+" exact joint activation before held native release");
-                    activationMs=clock.Elapsed.TotalMilliseconds;
-                    active=selected&&Active()&&!unsafeState();
-                    sourcePending=burst is not null&&((Member(burst,"Preparation") is Task {IsCompleted:false})||
-                        ((Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().Any(e=>Member(e,"Completion") is Task {IsCompleted:false})==true));
-                    jointA=active&&Row(Grid(target),a) is {} sourceInTarget&&MatchesText(sourceField,Displayed(sourceInTarget,sourceField),first.Input)&&SameMoney(sourceInTarget,expectedA);
-                    if(active&&sourcePending&&jointA&&Row(Grid(target),b) is {} targetRow&&Column(Grid(target),target,"purchase_price") is {} targetColumn)
+                    var outer=(Border)page.FindName(target+"Panel");
+                    bool ActualPending()=>burst is not null&&((Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().ToArray() is [var actual] &&
+                        Convert.ToInt64(Member(actual,"Id"))==a && Equals(Member(actual,"Field"),sourceField) &&
+                        Member(actual,"Completion") is Task {IsCompleted:false});
+                    bool ExactActive()=>Active()&&held&&outer.IsVisible&&outer.IsEnabled&&
+                        ReferenceEquals(state("_scopedQueue"),queue)&&ReferenceEquals(Member(burst!,"Document"),state("_estimate"))&&
+                        ReferenceEquals(Member(burst!,"Cursor"),state("_scopedCursor"))&&
+                        ReferenceEquals(Member(burst!,"FinancialRootBasis"),sourceBasis)&&
+                        state("_financialRootPassive") is {} lease&&Member(lease,"Target") is {} dest&&
+                        ReferenceEquals(Member(dest,"Grid"),targetGrid)&&ReferenceEquals(Member(dest,"Rows"),warmItems)&&
+                        ReferenceEquals(Member(dest,"Panel"),outer)&&ReferenceEquals(Member(dest,"Basis"),warmBasis)&&
+                        ReferenceEquals(targetGrid.ItemsSource,warmItems)&&ActualPending();
+                    void Select()
                     {
-                        if(Gesture(Grid(target),targetRow,targetColumn,second,()=>nextEditorMs=clock.Elapsed.TotalMilliseconds))
+                        Radio(target).IsChecked=true;
+                        selectMs=clock.Elapsed.TotalMilliseconds;
+                        selected=warmRetained&&Equals(state("_visibleEstimateMode"),target.ToLowerInvariant())&&Radio(target).IsChecked==true;
+                    }
+                    void AttemptTarget(CrossActivationPhases? diagnostic=null)
+                    {
+                        long validation=diagnostic is null?0:Stopwatch.GetTimestamp();
+                        active=selected&&Active()&&!unsafeState();
+                        sourcePending=burst is not null&&((Member(burst,"Preparation") is Task {IsCompleted:false})||
+                            ((Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().Any(e=>Member(e,"Completion") is Task {IsCompleted:false})==true));
+                        var grid=Grid(target);
+                        object? sourceInTarget,targetRow;
+                        DataGridColumn? targetColumn;
+                        if(diagnostic is not null)
                         {
-                            retained=ReferenceEquals(burst,state("_scopedCellBurst"))&&ReferenceEquals(queue,state("_scopedQueue"))&&
-                                Member(burst!,"CompanyRows") is HashSet<long> both&&both.SetEquals([a,b])&&
-                                (Member(burst!,"FinancialReservations") as System.Collections.ICollection)?.Count==2&&
-                                ReferenceEquals(Member(burst!,"FinancialRootBasis"),sourceBasis);
-                            second.FinancialLane=retained;
-                            jointB=SameMoney(targetRow,expectedB)&&SameMoney(Row(Grid(target),a),expectedA)&&HeaderCurrent();
-                            second.FinancialMoney=jointB;
-                            precommitGroups=AggregatePaint(target,Grid(target),groups);
+                            // The user targets the already visible warm cells.
+                            // No whole-grid identity search in the measured input
+                            // callback, and no substituted/reopened native owner.
+                            if(!active||!ExactActive()||!ReferenceEquals(grid,targetGrid)||!ReferenceEquals(grid.ItemsSource,warmItems)||
+                                warmPlanColumn is null||!ReferenceEquals(Column(grid,target,"purchase_price"),warmPlanColumn)||
+                                !GridSelectionScope.IsCurrentRow(grid,warmA)||!GridSelectionScope.IsCurrentRow(grid,warmB))
+                            {second.Reason="diagnostic_exact_owner_refused";diagnostic.OracleMs=Stopwatch.GetElapsedTime(validation).TotalMilliseconds;return;}
+                            sourceInTarget=warmA;targetRow=warmB;targetColumn=warmPlanColumn;
                         }
+                        else
+                        {
+                            sourceInTarget=active?Row(grid,a):null;targetRow=null;targetColumn=null;
+                        }
+                        jointA=active&&sourceInTarget is not null&&MatchesText(sourceField,Displayed(sourceInTarget,sourceField),first.Input)&&SameMoney(sourceInTarget,expectedA);
+                        if(diagnostic is not null)
+                        {
+                            if(!ExactActive()||unsafeState()||clock.Elapsed>=TimeSpan.FromSeconds(3))
+                            {second.Reason="diagnostic_input_fence_changed";diagnostic.OracleMs=Stopwatch.GetElapsedTime(validation).TotalMilliseconds;return;}
+                            diagnostic.OracleMs=Stopwatch.GetElapsedTime(validation).TotalMilliseconds;
+                        }
+                        if(active&&sourcePending&&jointA)
+                        {
+                            if(diagnostic is null){targetRow=Row(grid,b);targetColumn=Column(grid,target,"purchase_price");}
+                            if(targetRow is not null&&targetColumn is not null&&
+                                Gesture(grid,targetRow,targetColumn,second,()=>nextEditorMs=clock.Elapsed.TotalMilliseconds,requireVisible:diagnostic is not null))
+                            {
+                                retained=ReferenceEquals(burst,state("_scopedCellBurst"))&&ReferenceEquals(queue,state("_scopedQueue"))&&
+                                    Member(burst!,"CompanyRows") is HashSet<long> both&&both.SetEquals([a,b])&&
+                                    (Member(burst!,"FinancialReservations") as System.Collections.ICollection)?.Count==2&&
+                                    ReferenceEquals(Member(burst!,"FinancialRootBasis"),sourceBasis);
+                                jointB=SameMoney(targetRow,expectedB)&&SameMoney(diagnostic is null?Row(grid,a):warmA,expectedA)&&HeaderCurrent();
+                                second.FinancialMoney=jointB;
+                                precommitGroups=AggregatePaint(target,grid,groups);
+                            }
+                        }
+                    }
+                    if(Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1")
+                    {
+                        using var phases=new CrossActivationPhases(outer,targetGrid,ExactActive,unsafeState,clock,second,burst!);
+                        phases.Run(Select,()=>AttemptTarget(phases));
+                        activationMs=phases.ReadyMs;
+                        if(second.Reason=="not_dispatched")second.Reason=phases.Outcome;
+                        phases.Log(target,second);
+                    }
+                    else
+                    {
+                        clock.Start();Select();
+                        Program.PumpUntil(()=>Active()||unsafeState()||clock.Elapsed>=TimeSpan.FromSeconds(3),target+" exact joint activation before held native release");
+                        activationMs=clock.Elapsed.TotalMilliseconds;
+                        AttemptTarget();
                     }
                     Console.WriteLine($"PHYSICAL_CROSS_ACTIVE target={target} source={a} target_row={b} held_native={held} source_pending={sourcePending} selected={selected} active={active} source_joint={jointA} target_committed={second.Committed} target_joint={jointB} joint_aggregate_count={precommitGroups.Count} large_header_members={originalHeaderMembers?.Length} header_current={HeaderCurrent()} target_reason={second.Reason} retained_fifo={retained} select_ms={selectMs:F1} activation_ms={activationMs:F1} next_editor_ms={nextEditorMs:F1} next_initially_visible={second.InitiallyVisible} next_scroll_ms={second.ScrollMs:F1}");
                 }
@@ -1034,34 +1092,47 @@ internal static partial class RuntimePhysicalInputChecks
         return failed?1:0;
     }
 
-    private static bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample,Action? editorReady=null)
+    private static bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample,Action? editorReady=null,bool requireVisible=false)
     {
+        bool observe=editorReady is not null&&Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
+        long locateStarted=observe?Stopwatch.GetTimestamp():0;
         var cell=editorReady is null?null:ScopedEnterHarness.VisibleCell(grid,row,col);
         if(editorReady is not null)sample.InitiallyVisible=cell is not null;
+        if(cell is null&&requireVisible)
+        {
+            if(observe)sample.LocateEditorMs=Stopwatch.GetElapsedTime(locateStarted).TotalMilliseconds;
+            sample.Reason="warm_cell_not_visible_at_input";
+            return false; // diagnostic must not force layout or scroll to manufacture readiness
+        }
         if(cell is null)
         {
             var scroll=editorReady is null?null:Stopwatch.StartNew();grid.ScrollIntoView(row,col);grid.UpdateLayout();
             if(scroll is not null)sample.ScrollMs=scroll.Elapsed.TotalMilliseconds;
             cell=ScopedEnterHarness.VisibleCell(grid,row,col);
         }
+        if(observe)sample.LocateEditorMs=Stopwatch.GetElapsedTime(locateStarted).TotalMilliseconds;
         if(cell is null){sample.Reason="not_visible";return false;}
         var source=grid.ItemsSource;
         bool Current()=>ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(grid.CurrentCell.Item,row)&&
             ReferenceEquals(grid.CurrentCell.Column,col)&&ReferenceEquals(cell.DataContext,row);
+        long clickStarted=observe?Stopwatch.GetTimestamp():0;
         GridEditingChecks.Click(cell,1);
+        if(observe)sample.ClickMs=Stopwatch.GetElapsedTime(clickStarted).TotalMilliseconds;
         if(!Current()||!cell.IsKeyboardFocusWithin||cell.IsEditing||GridEditInteraction.EditingCellContent(grid) is not null)
         {sample.Reason="single_click_selection_or_focus";Cancel();return false;}
         // Observe actual native entry cancellation only in the requested diagnostic run.
         DataGridBeginningEditEventArgs? entered=null;
         void Capture(object? _,DataGridBeginningEditEventArgs e){if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col))entered=e;}
-        bool observe=editorReady is not null&&Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
         if(observe)grid.BeginningEdit+=Capture;
+        using var buffered=observe?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
+        long symbolStarted=observe?Stopwatch.GetTimestamp():0;
         TextCompositionEventArgs first;
         try{first=GridEditingChecks.TypeAtCell(cell,sample.Input[..1]);}
         finally{if(observe)grid.BeginningEdit-=Capture;}
         var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
         sample.Ready=first.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==sample.Input[..1]&&
             ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col);
+        if(observe)sample.FirstSymbolMs=Stopwatch.GetElapsedTime(symbolStarted).TotalMilliseconds;
         if(!sample.Ready)
         {
             sample.Reason=entered is {Cancel:true}?"native_begin_canceled":"first_symbol_not_ready";
@@ -1081,8 +1152,9 @@ internal static partial class RuntimePhysicalInputChecks
             {sample.CommitEvents++;canceled|=e.Cancel;}
         }
         grid.CellEditEnding+=Observe;
+        long enterStarted=observe?Stopwatch.GetTimestamp():0;
         try{ScopedEnterHarness.Enter(grid);}
-        finally{grid.CellEditEnding-=Observe;}
+        finally{grid.CellEditEnding-=Observe;if(observe)sample.EnterMs=Stopwatch.GetElapsedTime(enterStarted).TotalMilliseconds;}
         sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
             GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),
                 formula is null?sample.Input:NumberText.Parse(sample.Input)!.Value.ToString(CultureInfo.InvariantCulture));

@@ -32,10 +32,13 @@ internal static class RuntimeInputBurstChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
             bool leafStage=Environment.GetEnvironmentVariable("GMC_INPUT_LEAF_STAGE_ONLY")=="1";
+            bool leafSetup=Environment.GetEnvironmentVariable("GMC_INPUT_LEAF_STAGE_FIXTURE_SETUP")=="1";
+            if(leafSetup)RuntimeLeafStageFixtureChecks.RequireSetup(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),document);
             if(leafStage)RuntimeLeafStageReadbackChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),document);
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
             if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.StageRest &&
                 (leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
+            if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
             bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication(); GridEditInteraction.Install();

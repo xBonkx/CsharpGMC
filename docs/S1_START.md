@@ -1,5 +1,7 @@
 # S‑01 · Недоступные штатные команды
 
+**25.12.2026 22:51 - [A1628-A1633](S1_ACCEPT_A1000.md#s01-accept-a1628):** 43->43 open /13. Warm ordinary forward 8/8 actual, reverse RoundRows false prefix blocker; actual shared enabled-edge diagnostics exact functional but next150.5/213.8ms strict50 FAIL; GUID metadata real buttons16/16, eligible leaf stage6/6 with own inverse. All-omitted review and fact SELECT2->1. Next coherent 13.1.5.1 all three actual row raw proof (canonical contract5.35), no partial activation; 09.7.1 reverse exact work/plan proof, 07.5 protected archive Add/Open. No whole transfer.
+
 **25.12.2026 22:32 - [A1622-A1627](S1_ACCEPT_A1000.md#s01-accept-a1622):** 43->43 open /13; focus retry90->0 exact 90/90 native, strict50 FAIL, GUID metadata native16/16, reviewed subset, stable Summary native work pair read1->0, exact Stage leaf ACK proof/test-only blocked five orphan links. Next: actual warm ordinary plan origin unsigned proof before admission; exact enabled-edge timing; all-view raw row evidence; remaining letter Add/Open/live modal. No whole transfer.
 
 **25.12.2026 22:14 - [A1616-A1621](S1_ACCEPT_A1000.md#s01-accept-a1616):** 43->43 open / 13 parents; large Summary 616/280 exact held forward PASS, Materials B-only aggregate PASS, strict50 FAIL; no complete whole step. Next reverse owner diagnostic evidence (no gate relaxation), 09.7.1 actual ShareCostPriceWithEstimate witness, 07.5 metadata buttons, independent linked ACK. 13.1.5.1 raw cents proof remains blocked.

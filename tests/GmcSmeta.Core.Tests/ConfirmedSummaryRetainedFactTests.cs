@@ -62,6 +62,7 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Set(nameof(baseline.Name),SqlWriteValue.From("QA"));Set(nameof(baseline.Unit),SqlWriteValue.From("m"));
         Set(nameof(baseline.CatalogId),SqlWriteValue.From(null));Set(nameof(baseline.Form),SqlWriteValue.From("kp"));
         Set(nameof(baseline.OriginalNote),SqlWriteValue.From(null));
+        Set(nameof(baseline.ContractName),"Contract");Set(nameof(baseline.SystemName),"System");
         return new(baseline,procurement,SqlProcurementField.FactCost,SqlWriteValue.From(value),null);
     }
 
@@ -107,6 +108,49 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(baseline,fields,[Read(id,procurement,10,"A",desired,plan:Math.BitIncrement(5d))],out _));
     }
 
+    [Theory]
+    [InlineData(null,10L)]
+    [InlineData(0d,10L)]
+    [InlineData(2.67500049d,null)]
+    public void ActualFactSelectedPacketRetainsExactSupplierRoleAndOriginalBudget(double? fact,long? supplierId)
+    {
+        var epoch=Guid.NewGuid();var owner=new SqlSectionIdentity(42,9,epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var actual=FactOriginal(1,54,epoch,fact);var name=supplierId.HasValue?"A":null;
+        var expected=new SqlServerCostSummary.SummarySupplierWitness(54,supplierId,"buy",name,2,9,"QA","m","kp",null){NativeInvoiceFact=fact};
+        var names=Enumerable.Range(0,23).Select(i=>"f"+i).ToArray();
+        (CostSummaryRow Row,IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> Witness) Decode(string? source,int admitted=1)
+        {
+            using var reader=ScriptedReader.Of((names,[new object?[]{1L,2L,"QA","m",2d,10d,5d,3d,4d,false,null,
+                fact,name,"sum","","",54L,supplierId,source,9L,"kp",null,admitted}]));
+            Assert.True(reader.Read());
+            var row=SqlServerCostSummary.MapSummaryPosition(reader,supplierIdOrdinal:17);
+            var current=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>();
+            Assert.True(SqlServerCostSummary.CaptureExistingSupplierWitness(reader,row,current,new SqlFeedProjectionBudget()));
+            return (SqlServerCostSummary.FinalizeRow(row).CaptureNativeComponents(NativeSummaryComponents.Empty),current);
+        }
+        var (row,packet)=Decode("buy");var fresh=Assert.Single(packet).Value;
+        bool Exact(SqlServerCostSummary.SummarySupplierWitness actualSupplier,CostSummaryRow selected,SqlProcurementFieldOriginal receiptFact,
+            SqlSectionIdentity? currentOwner=null,SqlFeedProjectionBudget? budget=null)=>
+            SqlServerCostSummary.MatchesSelectedSummaryFactSupplier(expected,actualSupplier,selected,receiptFact,currentOwner??owner,budget??new());
+        var charge=new SqlFeedProjectionBudget();Assert.True(Exact(fresh,row,actual,budget:charge));
+        Assert.Equal(2L*("QA".Length+"m".Length+"Contract".Length+"System".Length+"kp".Length+"buy".Length+(name?.Length??0)),charge.Bytes);
+        Assert.Empty(Decode(null).Witness);Assert.Empty(Decode("buy",0).Witness);
+        Assert.False(Exact(fresh with {Source="drift"},row,actual));
+        Assert.False(Exact(fresh with {SupplierId=20,SupplierName="A"},row,actual));
+        Assert.False(Exact(fresh with {ObjectId=99},row,actual));
+        Assert.False(Exact(fresh with {NativeInvoiceFact=fact is null?0d:Math.BitIncrement(fact.Value)},row,actual));
+        Assert.False(Exact(fresh,row,FactOriginal(1,55,epoch,fact)));
+        Assert.False(Exact(fresh,row,FactOriginal(2,54,epoch,fact)));
+        Assert.False(Exact(fresh,row,FactOriginal(1,54,Guid.NewGuid(),fact)));
+        Assert.False(Exact(fresh,row,actual,owner with {Locked=true}));
+        Assert.False(Exact(fresh,row,actual,owner with {CompanyId=7}));
+        Assert.False(Exact(fresh,row,new(actual.Identity,54,SqlProcurementField.FactCost,actual.Value,null,documentLocked:true)));
+        Assert.False(Exact(fresh,row with {},actual));
+        var exhausted=new SqlFeedProjectionBudget();
+        while(exhausted.Bytes<SqlWriteBinaryCodec.MaxPayloadBytes)
+            exhausted.Charge(Math.Min(SqlWriteBinaryCodec.MaxTextLength,(SqlWriteBinaryCodec.MaxPayloadBytes-exhausted.Bytes)/2));
+        Assert.Throws<SqlWriteDependencyException>(()=>Exact(fresh,row,actual,budget:exhausted));
+    }
     [Fact]
     public void ActualMaterialsFactReceiptUsesSharedSummaryMapperAndRoleRebuildOnPresenceChange()
     {
@@ -115,10 +159,17 @@ public sealed class ConfirmedSummaryRetainedFactTests
         var proof=src.Split("private static AddressedCostReadback? PrepareConfirmedSummaryFactRead(")[1]
             .Split("private static AddressedCostReadback? PrepareConfirmedSummarySupplierRead(")[0];
         foreach(var fragment in new[]{"IsMaterialInvoiceFact:true","ExactSummaryProcurementReceipt","MatchesFact(before",
-            "next.MatchesFact(after","SqlProcurementField.Supplier","SummaryProcurementRowMatches","SqlPositionFeedFields.FactCost",
+            "next.MatchesFact(after","supplierWitnesses:currentSupplier","MatchesSelectedSummaryFactSupplier","SummaryProcurementRowMatches","SqlPositionFeedFields.FactCost",
             "RebuildSummaryProcurementRoles","if(presenceChanged)","CarrySummaryPlanningSales"})
             Assert.Contains(fragment,proof);
         Assert.DoesNotContain("SqlServerCostSummary.Summary(",proof);
+        Assert.DoesNotContain("SqlProcurementFieldOriginal.ReadCurrent",proof);
+        var core=Path.Combine(Directory.GetParent(app)!.FullName,"GmcSmeta.Core","Db");
+        var delta=File.ReadAllText(Path.Combine(core,"SqlServerCostSummary.Delta.cs"));
+        Assert.Contains("supplierWitnesses is not null ? SupplierPositionsSelectSql",delta);
+        Assert.Contains("CaptureExistingSupplierWitness(reader,row,selectedSuppliers,supplierBudget!)",delta);
+        Assert.Contains("selectedSuppliers.Count!=ids.Length",delta);
+        Assert.Contains("materialTemplate.Replace(MaterialSupplierDerivedOwner, \"1=0\"",File.ReadAllText(Path.Combine(core,"SqlPlainPositionRead.cs")));
         Assert.Contains("PrepareConfirmedSummaryFactRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct)",
             File.ReadAllText(Path.Combine(app,"EstimateView.ScopedDiscount.cs")));
         Assert.Contains("summary_scoped_own_fact_sparse",File.ReadAllText(Path.Combine(app,"EstimateView.AddressedPurchaseCostReadback.cs")));

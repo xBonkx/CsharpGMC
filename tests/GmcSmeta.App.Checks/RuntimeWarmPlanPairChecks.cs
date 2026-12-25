@@ -34,8 +34,11 @@ internal static class RuntimeWarmPlanPairChecks
         bool diagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_DIAGNOSTIC")=="1";
         // Separate fresh restore: never replay the already confirmed A on the
         // original PosPair fixture.
+        string expectedDb=diagnostic?"GmcSmetaPilot_Test_Dot_PosPairB_20261225":"GmcSmetaPilot_Test_Dot_PosPairC_20261225";
+        Guid expectedGuid=Guid.Parse(diagnostic?"efc99e8b-2e67-4af6-b2f1-15a6a6fba52c":"40853932-5ef9-4a10-a0d2-5d352e31430f");
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || document!=30072 ||
-            new SqlConnectionStringBuilder(connection).InitialCatalog!="GmcSmetaPilot_Test_Dot_PosPairB_20261225")
+            new SqlConnectionStringBuilder(connection).InitialCatalog!=expectedDb ||
+            !Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var actualGuid) || actualGuid!=expectedGuid)
             throw new InvalidOperationException("Reviewed fresh disposable pos-mode pair fixture required.");
         if(diagnostic&&!StartupTrace.Enabled)
             throw new InvalidOperationException("Diagnostic requires GMC_SMETA_STARTUP_TRACE_DIR.");

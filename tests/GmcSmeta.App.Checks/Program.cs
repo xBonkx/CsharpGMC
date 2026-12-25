@@ -27,6 +27,12 @@ internal static class Program
 #endif
         if (args is ["--seed-guid-letter-metadata-fixture"]) return RuntimeGuidLetterMetadataChecks.Seed();
         if (args is ["--runtime-guid-letter-metadata-check"]) return RuntimeGuidLetterMetadataChecks.Run();
+        if (args is ["--runtime-guid-letter-metadata-ui-check"])
+        {
+            var app=CreateApplication();
+            try{return RuntimeGuidLetterMetadataUiChecks.Run();}
+            finally{app.Shutdown();}
+        }
         if (args is ["--letter-draft-editor-check"])
         {
             var app = CreateApplication();

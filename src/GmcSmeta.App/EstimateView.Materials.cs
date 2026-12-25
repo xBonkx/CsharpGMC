@@ -926,7 +926,8 @@ public partial class EstimateView
             var prepared = PrepareConfirmedMixedNumber("materials",row.PositionId,field,input) ??
                 PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row,
                 unsignedMixedPlan: !row.IsSub && field == "purchase_price" && _scopedCellBurst is { } series && ContainsMaterialComponent(series),
-                firstPlanOrigin: field == "purchase_price" && MaterialsPlanSeriesOriginReady(row) ? _materialsData : null);
+                firstPlanOrigin: field == "purchase_price" &&
+                    (MaterialsPlanSeriesOriginReady(row) || WarmOrdinaryMaterialPlanOriginReady(row)) ? _materialsData : null);
             if (editor.DiscountNote is {} prefix) return SubmitDiscountMaterialNote(prefix,editor,input,prepared);
             if (field=="cost_note" && prepared.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} &&
                 prepared.Intent.Changes is [{ Target: { Entity:SqlWriteEntity.Position, Field:"cost_note" } noteTarget }] &&

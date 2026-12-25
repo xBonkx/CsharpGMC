@@ -197,7 +197,8 @@ public static partial class SqlServerCostSummary
 
     internal static IReadOnlyList<CostSummaryRow> ReadFinancialRootRows(SqlConnection conn, SqlTransaction tx,
         SqlNoteFeedView view, IEnumerable<long> positionIds, CancellationToken token,
-        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null)
+        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null,
+        Dictionary<long,SummarySupplierWitness>? supplierWitnesses=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var ids = ValidateCostRowSelection(view.ContractId, positionIds);
@@ -205,12 +206,16 @@ public static partial class SqlServerCostSummary
             throw new SqlWriteDependencyException("Financial root membership changed.");
         if (clientRows is not null && (!view.FinancialClientAmounts || view.FinancialProcurementsByRow is null || clientRows.Count != 0))
             throw new ArgumentException("Fresh client evidence requires exact client projection.", nameof(clientRows));
+        if(supplierWitnesses is not null && (supplierWitnesses.Count!=0 || clientRows is not null || saleProbe is not null ||
+            view.FinancialProcurementsByRow is not {} procurements || procurements.Count!=ids.Length ||
+            ids.Any(id=>!procurements.TryGetValue(id,out var key) || key<=0)))
+            throw new ArgumentException("Fresh supplier evidence requires exact positive selected procurement roots.",nameof(supplierWitnesses));
         if(saleProbe is not null)
         {
             if(view.FinancialProcurementsByRow is null || clientRows is not null)throw new ArgumentException("Exact selected native sale projection required.");
             saleProbe.Begin(tx,checked((int)view.ContractId));
         }
-        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows, roundClientRows,saleProbe) ??
+        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows, roundClientRows,saleProbe,supplierWitnesses) ??
             throw new SqlWriteDependencyException("Financial row or procurement identity changed.");
     }
 
@@ -220,7 +225,8 @@ public static partial class SqlServerCostSummary
     private static IReadOnlyList<CostSummaryRow>? ReadSelectedCostRowsCore(SqlConnection conn, SqlTransaction? tx,
         long contractId, long[] ids, CancellationToken token,
         IReadOnlyDictionary<long, long>? procurementsByRow = null,
-        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null)
+        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null,
+        Dictionary<long,SummarySupplierWitness>? supplierWitnesses=null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -232,7 +238,7 @@ public static partial class SqlServerCostSummary
             cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
         }
         var selection = "(" + string.Join(",", parameters) + ")";
-        var rootSql = clientRows is not null ? SummaryPositionColumns + ", pr.id, p.work_price, pr.supplier_id" + SummaryPositionFromSql :
+        var rootSql = supplierWitnesses is not null ? SupplierPositionsSelectSql : clientRows is not null ? SummaryPositionColumns + ", pr.id, p.work_price, pr.supplier_id" + SummaryPositionFromSql :
             procurementsByRow is null ? SummaryPositionsSelectSql : saleProbe is not null ?
                 SummaryPositionColumns+", pr.id, pr.supplier_id"+SummaryLiteralSaleNoAreaSql+SummaryPositionFromSql : FinancialPositionsSelectSql;
         cmd.CommandText = rootSql +
@@ -246,6 +252,8 @@ public static partial class SqlServerCostSummary
         // The new scoped Snapshot reader also obeys the existing text budget.
         // Leave the legacy single-row readback's accepted text domain unchanged.
         var budget = tx is null ? null : new SqlFeedProjectionBudget();
+        var selectedSuppliers=supplierWitnesses is null?null:new Dictionary<long,SummarySupplierWitness>(ids.Length);
+        var supplierBudget=selectedSuppliers is null?null:new SqlFeedProjectionBudget();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -261,6 +269,7 @@ public static partial class SqlServerCostSummary
                 supplierIdOrdinal: clientRows is not null ? 18 : procurementsByRow is not null ? 17 : -1);
             PlainProbeExclusions.ObserveCandidate(row,saleProbe);
             if (!expected.Contains(row.Id) || !rows.TryAdd(row.Id, row)) return null;
+            if(selectedSuppliers is not null && !CaptureExistingSupplierWitness(reader,row,selectedSuppliers,supplierBudget!))return null;
             if (procurementsByRow is not null)
             {
                 var hasExpected = procurementsByRow.TryGetValue(row.Id, out var procurementId);
@@ -297,7 +306,35 @@ public static partial class SqlServerCostSummary
         }
         if (reader.NextResult()) return null;
         token.ThrowIfCancellationRequested();
-        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id], componentCosts.For(id), roundClientRows)
+        var result=Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id], componentCosts.For(id), roundClientRows)
             .CaptureNativeComponents(componentCosts.NativeFor(id,token))).ToArray());
+        if(selectedSuppliers is not null)
+        {
+            if(selectedSuppliers.Count!=ids.Length || result.Any(row=>!selectedSuppliers.TryGetValue(row.Id,out var witness) ||
+                !witness.MatchesPublishedRow(row)))return null;
+            foreach(var pair in selectedSuppliers)supplierWitnesses!.Add(pair.Key,pair.Value);
+        }
+        return result;
+    }
+    // A native invoice-fact receipt already proved the reviewed material
+    // supplier eligibility on this same selected physical root and Snapshot:
+    // the fact reader uses the supplier template with the derived branch
+    // removed. Keep that owner/lock/role proof distinct from this packet's
+    // full retained directory+source witness. The former Supplier reader's
+    // exact identity/text budget is still charged across ALL selected roots.
+    internal static bool MatchesSelectedSummaryFactSupplier(SummarySupplierWitness expected,SummarySupplierWitness observed,
+        CostSummaryRow row,SqlProcurementFieldOriginal actual,SqlSectionIdentity owner,SqlFeedProjectionBudget budget)
+    {
+        if(owner is not {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,StageOf:null,AgreementId:null,BaseContractId:null} ||
+            owner.ProtocolEpoch!=actual.ProtocolEpoch || owner.ContractId!=actual.ContractId || owner.ObjectId!=actual.Identity.ObjectId ||
+            !actual.Identity.Form.MatchesNative(owner.Form) || expected!=observed || observed.SupplierId is <=0 ||
+            (observed.SupplierId is null)!=(observed.SupplierName is null) || observed.Source is null ||
+            !SqlWriteValue.From(expected.NativeInvoiceFact).Equals(SqlWriteValue.From(observed.NativeInvoiceFact)) ||
+            !observed.MatchesFact(actual,owner.ProtocolEpoch,owner.ContractId,row.Id) || !observed.MatchesPublishedRow(row))return false;
+        budget.ChargeIdentity(actual.Identity);
+        budget.Charge(observed.Source.Length);
+        if(observed.SupplierName is not null)budget.Charge(observed.SupplierName.Length);
+        if(actual.DocumentLockedBy is not null)budget.Charge(actual.DocumentLockedBy.Length);
+        return true;
     }
 }
