@@ -1421,3 +1421,8 @@
 - 01.3/01.7 shared existing native JSON formula preimage patch. - [A1725](S1_ACCEPT_A1000.md#s01-accept-a1725)
 - 13.2/09.6.1 actual large completed Materials display packet reuse. - [A1726](S1_ACCEPT_A1000.md#s01-accept-a1726)
 - 04.5.2 shared generated system undo range installer and explicit repair. - [A1727](S1_ACCEPT_A1000.md#s01-accept-a1727)
+
+- 01.6 P0 company distinct Summary peer and net-zero own Undo. - [A1732](S1_ACCEPT_A1000.md#s01-accept-a1732)
+- 01.3/01.7 common opening native scope retention. - [A1733](S1_ACCEPT_A1000.md#s01-accept-a1733)
+- 13.2/09.6.1 exact Summary metadata to first Totals. - [A1734](S1_ACCEPT_A1000.md#s01-accept-a1734)
+- 13.4.4.2 linked company full authoritative scalar query exclusion. - [A1735](S1_ACCEPT_A1000.md#s01-accept-a1735)

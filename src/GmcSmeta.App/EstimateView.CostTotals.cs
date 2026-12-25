@@ -250,7 +250,9 @@ public partial class EstimateView
             ? new SqlServerCostTotals.OwnedSummarySource(amounts, rules, summaryPublished, summaryObserved, summaryKinds)
             {
                 HeaderClient=_summaryClientHeader is {} client && client.Nonce==nonce && ReferenceEquals(client.Data,amounts.Data) &&
-                    ReferenceEquals(client.Cursor,summaryPublished) ? (client.Nonce,client.Basis) : null
+                    ReferenceEquals(client.Cursor,summaryPublished) ? (client.Nonce,client.Basis) : null,
+                HeaderDisplay=_summaryTotalsDisplay is {} display && display.Nonce==nonce &&
+                    ReferenceEquals(display.Data,amounts.Data) && ReferenceEquals(display.Cursor,summaryPublished) ? display:null
             } : null;
         _totalsLoading = true;
         _totalsRevision = "";

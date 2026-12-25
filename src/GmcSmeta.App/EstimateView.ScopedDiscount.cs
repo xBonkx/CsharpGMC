@@ -1255,8 +1255,14 @@ public partial class EstimateView
                     // History may not have required a sparse probe. Read its
                     // bounded complete window in this SAME full Snapshot.
                     var historyWindow=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,fullFloor,token:ct);
+                    // The actual parent floor can trail a separately refreshed
+                    // Summary. A historical inverse never borrows its old
+                    // command graph as today's authoritative readback source.
+                    var historyBasis=rootHistory.OwnFinancialWorkHistoryValue(ownRoot.Receipt,literalSession) is not null &&
+                        displayedFinancial is {} retainedParent && ReferenceEquals(retainedParent.Cursor,fullFloor)
+                        ? retainedParent.Original : null;
                     if(ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,historyWindow,
-                        [(rootHistory,ownRoot.Receipt)],literalSession,ct) is {} operations && operations.Contains(ownRoot.Receipt.OperationId))
+                        [(rootHistory,ownRoot.Receipt)],literalSession,ct,retainedWorkHistoryBasis:historyBasis) is {} operations && operations.Contains(ownRoot.Receipt.OperationId))
                     {
                         financialRootHistoryOperation=ownRoot.Receipt.OperationId;
                         StartupTrace.Mark("estimate_scoped_financial_root_history_full_exact");

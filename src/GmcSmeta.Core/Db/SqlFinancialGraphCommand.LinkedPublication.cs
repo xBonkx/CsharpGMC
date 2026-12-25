@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -157,6 +158,17 @@ internal sealed partial class SqlFinancialGraphCommand
             IndependentCompanyQuantities=null,AddressedPurchases=null,ClientStageMoney=null};
     }
 
+    // This predicate is used only after the actual terminal reader has
+    // matched the complete OwnersSql contract rows in the current Snapshot.
+    // The existing independent-company quantity SQL excludes ANY direct
+    // stage_of=@owner, so a present native stage proves an EMPTY result.
+    // It does not admit a linked quantity or replace any other native role.
+    internal static bool VerifiedDirectStageExcludesCompanyQuantities(SqlFinancialGraphOriginal retained,SqlSectionIdentity current) =>
+        IsIndependentCompanyQuantityOwner(current) && retained.Identity==current &&
+        retained.Graph.OwnerId==current.ContractId && retained.Graph.HasOtherContract &&
+        retained.Graph.Cells.Any(p=>p.Key is {Entity:SqlWriteEntity.Contract,Field:"stage_of"} &&
+            p.Key.Id!=current.ContractId && p.Value.MatchesNative(current.ContractId));
+
     internal SqlFinancialGraphOriginal? ReadOwnLinkedRootPublication(SqlConnection conn,SqlTransaction tx,string nonce,
         SqlFinancialGraphOriginal displayed,SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteReceipt own,Guid session,CancellationToken token)
@@ -164,10 +176,14 @@ internal sealed partial class SqlFinancialGraphCommand
         var retained=AdvanceOwnLinkedRootPublication(nonce,displayed,current,floor,page,own,session,
             (graph,ids)=>SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token));
         if(retained is null)return null;
-        // Same independent read routes used by Capture: refresh native
-        // company eligibility and complete addressed purchase witnesses from
-        // this Snapshot, not from stale capability maps or display amounts.
-        retained=retained with {IndependentCompanyQuantities=ReadIndependentCompanyQuantities(conn,tx,current,token:token)};
+        // The freshly verified direct linked stage already proves the exact
+        // exclusion in the independent-company quantity reader. Keep its
+        // empty (not missing) result; every other owner keeps the old reader.
+        bool noCompanyQuantities=VerifiedDirectStageExcludesCompanyQuantities(retained,current);
+        retained=retained with {IndependentCompanyQuantities=noCompanyQuantities?FrozenSet<long>.Empty:
+            ReadIndependentCompanyQuantities(conn,tx,current,token:token)};
+        if(noCompanyQuantities)StartupTrace.Mark("estimate_scoped_full_linked_company_quantity_absence_reused");
+        // Fresh addressed purchase and client-money witnesses remain separate.
         retained=retained with {AddressedPurchases=AddressedPurchase.CaptureAll(conn,tx,retained,token)};
         var clientMoney=LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token);
         if(current.StageOf is not null && clientMoney is null)return null;

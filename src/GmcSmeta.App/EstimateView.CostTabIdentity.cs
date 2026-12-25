@@ -423,7 +423,11 @@ public partial class EstimateView
         var original=MixedRootNumber(mode,target.Id,target.Field);
         if(owner?.Offered is {} offered && offered.Inputs.Count==prior.Inputs.Count+1 &&
             offered.Inputs[^1].MatchesPendingLiteral(source,next,target.Id,original))return true;
-        if(IndependentRootInput(source,mode,next,target.Id,target.Field,original) is not {} input || prior.Append(input) is not {} appended)return false;
+        if(IndependentRootInput(source,mode,next,target.Id,target.Field,original) is not {} input)return false;
+        RootInput.Prefix? appended;
+        using(GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_suffix_scope_fold"))
+            appended=prior.Append(input);
+        if(appended is null)return false;
         // Only immutable speculative native proof. The actual slot and current
         // status are rechecked when it is accepted (or discarded on mismatch).
         if(owner is not null)owner.Offered=input.MatchesPendingLiteral(source,next,target.Id,original)?appended:null;

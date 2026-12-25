@@ -14,6 +14,7 @@ public partial class EstimateView
     private int _summaryFeedVisit;
     private TagRules? _scopedSummaryTotalsRules;
     private (CostSummaryData Data,SqlWriteFeedCursor Cursor,string Nonce,GmcSmeta.Core.Domain.Totals.ClientBasis Basis)? _summaryClientHeader;
+    private SqlServerCostTotals.OwnedSummaryDisplay? _summaryTotalsDisplay;
     private IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? _scopedSummaryPlans;
     private ScopedFinancialBasis? _scopedSummaryNumberedPlan;
     private (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? _summaryOrdinarySales;
@@ -34,6 +35,7 @@ public partial class EstimateView
     {
         internal CostSummaryAmounts.Snapshot? BorrowedAmounts { get; init; }
         internal GmcSmeta.Core.Domain.Totals.ClientBasis? ClientBasis { get; init; }
+        internal SqlServerCostTotals.DisplayMetadata? TotalsMetadata { get; init; }
         internal long MinimumValidVersion { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
         internal (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? OrdinarySales { get; init; }
@@ -64,11 +66,15 @@ public partial class EstimateView
         var clientCapture=source is null && !locked && !cursor.IsPartial && !checkpoint.HistoryLost &&
             enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) && enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) &&
             enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ? new GmcSmeta.Core.Domain.Totals.ClientCapture(requireNative:true) : null;
+        // Replace the existing native header result set with its canonical
+        // Totals metadata+terms equivalent. No second SELECT or client fold.
+        var totalsMetadata=source is null && ordinaryHint && !locked && !cursor.IsPartial && !checkpoint.HistoryLost
+            ? new SqlServerCostTotals.DisplayMetadataCapture() : null;
         var summary = source?.Data ?? SqlServerCostSummary.Summary(conn, contract, out document, out rules, token,
             transaction: tx, rehearsalSchema: 32, supplierWitnesses: capture,
             includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
             includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
-            openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture,
+            openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture,totalsMetadata:totalsMetadata,
             openingSales:!locked && !cursor.IsPartial && !checkpoint.HistoryLost && plainProbe is not null
                 ? SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor,ordinaryHint):null);
         if (document is null || document.Id != contract || rules is null)
@@ -196,11 +202,19 @@ public partial class EstimateView
         // This is a new, complete graph and native operand set; expired
         // *previous* history cannot disable its own fresh ordinary writer.
         financial = WithFinancialRootSeries(financial, plans, token);
+        // Native ordinary identity (not only the UI hint) and same completed
+        // financial owner are mandatory for the first Totals display loan.
+        var displayMetadata=totalsMetadata?.Value is {Locked:false,StageOf:null,FromStages:false,Form:"" or "kp"} metadata &&
+            financial is {Original.Identity:{Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,AnnexNumber:""} identity} &&
+            ReferenceEquals(financial.Cursor,cursor) && identity.ContractId==contract && identity.ProtocolEpoch==cursor.ProtocolEpoch &&
+            financial.Original.Graph is {HasOtherContract:false,HasLinkedWarmTerms:false} ? metadata:null;
+        if(displayMetadata is not null)StartupTrace.Mark("summary_open_totals_metadata_captured");
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             BorrowedAmounts = borrowedAmounts,
             ClientBasis=clientCapture?.Basis,
+            TotalsMetadata=displayMetadata,
             Financial = financial,
             // Same native first-frame proof, not another late graph pair
             // and not the former cursor's cached DTO on a different cut.
@@ -412,6 +426,9 @@ public partial class EstimateView
         _summaryClientHeader=owned is {HistoryLost:false,ClientBasis:{} exact} && cursor is not null && _scopedReadNonce is {} nonce &&
             ReferenceEquals(owned.Data,_costSummaryData) && ReferenceEquals(exact.Document,owned.Data.DocumentTotals)
             ? (owned.Data,cursor,nonce,exact) : null;
+        _summaryTotalsDisplay=owned is {HistoryLost:false,TotalsMetadata:{} metadata} && cursor is {IsPartial:false} &&
+            _scopedReadNonce is {} displayNonce && ReferenceEquals(owned.Data,_costSummaryData)
+            ? new(owned.Data,cursor,displayNonce,metadata):null;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryFinancial = owned?.Financial;
         _summaryOrdinarySales = owned is not null && ReferenceEquals(owned.Data,_costSummaryData) && owned.OrdinarySales is {} raw && raw.Nonce==_scopedReadNonce ? raw : null;
@@ -510,6 +527,7 @@ public partial class EstimateView
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryTotalsRules = null;
         _summaryClientHeader=null;
+        _summaryTotalsDisplay=null;
         _scopedSummaryNumbers = null;
         _scopedSummaryNumberedPlan = null;
         _scopedSummaryPlans = null;

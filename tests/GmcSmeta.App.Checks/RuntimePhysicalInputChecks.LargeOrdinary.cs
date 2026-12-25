@@ -17,10 +17,10 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     private sealed record LargeOrdinaryFixture(string Database,Guid Guid,string Deployment,Guid Epoch);
-    private static readonly LargeOrdinaryFixture LargeDiagnostic=new("GmcSmetaPilot_Test_Dot_LargeInput10_20261226",
-        Guid.Parse("0187e619-a349-48ec-96a6-b83a788be05a"),"8fa3adbc0c144c989da9aeef9dcfe1d8",Guid.Parse("3c94dda9-05f4-4438-86f8-94de55bfdb1a"));
-    private static readonly LargeOrdinaryFixture LargeClean=new("GmcSmetaPilot_Test_Dot_LargeInput11_20261226",
-        Guid.Parse("2c22056b-90d8-4bf6-954a-1d8c0dede188"),"534d5a4ea69d43de83267348813f34f3",Guid.Parse("876327cd-937e-43cb-a7a4-982d4f72a46d"));
+    private static readonly LargeOrdinaryFixture LargeDiagnostic=new("GmcSmetaPilot_Test_Dot_LargeInput12_20261226",
+        Guid.Parse("b64cc707-6ee2-4c5a-816c-1424ca76d180"),"462647f4ff44446eaf0bc2de03792045",Guid.Parse("e2b7e0a3-e319-4553-9d57-6317c8cc75e9"));
+    private static readonly LargeOrdinaryFixture LargeClean=new("GmcSmetaPilot_Test_Dot_LargeInput13_20261226",
+        Guid.Parse("d84ae60a-356f-43c1-83e8-ee31fcde9bd1"),"80611734b70040ac9955dd801870d384",Guid.Parse("b56e985c-1602-42b3-8cac-171d2af05a30"));
     private const int LargeOrdinaryDocument=30072,LargeOrdinaryRoots=2547;
     private static bool LargeDiagnosticRun=>Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1" ||
         Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
@@ -122,7 +122,9 @@ internal static partial class RuntimePhysicalInputChecks
             return new Sample(slot){Input=InputFor(slot,before[(slot.Id,slot.Field)],"large"),NativeBefore=before[(slot.Id,slot.Field)]};
         }).ToList();
         var immediate=new List<LargeMoneyFrame>();var beforeNext=new List<LargeMoneyFrame>();
-        var labelDeltas=new List<LabelDelta>();int exactSparse=0,exactNativePrefix=0,exactBeforeProof=0;bool exactNativePrefixAll=false;
+        var labelDeltas=new List<LabelDelta>();int exactSparse=0,exactNativePrefix=0,exactBeforeProof=0,exactOpeningScope=0;
+        int firstScopeRequests=0,firstDuplicateScopeEntries=-1,suffixScopeEntries=-1,expectedSuffixScopeEntries=-1;
+        bool exactNativePrefixAll=false;
         var admitted=new List<SqlWritePreparedCommand>();object? burst=null,queue=null;long previousEnter=0;
         bool lane=true,heldMoney=false;int exactRows=0,exactImmediateGroups=0,exactNextGroups=0;
         double localMoneyMs=double.NaN;
@@ -213,7 +215,11 @@ internal static partial class RuntimePhysicalInputChecks
                         ReferenceEquals(Member(nativeProof,"Parent"),cells) && ReferenceEquals(Member(nativeProof,"Local"),cells) &&
                         Member(nativeProof,"Prefix") is SqlEstimateIdentityCommand.IndependentRootInput.Prefix prefix &&
                         prefix.Inputs.Count==i+1 && prefix.Inputs[^1].MatchesPendingLiteral(identity!,command,sample.Slot.Id,numbers[(sample.Slot.Id,sample.Slot.Field)]))
+                    {
                         exactNativePrefix++;
+                        if(ReferenceEquals(prefix.OpeningScope,admitted[0].DomainScope))exactOpeningScope++;
+                        if(i==0){firstScopeRequests=command.DomainScope.Requests.Count;firstDuplicateScopeEntries=prefix.AdditionalScopeCount;}
+                    }
                     if(diagnostic && State("_cellMoneyEdits") is IReadOnlyList<EstimateEditPreview.Edit> moneyEdits && moneyEdits.Count==i+1 &&
                         moneyEdits[^1] is {PreparedNumber:{} native} acceptedEdit && acceptedEdit.HasCurrentPreparedBefore(owner,row.Source) &&
                         command.Intent.Changes.Any(c=>ReferenceEquals(c,native.Change)) && command.Intent.Changes.Any(c=>ReferenceEquals(c,native.Formula)))
@@ -225,8 +231,18 @@ internal static partial class RuntimePhysicalInputChecks
                 if(diagnostic && burst is not null && Member(burst,"PendingRootProof") is {} finalProof &&
                     Member(finalProof,"Prefix") is SqlEstimateIdentityCommand.IndependentRootInput.Prefix finalPrefix &&
                     finalPrefix.Inputs.Count==admitted.Count && admitted.Count==samples.Count)
+                {
                     exactNativePrefixAll=finalPrefix.Inputs.Zip(samples).Select((pair,i)=>pair.First.MatchesPendingLiteral(identity!,admitted[i],
                         pair.Second.Slot.Id,numbers[(pair.Second.Slot.Id,pair.Second.Slot.Field)])).All(v=>v);
+                    // Diagnostic oracle only after timed gestures: count actual
+                    // independent suffix resources excluding the exact retained opening
+                    // scope and common membership fence, never a production shadow fold.
+                    var firstKeys=admitted[0].DomainScope.Requests.Select(r=>r.Key).ToHashSet();
+                    var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,identity!.Owner.ContractId,SqlWriteScopeRole.Membership);
+                    suffixScopeEntries=finalPrefix.AdditionalScopeCount;
+                    expectedSuffixScopeEntries=admitted.Skip(1).SelectMany(c=>c.DomainScope.Requests).Select(r=>r.Key)
+                        .Where(key=>key!=membership&&!firstKeys.Contains(key)).Distinct().Count();
+                }
                 // Oracle calculation is intentionally AFTER the last timed
                 // gesture, before releasing the real native lock. It cannot
                 // artificially warm the production first-submit calculation.
@@ -262,7 +278,7 @@ internal static partial class RuntimePhysicalInputChecks
         if(diagnostic)
         {
             foreach(var sample in samples)DispatcherWaitPhases.Log("Estimate",sample);
-            Console.WriteLine($"LARGE_ORDINARY_DIAGNOSTIC sparse_exact_same_owner_prefix={exactSparse}/{samples.Count} caption_changes={labelDeltas.Sum(x=>x.Caption)} compact_changes={labelDeltas.Sum(x=>x.Compact)} source_changes={labelDeltas.Sum(x=>x.SourceCheck)} max_caption={labelDeltas.Select(x=>x.Caption).DefaultIfEmpty().Max()} max_compact={labelDeltas.Select(x=>x.Compact).DefaultIfEmpty().Max()} max_source={labelDeltas.Select(x=>x.SourceCheck).DefaultIfEmpty().Max()} single_final_label_frames={labelDeltas.Count(x=>x.Single)}/{samples.Count} native_exact_prefix={exactNativePrefix}/{samples.Count} native_exact_ordered_prefix={exactNativePrefixAll} native_captures={captures} native_single_capture_frames={samples.Count(x=>NativeCaptures(x)==1)}/{samples.Count} native_before_exact_proof={exactBeforeProof}/{samples.Count} native_before_capture={beforeCaptures} native_before_sparse_match={beforeMatches} native_single_formula_patch={patches} native_single_patch_frames={samples.Count(x=>NativePatches(x)==1)}/{samples.Count}");
+            Console.WriteLine($"LARGE_ORDINARY_DIAGNOSTIC sparse_exact_same_owner_prefix={exactSparse}/{samples.Count} caption_changes={labelDeltas.Sum(x=>x.Caption)} compact_changes={labelDeltas.Sum(x=>x.Compact)} source_changes={labelDeltas.Sum(x=>x.SourceCheck)} max_caption={labelDeltas.Select(x=>x.Caption).DefaultIfEmpty().Max()} max_compact={labelDeltas.Select(x=>x.Compact).DefaultIfEmpty().Max()} max_source={labelDeltas.Select(x=>x.SourceCheck).DefaultIfEmpty().Max()} single_final_label_frames={labelDeltas.Count(x=>x.Single)}/{samples.Count} native_exact_prefix={exactNativePrefix}/{samples.Count} native_exact_ordered_prefix={exactNativePrefixAll} native_captures={captures} native_single_capture_frames={samples.Count(x=>NativeCaptures(x)==1)}/{samples.Count} native_before_exact_proof={exactBeforeProof}/{samples.Count} native_before_capture={beforeCaptures} native_before_sparse_match={beforeMatches} native_single_formula_patch={patches} native_single_patch_frames={samples.Count(x=>NativePatches(x)==1)}/{samples.Count} opening_scope_exact_ref={exactOpeningScope}/{samples.Count} opening_scope_requests={firstScopeRequests} opening_scope_duplicate_entries={firstDuplicateScopeEntries} suffix_scope_entries={suffixScopeEntries} suffix_scope_expected={expectedSuffixScopeEntries} first_scope_fold_ms={samples[0].EditorPhases?.GetValueOrDefault("independent_root_first_scope_fold").Ms:F2} second_scope_fold_ms={samples[1].EditorPhases?.GetValueOrDefault("independent_root_suffix_scope_fold").Ms:F2}");
         }
         if(!lane||admitted.Count!=NumericQuota)return Fail($"only {admitted.Count}/{NumericQuota} exact pre-ACK FIFO, no replay");
         Program.PumpUntil(()=>Idle()||Unsafe(),"large ordinary terminal readback");
@@ -294,12 +310,13 @@ internal static partial class RuntimePhysicalInputChecks
         var visible=samples.Skip(1).Where(s=>s.InitiallyVisible).Select(s=>s.NextMs).Order().ToArray();
         static double P95(double[] a)=>a.Length==0?double.NaN:a[(int)Math.Ceiling(a.Length*.95)-1];
         bool strict=samples.All(s=>s.Fast)&&visible.Length>0;
-        Console.WriteLine($"LARGE_ORDINARY_RESULT diagnostic={diagnostic} roots={LargeOrdinaryRoots} input={samples.Count} held_native=True exact_fifo={admitted.Count} own_receipts={own} row_amount_immediate={exactRows} group_total_immediate={exactImmediateGroups} group_total_before_next={exactNextGroups} final_group_total_pre_ack={heldMoney} local_money_after_timed_ms={localMoneyMs:F1} undo_restored={restored} journal={inverseJournal.Count} first_visible={samples[0].InitiallyVisible} first_enter_ms={samples[0].EnterMs:F1} enter_max_ms={enters[^1]:F1} enter_p95_ms={P95(enters):F1} all_next_max_ms={next[^1]:F1} all_next_p95_ms={P95(next):F1} visible_next_count={visible.Length} visible_next_max_ms={(visible.Length==0?double.NaN:visible[^1]):F1} visible_next_p95_ms={P95(visible):F1} scroll_count={samples.Count(s=>s.ScrollMs>0)} strict={strict} budget_ms={Budget}");
+        Console.WriteLine($"LARGE_ORDINARY_RESULT diagnostic={diagnostic} roots={LargeOrdinaryRoots} input={samples.Count} held_native=True exact_fifo={admitted.Count} own_receipts={own} row_amount_immediate={exactRows} group_total_immediate={exactImmediateGroups} group_total_before_next={exactNextGroups} final_group_total_pre_ack={heldMoney} local_money_after_timed_ms={localMoneyMs:F1} undo_restored={restored} journal={inverseJournal.Count} first_visible={samples[0].InitiallyVisible} first_enter_ms={samples[0].EnterMs:F1} second_enter_ms={samples[1].EnterMs:F1} first_next_ms={samples[1].NextMs:F1} enter_max_ms={enters[^1]:F1} enter_p95_ms={P95(enters):F1} all_next_max_ms={next[^1]:F1} all_next_p95_ms={P95(next):F1} visible_next_count={visible.Length} visible_next_max_ms={(visible.Length==0?double.NaN:visible[^1]):F1} visible_next_p95_ms={P95(visible):F1} scroll_count={samples.Count(s=>s.ScrollMs>0)} strict={strict} budget_ms={Budget}");
         return strict&&exactRows==NumericQuota&&heldMoney&&restored&&samples[0].InitiallyVisible&&
             (!diagnostic||exactSparse==NumericQuota&&labelDeltas.Count==NumericQuota&&labelDeltas.All(x=>x.Single)&&
                 exactNativePrefix==NumericQuota&&exactNativePrefixAll&&captures==NumericQuota&&samples.All(x=>NativeCaptures(x)==1)&&
                 exactBeforeProof==NumericQuota&&beforeCaptures==NumericQuota&&beforeMatches==NumericQuota&&
-                samples.All(x=>BeforeCaptures(x)==1&&BeforeMatches(x)==1)&&patches==NumericQuota&&samples.All(x=>NativePatches(x)==1))?0:1;
+                samples.All(x=>BeforeCaptures(x)==1&&BeforeMatches(x)==1)&&patches==NumericQuota&&samples.All(x=>NativePatches(x)==1)&&
+                exactOpeningScope==NumericQuota&&firstScopeRequests>0&&firstDuplicateScopeEntries==0&&suffixScopeEntries>=0&&suffixScopeEntries==expectedSuffixScopeEntries)?0:1;
 
         Dictionary<Guid,(Guid Session,byte Outcome)> Journal()
         {

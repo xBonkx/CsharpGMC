@@ -98,22 +98,38 @@ internal sealed partial class SqlEstimateIdentityCommand
         // observes every actual queue slot and its live completion separately.
         internal sealed class Prefix
         {
-            private readonly ImmutableHashSet<long> positions;
-            private readonly ImmutableHashSet<Guid> operations;
-            private readonly ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode> footprint;
+            // DomainScope is already canonical, normalized and read-only.
+            // Keep the first actual native scope; the immutable suffix stores
+            // only new keys, never a duplicate dictionary of that first scope.
+            internal SqlWriteScopePlan? OpeningScope {get;}
+            private readonly SqlWriteScopeKey? membership;
+            private readonly ImmutableHashSet<long>? positions;
+            private readonly ImmutableHashSet<Guid>? operations;
+            private readonly ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode>? footprint;
+            internal int AdditionalScopeCount=>footprint?.Count??0;
             internal ImmutableList<IndependentRootInput> Inputs {get;}
-            private Prefix(ImmutableList<IndependentRootInput> inputs,ImmutableHashSet<long> positions,
-                ImmutableHashSet<Guid> operations,ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode> footprint) =>
-                (Inputs,this.positions,this.operations,this.footprint)=(inputs,positions,operations,footprint);
-            internal static Prefix Empty {get;}=new(ImmutableList<IndependentRootInput>.Empty,ImmutableHashSet<long>.Empty,
-                ImmutableHashSet<Guid>.Empty,ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode>.Empty);
+            private Prefix(ImmutableList<IndependentRootInput> inputs,SqlWriteScopePlan? openingScope,SqlWriteScopeKey? membership,
+                ImmutableHashSet<long>? positions,ImmutableHashSet<Guid>? operations,ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode>? footprint) =>
+                (Inputs,OpeningScope,this.membership,this.positions,this.operations,this.footprint)=(inputs,openingScope,membership,positions,operations,footprint);
+            internal static Prefix Empty {get;}=new(ImmutableList<IndependentRootInput>.Empty,null,null,null,null,null);
 
             internal Prefix? Append(IndependentRootInput input)
             {
-                if(Inputs.Count>=SqlWriteQueueMode.MaxPendingCommands || positions.Contains(input.Position) ||
-                    operations.Contains(input.Command.Intent.OperationId) || Inputs.Count!=0 &&
-                    (!ReferenceEquals(Inputs[0].source,input.source) || Inputs[0].Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId))return null;
-                var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,input.source.Owner.ContractId,SqlWriteScopeRole.Membership);
+                if(Inputs.Count>=SqlWriteQueueMode.MaxPendingCommands)return null;
+                if(Inputs.Count==0)
+                {
+                    var firstMembership=new SqlWriteScopeKey(SqlWriteEntity.Contract,input.source.Owner.ContractId,SqlWriteScopeRole.Membership);
+                    // A singleton cannot conflict with itself: its actual scope
+                    // constructor already canonicalized every resource/mode.
+                    // Still enforce the exact ordinary FIFO membership exception.
+                    var scope=input.Command.DomainScope;
+                    if(scope.TryGetMode(firstMembership,out var mode) && mode==SqlWriteLockMode.Exclusive && !input.IsIdentity)return null;
+                    return new(Inputs.Add(input),scope,firstMembership,null,null,null);
+                }
+                var first=Inputs[0];
+                if(!ReferenceEquals(first.source,input.source) || first.Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId ||
+                    first.Position==input.Position || first.Command.Intent.OperationId==input.Command.Intent.OperationId ||
+                    positions?.Contains(input.Position)==true || operations?.Contains(input.Command.Intent.OperationId)==true)return null;
                 var next=footprint;
                 foreach(var request in input.Command.DomainScope.Requests)
                 {
@@ -124,13 +140,14 @@ internal sealed partial class SqlEstimateIdentityCommand
                         if(request.Mode==SqlWriteLockMode.Exclusive && !input.IsIdentity)return null;
                         continue;
                     }
-                    if(next.TryGetValue(request.Key,out var prior))
+                    if(OpeningScope!.TryGetMode(request.Key,out var prior) || next is not null && next.TryGetValue(request.Key,out prior))
                     {
                         if(request.Mode==SqlWriteLockMode.Exclusive || prior==SqlWriteLockMode.Exclusive)return null;
                     }
-                    else next=next.Add(request.Key,request.Mode);
+                    else next=(next??ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode>.Empty).Add(request.Key,request.Mode);
                 }
-                return new(Inputs.Add(input),positions.Add(input.Position),operations.Add(input.Command.Intent.OperationId),next);
+                return new(Inputs.Add(input),OpeningScope,membership,(positions??ImmutableHashSet<long>.Empty).Add(input.Position),
+                    (operations??ImmutableHashSet<Guid>.Empty).Add(input.Command.Intent.OperationId),next);
             }
 
             internal static Prefix? Capture(IReadOnlyList<IndependentRootInput> inputs)

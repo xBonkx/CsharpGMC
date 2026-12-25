@@ -34,6 +34,31 @@ public sealed class IndependentRootPrefixTests
         }
         Input Capture(SqlScopedNumericCell cell,SqlWritePreparedCommand command,SqlEstimateIdentityOriginal? tree=null)=>
             Assert.IsType<Input>(Input.Capture(tree??source,command,cell.PositionId,cell));
+        // Pure differential oracle for the old complete immutable-map fold.
+        // Unlike production it deliberately reconstructs every earlier scope.
+        var membershipKey=new SqlWriteScopeKey(SqlWriteEntity.Contract,owner.ContractId,SqlWriteScopeRole.Membership);
+        bool OldScope(IReadOnlyList<Input> inputs)
+        {
+            if(inputs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands)return false;
+            var positions=new HashSet<long>();var operations=new HashSet<Guid>();
+            var footprint=new Dictionary<SqlWriteScopeKey,SqlWriteLockMode>();
+            foreach(var input in inputs)
+            {
+                if(input.Command.Intent.ClientSessionId!=inputs[0].Command.Intent.ClientSessionId || !positions.Add(input.Position) ||
+                    !operations.Add(input.Command.Intent.OperationId))return false;
+                foreach(var request in input.Command.DomainScope.Requests)
+                {
+                    if(request.Key==membershipKey)
+                    {
+                        if(request.Mode==SqlWriteLockMode.Exclusive && !input.IsIdentity)return false;
+                        continue;
+                    }
+                    if(!footprint.TryAdd(request.Key,request.Mode) && (request.Mode==SqlWriteLockMode.Exclusive ||
+                        footprint[request.Key]==SqlWriteLockMode.Exclusive))return false;
+                }
+            }
+            return true;
+        }
         var prefix=Input.Prefix.Empty;
         var all=new List<Input>();
         for(int i=1;i<=30;i++)
@@ -47,7 +72,12 @@ public sealed class IndependentRootPrefixTests
             Assert.False(input.MatchesPendingLiteral(source,command,i+1,cell));
             var prior=prefix;all.Add(input);prefix=Assert.IsType<Input.Prefix>(prefix.Append(input));
             Assert.Equal(i-1,prior.Inputs.Count);Assert.Equal(all,prefix.Inputs);
-            Assert.True(Input.FormsIndependentSeries(prefix.Inputs));
+            Assert.Same(all[0].Command.DomainScope,prefix.OpeningScope);
+            var openingKeys=all[0].Command.DomainScope.Requests.Select(r=>r.Key).ToHashSet();
+            Assert.Equal(all.Skip(1).SelectMany(a=>a.Command.DomainScope.Requests).Select(r=>r.Key)
+                .Where(k=>k!=membershipKey&&!openingKeys.Contains(k)).Distinct().Count(),prefix.AdditionalScopeCount);
+            if(i==1)Assert.Equal(0,prefix.AdditionalScopeCount);
+            Assert.True(OldScope(all));Assert.True(Input.FormsIndependentSeries(prefix.Inputs));
             Assert.Null(prefix.Append(input)); // even exact repeated command/root is not independent
             Assert.False(input.Confirmed(new(SqlWriteExecutionState.Unconfirmed),session));
         }
@@ -63,6 +93,30 @@ public sealed class IndependentRootPrefixTests
         var fenced=new SqlWritePreparedCommand(nextCommand.Intent,nextCommand.Adapter,
             new SqlWriteScopePlan(nextCommand.DomainScope.Requests.Append(membership)),nextCommand.ExecutionScope,nextCommand.FixtureNonce);
         Assert.Null(prefix.Append(Capture(next,fenced)));
+        Assert.Null(Input.Prefix.Empty.Append(Capture(next,fenced))); // first fence is never deferred
+        Assert.False(OldScope([Capture(next,fenced)]));
+        Input ScopedTail(SqlWriteScopeRequest request)=>Capture(next,new SqlWritePreparedCommand(nextCommand.Intent,nextCommand.Adapter,
+            new SqlWriteScopePlan(nextCommand.DomainScope.Requests.Append(request)),nextCommand.ExecutionScope,nextCommand.FixtureNonce));
+        var firstShared=all[0].Command.DomainScope.Requests.First(r=>r.Mode==SqlWriteLockMode.Shared&&r.Key!=membershipKey);
+        var firstExclusive=all[0].Command.DomainScope.Requests.First(r=>r.Mode==SqlWriteLockMode.Exclusive&&r.Key!=membershipKey);
+        var firstKeys=all[0].Command.DomainScope.Requests.Select(r=>r.Key).ToHashSet();
+        var suffixExclusive=all[1].Command.DomainScope.Requests.First(r=>r.Mode==SqlWriteLockMode.Exclusive&&!firstKeys.Contains(r.Key));
+        var suffixShared=all[1].Command.DomainScope.Requests.First(r=>r.Mode==SqlWriteLockMode.Shared&&!firstKeys.Contains(r.Key)&&r.Key!=membershipKey);
+        foreach(var request in new[]{firstShared with {Mode=SqlWriteLockMode.Exclusive},firstExclusive with {Mode=SqlWriteLockMode.Shared},
+            suffixExclusive with {Mode=SqlWriteLockMode.Shared},suffixShared with {Mode=SqlWriteLockMode.Exclusive}})
+        {
+            var collision=ScopedTail(request);
+            Assert.False(OldScope([..all,collision]));Assert.Null(prefix.Append(collision));
+        }
+        var sharedTail=ScopedTail(firstShared);Assert.True(OldScope([..all,sharedTail]));
+        Assert.NotNull(prefix.Append(sharedTail));
+        // The authorized identity membership exception is unchanged even on
+        // the first scope. Its real normalized scope remains authoritative.
+        var text=SqlEstimateIdentityCommand.Create(source,"name",[32],"B",Guid.NewGuid(),session);
+        var textInput=Assert.IsType<Input>(Input.Capture(source,SqlWriteExecutor.Prepare(text.Intent,text),32));
+        var textFirst=Assert.IsType<Input.Prefix>(Input.Prefix.Empty.Append(textInput));
+        Assert.Same(textInput.Command.DomainScope,textFirst.OpeningScope);Assert.Equal(0,textFirst.AdditionalScopeCount);
+        Assert.Equal(OldScope([textInput,tail]),textFirst.Append(tail) is not null);
         var formula=Native(32);var formulaCommand=Prepare(formula,text:"=4+5");
         Assert.False(Capture(formula,formulaCommand).MatchesPendingLiteral(source,formulaCommand,32,formula));
         Assert.Equal(30,prefix.Inputs.Count); // discarded offered tails never mutate accepted proof

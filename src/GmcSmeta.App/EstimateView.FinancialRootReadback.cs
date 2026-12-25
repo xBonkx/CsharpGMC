@@ -82,7 +82,7 @@ public partial class EstimateView
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
         Guid session,CancellationToken token,SqlFinancialGraphOriginal? forwardBasis=null,
         IReadOnlyList<SqlWriteReceipt>? verifiedWindow=null,IReadOnlySet<long>? noteRoots=null,
-        IReadOnlyList<SqlWriteReceipt>? materialNotes=null)
+        IReadOnlyList<SqlWriteReceipt>? materialNotes=null,SqlFinancialGraphOriginal? retainedWorkHistoryBasis=null)
     {
         var receiptWindow=verifiedWindow??writes.Select(w=>w.Receipt).ToArray();
         if(receiptWindow.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || writes.Count==0 && verifiedWindow is null || session==Guid.Empty ||
@@ -106,6 +106,7 @@ public partial class EstimateView
         }
         var values=effects.Values;var operations=receiptWindow.Select(w=>w.OperationId).ToHashSet();var ids=effects.Last.Keys;
         if(operations.Count!=receiptWindow.Count)return null;
+        List<SqlWriteNotification>? distinctPeerWork=null;
 
         // Prefer the existing strict proof. A guarded complete mixed window
         // is allowed only for acknowledgement on the FULL native read. Check
@@ -130,12 +131,31 @@ public partial class EstimateView
                     if(change.OperationId!=receipt.OperationId || change.RequestFingerprint!=receipt.RequestFingerprint ||
                         !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(change.Targets))return null;
                 }
-                else if(operations.Contains(change.OperationId) || change.ClientSessionId==Guid.Empty || change.Targets.Count==0 ||
-                    change.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position || effects.Last.ContainsKey(t.Id) || noteRoots?.Contains(t.Id)==true ||
-                        t.Field is not ("price" or "purchase_price" or "qty" or "work_price" or "note")))
-                    return null;
+                else
+                {
+                    if(operations.Contains(change.OperationId) || change.ClientSessionId==Guid.Empty || change.Targets.Count==0 ||
+                        change.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position || effects.Last.ContainsKey(t.Id) || noteRoots?.Contains(t.Id)==true))
+                        return null;
+                    if(change.Targets.Any(t=>t.Field is not ("price" or "purchase_price" or "qty" or "work_price" or "note")))
+                    {
+                        // A single foreign company work scalar is NOT a generic
+                        // whitelist expansion. Prove its actual durable receipt,
+                        // native distinct-root operands and full authoritative
+                        // graph separately, never publish an own-only overlay.
+                        bool forward=forwardBasis is not null && retainedWorkHistoryBasis is null && page.Notifications.Count==2 && distinctPeerWork is null;
+                        bool history=forwardBasis is null && retainedWorkHistoryBasis is not null && page.Notifications.Count==3 &&
+                            own==0 && writes.Count==1 && writes[0].Command.OwnFinancialWorkHistoryValue(writes[0].Receipt,session) is not null &&
+                            (distinctPeerWork is null || distinctPeerWork is [var priorPeer] && priorPeer.ClientSessionId==change.ClientSessionId &&
+                                priorPeer.Targets.Count==1 && change.Targets.Count==1 && priorPeer.Targets[0]==change.Targets[0]);
+                        if(!(forward||history) || verifiedWindow is not null || noteRoots is not null || materialNotes is not null ||
+                            writes.Count!=1 || values.Count!=1 || !values.Keys.All(t=>IsFinancialPlanningField(t.Field)) ||
+                            change.Targets is not [var work] || !IsFinancialPlanningField(work.Field))return null;
+                        (distinctPeerWork??=[]).Add(change);
+                    }
+                }
             }
-            if(own!=receiptWindow.Count)return null;
+            if(own!=receiptWindow.Count || distinctPeerWork is not null &&
+                distinctPeerWork.Count!=(retainedWorkHistoryBasis is null?1:2))return null;
         }
 
         try
@@ -147,9 +167,12 @@ public partial class EstimateView
             var operands=current.FinancialRoots?.Operands;
             var includeWork=values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
                 operands?.Values.Any(o=>o.WorkCost is not null || o.WorkSell is not null)==true;
-            if(operands is null || ids.Any(id=>!operands.TryGetValue(id,out var operand) ||
+            // The one distinct peer root, when present, belongs to this same
+            // selected native packet and range proof, not another full read.
+            IEnumerable<long> nativeIds=distinctPeerWork is null?ids:ids.Append(distinctPeerWork[0].Targets[0].Id);
+            if(operands is null || nativeIds.Any(id=>!operands.TryGetValue(id,out var operand) ||
                 includeWork && (operand.WorkCost is null || operand.WorkSell is null)))
-                operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,current.Original.Identity.ContractId,ids.ToArray(),
+                operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,current.Original.Identity.ContractId,nativeIds.ToArray(),
                     snapshotRead:true,token:token,includeQuantity:true,includeWork:includeWork).ToDictionary(o=>o.PositionId);
             // Earlier receipts may have changed another field of this same
             // root; the complete current root must match every net terminal
@@ -162,8 +185,16 @@ public partial class EstimateView
                     !current.Original.Graph.Cells.TryGetValue(delta.Target,out var native) || !native.Equals(delta.After) ||
                     FinancialRootOperand(operand,delta.Target.Field) is not {} actual || !actual.Equals(delta.After))return null;
             }
-            return SqlFinancialGraphCommand.MatchesAddressedFinancialRootReceipts(conn,tx,current.Original,operands,
-                effects.Last,session,token)?operations:null;
+            var verified=distinctPeerWork is null?
+                SqlFinancialGraphCommand.MatchesAddressedFinancialRootReceipts(conn,tx,current.Original,operands,effects.Last,session,token):
+                retainedWorkHistoryBasis is {} historyBasis?
+                    SqlFinancialGraphCommand.MatchesAddressedFinancialRootAndNetZeroPeerWorkHistory(conn,tx,historyBasis,current.Original,
+                        operands,effects.Last,session,distinctPeerWork,token):
+                    SqlFinancialGraphCommand.MatchesAddressedFinancialRootAndDistinctPeerWork(conn,tx,forwardBasis!,current.Original,
+                        operands,effects.Last,session,distinctPeerWork.Single(),token);
+            if(verified&&distinctPeerWork is not null)StartupTrace.Mark(retainedWorkHistoryBasis is null?
+                "estimate_scoped_financial_root_distinct_peer_work_full_exact":"estimate_scoped_financial_root_net_zero_peer_history_full_exact");
+            return verified?operations:null;
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
         {return null;}

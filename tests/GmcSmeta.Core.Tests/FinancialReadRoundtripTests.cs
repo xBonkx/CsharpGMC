@@ -231,6 +231,36 @@ public sealed class FinancialReadRoundtripTests
     }
 
     [Fact]
+    public void OrdinarySummaryMetadataLendsOnlyItsExactCompletedEmptyWindow()
+    {
+        using var conn=new Microsoft.Data.SqlClient.SqlConnection("Server=A;Database=B;Integrated Security=true");
+        var header=new ContractTotals(7,"kp","",0,0,0,0,0,0,0);
+        List<CostSummaryRow> rows=[];
+        var raw=new CostSummaryData([],rows,[],[],0){Origin=CostSummaryOrigin.From(conn,7),DocumentTotals=header};
+        var data=SqlServerCostSummary.FinalizePrivateSummaryRows(rows,default,openingBounds:true)!.Attach(raw);
+        var amounts=CostSummaryAmounts.PrepareSnapshot(data);
+        Assert.True(amounts.Exact);
+        var kinds=new HashSet<string>{SqlTotalsArticleCommand.FixtureKind};
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),100,1,2);
+        var metadata=new SqlServerCostTotals.DisplayMetadata(false,null,"pos","kp",null,0m,null,0m,null,null,null,false);
+        var held=new SqlServerCostTotals.OwnedSummaryDisplay(data,cursor,"owner",metadata);
+        var source=new SqlServerCostTotals.OwnedSummarySource(amounts,new TagRules(),cursor,cursor,kinds){HeaderDisplay=held};
+        var current=new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor,kinds,true,false){Window=new(cursor,[])};
+
+        Assert.Same(metadata,source.SameOpeningMetadata("owner",current));
+        Assert.Null(source.SameOpeningMetadata("other",current));
+        Assert.Null((source with {HeaderDisplay=held with {Data=data with {}}}).SameOpeningMetadata("owner",current));
+        Assert.Null((source with {HeaderDisplay=held with {Metadata=metadata with {Locked=true}}}).SameOpeningMetadata("owner",current));
+        Assert.Null((source with {HeaderDisplay=held with {Metadata=metadata with {FromStages=true}}}).SameOpeningMetadata("owner",current));
+        Assert.Null(source.SameOpeningMetadata("owner",current with {Unchanged=false}));
+        Assert.Null(source.SameOpeningMetadata("owner",current with {HistoryLost=true}));
+        Assert.Null(source.SameOpeningMetadata("owner",current with {Window=null}));
+        Assert.Null(source.SameOpeningMetadata("owner",current with {EnabledKinds=new HashSet<string>()}));
+        var next=new SqlWriteFeedCursor(cursor.ProtocolEpoch,101,1,2);
+        Assert.Null(source.SameOpeningMetadata("owner",current with {Cursor=next,Window=new(next,[])}));
+    }
+
+    [Fact]
     public void TotalsLendsOnlyTheFullOriginalAtItsExactSqlCheckpoint()
     {
         using var conn = new Microsoft.Data.SqlClient.SqlConnection("Server=A;Database=B;Integrated Security=true");

@@ -152,10 +152,25 @@ public static class SqlServerCostTotals
             Amounts is { } held && ReferenceEquals(held.Data, Data) ? held : null;
     }
 
+    // Native display metadata, not an article writer original. Its exact
+    // immutable Summary image and completed publication own the scalar values.
+    internal sealed record OwnedSummaryDisplay(CostSummaryData Data,SqlWriteFeedCursor Cursor,string Nonce,DisplayMetadata Metadata);
+
     internal sealed record OwnedSummarySource(CostSummaryAmounts.Snapshot Summary, TagRules Rules,
         SqlWriteFeedCursor Published, SqlWriteFeedCursor Observed, IReadOnlySet<string> EnabledKinds)
     {
         internal (string Nonce,GmcSmeta.Core.Domain.Totals.ClientBasis Basis)? HeaderClient { get; init; }
+        internal OwnedSummaryDisplay? HeaderDisplay { get; init; }
+
+        internal DisplayMetadata? SameOpeningMetadata(string nonce,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+            HeaderDisplay is {} held && held.Nonce==nonce && ReferenceEquals(held.Data,Summary.Data) &&
+            ReferenceEquals(held.Cursor,Published) && Summary.Exact &&
+            Summary.Data.DocumentTotals is {Kind:"kp"} && Summary.Data.Rows is SqlServerCostSummary.OpeningRows rows && rows.IsOwner(Summary.Data) &&
+            held.Metadata is {Locked:false,StageOf:null,FromStages:false,Form:"" or "kp"} &&
+            Observed.IsSameCompletedCheckpoint(Published) && current.Unchanged && current.MatchesDisplayFloor(Published,EnabledKinds) &&
+            current.Window is {Notifications.Count:0,HasSilentJournalEntries:false,MoreInWindow:false,RequiresResync:false} page &&
+            ReferenceEquals(page.Cursor,current.Cursor) && page.HasValidContinuationFrom(Observed)
+                ? held.Metadata:null;
         internal bool Matches(SqlConnection connection, int contract, SqlWriteFeedCursor owner) =>
             Published.IsCompletedContinuationOf(owner) && Observed.IsCompletedContinuationOf(Published) &&
             Summary.Data.DocumentTotals?.Id == contract && CostSummaryOrigin.Matches(Summary.Data, connection, contract);
@@ -580,8 +595,12 @@ public static class SqlServerCostTotals
         SqlTotalsArticleOriginal? original = null;
         if (checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
-            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct,
-                stageGroupHint: stageGroupHint); }
+            try
+            {
+                StartupTrace.Mark("totals_native_article_read");
+                original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct,
+                    stageGroupHint: stageGroupHint);
+            }
             catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();
@@ -607,13 +626,16 @@ public static class SqlServerCostTotals
     {
         var summary = source.Summary.Data;
         var document = summary.DocumentTotals!;
-        // The shared data contributes amounts only. The new Snapshot reads
-        // the seven article inputs and current native authorisation separately.
+        // The same completed native Summary opening may also lend its exact
+        // display metadata. Otherwise read the seven article inputs as before.
+        // CompleteOwnedTotals independently reads the CURRENT writer authorisation.
         CostTotalsData totals;
         DisplayMetadata metadata;
         using (StartupTrace.Measure("cost_totals_projection_and_metadata"))
         {
-            metadata = ReadTotalsMetadata(conn, contractId, ct, tx);
+            var borrowedMetadata=source.SameOpeningMetadata(nonce,checkpoint);
+            metadata = borrowedMetadata ?? ReadTotalsMetadata(conn, contractId, ct, tx);
+            if(borrowedMetadata is not null)StartupTrace.Mark("totals_summary_metadata_reused");
             totals = BuildTotalsFromMetadata(summary, document, source.Rules, metadata, ct, source.Summary);
         }
         var result=CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
@@ -736,6 +758,7 @@ public static class SqlServerCostTotals
     private static DisplayMetadata ReadTotalsMetadata(SqlConnection conn, int contractId, CancellationToken token,
         SqlTransaction? transaction)
     {
+        StartupTrace.Mark("totals_metadata_sql");
         using (var read = new SqlCommand(TotalsMetadataReadSql, conn))
         {
             if (transaction is not null) read.Transaction = transaction;

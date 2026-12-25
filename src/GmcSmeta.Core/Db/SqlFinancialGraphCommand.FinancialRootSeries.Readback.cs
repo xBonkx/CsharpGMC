@@ -518,4 +518,182 @@ internal sealed partial class SqlFinancialGraphCommand
         return currentRoots(roots);
     }
 
+
+    // Full mixed acknowledgement only. Notifications are addresses, not
+    // command kinds or our local history. Verify real immutable receipt(s),
+    // exact current raw operands and the complete native Snapshot. The only
+    // extra history case is a distinct peer's two-step net-zero work cycle.
+    internal static bool MatchesAddressedFinancialRootAndDistinctPeerWork(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal before,SqlFinancialGraphOriginal current,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
+        SqlWriteNotification peer,CancellationToken token=default)=>
+        MatchesAddressedFinancialRootWithObservedPeerWork(conn,tx,before,current,operands,latest,session,[peer],history:false,token);
+
+    internal static bool MatchesAddressedFinancialRootAndNetZeroPeerWorkHistory(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal before,SqlFinancialGraphOriginal current,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
+        IReadOnlyList<SqlWriteNotification> peers,CancellationToken token=default)=>
+        MatchesAddressedFinancialRootWithObservedPeerWork(conn,tx,before,current,operands,latest,session,peers,history:true,token);
+
+    private static bool MatchesAddressedFinancialRootWithObservedPeerWork(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal before,SqlFinancialGraphOriginal current,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
+        IReadOnlyList<SqlWriteNotification> peers,bool history,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(latest.Count!=1 || session==Guid.Empty || peers.Count!=(history?2:1) ||
+            before.Identity!=current.Identity || before.FixtureNonce!=current.FixtureNonce ||
+            !IsIndependentCompanyQuantityOwner(current.Identity) || before.SummaryLink is not null || current.SummaryLink is not null ||
+            before.Graph.HasOtherContract || current.Graph.HasOtherContract || before.Graph.OwnerId!=current.Identity.ContractId ||
+            current.Graph.OwnerId!=current.Identity.ContractId || !current.Graph.IsOrdinaryReadIn(tx) ||
+            peers[0].Targets is not [var target] || target.Entity!=SqlWriteEntity.Position || !AddressedFinancialRoot.IsWorkField(target.Field) ||
+            peers.Any(p=>p.ClientSessionId==Guid.Empty || p.ClientSessionId==session || p.OperationId==Guid.Empty ||
+                p.ProtocolEpoch!=before.Identity.ProtocolEpoch || p.ClientSessionId!=peers[0].ClientSessionId ||
+                p.Targets is not [var t] || t!=target) ||
+            history && (peers[0].OperationId==peers[1].OperationId || peers[0].CommitVersion>=peers[1].CommitVersion) ||
+            latest.ContainsKey(target.Id) || !SupportsSummaryWork(before,target.Id,target.Field) || !SupportsSummaryWork(current,target.Id,target.Field) ||
+            !operands.TryGetValue(target.Id,out var row) || row.ProcurementId is not null || row.Fact.Value is not null ||
+            row.Quantity is null || row.WorkCost is null || row.WorkSell is null ||
+            !AddressedFinancialRoot.MatchesGraph(current,row) ||
+            !before.Graph.Cells.TryGetValue(target,out var oldValue) || !current.Graph.Cells.TryGetValue(target,out var newValue) ||
+            !WorkScalar(oldValue) || !WorkScalar(newValue) || oldValue.Equals(newValue)!=history)return false;
+
+        var own=latest.Single().Value;
+        var ownDelta=history?own.Command.OwnFinancialWorkHistoryValue(own.Receipt,session):own.Command.OwnFinancialRootValue(own.Receipt,session);
+        if(peers.Any(p=>p.OperationId==own.Receipt.OperationId) || own.Command.Original.Identity!=before.Identity ||
+            own.Command.FixtureNonce!=before.FixtureNonce || !history&&!ReferenceEquals(own.Command.Original.Graph,before.Graph) ||
+            ownDelta is not {} ownChange || !AddressedFinancialRoot.IsWorkField(ownChange.Target.Field) ||
+            ownChange.Target.Id==target.Id || own.Receipt.Changes.Count!=1 ||
+            !before.Graph.Cells.TryGetValue(ownChange.Target,out var ownBefore) || !ownBefore.Equals(ownChange.Before))return false;
+        // Rebase ONLY the peer's one raw field backwards for comparison with
+        // the retained graph. This is native evidence, never a writer or a
+        // publishable source. Unchanged qty/sale/plan/map/opposite rate and
+        // the original independent absence still have to match exactly.
+        var oldRow=target.Field=="work_cost"?row with{WorkCost=oldValue}:row with{WorkSell=oldValue};
+        if(!AddressedFinancialRoot.MatchesGraph(before,oldRow) ||
+            !Equals(AddressedFinancialRoot.Operand(row,target.Field),newValue))return false;
+        var peerChange=new SqlWriteAppliedChange(target,oldValue,newValue);
+        try
+        {
+            // History may lag a separately refreshed Summary. Compare its
+            // actual parent graph and own inverse, NEVER the obsolete command
+            // graph. The narrowly verified peer cycle must be exactly zero-net.
+            // These expected edges are a comparison, never publication.
+            var expected=history?before.Graph.ProjectCell(new(ownChange.Target,ownChange.Before,ownChange.After)):
+                own.Command.ExpectedGraph.ProjectCell(new(target,oldValue,newValue));
+            if(!SqlLinkedFinancialGraph.Same(expected,current.Graph) ||
+                !(history?ReadNetZeroPeerWorkReceipts(conn,tx,peers,oldValue,token):
+                    ReadDistinctPeerWorkReceipt(conn,tx,peers[0],peerChange,token)))return false;
+            return VerifyAddressedFinancialRootReceipts(current,operands,latest,session,
+                roots=>RequireCurrentFinancialRootRanges(conn,tx,current,operands,
+                    roots.Append((target.Id,(long?)null)).ToArray(),token),token);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
+        {return false;}
+    }
+
+    private static bool WorkScalar(SqlWriteValue value)=>value.Value is null || value.Value is double raw && double.IsFinite(raw);
+
+    private static int PeerWorkReceiptBytes(SqlWriteTarget target,SqlWriteValue before,SqlWriteValue after)=>
+        SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch:false)+SqlWriteBinaryCodec.TargetSize(target)+
+        SqlWriteBinaryCodec.ScalarSize(before)+SqlWriteBinaryCodec.ScalarSize(after);
+
+    private static bool ReadDistinctPeerWorkReceipt(SqlConnection conn,SqlTransaction tx,SqlWriteNotification peer,
+        SqlWriteAppliedChange expected,CancellationToken token)=>
+        ReadPeerWorkReceiptPayloads(conn,tx,[peer],PeerWorkReceiptBytes(expected.Target,expected.Before,expected.After),token)
+            is [var payload] && MatchesDistinctPeerWorkReceiptPayload(payload,peer,expected);
+
+    private static bool ReadNetZeroPeerWorkReceipts(SqlConnection conn,SqlTransaction tx,IReadOnlyList<SqlWriteNotification> peers,
+        SqlWriteValue original,CancellationToken token)
+    {
+        int max=PeerWorkReceiptBytes(peers[0].Targets[0],SqlWriteValue.From(0d),SqlWriteValue.From(0d));
+        return ReadPeerWorkReceiptPayloads(conn,tx,peers,max,token) is {} payloads &&
+            MatchesNetZeroPeerWorkReceiptPayloads(payloads,peers,original);
+    }
+
+    // One bounded journal command for one/two exact receipt identities. A
+    // notification does not encode a writer kind. Read the protected receipt
+    // payload with the same codec, including unchanged-looking witnesses
+    // (omitted by notifications), and reject generated identity artifacts.
+    private static byte[][]? ReadPeerWorkReceiptPayloads(SqlConnection conn,SqlTransaction tx,
+        IReadOnlyList<SqlWriteNotification> peers,int maxBytes,CancellationToken token)
+    {
+        if(peers.Count is not (1 or 2))return null;
+        using var cmd=new SqlCommand("""
+            DECLARE @peerSql nvarchar(max)=N'SELECT p.ordinal,CASE WHEN DATALENGTH(j.receipt)<=@bytes THEN j.receipt END
+                FROM (VALUES(0,@operation0,@session0,@hash0),(1,@operation1,@session1,@hash1)) p(ordinal,operation_id,client_session_id,request_hash)
+                JOIN dbo.gmc_write_operations j ON j.operation_id=p.operation_id AND j.client_session_id=p.client_session_id AND j.request_hash=p.request_hash
+                WHERE p.ordinal<@count AND j.receipt_version=@version AND j.outcome=1';
+            IF EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U')
+                AND name COLLATE Latin1_General_100_CI_AS=N'generated_identity')
+            BEGIN
+                IF NOT
+            """+" "+SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+" "+"""
+                    RETURN;
+                SET @peerSql+=N' AND j.generated_identity IS NULL';
+            END;
+            SET @peerSql+=N' ORDER BY p.ordinal';
+            EXEC sys.sp_executesql @peerSql,N'@operation0 uniqueidentifier,@session0 uniqueidentifier,@hash0 binary(32),
+                @operation1 uniqueidentifier,@session1 uniqueidentifier,@hash1 binary(32),@count int,@version int,@bytes int',
+                @operation0=@op0,@session0=@owner0,@hash0=@fingerprint0,@operation1=@op1,@session1=@owner1,@hash1=@fingerprint1,
+                @count=@receiptCount,@version=@receiptVersion,@bytes=@receiptBytes;
+            """,conn,tx);
+        for(int i=0;i<2;i++)
+        {
+            var peer=i<peers.Count?peers[i]:null;
+            cmd.Parameters.Add("@op"+i,System.Data.SqlDbType.UniqueIdentifier).Value=peer?.OperationId??Guid.Empty;
+            cmd.Parameters.Add("@owner"+i,System.Data.SqlDbType.UniqueIdentifier).Value=peer?.ClientSessionId??Guid.Empty;
+            cmd.Parameters.Add("@fingerprint"+i,System.Data.SqlDbType.Binary,32).Value=peer is null?new byte[32]:Convert.FromHexString(peer.RequestFingerprint);
+        }
+        cmd.Parameters.Add("@receiptCount",System.Data.SqlDbType.Int).Value=peers.Count;
+        cmd.Parameters.Add("@receiptVersion",System.Data.SqlDbType.Int).Value=SqlWriteReceiptCodec.Version;
+        cmd.Parameters.Add("@receiptBytes",System.Data.SqlDbType.Int).Value=maxBytes;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var payloads=new byte[peers.Count][];
+        for(int i=0;i<peers.Count;i++)
+        {
+            if(!reader.Read() || reader.GetInt32(0)!=i || reader.IsDBNull(1) ||
+                reader.GetValue(1) is not byte[] payload || payload.Length>maxBytes)return null;
+            payloads[i]=payload;
+        }
+        return !reader.Read()&&!reader.NextResult()?payloads:null;
+    }
+
+    // The existing receipt codec is the authority for raw values. Never
+    // reconstruct a peer intent or mint an own receipt from its notification.
+    private static SqlWriteAppliedChange? DecodePeerWorkReceipt(byte[] payload,SqlWriteNotification peer)
+    {
+        if(peer.OperationId==Guid.Empty || peer.ClientSessionId==Guid.Empty || peer.ProtocolEpoch==Guid.Empty ||
+            peer.Targets is not [var target] || target.Entity!=SqlWriteEntity.Position ||
+            !AddressedFinancialRoot.IsWorkField(target.Field) ||
+            payload.Length>PeerWorkReceiptBytes(target,SqlWriteValue.From(0d),SqlWriteValue.From(0d)))return null;
+        try
+        {
+            using var stream=new MemoryStream(payload,writable:false);
+            using var reader=new BinaryReader(stream);
+            if(!SqlWriteBinaryCodec.MatchesJournalIdentity(reader,SqlWriteReceiptCodec.Version,peer.OperationId,peer.ClientSessionId,null,peer.RequestFingerprint) ||
+                SqlWriteBinaryCodec.ReadJournalCount(reader,SqlWriteBinaryCodec.MinTargetSize+2,expectedCount:1)!=1 ||
+                SqlWriteBinaryCodec.Target(reader)!=target)return null;
+            var before=SqlWriteBinaryCodec.Scalar(reader);var after=SqlWriteBinaryCodec.Scalar(reader);
+            return stream.Position==stream.Length&&WorkScalar(before)&&WorkScalar(after)&&!before.Equals(after)?new(target,before,after):null;
+        }
+        catch(Exception ex) when(ex is InvalidDataException or EndOfStreamException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
+    internal static bool MatchesDistinctPeerWorkReceiptPayload(byte[] payload,SqlWriteNotification peer,SqlWriteAppliedChange expected)=>
+        DecodePeerWorkReceipt(payload,peer) is {} actual && actual.Target==expected.Target &&
+        actual.Before.Equals(expected.Before)&&actual.After.Equals(expected.After);
+
+    internal static bool MatchesNetZeroPeerWorkReceiptPayloads(IReadOnlyList<byte[]> payloads,IReadOnlyList<SqlWriteNotification> peers,SqlWriteValue original)=>
+        payloads.Count==2 && peers.Count==2 && peers[0].OperationId!=peers[1].OperationId &&
+        peers[0].ClientSessionId==peers[1].ClientSessionId && peers[0].ProtocolEpoch==peers[1].ProtocolEpoch &&
+        peers[0].CommitVersion<peers[1].CommitVersion &&
+        DecodePeerWorkReceipt(payloads[0],peers[0]) is {} first && DecodePeerWorkReceipt(payloads[1],peers[1]) is {} second &&
+        first.Target==second.Target && first.Before.Equals(original) && first.After.Equals(second.Before) && second.After.Equals(original);
+
 }
