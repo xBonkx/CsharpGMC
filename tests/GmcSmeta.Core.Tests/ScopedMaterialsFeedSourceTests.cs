@@ -59,7 +59,9 @@ public sealed class ScopedMaterialsFeedSourceTests
         // Таблица, операнды наценки и граф читают позиции одним пакетом; без допуска графа
         // наценка тоже недоступна, поэтому отдельного legacy-чтения не появляется.
         Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,", route);
-        Assert.Contains("graphAndMarkup: financial, displayReady: displayReady)", route);
+        Assert.Contains("graphAndMarkup: financial, displayReady: displayReady,", route);
+        Assert.Contains("captureRootExtras: financial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind)", route);
+        Assert.Contains("openingSales:financial && !checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor,ordinaryHint):null", route);
         Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)", route);
         Assert.Contains("Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)", route);
         Assert.DoesNotContain("SqlMaterialMarkupOriginal.ReadCurrent(", route);
@@ -234,11 +236,15 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.True(scoped>=0 && legacy>scoped);
         Assert.Contains("return;",click[scoped..legacy]);
         var menuStart=materials.IndexOf("private void MaterialsGrid_ContextMenuOpening",StringComparison.Ordinal);
-        var groupedMenu=materials.IndexOf("else if (scopedMarkup || scopedRequest || scopedSupplier)",menuStart,StringComparison.Ordinal);
+        Assert.True(menuStart>=0);
+        var groupedMenu=materials.IndexOf("else if (scopedMarkup || scopedRequest || scopedSupplier || scopedCatalog)",menuStart,StringComparison.Ordinal);
+        Assert.True(groupedMenu>menuStart);
         var nextMenu=materials.IndexOf("if (colorIds.Length > 0)",groupedMenu,StringComparison.Ordinal);
         Assert.True(menuStart>=0 && groupedMenu>menuStart && nextMenu>groupedMenu);
         Assert.Contains("var scopedRequest = scoped && (ids.Count > 0 || componentRequest) && ScopedMaterialsRequestReady;", materials[menuStart..groupedMenu]);
-        Assert.Contains("OpenScopedMaterialsRequestAsync(hit.Supplier, CanExecute)", materials[groupedMenu..nextMenu]);
+        Assert.Contains("if (scopedRequest) Add(componentRequest ?", materials[groupedMenu..nextMenu]);
+        Assert.Contains("componentRequest ? async (_, _) => await OpenScopedMaterialsRequestAsync(hit.Supplier, CanExecute)", materials[groupedMenu..nextMenu]);
+        Assert.Contains(": MaterialsRequest_Click, \"File\")", materials[groupedMenu..nextMenu]);
         var route=Source("EstimateView.MaterialsRequest.cs");
         Assert.Contains("captureRequestOriginals: true",route);
         Assert.Contains("visit == _materialsFeedVisit",route);
@@ -301,7 +307,11 @@ public sealed class ScopedMaterialsFeedSourceTests
             route.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", StringComparison.Ordinal)];
         var guard = submit.IndexOf("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", StringComparison.Ordinal);
         Assert.True(guard >= 0);
-        Assert.True(guard < submit.IndexOf("if (input == editor.Input", StringComparison.Ordinal));
+        var noOp=submit.IndexOf("if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input)", StringComparison.Ordinal);
+        Assert.True(noOp>guard);
+        Assert.Contains("editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce", submit[guard..noOp]);
+        Assert.Contains("editor.Contract != _contractId", submit[guard..noOp]);
+        Assert.Contains("!ids.SequenceEqual(editor.Ids))", submit[guard..noOp]);
         Assert.True(guard < submit.IndexOf("MaterialsEditPolicy.Validate(", StringComparison.Ordinal));
         Assert.True(guard < submit.IndexOf("PrepareScopedMaterialsEdit(originals", StringComparison.Ordinal));
     }

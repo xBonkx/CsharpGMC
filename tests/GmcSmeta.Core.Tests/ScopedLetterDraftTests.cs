@@ -335,6 +335,99 @@ public sealed class ScopedLetterDraftTests
         return new(command,new(SqlWriteExecutionState.ConfirmedApplied,receipt),post,historyId);
     }
 
+    private static SqlServerLetters.DraftCommand.Confirmed ConfirmHeaderCommand(SqlServerLetters.DraftCommand command,
+        SqlServerLetters.DraftBasis before,string raw,long historyId)
+    {
+        var confirmed=ConfirmFileCommand(command,before,raw,historyId);
+        var doc=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
+        return confirmed with {Basis=confirmed.Basis with {Header=before.Header with
+            {Subject=doc.Subject,Recipient=doc.Recipient}}};
+    }
+
+    [Fact]
+    public void TwoIndependentHeaderSavesUndoRedoThroughOnlyContiguousOwnNativeHistory()
+    {
+        var (_,initial)=Basis();var session=Guid.NewGuid();var current=initial;
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        long historyId=8;
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction)
+        {
+            Assert.False(command.RequiresNumberAllocation);
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="revision" &&
+                c.Expected.MatchesNative(current.Key.Revision) && c.Desired.MatchesNative(current.Key.Revision+1));
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="history_digest" && e.Expected.MatchesNative(current.HistoryDigest));
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest" &&
+                c.Expected.MatchesNative(current.Digest) && c.Desired.MatchesNative(Hash(raw)));
+            var confirmed=ConfirmHeaderCommand(command,current,raw,++historyId);
+            history.Accept(current,confirmed,direction);
+            Assert.Same(confirmed,history.LastAccepted);
+            Assert.Equal(current.History,confirmed.Basis.History.Take(current.History.Count));
+            Assert.Equal(historyId,confirmed.Basis.History[^1].Id);
+            current=confirmed.Basis;
+        }
+        string Save(Action<LetterDocument> edit)
+        {
+            var doc=current.Document();edit(doc);var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+            Apply(SqlServerLetters.DraftCommand.Create(current,doc,Guid.NewGuid(),session)!,raw,0);
+            return raw;
+        }
+        void Move(bool undo,string raw)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(
+            history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1);
+
+        string a=Save(d=>d.Subject="A");
+        string b=Save(d=>d.Recipient="B");
+        Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Assert.Null(history.CreateInverse(initial,true,Guid.NewGuid()));
+        Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
+        Move(true,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,b);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,a);Move(true,initial.Raw);
+        Assert.Equal(initial.Raw,current.Raw);
+        Assert.Equal(initial.Key.Revision+8,current.Key.Revision);
+        Assert.Equal(initial.History.Count+8,current.History.Count);
+        Assert.Equal(initial.History,current.History.Take(initial.History.Count));
+        Assert.Equal(8,current.History.Skip(initial.History.Count).Select(h=>h.Id).Distinct().Count());
+        Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    [Fact]
+    public void HeaderHistoryCannotAdvanceOnForeignUnknownOrNonIndependentReceipt()
+    {
+        var (doc,basis)=Basis();var session=Guid.NewGuid();
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        doc.Subject="first";
+        var first=SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session)!;
+        var a=ConfirmHeaderCommand(first,basis,JsonSerializer.Serialize(doc,LettersRules.Json),9);
+        history.Accept(basis,a,0);
+        var next=a.Basis.Document();next.Recipient="second";
+        var raw=JsonSerializer.Serialize(next,LettersRules.Json);
+        var foreign=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),Guid.NewGuid())!;
+        var other=ConfirmHeaderCommand(foreign,a.Basis,raw,10);
+        Assert.Throws<InvalidOperationException>(()=>history.Accept(a.Basis,other,0));
+        var own=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
+        var b=ConfirmHeaderCommand(own,a.Basis,raw,10);
+        Assert.Throws<InvalidOperationException>(()=>history.Accept(a.Basis,b with
+            {Result=new(SqlWriteExecutionState.Unconfirmed,null)},0));
+        Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b with {HistoryId=9},0));
+        Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b,-1));
+        Assert.Same(a,history.LastAccepted);
+        // A new save changing that same header has only the prior one-slot
+        // behavior. No historical whole-payload restoration is inferred.
+        next=a.Basis.Document();next.Subject="same field again";
+        raw=JsonSerializer.Serialize(next,LettersRules.Json);
+        own=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
+        b=ConfirmHeaderCommand(own,a.Basis,raw,10);
+        history.Accept(a.Basis,b,0);
+        var inverse=history.CreateInverse(b.Basis,true,Guid.NewGuid())!;
+        var restored=ConfirmHeaderCommand(inverse,b.Basis,a.Basis.Raw,11);
+        history.Accept(b.Basis,restored,-1);
+        Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Assert.Null(history.CreateInverse(restored.Basis,true,Guid.NewGuid()));
+        history.Clear();Assert.False(history.CanUndo);Assert.False(history.CanRedo);
+        Assert.Null(history.LastAccepted);
+    }
     [Fact]
     public void OneExistingFileRenameUsesExactGuidOwnerReceiptAndOwnUndoRedo()
     {

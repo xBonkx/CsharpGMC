@@ -146,6 +146,47 @@ public sealed class SmrModeSwitchPlanTests
         Assert.NotEqual(Proof(11, 0), Proof(12, 0));
     }
 
+    [Theory]
+    [InlineData("sum","pos")]
+    [InlineData("pos","sum")]
+    public void TerminalModeReusesOnlyTheExactOrderedNativeRootCalculation(string from,string target)
+    {
+        static (string Root,string Material) Proof(params (long Id,double? Qty,double? Work,double? Sell,string? Formula,bool? Outside,double? Price)[] rows) =>
+            (SqlWriteFingerprint.ComputeEvidence(w => {
+                foreach(var row in rows) SqlServerSmrMode.WriteNativeRootProof(w,row.Id,7L,row.Qty,row.Work,row.Sell,row.Formula,row.Outside);
+            }),SqlWriteFingerprint.ComputeEvidence(w => {
+                foreach(var row in rows) SqlServerSmrMode.WriteNativeRootMaterialProof(w,row.Id,row.Price);
+            }));
+        var a=(Id:11L,Qty:(double?)2,Work:(double?)50,Sell:(double?)50,Formula:(string?)"{}",Outside:(bool?)false,Price:(double?)100);
+        var b=(Id:12L,Qty:(double?)1,Work:(double?)0.25,Sell:(double?)0.25,Formula:(string?)null,Outside:(bool?)false,Price:(double?)null);
+        var proof=Proof(a,b);
+        var source=new SqlServerSmrMode.ModeEvidence(9,SqlWriteValue.From(from),SqlWriteValue.From(100.25d),
+            State(mode:from),100.25m,proof.Root,"unchanged-system-and-rates",proof.Material);
+        Assert.True(SmrModeSwitchPlanning.Build(source.Snapshot,target).Allowed);
+        var same=SqlServerSmrMode.ReuseExactRootCalculation(source,proof.Root,proof.Material);
+        Assert.Equal(new SqlServerSmrMode.RootCalculation(100.25m,0,0),same);
+        var confirmed=source with {RawMode=SqlWriteValue.From(target),Snapshot=source.Snapshot with {CurrentMode=target}};
+        Assert.True(SmrModeSwitchPlanning.Build(confirmed.Snapshot,from).Allowed);
+        Assert.Equal(same,SqlServerSmrMode.ReuseExactRootCalculation(confirmed,proof.Root,proof.Material));
+        (string Root,string Material)[] different=[
+            Proof(b,a), Proof(a), Proof(a,b,b),
+            Proof((a.Id,Math.BitIncrement(a.Qty!.Value),a.Work,a.Sell,a.Formula,a.Outside,a.Price),b),
+            Proof((a.Id,a.Qty,Math.BitIncrement(a.Work!.Value),a.Sell,a.Formula,a.Outside,a.Price),b),
+            Proof((a.Id,a.Qty,a.Work,Math.BitIncrement(a.Sell!.Value),a.Formula,a.Outside,a.Price),b),
+            Proof((a.Id,a.Qty,a.Work,a.Sell,"{ }",a.Outside,a.Price),b),
+            Proof((a.Id,a.Qty,a.Work,a.Sell,a.Formula,null,a.Price),b),
+            Proof(a,(b.Id,b.Qty,b.Work,b.Sell,b.Formula,b.Outside,0d)),
+            Proof((a.Id,a.Qty,a.Work,a.Sell,a.Formula,a.Outside,Math.BitIncrement(a.Price!.Value)),b)];
+        foreach(var changed in different)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerSmrMode.ReuseExactRootCalculation(source,changed.Root,changed.Material));
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerSmrMode.ReuseExactRootCalculation(confirmed,changed.Root,changed.Material));
+        }
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerSmrMode.ReuseExactRootCalculation(source,null,proof.Material));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerSmrMode.ReuseExactRootCalculation(source,proof.Root,null));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerSmrMode.ReuseExactRootCalculation(source with {CanonicalPositionSmr=null},proof.Root,proof.Material));
+    }
+
     // DataTableReader.GetChars requires a char[]-typed column, while the
     // production SqlDataReader exposes SQL nvarchar through both GetChars
     // and GetString. SqlDataRecord models that same SQL type without a server.
@@ -310,6 +351,18 @@ public sealed class SmrModeSwitchPlanTests
         Assert.Contains("if (plan.IsNoOp && !recordTerminal)",apply);
         Assert.Contains("var actual = plan.IsNoOp ? new SqlWriteAppliedChange",apply);
         Assert.Contains("internal bool RequiresTerminalProof => true",command);
+        Assert.Contains("writeRead.TryGetTarget(out var read) && ReferenceEquals(read,tx)",command);
+        Assert.Contains("!Identity.StageGroup && !Identity.StageGroupAllocated && !Identity.StageHasTarget && !Identity.LegalHasActs",command);
+        Assert.Contains("terminalRootSource: retained is not null && !plan.IsNoOp && current.CanReuseTerminalRoots(tx) ? current : null",apply);
+        Assert.Contains("!terminalRootSource.CanReuseTerminalRoots(tx)",reader);
+        Assert.Contains("!terminalRootSource.Identity.SameIdentity(identity)",reader);
+        Assert.Contains("ReuseExactRootCalculation(terminalRootSource.Evidence,nativeRootProof,nativeRootMaterialProof)",reader);
+        Assert.Contains("terminalRootSource is not null || string.IsNullOrWhiteSpace(formulas)",reader);
+        Assert.Contains("WriteNativeRootProof(witness, position",reader);
+        Assert.Contains("WriteNativeRootMaterialProof(material, position",reader);
+        Assert.Contains("sum += qty * work;",reader); // keep independent original floating fold
+        Assert.Contains("proveCanonical && legacyRows != legacyRootCount",reader);
+        Assert.Contains("verifiedCanonicalWork ?? Money.Round2(canonicalWork)",reader);
     }
 
     [Fact]

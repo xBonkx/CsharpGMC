@@ -1,0 +1,349 @@
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// Real bound gen2 editor, routed existing controls, exact confirmed native
+// header/number/history/own inverse. No legacy save, direct writer call, file
+// access, release, email or external viewer. An unknown result is never retried.
+internal static class RuntimeGuidLetterHeaderUIChecks
+{
+    internal const string Database="GmcSmetaPilot_Test_Dot_LetterGuidHeader_20261225";
+    internal static readonly Guid DatabaseId=Guid.Parse("b32cfb8e-cde8-4e68-b446-b27e4c1388f5");
+    private const string AbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHeader-noarchive";
+    private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
+    private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
+        Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
+    private const int Owner=4,Document=4;
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+    private static void Need(bool condition,string why)
+    {if(!condition)throw new InvalidOperationException("GUID_LETTER_HEADER_UI: "+why);}
+    private static string Env(string name)=>Environment.GetEnvironmentVariable(name)??throw new InvalidOperationException("Missing "+name);
+    private static string Json(LetterDocument document)=>JsonSerializer.Serialize(document,LettersRules.Json);
+    private static string Hash(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(value)));
+    private static object? Member(object? value,string name)=>value?.GetType().GetField(name,Members)?.GetValue(value)
+        ??value?.GetType().GetProperty(name,Members)?.GetValue(value);
+    private static bool Busy(LetterEditorWindow editor)=>Member(editor,"_busy") is true;
+    private static T AwaitResult<T>(Task<T> task,string label)
+    {Program.PumpUntil(()=>task.IsCompleted,label);return task.GetAwaiter().GetResult();}
+    private static T Named<T>(LetterEditorWindow editor,string name) where T:class=>
+        editor.FindName(name) as T??throw new InvalidOperationException("Missing actual control "+name);
+    private static IEnumerable<T> Visuals<T>(DependencyObject root) where T:DependencyObject
+    {
+        if(root is T match)yield return match;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            foreach(var child in Visuals<T>(VisualTreeHelper.GetChild(root,i)))yield return child;
+    }
+    private static void Click(Button button)
+    {Need(button.IsEnabled&&button.IsVisible,"unavailable actual button "+button.Name+" "+button.Content);button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+    private static void TextInput(TextBox control,string value)
+    {
+        Need(control.IsEnabled&&control.IsVisible&&!control.IsReadOnly,"actual header input unavailable "+control.Name);
+        control.Focus();control.Text=value;
+        Need(control.Text==value,"actual text entry lost "+control.Name);
+    }
+    private static string RichText(FlowDocument document)=>new TextRange(document.ContentStart,document.ContentEnd).Text;
+    private static IEnumerable<Run> Runs(InlineCollection inlines)
+    {
+        foreach(var inline in inlines)
+        {
+            if(inline is Run run)yield return run;
+            else if(inline is Span span)foreach(var nested in Runs(span.Inlines))yield return nested;
+        }
+    }
+    private static bool BoldText(FlowDocument document)
+    {
+        var runs=document.Blocks.OfType<Paragraph>().SelectMany(p=>Runs(p.Inlines)).Where(r=>!string.IsNullOrWhiteSpace(r.Text)).ToArray();
+        return runs.Length>0&&runs.All(r=>r.FontWeight==FontWeights.Bold);
+    }
+    private static Button Undo(LetterEditorWindow editor)=>Named<Panel>(editor,"EditorActions").Children.OfType<Button>()
+        .Single(b=>Equals(b.Content,"Отменить сохранение"));
+    private static Button Redo(LetterEditorWindow editor)=>Named<Panel>(editor,"EditorActions").Children.OfType<Button>()
+        .Single(b=>Equals(b.Content,"Повторить сохранение"));
+    private static SqlServerLetters.DraftCommand.Confirmed LatestAccepted(LetterEditorWindow editor,bool undo)
+    {
+        var state=Member(editor,"_scopedDraft");
+        // Observe the actual confirmed native command retained by the editor.
+        // Never set admission state, install a receipt, or invoke its writer.
+        var history=Member(state,"History");
+        return Member(history,"LastAccepted") as SqlServerLetters.DraftCommand.Confirmed??
+            Member(state,undo?"Redo":"Undo") as SqlServerLetters.DraftCommand.Confirmed??
+            throw new InvalidOperationException("No actual confirmed editor receipt");
+    }
+    private sealed record Journal(Guid Operation,Guid Session,byte[] Fingerprint,int Version,byte Outcome,byte[] Receipt,byte[] Generated);
+    private static HashSet<Guid> JournalIds(string cs,string nonce)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var cmd=new SqlCommand("SELECT operation_id FROM dbo.gmc_write_operations;",conn);
+        using var reader=cmd.ExecuteReader();var ids=new HashSet<Guid>();
+        while(reader.Read())Need(ids.Add(reader.GetGuid(0)),"duplicate journal PK");return ids;
+    }
+    private static Journal ReadJournal(string cs,string nonce,Guid operation)
+    {
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var cmd=new SqlCommand("""
+            SELECT operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,generated_identity
+            FROM dbo.gmc_write_operations WHERE operation_id=@operation;
+            """,conn);
+        cmd.Parameters.AddWithValue("@operation",operation);
+        using var r=cmd.ExecuteReader();
+        Need(r.Read()&&r.GetGuid(0)==operation&&!r.IsDBNull(5)&&!r.IsDBNull(6),"missing committed exact journal");
+        var result=new Journal(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),r.GetInt32(3),r.GetByte(4),(byte[])r.GetValue(5),(byte[])r.GetValue(6));
+        Need(!r.Read(),"ambiguous operation");return result;
+    }
+    // Only the isolated test process is bounded. An unexpected owned or
+    // unrelated modal is never answered; timeout prints a no-replay failure.
+    private static void InvokeAndWait(Action invoke,Func<bool> ready,string label)
+    {
+        int completed=0;
+        using var watchdog=new System.Threading.Timer(_=>
+        {
+            if(Interlocked.CompareExchange(ref completed,1,0)!=0)return;
+            Console.Error.WriteLine("GUID_LETTER_HEADER_UI: timed out at "+label+"; inspect exact native journal; no retry or modal dismissal");
+            Console.Error.Flush();Environment.Exit(1);
+        },null,TimeSpan.FromSeconds(45),Timeout.InfiniteTimeSpan);
+        try{invoke();Program.PumpUntil(ready,label);}
+        finally{Interlocked.Exchange(ref completed,1);}
+    }
+
+    internal static int Run()
+    {
+        var windows=new List<LetterEditorWindow>();
+        var originalRoot=Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
+        try
+        {
+            Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId&&
+                !Directory.Exists(AbsentArchive),"only the exact empty synthetic header fixture and absent private archive");
+            Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",AbsentArchive);
+            string cs=Env("GMC_SMETA_SQL_CONNECTION"),deployment=Env("GMC_COST_DEPLOYMENT");Guid epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
+            Need(Guid.TryParseExact(deployment,"N",out _)&&epoch!=Guid.Empty,"actual installed gen2 identities required");
+            var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+            using(var conn=new SqlConnection(target.ConnectionString)){conn.Open();target.RequireIdentity(conn);}
+            using var lease=AwaitResult(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
+                cs,deployment,epoch,default,SqlRuntimeSecurity.GuidContractVersion),"actual gen2 startup");
+            Need(SqlRuntimeAdmission.GuidReaderReady&&lease.Cursor.ProtocolEpoch==epoch&&
+                lease.Objects.Any(o=>o.Id==Owner&&!o.Archived)&&
+                lease.Documents.Any(d=>d.Id==Document&&d.ObjectId==Owner&&d.Kind=="main"&&!d.IsStage&&!d.StageRest),"exact bound native main owner required");
+            SqlServerLetters.DraftBasis ReadCard(SqlWriteFeedCursor floor)
+            {
+                var headers=AwaitResult(SqlServerLetters.ObjectHeadersAsync(cs,lease.Nonce,floor,Owner,default,Document),"native letter header");
+                Need(!headers.More&&headers.Headers.Count==1&&headers.Headers[0].Key?.LetterId==LetterId,"unexpected synthetic archive contents");
+                var card=AwaitResult(SqlServerLetters.ObjectLetterCardAsync(cs,lease.Nonce,headers.Cursor,headers.Headers[0],default),"native letter card");
+                var current=card.Draft??throw new InvalidOperationException("Actual draft is read-only");
+                Need(current.NumberingReady&&current.FileMetadataReady&&current.Key.BoundObject==Owner&&current.Key.BoundContract==Document&&
+                    current.Cursor.IsCompletedContinuationOf(floor)&&current.Cursor.ProtocolEpoch==epoch,"native numbering/owner proof missing");
+                return current;
+            }
+            var basis=ReadCard(lease.Cursor);var seed=basis.Document();string initialRaw=basis.Raw;
+            var known=JournalIds(cs,lease.Nonce);var initialHistory=basis.History.Single();
+            Need(known.Count==0&&basis.Key.Revision==1&&seed.Revision==1&&seed.Sent is null&&seed.Releases.Count==0&&
+                seed.Number=="S01-GUID-HEADER-25122026"&&seed.Date=="25.12.2026"&&!seed.NumberAuto&&
+                seed.Subject=="S01 synthetic header only"&&seed.Body=="S01 QA body"&&
+                seed.Files.Select(f=>f.Id).SequenceEqual(Files)&&seed.Files.Select(f=>f.Sha256).SequenceEqual([new string('A',64),new string('B',64),new string('C',64)]),
+                "requires pristine bound header fixture, never replay");
+            var sessions=new Dictionary<LetterEditorWindow,Guid>();int operations=0;
+            LetterDocument FromRaw(string raw)=>JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)
+                ??throw new InvalidOperationException("invalid synthetic snapshot");
+            void NativeExact(SqlServerLetters.DraftBasis current,LetterDocument expected,long historyId)
+            {
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                using var cmd=new SqlCommand("""
+                    SELECT l.id,l.outgoing_number,l.letter_date,l.letter_year,l.normalized_number,l.subject,l.object_name,
+                           l.recipient,l.status,l.payload_json,l.revision,l.created_utc,l.updated_utc,
+                           (SELECT COUNT_BIG(*) FROM dbo.gmc_letters n WHERE n.letter_year=l.letter_year
+                             AND n.normalized_number=l.normalized_number AND n.outgoing_number<>N'')
+                    FROM dbo.gmc_letters l WHERE l.id=@letter;
+                    SELECT COUNT_BIG(*) FROM dbo.gmc_letters;
+                    SELECT id,letter_id,revision,saved_utc,DATALENGTH(payload_json),payload_json
+                    FROM dbo.gmc_letter_history WHERE id=@history AND letter_id=@letter;
+                    """,conn);
+                cmd.Parameters.AddWithValue("@letter",LetterId);cmd.Parameters.AddWithValue("@history",historyId);
+                using var r=cmd.ExecuteReader();var day=LettersRules.ParseDate(expected.Date);
+                Need(r.Read()&&r.GetGuid(0)==LetterId&&r.GetString(1)==expected.Number&&r.GetDateTime(2)==day&&
+                    r.GetInt32(3)==day.Year&&r.GetString(4)==LettersRules.NormalizeNumber(expected.Number)&&
+                    r.GetString(5)==expected.Subject&&r.GetString(6)==expected.Object&&r.GetString(7)==expected.Recipient&&
+                    r.GetString(8)==expected.Status&&r.GetString(9)==Json(expected)&&r.GetInt64(10)==current.Key.Revision&&
+                    r.GetDateTime(11)==current.Created&&r.GetDateTime(12)==current.Updated&&r.GetInt64(13)==1&&!r.Read()&&r.NextResult(),
+                    "exact native header/year/normalized unique key mismatch");
+                Need(r.Read()&&r.GetInt64(0)==1&&!r.Read()&&r.NextResult(),"foreign letter entered the synthetic archive");
+                var witness=current.History.Single(h=>h.Id==historyId);
+                Need(r.Read()&&r.GetInt64(0)==witness.Id&&r.GetGuid(1)==LetterId&&r.GetInt64(2)==current.Key.Revision&&
+                    r.GetDateTime(3)==witness.SavedUtc&&r.GetInt64(4)==witness.Bytes&&r.GetString(5)==Json(expected)&&
+                    witness.Digest==Hash(Json(expected))&&!r.Read()&&!r.NextResult(),"exact generated history row mismatch");
+            }
+            NativeExact(basis,seed,initialHistory.Id);
+            void VisibleExact(LetterEditorWindow editor,SqlServerLetters.DraftBasis expected)
+            {
+                var visible=editor.DraftInput();
+                Need(visible.Revision==expected.Key.Revision&&Json(visible)==expected.Raw&&
+                    Named<TextBox>(editor,"NumberBox").Text==visible.Number&&Named<TextBox>(editor,"DateBox").Text==visible.Date&&
+                    Named<TextBox>(editor,"SubjectBox").Text==visible.Subject&&
+                    !Busy(editor)&&Member(editor,"_revisionConflict") is false&&Member(Member(editor,"_scopedDraft"),"Pending") is null,
+                    "editor did not publish the exact confirmed native header/number/body");
+            }
+            void NoWrite(LetterEditorWindow editor,string phase)
+            {
+                Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor)),"unsubmitted/no-op action wrote a letter at "+phase);
+                VisibleExact(editor,basis);
+            }
+            LetterEditorWindow OpenEditor(SqlServerLetters.DraftBasis current,LetterEditorWindow? parent=null)
+            {
+                var editor=LetterEditorWindow.EditScopedDraft(current,LettersPdf.SnapshotBodyText(current.Document().Body),cs,new OrderedWriteGate(),
+                    ()=>SqlRuntimeAdmission.GuidReaderReady);
+                if(parent is not null)editor.Owner=parent;
+                windows.Add(editor);editor.Show();Program.PumpUntil(()=>editor.IsLoaded&&editor.IsVisible,"actual bound WPF editor");
+                Need(Named<Button>(editor,"SaveButton").IsVisible&&Named<Button>(editor,"NumberButton").IsVisible&&
+                    !Named<TextBox>(editor,"NumberBox").IsReadOnly&&!Named<TextBox>(editor,"DateBox").IsReadOnly&&
+                    !Undo(editor).IsEnabled&&!Redo(editor).IsEnabled&&Named<Button>(editor,"SendButton").Visibility==Visibility.Collapsed&&
+                    Named<Button>(editor,"FileOpenButton").Visibility==Visibility.Collapsed,"actual scoped header, own history, or restricted storage unavailable");
+                VisibleExact(editor,current);return editor;
+            }
+            void CloseEditor(LetterEditorWindow editor,string label)
+            {
+                VisibleExact(editor,basis);bool closed=false;editor.Closed+=(_,_)=>closed=true;
+                InvokeAndWait(editor.Close,()=>closed,label+" normal unchanged close");
+                windows.Remove(editor);
+                Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor)),"normal unchanged close wrote a draft at "+label);
+            }
+            void ActionCheck(LetterEditorWindow editor,string label,Button action,string expectedRaw,bool isUndo,bool allocation,bool undoEnabled,bool redoEnabled)
+            {
+                var prior=basis;var expected=FromRaw(expectedRaw);expected.Revision=prior.Key.Revision;
+                Need(!Busy(editor)&&Member(Member(editor,"_scopedDraft"),"Pending") is null,"previous action incomplete at "+label);
+                InvokeAndWait(()=>Click(action),()=>!Busy(editor),label+" editor ACK");
+                var ids=JournalIds(cs,lease.Nonce);var added=ids.Except(known).ToArray();
+                Need(known.IsSubsetOf(ids)&&added.Length==1,label+" did not generate precisely one new journal operation; no replay");
+                var row=ReadJournal(cs,lease.Nonce,added[0]);
+                if(!sessions.TryGetValue(editor,out var session))
+                {
+                    Need(!sessions.Values.Contains(row.Session),"new bound editor reused unrelated own history session");
+                    sessions.Add(editor,session=row.Session);
+                }
+                Need(row.Session==session&&row.Outcome==1&&row.Version==SqlWriteReceiptCodec.Version,label+" not confirmed in original UI session");
+                // Independent expected intent only, from known frozen raw
+                // header payload and actual journal IDs; never submit it.
+                var intent=SqlWriteIntent.CreateLetterDraft(row.Operation,row.Session,epoch,LetterId,prior.Digest,Hash(expectedRaw),
+                    prior.Key.Revision,prior.HistoryDigest,prior.Created,prior.Updated);
+                Need(row.Fingerprint.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)),label+" precise request fingerprint mismatch");
+                var receipt=SqlWriteReceiptCodec.Decode(row.Receipt,intent);
+                Need(receipt.Changes.Count==2&&receipt.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Letter&&c.Target.GuidId==LetterId)&&
+                    receipt.Changes.Any(c=>c.Target.Field=="payload_digest"&&c.Before.MatchesNative(prior.Digest)&&c.After.MatchesNative(Hash(expectedRaw)))&&
+                    receipt.Changes.Any(c=>c.Target.Field=="revision"&&c.Before.MatchesNative(prior.Key.Revision)&&c.After.MatchesNative(prior.Key.Revision+1)),
+                    label+" exact native payload/revision receipt mismatch");
+                var history=SqlWriteGeneratedIds.Decode(row.Generated,intent,lease.Nonce,1).Single();
+                var accepted=LatestAccepted(editor,isUndo);var nativeIntent=accepted.Command.Intent;
+                var expectedYears=new[]{LettersRules.ParseDate(prior.Document().Date).Year,LettersRules.ParseDate(expected.Date).Year}.Distinct().Order().ToArray();
+                Need(nativeIntent.OperationId==row.Operation&&nativeIntent.RequestFingerprint==intent.RequestFingerprint&&
+                    SqlWriteReceipt.IsConfirmed(session,nativeIntent,accepted.Result)&&accepted.Result.Receipt!.Changes.SequenceEqual(receipt.Changes)&&
+                    accepted.Result.Receipt.GeneratedIdentity!.SequenceEqual(row.Generated)&&accepted.HistoryId==history&&
+                    accepted.Command.RequiresNumberAllocation==allocation&&accepted.Command.NumberingYears.SequenceEqual(expectedYears),
+                    label+" actual own confirmed command/numbering policy disagreed with independent journal");
+                basis=ReadCard(prior.Cursor);
+                Need(accepted.Basis.SameImage(basis)&&basis.Key.Revision==prior.Key.Revision+1&&basis.Created==prior.Created&&basis.Raw==expectedRaw&&
+                    basis.History.Count==prior.History.Count+1&&basis.History.Take(prior.History.Count).SequenceEqual(prior.History)&&
+                    basis.History[^1].Id==history&&basis.History[^1].Digest==basis.Digest&&basis.History[0]==initialHistory,
+                    label+" exact native header/history/untouched file postimage mismatch");
+                NativeExact(basis,expected,history);VisibleExact(editor,basis);
+                Need(Undo(editor).IsEnabled==undoEnabled&&Redo(editor).IsEnabled==redoEnabled,label+" actual own inverse buttons mismatch");
+                known=ids;operations++;
+                Console.WriteLine($"GUID_LETTER_HEADER_UI action={label} revision={basis.Key.Revision} history={history} allocated={allocation} year={LettersRules.ParseDate(expected.Date).Year} unique_native_key=true exact_receipt=true");
+            }
+            void RoundTrip(LetterEditorWindow editor,string label,string changed,bool allocation)
+            {
+                string original=basis.Raw;
+                ActionCheck(editor,label+"_save",Named<Button>(editor,"SaveButton"),changed,false,allocation,true,false);
+                ActionCheck(editor,label+"_undo",Undo(editor),original,true,false,false,true);
+                ActionCheck(editor,label+"_redo",Redo(editor),changed,false,false,true,false);
+                ActionCheck(editor,label+"_restore",Undo(editor),original,true,false,false,true);
+                Need(basis.Raw==original,label+" did not restore exact raw bytes");
+            }
+
+            var manual=OpenEditor(basis);var expected=FromRaw(initialRaw);
+            expected.Number="s01-Header-Mixed";expected.Date="02.01.2027";expected.NumberAuto=false;
+            expected.Subject="S01 actual header subject";expected.Object="S01 actual object caption";
+            expected.Sender="S01 actual sender";expected.Recipient="S01 actual recipient";expected.Greeting="S01 actual greeting";
+            expected.Signer="S01 actual signer";expected.UseScan=!expected.UseScan;
+            TextInput(Named<TextBox>(manual,"NumberBox"),"  "+expected.Number+"  ");
+            TextInput(Named<TextBox>(manual,"DateBox"),expected.Date);
+            TextInput(Named<TextBox>(manual,"SubjectBox"),"  "+expected.Subject+"  ");
+            TextInput(Named<TextBox>(manual,"ObjectBox"),expected.Object);TextInput(Named<TextBox>(manual,"SenderBox"),expected.Sender);
+            TextInput(Named<TextBox>(manual,"RecipientBox"),expected.Recipient);TextInput(Named<TextBox>(manual,"GreetingBox"),expected.Greeting);
+            TextInput(Named<TextBox>(manual,"SignerBox"),expected.Signer);
+            Named<CheckBox>(manual,"ScanMode").IsChecked=expected.UseScan;
+            Need(Json(manual.DraftInput())==Json(expected),"actual manual number/date/header inputs did not form exact native proposal");
+            RoundTrip(manual,"manual_cross_year_header",Json(expected),false);CloseEditor(manual,"manual");
+
+            var format=OpenEditor(basis);var tabs=Named<TabControl>(format,"LetterTabs");tabs.SelectedIndex=1;
+            var body=Named<RichTextBox>(format,"BodyBox");Program.PumpUntil(()=>body.IsVisible,"actual body tab");
+            Need(!body.IsReadOnly&&!BoldText(body.Document),"reviewed original body formatting changed");
+            var plain=RichText(body.Document);body.Focus();body.Selection.Select(body.Document.ContentStart,body.Document.ContentEnd);
+            var bold=Named<Panel>(format,"FormattingBar").Children.OfType<Button>().Single(b=>Equals(b.Content,"Жирный"));Click(bold);
+            Need(BoldText(body.Document)&&RichText(body.Document)==plain,"actual Bold button did not preserve literal body text");
+            var formatted=FromRaw(initialRaw);formatted.Body=LettersPdf.SaveBody(body.Document);
+            Need(formatted.Body!=seed.Body&&ScopedLetterRichBody.TryDecode(formatted.Body,out var decoded)&&decoded is not null&&
+                RichText(decoded)==plain&&BoldText(decoded)&&Json(format.DraftInput())==Json(formatted),"actual format-only proposal cannot be safely reopened");
+            var richRaw=Json(formatted);
+            ActionCheck(format,"format_only_save",Named<Button>(format,"SaveButton"),richRaw,false,false,true,false);
+            var reopened=OpenEditor(basis,format);Named<TabControl>(reopened,"LetterTabs").SelectedIndex=1;
+            var reopenedBody=Named<RichTextBox>(reopened,"BodyBox");Program.PumpUntil(()=>reopenedBody.IsVisible,"actual reopened rich body tab");
+            Need(!reopenedBody.IsReadOnly&&RichText(reopenedBody.Document)==plain&&BoldText(reopenedBody.Document)&&Json(reopened.DraftInput())==richRaw,
+                "actual stored rich draft reopen lost format/text or normalized raw body");
+            InvokeAndWait(()=>Click(Named<Button>(reopened,"SaveButton")),()=>!Busy(reopened),"reopened rich no-op Save");
+            NoWrite(reopened,"reopen rich unchanged");CloseEditor(reopened,"reopened rich");
+            ActionCheck(format,"format_only_undo",Undo(format),initialRaw,true,false,false,true);
+            ActionCheck(format,"format_only_redo",Redo(format),richRaw,false,false,true,false);
+            ActionCheck(format,"format_only_restore",Undo(format),initialRaw,true,false,false,true);CloseEditor(format,"format");
+
+            var auto=OpenEditor(basis);var number=Named<TextBox>(auto,"NumberBox");var autoExpected=FromRaw(initialRaw);
+            // Exactly one native letter, excluded by the existing allocator,
+            // so this date's first free number is independently known.
+            autoExpected.Number="25.12-01";autoExpected.NumberAuto=true;
+            InvokeAndWait(()=>Click(Named<Button>(auto,"NumberButton")),()=>number.Text==autoExpected.Number&&auto.DraftInput().NumberAuto,"actual auto-number preview");
+            Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&
+                Json(auto.DraftInput())==Json(autoExpected),"auto suggestion wrote prematurely or changed another operand");
+            Console.WriteLine("GUID_LETTER_HEADER_UI auto_preview exact_number=25.12-01 journal_delta=0");
+            RoundTrip(auto,"auto_number",Json(autoExpected),true);CloseEditor(auto,"auto");
+
+            // Separate editor/session, so the two-step chain cannot inherit
+            // history from single-step number/format/auto checks above.
+            var chain=OpenEditor(basis);var a=FromRaw(initialRaw);a.Subject="S01 history chain A";string rawA=Json(a);
+            TextInput(Named<TextBox>(chain,"SubjectBox"),a.Subject);
+            ActionCheck(chain,"history_chain_A",Named<Button>(chain,"SaveButton"),rawA,false,false,true,false);
+            var b=FromRaw(rawA);b.Recipient="S01 history chain B";string rawB=Json(b);
+            TextInput(Named<TextBox>(chain,"RecipientBox"),b.Recipient);
+            ActionCheck(chain,"history_chain_B",Named<Button>(chain,"SaveButton"),rawB,false,false,true,false);
+            ActionCheck(chain,"history_chain_undo_B",Undo(chain),rawA,true,false,true,true);
+            ActionCheck(chain,"history_chain_undo_A",Undo(chain),initialRaw,true,false,false,true);
+            ActionCheck(chain,"history_chain_redo_A",Redo(chain),rawA,false,false,true,true);
+            ActionCheck(chain,"history_chain_redo_B",Redo(chain),rawB,false,false,true,false);
+            ActionCheck(chain,"history_chain_restore_B",Undo(chain),rawA,true,false,true,true);
+            ActionCheck(chain,"history_chain_restore_A",Undo(chain),initialRaw,true,false,false,true);CloseEditor(chain,"two-step chain");
+            Need(operations==20&&known.Count==20&&basis.Key.Revision==21&&basis.History.Count==21&&
+                basis.Raw==initialRaw&&sessions.Count==4&&known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&
+                !Directory.Exists(AbsentArchive),"exact 20 native receipts/21 history/current raw/empty archive restore required");
+            Console.WriteLine("GUID_LETTER_HEADER_UI_RESULT manual_cross_year_header=true format_only_saved_reopened=true auto_preview_then_native_save=true two_step_own_history=true operations=20 exact_native_key=true exact_restore=true own_sessions=4 history=21 external_file_or_mail=false");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally
+        {
+            Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",originalRoot);
+            // Failure cleanup only; never save/re-submit an uncertain intent.
+            foreach(var editor in windows.AsEnumerable().Reverse())
+                if(editor.IsVisible&&!Busy(editor))
+                {typeof(LetterEditorWindow).GetField("_closeApproved",Members)!.SetValue(editor,true);editor.Close();}
+        }
+    }
+}

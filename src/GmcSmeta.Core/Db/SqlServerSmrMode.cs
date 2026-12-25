@@ -177,17 +177,21 @@ public static class SqlServerSmrMode
     // between a separately dispatched identity read and the evidence read.
     internal static (SqlTotalsArticleOriginal Identity, ModeEvidence Evidence) ReadScopedEvidence(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool schema32Fixture = false,
-        bool captureCollateral = false)
+        bool captureCollateral = false, SqlSmrModeOriginal? terminalRootSource = null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
+        if (terminalRootSource is not null && (!schema32Fixture || !captureCollateral ||
+            terminalRootSource.ContractId!=contractId || !terminalRootSource.CanReuseTerminalRoots(tx)))
+            throw new SqlWriteDependencyException("Exact owned terminal SMR root calculation required.");
         var result = ReadEvidenceCore(conn, tx, contractId, null, token, proveCanonical: true, schema32Fixture: schema32Fixture,
-            captureCollateral: captureCollateral);
+            captureCollateral: captureCollateral, terminalRootSource: terminalRootSource);
         return (result.Identity ?? throw new InvalidDataException("Missing scoped SMR identity."), result.Evidence);
     }
 
     private static (SqlTotalsArticleOriginal? Identity, ModeEvidence Evidence) ReadEvidenceCore(
         SqlConnection conn, SqlTransaction tx, long contractId, string? revision,
-        CancellationToken token, bool proveCanonical, bool schema32Fixture = false, bool captureCollateral = false)
+        CancellationToken token, bool proveCanonical, bool schema32Fixture = false, bool captureCollateral = false,
+        SqlSmrModeOriginal? terminalRootSource = null)
     {
         token.ThrowIfCancellationRequested();
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -248,6 +252,8 @@ public static class SqlServerSmrMode
         {
             identity = SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token, schema32Fixture,
                 includeTransportNote: captureCollateral, stageGroup: schema32Fixture);
+            if (terminalRootSource is not null && !terminalRootSource.Identity.SameIdentity(identity))
+                throw new SqlWriteDependencyException("Terminal SMR root owner changed.");
             revision = identity.ProtocolEpoch.ToString("N");
             Next();
         }
@@ -269,6 +275,7 @@ public static class SqlServerSmrMode
         var reprices = 0;
         var formulaRisks = 0;
         decimal canonicalWork = 0m;
+        decimal? verifiedCanonicalWork = null;
         var budget = proveCanonical ? new SqlFeedProjectionBudget() : null;
         var rootCount = 0;
         var legacyRootCount = 0;
@@ -286,6 +293,13 @@ public static class SqlServerSmrMode
                         nativeRootProof = SqlWriteFingerprint.ComputeEvidence(work => ReadRows(work, material)));
                 else
                     nativeRootProof = SqlWriteFingerprint.ComputeEvidence(work => ReadRows(work));
+                if (terminalRootSource is not null)
+                {
+                    var verified = ReuseExactRootCalculation(terminalRootSource.Evidence,nativeRootProof,nativeRootMaterialProof);
+                    verifiedCanonicalWork = verified.Canonical;
+                    reprices = verified.Reprices;
+                    formulaRisks = verified.FormulaRisks;
+                }
             }
             catch
             {
@@ -306,14 +320,15 @@ public static class SqlServerSmrMode
                 var rawPrice = r.IsDBNull(0) ? (double?)null : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
                 var rawSell = r.IsDBNull(1) ? (double?)null : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
                 var price = rawPrice ?? 0d;
-                if (rawSell.HasValue && price != rawSell.Value)
+                if (terminalRootSource is null && rawSell.HasValue && price != rawSell.Value)
                     reprices++;
                 var formulas = proveCanonical ? ReadScopedRootFormula(r, budget!)
                     : r.IsDBNull(2) ? null : r.GetString(2);
                 if (witness is not null)
                 {
                     var rawQty = r.IsDBNull(3) ? (double?)null : Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture);
-                    canonicalWork += Money.FromDouble(rawQty ?? 0d) * Money.FromDouble(price);
+                    if (terminalRootSource is null)
+                        canonicalWork += Money.FromDouble(rawQty ?? 0d) * Money.FromDouble(price);
                     bool? outsideKp = r.IsDBNull(6) ? null : SqlFlag.Read(r, 6);
                     if (outsideKp is false) legacyRootCount++;
                     var position = SqlInteger.ReadInt64(r, 4);
@@ -324,7 +339,7 @@ public static class SqlServerSmrMode
                     if (material is not null)
                         WriteNativeRootMaterialProof(material, position, r.IsDBNull(8) ? null : r.GetDouble(8));
                 }
-                if (string.IsNullOrWhiteSpace(formulas)) continue;
+                if (terminalRootSource is not null || string.IsNullOrWhiteSpace(formulas)) continue;
                 try
                 {
                     var node = JsonNode.Parse(formulas);
@@ -374,7 +389,7 @@ public static class SqlServerSmrMode
             revision ?? throw new InvalidDataException("Missing SMR evidence revision marker."), locked, stageChild, stageMoney,
             acts, linkedDs, stored, Convert.ToDecimal(FinanceReader.PythonRound(sum)), reprices, formulaRisks);
         return (identity, new ModeEvidence(objectId, rawMode, rawStored, state,
-            proveCanonical ? Money.Round2(canonicalWork) : null, nativeRootProof, collateral, nativeRootMaterialProof));
+            proveCanonical ? (verifiedCanonicalWork ?? Money.Round2(canonicalWork)) : null, nativeRootProof, collateral, nativeRootMaterialProof));
 
         void Next()
         {
@@ -390,6 +405,20 @@ public static class SqlServerSmrMode
             catch (SqlException) { /* Preserve the original rejection. */ }
             catch (InvalidOperationException) { /* Command already completed. */ }
         }
+    }
+
+    // An identical ordered raw work/material digest proves the deterministic
+    // canonical fold and JSON classification, not the legacy floating sum.
+    // The terminal reader still bounds and hashes every SQL root; only after
+    // that exact match can it reuse these already computed scalar results.
+    internal sealed record RootCalculation(decimal Canonical, int Reprices, int FormulaRisks);
+    internal static RootCalculation ReuseExactRootCalculation(ModeEvidence source,string? nativeRootProof,string? materialProof)
+    {
+        if (source.CanonicalPositionSmr is not decimal amount || source.NativeRootProof is null ||
+            source.NativeRootMaterialProof is null || !StringComparer.Ordinal.Equals(source.NativeRootProof,nativeRootProof) ||
+            !StringComparer.Ordinal.Equals(source.NativeRootMaterialProof,materialProof))
+            throw new SqlWriteDependencyException("Terminal SMR native roots changed.");
+        return new(amount,source.Snapshot.PricesThatWouldBeOverwritten,source.Snapshot.WorkPriceFormulasAtRisk);
     }
 
     // Transaction-local proof, not a displayed CAS dependency. Independent

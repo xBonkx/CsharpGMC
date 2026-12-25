@@ -55,6 +55,7 @@ internal static class RuntimeInputBurstChecks
             if(!leafStage && Environment.GetEnvironmentVariable("GMC_INPUT_RECOVERY_NAV")=="1") return RuntimeRecoveryNavigationChecks.Run(window, lease.Documents.Single(d=>d.Id==document), lease.Documents.Single(d=>d.Id==int.Parse(Env("GMC_INPUT_SECOND_DOCUMENT"))), long.Parse(Env("GMC_INPUT_RECOVERY_POSITION")));
             bool historicalSale=Environment.GetEnvironmentVariable("GMC_INPUT_HISTORICAL_KP_SALE")=="1";
             bool ordinaryRawSale=Environment.GetEnvironmentVariable("GMC_INPUT_ORDINARY_RAW_SALE")=="1";
+            bool acceptedPrewarm=Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1";
             bool summaryWorkRead=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_READ")=="1";
             bool summaryWorkBurst=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1";
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
@@ -62,7 +63,7 @@ internal static class RuntimeInputBurstChecks
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1" ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly || physicalMixed || historicalSale || ordinaryRawSale || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage ? 1 : 2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             if(leafStage)return RuntimeLeafStageReadbackChecks.Run(page,cs,lease.Nonce,document);
@@ -75,6 +76,7 @@ internal static class RuntimeInputBurstChecks
             }
             if(historicalSale)return RuntimeHistoricalKpSaleChecks.Run(page,cs,lease.Nonce,document);
             if(ordinaryRawSale)return RuntimeOrdinaryRawSaleChecks.Run(page,cs,lease.Nonce,document);
+            if(acceptedPrewarm)return RuntimeMaterialsAcceptedPrewarmChecks.Run(page,cs,lease.Nonce,document);
             if(summaryWorkRead)return RuntimeSummaryPlanningReadChecks.Run(page,cs,lease.Nonce,document);
             if(summaryWorkBurst)return RuntimeSummaryWorkBurstChecks.Run(page,cs,lease.Nonce,document);
             if(warmPlanPair)return RuntimeWarmPlanPairChecks.Run(page,cs,lease.Nonce,document);

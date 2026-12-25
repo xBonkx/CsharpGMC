@@ -76,6 +76,41 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
     }
 
     [Fact]
+    public void OrdinaryWorkHistoryKeepsCurrentGraphAndSelectedNativePublication()
+    {
+        var cost=new SqlWriteTarget(SqlWriteEntity.Position,1,"work_cost");
+        var opposite=new SqlWriteTarget(SqlWriteEntity.Position,1,"work_sell");
+        var peer=new SqlWriteTarget(SqlWriteEntity.Position,2,"work_cost");
+        var form=new SqlWriteTarget(SqlWriteEntity.Position,1,"formulas");
+        var graph=new SqlLinkedFinancialGraph.Snapshot(10,new Dictionary<SqlWriteTarget,SqlWriteValue>
+        { [cost]=SqlWriteValue.From(7d),[opposite]=SqlWriteValue.From(12d),[peer]=SqlWriteValue.From(42d),[form]=SqlWriteValue.From("{}") });
+        var inverse=new SqlWriteChange(cost,SqlWriteValue.From(7d),SqlWriteValue.From(null));
+        var after=graph.ProjectCell(inverse);
+        Assert.True(SqlLinkedFinancialGraph.IsExactCellChange(graph,after,inverse));
+        Assert.True(after.Cells[cost].MatchesNative(null));
+        Assert.True(after.Cells[opposite].MatchesNative(12d));
+        Assert.True(after.Cells[peer].MatchesNative(42d));
+        Assert.True(after.Cells[form].MatchesNative("{}"));
+        Assert.False(SqlLinkedFinancialGraph.IsExactCellChange(graph,
+            after.ProjectCell(new(peer,SqlWriteValue.From(42d),SqlWriteValue.From(0d))),inverse));
+
+        var app=AppResourceSource.ReadSource("EstimateView.ScopedSummaryAckReadback.cs");
+        var history=app.Split("TryReadOwnOrdinarySummaryWorkHistory(")[1].Split("private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(")[0];
+        Assert.Contains("page.ProvesCellWrites(floor,[receipt],exactFifo:true)",history);
+        Assert.Contains("OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(document,floor) is not null",history);
+        Assert.Contains("ReadCellOriginals(conn,tx,nonce,source.Readback",history);
+        Assert.Contains("SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,before.Graph,token)",history);
+        Assert.Contains("before with {Graph=before.Graph.ProjectCell(delta)}",history);
+        Assert.Contains("requireNoProcurement:true",history);
+        Assert.DoesNotContain("ReadSparseSqlAsync",history);
+        Assert.Contains("SqlLinkedFinancialGraph.IsExactCellChange(before.Graph,after.Graph",app);
+        var parent=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("addressedCost=selected.Summary",parent);
+        Assert.Contains("estimate_scoped_summary_work_history_sparse_exact",parent);
+        Assert.Contains("estimate_scoped_summary_work_history_sparse_refused",parent);
+    }
+
+    [Fact]
     public void WorkReceiptRejectsRoundEqualWrongBitsNullZeroOtherRoleAndUntouchedPlanDrift()
     {
         var old=Native(1,null,4d);

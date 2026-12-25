@@ -38,7 +38,8 @@ internal static class RuntimeGuidLetterMetadataChecks
     private static string Json(LetterDocument document)=>JsonSerializer.Serialize(document,LettersRules.Json);
     internal static int Seed()=>SeedCore(open:false);
     internal static int SeedOpen()=>SeedCore(open:true);
-    private static int SeedCore(bool open)
+    internal static int SeedHeader()=>SeedCore(open:false,header:true);
+    private static int SeedCore(bool open,bool header=false)
     {
         try
         {
@@ -46,16 +47,17 @@ internal static class RuntimeGuidLetterMetadataChecks
             // legacy SqlServerDatabase.Open. Seed only these known synthetic
             // IDs as an installer prerequisite; never change its schema or
             // bypass an installed runtime guard. Verify in the SAME tx.
-            string database=open?RuntimeGuidLetterOpenReadOnlyChecks.Database:Database;
-            Guid databaseId=open?RuntimeGuidLetterOpenReadOnlyChecks.DatabaseId:DatabaseId;
+            Need(!open||!header,"one reviewed fixture only");
+            string database=header?RuntimeGuidLetterHeaderUIChecks.Database:open?RuntimeGuidLetterOpenReadOnlyChecks.Database:Database;
+            Guid databaseId=header?RuntimeGuidLetterHeaderUIChecks.DatabaseId:open?RuntimeGuidLetterOpenReadOnlyChecks.DatabaseId:DatabaseId;
             string cs=ExactConnection(database,databaseId);
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
             using var conn=new SqlConnection(target.ConnectionString);conn.Open();
             using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
             target.RequireIdentity(conn,tx);
             var letter=new LetterDocument{Id=LetterId,ObjectId=Owner,ContractId=Document,Date="25.12.2026",
-                NumberAuto=false,Number=open?"S01-GUID-OPEN-25122026":"S01-GUID-METADATA-25122026",
-                Subject=open?"S01 synthetic open only":"S01 synthetic metadata only",
+                NumberAuto=false,Number=header?"S01-GUID-HEADER-25122026":open?"S01-GUID-OPEN-25122026":"S01-GUID-METADATA-25122026",
+                Subject=header?"S01 synthetic header only":open?"S01 synthetic open only":"S01 synthetic metadata only",
                 Recipient="S01 QA recipient",Sender="S01 QA sender",Body="S01 QA body",Signer="S01 QA signer"};
             using(var cmd=new SqlCommand("""
                 SELECT CASE WHEN OBJECT_ID(N'dbo.gmc_write_adapters',N'U') IS NULL

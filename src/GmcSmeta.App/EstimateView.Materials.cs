@@ -1304,6 +1304,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ load
     private void CancelMaterialsRead()
     {
+        _materialsAcceptedPrewarm=null;
         _materialsExcelCancellation?.Cancel();
         _materialsSearchDebounce?.Stop();
         CancelMaterialsSearchProjection();
@@ -1370,6 +1371,7 @@ public partial class EstimateView
         _scopedMaterialsArticles = null;
         _scopedMaterialsCursor = null;
         var version = ++_materialsLoadVersion;
+        _materialsAcceptedPrewarm=null;
         RetireChangedAcceptedColdTarget("materials", changedOnly: false);
         using var request = _materialsLoadRequest.Begin();
         var token = request.Token;
@@ -1410,12 +1412,18 @@ public partial class EstimateView
                 var source = canOpenGrid ? new TaskCompletionSource<CostMaterialsData>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 using var earlyCancel = canOpenGrid ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
                 void OfferSource(CostMaterialsData data) => source!.TrySetResult(data);
+                SqlFeedSnapshot.OwnedProjectionCheckpoint? capturedCheckpoint=null;
                 var read = SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
+                    capturedCheckpoint=checkpoint;
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
                         source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null,ordinaryHint);
                 }, token);
+                if(prewarm && materialsBasis is null && observed is null && _materialsData is null &&
+                    _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null && _scopedFeedKinds is {} openingKinds)
+                    _materialsAcceptedPrewarm=new(version,visit,displayed,owner,contract,connection,nonce,expected,_scopedSession,
+                        openingKinds,read,()=>capturedCheckpoint);
                 if (source is not null) await Task.WhenAny(source.Task, read);
                 var table = source?.Task.IsCompletedSuccessfully == true ? source.Task.Result : null;
                 bool SameTable(ScopedMaterialsSnapshot snapshot) => ReferenceEquals(snapshot.Data, table) &&
@@ -1537,6 +1545,9 @@ public partial class EstimateView
                 visit.Retain = request.IsCurrent && ReferenceEquals(_materialsData, visit.Data) &&
                     _materialsRevision.Length != 0 && _materialsRevision == _serverRevision;
             HideMaterialsOpeningViewport(version);
+            if(_materialsAcceptedPrewarm is {Version:var prewarmVersion} heldPrewarm && prewarmVersion==version &&
+                (!heldPrewarm.Read.IsCompletedSuccessfully || _materialsData is not null || _materialsLoadVersion!=version))
+                _materialsAcceptedPrewarm=null;
             if (request.IsCurrent)
             {
                 var retrySettled = supplierRetry is not null &&

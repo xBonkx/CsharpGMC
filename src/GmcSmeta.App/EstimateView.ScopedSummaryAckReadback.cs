@@ -94,9 +94,70 @@ public partial class EstimateView
         return owner;
     }
 
+    // One ordinary (no company) Summary work-only history receipt. This
+    // planning column has no client KP row/contract effect. The same typed
+    // selected SQL reader and current owner/term checks prove the complete
+    // own-only cut before any parent graph or Summary row may be published.
+    private (CompanyScalarSparse Parent,ScopedCells Cells,AddressedCostReadback Summary)? TryReadOwnOrdinarySummaryWorkHistory(
+        SqlConnection conn,SqlTransaction tx,string nonce,AddressedCostRead source,SqlEstimateIdentityOriginal? identity,
+        SqlWriteFeedPage page,SqlWriteFeedCursor cursor,IReadOnlySet<string> kinds,CancellationToken token)
+    {
+        var before=source.Parent.Original;var floor=source.Parent.Cursor;var document=source.Readback.Document;
+        if(source.Summary is not {} summary || summary.Original.OrdinarySales is not null ||
+            OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(document,floor) is not null ||
+            source.Readback.Writes is not [(SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true} writer,var receipt)] ||
+            writer.Intent.Changes is not [var delta] || receipt.Changes is not [var actual] ||
+            actual.Target!=delta.Target || !actual.Before.Equals(delta.Expected) || !actual.After.Equals(delta.Desired) ||
+            actual.Before.Equals(actual.After) || actual.Target.Entity!=SqlWriteEntity.Position ||
+            actual.Target.Field is not ("work_cost" or "work_sell") || writer.FixtureNonce!=nonce ||
+            writer.Intent.ProtocolEpoch!=floor.ProtocolEpoch || receipt.ClientSessionId!=source.Session ||
+            receipt.OperationId!=writer.Intent.OperationId || receipt.RequestFingerprint!=writer.Intent.RequestFingerprint ||
+            before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,StageOf:null,
+                AgreementId:null,BaseContractId:null,AnnexNumber:""} owner || !before.EstimateCells ||
+            before.SummaryLink is not null || before.HistoricalSale is not null || before.AddressedPurchases is not null ||
+            before.IndependentCompanyQuantities is not null || source.Parent.FinancialRoots is not null ||
+            before.FixtureNonce!=nonce || document.ContractId!=owner.ContractId || document.Locked || document.MoneyFromStages ||
+            document.SmrMode is not ("sum" or "pos" or "percent") ||
+            !cursor.IsSameCompletedCheckpoint(page.Cursor) || !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
+            !source.Kinds.SetEquals(kinds) || !kinds.Contains(writer.Kind) ||
+            !before.Graph.Cells.TryGetValue(actual.Target,out var original) || !original.Equals(actual.Before) ||
+            identity is not {EstimateCells:true} || identity.Nonce!=nonce || identity.Owner!=owner ||
+            !identity.Rows.TryGetValue(actual.Target.Id,out var root) ||
+            root is not {Parent:null,StageSource:null,Outside:false} || root.Manual.Value is not null ||
+            SqlEstimateIdentityOriginal.Summary(root) || identity.HasChildren(root.Id))return null;
+        try
+        {
+            // Reuse the existing selected typed read: no second native cell
+            // read or client sparse KP decoder for private planning money.
+            var cells=ReadCellOriginals(conn,tx,nonce,source.Readback,cursor.ProtocolEpoch,token,out var ids,out _);
+            if(cells is null || !ids.SetEquals([root.Id]) ||
+                !cells.Numbers.TryGetValue((root.Id,actual.Target.Field),out var current) ||
+                !source.Readback.Cells.Numbers.TryGetValue((root.Id,"purchase_price"),out var oldCell) ||
+                !SqlPlainPositionRead.SameIdentity(oldCell.Identity,current.Identity) || current.Identity.SystemId!=root.System ||
+                !current.Identity.Name.Equals(root.Name) || !current.Identity.Unit.Equals(root.Unit) ||
+                !current.Identity.CatalogId.Equals(root.Catalog) || !current.FormulaEvidence.Equals(SqlWriteValue.From(null)) ||
+                !current.Value.Equals(actual.After) ||
+                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
+                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,owner.ContractId,token,renameAndOrder:true)!=owner ||
+                !SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,before.Graph,token))return null;
+            var metadata=Workspace.ReadDocumentMetadata(conn,document.ContractId,token,tx);
+            if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:null,BaseContractId:null} ||
+                !SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,owner,floor) ||
+                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)return null;
+            // Do not transplant a historical graph. This is a new exact
+            // single-cell edge from the current displayed parent checkpoint.
+            var terminal=new ScopedFinancialBasis(cursor,before with {Graph=before.Graph.ProjectCell(delta)});
+            if(PrepareConfirmedSummaryWorkRead(conn,tx,nonce,source,terminal,document,page,kinds,cells.Numbers,token,
+                requireNoProcurement:true) is not {} cost)return null;
+            return (new(document,metadata,identity,terminal,new HashSet<Guid>{receipt.OperationId}),cells,cost);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
     private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(SqlConnection conn,SqlTransaction tx,string nonce,
         AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,
-        IReadOnlySet<string> kinds,IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native,CancellationToken token)
+        IReadOnlySet<string> kinds,IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native,CancellationToken token,bool requireNoProcurement=false)
     {
         var writes=source.Readback.Writes;
         if(source.Summary is not {} summary || writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands || native is null ||
@@ -127,14 +188,18 @@ public partial class EstimateView
                     !changes.TryAdd(delta.Target,delta) || !fields.TryAdd(delta.Target.Id,mask))return null;
         }
         if(fields.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
-        // Already-authoritative parent graph, exact affected scalar(s), every
-        // remaining native field unchanged. One full comparison, not per slot.
-        foreach(var (target,raw) in before.Graph.Cells)
-        {
-            token.ThrowIfCancellationRequested();
-            if(!after.Graph.Cells.TryGetValue(target,out var actual) ||
-                (changes.TryGetValue(target,out var delta) ? !raw.Equals(delta.Before) || !actual.Equals(delta.After) : !raw.Equals(actual)))return null;
-        }
+        // A selected own-only history edge already proves every other graph
+        // slot immutable. Full native/other predecessors still need their
+        // exact complete before/after comparison, never display equality.
+        var direct=changes.Count==1?changes.Values.Single():null;
+        if(direct is null || !SqlLinkedFinancialGraph.IsExactCellChange(before.Graph,after.Graph,
+            new(direct.Target,direct.Before,direct.After)))
+            foreach(var (target,raw) in before.Graph.Cells)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!after.Graph.Cells.TryGetValue(target,out var actual) ||
+                    (changes.TryGetValue(target,out var delta) ? !raw.Equals(delta.Before) || !actual.Equals(delta.After) : !raw.Equals(actual)))return null;
+            }
         // Reuse the privately indexed opening and its ONE amount fold if this
         // exact source is available. The final patch contains actual native
         // readback rows; no provisional indexed image becomes SQL authority.
@@ -150,7 +215,7 @@ public partial class EstimateView
         {
             var id=target.Id;var column=target.Field;var row=rows[id];
             if(!SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:true) ||
-                writes.Length>1 && row.NativeProcurementId is not null ||
+                (writes.Length>1 || requireNoProcurement) && row.NativeProcurementId is not null ||
                 !numbers.Numbers.TryGetValue((id,column),out var cell) || !cell.Value.Equals(delta.Before) || cell.FormulaEvidence.Value is not null ||
                 !native.TryGetValue((id,column),out var now) || !now.Value.Equals(delta.After) || now.FormulaEvidence.Value is not null ||
                 !SqlPlainPositionRead.SameIdentity(cell.Identity,now.Identity))return null;

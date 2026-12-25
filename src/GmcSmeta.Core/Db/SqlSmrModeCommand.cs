@@ -15,20 +15,38 @@ public sealed class SqlSmrModeOriginal
     public Guid ProtocolEpoch => Identity.ProtocolEpoch;
     public SmrModeSwitchSnapshot Snapshot => Evidence.Snapshot;
 
-    private SqlSmrModeOriginal(SqlTotalsArticleOriginal identity, SqlServerSmrMode.ModeEvidence evidence)
-    { Identity = identity; Evidence = evidence; }
+    private readonly WeakReference<SqlTransaction>? writeRead;
+    private SqlSmrModeOriginal(SqlTotalsArticleOriginal identity, SqlServerSmrMode.ModeEvidence evidence,
+        SqlTransaction? writeRead = null)
+    {
+        Identity = identity; Evidence = evidence;
+        if (writeRead is not null) this.writeRead = new(writeRead);
+    }
+
+    // Only the actual owned write preimage can supply a calculation to the
+    // terminal decoder, never a displayed preview or detached inverse image.
+    internal bool CanReuseTerminalRoots(SqlTransaction tx) =>
+        writeRead is not null && writeRead.TryGetTarget(out var read) && ReferenceEquals(read,tx) &&
+        tx.Connection is not null && tx.IsolationLevel==IsolationLevel.ReadCommitted &&
+        Identity.Schema32Fixture && Identity.LegalOwner is {Kind:"kp",StageOf:null,CompanyId:null,AgreementId:null,BaseContractId:null,Locked:false} &&
+        !Identity.StageGroup && !Identity.StageGroupAllocated && !Identity.StageHasTarget && !Identity.LegalHasActs &&
+        Snapshot is {CurrentMode:"sum" or "pos",Locked:false,IsStageChild:false,StageMoney:false,
+            HasActsOrPostedQuantities:false,HasLinkedSupplementaryAgreements:false,PricesThatWouldBeOverwritten:0,WorkPriceFormulasAtRisk:0} &&
+        Snapshot.StoredSmrAmount==Snapshot.PositionSmrAmount && Evidence.CanonicalPositionSmr is decimal amount &&
+        CanonicalMatches(Evidence.RawStored,amount) && Evidence.NativeRootProof is not null && Evidence.NativeRootMaterialProof is not null;
 
     internal static SqlSmrModeOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default, bool schema32Fixture = false, bool captureCollateral = false)
+        CancellationToken token = default, bool schema32Fixture = false, bool captureCollateral = false,
+        SqlSmrModeOriginal? terminalRootSource = null)
     {
         var (identity, evidence) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token, schema32Fixture,
-            captureCollateral: captureCollateral);
+            captureCollateral: captureCollateral, terminalRootSource: terminalRootSource);
         if (evidence.ObjectId != identity.ObjectId || !evidence.RawMode.Equals(identity.SmrMode) ||
             !evidence.RawStored.Equals(identity.Value(SqlTotalsArticle.SmrAmount)) ||
             !identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked)) ||
             evidence.RawMode.Value is not string)
             throw new SqlWriteDependencyException("Exact SMR identity or raw mode unavailable.");
-        return new(identity, evidence);
+        return new(identity, evidence, schema32Fixture && captureCollateral && tx.IsolationLevel==IsolationLevel.ReadCommitted ? tx : null);
     }
 
     public static SqlSmrModeOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -206,7 +224,7 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
         // Compare with the transaction-local preimage, not the older UI article
         // values, so unrelated committed article changes remain admissible.
         var final = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null,
-            captureCollateral: true);
+            captureCollateral: true, terminalRootSource: retained is not null && !plan.IsNoOp && current.CanReuseTerminalRoots(tx) ? current : null);
         if (!current.WithConfirmedMode(mode).SameEvidence(final) || !current.SameCollateral(final) ||
             current.Identity.TransportNote is not { } noteBefore || !noteBefore.Equals(final.Identity.TransportNote) ||
             SqlTotalsArticlePolicy.Articles.Any(article => !current.Identity.Value(article).Equals(final.Identity.Value(article))))

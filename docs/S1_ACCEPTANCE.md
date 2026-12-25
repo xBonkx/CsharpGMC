@@ -1358,3 +1358,7 @@
 - 09.7.1 exact ordinary warm bidirectional work/plan combined preACK return, whole transfer. - [A1648](S1_ACCEPT_A1000.md#s01-accept-a1648)
 - 01.6/11.3.3/11.3.4 company work-only history90/90 selected exact. - [A1649](S1_ACCEPT_A1000.md#s01-accept-a1649)
 - 01.3/01.7 common mounted Summary labels60 vs118 WPF events. - [A1650](S1_ACCEPT_A1000.md#s01-accept-a1650)
+
+- 09.6.1 completed hidden Materials prewarm exact reuse with actual first accepted qty. - [A1654](S1_ACCEPT_A1000.md#s01-accept-a1654)
+- 11.3.3/11.3.4 ordinary own work history90/90 exact selected. - [A1655](S1_ACCEPT_A1000.md#s01-accept-a1655)
+- 07.3 existing bound exact manual/auto date/header/rich and independent two-step own history20. - [A1656](S1_ACCEPT_A1000.md#s01-accept-a1656)

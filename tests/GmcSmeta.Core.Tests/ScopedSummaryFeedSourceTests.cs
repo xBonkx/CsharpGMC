@@ -36,7 +36,9 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("IsVisibleSummaryPriceHistory(steps[^1].Command) && !SummaryPriceHistoryPublished", history);
         Assert.Contains("CaptureSummaryPriceHistoryOwner(undo, previous)", history);
         Assert.Contains("ownerBeforeAdmission: numericOwner ?? identityOwner", history);
-        Assert.Contains("SummarySnapshotReady => SummaryDisplayCurrent", load);
+        Assert.Contains("SummarySnapshotReady => !_summaryReadOnlyShape && SummaryDisplayCurrent &&", load);
+        Assert.Contains("SummaryDisplayCurrent => !_refreshing && SummaryDisplayOwnerCurrent", load);
+        Assert.Contains("ReferenceEquals(_scopedSummaryOwner, _scopedCursor) && cursor.IsCompletedContinuationOf(_scopedCursor)", load);
         Assert.Contains("SummaryDisplayCurrent && IsLoaded && IsVisible && IsEnabled && SummaryPanel.IsVisible", summary);
         var owner = summary[summary.IndexOf("private Func<bool> CaptureSummaryPriceHistoryOwner(", StringComparison.Ordinal)..];
         Assert.Contains("visit == _summaryFeedVisit", owner);
@@ -104,7 +106,9 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("_summarySearchProjection.IsPending", summary);
         Assert.Contains("!checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)", summary);
         Assert.Contains("if (!OriginalCurrent() || !SameSummaryProjectionOptions(", summary);
-        Assert.Contains("PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds)", summary);
+        Assert.Contains("else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot,\n                    result.Checkpoint.EnabledKinds, identityReadback);", summary.Replace("\r\n", "\n"));
+        Assert.Contains("ReferenceEquals(previousRaw?.Publication,_summaryOrdinarySales?.Publication)", summary);
+        Assert.Contains("published && previous is not null && previousRaw is null && raw is null &&", summary);
         Assert.Contains("PublishLoadedSummary(snapshot.Data, snapshot.Prepared!", Source("EstimateView.CostSummary.cs"));
         Assert.Equal(1, summary.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("LoadCostSummaryAsync", summary);
@@ -147,10 +151,14 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("includeTransportNote: true", summary);
         Assert.Contains("checkpoint.EnabledKinds", summary);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", summary);
-        Assert.Contains("return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers)", summary);
+        Assert.Contains("return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)", summary);
+        Assert.Contains("source?.Data ?? SqlServerCostSummary.Summary(conn, contract, out document, out rules, token,", summary);
         Assert.Contains("financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);", summary);
         Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,ordinaryHint:ordinaryHint)", summary);
-        Assert.Contains("expectedEpoch: cursor.ProtocolEpoch", summary);
+        Assert.Contains("locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind,", summary);
+        Assert.Contains("if (projection.Numbers.Any(n => n.ProtocolEpoch != expectedEpoch))", summary);
+        Assert.Contains("supplierTargets,supplierRaw,expectedEpoch,noFactCount,out openedSupplier)", summary);
+        Assert.Contains("Copy(SqlPositionFeedProjection.Read(conn, tx, contract,", summary);
         Assert.Contains("SummaryUpdateTransferButton();", equalBranch);
         Assert.Contains("UpdateUndoButtons();", equalBranch);
         Assert.DoesNotContain("SummaryRebuild", equalBranch);
@@ -214,8 +222,15 @@ public sealed class ScopedSummaryFeedSourceTests
     {
         var summary = Source("EstimateView.CostSummary.cs");
         Assert.Contains("var summaryBasis = _summaryFeedBasis;", summary);
-        Assert.Contains("!ReferenceEquals(summaryBasis, _summaryFeedBasis)", summary);
-        Assert.Contains("!ReferenceEquals(observed, _summaryFeedObserved)", summary);
+        var currentStart=summary.IndexOf("bool ScopedReadCurrent(SqlWriteFeedCursor? result)", StringComparison.Ordinal);
+        Assert.True(currentStart>=0);
+        var currentEnd=summary.IndexOf("try", currentStart, StringComparison.Ordinal);
+        Assert.True(currentEnd>currentStart);
+        var current=summary[currentStart..currentEnd];
+        Assert.Contains("visit == _summaryFeedVisit && ReferenceEquals(document, _estimate)", current);
+        Assert.Contains("ReferenceEquals(summaryBasis, _summaryFeedBasis) && ReferenceEquals(observed, _summaryFeedObserved)", current);
+        Assert.Contains("ReferenceEquals(displayed, _scopedCursor) && result?.IsCompletedContinuationOf(displayed) == true", current);
+        Assert.Contains("if (!ScopedReadCurrent(snapshot.Cursor)) return;", summary);
         Assert.Contains("CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed)", summary);
 
         var feed = Source("EstimateView.ScopedSummaryFeed.cs");

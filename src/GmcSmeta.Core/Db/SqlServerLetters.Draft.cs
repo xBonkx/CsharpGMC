@@ -202,15 +202,17 @@ public sealed partial class SqlServerLetters
         public SqlWriteIntent Intent {get;}
         private readonly DraftBasis before;
         private readonly string desired;
-        private readonly bool numberingChanged,numberingKeyChanged;
+        private readonly bool numberingChanged,numberingKeyChanged,ownInverse;
         private readonly string desiredDate,desiredNumber;
         private readonly DraftFileMetadataDelta? fileMetadata;
+        private readonly Lazy<string?> headerScalar;
         internal bool RequiresNumberAllocation {get;}
         internal IReadOnlyList<int> NumberingYears {get;}
 
         private DraftCommand(DraftBasis basis,string raw,Guid operation,Guid session,bool ownInverse=false)
         {
-            before=basis;desired=raw;
+            before=basis;desired=raw;this.ownInverse=ownInverse;
+            headerScalar=new(()=>IndependentHeaderScalar(before.Raw,desired));
             var old=basis.Document();var next=ReadNativeLetter(raw,old.Id)??throw Changed();
             LettersRules.Validate(next);
             numberingChanged=DraftNumberingChanged(old,next);
@@ -333,15 +335,114 @@ public sealed partial class SqlServerLetters
             },token);
         }
 
-        // Own Undo/Redo restores the previous exact JSON by ANOTHER revision;
-        // neither the original nor generated history row is ever overwritten.
-        internal DraftCommand CreateInverse(Guid session,Confirmed confirmed,Guid operation)
+        private void RequireOwnConfirmed(Guid session,Confirmed confirmed)
         {
             var receipt=SqlWriteReceipt.RequireConfirmed(session,Intent,confirmed.Result);
             if(!ReferenceEquals(confirmed.Command,this) || !MatchesPostimage(confirmed.Basis,confirmed.HistoryId) ||
                 receipt.GeneratedIdentity is {} payload && SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,1).Single()!=confirmed.HistoryId)
                 throw Changed();
+        }
+
+        // Own Undo/Redo restores the previous exact JSON by ANOTHER revision;
+        // neither the original nor generated history row is ever overwritten.
+        internal DraftCommand CreateInverse(Guid session,Confirmed confirmed,Guid operation)
+        {
+            RequireOwnConfirmed(session,confirmed);
             return new(confirmed.Basis,before.Raw,operation,session,ownInverse:true);
+        }
+
+        // Only a single literal Subject or Recipient difference is eligible
+        // for retaining an older undo entry. Check the actual JSON members,
+        // including unknown properties and duplicate names, not a projection
+        // of the current text boxes. Evaluate only when there is another step.
+        private static string? IndependentHeaderScalar(string beforeRaw,string afterRaw)
+        {
+            using var beforeJson=JsonDocument.Parse(beforeRaw);
+            using var afterJson=JsonDocument.Parse(afterRaw);
+            if(beforeJson.RootElement.ValueKind!=JsonValueKind.Object || afterJson.RootElement.ValueKind!=JsonValueKind.Object)return null;
+            var after=new Dictionary<string,JsonElement>(StringComparer.Ordinal);
+            foreach(var p in afterJson.RootElement.EnumerateObject())if(!after.TryAdd(p.Name,p.Value))return null;
+            string? changed=null;
+            foreach(var p in beforeJson.RootElement.EnumerateObject())
+            {
+                if(!after.Remove(p.Name,out var next))return null;
+                if(JsonElement.DeepEquals(p.Value,next))continue;
+                if(changed is not null || p.Name is not (nameof(LetterDocument.Subject) or nameof(LetterDocument.Recipient)) ||
+                    p.Value.ValueKind!=JsonValueKind.String || next.ValueKind!=JsonValueKind.String)return null;
+                changed=p.Name;
+            }
+            return after.Count==0?changed:null;
+        }
+
+        // A two-entry logical history is deliberately narrower than arbitrary
+        // multi-step whole-payload restoration. Each retained entry's Tail
+        // advances ONLY through another positively confirmed, contiguous own
+        // draft revision on the other independent header. No operation list
+        // grows with repeated Undo/Redo, and an old receipt is never substituted
+        // for the current native basis at admission.
+        internal sealed class OwnHistory(Guid session)
+        {
+            private sealed record Entry(Confirmed Edge,Confirmed Tail)
+            {
+                internal Entry? Advance(Confirmed next)
+                {
+                    var a=Edge.Command.headerScalar.Value;var b=next.Command.headerScalar.Value;
+                    return a is not null && b is not null && a!=b && Tail.Basis.SameImage(next.Command.before)
+                        ?this with {Tail=next}:null;
+                }
+            }
+            private readonly List<Entry> undo=new(2),redo=new(2);
+            internal bool CanUndo=>undo.Count!=0;
+            internal bool CanRedo=>redo.Count!=0;
+            internal Confirmed? LastAccepted {get;private set;}
+            private List<Entry> Steps(bool reverse)=>reverse?undo:redo;
+            private static void Advance(List<Entry> steps,Confirmed next)
+            {
+                // The oldest of two entries is never retained across a third
+                // forward save. Only the adjacent independent pair is supported.
+                var retained=steps.Count==0?null:steps[^1].Advance(next);
+                steps.Clear();
+                if(retained is not null)steps.Add(retained);
+            }
+            internal void Clear(){undo.Clear();redo.Clear();LastAccepted=null;}
+
+            internal Guid Session=>session;
+            internal DraftCommand? CreateInverse(DraftBasis current,bool reverse,Guid operation)
+            {
+                var steps=Steps(reverse);
+                if(steps.Count==0)return null;
+                var entry=steps[^1];
+                if(!ReferenceEquals(entry.Tail.Basis,current) || entry.Edge.Basis.Raw!=current.Raw)return null;
+                if(ReferenceEquals(entry.Edge,entry.Tail))return entry.Edge.Command.CreateInverse(session,entry.Edge,operation);
+                entry.Edge.Command.RequireOwnConfirmed(session,entry.Edge);
+                entry.Tail.Command.RequireOwnConfirmed(session,entry.Tail);
+                if(entry.Edge.Command.headerScalar.Value is null || entry.Tail.Command.headerScalar.Value is null ||
+                    entry.Edge.Command.headerScalar.Value==entry.Tail.Command.headerScalar.Value)throw Changed();
+                return new(current,entry.Edge.Command.before.Raw,operation,session,ownInverse:true);
+            }
+
+            internal void Accept(DraftBasis current,Confirmed confirmed,int direction)
+            {
+                var command=confirmed.Command;
+                command.RequireOwnConfirmed(session,confirmed);
+                if(!ReferenceEquals(command.before,current) || LastAccepted is {} last && !last.Basis.SameImage(current) ||
+                    direction is not (-1 or 0 or 1) || (direction!=0)!=command.ownInverse)throw Changed();
+                if(direction==0)
+                {
+                    redo.Clear();Advance(undo,confirmed);
+                    undo.Add(new(confirmed,confirmed));
+                }
+                else
+                {
+                    var from=Steps(direction<0);var to=Steps(direction>0);
+                    if(from.Count==0 || !from[^1].Tail.Basis.SameImage(current) || from[^1].Edge.Basis.Raw!=current.Raw ||
+                        from[^1].Edge.Command.before.Raw!=command.desired)throw Changed();
+                    from.RemoveAt(from.Count-1);
+                    Advance(from,confirmed);Advance(to,confirmed);
+                    to.Add(new(confirmed,confirmed));
+                }
+                LastAccepted=confirmed;
+            }
         }
     }
 }

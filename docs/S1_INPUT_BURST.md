@@ -238,3 +238,7 @@ Actual truly cold no producer oracle before first gesture, 30/30 company and ord
 ### 26.12.2026 00:09 - A1648/A1649/A1650
 
 Actual PosPairF trace both held ordinary work/plan directions8/8 each, reverse A Enter14.0ms switch6.1; B editor17.0/Enter28.3 and combined return4.7; B editor trace5970.114 before canonical A5985.073 (14.96ms), both warm exact preACK. No SQL wait. Actual company work history30+30+30 selected, full90->0, same 120 native receipts/restore; total diagnostic XE RPC3956->2291, batches493->403, transaction events798->618 incl harness, no latency comparison. Shared labels actual30 edits60 WPF PropertyChanged vs118 prior. Strict clean cold first still open.
+
+### 26.12.2026 00:28 - A1654/A1655
+
+Actual completed hidden Materials native prewarm reused1 identical data/checkpoint, actual first qty frame exact while SQL held, no second cold read, own receipt/native restore. Ordinary work history diagnostic actual 30+120, each history phase30 selected exact/zero refusals, observed overall RPC2618->2348 (-270), batches403 and tx events618 same, both zero XE lost. Diagnostic timing not clean acceptance. Identity cross G mirror exact proof missing, B never attempted, experimental code removed.

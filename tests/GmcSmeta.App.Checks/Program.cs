@@ -27,6 +27,13 @@ internal static class Program
 #endif
         if (args is ["--seed-guid-letter-metadata-fixture"]) return RuntimeGuidLetterMetadataChecks.Seed();
         if (args is ["--seed-guid-letter-open-fixture"]) return RuntimeGuidLetterMetadataChecks.SeedOpen();
+        if (args is ["--seed-guid-letter-header-fixture"]) return RuntimeGuidLetterMetadataChecks.SeedHeader();
+        if (args is ["--runtime-guid-letter-header-ui-check"])
+        {
+            var app=CreateApplication();
+            try{return RuntimeGuidLetterHeaderUIChecks.Run();}
+            finally{app.Shutdown();}
+        }
         if (args is ["--runtime-guid-letter-open-readonly-check"])
         {
             var app=CreateApplication();

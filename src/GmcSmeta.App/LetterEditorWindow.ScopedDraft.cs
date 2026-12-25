@@ -13,9 +13,9 @@ public partial class LetterEditorWindow
         internal SqlServerLetters.DraftBasis Basis=basis;
         internal readonly OrderedWriteGate Order=order;
         internal readonly Func<bool> Owner=owner;
-        internal readonly Guid Session=Guid.NewGuid();
+        internal Guid Session=>History.Session;
         internal PendingDraft? Pending;
-        internal SqlServerLetters.DraftCommand.Confirmed? Undo,Redo;
+        internal readonly SqlServerLetters.DraftCommand.OwnHistory History=new(Guid.NewGuid());
         internal DraftHeaders? InitialHeaders;
         internal (SqlServerLetters.DraftBasis Basis,string Date,string Number)? NumberPreview;
         internal string? InitialRichBody;
@@ -221,8 +221,8 @@ public partial class LetterEditorWindow
     private void RefreshDraftButtons()
     {
         if(_scopedDraft is not {} draft)return;
-        if(_draftUndo is not null)_draftUndo.IsEnabled=draft.Pending is null && draft.Undo is not null;
-        if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && draft.Redo is not null;
+        if(_draftUndo is not null)_draftUndo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanUndo;
+        if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && !_revisionConflict && draft.History.CanRedo;
     }
 
     internal LetterDocument DraftInput(Action<LetterDocument>? fileEdit=null)
@@ -304,9 +304,9 @@ public partial class LetterEditorWindow
             StatusText.Text="Сначала сохраните введённые изменения.";
             return;
         }
-        var previous=undo?draft.Undo:draft.Redo;
-        if(previous is null || !draft.Basis.SameImage(previous.Basis))return;
-        await SubmitDraftAsync(previous.Command.CreateInverse(draft.Session,previous,Guid.NewGuid()),undo?-1:1);
+        var command=draft.History.CreateInverse(draft.Basis,undo,Guid.NewGuid());
+        if(command is null)return;
+        await SubmitDraftAsync(command,undo?-1:1);
     }
 
     private async Task<bool> SubmitDraftAsync(SqlServerLetters.DraftCommand command,int direction)
@@ -366,9 +366,8 @@ public partial class LetterEditorWindow
         {
             var confirmed=await pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default);
             if(!EditorWriteAdmissionCurrent)throw new SqlWriteDependencyException("Изменился владелец редактора.");
+            draft.History.Accept(draft.Basis,confirmed,pending.Direction);
             draft.Basis=confirmed.Basis;
-            if(pending.Direction<0){draft.Undo=null;draft.Redo=confirmed;}
-            else {draft.Undo=confirmed;draft.Redo=null;}
             _letter=confirmed.Basis.Document();
             draft.Pending=null;
             LoadLetter();
@@ -376,7 +375,7 @@ public partial class LetterEditorWindow
         }
         catch(SqlWriteDependencyException)
         {
-            draft.Pending=null;draft.Undo=draft.Redo=null;_revisionConflict=true;
+            draft.Pending=null;draft.History.Clear();_revisionConflict=true;
             RefreshDraftButtons();StatusText.Text="Запись подтверждена, но текущая версия изменилась. Откройте письмо заново.";
             return false;
         }
