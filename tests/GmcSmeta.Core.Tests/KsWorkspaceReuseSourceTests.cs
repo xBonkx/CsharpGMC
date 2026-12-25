@@ -213,7 +213,7 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("MayShowPrefix, SameVisit, () => preparation", load);
         Assert.Contains("_actViewports.TryGetValue(new ViewportKey(connectionString, contractId, loaded.ActId), out var saved)", load);
         Assert.Contains("saved!.TopAnchor?.Row", load);
-        Assert.Contains("PrepareOpeningActView(formatted, sheet, words, onlyAct, onlyRest,", load);
+        Assert.Contains("PrepareOpeningActView(formatted, sheet, words, filterState.OnlyAct, filterState.OnlyRest,", load);
         Assert.Contains("opening.Cursor is null && _scopedReadNonce is null && !string.IsNullOrEmpty(opening.Revision)", view);
         var grid = Source("OpeningGridRows.cs");
         Assert.Contains("visible.Insert(next, rows[next]);", grid);

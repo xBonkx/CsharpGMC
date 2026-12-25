@@ -23,6 +23,9 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     private readonly long[]? recollapseIds;
     private readonly ProtectedOriginal protectedOriginal;
     internal bool IsExpansion => inverse is not null;
+    // A selected-group Redo owns only that physical group's local inverse.
+    // The durable V2 marker can independently authenticate a surviving sibling.
+    internal bool IsPartialOwnRecollapse => inverse is null && onlyGroup.HasValue;
 
     private sealed record Inverse(SqlWriteGeneratedIds.RequestIdentity Source, long[] Ids);
 

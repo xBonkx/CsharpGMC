@@ -186,13 +186,16 @@
                     </Button.ContextMenu>
                 </Button>
                 <Button x:Name="AllPositionsButton" Content="Все" Style="{StaticResource PythonToolbarButton}"
-                        Margin="0,0,2,0" Click="AllPositions_Click" ToolTip="Сбросить фильтры «В акте» и «Остатки», сохранив поиск"/>
+                        Margin="0,0,2,0" Click="AllPositions_Click" ToolTip="Сбросить фильтры позиций, сохранив поиск"/>
                 <ToggleButton x:Name="OnlyActToggle" Content="В акте" Style="{StaticResource KsToolToggle}"
                                   Margin="0,0,2,0" Checked="Filter_Changed" Unchecked="Filter_Changed"
                                   ToolTip="Показать только строки этого акта"/>
                     <ToggleButton x:Name="OnlyRestToggle" Content="Остатки" Style="{StaticResource KsToolToggle}"
                                   Margin="0,0,2,0" Checked="Filter_Changed" Unchecked="Filter_Changed"
                                   ToolTip="Только остатки: скрыть строки, полностью закрытые прошлыми актами"/>
+                    <ToggleButton x:Name="OnlyRestOutsideToggle" Content="Остатки вне акта" Style="{StaticResource KsToolToggle}"
+                                  Margin="0,0,2,0" Checked="Filter_Changed" Unchecked="Filter_Changed"
+                                  ToolTip="Показать позиции с остатком, которых нет в текущем акте"/>
                     </WrapPanel>
                 <WrapPanel x:Name="ActViewOptions" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Grid Width="172" Margin="0,0,8,2">

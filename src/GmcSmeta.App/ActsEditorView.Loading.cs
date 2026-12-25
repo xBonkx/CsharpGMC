@@ -645,16 +645,15 @@ public partial class ActsEditorView
                     (scopedNonce is not null ? HasCheckedActOpeningOwner(contractId,loaded.ActId,sheet,loaded.Details,loaded.Acts)
                         // ReadActSnapshot returns only after its complete legacy revision fence.
                         : !string.IsNullOrEmpty(loaded.Revision) && HasActOpeningIdentity(contractId,loaded.ActId,loaded.Details,loaded.Acts));
-                var query = SearchBox.Text;
-                var words = GridSearchQuery.Words(query);
-                var onlyAct = OnlyActToggle.IsChecked == true;
-                var onlyRest = OnlyRestToggle.IsChecked == true;
+                var filterState = CaptureActFilter();
+                var words = GridSearchQuery.Words(filterState.Search);
                 _actViewports.TryGetValue(new ViewportKey(connectionString, contractId, loaded.ActId), out var saved);
-                var sameSavedFilter = saved is not null && saved.Search == query && saved.OnlyAct == onlyAct && saved.OnlyRest == onlyRest;
+                var sameSavedFilter = saved is not null && saved.Filter == filterState;
                 var sort = sameSavedFilter ? saved!.Sort : ActGrid.Items.SortDescriptions.ToArray();
                 var culture = ActGrid.Items.Culture;
                 var savedTop = sameSavedFilter ? saved!.TopAnchor?.Row : null;
-                var projected = words.Length != 0 || onlyAct || onlyRest || sort.Length != 0 || savedTop is not null;
+                var projected = words.Length != 0 || filterState.OnlyAct || filterState.OnlyRest || filterState.OnlyRestOutside ||
+                    sort.Length != 0 || savedTop is not null;
                 // Once the newly selected act's exact snapshot is available,
                 // retire the previous disabled act before offering its first rows.
                 // Idle refresh and mandatory readback keep their existing atomic route.
@@ -672,7 +671,7 @@ public partial class ActsEditorView
                 bool SameVisit() => LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null &&
                     _loadingAct && attachment == _exportAttachmentGeneration &&
                     ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor);
-                bool SameFilter() => SearchBox.Text == query && (OnlyActToggle.IsChecked == true) == onlyAct && (OnlyRestToggle.IsChecked == true) == onlyRest;
+                bool SameFilter() => CaptureActFilter() == filterState;
                 bool MayShowPrefix() => checkedOpening && SameVisit() && (_openingGrid is not null || !EditorRoot.IsEnabled) &&
                     SameFilter() && !GridEditInteraction.HasLayoutBlockingEdit(ActGrid);
                 var limit = MayShowPrefix() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight, chrome: 0,
@@ -705,8 +704,8 @@ public partial class ActsEditorView
                 var formatted = await preparation;
                 if (projected && limit > 0 && MayShowPrefix())
                 {
-                    var view = await Task.Run(() => PrepareOpeningActView(formatted, sheet, words, onlyAct, onlyRest,
-                        sort, culture, limit, savedTop), token);
+                    var view = await Task.Run(() => PrepareOpeningActView(formatted, sheet, words, filterState.OnlyAct, filterState.OnlyRest,
+                        filterState.OnlyRestOutside, sort, culture, limit, savedTop), token);
                     if (MayShowPrefix())
                         mounted = await OfferActGridAsync(generation, sheet, loaded.ScopedCursor, formatted,
                             MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId, view, SameFilter);

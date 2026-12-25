@@ -2,6 +2,9 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App.Checks;
 
@@ -62,7 +65,44 @@ internal static class KsEmbeddedLifecycleChecks
             if (content is KsGroupReportWindow report)
                 Require(!report.IsEmbeddedInstalled, "Suspended report retained installation admission");
         }
+        CheckProgressColumnsAndSelection(workspace);
         Console.WriteLine("PASS embedded KS lifecycle: linked detach, writable editor preserved, stale cleanup rejected, KS-3 disposed, suspend restores host; no SQL/windows");
+    }
+
+    private static void CheckProgressColumnsAndSelection(ContractActsWorkspace workspace)
+    {
+        var data=new SqlServerActs.SummaryData([],[(new(1,"Раздел",false),false)],
+            [new(1,1,"1","Позиция 1","шт",5m,2.675m,7m,19m,-2m,-5.35m,0m,new Dictionary<long,decimal>()),
+             new(2,1,"2","Позиция 2","шт",3m,0m,0m,0m,3m,0m,0m,new Dictionary<long,decimal>())]);
+        var native=new Dictionary<long,KsSummaryVm>();
+        var build=typeof(ContractActsWorkspace).GetMethod("BuildSummaryRows",BindingFlags.Static|BindingFlags.NonPublic,
+            null,[typeof(SqlServerActs.SummaryData),typeof(bool),typeof(Dictionary<long,KsSummaryVm>),typeof(CancellationToken)],null)!;
+        var rows=(List<KsSummaryVm>)build.Invoke(null,[data,false,native,CancellationToken.None])!;
+        Require(native[1].PriceRaw==data.Positions[0].Price && native[1].Price==Money.Format(data.Positions[0].Price) &&
+            native[1].LeftSumRaw==-5.35m && native[2].LeftSumRaw==0m && native[2].Price==Money.Format(0m),
+            "Progress prices and remainders must use the actual native projection, not recalculated/display values");
+        typeof(ContractActsWorkspace).GetMethod("BuildSummaryColumns",Private)!.Invoke(workspace,null);
+        var grid=(DataGrid)workspace.FindName("SummaryGrid");
+        var price=grid.Columns.Single(c=>Equals(c.Header,"Цена за ед., ₽"));
+        var remainder=grid.Columns.Single(c=>Equals(c.Header,"Σ Остаток, ₽"));
+        Require(TableColumnMenu.GetStableId(price)==nameof(KsSummaryVm.Price) &&
+            TableColumnMenu.GetStableId(remainder)==nameof(KsSummaryVm.LeftSum) && price.SortMemberPath==nameof(KsSummaryVm.PriceRaw) &&
+            remainder.SortMemberPath==nameof(KsSummaryVm.LeftSumRaw),"Progress columns lost numeric sorting or stable profile keys");
+        Require(grid.Columns.IndexOf(remainder)==grid.Columns.IndexOf(price)+1 &&
+            grid.Columns.Count==9,"Price and remainder must be adjacent; do not duplicate the remainder column");
+        grid.ItemsSource=rows;
+        price.Visibility=remainder.Visibility=Visibility.Visible;
+        grid.SelectedCells.Add(new DataGridCellInfo(native[1],price));
+        grid.SelectedCells.Add(new DataGridCellInfo(native[1],remainder));
+        grid.SelectedCells.Add(new DataGridCellInfo(native[2],remainder));
+        grid.SelectedCells.Add(new DataGridCellInfo(rows.First(r=>r.IsTop),remainder));
+        var sum=KsWorkspaceProjection.SelectedRemainderSum(GridSelectionScope.Rows(grid).OfType<KsSummaryVm>()
+            .Select(row=>(row.PositionId,row.LeftSumRaw)));
+        Require(sum==-5.35m,"Selecting several cells of a position or a section doubled the monetary remainder");
+        grid.UnselectAllCells();
+        Require(KsWorkspaceProjection.SelectedRemainderSum(GridSelectionScope.Rows(grid).OfType<KsSummaryVm>()
+            .Select(row=>(row.PositionId,row.LeftSumRaw))) is null,"Empty selection must not retain an old remainder");
+        grid.ItemsSource=null;
     }
 
     private static void Require(bool condition, string message)

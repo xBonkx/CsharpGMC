@@ -119,4 +119,59 @@ public sealed class SummaryOpeningSingleSourceTests
         inputs.Root(orphan, 1);
         Assert.Null(inputs.Finish(1, header, rules, [orphan], default));
     }
+
+    [Theory]
+    [InlineData("sum",false)]
+    [InlineData("pos",false)]
+    [InlineData("percent",false)]
+    [InlineData("systems",false)]
+    [InlineData("sum",true)]
+    [InlineData("pos",true)]
+    [InlineData("percent",true)]
+    [InlineData("systems",true)]
+    public void SummaryAndTotalsOpeningFinishTheSameExactNativeCapture(string mode,bool metadata)
+    {
+        var rules=new TagRules();
+        var terms=new TotalsContract(7,"kp","q",20m,mode,19m,15m,2m,3m,0m);
+        var raw=Totals.NativeClientValues.Read(2d,10d,7d);
+        var row=SqlServerCostSummary.MapNativeSummaryPosition(1,14,"Клапан","шт",2d,10d,6d,3d,4d,null,"","","",true,null);
+        var inputs=new SqlServerCostSummary.OpeningClientInputs();
+        inputs.System(14,11m); inputs.Root(row,7m,raw);
+        var capture=new Totals.ClientCapture(requireNative:true);
+        var selected=SqlServerCostSummary.OpeningCapture(metadata?null:capture,metadata?capture:null);
+        Assert.Same(capture,selected);
+        Assert.Null(SqlServerCostSummary.OpeningCapture(null,null));
+        Assert.Throws<InvalidOperationException>(()=>SqlServerCostSummary.OpeningCapture(capture,new Totals.ClientCapture(true)));
+        Assert.Null(inputs.Finish(7,null,rules,[row],default,selected)); // fallback still has an unused capture
+        var actual=inputs.Finish(7,terms,rules,[row],default,selected);
+        var expected=Totals.CalculateOne(rules,terms,[new(14,11m)],[new(14,2m,10m,7m,false,false)],1);
+        Assert.Equal(expected,actual);
+        var basis=Assert.IsType<Totals.ClientBasis>(capture.Basis);
+        Assert.Same(actual,basis.Document);
+        Assert.True(basis.MatchesDisplayed([row]));
+        Assert.True(basis.MatchesRow(new(1,14,2m,10m,7m){Native=raw}));
+        Assert.False(basis.MatchesRow(new(1,14,2m,10m,7m){Native=Totals.NativeClientValues.Read(2d,10d,Math.BitIncrement(7d))}));
+    }
+
+    [Fact]
+    public void RealOwnedSummaryPassesDirectCaptureThroughTheExistingOpeningAndOnlyFallsBackOnMissingTerms()
+    {
+        string Source(string file)
+        {
+            var root=new DirectoryInfo(AppContext.BaseDirectory);
+            while(root is not null && !File.Exists(Path.Combine(root.FullName,file))) root=root.Parent;
+            Assert.NotNull(root);
+            return File.ReadAllText(Path.Combine(root!.FullName,file));
+        }
+        var app=Source("src/GmcSmeta.App/EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture",app);
+        Assert.Contains("new GmcSmeta.Core.Domain.Totals.ClientCapture(requireNative:true)",app);
+        var read=Source("src/GmcSmeta.Core/Db/SqlServerCostSummary.Read.cs");
+        Assert.Contains("if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0))",read);
+        Assert.Contains("var openingCapture = openingSummary ? OpeningCapture(clientCapture, totalsMetadata?.Client) : null;",read);
+        Assert.Contains("client?.Root(row, Totals.ReadClientAmount(r, 13), openingCapture is not null",read);
+        Assert.Contains("documentTotals = client.Finish(contractId, header, rules, rows, token, openingCapture);",read);
+        Assert.Contains("if ((!openingSummary || documentTotals is null) && contractId > 0)",read);
+    }
+
 }

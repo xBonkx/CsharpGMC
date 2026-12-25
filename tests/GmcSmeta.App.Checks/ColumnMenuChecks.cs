@@ -231,12 +231,43 @@ internal static class ColumnMenuChecks
             Item(adapterMenu, "Вернуть ширину столбцов по умолчанию").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Require(applied == 2, "Current reset command was not executed.");
 
+            CheckProgressPriceProfileMigration(directory);
             Console.WriteLine("Column menu profile/visibility/width/order checks passed (no SQL).");
         }
         finally
         {
             TableColumnMenu.TestProfileDirectory = null;
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void CheckProgressPriceProfileMigration(string directory)
+    {
+        string[] old=["Num#0","Name#0","Left#0","LeftSum#0","Issued#0"];
+        foreach(var key in new[]{"contract-acts-summary","contract-acts-summary-compact"})
+        {
+            var path=Path.Combine(directory,key+".json");
+            void SaveOrder(string[] order)=>File.WriteAllText(path,System.Text.Json.JsonSerializer.Serialize(new
+                {Order=order,Widths=new Dictionary<string,double>{["LeftSum#0"]=137},Hidden=new[]{"Issued#0"}}));
+            DataGrid Reopen()
+            {
+                var grid=new DataGrid {AutoGenerateColumns=false,CanUserAddRows=false};
+                foreach(var id in new[]{"Num","Name","Left","Price","LeftSum","Issued"})
+                {
+                    var column=new DataGridTextColumn{Header=id,SortMemberPath=id=="LeftSum"?"LeftSumRaw":id,Width=100};
+                    TableColumnMenu.SetStableId(column,id);grid.Columns.Add(column);
+                }
+                TableColumnMenu.RefreshDynamic(grid,key,ownHeaderMenu:true);return grid;
+            }
+            SaveOrder(old);
+            var migrated=Reopen();
+            Require(migrated.Columns[3].DisplayIndex+1==migrated.Columns[4].DisplayIndex &&
+                migrated.Columns[4].Width.Value==137 && migrated.Columns[5].Visibility==Visibility.Collapsed,
+                "Old progress profile must insert unit price before remainder and preserve widths/hidden state.");
+            SaveOrder([..old,"Price#0"]);
+            var custom=Reopen();
+            Require(custom.Columns[3].DisplayIndex==custom.Columns.Count-1 && custom.Columns[4].Width.Value==137 &&
+                custom.Columns[5].Visibility==Visibility.Collapsed,"Explicitly saved unit-price order must be respected.");
         }
     }
 

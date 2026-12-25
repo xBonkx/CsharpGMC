@@ -47,9 +47,17 @@ public sealed class KsSummaryPresentationSourceTests
         Assert.Equal("EqualGapTilePanel", Named("ExtrasTilesPanel").Name.LocalName);
         foreach (var panel in new[] { Named("SummaryTilesPanel"), Named("ExtrasTilesPanel") })
         {
-            Assert.Equal("Border", panel.Parent!.Name.LocalName);
-            Assert.Equal("0", (string?)panel.Attribute("Gap"));
+            Assert.Equal("Grid", panel.Parent!.Name.LocalName);
+            Assert.Equal("{StaticResource LayoutTotalsTileGap}", (string?)panel.Attribute("Gap"));
+            Assert.All(panel.Elements(), tile => Assert.Equal("{StaticResource KsProgressTile}", (string?)tile.Attribute("Style")));
         }
+        var tileStyle=Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(x+"Key")=="KsProgressTile"));
+        Assert.Equal("{StaticResource KsFooterTile}",(string?)tileStyle.Attribute("BasedOn"));
+        Assert.Contains(tileStyle.Elements(), e=>(string?)e.Attribute("Property")=="CornerRadius" && (string?)e.Attribute("Value")=="8");
+        Assert.Contains(tileStyle.Elements(), e=>(string?)e.Attribute("Property")=="Padding" && (string?)e.Attribute("Value")=="12,8");
+        Assert.Equal("SummaryGrid_SelectionChanged",(string?)Named("SummaryGrid").Attribute("SelectedCellsChanged"));
+        Assert.Equal("Collapsed",(string?)Named("SummarySelectionTotal").Attribute("Visibility"));
+        Assert.Equal("Right",(string?)Named("SummarySelectionTotal").Attribute("HorizontalAlignment"));
         Assert.Equal("#1D4ED8", (string?)Named("SumTotalValue").Attribute("Foreground"));
         Assert.Equal("SummaryWrap_Click", (string?)Named("SummaryWrapToggle").Attribute("Click"));
         Assert.Equal("SummaryExport_Click", (string?)Named("SummaryExportButton").Attribute("Click"));
@@ -115,6 +123,25 @@ public sealed class KsSummaryPresentationSourceTests
         Assert.Contains("\"contract-acts-summary-compact\"", presentation);
         Assert.Contains("ownHeaderMenu: true", presentation);
         Assert.Contains("ClearSummaryPresentation();", code);
+        Assert.Contains("keys.Length + 9",code);
+        Assert.Contains("AddTextColumn(\"Цена за ед., ₽\", nameof(KsSummaryVm.Price)",code);
+        Assert.Contains("AddTextColumn(\"Σ Остаток, ₽\", nameof(KsSummaryVm.LeftSum)",code);
+        Assert.DoesNotContain("AddTextColumn(\"Остаток, ₽\"",code);
+        Assert.Contains("sortProperty: nameof(KsSummaryVm.PriceRaw)",code);
+        Assert.Contains("sortProperty: nameof(KsSummaryVm.LeftSumRaw)",code);
+        Assert.Contains("TableColumnMenu.SetStableId(column, property)",code);
+        Assert.Contains("PriceRaw = p.Price",code);
+        Assert.Contains("LeftSumRaw = p.LeftSum",code);
+        Assert.Contains("SummaryPage.IsVisibleChanged",code);
+        Assert.Contains("ResetSummarySelection();",code);
+        Assert.Contains("GridSelectionScope.Rows(SummaryGrid).OfType<KsSummaryVm>()",presentation);
+        Assert.Contains("ReferenceEquals(row, current)",presentation);
+        Assert.Contains("SelectedRemainderSum(selected.Select(row => (row.PositionId, row.LeftSumRaw)))",presentation);
+        Assert.Contains("Σ выделено: {Money.Format(value)} ₽",presentation);
+        Assert.Contains("ResetSummarySelection(clearCells: false);",presentation);
+        Assert.Contains("version != _summarySelectionVersion",presentation);
+        Assert.DoesNotContain("Task.Delay",presentation);
+        Assert.DoesNotContain("SqlServer",presentation);
         Assert.Contains("value.Text = \"—\";", presentation);
     }
 }

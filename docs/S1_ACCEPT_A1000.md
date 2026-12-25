@@ -2264,3 +2264,21 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1515 — №05.5 — linked/legal sale workbook — CODE READY (узкий набор).** Actual menu and exact native literal root owner/system/name/unit, component parent with unchanged children, typed parent propagation/independent stage roots, actual one CreateCellsCore/full graph/receipt/inverse. Native reviewed legal peer/act-line/header/storage witness masks only graph-owned unsigned prices and stage amounts; shared canonical KS allocation/financial policy exact rank/owner and signed history. No new DML. Unreviewed historical/stage-owned drafts, inherited copies/non-KP copied roots and standalone company component packages remain.
 
 Общая проверка A1510–A1515: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 686/689, все 3 исходных source failures воспроизведены на прежнем main (имена и причины совпали). Все новые проверки прошли. После восстановления облака код базы не менялся, рабочая БД не открывалась. Живой WPF/SQL отдельно. A1514 не закрывает весь 09.7.1 до доказательства actual held pair; A1515 дополнительно требует raw NativeDecimal СМР/transport для распределённых актов из того же native witness.
+
+<a id="s01-accept-a1516"></a>
+
+- [ ] **A1516 — КС: сводная по выполнению, денежный остаток и нижние итоги (пожелание владельца 25.12 16:10) — CODE READY.** Existing loaded p.Price as «Цена за ед., ₽» and existing raw LeftSum as «Σ Остаток, ₽», numeric sorting and same LeftSum profile ID; old progress profile order inserts Price only if absent. Existing theme/local KsFooterTile-derived cards and shared panel; selection amount from raw LeftSum of unique actual current physical positions, signed/zero and no section duplicates, reset on hide/filter/rebind. No SQL or amount rule changes. Live WPF separately.
+
+<a id="s01-accept-a1517"></a>
+
+- [ ] **A1517 — КС: отдельный фильтр «Остатки вне акта» (пожелание владельца 25.12 16:15) — CODE READY.** New positive RestRaw>1e-6 AND !InAct only, existing «Остатки» and «В акте» unchanged, «Все» clears all retaining search. Existing common BuildActRowFilter, exact ActFilterState across opening/prefix/viewport/queue/readback; partial marked/corrected positions hidden, ancestor sections only. Preserve pending editor/native receipt and neighboring selection. No SQL or financial changes. Live WPF separately.
+
+<a id="s01-accept-a1518"></a>
+
+- [ ] **A1518 — №02.5 — current exact V2 durable group reopen outside retained history — CODE READY.** Existing immutable authenticated SID/request/locator/native raw preimage/created IDs/edges, current own exact marker; stale previous step no longer blocks explicit reopen and cannot trigger stale own Ctrl+Z. Selected redo sibling outside retained own inverse permitted only exact renewed sibling marker. Pending writes, V1/no locator/foreign/shared login across restart/changed image denied; no new SQL/metadata or owner authority. Own history unchanged when valid.
+
+<a id="s01-accept-a1519"></a>
+
+- [ ] **A1519 — Summary opening regression + native capture — CODE READY.** Actual owner-scoped opening call with three enabled kinds passed direct ClientCapture and was unconditionally rejected. Use same OpeningClientInputs native row capture and finish exactly once, metadata or direct (both refused); preserve native work/price/qty, same canonical header, missing-term full fallback, no extra position scan. All 4 SMR modes and both capture callers. Other 11.3.3/4 exact cost scalar/supplier/component maps remain.
+
+Общая проверка A1516–A1519: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 129/130, один исходный toolbar source test с exact same failure воспроизведён на прежнем main. Все новые проверки прошли. Новые пользовательские КС-сценарии WPF не запускались живьём; рабочая БД не открывалась.

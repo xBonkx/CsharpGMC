@@ -40,6 +40,16 @@ public sealed class KsProgressProjectionTests
     }
 
     [Fact]
+    public void SelectedRemainingMoneyCountsUniquePhysicalRowsAndKeepsNegativeAndZero()
+    {
+        Assert.Null(KsWorkspaceProjection.SelectedRemainderSum([]));
+        Assert.Null(KsWorkspaceProjection.SelectedRemainderSum([(0, 100m),(-1,500m)]));
+        Assert.Equal(0m,KsWorkspaceProjection.SelectedRemainderSum([(3,0m)]));
+        Assert.Equal(-2.341m,KsWorkspaceProjection.SelectedRemainderSum([
+            (0,10000m),(1,10.004m),(1,10.004m),(2,-12.345m),(3,0m)]));
+    }
+
+    [Fact]
     public void MissingAggregatesShareImmutableZeroColumnsButExplicitZeroKeepsItsScale()
     {
         var acts = new[] { Act(5, true), Act(7, false) };

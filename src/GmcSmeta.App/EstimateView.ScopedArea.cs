@@ -113,7 +113,11 @@ public partial class EstimateView
             ReferenceEquals(expand.Command,undo.Command) && ReferenceEquals(expand.Result,undo.Result)
             ? canUndo : VerifyHistoryProbe(expand,recheckSource:true);
         SqlAreaBySystemCommand.ReopenedSource? reopened=null;
-        if (expand is null && pending is null && original is null)
+        // An older retained local step may no longer own the current image.
+        // A selected-group Redo owns only that group's inverse, not its
+        // still-collapsed siblings. Resolve only the marker in THIS native
+        // Snapshot; never search earlier Undo or infer a section by its name.
+        if ((canExpand is null || expand?.Command.IsPartialOwnRecollapse==true) && pending is null && original is null)
         {
             try { reopened=SqlAreaBySystemCommand.ReadReopenedSource(conn,tx,nonce,inspection,session,token); }
             catch (Exception ex) when (AreaExpectedOwnerRefusal(ex) || ex is EndOfStreamException)
@@ -241,9 +245,19 @@ public partial class EstimateView
     private bool CanExpandOwnScopedArea(EstimateDocument snapshot,long? summaryId=null) =>
         TryGetOwnAreaExpansion(snapshot,summaryId,out _) || TryGetReopenedAreaExpansion(snapshot,summaryId) is not null;
 
-    private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId) =>
-        _scopedPublishedArea is { Reopened: { } source } area && ScopedEstimateReady(snapshot) &&
-        ScopedAreaOwnerCurrent(area,snapshot) && source.CanExpand(_scopedSession,summaryId) ? source : null;
+    private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId)
+    {
+        if (_scopedPublishedArea is not { Reopened: { } source } area || !ScopedEstimateReady(snapshot) ||
+            !ScopedAreaOwnerCurrent(area,snapshot) || !source.CanExpand(_scopedSession,summaryId)) return null;
+        if (area.CanExpand is null) return source;
+        // Do not bypass an actual retained inverse. Only a selected sibling
+        // outside the latest selected-group Redo may use this separate exact
+        // durable source. Full menu/own Ctrl+Z keep their existing meaning.
+        if (summaryId is not long selected || !TryGetLatestOwnAreaHistory(out var step) ||
+            !OwnAreaExpansionStepCurrent(step) || step.Command.Adapter is not SqlAreaBySystemCommand { IsPartialOwnRecollapse:true } own) return null;
+        try { return own.HasOwnSummary(step.Result,_scopedSession,selected) ? null : source; }
+        catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
+    }
 
     private bool TryGetOwnAreaExpansion(EstimateDocument snapshot,long? summaryId,
         out (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
@@ -315,7 +329,7 @@ public partial class EstimateView
             MessageBoxResult.No) != MessageBoxResult.Yes || !Handoff()) return;
         try
         {
-            if (summaryId is null && previous.Command?.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&
+            if (retained && summaryId is null && previous.Command?.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&
                 TopOwnAreaHistoryStep(previous))
             {
                 await TryRunScopedAreaHistoryAsync(true, previous, owner);

@@ -53,6 +53,13 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- The progress footer is a display-only set of compact cards; reuse
+             the act footer's text/border treatment without changing its theme. -->
+        <Style x:Key="KsProgressTile" TargetType="Border" BasedOn="{StaticResource KsFooterTile}">
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,8"/>
+        </Style>
         <!-- No duplicate numeric value tooltips in KS summaries. -->
         <Style x:Key="KsSummaryCenter" TargetType="TextBlock" BasedOn="{StaticResource CompactCostCenter}">
             <Setter Property="ToolTip" Value="{x:Null}"/>
@@ -184,10 +191,11 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E7F0" BorderThickness="1"
                     CornerRadius="10" Padding="1">
-                <DataGrid local:TableColumnMenu.Key="contract-acts-summary-compact" CellStyle="{StaticResource CompactCostCell}" x:Name="SummaryGrid"
+                <DataGrid local:TableColumnMenu.Key="contract-acts-summary-compact" CellStyle="{StaticResource CompactCostCell}" x:Name="SummaryGrid" SelectedCellsChanged="SummaryGrid_SelectionChanged"
                           AutoGenerateColumns="False" IsReadOnly="True"
                           CanUserAddRows="False" CanUserDeleteRows="False"
                           RowHeaderWidth="0" ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
@@ -269,69 +277,67 @@
                     </DataGrid>
                 </Border>
             </Expander>
-            <Border Grid.Row="2" Margin="0,4,0,0" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="5"
-                    Visibility="{Binding Visibility, ElementName=SummaryTilesPanel}">
-                <local:EqualGapTilePanel x:Name="SummaryTilesPanel" Columns="5" Gap="0"
-                                     SizeChanged="SummaryTiles_SizeChanged">
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+            <TextBlock x:Name="SummarySelectionTotal" Grid.Row="2" Margin="2,3,2,0" HorizontalAlignment="Right"
+                       Foreground="{StaticResource UiMutedTextBrush}" FontWeight="SemiBold" Visibility="Collapsed"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
+            <local:EqualGapTilePanel Grid.Row="3" Margin="0,6,0,0" x:Name="SummaryTilesPanel" Columns="5"
+                                     Gap="{StaticResource LayoutTotalsTileGap}" SizeChanged="SummaryTiles_SizeChanged">
+                <Border Style="{StaticResource KsProgressTile}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Материалы сдано" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumMatValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
+                        <TextBlock x:Name="SumMatValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiMoneyInputSize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsProgressTile}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="СМР сдано" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumSmrValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
+                        <TextBlock x:Name="SumSmrValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiMoneyInputSize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsProgressTile}">
                     <StackPanel>
                         <TextBlock x:Name="SumTotalCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="Всего сдано" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumTotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}"
+                        <TextBlock x:Name="SumTotalValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiMoneyInputSize}"
                                    Foreground="#1D4ED8" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsProgressTile}">
                     <StackPanel>
                         <TextBlock x:Name="SumPendingCaption" Style="{StaticResource PythonTileLabel}" Text="На сдаче" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumPendingValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
+                        <TextBlock x:Name="SumPendingValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiMoneyInputSize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsProgressTile}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Осталось сдать" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumLeftValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
+                        <TextBlock x:Name="SumLeftValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiMoneyInputSize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
                 </Border>
             </local:EqualGapTilePanel>
-            </Border>
-            <Border Grid.Row="3" Margin="0,4,0,2" Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="5"
-                    Visibility="{Binding Visibility, ElementName=ExtrasTilesPanel}">
-                <local:EqualGapTilePanel Columns="2" Gap="0" x:Name="ExtrasTilesPanel" Visibility="Collapsed" SizeChanged="SummaryTiles_SizeChanged">
-                <Border Style="{StaticResource KsFooterTile}" Padding="8,3" MinHeight="0">
+            <local:EqualGapTilePanel Grid.Row="4" Margin="0,6,0,2" Columns="2" Gap="{StaticResource LayoutTotalsTileGap}"
+                                     x:Name="ExtrasTilesPanel" Visibility="Collapsed" SizeChanged="SummaryTiles_SizeChanged">
+                <Border Style="{StaticResource KsProgressTile}">
                     <StackPanel>
                         <TextBlock x:Name="SumExtraCaption" Style="{StaticResource PythonTileLabel}"
                                    Text="Вне сметы (подписано)" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumExtraValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
+                        <TextBlock x:Name="SumExtraValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiMoneyInputSize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource KsFooterTile}" BorderThickness="0" Padding="8,3" MinHeight="0">
+                <Border Style="{StaticResource KsProgressTile}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PythonTileLabel}" Text="Всего с учётом вне сметы" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="SumAllValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiBodySize}" Text="—"
+                        <TextBlock x:Name="SumAllValue" Style="{StaticResource PythonTileValue}" FontSize="{StaticResource UiMoneyInputSize}" Text="—"
                                    Margin="0,2,0,0" TextWrapping="Wrap" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
                 </Border>
             </local:EqualGapTilePanel>
-            </Border>
         </Grid>
     </Grid>
 </UserControl>

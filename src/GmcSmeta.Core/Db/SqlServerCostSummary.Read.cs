@@ -238,6 +238,15 @@ public static partial class SqlServerCostSummary
             _ids is { Count: > 0 } excluded ? Array.FindAll(candidates, id => !excluded.Contains(id)) : candidates;
     }
 
+    // Summary and Totals can request the same opening client proof, but a
+    // single physical Snapshot may finish only one owner-bound capture.
+    internal static Totals.ClientCapture? OpeningCapture(Totals.ClientCapture? summary, Totals.ClientCapture? totals)
+    {
+        if (summary is not null && totals is not null)
+            throw new InvalidOperationException("Opening Summary requires one client capture.");
+        return summary ?? totals;
+    }
+
     internal sealed class OpeningClientInputs
     {
         private readonly Dictionary<int, decimal> _systems = new();
@@ -483,11 +492,11 @@ public static partial class SqlServerCostSummary
             throw new InvalidOperationException("Supplier evidence requires an owned Summary Snapshot.");
         if (totalsMetadata is not null && (!openingSummary || totalsMetadata.Value is not null))
             throw new InvalidOperationException("Totals display metadata requires its own capture in an owned Summary Snapshot.");
-        if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0 ||
-            clientCapture is not null))
+        if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0))
             throw new InvalidOperationException("Combined Summary opening requires an owned display Snapshot.");
         if (openingSummary || supplierWitnesses is not null || totalsMetadata is not null || includeProcurementIdentity)
             SqlFeedSnapshot.RequireSnapshot(conn, transaction!);
+        var openingCapture = openingSummary ? OpeningCapture(clientCapture, totalsMetadata?.Client) : null;
         plainProbe?.Begin(transaction!, contractId);
         var batch = supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
             financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql;
@@ -559,7 +568,7 @@ public static partial class SqlServerCostSummary
                         r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
                 }
                 if (!rootIds.Add(row.Id)) throw new ArgumentException($"Повторяющийся ID строки Сводной: {row.Id}.");
-                client?.Root(row, Totals.ReadClientAmount(r, 13), totalsMetadata?.Client is not null && rows.Count < SqlFeedSnapshot.MaxLargeRows
+                client?.Root(row, Totals.ReadClientAmount(r, 13), openingCapture is not null && rows.Count < SqlFeedSnapshot.MaxLargeRows
                     ? Totals.NativeClientValues.Read(r.GetValue(4),r.GetValue(5),r.GetValue(13)) : null);
                 rows.Add(row);
             }
@@ -671,7 +680,7 @@ public static partial class SqlServerCostSummary
         if (client is not null)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
-            documentTotals = client.Finish(contractId, header, rules, rows, token, totalsMetadata?.Client);
+            documentTotals = client.Finish(contractId, header, rules, rows, token, openingCapture);
         }
         bool openingHasBounds = openingSummary && documentTotals is not null;
         token.ThrowIfCancellationRequested();

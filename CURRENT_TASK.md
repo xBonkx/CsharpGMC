@@ -4,6 +4,8 @@
 
 **АКТУАЛЬНО 25.12.2026 12:19: максимально быстро закрыть все S-01 пункты через целые открытые подпункты; №01 приоритет, остальные независимые открытые задачи снова назначаются. Push → новая группа без пауз.**
 
+25.12.2026 16:27 — [A1516–A1519](docs/S1_ACCEPT_A1000.md#s01-accept-a1516): №02.5 целиком, 61→60 открытых подпунктов, 14→14 родительских вопросов. В КС Сводной общие плитки, цена единицы, Σ остаток и мгновенная сумма выделения; КС акт отдельный «Остатки вне акта» сохраняет прежний фильтр. Исправлен действительный сбой opening native capture Сводной. Production +229/−74, tests +389/−9; App.Checks 0 errors, Core 129/130 (1 reproduced baseline source). WPF/SQL separately, working DB untouched; no release/version. Новые поиск систем и группировка КС с общей реализацией назначены в следующий проход.
+
 25.12.2026 16:17 — 6 Astra, [A1510–A1515](docs/S1_ACCEPT_A1000.md#s01-accept-a1510): целиком 13.7.1, 62→61 открытых подпунктов, 14→14 родительских вопросов. Восстановлены все пакеты после сбоя облака. 08.6/04.5.2/09.5.3/09.7.1/05.5 partial, 04.8.2/13.4.4–6 concrete residual. Production +1001/−142, tests +356/−56; App.Checks 0 errors, Core 686/689 (3 reproduced baseline source). WPF/SQL separately, working DB untouched; no release/version. Новые задачи владельца по КС: footer/selection/unit price и отдельный остаток вне акта назначены отдельно.
 
 25.12.2026 15:56 — 6 Astra, [A1504–A1509](docs/S1_ACCEPT_A1000.md#s01-accept-a1504): целиком 10.7 и 14.2.3.1, 64→62 открытых подпункта, 14→14 родительских вопросов. 09.7.1/14.4.3.2/11.5.2/13.8.1/2 partial. Production +676/−102, tests +647/−6; App.Checks 0 errors, Core 788/795 (7 reproduced baseline source). WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.

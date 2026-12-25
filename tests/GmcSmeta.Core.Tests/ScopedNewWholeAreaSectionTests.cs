@@ -104,6 +104,23 @@ public sealed class ScopedNewWholeAreaSectionTests
         Assert.False(reopened.CanExpand(owner,null));
         Assert.False(reopened.CanExpand(visit,ids[0]));
         Assert.All(fresh,id=>Assert.True(reopened.CanExpand(visit,id)));
+        // In the original live visit, the selected Redo's retained inverse
+        // covers only its recreated physical row. The same authenticated
+        // renewed marker can prove an untouched collapsed sibling instead.
+        Assert.Equal(selected,redo.IsPartialOwnRecollapse);
+        Assert.True(redo.HasOwnSummary(current,owner,fresh[0]));
+        if(selected)
+        {
+            Assert.False(redo.HasOwnSummary(current,owner,fresh[1]));
+            var liveSource=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
+                SqlAreaBySystemCommand.RecoverSource(Nonce,observed,owner,key,artifact));
+            Assert.True(liveSource.CanExpand(owner,fresh[1]));
+            var siblingExpand=liveSource.Prepare(Guid.NewGuid(),owner,fresh[1]);
+            Assert.Contains(siblingExpand.Intent.Expectations,e=>e.Target.Field=="m2_source_operation" && Equals(e.Expected.Value,redo.Intent.OperationId));
+            var siblingImage=basis.WithMarker(key.ToString()).ProjectExpanded(Logical(fresh,section),[1]);
+            Assert.True(siblingExpand.MatchesReadback(new(basis.Identity,siblingImage,sid),Ack(siblingExpand,whole?Wire(fresh,section):[])));
+        }
+        else Assert.True(redo.HasOwnSummary(current,owner,fresh[1]));
         var expand=reopened.Prepare(Guid.NewGuid(),visit,null);
         Assert.Equal(visit,expand.Intent.ClientSessionId);
         Assert.Contains(expand.Intent.Expectations,e=>e.Target.Field=="m2_source_operation"&&Equals(e.Expected.Value,redo.Intent.OperationId));
@@ -188,6 +205,45 @@ public sealed class ScopedNewWholeAreaSectionTests
         var shared=SqlAreaBySystemCommand.Prepare(Nonce,Basis(),Guid.NewGuid(),old);
         Assert.DoesNotContain(shared.Intent.Expectations,e=>e.Target.Field=="m2_owner_sid");
         Assert.Null(SqlAreaBySystemCommand.AreaLocator.Find(observed with {Image=basis.ProjectCollapsed(logical)}));
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("foreign-owner")]
+    [InlineData("shared-login")]
+    [InlineData("same-name-wrong-id")]
+    [InlineData("peer-image")]
+    [InlineData("no-marker")]
+    [InlineData("old-id-only")]
+    public void StaleRetainedOwnCollapseDoesNotMaskTheCurrentExactDurableOrigin(string mode)
+    {
+        const string sid="010500000000000515000000AAAAAAAA";
+        string principal=mode=="shared-login"?"session:"+sid:sid;
+        var basis=Basis(principal:principal).WholeVariant!;
+        var visit=Guid.NewGuid();var earlierVisit=Guid.NewGuid();
+        var stale=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),visit);
+        var staleAck=Ack(stale,80,90,91);
+        var current=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),earlierVisit);
+        var committed=Ack(current,180,190,191);
+        var payload=committed.Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(current.Intent,payload.Length);
+        var marked=basis.WithMarker(key.ToString());
+        var image=marked.ProjectCollapsed([190,191,mode=="same-name-wrong-id"?280L:180L]);
+        if(mode=="peer-image")image.Snapshot.Rows("positions").Single(r=>Equals(r["id"],190L))["price"]=999d;
+        if(mode=="no-marker")image=basis.ProjectCollapsed([190,191,180]);
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,image,mode=="foreign-owner"?"010000FF":principal);
+        Assert.False(stale.MatchesReadback(observed,staleAck));
+        var locator=SqlAreaBySystemCommand.AreaLocator.Find(observed);
+        var reopened=locator is null?null:SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,locator,
+            mode=="old-id-only"?SqlWriteGeneratedIds.Encode(current.Intent,Nonce,[180L,190L,191L],true):payload);
+        if(mode!="exact"){Assert.Null(reopened);return;}
+        Assert.NotNull(reopened);
+        Assert.False(reopened.CanExpand(visit,90L));
+        Assert.True(reopened.CanExpand(visit,190L));
+        var expanded=reopened.Prepare(Guid.NewGuid(),visit,null);
+        Assert.Contains(expanded.Intent.Expectations,e=>e.Target.Field=="m2_source_operation" && Equals(e.Expected.Value,current.Intent.OperationId));
+        Assert.Equal(visit,expanded.Intent.ClientSessionId);
+        Assert.True(expanded.MatchesReadback(new(basis.Identity,basis.Image,principal),Ack(expanded,180,190,191)));
     }
 
     [Theory]

@@ -44,6 +44,23 @@ public sealed class ColumnOrderPolicyTests
     }
 
     [Fact]
+    public void MissingProgressPriceIsInsertedBeforeExistingRemainderWithoutOverridingSavedChoice()
+    {
+        string[] old=["Num#0","Name#0","Left#0","LeftSum#0","Issued#0"];
+        string[] expected=["Num#0","Name#0","Left#0","Price#0","LeftSum#0","Issued#0"];
+        Assert.Equal(expected,ColumnOrderPolicy.InsertMissingBefore(old,"Price#0","LeftSum#0"));
+        Assert.Equal(expected,ColumnOrderPolicy.Normalize(expected,
+            ColumnOrderPolicy.InsertMissingBefore(old,"Price#0","LeftSum#0"),new HashSet<string>{"Num#0"}));
+        string[] custom=["Num#0","LeftSum#0","Issued#0","Name#0","Left#0"];
+        Assert.Equal(new[]{"Num#0","Price#0","LeftSum#0","Issued#0","Name#0","Left#0"},
+            ColumnOrderPolicy.InsertMissingBefore(custom,"Price#0","LeftSum#0"));
+        string[] chosen=[..old,"Price#0"];
+        Assert.Equal(chosen,ColumnOrderPolicy.InsertMissingBefore(chosen,"Price#0","LeftSum#0"));
+        Assert.Empty(ColumnOrderPolicy.InsertMissingBefore([],"Price#0","LeftSum#0"));
+        Assert.Equal(new[]{"Num#0"},ColumnOrderPolicy.InsertMissingBefore(["Num#0"],"Price#0","LeftSum#0"));
+    }
+
+    [Fact]
     public void DuplicateDefaultIdsAreRejected()
     {
         Assert.Throws<ArgumentException>(() => ColumnOrderPolicy.Normalize(["a", "a"], [], new HashSet<string>()));

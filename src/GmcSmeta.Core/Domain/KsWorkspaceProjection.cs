@@ -8,6 +8,17 @@ namespace GmcSmeta.Core.Domain;
 /// </summary>
 public static class KsWorkspaceProjection
 {
+    // Presentation only; sum the already projected monetary remainder, not
+    // rounded display text, a section total, or one copy per selected cell.
+    internal static decimal? SelectedRemainderSum(IEnumerable<(long PositionId, decimal LeftSum)> rows)
+    {
+        var seen = new HashSet<long>();
+        decimal total = 0;
+        foreach (var row in rows)
+            if (row.PositionId > 0 && seen.Add(row.PositionId)) total += row.LeftSum;
+        return seen.Count == 0 ? null : total;
+    }
+
     public sealed record Ks3Group(string Key, int Count, decimal Total,
         bool Signed, IReadOnlyList<SqlServerActs.ActInfo> Acts)
     {

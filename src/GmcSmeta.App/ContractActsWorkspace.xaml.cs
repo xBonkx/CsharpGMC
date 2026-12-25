@@ -21,6 +21,9 @@ public sealed class KsSummaryVm
     public string Qty { get; init; } = "";
     public string Done { get; init; } = "";
     public string Left { get; init; } = "";
+    public string Price { get; init; } = "";
+    public decimal PriceRaw { get; init; }
+    public decimal LeftSumRaw { get; init; }
     public string LeftSum { get; init; } = "";
     public string Issued { get; init; } = "";
     public bool FullyClosed { get; init; }
@@ -103,6 +106,7 @@ public partial class ContractActsWorkspace : UserControl
         // On a cached return an unchanged SQL feed need not start a full read
         // or announce a new state. Recheck when ActsPage visibility settles.
         ActsPage.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;
+        SummaryPage.IsVisibleChanged += (_, _) => { if (!SummaryPage.IsVisible) ResetSummarySelection(); };
         Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead(); InvalidateSummary(); UpdateOwnedProgressPolling(); };
         Loaded += (_, _) => { EnsureAllActs(); ResumeSummaryIfNeeded(); UpdateOwnedProgressPolling(); };
         IsVisibleChanged += (_, _) =>
@@ -569,7 +573,7 @@ public partial class ContractActsWorkspace : UserControl
     {
         var ordered = _summaryActs.OrderBy(a => a.Date).ThenBy(a => a.Id).ToArray();
         var keys = ordered.Select(a => (a.Id, a.Number)).ToArray();
-        if (SummaryGrid.Columns.Count == keys.Length + 8 && _summaryColumnKeys.SequenceEqual(keys))
+        if (SummaryGrid.Columns.Count == keys.Length + 9 && _summaryColumnKeys.SequenceEqual(keys))
         {
             // A mode change while the snapshot is being loaded must still
             // select the correct layout when the same columns are reused.
@@ -601,23 +605,28 @@ public partial class ContractActsWorkspace : UserControl
         }
         AddTextColumn("Сдано всего", nameof(KsSummaryVm.Done), 78);
         AddTextColumn("Остаток", nameof(KsSummaryVm.Left), 68);
-        AddTextColumn("Остаток, ₽", nameof(KsSummaryVm.LeftSum), 100, right: true);
+        AddTextColumn("Цена за ед., ₽", nameof(KsSummaryVm.Price), 100, right: true, sortProperty: nameof(KsSummaryVm.PriceRaw));
+        AddTextColumn("Σ Остаток, ₽", nameof(KsSummaryVm.LeftSum), 110, right: true, sortProperty: nameof(KsSummaryVm.LeftSumRaw));
         AddTextColumn("Выдано на объект", nameof(KsSummaryVm.Issued), 84);
         _summaryColumnKeys = keys;
         ApplySummaryColumnProfile();
     }
 
-    private void AddTextColumn(string header, string property, double width, bool right = false)
+    private void AddTextColumn(string header, string property, double width, bool right = false, string? sortProperty = null)
     {
         var column = new DataGridTextColumn
         {
             Header = header,
             Binding = new Binding(property),
+            SortMemberPath = sortProperty ?? property,
             Width = new DataGridLength(width),
             IsReadOnly = true,
             ElementStyle = (Style)FindResource(right ? "KsSummaryMoney" : "KsSummaryCenter"),
             HeaderStyle = (Style)FindResource(right ? "KsMoneyHeader" : "KsQuantityHeader"),
         };
+        // The stored profile used the binding path (e.g. LeftSum), not the
+        // caption. Keep it when the money sort path becomes numeric.
+        TableColumnMenu.SetStableId(column, property);
         TableColumnMenu.SetFitDisplayPath(column, property);
         SummaryGrid.Columns.Add(column);
     }
@@ -668,6 +677,9 @@ public partial class ContractActsWorkspace : UserControl
                         Qty = QtyText(p.QtyByKp),
                         Done = p.Done == 0m ? "" : QtyText(p.Done),
                         Left = Math.Abs(p.Left) > 0.000000001m ? QtyText(p.Left) : "—",
+                        Price = Money.Format(p.Price),
+                        PriceRaw = p.Price,
+                        LeftSumRaw = p.LeftSum,
                         LeftSum = Math.Abs(p.LeftSum) > 0.005m ? Money.Format(p.LeftSum) : "",
                         Issued = p.Issued == 0m ? "" : QtyText(p.Issued),
                         FullyClosed = Math.Abs(p.Left) <= 0.000001m,
@@ -689,7 +701,12 @@ public partial class ContractActsWorkspace : UserControl
             ? (_summaryRestRows ??= BuildSummaryRows(true))
             : (_summaryAllRows ??= BuildSummaryRows(false));
         if (!ReferenceEquals(SummaryGrid.ItemsSource, rows))
+        {
+            var owner = _summary;
             SummaryGrid.ItemsSource = rows;
+            if (ReferenceEquals(owner, _summary) && ReferenceEquals(SummaryGrid.ItemsSource, rows))
+                ResetSummarySelection();
+        }
     }
 
     private void SummaryRest_Changed(object sender, RoutedEventArgs e) => ApplySummaryFilter();

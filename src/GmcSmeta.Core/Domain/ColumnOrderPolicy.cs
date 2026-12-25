@@ -4,6 +4,16 @@ namespace GmcSmeta.Core.Domain;
 /// Unknown, duplicated or temporarily missing preference IDs are harmless.</summary>
 public static class ColumnOrderPolicy
 {
+    // Opt-in migration for a newly introduced column only. An existing
+    // custom order (including a deliberate position of the new column) wins.
+    internal static IReadOnlyList<string> InsertMissingBefore(IEnumerable<string> preferred,string newId,string beforeId)
+    {
+        var order=preferred.ToList();
+        var index=order.IndexOf(beforeId);
+        if(index>=0 && !order.Contains(newId))order.Insert(index,newId);
+        return order;
+    }
+
     public static string[] Normalize(IReadOnlyList<string> defaults,
         IEnumerable<string> preferred, IReadOnlySet<string> fixedIds)
     {

@@ -17,7 +17,7 @@ public partial class ActsEditorView
     private sealed record CellKey(RowKey Row, DataGridColumn Column);
     private sealed record KeyedAnchor(RowKey Row, double Y);
     private sealed record ActViewport(double Vertical, double Horizontal, CellKey? Current, CellKey[] Selected,
-        string Search, bool OnlyAct, bool OnlyRest, KeyedAnchor? CurrentAnchor, KeyedAnchor? TopAnchor,
+        ActFilterState Filter, KeyedAnchor? CurrentAnchor, KeyedAnchor? TopAnchor,
         SortDescription[] Sort);
     private readonly Dictionary<ViewportKey, ActViewport> _actViewports = new();
     private const int ViewportCapacity = 8;
@@ -67,10 +67,10 @@ public partial class ActsEditorView
     }
 
     private static OpeningActView PrepareOpeningActView(IReadOnlyList<KsRowVm> rows,
-        SqlServerActs.ActSheetData sheet, string[] words, bool onlyAct, bool rest,
+        SqlServerActs.ActSheetData sheet, string[] words, bool onlyAct, bool rest, bool restOutside,
         SortDescription[] sort, CultureInfo culture, int budget, RowKey? savedTop)
     {
-        var filter = BuildActRowFilter(rows, sheet.Systems, words, onlyAct, rest);
+        var filter = BuildActRowFilter(rows, sheet.Systems, words, onlyAct, rest, restOutside);
         // This detached WPF view uses the very same sort semantics as ActGrid.
         // No financial recalculation or parallel sorting implementation.
         var indices = rows.Select((row, i) => (row, i)).ToDictionary(x => x.row, x => x.i);
@@ -257,8 +257,7 @@ public partial class ActsEditorView
         if (_actViewports.Count >= ViewportCapacity)
             _actViewports.Remove(_actViewports.Keys.First());
         _actViewports[key] = new ActViewport(offsets?.Vertical ?? 0,
-            offsets?.Horizontal ?? 0, current, selected, SearchBox.Text,
-            OnlyActToggle.IsChecked == true, OnlyRestToggle.IsChecked == true,
+            offsets?.Horizontal ?? 0, current, selected, CaptureActFilter(),
             Keyed(anchors?.Current), Keyed(anchors?.Top), ActGrid.Items.SortDescriptions.ToArray());
     }
 
@@ -267,8 +266,7 @@ public partial class ActsEditorView
         var key = new ViewportKey(_connectionString, _contractId, _actId);
         if (_rows is not { } source || !_actViewports.TryGetValue(key, out var saved)) return;
         var sheet = _sheet;
-        bool SameFilter() => SearchBox.Text == saved.Search && (OnlyActToggle.IsChecked == true) == saved.OnlyAct &&
-            (OnlyRestToggle.IsChecked == true) == saved.OnlyRest;
+        bool SameFilter() => CaptureActFilter() == saved.Filter;
         bool IsCurrent() => generation == _actLoadGeneration && IsLoaded && ActGrid.IsVisible && SameFilter() &&
             _connectionString == key.Connection && _contractId == key.Document && _actId == key.Act &&
             _publishedActId == key.Act && ReferenceEquals(_sheet, sheet) && ReferenceEquals(_rows, source) &&

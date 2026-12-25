@@ -91,7 +91,7 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.Contains("command.HasOwnUnexpandedGroups(previous.Result, _scopedSession)", route);
         Assert.Contains("command.HasOwnSummary(previous.Result, _scopedSession, selected)", route);
         Assert.Contains("CanExpandOwnScopedArea(document, selected.Id)", ReadApp("EstimateView.TemporaryView.cs"));
-        Assert.Contains("if (summaryId is null && previous.Command?.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&", route);
+        Assert.Contains("if (retained && summaryId is null && previous.Command?.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&", route);
         Assert.Contains("TopOwnAreaHistoryStep(previous))",route);
         Assert.Contains("await TryRunScopedAreaHistoryAsync(true, previous, owner);", route);
         Assert.Contains(".PrepareOwnExpand(previous.Result, Guid.NewGuid(), session, summaryId);", route);
@@ -130,6 +130,31 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, token)",core);
         Assert.Contains("ReadOwnIds(payload, inverse.Source).SequenceEqual(inverse.Ids)",core);
         Assert.DoesNotContain("gmc_write_operations",route); // no name/document scan, no new journal access mechanism
+    }
+
+    [Fact]
+    public void DurableReopenUsesCurrentExactLocatorNotAnInvalidRetainedUndoStep()
+    {
+        var route=ReadApp("EstimateView.ScopedArea.cs");
+        var probe=route.Split("var canExpand=expand is not null")[1].Split("return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult")[0];
+        Assert.Contains("VerifyHistoryProbe(expand,recheckSource:true)",probe);
+        Assert.Contains("if ((canExpand is null || expand?.Command.IsPartialOwnRecollapse==true) && pending is null && original is null)",probe);
+        Assert.Contains("ReadReopenedSource(conn,tx,nonce,inspection,session,token)",probe);
+        Assert.DoesNotContain("if (expand is null",probe);
+        var target=route.Split("private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(")[1]
+            .Split("private bool TryGetOwnAreaExpansion(")[0];
+        Assert.Contains("!source.CanExpand(_scopedSession,summaryId)",target);
+        Assert.Contains("if (area.CanExpand is null) return source;",target);
+        Assert.Contains("summaryId is not long selected",target);
+        Assert.Contains("!OwnAreaExpansionStepCurrent(step)",target);
+        Assert.Contains("IsPartialOwnRecollapse:true",target);
+        Assert.Contains("own.HasOwnSummary(step.Result,_scopedSession,selected) ? null : source",target);
+        var expand=route.Split("private async Task ExpandOwnScopedAreaAsync(")[1].Split("private async Task<bool> TryRunScopedAreaHistoryAsync(")[0];
+        Assert.Contains("var reopened=retained ? null : TryGetReopenedAreaExpansion",expand);
+        Assert.Contains("if (retained && summaryId is null && previous.Command?.Adapter",expand);
+        Assert.Contains("reopened.Prepare(Guid.NewGuid(),session,summaryId)",expand);
+        Assert.Contains("ReferenceEquals(reopened,TryGetReopenedAreaExpansion(snapshot,summaryId))",expand);
+        Assert.DoesNotContain("_scopedUndo.Remove",expand);
     }
 
     [Fact]

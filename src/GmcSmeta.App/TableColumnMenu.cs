@@ -573,6 +573,10 @@ public static class TableColumnMenu
             var defaults = _entries.Select(x => x.Id).ToArray();
             var fixedIds = _entries.Where(x => x.FixedOrder).Select(x => x.Id).ToHashSet();
             var byId = _entries.ToDictionary(x => x.Id, x => x.Column);
+            // The new unit-price column belongs next to the original remainder
+            // in both progress profiles. Only old orders lacking Price are migrated.
+            if (key is "contract-acts-summary" or "contract-acts-summary-compact")
+                preferred = ColumnOrderPolicy.InsertMissingBefore(preferred, "Price#0", "LeftSum#0");
             var ordered = ColumnOrderPolicy.Normalize(defaults, preferred, fixedIds);
             for (int i = 0; i < ordered.Length; i++)
             {

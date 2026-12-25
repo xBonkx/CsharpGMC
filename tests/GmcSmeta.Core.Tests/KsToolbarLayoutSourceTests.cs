@@ -43,7 +43,7 @@ public sealed class KsToolbarLayoutSourceTests
         Group("ContractActsWorkspace.xaml", "WorkspaceActionsPanel", "ActSourceCombo", "NewActButton", "SettingsButton", "SummaryBarPanel");
         Group("ActsEditorView.xaml", "ActIdentityPanel", "ActCaption", "PropsButton");
         Group("ActsEditorView.xaml", "ActActionsPanel", "SignedCheck", "SaveButton", "MoreButton");
-        Group("ActsEditorView.xaml", "ActPositionFilters", "CloseVolumesButton", "AllPositionsButton", "OnlyActToggle", "OnlyRestToggle");
+        Group("ActsEditorView.xaml", "ActPositionFilters", "CloseVolumesButton", "AllPositionsButton", "OnlyActToggle", "OnlyRestToggle", "OnlyRestOutsideToggle");
         Group("ActsEditorView.xaml", "ActViewOptions", "SearchBox", "WrapNamesToggle", "TilesToggle");
         var layout = Source("KsToolbarLayout.cs");
         Assert.Contains("Grid.SetRow(right, stacked ? 1 : 0);", layout);

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.App;
@@ -89,6 +90,9 @@ internal static class KsActGridOpeningChecks
             }
             CheckRememberColdActViewport(sheet, cursor, dispatcher);
             CheckFilteredSortedLegacyOpening(sheet, all, dispatcher);
+            var outsideSheet=sheet with { Positions=positions.Select((p,i)=>i%2==0 ? p with {LineId=null,LineQty=0m} : p).ToArray() };
+            CheckFilteredSortedLegacyOpening(outsideSheet, ActsEditorView.PrepareActGridRows(outsideSheet,null,false,default), dispatcher, outside:true);
+            CheckOutsideActFilters();
             CheckReadOnlyOpening(all);
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
@@ -96,7 +100,7 @@ internal static class KsActGridOpeningChecks
     }
 
     private static void CheckFilteredSortedLegacyOpening(SqlServerActs.ActSheetData sheet, List<KsRowVm> all,
-        Dispatcher dispatcher)
+        Dispatcher dispatcher, bool outside=false)
     {
         var owner = new ActsEditorView();
         var window = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
@@ -108,13 +112,14 @@ internal static class KsActGridOpeningChecks
             var method = typeof(ActsEditorView).GetMethod("PrepareOpeningActView", BindingFlags.Static | BindingFlags.NonPublic)!;
             var projection = (ActsEditorView.OpeningActView)method.Invoke(null, new object?[]
             {
-                all, sheet, GridSearchQuery.Words("позиция 2"), true, true,
+                all, sheet, GridSearchQuery.Words("позиция 2"), !outside, !outside, outside,
                 new[] { new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending) },
                 CultureInfo.CurrentCulture, 50, null
             })!;
             var expected = projection.Ordinals.Select(i => all[i]).ToArray();
             if (expected.Length <= 100 || !expected.Any(row => row.IsSection) ||
-                expected.Any(row => !row.IsSection && !row.MatchesSearch(GridSearchQuery.Words("позиция 2"))))
+                expected.Any(row => !row.IsSection && (!row.MatchesSearch(GridSearchQuery.Words("позиция 2")) ||
+                    outside && (row.InAct || row.RestRaw<=0.000001m))))
                 throw new Exception("КС: projected filter must include exact matching leaves and their ancestor section.");
             var paint = owner.OfferActGridAsync(11, sheet, null, all, () => true, () => true,
                 () => Task.FromResult<IReadOnlyList<KsRowVm>>(all), "revision-legacy", 10, projection, () => true);
@@ -137,6 +142,99 @@ internal static class KsActGridOpeningChecks
             if (!ReferenceEquals(grid.ItemsSource, source)) throw new Exception("КС: fenced legacy handoff replaced its rows.");
         }
         finally { window.Close(); }
+    }
+
+    private static void CheckOutsideActFilters()
+    {
+        SqlServerActs.ActSheetRow P(long id,long system,string name,decimal rest,long? line=null,decimal now=0m,bool extra=false) =>
+            new(id,system,id.ToString(),name,"шт",10m,1m,0m,extra,"",line,now,"",1m,0m,10m-rest,0m,false);
+        var sheet=new SqlServerActs.ActSheetData([new(10,"Родитель",false,0),new(11,"Подраздел",true,10),new(12,"Закрытый раздел",false,0)],
+            [P(1,11,"Насос первый",10m),P(2,11,"Насос частичный",10m,102,2m),P(3,11,"Насос нулевой",10m,103),
+             P(4,11,"Насос корректировка",0m,104,-1m),P(5,12,"Насос закрытый",0m),P(6,12,"Насос превышение",-1m),
+             P(7,12,"Насос порог",0.000001m),P(8,11,"Насос малый",0.000002m),P(9,11,"Клапан",4m),P(13,11,"Насос вне сметы",10m,113,1m,true)],
+            new Dictionary<long,string>(),new Dictionary<long,string>(),false,"");
+        var source=new ObservableCollection<KsRowVm>(ActsEditorView.PrepareActGridRows(sheet,null,false,default));
+        void Expect(IEnumerable<KsRowVm> visible,params long[] ids)
+        {
+            if(!visible.Where(r=>!r.IsSection).Select(r=>r.PositionId).Order().SequenceEqual(ids.Order()))
+                throw new Exception("КС: неверный состав видимых позиций вне акта.");
+        }
+        var Rest=ActsEditorView.BuildActRowFilter(source,sheet.Systems,[],false,true,false);
+        Expect(source.Where(r=>Rest(r)),1,2,3,4,8,9,13);
+        var outside=ActsEditorView.BuildActRowFilter(source,sheet.Systems,GridSearchQuery.Words("насос"),false,false,true);
+        Expect(source.Where(r=>outside(r)),1,8);
+        if(!source.Where(r=>r.IsSection && outside(r)).Select(r=>r.SystemId).Order().SequenceEqual(new long[]{10,11}))
+            throw new Exception("КС: фильтр вне акта потерял родителей или показал чужой раздел.");
+        var owner=new ActsEditorView();
+        var window=new Window {Width=1000,Height=620,Content=owner,ShowInTaskbar=false};
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        void Set(string name,object value)=>typeof(ActsEditorView).GetField(name,flags)!.SetValue(owner,value);
+        void Call(string name,params object?[] args)=>typeof(ActsEditorView).GetMethod(name,flags)!.Invoke(owner,args);
+        try
+        {
+            window.Show();
+            Set("_sheet",sheet); Set("_rows",source); Set("_connectionString","synthetic"); Set("_contractId",2);
+            Set("_actId",10L); Set("_publishedActId",10L); Set("_actLoadGeneration",11L);
+            var grid=(DataGrid)owner.FindName("ActGrid");
+            var editor=(Grid)owner.FindName("EditorRoot");
+            editor.Visibility=Visibility.Visible; editor.IsEnabled=true; grid.ItemsSource=source;
+            window.UpdateLayout();
+            var inAct=(ToggleButton)owner.FindName("OnlyActToggle");
+            var rest=(ToggleButton)owner.FindName("OnlyRestToggle");
+            var outOfAct=(ToggleButton)owner.FindName("OnlyRestOutsideToggle");
+            var search=(TextBox)owner.FindName("SearchBox");
+            inAct.IsChecked=true; rest.IsChecked=true;
+            Expect(grid.Items.OfType<KsRowVm>(),2,3,4,13); // preserve old independent toggles
+            outOfAct.IsChecked=true;
+            if(inAct.IsChecked==true || rest.IsChecked==true) throw new Exception("КС: противоречивые фильтры.");
+            Expect(grid.Items.OfType<KsRowVm>(),1,8,9);
+            search.Text="насос";
+            rest.IsChecked=true;
+            if(outOfAct.IsChecked==true) throw new Exception("КС: обычные остатки оставили фильтр вне акта.");
+            Expect(grid.Items.OfType<KsRowVm>(),1,2,3,4,8,13);
+            outOfAct.IsChecked=true;
+            Expect(grid.Items.OfType<KsRowVm>(),1,8);
+            var all=(Button)owner.FindName("AllPositionsButton");
+            all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(search.Text!="насос" || inAct.IsChecked==true || rest.IsChecked==true || outOfAct.IsChecked==true)
+                throw new Exception("КС: Все не сбрасывает три фильтра, сохраняя поиск.");
+            Expect(grid.Items.OfType<KsRowVm>(),1,2,3,4,5,6,7,8,13);
+            outOfAct.IsChecked=true;
+            inAct.IsChecked=true;
+            if(outOfAct.IsChecked==true) throw new Exception("КС: В акте оставил фильтр вне акта.");
+            outOfAct.IsChecked=true;
+            var survivor=source.Single(r=>r.PositionId==8);
+            var marked=source.Single(r=>r.PositionId==1);
+            var selected=new DataGridCellInfo(survivor,grid.Columns[2]);
+            grid.CurrentCell=selected;
+            if(!grid.SelectedCells.Contains(selected)) grid.SelectedCells.Add(selected);
+            Call("RememberActViewport");
+            // Quantity preview can set InAct before the native readback; use the
+            // actual post-readback membership refresh, not its old HashSet.
+            marked.InAct=true;
+            Call("RefreshQuantityFilterIfNeeded");
+            Expect(grid.Items.OfType<KsRowVm>(),8);
+            if(!ReferenceEquals(grid.ItemsSource,source) || !grid.SelectedCells.Contains(selected) ||
+                !ReferenceEquals(grid.CurrentCell.Item,survivor))
+                throw new Exception("КС: сверка остатка потеряла выбранную соседнюю строку.");
+            rest.IsChecked=true;
+            var other=new DataGridCellInfo(marked,grid.Columns[2]);
+            grid.CurrentCell=other;
+            if(!grid.SelectedCells.Contains(other)) grid.SelectedCells.Add(other);
+            Call("RestoreActViewport",11L);
+            if(!ReferenceEquals(grid.CurrentCell.Item,marked)) throw new Exception("КС: якорь старого фильтра восстановлен в другом режиме.");
+            // All selected during a busy queue is applied at the existing
+            // safe readback, not left as the old membership until another edit.
+            outOfAct.IsChecked=true; search.Clear();
+            Expect(grid.Items.OfType<KsRowVm>(),8,9);
+            Set("_inSave",true);
+            all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(grid.Items.OfType<KsRowVm>(),8,9);
+            Call("RefreshQuantityFilterIfNeeded");
+            Expect(grid.Items.OfType<KsRowVm>(),1,2,3,4,5,6,7,8,9,13);
+            Set("_inSave",false);
+        }
+        finally {window.Close();}
     }
 
     private static void CheckReadOnlyOpening(List<KsRowVm> all)

@@ -684,6 +684,14 @@ public partial class ActsEditorView : UserControl
         else if (_actSearchPending) _actSearchDebounce?.Schedule(SearchBox.Text);
     }
 
+    private readonly record struct ActFilterState(string Search, bool OnlyAct, bool OnlyRest, bool OnlyRestOutside)
+    {
+        internal bool Active => OnlyAct || OnlyRest || OnlyRestOutside || !string.IsNullOrWhiteSpace(Search);
+    }
+
+    private ActFilterState CaptureActFilter() => new(SearchBox.Text, OnlyActToggle.IsChecked == true,
+        OnlyRestToggle.IsChecked == true, OnlyRestOutsideToggle.IsChecked == true);
+
     private void FilterRows(Func<bool>? isCurrent = null)
     {
         if (_rows is null || isCurrent?.Invoke() == false) return;
@@ -702,8 +710,7 @@ public partial class ActsEditorView : UserControl
             UpdateSelectionQty();
             return;
         }
-        if (OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
-            string.IsNullOrWhiteSpace(SearchBox.Text))
+        if (!CaptureActFilter().Active)
         {
             if (view.Filter is not null) view.Filter = null;
         }
@@ -714,24 +721,26 @@ public partial class ActsEditorView : UserControl
 
     private Predicate<object> BuildActRowFilter()
     {
+        var filter = CaptureActFilter();
         return BuildActRowFilter(_rows ?? new ObservableCollection<KsRowVm>(),
             _sheet?.Systems ?? Array.Empty<SqlServerActs.ActSheetSystem>(),
-            GridSearchQuery.Words(SearchBox.Text), OnlyActToggle.IsChecked == true, OnlyRestToggle.IsChecked == true);
+            GridSearchQuery.Words(filter.Search), filter.OnlyAct, filter.OnlyRest, filter.OnlyRestOutside);
     }
 
     internal static Predicate<object> BuildActRowFilter(IReadOnlyList<KsRowVm> rows,
-        IReadOnlyList<SqlServerActs.ActSheetSystem> systems, string[] words, bool onlyAct, bool rest)
+        IReadOnlyList<SqlServerActs.ActSheetSystem> systems, string[] words, bool onlyAct, bool rest, bool restOutside)
     {
-        if (words.Length == 0 && !onlyAct && !rest) return o => o is KsRowVm;
+        if (words.Length == 0 && !onlyAct && !rest && !restOutside) return o => o is KsRowVm;
         var positions = rows.Where(r => !r.IsSection &&
             r.MatchesSearch(words) &&
             (!onlyAct || r.InAct) &&
-            (!rest || r.InAct || r.RestRaw > 0.000001m)).ToHashSet();
+            (!rest || r.InAct || r.RestRaw > 0.000001m) &&
+            (!restOutside || !r.InAct && r.RestRaw > 0.000001m)).ToHashSet();
         // An ordinary section has no quantity of its own. Include it only
         // when a visible position belongs to it or a descendant section.
         // On the other filters keep money-only section headers as before.
         var directSections = positions.Select(r => r.SystemId).Concat(
-            rows.Where(r => r.IsSection && !rest &&
+            rows.Where(r => r.IsSection && !rest && !restOutside &&
                 r.MatchesSearch(words) && (!onlyAct || r.InAct)).Select(r => r.SystemId));
         var sectionIds = KsActSheetProjection.IncludeSectionAncestors(systems, directSections);
         return o => o is KsRowVm r && (r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r));
@@ -745,6 +754,7 @@ public partial class ActsEditorView : UserControl
         {
             OnlyActToggle.IsChecked = false;
             OnlyRestToggle.IsChecked = false;
+            OnlyRestOutsideToggle.IsChecked = false;
         }
         finally { _building = building; }
         if (!building) ApplyActFilterChange();
@@ -752,7 +762,23 @@ public partial class ActsEditorView : UserControl
 
     private void Filter_Changed(object sender, RoutedEventArgs e)
     {
-        if (!_building) ApplyActFilterChange();
+        if (_building || OnlyRestOutsideToggle is null) return;
+        // The two existing toggles retain their independent behavior. The
+        // outside-act view is a separate, mutually exclusive position mode.
+        _building = true;
+        try
+        {
+            if (ReferenceEquals(sender, OnlyRestOutsideToggle) && OnlyRestOutsideToggle.IsChecked == true)
+            {
+                OnlyActToggle.IsChecked = false;
+                OnlyRestToggle.IsChecked = false;
+            }
+            else if ((ReferenceEquals(sender, OnlyActToggle) && OnlyActToggle.IsChecked == true) ||
+                (ReferenceEquals(sender, OnlyRestToggle) && OnlyRestToggle.IsChecked == true))
+                OnlyRestOutsideToggle.IsChecked = false;
+        }
+        finally { _building = false; }
+        ApplyActFilterChange();
     }
 
     private void ApplyActFilterChange()
@@ -1679,9 +1705,7 @@ public partial class ActsEditorView : UserControl
         var contractId = _contractId;
         var connectionString = _connectionString;
         var generation = _actLoadGeneration + 1;
-        var search = SearchBox.Text;
-        var onlyAct = OnlyActToggle.IsChecked;
-        var onlyRest = OnlyRestToggle.IsChecked;
+        var filterState = CaptureActFilter();
         static long Identity(KsRowVm row) => row.IsSection ? -row.SystemId : row.PositionId;
         var state = GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity);
         var selectedCells = state.Cells.Where(cell => cell.Id != 0).ToArray();
@@ -1693,7 +1717,7 @@ public partial class ActsEditorView : UserControl
             _connectionString == connectionString && !_loadFailed && !string.IsNullOrEmpty(_revision) &&
             _publishedActRevision == _revision && source is not null && ReferenceEquals(_rows, source) &&
             ReferenceEquals(ActGrid.ItemsSource, source) && ReferenceEquals(_sheet, sheet) &&
-            SearchBox.Text == search && OnlyActToggle.IsChecked == onlyAct && OnlyRestToggle.IsChecked == onlyRest &&
+            CaptureActFilter() == filterState &&
             !GridEditInteraction.HasPendingEdit(ActGrid) && GridEditInteraction.EditingCellContent(ActGrid) is null;
         if (selectedCells.Length == 0 || !CurrentView()) return;
         var restored = GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,

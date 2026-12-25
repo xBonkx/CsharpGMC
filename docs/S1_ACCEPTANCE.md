@@ -1214,3 +1214,8 @@
 - 13.7.1 Materials direct area family · [№A1513](S1_ACCEPT_A1000.md#s01-accept-a1513)
 - 09.7.1 plan + positional SMR warm pair · [№A1514](S1_ACCEPT_A1000.md#s01-accept-a1514)
 - 05.5 linked/legal sale workbook · [№A1515](S1_ACCEPT_A1000.md#s01-accept-a1515)
+
+- КС · денежный остаток, цена единицы и сумма выделения · [№A1516](S1_ACCEPT_A1000.md#s01-accept-a1516)
+- КС · отдельный фильтр «Остатки вне акта» · [№A1517](S1_ACCEPT_A1000.md#s01-accept-a1517)
+- 02.5 durable exact V2 group reopen · [№A1518](S1_ACCEPT_A1000.md#s01-accept-a1518)
+- Сводная · exact opening native capture · [№A1519](S1_ACCEPT_A1000.md#s01-accept-a1519)

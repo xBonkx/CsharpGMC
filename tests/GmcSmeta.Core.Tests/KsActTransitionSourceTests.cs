@@ -90,6 +90,27 @@ public sealed class KsActTransitionSourceTests
     }
 
     [Fact]
+    public void OutsideActFilterUsesTheSameStateForOpeningQuantityReadbackAndViewport()
+    {
+        var editor=AppResourceSource.ReadSource("ActsEditorView.xaml.cs");
+        Assert.Contains("(!restOutside || !r.InAct && r.RestRaw > 0.000001m)",editor);
+        Assert.Contains("!rest && !restOutside",editor);
+        Assert.Contains("OnlyRestOutsideToggle.IsChecked = false;",editor);
+        Assert.Contains("OnlyRestOutsideToggle.IsChecked == true",editor);
+        var opening=AppResourceSource.ReadSource("ActsEditorView.Viewport.cs");
+        Assert.Contains("ActFilterState Filter",opening);
+        Assert.Contains("CaptureActFilter() == saved.Filter",opening);
+        var loader=AppResourceSource.ReadSource("ActsEditorView.Loading.cs");
+        Assert.Contains("saved.Filter == filterState",loader);
+        Assert.Contains("CaptureActFilter() == filterState",loader);
+        Assert.Contains("filterState.OnlyRestOutside",loader);
+        var queue=AppResourceSource.ReadSource("ActsEditorView.QuantityQueue.cs");
+        Assert.Contains("CaptureActFilter().Active",queue);
+        Assert.Contains("CaptureActFilter() == filterState",queue);
+        Assert.Contains("filter(row) != visible.Contains(row)",queue);
+    }
+
+    [Fact]
     public void ColdEditorStartsWithLoadingSurfaceNotEmptyGrid()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -149,7 +170,7 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("generation == _actLoadGeneration", viewport);
         Assert.Contains("ReferenceEquals(_sheet, sheet)", viewport);
         Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, source)", viewport);
-        Assert.Contains("SearchBox.Text == search", viewport);
+        Assert.Contains("CaptureActFilter() == filterState", viewport);
         Assert.Contains("GridEditInteraction.EditingCellContent(ActGrid) is null", viewport);
         Assert.Contains("isCurrent: CurrentView", viewport);
         Assert.Contains("if (CurrentView()) viewport?.Restore(ActGrid, CurrentView);", viewport);

@@ -381,11 +381,16 @@ public partial class ActsEditorView
 
     private void RefreshQuantityFilterIfNeeded()
     {
-        if (_rows is null ||
-            (OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
-                string.IsNullOrWhiteSpace(SearchBox.Text))) return;
+        if (_rows is null) return;
         var view = System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
         if (view is null) return;
+        if (!CaptureActFilter().Active)
+        {
+            // All may have been selected while the quantity write was busy.
+            // Its confirmed readback is now a safe place to drop an old filter.
+            if (view.Filter is not null) PreserveQuantityViewport(() => view.Filter = null);
+            return;
+        }
         var filter = BuildActRowFilter();
         var visible = ActGrid.Items.OfType<KsRowVm>().ToHashSet();
         if (_rows.Any(row => filter(row) != visible.Contains(row)))
@@ -402,9 +407,7 @@ public partial class ActsEditorView
         var generation = _actLoadGeneration;
         var sheet = _sheet;
         var key = new ViewportKey(_connectionString, _contractId, _actId);
-        var search = SearchBox.Text;
-        var onlyAct = OnlyActToggle.IsChecked;
-        var onlyRest = OnlyRestToggle.IsChecked;
+        var filterState = CaptureActFilter();
         var visible = ActGrid.IsVisible;
         refresh();
         var source = _rows;
@@ -412,7 +415,7 @@ public partial class ActsEditorView
             _connectionString == key.Connection && _contractId == key.Document && _actId == key.Act &&
             ReferenceEquals(_sheet, sheet) && source is not null && ReferenceEquals(_rows, source) &&
             ReferenceEquals(ActGrid.ItemsSource, source) && ActGrid.IsVisible == visible &&
-            SearchBox.Text == search && OnlyActToggle.IsChecked == onlyAct && OnlyRestToggle.IsChecked == onlyRest &&
+            CaptureActFilter() == filterState &&
             !GridEditInteraction.HasPendingEdit(ActGrid) && GridEditInteraction.EditingCellContent(ActGrid) is null;
         if (!CurrentView()) return;
         GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>(),

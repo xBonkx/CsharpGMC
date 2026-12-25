@@ -83,8 +83,8 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-01)
 
-- [ ] 02.4 Отличать свой служебный раздел от одноимённого чужого после перезапуска/в чужом сеансе; более ранний собственный в текущем сеансе готов [№A1298](S1_ACCEPT_A1000.md#s01-accept-a1298)
-- [ ] 02.5 Разворачивать старые группы вне retained own history только при доказанном исходном состоянии [№A1298](S1_ACCEPT_A1000.md#s01-accept-a1298)
+- [ ] 02.4 Отличать свой служебный раздел от одноимённого чужого после перезапуска/в чужом сеансе; более ранний собственный в текущем сеансе готов [№A1298](S1_ACCEPT_A1000.md#s01-accept-a1298); current Windows owner exact V2 reopen [A1518](S1_ACCEPT_A1000.md#s01-accept-a1518); shared SQL login/restart lacks durable authenticated personal actor, do not infer from names.
+02.5 передан [A1518](S1_ACCEPT_A1000.md#s01-accept-a1518): current authenticated exact V2 durable marker outside retained history including stale local top and sibling outside current selected inverse; no V1/foreign/changed/no locator speculation.
 
 **Условия и подтверждения**
 
@@ -219,8 +219,8 @@
 
 - [ ] 11.3.1 Сверять оставшиеся одиночные поля Материалов: existing exact native receipt comparison unified standalone/mixed fact and supplier [A1482](S1_ACCEPT_A1000.md#s01-accept-a1482); full projection remains where native maps cannot advance (supplier transition/creation/fact).
 - [ ] 11.3.2 Сверять затронутые группы Материалов: exact own/no-op companion membership and peer drift same common proof [A1482](S1_ACCEPT_A1000.md#s01-accept-a1482); literal group/actual supplier/fact projection still full until native maps advance.
-- [ ] 11.3.3 Сверять оставшиеся поля Сводной: exact raw selected native delta and unaddressed qty/price guard [A1503](S1_ACCEPT_A1000.md#s01-accept-a1503); standalone work/supplier/fact transition still needs complete numbers/supplier/group/plan/eligibility maps.
-- [ ] 11.3.4 Сверять состав и суммы изменённых групп Сводной: same existing immutable row index/sums/group membership with exact raw replacement [A1503](S1_ACCEPT_A1000.md#s01-accept-a1503); true supplier/fact regroup and mixed native maps remain.
+- [ ] 11.3.3 Сверять оставшиеся поля Сводной: exact raw selected native delta and unaddressed qty/price guard [A1503](S1_ACCEPT_A1000.md#s01-accept-a1503); standalone work/supplier/fact transition still needs complete numbers/supplier/group/plan/eligibility maps.; actual Summary opening direct native client capture contradiction fixed [A1519](S1_ACCEPT_A1000.md#s01-accept-a1519); full native cost scalar/supplier identity and ordered component proof remain.
+- [ ] 11.3.4 Сверять состав и суммы изменённых групп Сводной: same existing immutable row index/sums/group membership with exact raw replacement [A1503](S1_ACCEPT_A1000.md#s01-accept-a1503); true supplier/fact regroup and mixed native maps remain.; actual Summary opening direct native client capture contradiction fixed [A1519](S1_ACCEPT_A1000.md#s01-accept-a1519); full native cost scalar/supplier identity and ordered component proof remain.
 11.4.1 передан [A1480](S1_ACCEPT_A1000.md#s01-accept-a1480): ordinary and independent company KP direct client PNR/transport all four SMR modes, exact native ClientBasis/header and one own receipt; nonexact/legal/linked/group remains safe full fallback.
 11.4.2 передан [A1486](S1_ACCEPT_A1000.md#s01-accept-a1486): exact complete own repeated/mixed direct articles all four modes and company PNR/transport, canonical same header SELECT; first Totals from Summary raw ClientCapture, no extra SQL positions; missing exact proof full fallback.
 - [ ] 11.4.3 Остальные изменения СМР, multi-article FIFO и non-warm fallback: direct admitted same-header series and cold Summary loan ready [A1486](S1_ACCEPT_A1000.md#s01-accept-a1486); linked/staged/group/SMR mode-transfer or mixed cross-tab percent+internal remains; одиночные ПНР/транспорт/расходы pos/systems готовы
