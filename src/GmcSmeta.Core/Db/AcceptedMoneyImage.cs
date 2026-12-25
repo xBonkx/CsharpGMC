@@ -485,7 +485,8 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             bool Matches(string field, decimal? before, decimal? after) =>
                 !byTarget.TryGetValue(new(SqlWriteEntity.Position, old.Id, field), out var change)
                     ? before == after
-                    : Decode(change.Expected, out var original) && Decode(change.Desired, out var desired) &&
+                    : (old.NativeSaleValues is not {} native || native.MatchesSaleBefore(field,change.Expected)) &&
+                      Decode(change.Expected, out var original) && Decode(change.Desired, out var desired) &&
                       (original ?? 0m) == (before ?? 0m) && (desired ?? 0m) == (after ?? 0m);
         }
         return rows.Count == ids.Count ? new(basis, image, rows, headers, byTarget.Values.ToArray()) {SmrSections=tree} : null;
@@ -517,7 +518,8 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             var (old, next) = Positions[p.Id];
             valid &= missing.Remove(p.Id) && p.SystemId == old.SystemId && p.ParentId == old.ParentPositionId &&
                 p.Name == old.Name && p.Unit == old.Unit && !p.IsAreaSummary && !p.Work &&
-                p.Qty == old.Qty && p.Price == old.Price && p.Plan == old.PurchasePrice;
+                p.Qty == old.Qty && p.Price == old.Price && p.Plan == old.PurchasePrice &&
+                Totals.NativeClientValues.CompatibleSale(p.NativeSaleValues,old.NativeSaleValues);
             return WorkUnitsOnly ? p : p with { Qty = next.Qty, Price = next.Price, Plan = next.PurchasePrice };
         });
         if (!valid || missing.Count!=0) return null;

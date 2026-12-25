@@ -15,6 +15,14 @@ public partial class EstimateView
             if (grid.CurrentCell.Item is not SummaryRow row ||
                 grid.CurrentCell.Column is not { } column ||
                 GridEditInteraction.FindTextEditor(content) is not { } editor) return false;
+            if (_scopedSummaryInlineEdit is { IsComplexGroup: true } complex)
+            {
+                if (!ReferenceEquals(complex.Row, row) || !ReferenceEquals(complex.Column, column) ||
+                    complex.Contract != _contractId || complex.MemberIds.Length == 0 || complex.MemberIds.Any(id => id <= 0)) return false;
+                PreserveRetiredSummaryGroupDraft(complex, row, column, editor.Text, force: true);
+                return grid.CancelEdit(DataGridEditingUnit.Cell) && GridEditInteraction.FinishIdleRowEdit(grid);
+            }
+            if (_scopedReadNonce is not null && (row.IsMerged || row.IsSystemHeader)) return false;
             var ids = row.MemberIds.Where(id => id > 0).Distinct().ToArray();
             if (ids.Length == 0 && row.PositionId > 0) ids = [row.PositionId];
             if (ids.Length == 0 && !row.IsTransport) return false;

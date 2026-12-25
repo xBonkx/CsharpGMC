@@ -16,39 +16,16 @@ public sealed record CostMaterialsPosition(
     public bool IsAreaSummary { get; init; }
     internal long? NativeProcurementId { get; init; }
 
-    // Raw FLOATs belong only to the actual SQL row. A record "with" copy
-    // inherits display fields, not the right to attest to those operands.
-    private readonly struct RawInputs(CostMaterialsPosition row, long qtyBits, long priceBits) : IEquatable<RawInputs>
-    {
-        internal readonly CostMaterialsPosition? Source = row;
-        internal readonly long QtyBits = qtyBits, PriceBits = priceBits;
-        // A non-value member: preserve the existing record equality used by
-        // workbook and readback guards. Raw provenance is tested only by
-        // the exact image/cursor/row publication and MatchesRaw, never Equals.
-        public bool Equals(RawInputs other) => true;
-        public override bool Equals(object? obj) => obj is RawInputs;
-        public override int GetHashCode() => 0;
-    }
-    private RawInputs _native;
-    internal (double Qty, double Price)? NativeSaleInputs => ReferenceEquals(this, _native.Source)
-        ? (BitConverter.Int64BitsToDouble(_native.QtyBits), BitConverter.Int64BitsToDouble(_native.PriceBits)) : null;
-
-    // Display equality is deliberately not native equality. Reuse an old
-    // authoritative source only when presence and BOTH native FLOATs match.
-    internal bool SameNativeSaleInputs(CostMaterialsPosition other)
-    {
-        var current = ReferenceEquals(this, _native.Source);
-        var next = ReferenceEquals(other, other._native.Source);
-        return current == next && (!current ||
-            _native.QtyBits == other._native.QtyBits && _native.PriceBits == other._native.PriceBits);
-    }
+    private NativeSaleOperands<CostMaterialsPosition> _native;
+    internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
+    internal (double Qty,double Price)? NativeSaleInputs=>NativeSaleValues?.SalePair;
+    internal bool SameNativeSaleInputs(CostMaterialsPosition other)=>NativeSaleValues==other.NativeSaleValues;
 
     // Called only during construction, before the row can leave the decoder.
-    internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty, object? price)
+    internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty,object? price)
     {
-        if (_native.Source is null && ParentId is null && !Work && !IsAreaSummary &&
-            qty is double q && price is double p && double.IsFinite(q) && double.IsFinite(p))
-            _native = new(this, BitConverter.DoubleToInt64Bits(q), BitConverter.DoubleToInt64Bits(p));
+        if(!_native.Captured && ParentId is null && !Work && !IsAreaSummary)
+            _native=NativeSaleOperands<CostMaterialsPosition>.Capture(this,qty,price);
         return this;
     }
 

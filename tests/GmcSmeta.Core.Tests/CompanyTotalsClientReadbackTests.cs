@@ -6,26 +6,20 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class CompanyTotalsClientReadbackTests
 {
-    [Theory]
-    [InlineData("sum",SqlTotalsArticle.PnrAmount,true)]
-    [InlineData("sum",SqlTotalsArticle.TransportAmount,false)]
-    [InlineData("percent",SqlTotalsArticle.PnrAmount,false)]
-    [InlineData("percent",SqlTotalsArticle.TransportAmount,true)]
-    [InlineData("pos",SqlTotalsArticle.PnrAmount,true)]
-    [InlineData("pos",SqlTotalsArticle.TransportAmount,false)]
-    [InlineData("systems",SqlTotalsArticle.PnrAmount,false)]
-    [InlineData("systems",SqlTotalsArticle.TransportAmount,true)]
-    public void CompanyClientArticleAndOwnUndoRedoUseOnlyOneNativeHeaderAndExactJournal(string mode,SqlTotalsArticle field,bool vatTop)
+    private delegate SqlTotalsArticleOriginal NativeCapture(SqlWriteValue[] values,SqlSectionIdentity? owner=null,bool acts=false,bool stage=false,bool locked=false,bool stageTarget=false);
+    private static (OwnTotalsBothClientReadbackTests.Publication Full,string Nonce,SqlSectionIdentity Identity,NativeCapture Capture,
+        EstimateDocument Parent,SqlServerCostTotals.OwnedTotals Published,CostSummaryAmounts.Snapshot Amounts,Totals.ClientBasis Client)
+        Fixture(string mode,bool vatTop,bool company)
     {
         var f=OwnTotalsBothClientReadbackTests.Publish(vatTop,mode,1);
-        var example=f.Write(field,37m);
+        var example=f.Write(SqlTotalsArticle.PnrAmount,37m);
         var nonce=example.Command.FixtureNonce!;
         var epoch=f.End.ProtocolEpoch;var originalFloor=example.Published;
         var identity=new SqlSectionIdentity(10,20,epoch,"kp","kp",811,null,null,"",null,"КП-10",null,false,true);
         SqlTotalsArticleOriginal Capture(SqlWriteValue[] values,SqlSectionIdentity? owner=null,bool acts=false,bool stage=false,bool locked=false,bool stageTarget=false) =>
             (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single()
                 .Invoke([10L,20L,epoch,SqlWriteValue.From("kp"),values,SqlWriteValue.From(locked),SqlWriteValue.From(mode),true,null,
-                    owner ?? identity,acts,stage,false,stageTarget]);
+                    company ? owner ?? identity : null,acts,stage,false,stageTarget]);
         var native=Capture(f.Before);var before=example.Document!;
         decimal V(SqlTotalsArticle a)=>Money.FromDouble((double)f.Before[(int)a].Value!);
         var terms=new TotalsContract(10,"kp",before.Form,before.VatRate,mode,V(SqlTotalsArticle.SmrAmount),V(SqlTotalsArticle.SmrPercent),
@@ -48,12 +42,28 @@ public sealed class CompanyTotalsClientReadbackTests
         var amounts=CostSummaryAmounts.PrepareSnapshot(summary with {Rows=SqlServerCostSummary.OwnFinancialRows(summary.Rows,default)});
         var opening=new SqlServerCostTotals.SummaryOpening(nonce,summary,new TagRules(),null);
         var published=new SqlServerCostTotals.OwnedTotals(f.Grid,native,originalFloor,example.Kinds,false){Document=before,Opening=opening};
-        Assert.Null(SqlFinancialArticleSnapshot.FromOpening(published,amounts,client,nonce,default)); // no mixed/writer promotion
-        var header=Assert.IsType<SqlFinancialArticleSnapshot>(SqlFinancialArticleSnapshot.FromOpening(published,amounts,client,nonce,default,companyHeaderOnly:true));
+        if(company)Assert.Null(SqlFinancialArticleSnapshot.FromOpening(published,amounts,client,nonce,default)); // no mixed/writer promotion
+        var header=Assert.IsType<SqlFinancialArticleSnapshot>(SqlFinancialArticleSnapshot.FromOpening(published,amounts,client,nonce,default,headerOnly:true));
         Assert.False(header.OwnsOpening(opening));
-        Assert.Null(SqlFinancialArticleSnapshot.FromOpening(published with {Original=Capture(f.Before,acts:true)},amounts,client,nonce,default,companyHeaderOnly:true));
+        if(company)Assert.Null(SqlFinancialArticleSnapshot.FromOpening(published with {Original=Capture(f.Before,acts:true)},amounts,client,nonce,default,headerOnly:true));
         published=published with {RetainedHeader=header};
         Assert.True(published.HasOwnHeaderBasis(nonce));Assert.Null(published.MixedFinancial);
+        return (f,nonce,identity,Capture,parent,published,amounts,client);
+    }
+
+    [Theory]
+    [InlineData("sum",SqlTotalsArticle.PnrAmount,true)]
+    [InlineData("sum",SqlTotalsArticle.TransportAmount,false)]
+    [InlineData("percent",SqlTotalsArticle.PnrAmount,false)]
+    [InlineData("percent",SqlTotalsArticle.TransportAmount,true)]
+    [InlineData("pos",SqlTotalsArticle.PnrAmount,true)]
+    [InlineData("pos",SqlTotalsArticle.TransportAmount,false)]
+    [InlineData("systems",SqlTotalsArticle.PnrAmount,false)]
+    [InlineData("systems",SqlTotalsArticle.TransportAmount,true)]
+    public void CompanyClientArticleAndOwnUndoRedoUseOnlyOneNativeHeaderAndExactJournal(string mode,SqlTotalsArticle field,bool vatTop)
+    {
+        var (f,nonce,identity,Capture,parent,published,amounts,client)=Fixture(mode,vatTop,true);
+        var native=published.Original!;var before=published.Document!;var epoch=f.End.ProtocolEpoch;
         var command=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,native,Guid.NewGuid(),f.Session,new Dictionary<SqlTotalsArticle,decimal?>
             {[field]=vatTop?null:31.1250067m});
         Assert.True(command.CanQueueArticle(SqlTotalsArticlePolicy.Column(field)));
@@ -72,7 +82,8 @@ public sealed class CompanyTotalsClientReadbackTests
             var other=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,published.Original!,Guid.NewGuid(),f.Session,new Dictionary<SqlTotalsArticle,decimal?>{[otherField]=41m});
             var otherChange=Assert.Single(other.Intent.Changes);
             var otherResult=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(other.Intent,[new(otherChange.Target,otherChange.Expected,otherChange.Desired)]));
-            Assert.Null(evidence.PairWith(evidence with {Command=other,Result=otherResult})); // separate multi-receipt criterion
+            Assert.NotNull(evidence.PairWith(evidence with {Command=other,Result=otherResult})); // same complete native header
+            Assert.Null((evidence with {DerivedBasis=null}).PairWith(evidence with {Command=other,Result=otherResult}));
             var next=new SqlWriteFeedCursor(epoch,published.Cursor.Version+1,published.Cursor.TrackingStartVersion,published.Cursor.JournalTableObjectId);
             var evt=new SqlWriteNotification(own.OperationId,f.Session,epoch,own.RequestFingerprint,next.Version,[change.Target]);
             var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(next,evidence.Kinds,false,false){Window=new(next,[evt])};
@@ -110,4 +121,104 @@ public sealed class CompanyTotalsClientReadbackTests
         // Forward, undo, redo completed; each has its own receipt and restores the exact field only.
         Assert.Equal(vatTop?SqlTotalsArticlePolicy.Prepare(field,null):SqlTotalsArticlePolicy.Prepare(field,31.1250067m),values[(int)field]);
     }
+    [Theory]
+    [InlineData("sum",false,true)]
+    [InlineData("percent",false,false)]
+    [InlineData("pos",false,true)]
+    [InlineData("systems",false,false)]
+    [InlineData("sum",true,false)]
+    [InlineData("percent",true,true)]
+    [InlineData("pos",true,false)]
+    [InlineData("systems",true,true)]
+    public async Task RepeatedAndMixedDirectArticlesUseOneTerminalHeaderAndOrderedReceipts(string mode,bool company,bool vatTop)
+    {
+        var (f,nonce,identity,Capture,parent,published,amounts,client)=Fixture(mode,vatTop,company);
+        var native=published.Original!;
+        // Both cold Summary loan and ordinary Totals proof retain only the
+        // same exact header, never a new mixed-root or writer original.
+        var borrowed=new SqlServerCostTotals.OwnedSummarySource(amounts,new TagRules(),published.Cursor,published.Cursor,published.EnabledKinds){HeaderClient=(nonce,client)};
+        var empty=new SqlFeedSnapshot.OwnedProjectionCheckpoint(published.Cursor,published.EnabledKinds,true,false){Window=new(published.Cursor,[])};
+        var bare=published with {Opening=null,RetainedHeader=null};
+        Assert.Null(SqlServerCostTotals.RetainSummaryHeader(bare,borrowed with {HeaderClient=null},empty,nonce,default).RetainedHeader);
+        Assert.Null(SqlServerCostTotals.RetainSummaryHeader(bare,borrowed,empty,Guid.NewGuid().ToString("N"),default).RetainedHeader);
+        Assert.Null(SqlServerCostTotals.RetainSummaryHeader(bare,borrowed,empty with {HistoryLost=true},nonce,default).RetainedHeader);
+        Assert.Null(SqlServerCostTotals.RetainSummaryHeader(bare,borrowed,empty with {Window=new(published.Cursor,[],silentJournalEntries:true)},nonce,default).RetainedHeader);
+        var later=new SqlWriteFeedCursor(published.Cursor.ProtocolEpoch,published.Cursor.Version+1,published.Cursor.TrackingStartVersion,published.Cursor.JournalTableObjectId);
+        Assert.Null(SqlServerCostTotals.RetainSummaryHeader(bare,borrowed with {Observed=later},empty,nonce,default).RetainedHeader);
+        published=SqlServerCostTotals.RetainSummaryHeader(bare,borrowed,empty,nonce,default);
+        Assert.True(published.HasOwnHeaderBasis(nonce));Assert.Null(published.MixedFinancial);Assert.Null(published.Opening);
+        var root=mode=="sum" && !company?SqlTotalsArticle.SmrAmount:SqlTotalsArticle.TransportAmount;
+        var internalCost=company?SqlTotalsArticle.PnrAmount:SqlTotalsArticle.PnrCost;
+        SqlTotalsArticle[] sequence=[root,internalCost,root,SqlTotalsArticle.PnrAmount,root,internalCost,SqlTotalsArticle.PnrAmount];
+        var gate=new OrderedWriteGate();using var hold=gate.Reserve();await hold.WaitAsync();
+        var commands=new List<SqlTotalsArticleCommand>();var completions=new List<Task<ContractCellSaveQueue.Receipt>>();
+        var dispatched=new System.Collections.Concurrent.ConcurrentQueue<Guid>();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(f.Session,native.ProtocolEpoch,entry=>
+        {
+            var cmd=Assert.IsType<SqlTotalsArticleCommand>(entry.Adapter);
+            if(cmd.RequiresParentSeriesProof)Assert.NotNull(cmd.DirectArticleAcknowledgement());
+            dispatched.Enqueue(cmd.Intent.OperationId);
+            return Task.FromResult(new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+                new SqlWriteReceipt(entry.Intent,entry.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))));
+        }));
+        var values=f.Before.ToArray();var last=new Dictionary<SqlTotalsArticle,int>();
+        for(int i=0;i<sequence.Length;i++)
+        {
+            var field=sequence[i]; decimal? desired=i==5 && !company?null:21m+i*3.1250067m;
+            SqlTotalsArticleCommand cmd;
+            if(last.TryGetValue(field,out var prior))
+            {
+                var predecessor=commands[prior];
+                Assert.True(predecessor.CanPrecedeArticle(field,native,f.Session,publication:published));
+                if(company || mode is ("pos" or "systems") && (field!=SqlTotalsArticle.PnrAmount || predecessor.RequiresParentSeriesProof))
+                    Assert.False(predecessor.CanPrecedeArticle(field,native,f.Session));
+                cmd=SqlTotalsArticleCommand.FollowingArticle(nonce,native,field,predecessor,completions[prior],Guid.NewGuid(),f.Session,desired,
+                    mixedPrefix:true,intervening:commands.Skip(prior+1).Select((c,j)=>new SqlTotalsArticleCommand.FifoInput(c,completions[prior+1+j])).ToArray(),publication:published);
+                Assert.Null(cmd.DirectArticleAcknowledgement());Assert.True(cmd.BindsRepeatToMode);
+            }
+            else cmd=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,native,Guid.NewGuid(),f.Session,new Dictionary<SqlTotalsArticle,decimal?>{[field]=desired});
+            var delta=Assert.Single(cmd.Intent.Changes);Assert.Equal(values[(int)field],delta.Expected);values[(int)field]=delta.Desired;
+            last[field]=i;commands.Add(cmd);completions.Add(queue.EnqueueScoped(SqlWriteExecutor.Prepare(cmd.Intent,cmd),gate.Reserve()));
+        }
+        Assert.Empty(dispatched);Assert.All(completions,t=>Assert.False(t.IsCompleted));
+        hold.Dispose();var acks=await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(5));Assert.All(acks,a=>Assert.True(a.Saved));
+        Assert.Equal(commands.Select(c=>c.Intent.OperationId),dispatched);
+        SqlServerCostTotals.OwnExpense? ledger=null;var journal=new List<SqlWriteNotification>();
+        var receipts=acks.Select(a=>a.ScopedResult!.Receipt!).ToArray();
+        for(int i=0;i<commands.Count;i++)
+        {
+            ledger=Assert.IsType<SqlServerCostTotals.OwnExpense>(SqlServerCostTotals.OwnExpense.AppendDirectFifo(published,ledger,i,f.Session,commands[i],acks[i],receipts[i]));
+            journal.Add(f.Event(ledger with {Command=commands[i],Result=acks[i].ScopedResult!},published.Cursor.Version+i+1));
+        }
+        var end=new SqlWriteFeedCursor(native.ProtocolEpoch,published.Cursor.Version+journal.Count,published.Cursor.TrackingStartVersion,published.Cursor.JournalTableObjectId);
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(end,published.EnabledKinds,false,false){Window=new(end,journal)};
+        var basis=new SqlServerCostTotals.ParentBasis(parent,published.Cursor,nonce,commands.Select((c,i)=>((ISqlWriteAdapter)c,receipts[i])).ToArray());
+        int reads=0;SqlTotalsArticleOriginal Fresh(){reads++;return Capture(values);}
+        Assert.Null(ledger!.ProjectPublication(checkpoint with {Window=new(end,journal.Take(journal.Count-1).ToArray())},Fresh,basis));
+        Assert.Null(ledger.ProjectPublication(checkpoint with {Window=new(end,journal.AsEnumerable().Reverse().ToArray())},Fresh,basis));
+        Assert.Null(ledger.ProjectPublication(checkpoint with {Window=new(end,journal,silentJournalEntries:true)},Fresh,basis));
+        Assert.Null(ledger.ProjectPublication(checkpoint with {HistoryLost=true},Fresh,basis));
+        Assert.Equal(0,reads);
+        var terminal=Assert.IsType<SqlServerCostTotals.OwnedTotals>(ledger.ProjectPublication(checkpoint,Fresh,basis));
+        Assert.Equal(1,reads);Assert.Equal(f.Full(values).Document,terminal.Document);Assert.True(f.Full(values).Grid.SameTotals(terminal.Totals));
+        Assert.True(terminal.HasOwnHeaderBasis(nonce));Assert.Same(parent.Rows,terminal.Parent!.Rows);Assert.Null(terminal.MixedFinancial);
+        // Each earlier receipt remains separate; undo in reverse order using
+        // its true native postimage and one confirmed header per step.
+        for(int i=commands.Count-1;i>=0;i--)
+        {
+            var inverse=commands[i].CreateInverse(f.Session,acks[i].ScopedResult!,Guid.NewGuid());
+            var change=Assert.Single(inverse.Intent.Changes);var field=sequence[i];
+            Assert.Equal(values[(int)field],change.Expected);var after=values.ToArray();after[(int)field]=change.Desired;
+            var own=new SqlWriteReceipt(inverse.Intent,[new(change.Target,change.Expected,change.Desired)]);
+            var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,own);
+            var evidence=new SqlServerCostTotals.OwnExpense(terminal.Totals,terminal.Original!,terminal.Cursor,terminal.EnabledKinds,inverse,result,f.Session)
+                {Document=terminal.Document,DerivedBasis=terminal.HeaderBasis};
+            var next=new SqlWriteFeedCursor(native.ProtocolEpoch,terminal.Cursor.Version+1,terminal.Cursor.TrackingStartVersion,terminal.Cursor.JournalTableObjectId);
+            var cp=new SqlFeedSnapshot.OwnedProjectionCheckpoint(next,evidence.Kinds,false,false){Window=new(next,[f.Event(evidence,next.Version)])};
+            terminal=Assert.IsType<SqlServerCostTotals.OwnedTotals>(evidence.ProjectPublication(cp,()=>Capture(after),new(terminal.Parent!,terminal.Cursor,nonce,[(inverse,own)])));
+            Assert.Equal(f.Full(after).Document,terminal.Document);Assert.True(terminal.HasOwnHeaderBasis(nonce));values=after;
+        }
+        Assert.Equal(f.Before,values);Assert.Equal(published.Document,terminal.Document);
+    }
+
 }

@@ -91,11 +91,11 @@ public sealed class ParentTotalsDerivedHeaderReadbackTests
             Assert.Null(evidence.ProjectPublication(f.Window(events.Reverse().ToArray()),Fresh,parentBasis));
             Assert.Null(evidence.ProjectPublication(f.Window([f.Event(f.Write(kind,61m),events[0].CommitVersion),events[1]]),Fresh,parentBasis));
             Assert.Null(evidence.ProjectPublication(f.Window(events[1]),Fresh,parentBasis));
-            // Even two genuinely independent own receipts are outside THIS
-            // derived-mode retained readback; do not broaden the old FIFO gate.
+            // A second independent article now retains the same exact native
+            // header; the existing unproved repeat admission above stays closed.
             var other=f.Write(SqlTotalsArticle.TransportAmount,45m) with { DerivedBasis=source };
             var distinct=Assert.IsType<SqlServerCostTotals.OwnExpense>(steps[0].PairWith(other));
-            Assert.False(distinct.CanRetainParent(parent,first.Published,first.Command.FixtureNonce!,
+            Assert.True(distinct.CanRetainParent(parent,first.Published,first.Command.FixtureNonce!,
                 [(steps[0].Command,steps[0].Result.Receipt!),(other.Command,other.Result.Receipt!)]));
         }
         Assert.Null(evidence.ProjectPublication(checkpoint,Fresh,parentBasis with {Document=parent with {Statistics=new(1m,1m,0m)}}));

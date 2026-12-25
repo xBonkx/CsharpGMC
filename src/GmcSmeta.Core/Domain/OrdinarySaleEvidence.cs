@@ -29,6 +29,24 @@ internal sealed class OrdinarySaleEvidence
         rawPrice is double price && BitConverter.DoubleToInt64Bits(price)==BitConverter.DoubleToInt64Bits(NativePrice);
 }
 
+// Shared nullable native operands from the actual row decoder. Preserve
+// record/value equality (used by legacy exports and financial history);
+// authoritative readback and native preview compare this exact source instead.
+internal readonly struct NativeSaleOperands<TRow> : IEquatable<NativeSaleOperands<TRow>> where TRow:class
+{
+    private readonly TRow? source;
+    private readonly Totals.NativeClientValues values;
+    internal NativeSaleOperands(TRow source,Totals.NativeClientValues values)=>(this.source,this.values)=(source,values);
+    internal bool Captured=>source is not null;
+    internal Totals.NativeClientValues? For(TRow owner)=>ReferenceEquals(source,owner)?values:null;
+    internal NativeSaleOperands<TRow> Rebind(TRow owner,TRow final)=>For(owner) is {} v ? new(final,v):default;
+    internal static NativeSaleOperands<TRow> Capture(TRow owner,object? qty,object? price) =>
+        Totals.NativeClientValues.Read(qty,price,null) is {} v ? new(owner,v):default;
+    public bool Equals(NativeSaleOperands<TRow> other)=>true;
+    public override bool Equals(object? other)=>other is NativeSaleOperands<TRow>;
+    public override int GetHashCode()=>0;
+}
+
 /// <summary>Source ownership is by reference, not record/value equality. A copied projection,
 /// a new cursor, or a pending edit cannot reuse a former native witness.</summary>
 internal sealed class OrdinarySalePublication<TRow> where TRow:class

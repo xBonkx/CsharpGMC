@@ -5,9 +5,6 @@ namespace GmcSmeta.Core.Domain;
 
 public static partial class EstimateReader
 {
-    // Do not store this pair in EstimateRow: a projected 'with' row is not a native SQL read.
-    private sealed record NativeSale(double Qty, double Price);
-
     internal sealed class OrdinarySalesRead(SqlTransaction transaction)
     {
         private List<(EstimateRow Row, double Qty, double Price)>? candidates;

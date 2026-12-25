@@ -224,7 +224,7 @@ public sealed class FinancialReadRoundtripTests
         var capture = text.Split("internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(")[1]
             .Split("internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)>")[0];
         Assert.Contains("ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce).Data", capture);
-        Assert.Contains("ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, displayReady)", capture);
+        Assert.Contains("ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce, displayReady)", capture);
         Assert.Contains("return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady)", capture);
     }
 

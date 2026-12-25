@@ -1681,6 +1681,7 @@ public partial class EstimateView
         var directConflict = false;
         var ownerRefused = false;
         var uncertainPaint = false;
+        var rejectedPaint = false;
         try
         {
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
@@ -1693,6 +1694,10 @@ public partial class EstimateView
                     uncertainPaint=true;
                     if(ScopedQueueIntentCurrent(prepared,connectionString,nonce,cursor.ProtocolEpoch))_serverConflict=true;
                     NotifyPendingCellOutcome(cellOutcome,PendingCellOutcome.Uncertain);
+                }, rejectedBeforeDrain: () =>
+                {
+                    rejectedPaint = true;
+                    NotifyPendingCellOutcome(cellOutcome, PendingCellOutcome.Rejected);
                 });
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
@@ -1703,7 +1708,7 @@ public partial class EstimateView
         finally
         {
             if(!uncertainPaint || !unknown && confirmed is null)
-                NotifyPendingCellOutcome(cellOutcome, unknown ? PendingCellOutcome.Uncertain :
+                if(!rejectedPaint) NotifyPendingCellOutcome(cellOutcome, unknown ? PendingCellOutcome.Uncertain :
                     confirmed is not null ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
             _scopedWritePending = false;
             var remaining = Interlocked.Decrement(ref _pendingWrites);
@@ -1805,7 +1810,7 @@ public partial class EstimateView
 
     private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
         string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null, Action? displayAccepted = null,
-        Action<Task<ContractCellSaveQueue.Receipt>>? admitted = null,Action? awaitingReconciliation=null)
+        Action<Task<ContractCellSaveQueue.Receipt>>? admitted = null,Action? awaitingReconciliation=null, Action? rejectedBeforeDrain=null)
     {
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
@@ -1857,6 +1862,9 @@ public partial class EstimateView
             // journal/fence query or queue drain is waiting on the server.
             if(unknown)
                 try { awaitingReconciliation?.Invoke(); }
+                catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+            else if (!receipt.Saved)
+                try { rejectedBeforeDrain?.Invoke(); }
                 catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
             // An explicit FIFO refusal has no SQL dispatch and no possible
             // COMMIT. Preserve the entered input without inserting a fence.

@@ -247,7 +247,10 @@ public partial class EstimateView
             _scopedSummaryTotalsRules is { } rules && _summaryPublishedAmounts is { } amounts &&
             ReferenceEquals(amounts.Data, cachedSummary)
             ? new SqlServerCostTotals.OwnedSummarySource(amounts, rules, summaryPublished, summaryObserved, summaryKinds)
-            : null;
+            {
+                HeaderClient=_summaryClientHeader is {} client && client.Nonce==nonce && ReferenceEquals(client.Data,amounts.Data) &&
+                    ReferenceEquals(client.Cursor,summaryPublished) ? (client.Nonce,client.Basis) : null
+            } : null;
         _totalsLoading = true;
         _totalsRevision = "";
         SyncTotalsEditAvailability();

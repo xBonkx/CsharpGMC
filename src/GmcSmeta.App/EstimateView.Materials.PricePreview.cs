@@ -13,7 +13,7 @@ public partial class EstimateView
         private MaterialDisplayCell _displayCell;
         private MaterialDisplayCell? _displacedCell;
         private string Display(MaterialDisplayCell cell, string original) =>
-            _displayCell == cell ? _salePreview?.Text ?? original : original;
+            _displayCell == cell ? _salePreview?.ForecastText ?? original : original;
         private MaterialsRow? _markupDisplay;
         private bool _moneyChanged;
         private MaterialsRow? _linkedMoney;
@@ -26,7 +26,9 @@ public partial class EstimateView
             NotifySalePreview();
             NotifyIdentityPreview(nameof(PreviewQtyText));
         }
-        private MaterialsRow? VisibleMoney => _linkedMoney ?? _scalarMoney ?? (_salePreview?.Text is not null ? _markupDisplay : null);
+        private MaterialsRow? VisibleMoney => _linkedMoney ??
+            (_scalarSlots?.Values.Any(slot => !slot.State.HasForecast) == true ? null : _scalarMoney) ??
+            (_salePreview?.HasForecast == true ? _markupDisplay : null);
         private readonly record struct ScalarSlot(PendingCellDisplay State, MaterialsRow Money);
         private Dictionary<MaterialDisplayCell, ScalarSlot>? _scalarSlots;
         private MaterialsRow? _scalarMoney;
@@ -57,12 +59,12 @@ public partial class EstimateView
         public bool PendingMarkupWarn => VisibleMoney?.MarkupWarn ?? MarkupWarn;
         public string PendingCostText => VisibleMoney?.CostText ?? Display(MaterialDisplayCell.Cost, CostText);
         public string PendingFactText => VisibleMoney?.FactText ?? Display(MaterialDisplayCell.Fact, FactText);
-        public string PendingSupplier => _displayCell == MaterialDisplayCell.SupplierRequest && _salePreview?.Text is { } request
+        public string PendingSupplier => _displayCell == MaterialDisplayCell.SupplierRequest && _salePreview?.ForecastText is { } request
             ? request + (PendingSaleStatus == "Исход неизвестен" ? " ?" : " …") : Display(MaterialDisplayCell.Supplier, Supplier);
         public string PendingNoteText => Display(MaterialDisplayCell.Note, NoteText);
-        public bool PendingCostMissing => VisibleMoney?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
+        public bool PendingCostMissing => VisibleMoney?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.ForecastText is { } pending
             ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing);
-        public string PendingCostTooltip => VisibleMoney?.CostTooltip ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is not null ? "" : CostTooltip);
+        public string PendingCostTooltip => VisibleMoney?.CostTooltip ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.HasForecast == true ? "" : CostTooltip);
         public string PendingSaleStatus => _scalarSlots is { Count: > 0 } slots
             ? (slots.Values.Any(s => s.State.Status == "Исход неизвестен") ? "Исход неизвестен"
                 : slots.Values.Any(s => s.State.Status == "Сохраняется") ? "Сохраняется" : slots.Values.First().State.Status)
@@ -119,7 +121,8 @@ public partial class EstimateView
                     }
             }
             if (_salePreview?.Complete(edit, outcome) != true) return;
-            if (outcome == PendingCellOutcome.Rejected) { _moneyChanged |= _markupDisplay is not null; _markupDisplay = null; }
+            if (outcome != PendingCellOutcome.Confirmed) _moneyChanged |= _markupDisplay is not null;
+            if (outcome == PendingCellOutcome.Rejected) _markupDisplay = null;
             NotifySalePreview();
         }
 
@@ -416,7 +419,13 @@ public partial class EstimateView
                 {
                     if(!_materialsSalePreviews.Values.Any(p=>p.Financial && p.SettledAfter==long.MaxValue)) HideMaterialsContractPreview();
                 }
-                else QueueMaterialsAggregate();
+                else
+                {
+                    // A dispatcher/background projection is too late here: an
+                    // unknown receipt may wait indefinitely on journal lookup.
+                    if (ReferenceEquals(owner.Snapshot, _materialsData)) ResetMaterialsAggregate(restoreTiles: true);
+                    QueueMaterialsAggregate();
+                }
             }
         };
     }

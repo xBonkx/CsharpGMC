@@ -99,12 +99,12 @@ public sealed class SqlFinancialArticleSnapshot
     // publication. Reject unsupported provenance or precision; do not capture again.
     internal static SqlFinancialArticleSnapshot? FromOpening(SqlServerCostTotals.OwnedTotals read,
         CostSummaryAmounts.Snapshot amounts, DomainTotals.ClientBasis basis, string nonce, CancellationToken token,
-        bool companyHeaderOnly=false)
+        bool headerOnly=false)
     {
         var summary = amounts.Data;
         if (read.Opening is not { } opening || opening.Nonce != nonce || read.HistoryLost || read.Cursor.IsPartial ||
             read.Original is not { Schema32Fixture:true, StageGroup:false, Locked.Value:false } original ||
-            (companyHeaderOnly ? !SqlTotalsArticleCommand.CompanyClientReadback(original) : original.LegalOwner is not null) ||
+            (original.LegalOwner is not null && (!headerOnly || !SqlTotalsArticleCommand.CompanyClientReadback(original))) ||
             read.Document is not { Kind:"kp" } document || original.ContractId != document.Id ||
             original.ProtocolEpoch != read.Cursor.ProtocolEpoch || !original.Form.MatchesNative(document.Form) ||
             !ReferenceEquals(document,basis.Document) || !ReferenceEquals(document,summary.DocumentTotals) ||
@@ -122,7 +122,7 @@ public sealed class SqlFinancialArticleSnapshot
         }
         var view = SqlNoteFeedView.ForFinancialRows(original.ContractId,summary.Rows.Select(r=>r.Id),procurements,true);
         if (!basis.MatchesRoots(view.FinancialRows!) || !basis.MatchesDisplayed(summary.Rows)) return null;
-        return new(original,view,read.Cursor,amounts,read.Totals,basis,nonce,companyHeaderOnly?null:opening);
+        return new(original,view,read.Cursor,amounts,read.Totals,basis,nonce,headerOnly?null:opening);
     }
 
     internal SqlFinancialArticleRefresh? ReadMixedRootWindow(SqlConnection conn, SqlTransaction tx,

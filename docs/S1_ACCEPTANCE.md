@@ -1179,3 +1179,10 @@
 - 10.7.3 actual embedded KS return · [№A1483](S1_ACCEPT_A1000.md#s01-accept-a1483)
 - 14.4.2 native section/subsection clipboard · [№A1484](S1_ACCEPT_A1000.md#s01-accept-a1484)
 - 16.4.3.1 duplicate first KP SQL removed · [№A1485](S1_ACCEPT_A1000.md#s01-accept-a1485)
+
+- 13.4.2/3 repeated direct article header proof · [№A1486](S1_ACCEPT_A1000.md#s01-accept-a1486)
+- 16.1.3.x/5.1 shared active native row operands · [№A1487](S1_ACCEPT_A1000.md#s01-accept-a1487)
+- 13.7.1/2/16.3.3.2 exact group recovery · [№A1488](S1_ACCEPT_A1000.md#s01-accept-a1488)
+- 06.3/4 retained/shared extra financial deletion · [№A1489](S1_ACCEPT_A1000.md#s01-accept-a1489)
+- 07.5 native populated company stage forget · [№A1490](S1_ACCEPT_A1000.md#s01-accept-a1490)
+- 16.4.4.1 system-SMR narrow readback · [№A1491](S1_ACCEPT_A1000.md#s01-accept-a1491)

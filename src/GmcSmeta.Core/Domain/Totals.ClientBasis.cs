@@ -22,6 +22,14 @@ public static partial class Totals
         }
         internal static NativeClientValues? Read(object? qty,object? price,object? work) =>
             Bits(qty,out var q) && Bits(price,out var p) && Bits(work,out var w) ? new(q,p,w) : null;
+        internal (double Qty,double Price)? SalePair => QtyBits!=NullBits && PriceBits!=NullBits
+            ? (BitConverter.Int64BitsToDouble(QtyBits),BitConverter.Int64BitsToDouble(PriceBits)):null;
+        internal bool MatchesSaleBefore(string field,SqlWriteValue native) => field is not ("qty" or "price") ||
+            Bits(native.Value,out var bits) && bits==(field=="qty"?QtyBits:PriceBits);
+        // Display-only compatibility can use an older/synthetic projection,
+        // but two actual raw pairs must agree bit-for-bit, including SQL NULL.
+        internal static bool CompatibleSale(NativeClientValues? a,NativeClientValues? b) =>
+            !a.HasValue || !b.HasValue || (a.Value.QtyBits==b.Value.QtyBits && a.Value.PriceBits==b.Value.PriceBits);
         internal bool UnchangedOutside(NativeClientValues after,SqlPositionFeedFields mask) =>
             ((mask & SqlPositionFeedFields.Quantity)!=0 || QtyBits==after.QtyBits) &&
             ((mask & SqlPositionFeedFields.SalePrice)!=0 || PriceBits==after.PriceBits) &&
@@ -202,7 +210,8 @@ public static partial class Totals
             var ids=new HashSet<long>(displayed.Count);
             foreach(var row in displayed)
                 if(!ids.Add(row.Id) || !rows.TryGetValue(row.Id,out var value) ||
-                    value.SystemId!=row.SystemId || value.Qty!=row.Qty || value.Price!=row.UPrice)return false;
+                    value.SystemId!=row.SystemId || value.Qty!=row.Qty || value.Price!=row.UPrice ||
+                    !NativeClientValues.CompatibleSale(value.Native,row.NativeSaleValues))return false;
             return true;
         }
 

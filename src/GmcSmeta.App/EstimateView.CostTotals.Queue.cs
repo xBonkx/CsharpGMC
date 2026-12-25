@@ -153,6 +153,23 @@ public partial class EstimateView
         }
     }
 
+    // Extended repeats borrow only the retained native header of THIS
+    // actual mounted article FIFO. The ordinary repeat route remains intact
+    // when the complete raw client witness was not available at opening.
+    private SqlServerCostTotals.OwnedTotals? ExactTotalsArticleHeader(SqlTotalsArticleOriginal original) =>
+        _scopedCellBurst is {TotalsBasis:{} read, MixedArticleRead:null} burst &&
+        OrdinaryEstimateMoneyOwner && _estimate is {} parent && original.SmrMode.MatchesNative(parent.SmrMode) &&
+        original.LegalOwner?.CompanyId==_doc.CompanyId && ReferenceEquals(burst.Document,parent) &&
+        ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(original,read.Original) &&
+        ReferenceEquals(read.Cursor,_totalsPublishedCursor) && ReferenceEquals(read.Totals,_costTotalsData) &&
+        ReferenceEquals(burst.Cursor,_scopedCursor) && ReferenceEquals(burst.Cursor,_totalsFeedOwner) &&
+        read.Cursor.Version==burst.Cursor.Version && read.Cursor.IsCompletedContinuationOf(burst.Cursor) &&
+        _totalsFeedObserved?.Version==burst.Cursor.Version && _totalsFeedObserved.IsCompletedContinuationOf(burst.Cursor) &&
+        (_scopedFeedCursor??burst.Cursor).Version==burst.Cursor.Version && (_scopedFeedCursor??burst.Cursor).IsCompletedContinuationOf(burst.Cursor) &&
+        _totalsFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds) && _totalsRevision==_serverRevision &&
+        read.Document==parent.Totals && read.HasOwnHeaderBasis(burst.Nonce) &&
+        _totalsPendingDisplay is {} pending && CanRetainTotalsDisplay(pending) ? read : null;
+
     // Repeat from the last input TO THIS CELL. Retain all intervening FIFO receipts;
     // only the previous input text is used to seed the next editor.
     private ScopedCellInput? PendingArticlePredecessor(TotalsRow row, string column)
@@ -165,12 +182,12 @@ public partial class EstimateView
                 (!CanRetainTotalsDisplay(pending) || !visible.Zip(inputs).All(p => p.Second.Id == original.ContractId &&
                     p.Second.Command.Adapter is SqlTotalsArticleCommand && p.Second.Field == TotalsField(p.First.Row.Key,p.First.Column))) ||
             (inputs.Count > 1 || article != SqlTotalsArticle.PnrAmount) && (!OrdinaryEstimateMoneyOwner || !SqlTotalsArticlePolicy.DirectFifoMode(_estimate?.SmrMode) ||
-                !original.SmrMode.MatchesNative(_estimate!.SmrMode) || _doc.CompanyId is not null)) return null;
+                !original.SmrMode.MatchesNative(_estimate!.SmrMode) || _doc.CompanyId is not null) && ExactTotalsArticleHeader(original) is null) return null;
         var index = inputs.FindLastIndex(i => i.Field == SqlTotalsArticlePolicy.Column(article));
         if (index < 0 || !ReferenceEquals(visible[index].Row,row) || visible[index].Column != column) return null;
         var last = inputs[index];
         return last.Command.Adapter is SqlTotalsArticleCommand command &&
-            command.CanPrecedeArticle(article,original,_scopedSession) &&
+            command.CanPrecedeArticle(article,original,_scopedSession,publication:ExactTotalsArticleHeader(original)) &&
             (!last.Completion.IsCompleted || last.Completion.IsCompletedSuccessfully &&
                 command.DirectResult(last.Completion.Result,_scopedSession) is not null)
                 ? last : null;
@@ -266,7 +283,8 @@ public partial class EstimateView
             ? SqlTotalsArticleCommand.FollowingArticle(nonce,original,article,first,previous.Completion,Guid.NewGuid(),_scopedSession,value,
                 mixedPrefix: _scopedCellBurst!.Accepted.Any(i => i.Field != field),
                 intervening: _scopedCellBurst.Accepted.SkipWhile(i => !ReferenceEquals(i,previous)).Skip(1)
-                    .Select(i => new SqlTotalsArticleCommand.FifoInput((SqlTotalsArticleCommand)i.Command.Adapter,i.Completion)).ToArray())
+                    .Select(i => new SqlTotalsArticleCommand.FifoInput((SqlTotalsArticleCommand)i.Command.Adapter,i.Completion)).ToArray(),
+                publication:ExactTotalsArticleHeader(original))
             : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), _scopedSession,
                 new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
 

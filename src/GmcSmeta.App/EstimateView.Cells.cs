@@ -36,7 +36,14 @@ public partial class EstimateView
     private bool _scopedTextEditStarted;
 
     private sealed record EstimateTabDraft(EditableEstimateRow Row, DataGridColumn Column, FrameworkElement Element,
-        EstimateDocument? Document, SqlWriteFeedCursor? Cursor, string Nonce, long Visit, Action? Restore);
+        EstimateDocument? Document, SqlWriteFeedCursor? Cursor, string Nonce, long Visit, Action? Restore)
+    {
+        internal long[]? GroupIds { get; init; }
+        internal string? GroupField { get; init; }
+        internal string? GroupInitialInput { get; init; }
+        internal string GroupLabel { get; init; } = "";
+        internal string? RecoveredGroupInput { get; set; }
+    }
     private EstimateTabDraft? _estimateTabDraft, _cancelingEstimateTabDraft;
 
     private void CaptureEstimateTabDraft(DataGridPreparingCellForEditEventArgs e)
@@ -56,7 +63,25 @@ public partial class EstimateView
             "area_manual" => Restore(row.AreaUnitEditText, value => row.AreaUnitEditText = value),
             _ => null
         };
-        _estimateTabDraft = new(row, e.Column, e.EditingElement, _estimate, _scopedCursor, nonce, _scopedEstimateVisit, reset);
+        _estimateTabDraft = new(row, e.Column, e.EditingElement, _estimate, _scopedCursor, nonce, _scopedEstimateVisit, reset)
+        {
+            GroupIds = row.IsGroup ? row.GroupMemberIds.ToArray() : null,
+            GroupField = row.IsGroup ? Field(e.Column) : null,
+            GroupInitialInput = row.IsGroup ? GridEditInteraction.FindTextEditor(e.EditingElement)?.Text : null,
+            GroupLabel = row.Source.Name
+        };
+    }
+
+    private bool EstimateGroupDraftCurrent(EstimateTabDraft draft) => ReferenceEquals(draft.Document, _estimate) &&
+        ReferenceEquals(draft.Cursor, _scopedCursor) && draft.Nonce == _scopedReadNonce && draft.Visit == _scopedEstimateVisit &&
+        draft.GroupIds is { } ids && ids.SequenceEqual(draft.Row.GroupMemberIds) && Field(draft.Column) == draft.GroupField;
+
+    private bool PreserveEstimateGroupDraft(EstimateTabDraft draft, string input)
+    {
+        if (draft.GroupIds is not { Length: > 1 } ids || draft.GroupField is not { } field ||
+            draft.GroupInitialInput is not { } initial || CostEditorUnchanged(null, initial, input)) return false;
+        return PreserveComplexCostDraft(ids, field, input, draft.GroupLabel, draft.RecoveredGroupInput,
+            value => draft.RecoveredGroupInput = value, "Правка не отправлена: исходная группа КП изменилась во время ввода.");
     }
 
     private bool CancelEstimateTabDraft(Func<bool> ownerCurrent)
@@ -240,6 +265,19 @@ public partial class EstimateView
     private void EstimateGrid_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
     {
         using var inputTiming = GridEditInteraction.MeasureCellCommit(sender, e);
+        if (_estimateTabDraft is { GroupIds.Length: > 1 } group && ReferenceEquals(group.Row, e.Row.Item) &&
+            ReferenceEquals(group.Column, e.Column) && ReferenceEquals(group.Element, e.EditingElement) &&
+            (!EstimateGroupDraftCurrent(group) || _serverConflict || _scopedUnresolved is not null) &&
+            GridEditInteraction.FindTextEditor(e.EditingElement) is { } groupEditor)
+        {
+            PreserveEstimateGroupDraft(group, groupEditor.Text);
+            if (e.EditAction == DataGridEditAction.Commit)
+            {
+                e.Cancel = true;
+                SetStatus("Исходная группа КП изменилась. Ввод не отправлен.", true);
+                return;
+            }
+        }
         if (e.EditAction != DataGridEditAction.Commit)
         {
             if (e.EditAction == DataGridEditAction.Cancel && _cancelingEstimateTabDraft is { } draft &&

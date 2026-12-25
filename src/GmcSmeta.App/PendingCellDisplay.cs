@@ -18,6 +18,10 @@ internal sealed class PendingCellDisplay
     internal bool OwnsPaint(Edit edit,bool confirmed) => ReferenceEquals(_edit,edit) &&
         (confirmed ? _outcome==PendingCellOutcome.Confirmed : _outcome is null);
     internal string? Text => _edit?.Text;
+    // Keep the accepted raw input for recovery/receipt identity, but never
+    // expose its derived money as an actual result of an unknown COMMIT.
+    internal bool HasForecast => _edit is not null && _outcome != PendingCellOutcome.Uncertain;
+    internal string? ForecastText => HasForecast ? Text : null;
     internal string Status => _edit is null ? "" : _outcome switch
     {
         PendingCellOutcome.Confirmed => "Записано: сверка",

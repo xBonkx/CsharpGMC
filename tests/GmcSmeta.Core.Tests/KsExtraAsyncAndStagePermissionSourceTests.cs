@@ -427,10 +427,16 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("if(capturePayableTag) payableFormulas=PayableFormulaProof.FromCalculated(nativeLines,calculated)",core);
         Assert.Contains("HasUnprovedPayableFormula(current)",core);
         Assert.Contains("HasUnprovedPayableFormula(after)",core);
-        Assert.Contains("own.Id<=0 || !payable && own.Formula.Length!=0",core);
+        Assert.Contains("own.Id<=0 || own.Formula.Length!=0",core);
         Assert.Contains("extras.Any(row=>!IsManualPayableCandidate(row))",scoped);
-        Assert.Contains("bits.Qty==0L && row.QtyByKp==0m",scoped);
+        Assert.Contains("bits.Qty==0L || BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d",scoped);
         Assert.Contains("!original.RemainingFormulaValuesExact || original.FormulaDeletion is not null",core);
+        Assert.Contains("ExactPayableTarget(o,p,l,Peers[id].ToArray())",core);
+        Assert.Contains("ProtectedDeletionQueries(\"SELECT id FROM @payableTargets\"",core);
+        Assert.Contains("retained && original.PayableLegal is null",core);
+        Assert.Contains("after.ProtectedDeletion!=current.ProtectedDeletion",core);
+        Assert.Contains("special is null ? !RequiresPayableDeletion && ScopedExtraRowAvailable(row)",scoped);
+        Assert.Contains("sheet.Positions.SingleOrDefault(p=>p.PositionId==Removed)==RetainedRow",scoped);
         Assert.Contains("SameNativeSequence(after.Lines.Where(l=>l.PositionId!=id)",core);
         Assert.Contains("original.PayableLegal is { } legal && !legal.Matches(current.PayableLegal)",core);
         Assert.Contains("priorLegal.MatchesAfter(after.PayableLegal,original.PayableAct,PayableAfter!)",core);

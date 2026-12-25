@@ -402,7 +402,7 @@ public static partial class SqlServerCostSummary
             estimate.Locked || estimate.MoneyFromStages) return null;
         if(detachedTextOwner is not null && (fifo is not null || !ReferenceEquals(rootWriter,detachedTextOwner.Writer)))return null;
         var edits = new List<EstimateEditPreview.Edit>();
-        var originals = new Dictionary<(int Id, string Field), decimal>();
+        var originals = new Dictionary<(int Id,string Field),(decimal Display,SqlWriteValue Native)>();
         // The FIFO is already admitted. Use its actual immutable commands, not WPF ordering or guessed inputs.
         // Literal-only operations retain their existing path; a formula cohort must prove every member.
         // The plan writer may legitimately lack a signature expectation: it cannot change contract money.
@@ -463,7 +463,7 @@ public static partial class SqlServerCostSummary
                 }
                 if (c.Target.Field is "work_cost" or "work_sell" or "purchase_price") continue; // not contract work_price
                 if (c.Target.Field is not ("qty" or "price") || NativeMoneyEdit(c, out var before) is not { } edit ||
-                    !originals.TryAdd((edit.PositionId, edit.Field), before)) return null;
+                    !originals.TryAdd((edit.PositionId,edit.Field),(before,c.Expected))) return null;
                 edits.Add(edit);
             }
         }
@@ -524,10 +524,12 @@ public static partial class SqlServerCostSummary
             if (!graphFamily && row.ParentPositionId is int parent && formulas.ContainsKey(parent)) return null;
             if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
                 (item.SystemId != row.SystemId || item.Name!=row.Name || item.Unit!=row.Unit ||
-                    item.Qty != row.Qty || item.Price != row.Price) ||
+                    item.Qty != row.Qty || item.Price != row.Price ||
+                    !Totals.NativeClientValues.CompatibleSale(item.NativeSaleValues,row.NativeSaleValues)) ||
                 summaryInputs?.TryGetValue(row.Id, out var summaryRow) == true &&
                 (summaryRow.SystemId != row.SystemId || summaryRow.Name!=row.Name || summaryRow.Unit!=row.Unit ||
-                    summaryRow.Qty != row.Qty || summaryRow.UPrice != row.Price)) return null;
+                    summaryRow.Qty != row.Qty || summaryRow.UPrice != row.Price ||
+                    !Totals.NativeClientValues.CompatibleSale(summaryRow.NativeSaleValues,row.NativeSaleValues))) return null;
             if (plans.Remove(row.Id,out var plan))
             {
                 if (!Ordinary(row) || row.PurchasePrice != plan ||
@@ -552,8 +554,15 @@ public static partial class SqlServerCostSummary
                 try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), formula.Field).Equals(formula.Key.Expected)) return null; }
                 catch (InvalidDataException) { return null; }
             }
-            if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||
-                originals.Remove((row.Id, "price"), out var price) && (row.Price != price || !Ordinary(row))) return null;
+            if (originals.Remove((row.Id,"qty"),out var qty) && (row.Qty!=qty.Display || !Ordinary(row) || !RawBefore("qty",qty.Native)) ||
+                originals.Remove((row.Id,"price"),out var price) && (row.Price!=price.Display || !Ordinary(row) || !RawBefore("price",price.Native))) return null;
+
+            bool RawBefore(string field,SqlWriteValue expected)
+            {
+                bool Matches(Totals.NativeClientValues? native)=>native is null || native.Value.MatchesSaleBefore(field,expected);
+                return Matches(row.NativeSaleValues) && Matches(materialInputs?.GetValueOrDefault(row.Id)?.NativeSaleValues) &&
+                    Matches(summaryInputs?.GetValueOrDefault(row.Id)?.NativeSaleValues);
+            }
         }
         if (detachedTextOwner is not null && !rebasedText || originals.Count != 0 || plans.Count != 0 || EstimateEditPreview.TryCreate(estimate, [], edits, token: token) is not {} image) return null;
         share?.Invoke(image); // this validated calculation can also paint the warm КП; never a publication/receipt

@@ -147,6 +147,7 @@ public static class SqlServerCostTotals
     internal sealed record OwnedSummarySource(CostSummaryAmounts.Snapshot Summary, TagRules Rules,
         SqlWriteFeedCursor Published, SqlWriteFeedCursor Observed, IReadOnlySet<string> EnabledKinds)
     {
+        internal (string Nonce,GmcSmeta.Core.Domain.Totals.ClientBasis Basis)? HeaderClient { get; init; }
         internal bool Matches(SqlConnection connection, int contract, SqlWriteFeedCursor owner) =>
             Published.IsCompletedContinuationOf(owner) && Observed.IsCompletedContinuationOf(Published) &&
             Summary.Data.DocumentTotals?.Id == contract && CostSummaryOrigin.Matches(Summary.Data, connection, contract);
@@ -160,14 +161,15 @@ public static class SqlServerCostTotals
     {
         internal ContractTotals? Document { get; init; }
         internal SqlFinancialArticleSnapshot? DerivedBasis { get; init; }
-        // A company client scalar needs the original exact header in every
-        // mode. Plain derived SMR retains its existing single-article or
-        // second SAME-PNR scope; never authorize another article or longer FIFO.
+        // All verified direct articles use the same immutable client terms
+        // and contributions, regardless of FIFO length or fixed/derived SMR.
+        // Companies and derived modes require that exact native header rather
+        // than rounded displayed amounts. The old plain ruble lane still works
+        // when no such witness was retained.
         private bool CompanyClient => SqlTotalsArticleCommand.CompanyClientReadback(Before);
+        private bool RequiresExactHeader => CompanyClient || !SqlTotalsArticlePolicy.DirectFifoMode(Before.SmrMode.Value);
         private bool RetainsDerivedHeader((SqlTotalsArticle Article,OwnExpense Step)[] reviewed) =>
-            (CompanyClient ? reviewed.Length==1 :
-                (reviewed.Length==1 || reviewed is [{Article:SqlTotalsArticle.PnrAmount},{Article:SqlTotalsArticle.PnrAmount}]) &&
-                Before.SmrMode.Value is ("pos" or "systems")) &&
+            reviewed.Length!=0 && Before.SmrMode.Value is ("sum" or "percent" or "pos" or "systems") &&
             DerivedBasis?.OwnsHeader(Command.FixtureNonce,Before,Published,Data,Document)==true;
 
         private bool Supports(SqlTotalsArticle article) => SqlTotalsArticlePolicy.IsOwnReadbackArticle(article) &&
@@ -210,7 +212,7 @@ public static class SqlServerCostTotals
                 Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
                 parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
                 Reviewed() is not { } steps) return false;
-            if ((CompanyClient || !SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode)) && !RetainsDerivedHeader(steps)) return false;
+            if (RequiresExactHeader && !RetainsDerivedHeader(steps)) return false;
             if ((parent.SmrMode is "pos" or "systems") && (Data.SmrEditable ||
                 steps.Any(s=>s.Article is SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent) ||
                 parent.Statistics.Materials!=client.Materials || parent.Statistics.Smr!=client.Smr)) return false;
@@ -245,9 +247,9 @@ public static class SqlServerCostTotals
         // not an arbitrary number of successful acknowledgements.
         private (SqlTotalsArticle Article, OwnExpense Step)[]? Reviewed()
         {
-            // Company admission currently proves an independent client scalar.
-            // Its other legal/compound and multi-receipt routes retain full readback.
-            if(CompanyClient && ReceiptCount!=1) return null;
+            // Only already admitted direct receipts enter this ledger. A
+            // compound/legal stage command still has no Article witness.
+            if(ReceiptCount>SqlWriteQueueMode.MaxPendingCommands) return null;
             var last = new Dictionary<SqlTotalsArticle,int>();
             var operations = new HashSet<Guid>();
             var result = new (SqlTotalsArticle, OwnExpense)[ReceiptCount];
@@ -305,11 +307,12 @@ public static class SqlServerCostTotals
             Func<SqlTotalsArticleOriginal> readNative, ParentBasis? basis = null)
         {
             if (basis is not null && !CanRetainParent(basis.Document, basis.Floor, basis.Nonce, basis.Writes) ||
+                RequiresExactHeader && (Reviewed() is not {} reviewed || !RetainsDerivedHeader(reviewed)) ||
                 ProvenField(checkpoint) is not { } field) return null;
             var fresh = readNative();
             if (Project(field, fresh, out var header, out var percent,out var rebased) is not { } totals) return null;
             var retained=rebased is null ? null : DerivedBasis!.RetainOwnHeader(fresh,checkpoint.Cursor,rebased,totals);
-            if(CompanyClient && retained is null) return null;
+            if(rebased is not null && retained is null) return null;
             var parent = basis?.Document;
             // A direct SMR sum changes the work statistic too, never a position
             // or its stored work price. SourceCheck reads the new totals on demand.
@@ -390,7 +393,7 @@ public static class SqlServerCostTotals
             var header = rebased?.Document ?? GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
                     transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
                     pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);
-            if (header.Materials!=basis.Materials || rebased is not null && header.Smr!=basis.Smr) return null;
+            if (header.Materials!=basis.Materials || header.Smr!=clientBasis.Smr) return null;
             document=header;
             // All verified native sales enter the same VAT/discount calculation.
             var lines = projected.WithClientLines(k => k switch
@@ -450,7 +453,7 @@ public static class SqlServerCostTotals
                 if (!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed))
                     throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
                 return checkedSummary.Unchanged && !checkedSummary.HistoryLost
-                    ? ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, displayReady)
+                    ? ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce, displayReady)
                     : ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady);
             }
             // The newer floor admits the snapshot, but either witness may
@@ -532,7 +535,7 @@ public static class SqlServerCostTotals
         if(prepared is not {Exact:true} || capture.Client?.Basis is not { } basis) return result;
         // Header-only legal evidence cannot authorize the plain mixed root lane.
         if(result.Original is {} original && SqlTotalsArticleCommand.CompanyClientReadback(original))
-            return result with { RetainedHeader=SqlFinancialArticleSnapshot.FromOpening(result,prepared,basis,nonce,ct,companyHeaderOnly:true) };
+            return result with { RetainedHeader=SqlFinancialArticleSnapshot.FromOpening(result,prepared,basis,nonce,ct,headerOnly:true) };
         return result with { MixedFinancial = SqlFinancialArticleSnapshot.FromOpening(result, prepared, basis, nonce, ct) };
     }
 
@@ -588,7 +591,7 @@ public static class SqlServerCostTotals
     }
 
     private static OwnedTotals ReadOwnedTotalsFromSummary(SqlConnection conn, SqlTransaction tx, int contractId,
-        OwnedSummarySource source, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct,
+        OwnedSummarySource source, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct,string nonce,
         Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null)
     {
         var summary = source.Summary.Data;
@@ -602,8 +605,24 @@ public static class SqlServerCostTotals
             metadata = ReadTotalsMetadata(conn, contractId, ct, tx);
             totals = BuildTotalsFromMetadata(summary, document, source.Rules, metadata, ct, source.Summary);
         }
-        return CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
+        var result=CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
             stageGroupHint: metadata.StageOf is not null || metadata.FromStages, displayReady: displayReady);
+        return RetainSummaryHeader(result,source,checkpoint,nonce,ct);
+    }
+
+    // Same exact native Summary opening and its unchanged feed cut. Unlike a
+    // cold full Totals read, this carries ZERO mixed-root writer authority.
+    internal static OwnedTotals RetainSummaryHeader(OwnedTotals result,OwnedSummarySource source,
+        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,string nonce,CancellationToken token)
+    {
+        if(source.HeaderClient is not {} held || held.Nonce!=nonce || !source.Summary.Exact || result.HistoryLost || checkpoint.HistoryLost || !checkpoint.Unchanged ||
+            !ReferenceEquals(result.Cursor,checkpoint.Cursor) || checkpoint.Window is not {Notifications.Count:0,HasSilentJournalEntries:false,MoreInWindow:false,RequiresResync:false} page ||
+            !ReferenceEquals(page.Cursor,checkpoint.Cursor) || !page.HasValidContinuationFrom(source.Published) ||
+            source.Observed.Version!=source.Published.Version || !source.Observed.IsCompletedContinuationOf(source.Published) ||
+            !checkpoint.EnabledKinds.SetEquals(source.EnabledKinds) || !result.EnabledKinds.SetEquals(source.EnabledKinds) ||
+            !ReferenceEquals(source.Summary.Data.DocumentTotals,held.Basis.Document)) return result;
+        var opening=new SummaryOpening(nonce,source.Summary.Data,source.Rules,null);
+        return result with {RetainedHeader=SqlFinancialArticleSnapshot.FromOpening(result with {Opening=opening},source.Summary,held.Basis,nonce,token,headerOnly:true)};
     }
 
     // Shared scalar projection for canonical full read and scoped readback.

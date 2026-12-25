@@ -85,7 +85,7 @@ public static partial class EstimateReader
             using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             while (await r.ReadAsync(token).ConfigureAwait(false))
             {
-                var p=ReadPositionCurrent(r,saleRead is not null,clipboard:identityReady is not null);
+                var p=ReadPositionCurrent(r,clipboard:identityReady is not null);
                 if (nativeRows is not null)
                 {
                     if (nativeRows.ContainsKey(p.Id) || !current.NativePositionOrders!.TryGetValue(p.Id,out var old) ||
@@ -164,7 +164,7 @@ public static partial class EstimateReader
                 (SqlPositionFeedFields)r.GetInt32(16) is not (SqlPositionFeedFields.SalePrice or SqlPositionFeedFields.Quantity))
                 throw new InvalidDataException("Unexpected literal estimate row or owner.");
             mask = (SqlPositionFeedFields)r.GetInt32(16); objectId = SqlInteger.ReadInt64(r,2);
-            row = ReadPositionCurrent(r,Columns,-1, snapshot is not null);
+            row = ReadPositionCurrent(r,Columns,-1);
             native=Totals.NativeClientValues.Read(r.GetValue(Columns.Qty),r.GetValue(Columns.Price),r.GetValue(Columns.Work));
             if (r.FieldCount==29) financial=DecodeFinancialDisplay(r,row.Id,row.SystemId,row.Name,row.Unit,row.CostColor);
         }

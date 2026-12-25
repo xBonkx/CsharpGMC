@@ -85,6 +85,76 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         if(mode=="pos") Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {AllocationOwners=null},7));
     }
 
+    [Theory]
+    [InlineData("sum",12345L,true,false,false)]
+    [InlineData("percent",12345L,false,true,false)]
+    [InlineData("systems",-1L,true,true,false)]
+    [InlineData("pos",-1L,true,true,false)]
+    [InlineData("pos",12345L,true,true,true)]
+    public void RetainedGroupUsesSameLegalFinancialAndPhysicalPostimage(string mode,long cents,bool shared,bool protectedLink,bool savedZero)
+    {
+        var json=mode=="pos" ? "{\"transport\":{\"5\":2.25}}" :
+            "{\"smr\":{\"5\":3},\"transport\":{\"5\":2.25}}";
+        var o=Basis(allocation:json,bySystem:true,mode:mode,cents:cents,linked:true);
+        var ownQty=savedZero ? 0d : 3d;
+        var remaining=shared ? 2d : 0d;
+        var target=o.Positions[0] with {Qty=ownQty+remaining,RemainingQty=remaining,Shared=shared,
+            CanonicalNew=false,Unsafe=protectedLink,RetainOnDelete=protectedLink};
+        var own=o.Lines[0] with {Qty=ownQty,Formula=savedZero ? "@11*0" : "@11*3"};
+        var other=o.Positions[1];
+        var extra=o.Positions[0] with {Id=13,Order=2,Qty=1,Price=12};
+        var extraLine=new SqlActExtraCommand.Line(14,13,1,"",12,0);
+        var before=KsFinancialPolicy.Calculate(savedZero ? 62.99m : 93m,3,5,7,20,false,manualTotalCents:cents);
+        var act=o.PayableAct! with {Lines=3,Materials=before.Materials,Total=before.Gross,Vat=before.Vat,Ks3Net=before.Ks3Net};
+        var lines=new[]{own,o.Lines[1],extraLine}.ToList().AsReadOnly();
+        var graph=lines.ToDictionary(l=>l.PositionId,l=>(l.Formula,Money.FromDouble(l.Qty)));
+        var calculated=ActQuantityFormulas.Calculate(graph,graph.ToDictionary(x=>x.Key,x=>(x.Value.Item2,x.Value.Formula)),new HashSet<long>{11});
+        var peerAct=act with {Id=41,Number="2",Signed=true,Date=act.Date.AddDays(-1)};
+        o=o with {Positions=[target,other,extra],Lines=lines,
+            PeerLines=shared ? [new(41,2,true,own with {Id=18,Qty=remaining,Formula="@11*2"})] : [],
+            ProtectedDeletion=new(protectedLink ? 1 : 0,"native-protected"),PayableAct=act,
+            PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,5}},AllocationSystems=new HashSet<long>{5},
+            AllocationOwners=mode=="pos" ? [new(7,5,0),new(11,5,0),new(13,5,0)] : null,
+            HasLinkedExtras=true,PayableFormulas=SqlActExtraCommand.PayableFormulaProof.FromCalculated(lines,calculated)};
+        var scope=LegalScope(o,shared ? peerAct : null);
+        var legal=Legal(scope); o=o with {PayableLegal=legal};
+        var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
+        Assert.Equal(2,admitted.Count);
+        var cmd=Delete(admitted[7]);
+        var amount=KsFinancialPolicy.Calculate(62.99m,3,5,7,20,false,manualTotalCents:cents);
+        Assert.Equal(amount,cmd.PayableAfter);
+        Assert.False(cmd.SupportsStructuralHistory);
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,7,"qty") &&
+            c.Expected.MatchesNative(target.Qty) && c.Desired.MatchesNative(remaining));
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,8,"extra_exists"));
+        Assert.DoesNotContain(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,7,"extra_exists"));
+        SqlServerActs.ActSheetRow Row(long id,string num)
+        {
+            var p=o.Positions.Single(p=>p.Id==id); var l=o.Lines.Single(l=>l.PositionId==id);
+            return new(id,p.SystemId,num,p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,p.Extra,"",l.Id,(decimal)l.Qty,l.Formula,
+                (decimal)l.Price,(decimal)l.WorkPrice,(decimal)p.RemainingQty,0,false)
+                {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),BitConverter.DoubleToInt64Bits(l.WorkPrice))};
+        }
+        var sheet=new SqlServerActs.ActSheetData([new(5,"Раздел",false,0)],
+            [Row(11,"2"),Row(7,"2.1"),Row(13,"2.2")],new Dictionary<long,string>(),new Dictionary<long,string>(),false,"") {NativeOwner=(2,4)};
+        var after=cmd.PrivatePayableSheetAfter(sheet);
+        var retained=after.Positions.Single(p=>p.PositionId==7);
+        Assert.Null(retained.LineId);
+        Assert.Null(retained.NativeLineBits);
+        Assert.Equal("",retained.NumText);
+        Assert.Equal(0m,retained.LineQty);
+        Assert.Equal((decimal)remaining,retained.QtyByKp);
+        Assert.Equal((decimal)remaining,retained.ClosedByOthers);
+        Assert.Equal("2.1",after.Positions.Single(p=>p.PositionId==13).NumText);
+        var saved=scope.Acts.Single(a=>a.Id==4) with {Lines=2,Materials=amount.Materials,Vat=amount.Vat,Ks3Net=amount.Ks3Net,Total=amount.Gross};
+        Assert.True(legal.MatchesAfter(Legal(scope with {Acts=scope.Acts.Select(a=>a.Id==4 ? saved : a).ToArray()}),act,amount));
+        Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o with {PayableLegal=null},[7,13],default));
+        Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o with {Positions=[target with {Qty=target.Qty+1},other,extra]},[7,13],default));
+        Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o with {PayableFormulas=null},[7,13],default));
+        if(protectedLink)
+            Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o with {ProtectedDeletion=new(0,"missing")},[7,13],default));
+    }
+
     [Fact]
     public void AdjustedSpecialAnnexKeepsGrossAdjustmentAndNativeChargeWitness()
     {

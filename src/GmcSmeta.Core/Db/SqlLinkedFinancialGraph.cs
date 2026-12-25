@@ -408,21 +408,32 @@ internal static partial class SqlLinkedFinancialGraph
     // and exact tag identity. Never query positions here. A changed term, extra
     // owner/tag or a missing row returns to the ordinary full reader.
     internal static readonly string LiteralTermsSql = OwnersSql + "\n" + ContractsSql + "\n" + TagsSql;
-    internal static bool LiteralTermsCurrent(SqlConnection conn, SqlTransaction tx, Snapshot graph, CancellationToken token)
+    // System-mode SMR is the sum of the native section amounts, not a row
+    // price or contract scalar. Reuse the canonical graph's exact system
+    // projection instead of rereading all positions, acts and act lines.
+    internal static readonly string SystemLiteralTermsSql = LiteralTermsSql + "\n" + SystemGraphColumns + SystemsFrom;
+
+    internal static bool LiteralTermsCurrent(SqlConnection conn, SqlTransaction tx, Snapshot graph, CancellationToken token) =>
+        ReadLiteralTerms(conn,tx,graph,token,includeSystems:false);
+
+    internal static bool LiteralSystemTermsCurrent(SqlConnection conn, SqlTransaction tx, Snapshot graph, CancellationToken token) =>
+        ReadLiteralTerms(conn,tx,graph,token,includeSystems:true);
+
+    private static bool ReadLiteralTerms(SqlConnection conn,SqlTransaction tx,Snapshot graph,CancellationToken token,bool includeSystems)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        using var cmd = new SqlCommand(LiteralTermsSql, conn, tx);
+        using var cmd = new SqlCommand(includeSystems ? SystemLiteralTermsSql : LiteralTermsSql, conn, tx);
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = graph.OwnerId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        return DecodeLiteralTermsCurrent(r,graph,token);
+        return DecodeLiteralTermsCurrent(r,graph,token,includeSystems);
     }
 
-    internal static bool DecodeLiteralTermsCurrent(System.Data.Common.DbDataReader r,Snapshot graph,CancellationToken token)
+    internal static bool DecodeLiteralTermsCurrent(System.Data.Common.DbDataReader r,Snapshot graph,CancellationToken token,
+        bool includeSystems=false)
     {
-        bool MatchesRow(SqlWriteEntity entity, long id)
+        bool MatchesCells(SqlWriteEntity entity,long id)
         {
-            if (!r.Read() || SqlInteger.ReadInt64(r, 0) != id) return false;
             for (var i = 1; i < r.FieldCount; i++)
             {
                 if (!graph.Cells.TryGetValue(new(entity, id, r.GetName(i)), out var old)) return false;
@@ -430,12 +441,34 @@ internal static partial class SqlLinkedFinancialGraph
                     (old.Value is not string text || r.GetChars(i, 0, null, 0, 0) != text.Length)) return false;
                 if (!old.MatchesNative(r.IsDBNull(i) ? null : r.GetValue(i))) return false;
             }
-            return !r.Read();
+            return true;
         }
+        bool MatchesRow(SqlWriteEntity entity,long id) =>
+            r.Read() && SqlInteger.ReadInt64(r,0)==id && MatchesCells(entity,id) && !r.Read();
+
         token.ThrowIfCancellationRequested();
-        return MatchesRow(SqlWriteEntity.Contract, graph.OwnerId) && r.NextResult() &&
-            graph.Cells.TryGetValue(new(SqlWriteEntity.Contract, graph.OwnerId, "material_tag_id"), out var tag) &&
-            (tag.Value is null ? !r.Read() : tag.Value is long id && MatchesRow(SqlWriteEntity.Tag, id)) && !r.NextResult();
+        if (!MatchesRow(SqlWriteEntity.Contract, graph.OwnerId) || !r.NextResult() ||
+            !graph.Cells.TryGetValue(new(SqlWriteEntity.Contract, graph.OwnerId, "material_tag_id"), out var tag) ||
+            !(tag.Value is null ? !r.Read() : tag.Value is long id && MatchesRow(SqlWriteEntity.Tag,id))) return false;
+        if(!includeSystems) return !r.NextResult();
+        if (!IsGraphValue(graph,SqlWriteEntity.Contract,graph.OwnerId,"smr_mode","systems") ||
+            !r.NextResult() || r.FieldCount!=5 ||
+            !Enumerable.Range(0,5).Select(r.GetName).SequenceEqual(new[]{"id","name","contract_id","stage_sys_src","smr_amount"}))
+            return false;
+        // Exact full native membership, never just the rounded SUM. Reject
+        // missing/extra systems, peer edits, NULL/zero and adjacent FLOAT bits.
+        var remaining=graph.Cells.Keys.Where(key=>key.Entity==SqlWriteEntity.System).Select(key=>key.Id).ToHashSet();
+        while(r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(r.IsDBNull(0))return false;
+            long system=SqlInteger.ReadInt64(r,0);
+            if(system<=0 || !remaining.Remove(system) ||
+                !IsGraphValue(graph,SqlWriteEntity.System,system,"contract_id",graph.OwnerId) ||
+                !IsGraphValue(graph,SqlWriteEntity.System,system,"stage_sys_src",null) ||
+                !MatchesCells(SqlWriteEntity.System,system))return false;
+        }
+        return remaining.Count==0 && !r.NextResult();
     }
 
     // Direct changes include the caller's exact formulas. Single-cell null price

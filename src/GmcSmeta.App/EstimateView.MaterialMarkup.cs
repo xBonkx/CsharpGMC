@@ -247,9 +247,17 @@ public partial class EstimateView
             original.FixtureNonce != nonce || original.Identity.ContractId != contract || original.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
             original.Graph.OwnerId!=contract || document.ContractId != contract ||
             !EstimateReader.SameFinancialReuseTerms(sparse.Document,document) || document.Form != original.Identity.Form ||
-            document.SmrMode is not ("sum" or "pos" or "percent")) return null;
+            document.SmrMode is not ("sum" or "pos" or "percent" or "systems")) return null;
+        bool systems=document.SmrMode=="systems";
+        // Only a standalone leaf receipt. Company/system transfer and
+        // linked graph writers have independent native proofs. The display
+        // still uses the canonical system-mode totals in this Snapshot.
+        if(systems && (original.Identity.CompanyId is not null || original.IndependentCompanyQuantities is not null ||
+            page.HasSilentJournalEntries || sparse.Document.Totals.Smr!=document.Totals.Smr)) return null;
         token.ThrowIfCancellationRequested();
-        bool TermsCurrent() => SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token);
+        bool TermsCurrent() => systems
+            ? SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(connection,transaction,original.Graph,token)
+            : SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token);
         SqlLinkedFinancialGraph.Snapshot? graph;
         if (verifiedCells is not null && readIdentity is { EstimateCells: true } && readIdentity.Nonce == nonce &&
             readIdentity.Owner == original.Identity && sparse.Writes is [(SqlSchema32NoteCommand note, var ownNote)] &&

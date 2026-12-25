@@ -65,7 +65,7 @@ public sealed class SqlStageForgetTests
     [InlineData("", "",true)]
     [InlineData("\"qty\":0","\"qty\":0.000000001",true)]
     [InlineData("\"qty\":0","\"qty\":-1",false)]
-    [InlineData("\"company_id\":null","\"company_id\":9",false)]
+    [InlineData("\"company_id\":null","\"company_id\":9",true)]
     [InlineData("\"qty\":0","\"qty\":1e309",false)]
     [InlineData("\"stage_src\":null","\"stage_src\":87",false)]
     [InlineData("\"stage_sys_src\":null","\"stage_sys_src\":83",false)]
@@ -87,11 +87,59 @@ public sealed class SqlStageForgetTests
             Assert.Equal(new[]{19L,42L},shape.Positions);
             Assert.Equal((31L,20L,15L),(shape.OldId,shape.Parent,shape.ObjectId));
             Assert.Equal(from=="\"qty\":0",shape.HasNonzeroQuantity);
+            Assert.Equal(to=="\"company_id\":9"?(long?)9:null,shape.CompanyId);
             Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))),
                 SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(payload)));
         }
         else if(from=="\"id\":19") Assert.Throws<InvalidDataException>(()=>SqlServerTrash.RequireStageForgetEnvelope(root.RootElement));
         else Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequireStageForgetEnvelope(root.RootElement));
+    }
+
+    private static string WithDirectFamily()=>WithRows()
+        .Replace("\"id\":31,\"contract_id\":31,\"parent_id\":null","\"id\":31,\"contract_id\":31,\"parent_id\":42",StringComparison.Ordinal)
+        .Replace("\"id\":42,\"system_id\":42,\"parent_id\":null","\"id\":42,\"system_id\":31,\"parent_id\":null",StringComparison.Ordinal)
+        .Replace("\"id\":19,\"system_id\":31,\"parent_id\":null","\"id\":19,\"system_id\":31,\"parent_id\":42",StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void DirectIndependentFamiliesWithSubsectionsAndCompanyKeepAllExactPhysicalIds(bool company,bool nonzero)
+    {
+        var payload=WithDirectFamily();
+        if(company) payload=payload.Replace("\"company_id\":null","\"company_id\":9",StringComparison.Ordinal);
+        if(nonzero) payload=payload.Replace("\"qty\":0","\"qty\":2.67543249",StringComparison.Ordinal);
+        using var root=JsonDocument.Parse(payload);
+        var shape=SqlServerTrash.RequireStageForgetEnvelope(root.RootElement);
+        Assert.Equal(company?(long?)9:null,shape.CompanyId);
+        Assert.Equal(nonzero,shape.HasNonzeroQuantity);
+        Assert.Equal(new[]{31L,42L},shape.Systems);
+        Assert.Equal(new[]{19L,42L},shape.Positions); // distinct table namespaces may overlap
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))),
+            SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(payload)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(payload+" ")));
+        void Refuse(string altered)
+        {
+            using var invalid=JsonDocument.Parse(altered);
+            Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequireStageForgetEnvelope(invalid.RootElement));
+        }
+        // Same contract alone is not proof of the component's physical system.
+        Refuse(payload.Replace("\"id\":19,\"system_id\":31","\"id\":19,\"system_id\":42",StringComparison.Ordinal));
+        Refuse(payload.Replace("\"id\":19,\"system_id\":31,\"parent_id\":42,\"stage_src\":null",
+            "\"id\":19,\"system_id\":31,\"parent_id\":42,\"stage_src\":99",StringComparison.Ordinal));
+        Refuse(payload.Replace("\"price\":null","\"price\":1",StringComparison.Ordinal)); // noncanonical child sale
+        Refuse(payload.Replace("\"id\":42,\"system_id\":31,\"parent_id\":null",
+            "\"id\":42,\"system_id\":31,\"parent_id\":19",StringComparison.Ordinal)); // cycle
+        // Even acyclic deeper physical descendants are outside the current model.
+        var nested=System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        var child=nested["positions"]![1]!.DeepClone(); child["id"]=20; child["parent_id"]=19;
+        nested["positions"]!.AsArray().Add(child);
+        Refuse(nested.ToJsonString());
+        var nestedSection=System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        var subsection=nestedSection["systems"]![1]!.DeepClone(); subsection["id"]=43; subsection["parent_id"]=31;
+        nestedSection["systems"]!.AsArray().Add(subsection);
+        Refuse(nestedSection.ToJsonString());
     }
 
     [Fact]
@@ -153,10 +201,15 @@ public sealed class SqlStageForgetTests
             Guid.NewGuid(),session,epoch,old.RequestFingerprint,31,20,digest));
     }
 
-    [Fact]
-    public void NonzeroIndependentStageRequiresImmutableLastStageDeletionWithoutAnyParentMoneyWrite()
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void NonzeroIndependentStageRequiresImmutableLastStageDeletionWithoutAnyParentMoneyWrite(bool company,bool family)
     {
-        var payload=WithRows().Replace("\"qty\":0","\"qty\":2.67543249",StringComparison.Ordinal);
+        var payload=(family?WithDirectFamily():WithRows()).Replace("\"qty\":0","\"qty\":2.67543249",StringComparison.Ordinal);
+        if(company) payload=payload.Replace("\"company_id\":null","\"company_id\":9",StringComparison.Ordinal);
         using var root=JsonDocument.Parse(payload);
         var shape=SqlServerTrash.RequireStageForgetEnvelope(root.RootElement);
         Assert.True(shape.HasNonzeroQuantity);
@@ -196,18 +249,21 @@ public sealed class SqlStageForgetTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(9L)]
-    public void ForgetWritesOnlyExactTrashRowAndSharesLiveGroupFences(long? company)
+    [InlineData(null,false)]
+    [InlineData(9L,false)]
+    [InlineData(null,true)]
+    [InlineData(9L,true)]
+    public void ForgetWritesOnlyExactTrashRowAndSharesLiveGroupFences(long? company,bool family)
     {
-        var payload=company is long id?Snapshot.Replace("\"company_id\":null", $"\"company_id\":{id}"):Snapshot;
+        var payload=family?WithDirectFamily():Snapshot;
+        if(company is long id) payload=payload.Replace("\"company_id\":null", $"\"company_id\":{id}");
         using var root=JsonDocument.Parse(payload);
         var snapshot=new SqlStageRestoreCommand.Snapshot(17,31,20,15,1,"Этап","sum",0m,0m,new string('D',64),null);
         var group=new SqlStageCreationCommand.Original(epoch,20,15,null,"КП","header",[],false,null);
         var stage=new SqlStageRestoreCommand.Original(snapshot,group,new(V("sum"),V(0d),V(0d),[],false),[],"distribution",0,0,[],[]);
         var proof=new SqlServerTrash.StageForgetBasis(stage,NativeDigest(payload),operation,session,new string('A',64),root.RootElement,
             new(SqlStageDeleteCommand.MembershipIds([31]),SqlStageDeleteCommand.MembershipIds([]),false));
-        var entry=new SqlServerTrash.TrashEntry(17,"contract","Этап","Объект",0,DateTime.Today,"user") { StageOf=20 };
+        var entry=new SqlServerTrash.TrashEntry(17,"contract","Этап","Объект",family?2:0,DateTime.Today,"user") { StageOf=20 };
         var source=new SqlTrashForgetCommand.Original(entry,snapshot.Digest,epoch,Stage:proof);
         var command=SqlTrashForgetCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),source,Guid.NewGuid(),Guid.NewGuid());
         Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Trash,17,"snapshot"),Assert.Single(command.Intent.Changes).Target);
@@ -237,6 +293,7 @@ public sealed class SqlStageForgetTests
         Assert.Contains("SqlServerWorkspace.SqlEmptyKpTrashCommand.ShapeSql(forWrite,present:false)",proof);
         Assert.Contains("SqlStageRestoreCommand.Read(conn,tx,record.Entry.Id,record,token,protectWholeGroup:true)",proof);
         Assert.Contains("SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,oldId,shape.Systems,shape.Positions,token)",proof);
+        Assert.Contains("if(forWrite) SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,oldId,shape.Positions,shape.Systems",proof);
         Assert.Contains("RequireLastIndependentStageDeletion(shape,deletion,stage)",proof);
         Assert.Contains("RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]))",proof);
         Assert.Contains("(company_id=@company OR (company_id IS NULL AND @company IS NULL))",proof);

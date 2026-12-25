@@ -442,8 +442,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("PaintSummaryTileValues(returning.First.Result,returning.First.Missing)",money);
         Assert.Contains("PaintSummaryContractPreview(image.Totals)",money);
         var prices=Read("EstimateView.CostSummary.SalePreview.cs");
-        Assert.Contains("ShownMoney => new(SharedMoney ?? OwnMoney)",prices);
-        Assert.Contains("internal SummaryRow OwnMoney => Prices?.Burst",prices);
+        Assert.Contains("ShownMoney => new(UnknownPrice ? this : SharedMoney ?? OwnMoney)",prices);
+        Assert.Contains("internal SummaryRow OwnMoney => UnknownPrice ? this : Prices?.Burst",prices);
     }
 
     [Fact]

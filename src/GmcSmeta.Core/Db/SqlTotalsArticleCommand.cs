@@ -639,27 +639,38 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         internal SqlWriteReceipt? DirectReceipt(Guid session) => Completion.IsCompletedSuccessfully
             ? Command.DirectResult(Completion.Result,session)?.Receipt : null;
     }
-    private (SqlTotalsArticle Article, FifoInput[] Inputs, SqlTotalsArticleOriginal Publication, bool GuardPnrMode)? Predecessor { get; init; }
+    private (SqlTotalsArticle Article, FifoInput[] Inputs, SqlTotalsArticleOriginal Publication, bool GuardPnrMode,bool CompanyHeaderProof)? Predecessor { get; init; }
     internal int PredecessorSpan => Predecessor?.Inputs.Length ?? 0;
     internal bool RequiresParentSeriesProof => Predecessor.HasValue;
     internal bool IsDirectOwnInverse { get; private init; }
     internal bool BindsRepeatToMode => Predecessor is { } p && (p.Article != SqlTotalsArticle.PnrAmount || p.GuardPnrMode);
-    internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session,bool mixedRoot=false) =>
-        SqlTotalsArticlePolicy.RepeatLink(a) is not null && IsIndependentArticle(SqlTotalsArticlePolicy.Column(a)) &&
+    // The existing mode/field admission stays available without an extra
+    // witness. Extended repeated direct articles require the *same* exact
+    // published native header and never lend it to a mixed-root writer.
+    private bool OwnRepeatHeader(SqlTotalsArticleOriginal displayed,SqlServerCostTotals.OwnedTotals? publication) =>
+        publication is not null && ReferenceEquals(publication.Original,displayed) &&
+        displayed.SmrMode.Value is ("sum" or "percent" or "pos" or "systems") &&
+        publication.HasOwnHeaderBasis(FixtureNonce);
+
+    internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session,bool mixedRoot=false,
+        SqlServerCostTotals.OwnedTotals? publication=null) =>
+        SqlTotalsArticlePolicy.RepeatLink(a) is not null &&
+        (IsIndependentArticle(SqlTotalsArticlePolicy.Column(a)) || !mixedRoot && OwnRepeatHeader(displayed,publication) && CanReadOwnArticle(SqlTotalsArticlePolicy.Column(a))) &&
         ReferenceEquals(Predecessor?.Publication ?? original, displayed) &&
         (mixedRoot ? Predecessor is null && SqlTotalsArticlePolicy.AllowsMixedRootMode(a,displayed.SmrMode.Value) :
-            a == SqlTotalsArticle.PnrAmount && Predecessor is null || SqlTotalsArticlePolicy.DirectFifoMode(displayed.SmrMode.Value)) &&
+            original.LegalOwner is null && (a == SqlTotalsArticle.PnrAmount && Predecessor is null || SqlTotalsArticlePolicy.DirectFifoMode(displayed.SmrMode.Value)) ||
+            OwnRepeatHeader(displayed,publication)) &&
         Intent.ClientSessionId == session && Intent.Changes is [var change] && !change.Expected.Equals(change.Desired);
 
     internal static SqlTotalsArticleCommand FollowingArticle(string nonce, SqlTotalsArticleOriginal displayed, SqlTotalsArticle a,
         SqlTotalsArticleCommand first, Task<ContractCellSaveQueue.Receipt> completion, Guid operation, Guid session, decimal? value, bool mixedPrefix = false,
-        IReadOnlyList<FifoInput>? intervening = null)
+        IReadOnlyList<FifoInput>? intervening = null,SqlServerCostTotals.OwnedTotals? publication=null)
     {
         if (intervening?.Count >= SqlWriteQueueMode.MaxPendingCommands - 1)
             throw new SqlWriteDependencyException("Превышен размер очереди статей.");
         mixedPrefix |= intervening is { Count: > 0 };
-        if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedeArticle(a,displayed,session) ||
-            mixedPrefix && !SqlTotalsArticlePolicy.DirectFifoMode(displayed.SmrMode.Value))
+        if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedeArticle(a,displayed,session,publication:publication) ||
+            mixedPrefix && !SqlTotalsArticlePolicy.DirectFifoMode(displayed.SmrMode.Value) && !first.OwnRepeatHeader(displayed,publication))
             throw new SqlWriteDependencyException("Не подтверждён контекст предыдущего ввода статьи.");
         var next = first.original.AfterPendingArticle(a,first.Intent.Changes[0]);
         var forward = CreateOwnedSchema32(nonce,next,operation,session,new Dictionary<SqlTotalsArticle,decimal?> { [a]=value });
@@ -673,17 +684,18 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             foreach (var item in fifo.AsSpan(1))
                 if (item.Command.FixtureNonce != nonce || !ids.Add(item.Command.Intent.OperationId) ||
                     item.Command.Intent.Changes is not [var delta] || !SqlTotalsArticlePolicy.TryFind(delta.Target.Field,out var other) ||
-                    other==a || !item.Command.CanPrecedeArticle(other,displayed,session))
+                    other==a || !item.Command.CanPrecedeArticle(other,displayed,session,publication:publication))
                     throw new SqlWriteDependencyException("Промежуточный ввод статьи не принадлежит этой очереди.");
         }
         var link = new SqlWriteExpectation(new(SqlWriteEntity.Contract,next.ContractId,SqlTotalsArticlePolicy.RepeatLink(a)!),
             SqlWriteValue.From(string.Join(";",fifo.Select(i => i.Command.Intent.OperationId.ToString("N") + ":" + i.Command.Intent.RequestFingerprint))));
         // Keep historical fingerprints for pure PNR pairs. The new extended percent
         // chain pins its mode from the third entry, as every mixed chain already does.
-        var guardPnrMode = mixedPrefix || first.RequiresParentSeriesProof && displayed.SmrMode.Value is "percent";
+        var guardPnrMode = mixedPrefix || first.RequiresParentSeriesProof && displayed.SmrMode.Value is "percent" ||
+            !first.CanPrecedeArticle(a,displayed,session);
         var expectations = intent.Expectations.Concat(next.RepeatOnlyDependencies(a,guardPnrMode)).Append(link);
         return new(next,new(operation,session,intent.Kind,intent.Changes,expectations,protocolEpoch:intent.ProtocolEpoch),nonce)
-            { Predecessor = (a,fifo,displayed,guardPnrMode) };
+            { Predecessor = (a,fifo,displayed,guardPnrMode,CompanyClientReadback(displayed) && first.OwnRepeatHeader(displayed,publication)) };
     }
 
     internal bool MatchesRepeatOwner(SqlWriteValue locked, SqlWriteValue mode) => Predecessor is null ||
@@ -1006,7 +1018,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             // settles the first completion before physically dispatching this entry.
             var ack = DirectArticleAcknowledgement();
             if (ack is null) throw new SqlWriteDependencyException("Предыдущий ввод статьи не подтверждён своей квитанцией.");
-            SqlWriteReceiptStore.RequireAcknowledgedArticle(conn,tx,p.Article,p.Inputs[0].Command,ack);
+            SqlWriteReceiptStore.RequireAcknowledgedArticle(conn,tx,p.Article,p.Inputs[0].Command,ack,p.CompanyHeaderProof);
         }
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var readNote = note is not null || parentArticlePart;

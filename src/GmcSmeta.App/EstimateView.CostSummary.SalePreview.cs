@@ -141,7 +141,8 @@ public partial class EstimateView
         private PriceSlots? Prices => SalePreviews.TryGetValue(this, out var fields) ? fields : null;
         private static readonly ConditionalWeakTable<SummaryRow, SummaryRow> LinkedMoney = new();
         private SummaryRow? SharedMoney => LinkedMoney.TryGetValue(this,out var next)?next:null;
-        private SummaryRow? VisibleBurst => SharedMoney ?? Prices?.Burst;
+        private bool UnknownPrice => Prices?.Values.Any(slot => slot.Display.Current is not null && !slot.Display.HasForecast) == true;
+        private SummaryRow? VisibleBurst => UnknownPrice ? null : SharedMoney ?? Prices?.Burst;
         internal bool OwnsCrossFinancialMoney(SummaryRow next)=>ReferenceEquals(SharedMoney,next);
         internal void LinkMoney(SummaryRow? next)
         {
@@ -153,22 +154,23 @@ public partial class EstimateView
         internal PendingCellDisplay.Edit? DisplayedPrice(bool sale) => Prices?.GetValueOrDefault(sale ? "m_uprice" : "m_ucost")?.Display.Current;
         internal bool OwnsSalePaint(PendingCellDisplay.Edit edit,bool confirmed) =>
             Prices?.GetValueOrDefault("m_uprice")?.Display.OwnsPaint(edit,confirmed)==true;
-        private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.Text ?? fallback;
+        private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.ForecastText ?? fallback;
         internal decimal? MarkupUnitCost { get; init; }
         public string PreviewMarkupText => VisibleBurst?.MarkupText ??
-            Prices?.Values.FirstOrDefault(k => k.Markup is not null)?.Markup ?? MarkupText;
+            Prices?.Values.FirstOrDefault(k => k.Display.HasForecast && k.Markup is not null)?.Markup ?? MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
         // Inspect the retained originating token's own projection independently of the
         // read-only linked return frame. The link can never supply an editor original.
-        internal SummaryRow OwnMoney => Prices?.Burst is {} joint ? joint :
+        internal SummaryRow OwnMoney => UnknownPrice ? this : Prices?.Burst is {} joint ? joint :
             SummaryAggregateLabels.TryGetValue(this, out var group) ? group :
             QuantityPreviews.TryGetValue(this, out var qty) && qty.Current is { } edit &&
             SummaryQuantityMoney.TryGetValue(edit, out var amounts) ? amounts.Value ?? this :
-            Prices?.Values.FirstOrDefault(k => k.Money is not null)?.Money?.Value ?? this;
-        public SummaryMoneySource ShownMoney => new(SharedMoney ?? OwnMoney);
+            Prices?.Values.FirstOrDefault(k => k.Display.HasForecast && k.Money is not null)?.Money?.Value ?? this;
+        public SummaryMoneySource ShownMoney => new(UnknownPrice ? this : SharedMoney ?? OwnMoney);
         public string PreviewTotalCostText => PreviewText("t_cost", ShownMoney.Value.TotalCostText);
         public string PreviewTotalSellText => PreviewText("t_sell", ShownMoney.Value.TotalSellText);
-        private bool PreviewUnitMark(string field, bool fallback) => Prices?.GetValueOrDefault(field)?.Marked ?? fallback;
+        private bool PreviewUnitMark(string field, bool fallback) => Prices?.GetValueOrDefault(field) is { } slot && slot.Display.HasForecast
+            ? slot.Marked ?? fallback : fallback;
         internal void SetBurstPriceMoney(SummaryRow? exact)
         {
             // A quantity-only financial prefix also owns a joint image. Keep
@@ -213,10 +215,10 @@ public partial class EstimateView
             if (money is not null || previous?.Money is not null) NotifyMoneyPreview();
             return outcome =>
             {
-                if (!slot.Complete(edit, outcome) || outcome != PendingCellOutcome.Rejected) return;
-                fields.Remove(field);
+                if (!slot.Complete(edit, outcome) || outcome == PendingCellOutcome.Confirmed) return;
+                if (outcome == PendingCellOutcome.Rejected) fields.Remove(field);
                 NotifySalePricePreview(field);
-                if (money is not null) NotifyMoneyPreview();
+                if (money is not null || outcome == PendingCellOutcome.Uncertain) NotifyBurstColumns();
             };
         }
 

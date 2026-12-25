@@ -79,7 +79,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // structural fields, amounts and area metadata.
     internal bool TryReuseAuthoritative(EstimateRow row)
     {
-        if (IsVirtual || IsAmountPending || Source != row) return false;
+        if (IsVirtual || IsAmountPending || Source != row || !Source.SameNativeSaleInputs(row)) return false;
+        // Reuse the visual container, not the previous authoritative snapshot.
+        Source=row;
         ClearPricePreview();
         ClearColorPreview();
         Name = row.Name;
@@ -110,7 +112,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         return true;
     }
 
-    public EstimateRow Source { get; }
+    public EstimateRow Source { get; private set; }
     public int Id => Source.Id;
     public int SortKey => Source.SortKey;
     public int? ParentSystemId => Source.ParentSystemId;

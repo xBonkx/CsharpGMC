@@ -56,15 +56,19 @@ public static partial class SqlServerTrash
         var oldId=Key(row,"id"); var parent=Key(row,"stage_of");
         if(oldId==parent) throw InvalidStageForget();
         var sections=root.GetProperty("systems"); var positions=root.GetProperty("positions");
-        // A company-backed snapshot is admitted only for the already
-        // deleted empty unsigned stage. Retain the exact directory key and
-        // parent affiliation; no legal or nonempty company stage is opened.
-        if(company is not null&&(sections.GetArrayLength()!=0||positions.GetArrayLength()!=0) ||
-            sections.GetArrayLength()+(long)positions.GetArrayLength()>SqlWriteGeneratedIds.MaxCount) throw InvalidStageForget();
+        // The company's directory key and exact live parent affiliation
+        // are checked in ReadStageForget for both empty and populated stages.
+        // ValidateSnapshot has already proved ownership and acyclic parents;
+        // admit only the ordinary two-level section/direct-component tree.
+        if(sections.GetArrayLength()+(long)positions.GetArrayLength()>SqlWriteGeneratedIds.MaxCount) throw InvalidStageForget();
+        var sectionRows=sections.EnumerateArray().ToDictionary(section=>Key(section,"id"));
+        var positionRows=positions.EnumerateArray().ToDictionary(position=>Key(position,"id"));
         var systems=new List<long>(sections.GetArrayLength());
         foreach(var section in sections.EnumerateArray())
         {
-            if(!IsNull(section,"parent_id")||!IsNull(section,"stage_sys_src")||!IsZero(section,"smr_amount")) throw InvalidStageForget();
+            if(!IsNull(section,"stage_sys_src")||!IsZero(section,"smr_amount")||
+                !IsNull(section,"parent_id") && (!sectionRows.TryGetValue(Key(section,"parent_id"),out var parentSection) ||
+                    !IsNull(parentSection,"parent_id"))) throw InvalidStageForget();
             systems.Add(Key(section,"id"));
         }
         var ids=new List<long>(positions.GetArrayLength());
@@ -72,9 +76,12 @@ public static partial class SqlServerTrash
         foreach(var position in positions.EnumerateArray())
         {
             // Keep the literal native volume (even a tiny positive number),
-            // not an amount rounded to zero. A nonzero independent root can
-            // enter Forget only after the separate last-stage receipt proof.
-            if(!IsNull(position,"parent_id")||!IsNull(position,"stage_src")||!Finite(position,"qty")||
+            // not an amount rounded to zero. Any nonzero independent root
+            // or child enters Forget only after the last-stage receipt proof.
+            if(!IsNull(position,"stage_src")||!Finite(position,"qty")||
+                !IsNull(position,"parent_id") && (!positionRows.TryGetValue(Key(position,"parent_id"),out var parentPosition) ||
+                    !IsNull(parentPosition,"parent_id") || Key(position,"system_id")!=Key(parentPosition,"system_id") ||
+                    !IsZero(position,"price") || !IsZero(position,"work_price") || !IsZero(position,"work_sell") || !IsZero(position,"work_cost"))||
                 (!IsNull(position,"qty")&&position.GetProperty("qty").GetDouble()<0)||
                 !IsNull(position,"area_manual")||!EmptyJson(position,"extra_json")||!EmptyJson(position,"formulas")||
                 position.GetProperty("out_of_kp").ValueKind!=JsonValueKind.False ||
@@ -222,7 +229,15 @@ public static partial class SqlServerTrash
             if(SqlReadCancellation.Scalar(absent,token) is not true) throw InvalidStageForget();
         }
         if(shape.Systems.Length!=0)
+        {
             SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,oldId,shape.Systems,shape.Positions,token);
+            // Live physical PK/incoming SQL edges are already absent. Before
+            // forgetting the last durable snapshot also check the shared
+            // semantic references from *other* documents (m2 and KS @ID).
+            // The same reviewed write proof runs again after the journal.
+            if(forWrite) SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,oldId,shape.Positions,shape.Systems,
+                allowOwnedAreaOrigins:false,requireSchema:false,token:token);
+        }
         var hold=forWrite?" WITH(HOLDLOCK,FORCESEEK)":"";
         using(var owner=new SqlCommand("SELECT id FROM dbo.contracts"+hold+
             " WHERE id=@parent AND object_id=@owner AND agreement_id IS NULL" +

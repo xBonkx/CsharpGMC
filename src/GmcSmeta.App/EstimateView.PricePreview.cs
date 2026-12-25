@@ -98,14 +98,15 @@ public partial class EstimateView
         return outcome =>
         {
             if (visit != _scopedEstimateVisit || !ReferenceEquals(document, _estimate)) return;
+            var paintOutcome = row.IsGroup && outcome == PendingCellOutcome.Uncertain ? PendingCellOutcome.Rejected : outcome;
             if (RowCurrent())
             {
-                complete(outcome);
+                complete(paintOutcome);
                 if (groupAmount.HasValue && outcome != PendingCellOutcome.Confirmed)
-                    row.SetEditAmountPreview(outcome == PendingCellOutcome.Uncertain);
+                    row.SetEditAmountPreview(false);
             }
             if (members is not null && ReferenceEquals(rows, _rows))
-                foreach (var settle in members) NotifyPendingCellOutcome(settle, outcome);
+                foreach (var settle in members) NotifyPendingCellOutcome(settle, paintOutcome);
         };
     }
 

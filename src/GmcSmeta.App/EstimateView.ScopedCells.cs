@@ -1650,6 +1650,7 @@ public partial class EstimateView
     private bool TryFinishScopedCostEditorForReadback()
     {
         if(!HasActiveCostGridEdit())return true;
+        if(TryFinishFailedComplexCostEditorForReadback() is bool finished)return finished;
         if(_scopedReadNonce is null || !_saveAwaitingReadback || _detached || !IsLoaded || _scopedWritePending ||
             Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 ||
             _scopedCellBurst is not {} burst || !FailedScopedBurstOwnsReadback(burst))return false;
@@ -1712,6 +1713,16 @@ public partial class EstimateView
 
         if (GridEditInteraction.EditingCellContent(EstimateGrid) is { } content)
         {
+            if (_estimateTabDraft is { GroupIds.Length: > 1 } group && ReferenceEquals(group.Element, content) &&
+                ReferenceEquals(group.Row, EstimateGrid.CurrentCell.Item) && ReferenceEquals(group.Column, EstimateGrid.CurrentCell.Column) &&
+                group.GroupIds.All(id => id > 0) && group.GroupField is not null && group.GroupInitialInput is not null &&
+                (!EstimateGroupDraftCurrent(group) || _serverConflict || _saveError is not null || _scopedUnresolved is not null || _scopedQueue?.Blocked == true) &&
+                GridEditInteraction.FindTextEditor(content) is { } groupEditor)
+            {
+                PreserveEstimateGroupDraft(group, groupEditor.Text);
+                try { return EstimateGrid.CancelEdit(DataGridEditingUnit.Cell) && GridEditInteraction.FinishIdleRowEdit(EstimateGrid); }
+                catch (InvalidOperationException ex) { SetStatus("Не удалось закрыть редактор: " + ex.Message, true); return false; }
+            }
             // A successful burst leaves the next real editor alone. A failed
             // burst cannot admit that input anymore: retain it before closing
             // the editor, without dispatching or claiming an unknown COMMIT.

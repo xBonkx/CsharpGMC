@@ -236,10 +236,12 @@ public static class SqlWriteReceiptStore
     // of an unknown outcome. Never returns evidence, inserts a fence, or takes
     // a previous operation's lock out of the executor's canonical order.
     internal static void RequireAcknowledgedArticle(SqlConnection connection, SqlTransaction transaction, SqlTotalsArticle article,
-        SqlTotalsArticleCommand first, SqlWriteReceipt ack)
+        SqlTotalsArticleCommand first, SqlWriteReceipt ack,bool companyHeaderProof=false)
     {
         var intent = first.Intent;
-        if (SqlTotalsArticlePolicy.RepeatLink(article) is null || !first.IsIndependentArticle(SqlTotalsArticlePolicy.Column(article)) ||
+        if (SqlTotalsArticlePolicy.RepeatLink(article) is null ||
+            !first.IsIndependentArticle(SqlTotalsArticlePolicy.Column(article)) &&
+            (!companyHeaderProof || !first.CanReadOwnArticle(SqlTotalsArticlePolicy.Column(article))) ||
             first.RequiresParentSeriesProof && first.DirectArticleAcknowledgement() is null ||
             ack.OperationId != intent.OperationId || ack.ClientSessionId != intent.ClientSessionId ||
             ack.RequestFingerprint != intent.RequestFingerprint || ack.GeneratedIdentity is not null)

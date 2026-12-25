@@ -63,6 +63,29 @@ public sealed class EstimateSparseReadbackTests : IDisposable
     }
 
     [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"round_rows\":false}")]
+    public void FullAndSparseReadersRetainExactRawPairDespiteEqualSixPlaceDisplay(string rule)
+    {
+        Database.Exec(_conn,$"UPDATE tags SET rules='{rule}' WHERE [key]='tst'");
+        const double lower=2.67499951d,higher=2.67500049d;
+        RowWriter.Update(_conn,"positions",_otherSystemRow,new Dictionary<string,object?>{{"qty",1d},{"price",lower}});
+        var before=EstimateReader.Load(_conn,_contract);
+        var old=before.PositionsInOrder.Single(r=>r.Id==_otherSystemRow);
+        Assert.Equal((1d,lower),old.NativeSaleValues!.Value.SalePair);
+        RowWriter.Update(_conn,"positions",_otherSystemRow,new Dictionary<string,object?>{{"price",higher}});
+        var next=Assert.IsType<EstimateDocument>(EstimateReader.ReadSparse(_conn,_contract,before,[_otherSystemRow]));
+        var fresh=next.PositionsInOrder.Single(r=>r.Id==_otherSystemRow);
+        Assert.Equal(old,fresh); // legacy arithmetic is intentionally unchanged
+        Assert.False(old.SameNativeSaleInputs(fresh));
+        Assert.Equal((1d,higher),fresh.NativeSaleValues!.Value.SalePair);
+        var full=EstimateReader.Load(_conn,_contract);
+        Assert.True(fresh.SameNativeSaleInputs(full.PositionsInOrder.Single(r=>r.Id==_otherSystemRow)));
+        Assert.Null((fresh with{}).NativeSaleValues);
+        Assert.Equal(before.Totals,next.Totals);
+    }
+
+    [Theory]
     [InlineData("{\"round_rows\":true}","{\"round_rows\":false}")]
     [InlineData("{\"round_rows\":false}","{}")]
     [InlineData("{}","{damaged")]

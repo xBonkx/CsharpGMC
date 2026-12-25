@@ -241,12 +241,17 @@ public sealed class SummaryViewSourceTests
             source.IndexOf("private bool ScopedSummaryInlineCurrent",StringComparison.Ordinal)];
         Assert.Contains("!edit.IsComplexGroup || !ReferenceEquals(edit.Row, row) || !ReferenceEquals(edit.Column, column)",recovery);
         Assert.Contains("CostEditorUnchanged(edit.NativeLiteral,edit.OriginalText,input)",recovery);
-        Assert.Contains("ScopedSummaryInlinePublicationCurrent(edit,row,column) && ReferenceEquals(edit.Data,_costSummaryData)",recovery);
-        Assert.Contains("ReferenceEquals(edit.NumericOriginals,_scopedSummaryNumbers) && edit.Unfiltered==ScopedSummaryUnfiltered",recovery);
-        Assert.Contains("string.Equals(edit.RecoveredDraft,input,StringComparison.Ordinal)",recovery);
-        Assert.Contains("_cellRecovery.Begin(edit.MemberIds,edit.Field,input,edit.RecoveryLabel)",recovery);
-        Assert.Contains("_cellRecovery.RecordFailure(attempt,false,reason)",recovery);
-        Assert.Contains("ScheduleCellRecoveryReport();",recovery);
+        Assert.Contains("if (!force && SummaryGroupEditorCurrent(edit)) return false;",recovery);
+        Assert.Contains("PreserveComplexCostDraft(edit.MemberIds, edit.Field, input, edit.RecoveryLabel, edit.RecoveredDraft",recovery);
+        var owner=source[source.IndexOf("private bool SummaryGroupEditorCurrent",StringComparison.Ordinal)..
+            source.IndexOf("private bool PreserveRetiredSummaryGroupDraft",StringComparison.Ordinal)];
+        Assert.Contains("ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) && ReferenceEquals(edit.Data, _costSummaryData)",owner);
+        Assert.Contains("ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) && edit.Unfiltered == ScopedSummaryUnfiltered",owner);
+        var common=SummarySource("EstimateView.ComplexCostRecovery.cs");
+        Assert.Contains("string.Equals(recovered, input, StringComparison.Ordinal)", common);
+        Assert.Contains("_cellRecovery.Begin(ids, field, input, label)",common);
+        Assert.Contains("_cellRecovery.RecordFailure(attempt, false, reason)",common);
+        Assert.Contains("ScheduleCellRecoveryReport();",common);
         Assert.DoesNotContain("SubmitScoped",recovery);
         Assert.DoesNotContain("row.MemberIds",recovery);
         var ending=source[source.IndexOf("internal void SummaryGrid_CellEditEnding",StringComparison.Ordinal)..];

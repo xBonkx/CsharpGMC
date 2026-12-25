@@ -216,6 +216,7 @@ public partial class EstimateView
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryTotalsRules = null;
+        _summaryClientHeader=null;
         _scopedSummaryNumbers = null;
         _scopedSummaryPlans = null;
         _scopedSummaryArticles = null;
@@ -324,6 +325,7 @@ public partial class EstimateView
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryTotalsRules = null;
+        _summaryClientHeader=null;
         _scopedSummaryNumbers = null;
         _scopedSummaryPlans = null;
         _scopedSummarySuppliers = null;
@@ -1814,25 +1816,20 @@ public partial class EstimateView
     // A group editor is bound to the exact IDs captured at BeginningEdit.
     // If its native owner is retired, do not send its text to the NEW group,
     // and don't let a later Cancel/navigation discard an unsubmitted draft.
+    private bool SummaryGroupEditorCurrent(ScopedSummaryInlineEdit edit) =>
+        ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) && ReferenceEquals(edit.Data, _costSummaryData) &&
+        ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) && edit.Unfiltered == ScopedSummaryUnfiltered;
+
     private bool PreserveRetiredSummaryGroupDraft(ScopedSummaryInlineEdit edit, SummaryRow row,
-        DataGridColumn column, string input)
+        DataGridColumn column, string input, bool force = false)
     {
         if (!edit.IsComplexGroup || !ReferenceEquals(edit.Row, row) || !ReferenceEquals(edit.Column, column) ||
             edit.MemberIds.Length == 0 || edit.MemberIds.Any(id => id <= 0) ||
             CostEditorUnchanged(edit.NativeLiteral,edit.OriginalText,input)) return false;
-        // A temporary write/preview barrier does not retire the displayed
-        // native group. Allow the editor to wait/retry as before.
-        if (ScopedSummaryInlinePublicationCurrent(edit,row,column) && ReferenceEquals(edit.Data,_costSummaryData) &&
-            ReferenceEquals(edit.NumericOriginals,_scopedSummaryNumbers) && edit.Unfiltered==ScopedSummaryUnfiltered)
-            return false;
-        if (string.Equals(edit.RecoveredDraft,input,StringComparison.Ordinal)) return true;
-        const string reason = "Правка не отправлена: исходная группа Сводной изменилась во время ввода.";
-        var attempt = _cellRecovery.Begin(edit.MemberIds,edit.Field,input,edit.RecoveryLabel);
-        _cellRecovery.RecordFailure(attempt,false,reason);
-        edit.RecoveredDraft = input;
-        AttachSaveCloseGuard();
-        ScheduleCellRecoveryReport();
-        return true;
+        // A temporary write/preview barrier does not retire the displayed group.
+        if (!force && SummaryGroupEditorCurrent(edit)) return false;
+        return PreserveComplexCostDraft(edit.MemberIds, edit.Field, input, edit.RecoveryLabel, edit.RecoveredDraft,
+            value => edit.RecoveredDraft = value, "Правка не отправлена: исходная группа Сводной изменилась во время ввода.");
     }
 
     private bool ScopedSummaryInlineCurrent(ScopedSummaryInlineEdit edit, SummaryRow row, DataGridColumn column) =>
@@ -2124,6 +2121,9 @@ public partial class EstimateView
         }
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            if (_scopedSummaryInlineEdit is { IsComplexGroup: true } retired && e.Row.Item is SummaryRow retiredRow &&
+                GridEditInteraction.FindTextEditor(e.EditingElement) is { } retained)
+                PreserveRetiredSummaryGroupDraft(retired, retiredRow, e.Column, retained.Text);
             _addressedSummaryPurchase = null;
             _scopedSummaryInlineEdit = null;
             return;

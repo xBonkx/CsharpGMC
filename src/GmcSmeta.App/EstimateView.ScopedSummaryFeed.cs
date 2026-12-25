@@ -13,6 +13,7 @@ public partial class EstimateView
 {
     private int _summaryFeedVisit;
     private TagRules? _scopedSummaryTotalsRules;
+    private (CostSummaryData Data,SqlWriteFeedCursor Cursor,string Nonce,GmcSmeta.Core.Domain.Totals.ClientBasis Basis)? _summaryClientHeader;
     private IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? _scopedSummaryPlans;
     private ScopedFinancialBasis? _scopedSummaryNumberedPlan;
     private (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? _summaryOrdinarySales;
@@ -32,6 +33,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, TagRules Rules)
     {
         internal CostSummaryAmounts.Snapshot? BorrowedAmounts { get; init; }
+        internal GmcSmeta.Core.Domain.Totals.ClientBasis? ClientBasis { get; init; }
         internal long MinimumValidVersion { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
         internal (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? OrdinarySales { get; init; }
@@ -57,11 +59,16 @@ public partial class EstimateView
         var suppliers = source?.Suppliers ?? capture;
         var rules = source?.Rules;
         var document = source?.Data.DocumentTotals;
+        // The normal Summary opening already walks the native client operands.
+        // Request the same bounded ClientCapture as Totals; no second SQL scan.
+        var clientCapture=source is null && !locked && !cursor.IsPartial && !checkpoint.HistoryLost &&
+            enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) && enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) &&
+            enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ? new GmcSmeta.Core.Domain.Totals.ClientCapture(requireNative:true) : null;
         var summary = source?.Data ?? SqlServerCostSummary.Summary(conn, contract, out document, out rules, token,
             transaction: tx, rehearsalSchema: 32, supplierWitnesses: capture,
             includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
             includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
-            openingSummary: true, plainProbe: plainProbe);
+            openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture);
         if (document is null || document.Id != contract || rules is null)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // The display projection is now complete and immutable. Edit witnesses below are
@@ -216,6 +223,7 @@ public partial class EstimateView
         {
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             BorrowedAmounts = borrowedAmounts,
+            ClientBasis=clientCapture?.Basis,
             Financial = financial,
             OrdinarySales = source is null && !locked && !checkpoint.HistoryLost && plainProbe is not null &&
                 financial is not null && ReferenceEquals(financial.Cursor,cursor) &&
@@ -395,6 +403,9 @@ public partial class EstimateView
         _scopedSummaryCursor = cursor;
         _scopedSummaryOwner = owner;
         _scopedSummaryTotalsRules = owned?.Rules;
+        _summaryClientHeader=owned is {HistoryLost:false,ClientBasis:{} exact} && cursor is not null && _scopedReadNonce is {} nonce &&
+            ReferenceEquals(owned.Data,_costSummaryData) && ReferenceEquals(exact.Document,owned.Data.DocumentTotals)
+            ? (owned.Data,cursor,nonce,exact) : null;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryFinancial = owned?.Financial;
         _summaryOrdinarySales = owned?.OrdinarySales;
@@ -492,6 +503,7 @@ public partial class EstimateView
         _summaryOrdinarySales = null;
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryTotalsRules = null;
+        _summaryClientHeader=null;
         _scopedSummaryNumbers = null;
         _scopedSummaryNumberedPlan = null;
         _scopedSummaryPlans = null;

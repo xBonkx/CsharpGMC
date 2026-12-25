@@ -2134,3 +2134,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1485 — №16.4.3.1 — remove duplicate first native KP read — CODE READY.** Exact same connection/transaction read-only Snapshot generated-slot probe reused by insertion section capture; empty exact native zero root/section original retained rather than second identical batch. Nonempty one SELECT less, empty five SELECTs/one command less with prior identity probe (four if absent); independent owner, financial/header/range and write/terminal guards unchanged. No global cache; live latency separate.
 
 Общая проверка A1480–A1485: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 519/528, все 9 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). All new cases pass. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1486"></a>
+
+- [ ] **A1486 — №13.4.2 and 13.4.3 partial — exact repeated/mixed direct Totals articles — CODE READY.** Same existing FIFO and exact native HeaderBasis, repeated A→B→A ordinary and independent company PNR/transport all four SMR modes, complete own-only event and ordered immutable receipts, canonical ClientBasis once, one native header SELECT and each own inverse. First Totals from freshly opened Summary retains exact read-only raw ClientCapture within existing SQL traversal, no position reread; missing/peer/unknown falls back full. Linked/stage/group/SMR mode-transfer or mixed cross-tab remains 13.4.3.
+
+<a id="s01-accept-a1487"></a>
+
+- [ ] **A1487 — №16.1.3.1/2/3/5.1 — shared active exact native row operands — CODE READY (узкий набор).** One NativeSaleOperands and existing bit codec for nullable qty/price in actual KP full/sparse, Materials native mapper, Summary mapper/finalizer. Value-equal reuse and accepted source now require exact raw pair when present; pending copies cannot fabricate witness, actual Source rebound. No extra SQL or arithmetic change, raw NULL/+0/−0 distinct. Cold/pending/Undo native row cents across all consumers and signed eligibility remain; native row 2.67 vs contract sum 2.68 must not be collapsed.
+
+<a id="s01-accept-a1488"></a>
+
+- [ ] **A1488 — №13.7.1/2 and 16.3.3.2 — current admitted complex group failure recovery — CODE READY.** Exact captured group/member/owner/editor before CancelEdit, shared raw recovery ledger for KP/Materials/Summary; rejected/unknown forecast row/tile/group/native pending display withdrawn before journal/drain, existing exact own prior state and reconcile-only no replay. Standalone group without scalar burst covered. Ordinary and KS prior [A1468](#s01-accept-a1468), [A1477](#s01-accept-a1477); live WPF/SQL separately.
+
+<a id="s01-accept-a1489"></a>
+
+- [ ] **A1489 — №06.3/4 — retained/shared/protected native extra financial deletion — CODE READY (узкий набор).** Existing full legal financial/peer proof and bounded XML target membership, exact global inbound @ absence, retained protected native rows/own aggregate and own line removal; current ActSheet retained row readback, section shares and peer/signed history unchanged. Explicit menu/clear requires proof rather than generic fallback. Stale zero-input @cascade changing survivors and allocations still not proved.
+
+<a id="s01-accept-a1490"></a>
+
+- [ ] **A1490 — №07.5 — exact populated ordinary company stage trash forget — CODE READY (узкий набор).** Existing immutable prior deletion receipt/envelope, actual company/parent and complete section/subsection/direct family, exact retired PK/semantic m²/@ID edges before/after journal; existing last-stage/nonzero and protected/legal guards retained, no live DML/new Undo. 07.4 absent atomic group envelope; remaining protected/multi-root/legacy snapshots not admitted.
+
+<a id="s01-accept-a1491"></a>
+
+- [ ] **A1491 — №16.4.4.1 — addressed standalone system-SMR KP readback — CODE READY (узкий набор).** Exact own literal qty/price/known note receipt, native leaf postimage, same complete terms and entire unchanged native systems set including raw SMR bits, owner/name/stage_src. Full graph seven result sets → narrower three (plus identity unchanged), canonical totals/fallback retained. Direct system transfer and company/linked graphs remain. 08.2/3 compatible durable GUID rollout/draft history indexes and own inverse not available; no unsafe activation.
+
+Общая проверка A1486–A1491: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 902/910, все 8 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Исправлена реальная потеря native witness: общий CostRowPreview не удерживает прежний raw при равном нормализованном значении pending-проекции; все новые проверки прошли. Живой WPF/SQL отдельно.

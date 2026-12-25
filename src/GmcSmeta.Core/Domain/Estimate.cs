@@ -38,6 +38,16 @@ public sealed record EstimateRow(
     public string Basis { get; init; } = "";
     public string CostColor { get; init; } = "";
 
+    private NativeSaleOperands<EstimateRow> _native;
+    internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
+    internal bool SameNativeSaleInputs(EstimateRow other)=>NativeSaleValues==other.NativeSaleValues;
+    internal EstimateRow CaptureNativeSaleInputs(Totals.NativeClientValues? native)
+    {
+        if(!_native.Captured && native is {} value && !IsSystem && !IsSub && ParentPositionId is null &&
+            !OutOfKp && !IsAreaSummary && !EstimateStatistics.IsWorkName(Name))_native=new(this,value);
+        return this;
+    }
+
     public bool IsSystem => Kind == RowKind.System;
 
     // Пустые значения у систем и у строк без цены — чтобы таблица не пестрела нулями.
@@ -215,7 +225,7 @@ public static partial class EstimateReader
         public bool OrderWasNull;
         public long? StageSource;
         public bool ClipboardExact;
-        public NativeSale? Sale;
+        public Totals.NativeClientValues? Sale;
         public decimal? WorkPrice;
         public double? AreaManual;
         public string Basis = "";
@@ -300,7 +310,7 @@ public static partial class EstimateReader
         while (await r.ReadAsync(token).ConfigureAwait(false))
         {
             if (collectIdentity) identityRead!.Observe(r);
-            var p=ReadPositionCurrent(r, saleRead is not null, withMetadata && captureNativeSectionOrders && head.Kind=="kp");
+            var p=ReadPositionCurrent(r,clipboard:withMetadata && captureNativeSectionOrders && head.Kind=="kp");
             positions.Add(p);
         }
         DocRow? metadata = null;
@@ -608,7 +618,8 @@ public static partial class EstimateReader
             AreaManual = p.AreaManual, IsAreaSummary = summary,
             Basis = basis, Formulas = p.Formulas, CostColor = p.CostColor
         };
-        if (saleRead is not null && p.Sale is { } native) saleRead.Observe(row,native.Qty,native.Price);
+        row.CaptureNativeSaleInputs(p.Sale);
+        if (saleRead is not null && p.Sale?.SalePair is { } native) saleRead.Observe(row,native.Qty,native.Price);
         return row;
     }
 
@@ -706,12 +717,12 @@ public static partial class EstimateReader
     private readonly record struct PositionColumns(int Id, int System, int Parent, int Number, int Name, int Unit, int Qty,
         int Price, int Purchase, int Outside, int Note, int Order, int Work, int Manual, int Basis, int Extra, int Formulas, int Color);
     private static readonly PositionColumns DocumentColumns = new(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17);
-    private static PositionRow ReadPositionCurrent(DbDataReader r, bool rawSale = false, bool clipboard=false) =>
-        ReadPositionCurrent(r,DocumentColumns, r.FieldCount > 18 ? 18 : -1, rawSale, clipboard);
+    private static PositionRow ReadPositionCurrent(DbDataReader r,bool clipboard=false) =>
+        ReadPositionCurrent(r,DocumentColumns,r.FieldCount > 18 ? 18 : -1,clipboard);
 
-    private static PositionRow ReadPositionCurrent(DbDataReader r, in PositionColumns c, int stage, bool rawSale = false, bool clipboard=false)
+    private static PositionRow ReadPositionCurrent(DbDataReader r,in PositionColumns c,int stage,bool clipboard=false)
     {
-        // Read each native scalar once: both the legacy decimal and the optional proof use this very value.
+        // Both the legacy decimal and the row's exact nullable FLOAT use the same read scalar.
         var qty = r.GetValue(c.Qty); var price = r.GetValue(c.Price);
         var purchase=r.GetValue(c.Purchase); var work=r.GetValue(c.Work);
         var row=new PositionRow
@@ -719,7 +730,7 @@ public static partial class EstimateReader
             Id = SqlInteger.ReadInt32(r,c.Id), SystemId = SqlInteger.ReadInt32(r,c.System),
             ParentId = r.IsDBNull(c.Parent) ? null : SqlInteger.ReadInt32(r,c.Parent),
             Num = Str(r,c.Number), Name = Str(r,c.Name), Unit = Str(r,c.Unit),
-            Sale = rawSale && r.IsDBNull(c.Parent) && qty is double q && price is double p ? new(q,p) : null,
+            Sale = r.IsDBNull(c.Parent) ? Totals.NativeClientValues.Read(qty,price,null) : null,
             Qty = Dec(qty), Price = Dec(price), PurchasePrice = purchase is null or DBNull ? null : Dec(purchase),
             OutOfKp = !r.IsDBNull(c.Outside) && Convert.ToBoolean(r.GetValue(c.Outside)), OutOfKpWasNull = r.IsDBNull(c.Outside),
             Note = Str(r,c.Note), Order = r.IsDBNull(c.Order) ? 0 : SqlInteger.ReadInt32(r,c.Order), OrderWasNull = r.IsDBNull(c.Order),

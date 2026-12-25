@@ -20,7 +20,7 @@ public static partial class SqlServerCostSummary
         };
         if (equivalent != preview ||
             !CostReadbackEquality.Ordered(preview.Systems, observed.Systems, token) ||
-            !CostReadbackEquality.Ordered(preview.Rows, observed.Rows, token) ||
+            !CostReadbackEquality.Ordered(preview.Rows, observed.Rows, token,static (before,after)=>before.SameNativeSaleInputs(after)) ||
             !CostReadbackEquality.Ordered(preview.Extra, observed.Extra, token) ||
             !CostReadbackEquality.Ordered(preview.Notes, observed.Notes, token) ||
             !CostReadbackEquality.Mapping(preview.SystemParents, observed.SystemParents, token))
@@ -103,7 +103,8 @@ public static partial class SqlServerCostSummary
             {
                 foreach (var c in numeric[row.Id])
                 {
-                    if (c.Expected.Value is not (null or double) || c.Desired.Value is not (null or double) ||
+                    if (original.NativeSaleValues is {} native && !native.MatchesSaleBefore(c.Target.Field,c.Expected) ||
+                        c.Expected.Value is not (null or double) || c.Desired.Value is not (null or double) ||
                         c.Expected.Value is double a && !double.IsFinite(a) || c.Desired.Value is double b && !double.IsFinite(b)) return;
                     decimal? before = c.Expected.Value is double old ? Money.FromDouble(old) : null;
                     decimal? next = c.Desired.Value is double value ? Money.FromDouble(value) : null;

@@ -16,6 +16,23 @@ public sealed record CostSummaryRow(
     bool Fact, decimal? Plan, bool Kids, bool Work, string CostColor = "", string CostNote = "",
     decimal? FactPrice = null)
 {
+    private NativeSaleOperands<CostSummaryRow> _native;
+    internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
+    internal bool SameNativeSaleInputs(CostSummaryRow other)=>NativeSaleValues==other.NativeSaleValues;
+    internal CostSummaryRow CaptureNativeSaleInputs(object? qty,object? price)
+    {
+        if(!_native.Captured && !Work)_native=NativeSaleOperands<CostSummaryRow>.Capture(this,qty,price);
+        return this;
+    }
+    internal CostSummaryRow RetainNativeSaleInputs(CostSummaryRow original)
+    {
+        // Only the reader's finalizer changes the calculated attributes, never
+        // these actual native operands. A detached 'with' row cannot attest.
+        if(Id==original.Id && SystemId==original.SystemId && Qty==original.Qty && UPrice==original.UPrice && Work==original.Work)
+            _native=original._native.Rebind(original,this);
+        return this;
+    }
+
     internal bool ProcurementIdentityKnown { get; init; }
     internal long? NativeProcurementId { get; init; }
 
@@ -156,7 +173,7 @@ public static partial class SqlServerCostSummary
     internal static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null, bool roundClientRows = false)
     {
         const MidpointRounding midpoint = MidpointRounding.ToEven;
-        return row with
+        return (row with
         {
             // Include the raw parent product before rounding the combined procurement subtotal.
             MCost = decimal.Round((componentSubtotal ?? row.MCost) + (row.UCost is { } cu ? row.Qty * cu : 0m), 2, midpoint),
@@ -169,7 +186,7 @@ public static partial class SqlServerCostSummary
             NoPrice = row.UPrice == 0m,
             NowCost = row.UWcost is null,
             NowSell = row.UWsell is null,
-        };
+        }).RetainNativeSaleInputs(row);
     }
 
     private static decimal SummaryRowSale(CostSummaryRow row,bool roundClientRows) =>

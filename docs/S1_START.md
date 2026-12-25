@@ -132,8 +132,8 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-05)
 
-- [ ] 06.3 Проверить ручные итоги остальных строк при связанном @-графе и распределении: private native linked draft legal payable case all SMR modes ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471); shared/retained/procurement-dependent targets with allocated/manual total still lack combined financial postimage + inbound @ proof; независимые точные формулы выбранной и остальных приватных строк готовы [№A1316](S1_ACCEPT_A1000.md#s01-accept-a1316)
-- [ ] 06.4 Сверить распределённые начисления: private extra delete distribution with/without manual total, all supported SMR modes, discount and legal peer proof ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471). Remaining shared/protected allocation and non-private graph as 06.3.
+- [ ] 06.3 Проверить ручные итоги остальных строк при связанном @-графе и распределении: private native linked draft legal payable case all SMR modes ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471); explicit shared/procurement-retained exact financial deletion now ready [A1489](S1_ACCEPT_A1000.md#s01-accept-a1489), remaining stale zero-input @cascade needs full changed surviving formula lines and allocated financial postimage; независимые точные формулы выбранной и остальных приватных строк готовы [№A1316](S1_ACCEPT_A1000.md#s01-accept-a1316)
+- [ ] 06.4 Сверить распределённые начисления: private extra delete distribution with/without manual total, all supported SMR modes, discount and legal peer proof ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471). Shared/procurement-retained exact explicit deletion ready [A1489](S1_ACCEPT_A1000.md#s01-accept-a1489); stale zero-input @cascade with changed surviving allocation remains as 06.3.
 
 **Условия и подтверждения**
 
@@ -146,7 +146,7 @@
 
 - [ ] 07.3 Оставшиеся MAIN подписанные/особые и nonneutral документы, групповая юридическая операция
 - [ ] 07.4 Восстанавливать связанные этапы из корзины: single stage exact new native root/audit PK and own receipt ready [A1459](S1_ACCEPT_A1000.md#s01-accept-a1459); multi-root deleted group envelope absent.
-- [ ] 07.5 Окончательное удаление остальных защищённых снимков: locked/special/nonneutral/foreign/multi-root, legacy, nonzero sibling/rest/recomputed/opaque/nested/linked, nonempty company этап; точный пустой с организацией готов [№A1336](S1_ACCEPT_A1000.md#s01-accept-a1336)
+- [ ] 07.5 Окончательное удаление остальных защищённых снимков: native populated ordinary company stage and section/subsection/direct family safe exact trash receipt [A1490](S1_ACCEPT_A1000.md#s01-accept-a1490); remaining locked/special/nonneutral/foreign/multi-root, legacy, nonzero sibling/rest/recomputed/opaque/nested/linked, nonempty company этап; точный пустой с организацией готов [№A1336](S1_ACCEPT_A1000.md#s01-accept-a1336)
 - [ ] 07.6 Копировать связанную группу КП целиком: legacy CopyContractInTransaction and section/position copy omit stage_of/stage_no/stage_src/stage_sys_src, current typed receipt one source/target; requires explicit single group policy + bounded contract/section/position mapping and compound own inverse.
 
 **Условия и подтверждения**
@@ -158,8 +158,8 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-07)
 
-- [ ] 08.2 Различать письмо, файл и отправку по идентификаторам: GUID domains and exact mixed codec/order ready [A1458](S1_ACCEPT_A1000.md#s01-accept-a1458); durable writer blocked until reader compatibility fence.
-- [ ] 08.3 Сохранять черновик и историю с подтверждением записи и отменой
+- [ ] 08.2 Различать письмо, файл и отправку по идентификаторам: GUID domains and exact mixed codec/order ready [A1458](S1_ACCEPT_A1000.md#s01-accept-a1458); durable writer blocked until reader compatibility fence (permanent retained exact manifest/epoch after GUID history/restores, old reader admission; no such approved rollout).
+- [ ] 08.3 Сохранять черновик и историю с подтверждением записи и отменой: legacy SaveOnce local rev/year lock; no admitted GUID writer, letter_id leading indexed ranges for files/history/releases absent, generated exact history receipt and own inverse/editor needed.
 - [ ] 08.4 Записывать изменения редактора без старого механизма
 - [ ] 08.5 Сохранять вложения вместе с письмом
 - [ ] 08.6 Подключить отправку с проверкой истории
@@ -232,13 +232,13 @@
 - [ ] 13.3.3 Сверять оставшиеся поля Сводной
 - [ ] 13.3.4 Сверять состав и суммы изменённых групп Сводной
 13.4.1 передан [A1480](S1_ACCEPT_A1000.md#s01-accept-a1480): ordinary and independent company KP direct client PNR/transport all four SMR modes, exact native ClientBasis/header and one own receipt; nonexact/legal/linked/group remains safe full fallback.
-- [ ] 13.4.2 Остальные повторные статьи и non-warm fallback; две ПНР при СМР по позициям/системам готовы [№A1297](S1_ACCEPT_A1000.md#s01-accept-a1297)
-- [ ] 13.4.3 Остальные изменения СМР, multi-article FIFO и non-warm fallback; одиночные ПНР/транспорт/расходы pos/systems готовы
+13.4.2 передан [A1486](S1_ACCEPT_A1000.md#s01-accept-a1486): exact complete own repeated/mixed direct articles all four modes and company PNR/transport, canonical same header SELECT; first Totals from Summary raw ClientCapture, no extra SQL positions; missing exact proof full fallback.
+- [ ] 13.4.3 Остальные изменения СМР, multi-article FIFO и non-warm fallback: direct admitted same-header series and cold Summary loan ready [A1486](S1_ACCEPT_A1000.md#s01-accept-a1486); linked/staged/group/SMR mode-transfer or mixed cross-tab percent+internal remains; одиночные ПНР/транспорт/расходы pos/systems готовы
 - [ ] 13.5.1 Подтвердить смешанные пакеты за границами уже проверенных сочетаний
 - [ ] 13.5.2 Проверить загрузку родительского КП при остальных режимах и повторах
 13.6.3 передан [A1456](S1_ACCEPT_A1000.md#s01-accept-a1456): exact prior/terminal peer financial witness + current native charge graph for admitted corrections/own inverse; missing authority/witness safe full fallback.
-- [ ] 13.7.1 При чужой записи перейти к полной сверке без потери своего ввода: ordinary KP/Materials/Summary/Totals exact pending draft recovery ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); KS exact retired quantity/charge editor owner and active draft recovery ready [A1477](S1_ACCEPT_A1000.md#s01-accept-a1477); remaining complex group retired/stale-owner draft capture.
-- [ ] 13.7.2 При неопределённом результате сохранения не подменять расчёт и отмену: ordinary exact uncertain preview revoke before reconciliation ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); KS early unknown forecast withdrawal before journal and prefix/tail exact reconciliation ready [A1477](S1_ACCEPT_A1000.md#s01-accept-a1477); remaining complex group immediate withdrawal, reconcile-only no replay retained.
+13.7.1 передан [A1488](S1_ACCEPT_A1000.md#s01-accept-a1488): ordinary, KS and current admitted complex group raw exact captured editor owner before CancelEdit, peer/stale full read with active input recovery.
+13.7.2 передан [A1488](S1_ACCEPT_A1000.md#s01-accept-a1488): current admitted ordinary, KS, complex group unknown immediate forecast withdrawal + existing reconcile-only exact receipt, no replay/false Undo.
 13.7.3 передан [A1461](S1_ACCEPT_A1000.md#s01-accept-a1461): oldest authoritative parent/cost floor from same snapshot min-valid metadata; expired parent fenced, existing authoritative fresh reload deferred until active input/receipts settle; fresh exact witnesses, no extra SQL.
 
 **Условия и подтверждения**
@@ -300,10 +300,10 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-15-1)
 
-- [ ] 16.1.3.1 Сохранить native количество/цену во всей цепочке загрузки, расчёта и ввода КП (точный редактор company готов)
-- [ ] 16.1.3.2 Передать точные исходные числа и правило в расчёт Материалов (точный редактор company готов)
-- [ ] 16.1.3.3 Сохранить точные числа и правило в расчёте Сводной до/после подтверждения (точный редактор company готов)
-- [ ] 16.1.5.1 Сверить общую фактическую сумму строки 1 × 2,675 при false/absent во всех трёх вкладках и Итогах, включая границы 2,67499951/2,67500049; исходные native числа уже различаются
+- [ ] 16.1.3.1 Сохранить native количество/цену во всей цепочке загрузки, расчёта и ввода КП: shared raw operands full/sparse reader, visual reuse and accepted source exact [A1487](S1_ACCEPT_A1000.md#s01-accept-a1487); active native row cents cold/pending/Undo all modes and signed eligibility remain.
+- [ ] 16.1.3.2 Передать точные исходные числа и правило в расчёт Материалов: same shared raw pair and actual preview/receipt source guard [A1487](S1_ACCEPT_A1000.md#s01-accept-a1487); active native row policy across all modes remains.
+- [ ] 16.1.3.3 Сохранить точные числа и правило в расчёте Сводной до/после подтверждения: shared exact same raw pair native mapper and readback reuse [A1487](S1_ACCEPT_A1000.md#s01-accept-a1487); active native row policy before/after/Undo remains.
+- [ ] 16.1.5.1 Сверить общую фактическую сумму строки 1 × 2,675 при false/absent во всех трёх вкладках и Итогах, включая границы 2,67499951/2,67500049; исходные native числа различаются in all three actual readers/preview [A1487](S1_ACCEPT_A1000.md#s01-accept-a1487); native row 2.67 and contract sum 2.68 must stay distinct, full coherent active row policy/first-frame evidence remains
 - [ ] 16.1.6.1 Проверить неизменность сумм подписанных документов
 - [ ] 16.1.6.2 Сверить сложные строки без пересчёта истории
 - [ ] 16.1.6.3 Сверить округление скидок без изменения прежних сумм
@@ -327,7 +327,7 @@
 
 - [ ] 16.3.2 Показывать групповую СМР после допуска записи
 - [ ] 16.3.3.1 Показать зависимые суммы после допуска записи вне общей очереди
-- [ ] 16.3.3.2 Отозвать неподтверждённое изменение после ответа о записи
+16.3.3.2 передан [A1488](S1_ACCEPT_A1000.md#s01-accept-a1488): own rejected/unknown group row/tile/aggregate optimistic forecast withdrawn before journal/drain; exact old authoritative values and recovery ledger.
 - [ ] 16.3.4 На новой вкладке показывать результат после сверки версии
 
 **Условия и подтверждения**
@@ -340,7 +340,7 @@
 
 16.4.3.1 передан [A1485](S1_ACCEPT_A1000.md#s01-accept-a1485): same exact first native Snapshot fixture slot and empty insertion original; nonempty −1 SELECT, empty −5 SELECT/−1 command, independent structural owner/state/financial headers and all write/terminal checks retained.
 - [ ] 16.4.3.2 Сверять смешанные пакеты по подтверждённым изменениям; ordinary company qty 1–128 с общим native row и пакетной квитанцией (384→2 commands receipt review) готова [№A1319](S1_ACCEPT_A1000.md#s01-accept-a1319)
-- [ ] 16.4.4.1 Сверить изменения в системном КП
+- [ ] 16.4.4.1 Сверить изменения в системном КП: exact native unchanged entire system-mode standalone literal qty/price/note via existing terms + system set, avoids full position/act scan [A1491](S1_ACCEPT_A1000.md#s01-accept-a1491); direct system transfer/SMR and company/linked graphs remain.
 - [ ] 16.4.4.2 Сверить изменения в связанном КП
 16.4.5.1 передан [A1452](S1_ACCEPT_A1000.md#s01-accept-a1452): exact same-owner, same-terms, own-only ordinary markup reuses graph for ACK and history preparation; linked/acts/changed journal safe full fallback.
 

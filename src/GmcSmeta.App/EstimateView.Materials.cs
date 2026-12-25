@@ -171,6 +171,13 @@ public partial class EstimateView
         (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
         internal string? NativeLiteral { get; set; }
+        internal bool IsComplexGroup { get; init; }
+        internal SqlWriteFeedCursor? ParentCursor { get; init; }
+        internal SqlWriteFeedCursor? Observed { get; init; }
+        internal string Connection { get; init; } = "";
+        internal Guid Session { get; init; }
+        internal string RecoveryLabel { get; init; } = "";
+        internal string? RecoveredDraft { get; set; }
         internal DiscountNoteOffer? DiscountNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
@@ -178,6 +185,25 @@ public partial class EstimateView
             SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)? FinancialRoot { get; init; }
     }
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
+
+    private bool MaterialsGroupEditorCurrent(ScopedMaterialsEditor editor) =>
+        editor.Nonce == _scopedReadNonce && editor.Connection == _sqlConnectionString && editor.Session == _scopedSession &&
+        editor.Contract == _contractId && editor.Visit == _materialsFeedVisit &&
+        ReferenceEquals(editor.ParentCursor, _scopedCursor) && ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) &&
+        ReferenceEquals(editor.Snapshot, _materialsData) && ReferenceEquals(editor.Originals, _scopedMaterialsCells) &&
+        ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier) && ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact) &&
+        (ReferenceEquals(editor.Observed, _materialsFeedObserved) || editor.Observed is { } before &&
+            _materialsFeedObserved is { } now && now.Version == before.Version && now.IsCompletedContinuationOf(before)) &&
+        editor.Row.MemberIds.Order().SequenceEqual(editor.Ids) && editor.Input == ScopedMaterialsInput(editor.Row, editor.Field);
+
+    private bool PreserveRetiredMaterialsGroupDraft(ScopedMaterialsEditor editor, MaterialsRow row, DataGridColumn column,
+        string input, bool force = false)
+    {
+        if (!editor.IsComplexGroup || !ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
+            CostEditorUnchanged(editor.NativeLiteral, editor.Input, input) || !force && MaterialsGroupEditorCurrent(editor)) return false;
+        return PreserveComplexCostDraft(editor.Ids, editor.Field, input, editor.RecoveryLabel, editor.RecoveredDraft,
+            value => editor.RecoveredDraft = value, "Правка не отправлена: исходная группа Материалов изменилась во время ввода.");
+    }
 
     private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
     {
@@ -2397,10 +2423,12 @@ public partial class EstimateView
             }
             var financialRootOffer=MaterialsFinancialRootOperand(scopedRow,field,cursor);
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
-                ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
+                ids.ToArray(), ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
-            { CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
+            { IsComplexGroup = scopedRow.IsGroup, RecoveryLabel = scopedRow.Name, ParentCursor = _scopedCursor,
+                Observed = _materialsFeedObserved, Connection = _sqlConnectionString, Session = _scopedSession,
+                CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
                 FinancialRoot = financialRootOffer, NativeLiteral = PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
@@ -2515,6 +2543,9 @@ public partial class EstimateView
         var scoped = _scopedMaterialsEditor;
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            if (scoped is { IsComplexGroup: true } && e.Row.Item is MaterialsRow retired &&
+                GridEditInteraction.FindTextEditor(e.EditingElement) is { } retained)
+                PreserveRetiredMaterialsGroupDraft(scoped, retired, e.Column, retained.Text);
             _addressedMaterialsPurchase = null;
             _scopedMaterialsEditor = null;
             return;
@@ -2530,6 +2561,10 @@ public partial class EstimateView
             e.Cancel = scoped is null || e.Row.Item is not MaterialsRow scopedRow ||
                 GridEditInteraction.FindTextEditor(e.EditingElement) is not { } scopedEditor ||
                 !TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text);
+            if (e.Cancel && scoped is { IsComplexGroup: true } && e.Row.Item is MaterialsRow retired &&
+                GridEditInteraction.FindTextEditor(e.EditingElement) is { } retained &&
+                PreserveRetiredMaterialsGroupDraft(scoped, retired, e.Column, retained.Text))
+                SetStatus("Группа изменилась. Ввод сохранён в «Несохранённых правках».", true);
             // WPF keeps the same editor alive after a canceled commit. Keep
             // its original intent context too, so correction of invalid input
             // needs no new baseline. A stale context still fails every guard.
