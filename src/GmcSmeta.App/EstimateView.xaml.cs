@@ -756,6 +756,7 @@ public partial class EstimateView : UserControl
         internal Guid DisplaySession { get; init; }
         internal Func<bool>? StandaloneCurrent { get; set; }
         internal IWarmInput? InputPrefix { get; set; }
+        internal CrossNoteOffer? CrossNote { get; set; }
         internal (long Estimate,int Source)? EstimateArrival { get; set; }
         internal Func<string,bool>? WarmDiscountTarget;
         internal Func<string,string,Action?>? BeginOwnMove;

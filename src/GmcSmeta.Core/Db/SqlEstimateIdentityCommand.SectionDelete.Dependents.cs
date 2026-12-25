@@ -28,6 +28,21 @@ internal sealed partial class SqlEstimateIdentityCommand
         var positionSystems=cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"system_id"})
             .ToDictionary(p=>p.Key.Id,p=>SqlInteger.RequireInt64(p.Value.Value));
         if(!positions.SetEquals(positionSystems.Where(p=>systems.Contains(p.Value)).Select(p=>p.Key)))return null;
+        // Calculated remainder shares must not become stale merely because
+        // the selected forest has no incoming physical copy yet. The safe
+        // old path removes no allocation quantities or active system money.
+        if(cells.Any(p=>p.Key is {Entity:SqlWriteEntity.Contract,Field:"stage_rest"} && p.Key.Id!=owner && p.Value.MatchesNative(true)))
+        {
+            SqlWriteValue? Field(SqlWriteEntity entity,long id,string field)=>cells.GetValueOrDefault(new(entity,id,field));
+            bool Zero(SqlWriteValue? value)=>value is not null && (value.Value is null || value.MatchesNative(0d) ||
+                value.Value is double amount && amount==0d);
+            var mode=Field(SqlWriteEntity.Contract,owner,"smr_mode")?.Value;
+            if(mode is not ("sum" or "pos" or "percent" or "systems") ||
+                positions.Any(id=>Field(SqlWriteEntity.Position,id,"parent_id") is not {} parent || parent.Value is null &&
+                    (Field(SqlWriteEntity.Position,id,"out_of_kp") is not {} outside || !outside.MatchesNative(true) &&
+                        !Zero(Field(SqlWriteEntity.Position,id,"qty")))) ||
+                mode is "systems" && systems.Any(id=>!Zero(Field(SqlWriteEntity.System,id,"smr_amount"))))return null;
+        }
         foreach(var p in cells)
         {
             if(p.Value.Value is null)continue;
@@ -85,16 +100,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         foreach(var peer in basis.DeletionDependents)
         {
             token.ThrowIfCancellationRequested();
-            writer.Write(peer.Id);writer.Write(peer.Stage);writer.Write(peer.Locked);
+            writer.Write(peer.Id);writer.Write(peer.Stage);writer.Write(peer.Locked);writer.Write(peer.ComputedRest);
             if(peer.Stage)
                 SqlWriteBinaryCodec.Text(writer,SqlServerWorkspace.SqlContractLockCommand.ReadRetainedStageContent(conn,tx,
-                    peer.Id,owner,peer.Locked,token));
+                    peer.Id,owner,peer.Locked,token,computedRest:peer.ComputedRest));
             else
             {
-                if(owner.Kind!="main" || owner.AgreementId is not long agreement || owner.CompanyId is not long company)
+                if(owner.Kind!="main" || owner.AgreementId is <=0 || owner.CompanyId is <=0)
                     throw DependentDeletionChanged();
                 SqlWriteBinaryCodec.Text(writer,SqlServerWorkspace.SqlContractLockCommand.ReadRetainedDopContent(conn,tx,
-                    peer.Id,owner.ObjectId,agreement,company,owner.ContractId,owner.ProtocolEpoch,peer.Locked,token));
+                    peer.Id,owner.ObjectId,owner.AgreementId,owner.CompanyId,owner.ContractId,owner.ProtocolEpoch,peer.Locked,token,
+                    sectionDeletionLegacy:true));
                 var graph=SqlLinkedFinancialGraph.Read(conn,tx,peer.Id);
                 if(graph.HasOtherContract)throw DependentDeletionChanged();
                 SqlWriteBinaryCodec.Text(writer,SqlLinkedFinancialGraph.Digest(graph));

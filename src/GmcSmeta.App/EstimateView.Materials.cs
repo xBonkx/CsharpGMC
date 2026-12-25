@@ -358,6 +358,7 @@ public partial class EstimateView
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
                 _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
+                     field=="cost_note" && CrossTabNoteEditor(active,row,row.PositionId,field,"materials") is not null ||
                      _scopedMaterialsFinancial is {} crossTab && CrossFinancialRootOffer("materials",crossTab) is not null) &&
                 MaterialsBurstScalarReady(row, field)) ||
                 probeReadback && MaterialsBurstScalarReady(row,field,probeReadback:true)) ||
@@ -517,6 +518,8 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
+        if (_scopedCellBurst?.CrossNotesJoined==true) return false;
+        if (!probeReadback && _scopedCellBurst is {} noteBurst && CrossTabNoteEditor(noteBurst,row,row.PositionId,field,"materials") is not null)return true;
         // The narrow known-first supplier tail has its own generated receipt.
         // No subsequent scalar can borrow the now-obsolete vacant procurement witness.
         if (_scopedCellBurst?.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand)==true) return false;
@@ -632,6 +635,10 @@ public partial class EstimateView
             (!MaterialsMixedRootPriceSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentPrice(active.Accepted[0].Command,prepared) ||
              row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
+        if (CrossTabNoteEditor(burst,row,id,editor.Field,"materials") is {} noteArrival)
+            return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,
+                ()=>BeginMaterialsPreparedPreview(editor,input,prepared,scalarPair:true),CaptureCostGridIdleRow(grid,row,Owns),
+                noteHandoff:noteArrival,noteTargetOwner:Owns);
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
             var field=editor.Field;

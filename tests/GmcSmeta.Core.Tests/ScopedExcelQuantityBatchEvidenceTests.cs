@@ -836,16 +836,21 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Theory]
-    [InlineData(false,false)]
-    [InlineData(true,false)]
-    [InlineData(false,true)]
-    public void DisputedExpandedFamilyAddsOnlyExplicitSurplusToExactNativeParent(bool withQuantity,bool emptyParent)
+    [InlineData(false,false,false)]
+    [InlineData(true,false,false)]
+    [InlineData(false,true,false)]
+    [InlineData(false,false,true)]
+    [InlineData(true,false,true)]
+    [InlineData(true,true,true)]
+    public void DisputedExpandedFamilyAddsOnlyExplicitSurplusToExactNativeParent(bool withQuantity,bool emptyParent,bool formulas)
     {
         var old=Existing();
         var parent=Existing(11,"Группа") with {Name="Ручная группа",SourceRow=10,Quantity=7m,
-            HasChildren=!emptyParent,HasDependencies=!emptyParent,OrdinaryFamilyChildCount=emptyParent?0:1};
+            HasChildren=!emptyParent,HasDependencies=!emptyParent,OrdinaryFamilyChildCount=emptyParent?0:1,
+            Formulas=formulas?"{\"qty\":\"=3+4\",\"price\":\"=2*50\"}":""};
         var child=Existing(12,"Крепёж") with {Name="Ручная деталь",ParentId=parent.Id,ParentName=parent.Name,
-            HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=11};
+            HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=11,
+            Formulas=formulas?"{\"qty\":\"=1+1\",\"purchase_price\":\"=5*4\"}":""};
         var native=new List<ExcelExistingDbRow>{parent};
         if(!emptyParent)native.Add(child);
         if(withQuantity)native.Insert(0,old);
@@ -892,18 +897,26 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         var target=Assert.Single(picked.ParentTargets);
         Assert.Equal((parent.Id,parent.Name,emptyParent?0:1),(target.Id,target.Name,target.ExistingChildren));
         Assert.Equal(emptyParent?new[]{parent.Id}:new[]{parent.Id,child.Id},picked.Kept.Select(row=>row.Existing.Id));
+        if(formulas)Assert.Equal(emptyParent?new[]{parent.Formulas}:new[]{parent.Formulas,child.Formulas},picked.Kept.Select(row=>row.Existing.Formulas));
         Assert.Equal(added.Select(d=>d.Source!.Ordinal),picked.Appended!.Select(source=>source.Ordinal));
         Assert.Equal(added.Select(d=>d.Source!.Name),picked.Added.Sections.Single().Positions.Select(p=>p.Name));
         Assert.All(picked.Added.Sections.Single().Positions,p=>Assert.Empty(p.Children));
         Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,retained.Differences,sections,includeQuantity:true));
         if(withQuantity)
         {
-            var raw=native.Select(Raw).ToArray();
+            var raw=native.Select(r=>Raw(r) with {Formulas=SqlWriteValue.From(r.Formulas.Length==0?null:r.Formulas)}).ToArray();
             Assert.Equal(new[]{1},picked.ChangedOrdinals);
             Assert.Equal(old.Id,Assert.Single(ScopedExcelQuantityBatchEvidence.Prepare(retained,Hash,Cursor,Owner,
                 new(Nonce,Owner,raw),[1],appendSelection:picked).Edits).Existing.Id);
             Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(retained,Hash,Cursor,Owner,
                 new(Nonce,Owner,raw),[1],appendSelection:picked with{ChildParent=target with{Id=999}}));
+            if(formulas)
+            {
+                var evidence=ScopedExcelQuantityBatchEvidence.Prepare(retained,Hash,Cursor,Owner,new(Nonce,Owner,raw),[1],appendSelection:picked);
+                Assert.All(evidence.Edits.SelectMany(e=>e.Changes),change=>Assert.Equal(old.Id,change.Target.Id));
+                Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(retained,Hash,Cursor,Owner,
+                    new(Nonce,Owner,raw.Select(r=>r.Id==parent.Id?r with {Formulas=SqlWriteValue.From("{\"qty\":\"=4+3\",\"price\":\"=2*50\"}")}:r)),[1],appendSelection:picked));
+            }
         }
         else Assert.Null(picked.ChangedOrdinals);
         if(!emptyParent)
@@ -916,6 +929,24 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
             Assert.True(unsupportedOffer is null || Assert.Single(unsupportedOffer.Rows).Candidates.Count==0);
             Assert.Throws<SqlWriteDependencyException>(()=>unsupported.ResolveScopedQuantityMapping(Owner,approved));
         }
+    }
+
+    [Theory]
+    [InlineData("{\"qty\":\"=1+1\"}",true)]
+    [InlineData("{\"purchase_price\":\"=5*4\"}",true)]
+    [InlineData("{\"qty\":\"=2+3\"}",false)]
+    [InlineData("{\"qty\":\"=@91+1\"}",false)]
+    [InlineData("{\"qty\":\"=[1]+1\"}",false)]
+    [InlineData("{\"qty\":\"=1+1\",\"qty\":\"=1+1\"}",false)]
+    [InlineData("{\"price\":\"=50*2\"}",false)]
+    public void RetainedDirectChildFormulaMustBeCanonicalLocalArithmeticWithExactValue(string map,bool accepted)
+    {
+        var parent=Existing(11) with {HasChildren=true,HasDependencies=true,OrdinaryFamilyChildCount=1};
+        var child=Existing(12) with {ParentId=parent.Id,ParentName=parent.Name,HasDependencies=true,
+            OrdinaryFamilyChildCount=0,Formulas=map};
+        Assert.Equal(accepted,ExcelExistingUpdatePlan.IsRetainableFamilyMember(child,parent,0));
+        Assert.False(ExcelExistingUpdatePlan.IsRetainableFamilyMember(child with {HasSignedAct=true},parent,0));
+        Assert.False(ExcelExistingUpdatePlan.IsRetainableFamilyMember(child with {OrdinaryFamilyChildCount=null},parent,0));
     }
 
     [Fact]

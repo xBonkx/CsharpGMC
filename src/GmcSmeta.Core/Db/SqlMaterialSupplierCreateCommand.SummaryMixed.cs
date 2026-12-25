@@ -4,7 +4,57 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlMaterialSupplierCreateCommand
 {
-    private bool IsSummaryMixed => summaryLeaves && rows.Length != 0 && createTargets.Length != 0;
+    internal bool IsSummaryMixed => summaryLeaves && rows.Length != 0 && createTargets.Length != 0;
+
+    // The existing mixed command changes supplier/procurement rows only.
+    // Reuse its VERIFIED generated payload/native transition from this same
+    // Snapshot, not a second decode of a receipt or a directory-name guess.
+    // The financial graph has no procurement cells; check every selected
+    // physical position and all non-position terms by the common native reader.
+    internal SqlFinancialGraphOriginal? AdvanceOwnMixedSupplierPublication(string nonce,SqlFinancialGraphOriginal displayed,
+        SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteReceipt own,Guid session,
+        CreationReadback creation,Func<SqlLinkedFinancialGraph.Snapshot,IReadOnlySet<long>,bool> terminalCurrent)
+    {
+        var owner=displayed.Identity;var graph=displayed.Graph;
+        if(!IsSummaryMixed || !ReferenceEquals(creation.VerifiedReceipt,own) || creation.Delete!=delete ||
+            creation.Existing.Count!=rows.Length || creation.Created.Count!=createTargets.Length ||
+            !displayed.EstimateCells || current!=owner || owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,
+                Locked:false,CompanyId:null,AgreementId:null,BaseContractId:null,AnnexNumber:""} ||
+            owner.ContractId!=original.ContractId || owner.ObjectId!=original.ObjectId || owner.Form!=original.OrdinaryRootForm ||
+            displayed.FixtureNonce!=nonce || FixtureNonce!=nonce || displayed.SummaryLink is not null ||
+            displayed.HistoricalSale is not null || displayed.ClientStageMoney is not null ||
+            displayed.IndependentCompanyQuantities is not null || displayed.AddressedPurchases is not null ||
+            graph.OwnerId!=owner.ContractId || graph.HasOtherContract || !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(graph,owner) ||
+            floor.IsPartial || page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(floor) ||
+            owner.ProtocolEpoch!=floor.ProtocolEpoch || Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
+            session==Guid.Empty || Intent.ClientSessionId!=session || own.ClientSessionId!=session ||
+            own.OperationId!=Intent.OperationId || own.RequestFingerprint!=Intent.RequestFingerprint || own.GeneratedIdentity is null ||
+            !own.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
+            page.Notifications is not [var notification] || !page.ContainsNotificationAfter(floor,notification) ||
+            notification.OperationId!=own.OperationId || notification.ClientSessionId!=session ||
+            notification.RequestFingerprint!=own.RequestFingerprint ||
+            !own.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets))return null;
+
+        var ids=creation.Existing.Select(p=>p.After.PositionId).Concat(creation.Created.Select(p=>p.Absence.PositionId)).ToHashSet();
+        if(ids.Count!=rows.Length+createTargets.Length || ids.Count>SqlLinkedFinancialGraph.MaxLinkedTerminalPositions ||
+            !ids.SetEquals(rows.Select(r=>r.PositionId).Concat(createTargets.Select(r=>r.PositionId))) ||
+            !rows.All(r=>MatchesRoot(r.PositionId,r.Identity.SystemId,r.Identity.Name.Value,r.Identity.Unit.Value)) ||
+            !createTargets.All(r=>MatchesRoot(r.PositionId,r.SystemId,r.Name,r.Unit)))return null;
+
+        // Only this graph survived. The parent wrapper creates a new cursor
+        // basis without carrying earlier SQL/procurement/display capabilities.
+        return terminalCurrent(graph,ids)?displayed:null;
+
+        bool MatchesRoot(long id,long system,object? name,object? unit)
+        {
+            bool V(SqlWriteEntity entity,long key,string field,object? value)=>graph.Cells.TryGetValue(new(entity,key,field),out var old) &&
+                old.MatchesNative(value);
+            return V(SqlWriteEntity.Position,id,"system_id",system) && V(SqlWriteEntity.Position,id,"name",name) &&
+                V(SqlWriteEntity.Position,id,"unit",unit) && V(SqlWriteEntity.Position,id,"parent_id",null) &&
+                V(SqlWriteEntity.Position,id,"stage_src",null) && V(SqlWriteEntity.Position,id,"out_of_kp",false) &&
+                V(SqlWriteEntity.System,system,"contract_id",owner.ContractId);
+        }
+    }
 
     internal static SqlMaterialSupplierCreateCommand AssignSummaryMixed(string nonce,
         SqlProcurementFieldOriginal[] current, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] absent,

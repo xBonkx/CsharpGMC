@@ -143,6 +143,7 @@ public partial class EstimateView
         internal bool Running { get; set; }
         internal bool CanProjectEstimateMoney { get; set; } = true;
         internal bool HasCrossTabSale { get; set; }
+        internal bool CrossNotesJoined { get; set; }
         internal InputReadback? SupersededOwnRead { get; set; }
     }
 
@@ -1152,7 +1153,7 @@ public partial class EstimateView
         _scopedCellBurst?.CompanyRows is null &&
         (!_inlineStagesOn || field is ("note" or "basis") && ScopedInlineNoteReady) &&
         (_scopedCellBurst is { } burst
-            ? SameGroupQuantityEditorReady(burst,row,field) || (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null || WarmEstimateTarget(burst,row,field) is not null) &&
+            ? CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is not null || SameGroupQuantityEditorReady(burst,row,field) || (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null || WarmEstimateTarget(burst,row,field) is not null) &&
                 !row.IsGroup && IsScopedBurstField(field) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 field is not null && (!burst.Pending.Contains((row.Id, field)) || RepeatEstimateNumber(burst,row.Id,field) is not null) &&
@@ -1181,6 +1182,9 @@ public partial class EstimateView
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
+        if (CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is {} noteArrival)
+            return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,
+                ()=>BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival);
         var afterPurchase = burst.CostTabOwner is not null;
         var reverse=afterPurchase ? WarmEstimateTarget(burst,row,field) : null;
         if(reverse is WarmEstimateArticle && (field is not ("qty" or "price") || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
@@ -1388,16 +1392,18 @@ public partial class EstimateView
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
         ScopedCellInput? predecessor = null,(WarmRootArrival Prefix,Func<bool> Owner)? handoff = null,WarmEstimateArrival? reverse=null,Action? afterPreview=null,
         (WarmTotalsRoot Prefix,Func<bool> Owner,Func<bool> ReadOwner)? totalsHandoff=null,FooterMixedPercent? footerHandoff=null,
-        SqlScopedNumericCell? otherFieldOriginal=null)
+        SqlScopedNumericCell? otherFieldOriginal=null,CrossNoteAdmission? noteHandoff=null,Func<bool>? noteTargetOwner=null)
     {
-        if (burst.PurchasePair?.Projection?.MemberQuantity is not null) return false;
+        if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null) return false;
+        if (noteHandoff is not null && (!CanAppendCrossTabNote(noteHandoff,burst,prepared) ||
+            (_visibleEstimateMode=="materials")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
         var required=(IWarmInput?)reverse ?? (IWarmInput?)handoff?.Prefix ?? totalsHandoff?.Prefix;
         var retainedPlan=afterMaterialPurchase && reverse is null && _acceptedCellTab is {Row:MaterialsRow planRow} planTab &&
             ReferenceEquals(planTab.Burst,burst) && burst.Accepted is [var plan] && ExactPendingMaterialPlan(planTab,planRow,plan) && plan.Id is >0 and <=int.MaxValue
             ? CaptureForwardPlanReturn(planTab,planRow,plan) : null;
         var sameQuantity=burst.PurchasePair is not null && estimateRow is not null && estimateRow.Id==id && field=="qty" && prepared.Adapter is SqlPurchasePriceKeyCommand groupQuantityNumber
             ? ComposeSameGroupQuantity(burst,groupQuantityNumber) : null;
-        if (sameQuantity is null && burst.Accepted.Count!=0 && required is null && predecessor is null &&
+        if (sameQuantity is null && noteHandoff is null && burst.Accepted.Count!=0 && required is null && predecessor is null &&
             IndependentRootCandidate(burst,id,field,_visibleEstimateMode) && !CanAppendIndependentRootInput(burst,prepared,_visibleEstimateMode))return false;
         if (handoff is {} transfer && !transfer.Owner() || totalsHandoff is {} totalsTransfer && !totalsTransfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
             (required is not null || burst.SupersededOwnRead is not null || footerHandoff is not null) &&
@@ -1505,6 +1511,14 @@ public partial class EstimateView
             burst.CostTabOwner=acceptedTransfer.Owner;
             burst.Arrival=acceptedTransfer.Prefix;
         }
+        if(noteHandoff is not null)
+        {
+            // The destination owns its actual accepted scalar only after the
+            // common FIFO reserved it; the borrowed visit was not writer admission.
+            burst.CrossNotesJoined=true;
+            burst.CostTabOwner=noteTargetOwner;
+            burst.CostTabReadOwner=null;
+        }
         burst.Accepted.Add(accepted);
         if(retainedPlan is not null && _acceptedCellTab is {} planOwner && ReferenceEquals(planOwner.Burst,burst))
         {
@@ -1609,7 +1623,7 @@ public partial class EstimateView
                 }
             }
             else accepted.PricePreview = beginPreview();
-            if (_acceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst)) ArmAcceptedPairReturn(tab);
+            if (_acceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst)) { ArmAcceptedPairReturn(tab); ArmCrossTabNotes(tab); }
             afterPreview?.Invoke();
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
@@ -2342,6 +2356,7 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
+        if (_scopedCellBurst?.CrossNotesJoined==true) return false;
         if (_scopedCellBurst?.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
@@ -2508,6 +2523,7 @@ public partial class EstimateView
         Func<bool>? financialEditorCurrent=null)
     {
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        if(_scopedCellBurst is {} noteBurst && CrossTabNoteEditor(noteBurst,row,row.Id,field,"estimate") is not null && ownerBeforeAdmission?.Invoke()==false)return false;
         if(_scopedCellBurst is {} group && SameGroupQuantityEditorReady(group,row,field) && _scopedCells is {} groupCells)
         {
             if(ownerBeforeAdmission?.Invoke()==false)return false;

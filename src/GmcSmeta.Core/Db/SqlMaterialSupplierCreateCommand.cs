@@ -832,7 +832,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal sealed record CreationReadback(bool Delete,
         IReadOnlyList<(SqlMaterialSupplierAbsence Absence,long? CatalogId,CreatedProof Proof)> Created,
         IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)> Existing,
-        IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? ExistingFacts);
+        IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? ExistingFacts)
+    {
+        internal SqlWriteReceipt? VerifiedReceipt { get; init; }
+    }
 
     // Only the same persisted generated payload and exact terminal native read can
     // expose this transition. No name-to-ID guess, receipt replay or second SELECT.
@@ -853,7 +856,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         var changed=rows.Zip(existing,(before,after)=>(Before:delete?before.WithConfirmed(SqlWriteValue.From(proofs[0].Supplier.Id),before.Companion,proofs[0].Supplier.Name):before,
             After:after)).ToArray();
         var created=targets.Select((absence,i)=>(Absence:absence,CatalogId:summaryBatchCatalogIds is null?summaryCatalogId:summaryBatchCatalogIds[absence.PositionId],Proof:proofs[i])).ToArray();
-        return new(delete,created,changed,summaryFacts);
+        return new(delete,created,changed,summaryFacts) {VerifiedReceipt=receipt};
     }
 
     // Called with the protected payload and current native rows already read in this Snapshot.
@@ -900,6 +903,26 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         IsKnownFirstMaterialRoot && original==frozen && FixtureNonce==source.Nonce &&
         MatchesIndependentFirstMaterial(source,original);
 
+    // Only the already admitted first-creation command on explicit ordinary
+    // roots. The published parent owns the exact catalog/native identity;
+    // the Summary selection and this immutable command own the exact absence.
+    internal bool IsIndependentFirstSummaryCreation => IsOwnedSummaryCreation &&
+        previous is null && !delete && rows.Length == 0 && materialGroup is null &&
+        (selected is {Id:>0} || exactFirstName && requestedName is {Length:>0}) &&
+        (createTargets.Length==0?summaryCatalogId is null:summaryBatchCatalogIds is not null &&
+            summaryBatchCatalogIds.Count==createTargets.Length && summaryBatchCatalogIds.Values.All(id=>id is null)) &&
+        Intent.Changes.All(c=>c.Target is {Entity:SqlWriteEntity.Position,Field:"material_supplier_creation"} && c.Expected.Value is null);
+
+    internal bool MatchesIndependentFirstSummary(SqlEstimateIdentityOriginal source,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> frozen,long priorPosition) =>
+        IsIndependentFirstSummaryCreation && FixtureNonce==source.Nonce && Intent.ProtocolEpoch==source.Owner.ProtocolEpoch &&
+        frozen.Count==Intent.Changes.Count && !frozen.ContainsKey(priorPosition) &&
+        (createTargets.Length==0?new[]{original}:createTargets).All(absence=>
+            frozen.TryGetValue(absence.PositionId,out var w) && w is
+                {ProcurementId:0,SupplierId:null,SupplierName:null,NativeInvoiceFact:null,CatalogId:null,Source.Length:0} &&
+            w.MatchesAbsence(absence,source.Owner.ProtocolEpoch,source.Owner.ContractId,absence.PositionId) &&
+            MatchesIndependentFirstMaterial(source,absence));
+
     internal bool IndependentFirstSummaryRoot(SqlMaterialSupplierCreateCommand next) =>
         IsKnownFirstSummaryRoot && next.IsKnownFirstSummaryRoot && selected == next.selected &&
         FixtureNonce == next.FixtureNonce && original.ContractId == next.original.ContractId &&
@@ -918,6 +941,15 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         foreach (var (command, receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
+            if(writes.Length==1 && command.IsIndependentFirstSummaryCreation && !command.IsKnownFirstSummaryRoot)
+            {
+                if(command.FixtureNonce!=nonce || command.original.ContractId!=contract || command.Intent.ProtocolEpoch!=epoch ||
+                    command.Intent.ClientSessionId!=session || command.ReadReceiptValues(conn,tx,contract,token,receipt,out _,out var creation) is not {} nativeCreation ||
+                    creation is not {Delete:false,Existing.Count:0} || creation.Created.Count!=command.Intent.Changes.Count ||
+                    receipt.Changes.Any(d=>!nativeCreation.TryGetValue(d.Target,out var value) || !value.Equals(d.After)))return new HashSet<Guid>();
+                verified.Add(receipt.OperationId);
+                continue;
+            }
             if (!(command.IsKnownFirstSummaryRoot || writes.Length==1 && command.IsKnownFirstMaterialRoot) ||
                 command.FixtureNonce != nonce || command.original.ContractId != contract ||
                 command.Intent.ProtocolEpoch != epoch || command.Intent.ClientSessionId != session ||

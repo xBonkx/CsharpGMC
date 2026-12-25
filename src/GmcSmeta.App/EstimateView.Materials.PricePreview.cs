@@ -89,6 +89,9 @@ public partial class EstimateView
             NotifySalePreview();
         }
 
+        internal bool OwnsLiteralNoteToken(PendingCellDisplay.Edit edit,bool confirmed) =>
+            _displayCell==MaterialDisplayCell.Note && _salePreview?.OwnsPaint(edit,confirmed)==true;
+
         internal bool OwnsLiteralSaleToken(PendingCellDisplay.Edit edit,bool confirmed) => OwnsLiteralPriceToken(MaterialDisplayCell.Sale,edit,confirmed);
         internal bool OwnsLiteralPriceToken(MaterialDisplayCell cell,PendingCellDisplay.Edit edit,bool confirmed) =>
             (cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) &&

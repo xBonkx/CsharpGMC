@@ -2548,3 +2548,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1580 — №13.5.2 — Confirmed prepared group price to member quantity — CODE READY (узкий набор).** Узкий набор: exact prepared nonbulk positive own ACK and complete native group member proof, ordinary expanded qty next via existing FIFO and exact independent expected native value, same common group amount and own separate receipts/Undo; rejected/unknown blocked, third tail waits. Short quick and reverse remain.
 
 Общая проверка A1575–A1580: App.Checks Release cross-target 0 ошибок; Core.Tests 669/683 (14 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 50→50 открытых подпунктов, 14 родителей; целые критерии пока не завершены. Живая WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1581"></a>
+
+- [ ] **A1581 — №04.5.2 — Reviewed family local arithmetic formula retention — CODE READY (узкий набор).** Узкий набор: exact native retained family digest and canonical validated local arithmetic expression/result, no actual formula mutation, explicit surplus and independent append + plain qty. Protected procurement, linked and m² remain.
+
+<a id="s01-accept-a1582"></a>
+
+- [ ] **A1582 — №08.6 — Company ordinary catalog leaf merge — CODE READY (узкий набор).** Узкий набор: existing typed leaf/history merge for ordinary company-owned standalone root, exact owner dependencies and native postimage, same 1–52/998 actual scope and history 0–10k. Larger or protected linked remains.
+
+<a id="s01-accept-a1583"></a>
+
+- [ ] **A1583 — №09.7.4 — Warm independent KP and Materials notes — CODE READY (узкий набор).** Узкий набор: two distinct root note/cost_note on exact warm native pages and same owner/checkpoint, shared visit lease/FIFO, independent receipts and own Undo, failure/unknown blocks subsequent command. Cold, identity/numbers and already-started read remain.
+
+<a id="s01-accept-a1584"></a>
+
+- [ ] **A1584 — №10.5 — Pending ordinary Summary first supplier selection — CODE READY (узкий набор).** Узкий набор: actual literal qty/price pending→independent vacant root known/free-name or explicit all-vacant selection, same dialog/native absence/creation receipt and ordered FIFO. No new writer. Other mixed/folded/Materials and publication changes remain.
+
+<a id="s01-accept-a1585"></a>
+
+- [ ] **A1585 — №12.7.3 — Section deletion with retained no-company legacy DS and neutral Rest — CODE READY (узкий набор).** Узкий набор: exact retained mapped no-company/direct historical unmapped DS native identity and content, unsigned calculated rest only when selected physical forest cannot affect quantity/SMR allocation, exact owner/peer/semantic refs and original irreversible receipt. DS own stages still needs nested proof; no signed/foreign bypass.
+
+<a id="s01-accept-a1586"></a>
+
+- [ ] **A1586 — №14.4.3.2 — Mixed generated supplier receipt selected financial readback — CODE READY (узкий набор).** Узкий набор: actual mixed known/by-name supplier existing+generated, exact same protected receipt/reference, standalone no-company/no-acts/links, ≤64 changed native positions using existing LinkedTerminalCurrent; no stale role carried and no extra SQL. Wider mixed legal/structure/financial remain.
+
+Общая проверка A1581–A1586: App.Checks Release cross-target 0 ошибок; Core.Tests 533/538 (5 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 50→50 открытых подпунктов, 14 родителей; целые критерии пока не завершены. Живая WPF/SQL отдельно, working DB untouched.

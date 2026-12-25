@@ -137,6 +137,9 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
+        var mixedSupplierKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}} &&
+            requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
+        var mixedSupplierDocument=mixedSupplierKinds is null?null:_estimate;
         var capturedSummaryPlanning=CaptureConfirmedSummaryPlanningRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var capturedMaterialsProcurement=CaptureConfirmedMaterialsProcurementRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var systemReadbackKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand} &&
@@ -827,7 +830,35 @@ public partial class EstimateView
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
                 { /* mandatory complete native fallback */ }
             }
-            var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
+            ScopedFinancialBasis? retainedMixedSupplierFinancial=null;
+            SqlWriteFeedPage? mixedSupplierPage=null;
+            if(pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true} mixedSupplier} supplierAck &&
+                supplierCreationNative is {} creation && structural is not null && displayedFinancial is {} supplierBefore &&
+                requiredDisplayed is {} supplierFloor && ReferenceEquals(supplierBefore.Cursor,supplierFloor) &&
+                identityCells is {EstimateCells:true} supplierIdentity && supplierIdentity.Owner==structureIdentity &&
+                mixedSupplierKinds is not null && enabled.SetEquals(mixedSupplierKinds) &&
+                enabled.Contains(mixedSupplier.Kind) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=supplierFloor.Version &&
+                stageReadbacks.Length==0 && !hasCellReadbacks && mixedSupplierDocument is {} beforeSupplier &&
+                beforeSupplier.Totals==document.Totals && beforeSupplier.Positions==document.Positions &&
+                EstimateReader.SameFinancialReuseTerms(beforeSupplier,document))
+            {
+                try
+                {
+                    mixedSupplierPage=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,supplierFloor,token:ct);
+                    if(mixedSupplierPage.Cursor.IsSameCompletedCheckpoint(cursor) &&
+                        mixedSupplier.AdvanceOwnMixedSupplierPublication(nonce,supplierBefore.Original,supplierIdentity.Owner,
+                            supplierFloor,mixedSupplierPage,supplierAck.Receipt,literalSession,creation,
+                            (graph,ids)=>SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,ct)) is {} retained)
+                    {
+                        retainedMixedSupplierFinancial=new(cursor,retained);
+                        StartupTrace.Mark("estimate_scoped_mixed_supplier_graph_retained");
+                    }
+                }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+                { /* mandatory complete native fallback */ }
+            }
+            var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                 () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
                     pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ||
                     checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
@@ -875,7 +906,7 @@ public partial class EstimateView
             {
                 try
                 {
-                    var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,summaryPlanning.Parent.Cursor,token:ct);
+                    var page=(ReferenceEquals(summaryPlanning.Parent.Cursor,requiredDisplayed)?mixedSupplierPage:null) ?? checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,summaryPlanning.Parent.Cursor,token:ct);
                     addressedCost=planningWriter switch
                     {
                         SqlPurchasePriceKeyCommand workWriter=>PrepareConfirmedSummaryWorkRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,
@@ -898,7 +929,7 @@ public partial class EstimateView
             {
                 try
                 {
-                    var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,materialProcurement.Parent.Cursor,token:ct);
+                    var page=(ReferenceEquals(materialProcurement.Parent.Cursor,requiredDisplayed)?mixedSupplierPage:null) ?? checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,materialProcurement.Parent.Cursor,token:ct);
                     addressedCost=PrepareConfirmedMaterialsProcurementRead(conn,tx,nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,supplierCreationNative,ct);
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)

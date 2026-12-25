@@ -66,6 +66,24 @@ internal sealed partial class SqlEstimateIdentityCommand
             next.Adapter is SqlMaterialSupplierCreateCommand supplier && ReferenceEquals(next.Intent,supplier.Intent) &&
             supplier.MatchesFrozenIndependentFirstMaterial(source,frozen) && !Command.DomainScope.ConflictsWith(next.DomainScope);
 
+        // The Summary creation takes exclusive contract membership even when
+        // only an unrelated explicit vacant root is selected. The FIFO already
+        // serializes this one common lock; all real SQL locks remain unchanged.
+        internal bool CanPrecedeFirstSummarySupplier(SqlWritePreparedCommand next,
+            IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> frozen)
+        {
+            if(Command.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} ||
+                next.Adapter is not SqlMaterialSupplierCreateCommand supplier || !ReferenceEquals(next.Intent,supplier.Intent) ||
+                Command.Intent.OperationId==next.Intent.OperationId || Command.Intent.ClientSessionId!=next.Intent.ClientSessionId ||
+                next.FixtureNonce!=source.Nonce || next.Intent.ProtocolEpoch!=source.Owner.ProtocolEpoch || next.Intent.AtomicGroupId is not null ||
+                !supplier.MatchesIndependentFirstSummary(source,frozen,Position) ||
+                !next.DomainScope.Requests.SequenceEqual(supplier.PrepareScope(next.Intent).Requests))return false;
+            var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
+            return Command.DomainScope.Requests.All(request=>request.Key==membership && request.Mode==SqlWriteLockMode.Shared ||
+                !next.DomainScope.Requests.Any(other=>other.Key==request.Key &&
+                    (request.Mode==SqlWriteLockMode.Exclusive || other.Mode==SqlWriteLockMode.Exclusive)));
+        }
+
         internal static bool FormsIndependentSeries(IReadOnlyList<IndependentRootInput> inputs)
         {
             if(inputs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands)return false;

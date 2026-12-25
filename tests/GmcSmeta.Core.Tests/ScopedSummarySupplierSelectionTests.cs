@@ -931,6 +931,102 @@ public sealed class ScopedSummarySupplierSelectionTests
         if(existingCount!=0) { Assert.Null(cmd.ConfirmedCreation(applied,payload,now.SkipLast(1).ToArray()));var wrong=now.ToArray();wrong[0]=wrong[0].WithConfirmed(SqlWriteValue.From(56L),wrong[0].Companion,choice.Name);Assert.Null(cmd.ConfirmedCreation(applied,payload,wrong)); }
     }
 
+    [Theory]
+    [InlineData(1,"ok")]
+    [InlineData(1,"undo")]
+    [InlineData(62,"ok")]
+    [InlineData(63,"budget")]
+    [InlineData(1,"raw")]
+    [InlineData(1,"missing")]
+    [InlineData(1,"extra")]
+    [InlineData(1,"terms")]
+    [InlineData(1,"peer")]
+    [InlineData(1,"silent")]
+    [InlineData(1,"receipt")]
+    [InlineData(1,"owner")]
+    [InlineData(1,"act")]
+    public void MixedSupplierPublicationReusesOnlyVerifiedReceiptAndExactAddressedNativeGraph(int missing,string mode)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var rows=new[]{Original(epoch,2,null,"shop"),Original(epoch,3,13,"buy")};
+        var absences=Enumerable.Range(4,missing).Select(i=>new SqlMaterialSupplierAbsence(1,i,epoch,8,9,null,
+            "Новый "+i,"м",false,null,null){OrdinaryRootForm="kp"}).ToArray();
+        var facts=new SqlProcurementFieldCommand.SummaryFactWitness[]{new(2,22,17.25d),new(3,23,null)};
+        var choice=new SqlSupplierChoice(55,"Завод",epoch);
+        var command=SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce,rows,absences.Select(a=>(a,(long?)null)).ToArray(),
+            choice,choice.Name,Guid.NewGuid(),session,exactFacts:facts);
+        var proofs=absences.Select(a=>new SqlMaterialSupplierCreateCommand.CreatedProof(1000+a.PositionId,default,"",new(choice.Id,choice.Name))).ToArray();
+        SqlWriteReceipt Receipt(SqlMaterialSupplierCreateCommand c)=>new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=c.EncodeBatchProof(proofs)};
+        var own=Receipt(command);
+        var post=rows.Select(r=>r.WithConfirmed(SqlWriteValue.From(choice.Id),r.Companion,choice.Name)).ToArray();
+        if(mode=="undo")
+        {
+            command=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
+            own=Receipt(command);post=rows;
+        }
+        var creation=Assert.IsType<SqlMaterialSupplierCreateCommand.CreationReadback>(command.ConfirmedCreation(own,own.GeneratedIdentity!,post));
+        Assert.Same(own,creation.VerifiedReceipt);
+        Assert.Equal(facts,creation.ExistingFacts);
+        object?[] Position(long id,object? name)=>[id,name,"м",8L,null,null,false,2d,Math.BitIncrement(12.5d),9d,null,0d,0d,0d];
+        var positions=rows.Select(r=>Position(r.PositionId,r.Identity.Name.Value)).Concat(absences.Select(a=>Position(a.PositionId,a.Name))).ToArray();
+        (string[] Names,object?[][] Rows)[] Native()=>
+        [
+            (["id","name","object_id","kind","stage_of","stage_rest","stage_sum","locked","form","smr_mode","smr_percent","smr_amount",
+                "transport_amount","pnr_amount","material_tag_id"],[[1L,"КП",9L,"kp",null,false,null,false,"kp","sum",0d,3d,4d,5d,23L]]),
+            (["id","name","contract_id","stage_sys_src","smr_amount"],[[8L,"Система",1L,null,3d]]),
+            (["id","name","unit","system_id","stage_src","parent_id","out_of_kp","qty","price","purchase_price","formulas",
+                "work_price","work_sell","work_cost"],[..positions.Select(p=>p.ToArray()),Position(9999,"Чужая строка")]),
+            (["id","contract_id","signed","smr_amount"],mode=="act"?[[40L,1L,true,3d]]:[]),
+            (["id","act_id","position_id","price","qty","work_price"],[]),
+            (["id","archived"],[[9L,false]]),
+            (["id","key","rules"],[[23L,"kp","{}"]])
+        ];
+        using var native=ScriptedReader.Of(Native());
+        var graph=Assert.IsType<SqlLinkedFinancialGraph.Snapshot>(SqlLinkedFinancialGraph.Read(1,native,null));
+        var owner=new SqlSectionIdentity(1,9,epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var before=new SqlFinancialGraphOriginal(nonce,owner,graph){EstimateCells=true};
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var cursor=new SqlWriteFeedCursor(epoch,11,1,7);
+        var target=own.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray();
+        var page=new SqlWriteFeedPage(cursor,[new(mode=="peer"?Guid.NewGuid():own.OperationId,session,epoch,own.RequestFingerprint,11,target)],
+            silentJournalEntries:mode=="silent");
+        var reads=0;
+        var result=command.AdvanceOwnMixedSupplierPublication(nonce,before,mode=="owner"?owner with {ObjectId=99}:owner,floor,page,
+            mode=="receipt"?Receipt(command):own,session,creation,(expected,ids)=>
+            {
+                reads++;
+                Assert.Same(graph,expected);
+                Assert.Equal(positions.Select(p=>(long)p[0]!).Order(),ids.Order());
+                Assert.DoesNotContain(9999L,ids);
+                var sets=Native();
+                if(mode=="raw")sets[2].Rows[0][8]=12.5d;
+                if(mode=="terms")sets[0].Rows[0][12]=6d;
+                var selected=sets[2].Rows.Where(r=>ids.Contains((long)r[0]!)).ToArray();
+                if(mode=="missing")selected=selected.SkipLast(1).ToArray();
+                if(mode=="extra")selected=[..selected,Position(9999,"Чужая строка")];
+                using var terminal=ScriptedReader.Of([..sets.Where((_,index)=>index!=2),(sets[2].Names,selected)]);
+                return SqlLinkedFinancialGraph.DecodeLinkedTerminalCurrent(terminal,expected,ids,default);
+            });
+        if(mode is "ok" or "undo")Assert.Same(before,result);else Assert.Null(result);
+        Assert.Equal(mode is "ok" or "undo" or "raw" or "missing" or "extra" or "terms"?1:0,reads);
+    }
+
+    [Fact]
+    public void MixedSupplierParentUsesTheExistingVerifiedNativeReceiptBeforeFullGraphFallback()
+    {
+        var ui=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("supplierCreationNative is {} creation && structural is not null",ui);
+        Assert.Contains("mixedSupplierPage.Cursor.IsSameCompletedCheckpoint(cursor)",ui);
+        Assert.Contains("mixedSupplier.AdvanceOwnMixedSupplierPublication(nonce,supplierBefore.Original,supplierIdentity.Owner,",ui);
+        Assert.Contains("SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,ct)",ui);
+        Assert.Contains("retainedMixedSupplierFinancial=new(cursor,retained)",ui);
+        Assert.Contains("retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication",ui);
+        var core=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.SummaryMixed.cs");
+        Assert.Contains("ReferenceEquals(creation.VerifiedReceipt,own)",core);
+        Assert.Contains("return terminalCurrent(graph,ids)?displayed:null",core);
+    }
+
     private static long[] LeafIds(SqlProcurementFieldCommand command) => command.Intent.Expectations
         .Where(e => e.Target.Field == "summary_supplier_leaf").Select(e => e.Target.Id).Order().ToArray();
 

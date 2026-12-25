@@ -1393,7 +1393,8 @@ public partial class EstimateView
             !(column is ("name" or "unit") && _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(previous,mixed,row.PositionId,"summary")) &&
             !ConfirmedRootTextsBeforeNumber(previous,row.PositionId,ScopedSummaryNumericField(column),"summary"))) return false;
         var displayCurrent = resumingRead ? SummaryDisplayOwnerCurrent : SummaryDisplayCurrent;
-        if (_scopedCellBurst is { } held && _firstSupplierPeers.TryGetValue(held, out _)) return false;
+        if (_scopedCellBurst is { } held && (_firstSupplierPeers.TryGetValue(held, out _) ||
+            held.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand))) return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (_scopedCellBurst is {} textBurst && (resumingRead || textBurst.SupersededOwnRead is not null) &&
@@ -2583,7 +2584,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (OpenFirstSupplierContinuation(e)) return;
+        if (OpenFirstSupplierContinuation(e) || OpenPendingFirstSummarySupplier(e)) return;
         bool MenuReady() => _scopedReadNonce is null ? SummaryWriteReady :
             _estimate is { } estimate && ScopedSummaryInputReady(estimate);
         if (!MenuReady() ||

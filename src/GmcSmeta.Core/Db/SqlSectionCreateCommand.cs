@@ -10,7 +10,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_system_create";
     internal const string CreationField = "system_creation";
-    internal sealed record DeletionDependent(long Id,bool Stage,bool Locked);
+    internal sealed record DeletionDependent(long Id,bool Stage,bool Locked,bool ComputedRest=false);
     internal sealed record Original(SqlSectionIdentity Identity,
         SqlServerDatabase.SectionAuditTitleBasis Title, IReadOnlyList<Entry> Sections)
     {
@@ -152,7 +152,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Состав связанных документов слишком велик.");
                 dependents.Add(ReadDeletionDependent(r,owner));
             }
-            if(dependents.Select(d=>d.Id).Distinct().Count()!=dependents.Count)
+            if(dependents.Select(d=>d.Id).Distinct().Count()!=dependents.Count || dependents.Count(d=>d.ComputedRest)>1)
                 throw new SqlWriteDependencyException("Неоднозначные связанные документы.");
         }
         if (r.NextResult()) throw new InvalidDataException("Unexpected system creation original.");
@@ -166,14 +166,16 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         long? Id(int i)=>r.IsDBNull(i)?null:SqlInteger.ReadInt64(r,i);
         string? Text(int i)=>r.IsDBNull(i)?null:r.GetString(i);
         var id=Id(0);var stage=Id(6)==owner.ContractId;
+        if(r.IsDBNull(7) || r.IsDBNull(8))throw new SqlWriteDependencyException("Нет исходного состояния зависимого документа.");
+        var rest=SqlFlag.Read(r,7);var locked=SqlFlag.Read(r,8);
         if(id is not >0 || id==owner.ContractId || Id(1)!=owner.ObjectId ||
-            Id(3)!=owner.AgreementId || Id(4)!=owner.CompanyId || r.IsDBNull(7) || SqlFlag.Read(r,7) ||
-            r.IsDBNull(8) || Text(9) is null || Text(10) is null ||
+            Id(3)!=owner.AgreementId || Id(4)!=owner.CompanyId || rest && (!stage || locked) ||
+            Text(9) is null || Text(10) is null ||
             !(stage ? Text(2)=="kp" && Id(5) is null && Text(9)=="" :
-                owner.Kind=="main" && owner.AgreementId is >0 && owner.CompanyId is >0 && Text(2)=="dop" &&
-                Id(5)==owner.ContractId && Id(6) is null && !string.IsNullOrWhiteSpace(Text(11))))
+                owner.Kind=="main" && owner.AgreementId is (null or >0) && owner.CompanyId is (null or >0) && Text(2)=="dop" &&
+                Id(5)==owner.ContractId && Id(6) is null && (owner.AgreementId is null || !string.IsNullOrWhiteSpace(Text(11)))))
             throw new SqlWriteDependencyException("Не подтверждён сохраняемый зависимый документ.");
-        return new(id.Value,stage,SqlFlag.Read(r,8));
+        return new(id.Value,stage,locked,rest);
     }
 
     internal static bool MatchesDisplayed(Original basis, EstimateDocument document)

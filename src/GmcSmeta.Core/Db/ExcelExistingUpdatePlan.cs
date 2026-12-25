@@ -535,14 +535,23 @@ public sealed class ExcelExistingUpdatePlan
     // Unmatched native members may only be retained, never deleted, and
     // must meet the same physical family proof even without an Excel row.
     internal static bool IsRetainableFamilyMember(ExcelExistingDbRow row,ExcelExistingDbRow? parent,int children) =>
-        row is {Id:>0,IsImported:true,SourceRow:>0,HasSignedAct:false,AreaMember:false,Formulas:"" or "{}"} &&
-        row.ParentId==parent?.Id && row.ParentName==(parent?.Name??"") &&
+        row is {Id:>0,IsImported:true,SourceRow:>0,HasSignedAct:false,AreaMember:false} &&
+        RetainedFamilyFormula(row) && row.ParentId==parent?.Id && row.ParentName==(parent?.Name??"") &&
         (parent is null || row.SystemId==parent.SystemId && row.SectionPath==parent.SectionPath) &&
         row.HasChildren==(children!=0) && row.OrdinaryFamilyChildCount==children &&
         row.HasDependencies==(parent is not null || children!=0) &&
         ExcelSourceIdentity.Valid(row.ExtraJson) && ExcelSourceIdentity.FirstName(row.ExtraJson) is not null &&
         ReadImportedQuantity(row.ExtraJson,exactKeys:true) is not null &&
         row.Quantity is >=0 and <=NumberText.MaxNumber;
+
+    // A reviewed family member is NEVER a quantity writer. Retain the
+    // exact local arithmetic map with its existing value, using the same
+    // formula policy as a native copy. A component only owns qty/purchase;
+    // unsupported references, corrupt maps or mismatched values stay blocked.
+    internal static bool RetainedFamilyFormula(ExcelExistingDbRow row) =>
+        SqlSystemCopyCommand.CopyFormulaValuesMatch(row.Formulas,true,(double)row.Quantity,
+            row.ParentId is null?(double?)row.Price:null,(double?)row.PurchasePrice,
+            row.ParentId is null?(double?)row.WorkPrice:null);
 
     internal ExcelExistingUpdatePlan ResolveScopedQuantityMapping(SqlSectionIdentity owner,IReadOnlyList<ScopedMappingChoice> choices,CancellationToken ct=default,
         bool allowFamilyAppend=true)

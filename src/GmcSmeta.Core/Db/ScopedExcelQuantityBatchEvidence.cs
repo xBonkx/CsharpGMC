@@ -126,7 +126,9 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                     (difference.ReviewedRetained ?
                         reviewProof is not null && plan.IsReviewedMapping(expectedOwner,difference) && SupportsDifference(difference) :
                         ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(difference)) &&
-                    native.Rows.TryGetValue(kept.Existing.Id,out var keptNative) && NativeMatches(keptNative,kept.Existing) :
+                    native.Rows.TryGetValue(kept.Existing.Id,out var keptNative) && NativeMatches(keptNative,kept.Existing,
+                        retainedFamilyFormula:difference.ReviewedRetained && (kept.Existing.ParentId is not null || kept.Existing.HasChildren ||
+                            appendSelection?.ParentTargets.Any(parent=>parent.Id==kept.Existing.Id)==true)) :
                     kept.PreserveParentQuantity && kept.Existing.Quantity!=retained.Quantity &&
                     appendSelection?.ParentTargets.Any(parent=>parent.Id==kept.Existing.Id)==true;
                 if(kept.Source!=retained || kept.Existing!=difference.Existing || selected.Contains(retained.Ordinal) ||
@@ -184,13 +186,13 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         return new(Nonce, Owner, Cursor, FileFingerprint, PlanId, selected);
     }
 
-    private static bool NativeMatches(SqlEstimateIdentityOriginal.Row raw, ExcelExistingDbRow old)
+    private static bool NativeMatches(SqlEstimateIdentityOriginal.Row raw, ExcelExistingDbRow old,bool retainedFamilyFormula=false)
     {
         if (raw.System != old.SystemId || raw.Parent != old.ParentId || raw.StageSource is not null ||
             raw.SourceOwner is not null || raw.Outside != false || raw.Manual.Value is not null ||
             !raw.Name.MatchesNative(old.Name) || !raw.Unit.MatchesNative(old.Unit) ||
             !raw.Extra.MatchesNative(old.ExtraJson) ||
-            raw.Formulas.Value is not (null or "" or "{}") ||
+            (retainedFamilyFormula ? !ExcelExistingUpdatePlan.RetainedFamilyFormula(old) : raw.Formulas.Value is not (null or "" or "{}")) ||
             !string.Equals(raw.Formulas.Value as string ?? "", old.Formulas, StringComparison.Ordinal) ||
             raw.Quantity.Value is not double quantity || !double.IsFinite(quantity) ||
             old.Quantity is < 0 or > NumberText.MaxNumber ||

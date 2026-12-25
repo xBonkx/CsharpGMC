@@ -12,8 +12,11 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         string ObjectName,string DocumentName,string SystemName)
     {
         internal long Id=>Row.Id;
-        internal bool Eligible(long? catalog)=>Owner is { ContractId:>0,ObjectId:>0,Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,
+        internal bool Eligible(long? catalog,bool allowCompany=false)=>Owner is { ContractId:>0,ObjectId:>0,Kind:"kp",Schema32Fixture:true,Locked:false,
             AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:"",Form:"" or "kp" } &&
+            // Merge calls this with the existing company-independent native
+            // range proof. Delete and standalone text callers remain unchanged.
+            (Owner.CompanyId is null || allowCompany && Owner.CompanyId is >0) &&
             Row is { Id:>0,System:>0,Parent:null,StageSource:null,SourceOwner:null,Outside:false } &&
             Row.Catalog.MatchesNative(catalog) && Row.Name.Value is string { Length:>0 } && Row.Unit.Value is string &&
             Row.Manual.Value is null && Row.Extra.Value is (null or "" or "{}") && Row.Formulas.Value is (null or "" or "{}") &&
@@ -63,10 +66,10 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
     internal static bool EligiblePacket(IReadOnlyList<NativeLeaf> leaves,long? catalog,long count)=>
         EligiblePair(leaves,catalog,count,[],0,0);
     internal static bool EligiblePair(IReadOnlyList<NativeLeaf> moving,long? source,long sourceCount,
-        IReadOnlyList<NativeLeaf> retained,long target,long targetCount)
+        IReadOnlyList<NativeLeaf> retained,long target,long targetCount,bool allowCompany=false)
     {
         bool EligibleRange(IReadOnlyList<NativeLeaf> leaves,long? catalog,long count)=>
-            leaves.Count==count && leaves.All(leaf=>leaf.Eligible(catalog)) &&
+            leaves.Count==count && leaves.All(leaf=>leaf.Eligible(catalog,allowCompany)) &&
             leaves.Zip(leaves.Skip(1),(a,b)=>a.Id<b.Id).All(ordered=>ordered);
         if(!SupportsSide(sourceCount) || !SupportsSide(targetCount) || !Supports(sourceCount+targetCount) ||
             !EligibleRange(moving,source,sourceCount) || !EligibleRange(retained,target,targetCount)) return false;
@@ -102,7 +105,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
                 (approved.MergedLinks is not null && approved.MergedLinks!=approved.History.MergedLinks)) ||
             source.Item.Id==approved.Target.Id ||
             approved.Target.Key!=key || source.Item.Key==key ||
-            !EligiblePair(leaves,source.Item.Id,source.Item.Uses,retained,approved.Target.Id,approved.Target.Uses) ||
+            !EligiblePair(leaves,source.Item.Id,source.Item.Uses,retained,approved.Target.Id,approved.Target.Uses,allowCompany:true) ||
             Owners(all).Any(owner=>owner.ProtocolEpoch!=source.Cursor.ProtocolEpoch)) throw Changed();
         Original=source; Confirmed=approved with { Leaves=leaves,RetainedLeaves=retained };
         var a=source.Item;
@@ -151,7 +154,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             """;
     }
     private static (IReadOnlyList<NativeLeaf> Moving,IReadOnlyList<NativeLeaf> Retained) ReadLeaves(
-        SqlConnection conn,SqlTransaction tx,long? catalog,long count,string index,bool pin,CancellationToken token,
+        SqlConnection conn,SqlTransaction tx,long? catalog,long count,string index,bool pin,CancellationToken token,bool allowCompany,
         long retainedCatalog=0,long retainedCount=0,IReadOnlyList<long>? detachedIds=null)
     {
         if(!SupportsSide(count) || !SupportsSide(retainedCount) || !Supports(count+retainedCount) ||
@@ -197,17 +200,17 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             foreach(var row in group)
             {
                 var leaf=new NativeLeaf(owner,row.Row,row.Work,row.ObjectName,row.DocumentName,row.SystemName);
-                if(row.ObjectId!=owner.ObjectId || !leaf.Eligible(row.Catalog)) throw Changed();
+                if(row.ObjectId!=owner.ObjectId || !leaf.Eligible(row.Catalog,allowCompany)) throw Changed();
                 leaves.Add(leaf);
             }
             // One existing native batch guard per independently proven owner
             // over both ranges, never a query per position.
-            SqlFinancialGraphCommand.RequireIndependentCatalogLeaves(conn,tx,owner,group.Select(row=>row.Row.Id).ToArray(),token);
+            SqlFinancialGraphCommand.RequireIndependentCatalogLeaves(conn,tx,owner,group.Select(row=>row.Row.Id).ToArray(),token,allowCompany);
         }
         var ordered=leaves.OrderBy(leaf=>leaf.Id).ToArray();
         var moving=ordered.Where(leaf=>leaf.Row.Catalog.MatchesNative(catalog)).ToArray();
         var retained=ordered.Where(leaf=>leaf.Row.Catalog.MatchesNative(retainedCatalog)).ToArray();
-        if(!EligiblePair(moving,catalog,count,retained,retainedCatalog,retainedCount)) throw Changed();
+        if(!EligiblePair(moving,catalog,count,retained,retainedCatalog,retainedCount,allowCompany)) throw Changed();
         RequireNoActs(conn,tx,byOwner.Select(group=>group.Key).ToArray(),pin,token);
         return (moving,retained);
     }
@@ -217,7 +220,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
     internal static IReadOnlyList<NativeLeaf> ReadDeleteLeaves(SqlConnection conn,SqlTransaction tx,
         long catalog,long count,string index,bool pin,CancellationToken token,IReadOnlyList<long>? detachedIds=null)
         => count==0 ? [] : ReadLeaves(conn,tx,detachedIds is null?catalog:null,count,index,pin,token,
-            detachedIds:detachedIds).Moving;
+            allowCompany:false,detachedIds:detachedIds).Moving;
 
     private static readonly string ActRangeSql=SqlCatalogFillWorkRanges.BuildLeadingRangeProof([("acts","contract_id")]);
     internal static bool ReviewedActRange(SqlConnection conn,SqlTransaction tx)=>
@@ -314,7 +317,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             if(links.History is not null && (!source.LeafHistoryMergeReady ||
                 !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlCatalogUnusedMergeCommand.HistoryKind) ||
                 !SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx))) throw Changed();
-            var leaves=ReadLeaves(conn,tx,source.Item.Id,source.Item.Uses,ranges[1],false,ct,b.Id,b.Uses);
+            var leaves=ReadLeaves(conn,tx,source.Item.Id,source.Item.Uses,ranges[1],false,ct,allowCompany:true,b.Id,b.Uses);
             if(Owners(leaves.Moving.Concat(leaves.Retained).ToArray()).Any(owner=>owner.ProtocolEpoch!=cursor.ProtocolEpoch)) throw Changed();
             return (new Review(b,leaves.Moving,cursor,links.History) {
                 RetainedLeaves=leaves.Retained,MergedLinks=links.MergedLinks },null);
@@ -365,7 +368,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         var keySeek=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx);
         if(SqlCatalogUnusedMergeCommand.TargetId(conn,tx,b.Key,keySeek)!=b.Id) throw Changed();
         var pair=ReadPair(conn,tx,a.Id,b.Id,ranges,true,default);
-        var leaves=ReadLeaves(conn,tx,a.Id,a.Uses,ranges[1],true,default,b.Id,b.Uses);
+        var leaves=ReadLeaves(conn,tx,a.Id,a.Uses,ranges[1],true,default,allowCompany:true,b.Id,b.Uses);
         var links=ReviewLinks(pair.Source,pair.Target);
         if(!MatchesBefore(pair.Source.Item,pair.Target.Item,leaves.Moving,links.History,leaves.Retained,links.MergedLinks)) throw Changed();
         if(a.Uses>0)
@@ -384,7 +387,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         var a=Original.Item; var b=Confirmed.Target;
         RequireSourceRemoved(conn,tx,a.Id,ranges,pin);
         var target=SqlCatalogRenameCommand.ReadNative(conn,tx,b.Id,pin,token,ranges);
-        return target is not null && MatchesAfter(target.Item,ReadLeaves(conn,tx,b.Id,a.Uses+b.Uses,ranges[1],pin,token).Moving,target.History);
+        return target is not null && MatchesAfter(target.Item,ReadLeaves(conn,tx,b.Id,a.Uses+b.Uses,ranges[1],pin,token,allowCompany:true).Moving,target.History);
     }
     internal Task<(bool Matches,SqlWriteFeedCursor Cursor)> ReadbackAsync(string cs,SqlWriteFeedCursor floor)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
@@ -404,7 +407,13 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
 internal sealed partial class SqlFinancialGraphCommand
 {
     internal static void RequireIndependentCatalogLeaves(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        IReadOnlyList<long> positions,CancellationToken token)=>
-        RequireIndependentExchangeRows(conn,tx,owner,positions,standalone:true,token:token,
+        IReadOnlyList<long> positions,CancellationToken token,bool allowCompany=false)
+    {
+        if(owner.CompanyId is not null && !allowCompany)
+            throw new SqlWriteDependencyException("Недоступна самостоятельная позиция КП с организацией.");
+        // The company workbook already pins the same exact independent
+        // leaf, owner/company and empty stage/legal/act/procurement ranges.
+        RequireIndependentExchangeRows(conn,tx,owner,positions,standalone:owner.CompanyId is null,token:token,
             snapshot:tx.IsolationLevel==IsolationLevel.Snapshot);
+    }
 }

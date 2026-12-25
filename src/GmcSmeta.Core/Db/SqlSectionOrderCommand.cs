@@ -239,6 +239,18 @@ internal sealed class SqlSectionOrderOriginal
           AND c.stage_no IS NULL AND c.stage_sum IS NULL AND DATALENGTH(c.annex_number)=0
         """ + "\n" + RetainedLegalIndependentGraph;
 
+    // Section deletion only retains a historical direct DS without a modern
+    // agreement mapping. Its exact native base/owner is read-only; none of the
+    // mutating identity statements acquires this legacy authority.
+    internal static readonly string RetainedUnmappedDopIdentitySql =
+        "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityHead + """
+          AND c.kind=N'dop' AND c.locked IN (0,1) AND c.stage_of IS NULL
+          AND c.stage_no IS NULL AND c.stage_sum IS NULL AND DATALENGTH(c.annex_number)=0
+          AND c.agreement_id IS NULL AND b.kind=N'main' AND b.object_id=c.object_id
+          AND b.agreement_id IS NULL AND b.base_contract_id IS NULL AND b.stage_of IS NULL AND b.stage_rest=0
+          AND (b.company_id=c.company_id OR (b.company_id IS NULL AND c.company_id IS NULL))
+        """ + "\n" + OwnedIdentityTail + "\n" + RetainedLegalIndependentGraph;
+
     internal static readonly string RetainedMainIdentitySql =
         "SELECT " + OwnedIdentityColumns + " " + RetainedLegalNumberedIdentityFrom + """
           AND c.kind=N'main' AND c.locked IN (0,1) AND c.stage_of IS NULL

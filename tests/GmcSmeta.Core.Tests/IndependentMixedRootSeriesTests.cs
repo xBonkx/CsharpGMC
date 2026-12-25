@@ -182,6 +182,69 @@ public sealed class IndependentMixedRootSeriesTests
         }
     }
 
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void PendingSummaryFirstCreationRequiresEveryExactIndependentNativeVacancy(bool batch,bool freeName)
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var owner=new SqlSectionIdentity(12,13,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,14,null,null,false,V("A"),V("m"),V(null),V(8d),V(null),V("{}"),V("{}"));
+        var source=new SqlEstimateIdentityOriginal(nonce,owner,[Row(1),Row(2),Row(3)]){EstimateCells=true};
+        var native=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string key,object? value)=>typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(native,value);
+        Set(nameof(native.Schema32Fixture),true);Set(nameof(native.ProtocolEpoch),epoch);Set(nameof(native.ContractId),12L);
+        Set(nameof(native.ObjectId),13L);Set(nameof(native.SystemId),14L);Set(nameof(native.PositionId),1L);
+        Set(nameof(native.Name),V("A"));Set(nameof(native.Unit),V("m"));Set(nameof(native.CatalogId),V(null));
+        Set(nameof(native.Field),"note");Set(nameof(native.Form),V(""));Set(nameof(native.OriginalNote),V("old"));
+        var cell=new SqlScopedNumericCell(native,SqlPositionNumericField.Quantity,V(8d),V(null));
+        var quantity=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,"9",requireInEstimate:true);
+        var first=SqlWriteExecutor.Prepare(quantity.Intent,quantity);
+        var prior=Assert.IsType<Input>(Input.Capture(source,first,1,cell));
+        SqlMaterialSupplierAbsence Absence(long id)=>new(12,id,epoch,14,13,null,"A","m",false,null,null){OrdinaryRootForm=""};
+        var vacancy=new SqlServerCostSummary.SummarySupplierWitness(0,null,"",null,14,13,"A","m","",null);
+        var frozen=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{2,vacancy}};
+        if(batch)frozen.Add(3,vacancy);
+        var choice=freeName?null:new SqlSupplierChoice(88,"Supplier",epoch);
+        SqlWritePreparedCommand Prepare(Guid actor,long firstId=2,bool exact=true)
+        {
+            var create=batch?SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,
+                    [(Absence(firstId),null),(Absence(3),null)],choice,"Supplier",Guid.NewGuid(),actor,exactFirstName:freeName&&exact)
+                :SqlMaterialSupplierCreateCommand.CreateSummary(nonce,Absence(firstId),null,choice,"Supplier",Guid.NewGuid(),actor,exactFirstName:freeName&&exact);
+            return SqlWriteExecutor.Prepare(create.Intent,create);
+        }
+        var second=Prepare(session);
+        Assert.True(prior.CanPrecedeFirstSummarySupplier(second,frozen));
+        Assert.False(prior.CanPrecedeFirstSummarySupplier(Prepare(Guid.NewGuid()),frozen));
+        var sameRoot=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(frozen);sameRoot.Remove(2);sameRoot.Add(1,vacancy);
+        Assert.False(prior.CanPrecedeFirstSummarySupplier(Prepare(session,1),sameRoot));
+        var stale=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(frozen){[2]=vacancy with {NativeInvoiceFact=0d}};
+        Assert.False(prior.CanPrecedeFirstSummarySupplier(second,stale));
+        stale[2]=vacancy with {ObjectId=99};Assert.False(prior.CanPrecedeFirstSummarySupplier(second,stale));
+        stale[2]=vacancy with {CatalogId=99};Assert.False(prior.CanPrecedeFirstSummarySupplier(second,stale));
+        if(freeName)Assert.False(prior.CanPrecedeFirstSummarySupplier(Prepare(session,exact:false),frozen));
+        var clash=new SqlWritePreparedCommand(second.Intent,second.Adapter,new SqlWriteScopePlan(second.DomainScope.Requests.Append(
+            first.DomainScope.Requests.First(r=>r.Mode==SqlWriteLockMode.Exclusive))),second.ExecutionScope,second.FixtureNonce);
+        Assert.False(prior.CanPrecedeFirstSummarySupplier(clash,frozen));
+    }
+
+    [Fact]
+    public void PendingFirstSummaryUsesExistingSelectionReaderFifoAndTerminalNativeCreationProof()
+    {
+        var supplier=AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
+        var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("OpenFirstSupplierContinuation(e) || OpenPendingFirstSummarySupplier(e)",summary);
+        Assert.Contains("held.Targets,hit,Owner,held.Burst",supplier);
+        Assert.Contains("live.Prior.CanPrecedeFirstSummarySupplier(prepared,firstWitnesses)",supplier);
+        Assert.Contains("labels?.Count != ids.Length",supplier);
+        Assert.Contains("pendingBurst is null && (!same",supplier);
+        Assert.Contains("owner.Cells.AddRange(labels)",supplier);
+        Assert.Contains("preparedRecovery:recovery",supplier);
+    }
+
     [Fact]
     public void PendingKnownFirstMaterialsUsesExistingSelectionAndFullGeneratedReceiptReadback()
     {
@@ -198,6 +261,88 @@ public sealed class IndependentMixedRootSeriesTests
         Assert.Contains("SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts",parent);
         Assert.Contains("ConfirmMaterialNoteSeries(materialNoteTail",parent);
         Assert.Contains("Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand)==true",materials);
+    }
+
+    [Theory]
+    [InlineData(true,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(true,SqlWriteExecutionState.Rejected)]
+    [InlineData(true,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(false,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(false,SqlWriteExecutionState.Rejected)]
+    [InlineData(false,SqlWriteExecutionState.Unconfirmed)]
+    public async Task WarmKpAndMaterialNotesShareOnlyTheirDistinctNativeRootsBeforeAck(bool materialFirst,SqlWriteExecutionState outcome)
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var owner=new SqlSectionIdentity(12,13,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,14,null,null,false,V("A"),V("m"),V(null),V(8d),V(null),V("{}"),V("{}"));
+        var source=new SqlEstimateIdentityOriginal(nonce,owner,[Row(1),Row(2)]){EstimateCells=true};
+        SqlNoteWriteBaseline Native(long id,bool material,Guid? e=null)
+        {
+            var native=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+            void Set(string key,object? value)=>typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(native,value);
+            Set(nameof(native.Schema32Fixture),true);Set(nameof(native.EstimateScalarOnly),!material);Set(nameof(native.NoteOwner),material?null:owner);
+            Set(nameof(native.ProtocolEpoch),e??epoch);Set(nameof(native.ContractId),12L);Set(nameof(native.ObjectId),13L);Set(nameof(native.SystemId),14L);
+            Set(nameof(native.PositionId),id);Set(nameof(native.Name),V("A"));Set(nameof(native.Unit),V("m"));Set(nameof(native.CatalogId),V(null));
+            Set(nameof(native.Field),material?"cost_note":"note");Set(nameof(native.Form),V(""));Set(nameof(native.OriginalNote),V("old"));
+            return native;
+        }
+        SqlWritePreparedCommand Prepare(SqlNoteWriteBaseline native,Guid? actor=null)
+        {
+            var command=SqlSchema32NoteCommand.Create(nonce,native,Guid.NewGuid(),actor??session,"new");
+            return SqlWriteExecutor.Prepare(command.Intent,command);
+        }
+        var a=Native(1,materialFirst);var b=Native(2,!materialFirst);
+        var first=Prepare(a);var second=Prepare(b);
+        var head=Assert.IsType<Input>(Input.Capture(source,first,1,note:a));var tail=Assert.IsType<Input>(Input.Capture(source,second,2,note:b));
+        Assert.True(head.CanPrecede(tail));Assert.False(first.DomainScope.ConflictsWith(second.DomainScope));
+        var same=Native(1,!materialFirst);Assert.False(head.CanPrecede(Assert.IsType<Input>(Input.Capture(source,Prepare(same),1,note:same))));
+        Assert.False(head.CanPrecede(Assert.IsType<Input>(Input.Capture(source,Prepare(b,Guid.NewGuid()),2,note:b))));
+        var replaced=new SqlEstimateIdentityOriginal(nonce,owner,[Row(1),Row(2)]){EstimateCells=true};
+        Assert.False(head.CanPrecede(Assert.IsType<Input>(Input.Capture(replaced,second,2,note:b))));
+        var stale=Native(2,!materialFirst,Guid.NewGuid());Assert.Null(Input.Capture(source,second,2,note:stale));
+        var gate=new OrderedWriteGate();using var hold=gate.Reserve();var attempts=new List<Guid>();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,command=>
+        {
+            attempts.Add(command.Intent.OperationId);
+            return Task.FromResult(attempts.Count==1 && outcome!=SqlWriteExecutionState.ConfirmedApplied?new SqlWriteExecutionResult(outcome):
+                new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))));
+        }));
+        var receipts=new[]{queue.EnqueueScoped(first,gate.Reserve()),queue.EnqueueScoped(second,gate.Reserve())};
+        Assert.All(receipts,r=>Assert.False(r.IsCompleted));Assert.Empty(attempts);
+        hold.Dispose();var results=await Task.WhenAll(receipts).WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        if(outcome==SqlWriteExecutionState.ConfirmedApplied)
+        {
+            Assert.Equal(new[]{first.Intent.OperationId,second.Intent.OperationId},attempts);
+            Assert.True(head.Confirmed(results[0].ScopedResult,session));Assert.True(tail.Confirmed(results[1].ScopedResult,session));
+            for(int i=0;i<2;i++)
+            {
+                var command=(SqlSchema32NoteCommand)(i==0?first.Adapter:second.Adapter);
+                var change=Assert.Single(command.CreateInverse(session,results[i].ScopedResult!,Guid.NewGuid()).Intent.Changes);
+                Assert.Equal(i==0?1L:2L,change.Target.Id);Assert.Equal(i==0?a.Field:b.Field,change.Target.Field);Assert.Equal(V("old"),change.Desired);
+            }
+        }
+        else
+        {
+            Assert.Single(attempts);Assert.True(queue.Blocked);Assert.False(results[1].Saved);Assert.False(results[1].UnknownCommit);
+            Assert.Equal(outcome==SqlWriteExecutionState.Unconfirmed,results[0].UnknownCommit);
+        }
+    }
+
+    [Fact]
+    public void CrossTabNotesUseTheExistingVisitLeaseAndActualBothWriterEntries()
+    {
+        var offer=AppResourceSource.ReadSource("EstimateView.CrossTabNotes.cs");
+        var fifo=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        var materials=AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        Assert.Contains("ArmAcceptedCostVisits(tab,\"materials\",Stable)",offer);
+        Assert.Contains("materialCursor.IsSameCompletedCheckpoint(burst.Cursor)",offer);
+        Assert.Contains("id==offer.First.Id",offer);
+        Assert.Contains("admission.Offer.Native.CanPrecede(target)",offer);
+        Assert.Contains("OwnCellReceipt(burst,first)",offer);
+        Assert.Contains("noteHandoff:noteArrival",fifo);Assert.Contains("noteHandoff:noteArrival,noteTargetOwner:Owns",materials);
+        Assert.Contains("burst.CrossNotesJoined=true",fifo);
     }
 
 }

@@ -133,13 +133,46 @@ public sealed class ScopedSectionDeletionTests
         Assert.False(SqlSectionCreateCommand.SameSections(basis,basis with { DeletionDependents=[stage,dop with { Locked=false }] }));
         foreach(var (native,field,value) in new (object?[],int,object?)[]{
             (Stage(),1,999L),(Stage(),2,"main"),(Stage(),3,null),(Stage(),4,91L),
-            (Stage(),5,42L),(Stage(),6,99L),(Stage(),7,1),(Stage(),8,null),(Stage(),9,"1"),
+            (Stage(),5,42L),(Stage(),6,99L),(Stage(),7,null),(Stage(),8,null),(Stage(),9,"1"),
             (Dop(),2,"kp"),(Dop(),5,99L),(Dop(),6,42L),(Dop(),10,null),(Dop(),11,"")})
         {
             native[field]=value;
             Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,owner));
         }
         Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(Dop(),owner with { AgreementId=null }));
+    }
+
+    [Fact]
+    public void ReadOnlyRetainedDopUsesExactNullableLegalAndCompanyIdentity()
+    {
+        var mapped=LegalMain with {CompanyId=null};
+        var native=Dop(locked:true);native[4]=null;
+        Assert.Equal(new SqlSectionCreateCommand.DeletionDependent(61,false,true),NativeDependent(native,mapped));
+        native[3]=null;native[11]=null;
+        var unmapped=mapped with {AgreementId=null,AgreementVersion=null};
+        Assert.Equal(new SqlSectionCreateCommand.DeletionDependent(61,false,true),NativeDependent(native,unmapped));
+        Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,mapped));
+        native[4]=0L;
+        Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,unmapped));
+        native[4]=null;native[5]=77L;
+        Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,unmapped));
+        var scope=SqlSectionOrderOriginal.RetainedUnmappedDopIdentitySql;
+        Assert.Contains("b.agreement_id IS NULL",scope);
+        Assert.Contains("b.company_id=c.company_id OR (b.company_id IS NULL AND c.company_id IS NULL)",scope);
+        Assert.Contains("d.stage_of=c.id",scope); // still independent DS, not a nested-stage writer
+        Assert.DoesNotContain("b.agreement_id IS NULL",SqlSectionOrderOriginal.OwnedIdentitySql);
+    }
+
+    [Fact]
+    public void ComputedRestIsOnlyAReadOnlyUnsignedRetainedStage()
+    {
+        var native=Stage();native[7]=true;
+        var peer=NativeDependent(native,LegalMain);
+        Assert.Equal(new SqlSectionCreateCommand.DeletionDependent(51,true,false,ComputedRest:true),peer);
+        native[8]=true;
+        Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,LegalMain));
+        native=Dop();native[7]=true;
+        Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,LegalMain));
     }
 
     private static SqlLinkedFinancialGraph.Snapshot RetainedGraph()
@@ -214,6 +247,33 @@ public sealed class ScopedSectionDeletionTests
         Assert.Null(Command.ProjectSectionDeletionGraph(new(42,empty),42,new HashSet<long>{7},new HashSet<long>()));
     }
 
+    [Theory]
+    [InlineData("sum",0d,7.25d,false,true)]
+    [InlineData("pos",0d,7.25d,false,true)]
+    [InlineData("percent",0d,7.25d,false,true)]
+    [InlineData("systems",0d,0d,false,true)]
+    [InlineData("systems",0d,7.25d,false,false)]
+    [InlineData("sum",1d,0d,false,false)]
+    [InlineData("sum",1d,0d,true,true)]
+    public void ComputedRestDeletionCannotChangeTheSourceAllocation(string mode,double qty,double smr,bool outside,bool allowed)
+    {
+        var cells=RetainedGraph().Cells.Where(p=>p.Key.Entity is not (SqlWriteEntity.Act or SqlWriteEntity.ActLine)).ToDictionary();
+        cells[new(SqlWriteEntity.Contract,51,"locked")]=SqlWriteValue.From(false);
+        cells[new(SqlWriteEntity.Contract,51,"stage_rest")]=SqlWriteValue.From(true);
+        cells[new(SqlWriteEntity.Contract,42,"smr_mode")]=SqlWriteValue.From(mode);
+        cells[new(SqlWriteEntity.Position,100,"qty")]=SqlWriteValue.From(qty);
+        cells[new(SqlWriteEntity.Position,100,"out_of_kp")]=SqlWriteValue.From(outside);
+        cells[new(SqlWriteEntity.System,7,"smr_amount")]=SqlWriteValue.From(smr);
+        var expected=Command.ProjectSectionDeletionGraph(new(42,cells),42,new HashSet<long>{7},new HashSet<long>{100});
+        Assert.Equal(allowed,expected is not null);
+        if(expected is not null)
+        {
+            Assert.All(cells.Where(p=>p.Key.Id is 51 or 90 or 200),p=>Assert.Equal(p.Value,expected.Cells[p.Key]));
+            cells[new(SqlWriteEntity.Position,200,"stage_src")]=SqlWriteValue.From(100L);
+            Assert.Null(Command.ProjectSectionDeletionGraph(new(42,cells),42,new HashSet<long>{7},new HashSet<long>{100}));
+        }
+    }
+
     [Fact]
     public void PermanentDeletionSharesNativeClosureAndChecksSemanticEdgesOnBothSidesOfTypedReceipt()
     {
@@ -253,7 +313,11 @@ public sealed class ScopedSectionDeletionTests
         Assert.Contains("SqlLinkedFinancialGraph.Digest(graph)",peers);
         Assert.Contains("SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive",peers);
         var retained=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerWorkspace.ContractLockCommand.cs");
-        Assert.Contains("Read(conn,tx,id,parent.ProtocolEpoch,token,includeContent:true,retainReadLocks:true)",retained);
+        Assert.Contains("Read(conn,tx,id,parent.ProtocolEpoch,token,includeContent:true,retainReadLocks:true,retainedComputedRest:computedRest)",retained);
+        Assert.Contains("if(retainedComputedRest && (!includeContent || !retainReadLocks))",retained);
+        Assert.Contains("c.stage_rest=1 AND c.locked=0 AND o.archived=0",retained);
+        Assert.Contains("computedRest:peer.ComputedRest",peers);
+        Assert.Contains("WHERE a.contract_id=c.id)",retained);
         Assert.Contains("return RetainedContentDigest(state)",retained);
         var shared=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerSectionActions.cs");
         Assert.Contains("try { DeleteSectionClosure(conn,tx,contractId,chosen,removed); }",shared);

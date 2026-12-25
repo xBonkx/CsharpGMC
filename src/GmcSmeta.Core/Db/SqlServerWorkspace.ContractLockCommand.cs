@@ -131,9 +131,11 @@ public static partial class SqlServerWorkspace
                 mainId, epoch, locked:true, token, allowNumberedMain), id, objectId, agreementId, companyId, mainId);
 
         internal static string ReadRetainedDopContent(SqlConnection conn,SqlTransaction tx,long id,long objectId,
-            long agreementId,long companyId,long mainId,Guid epoch,bool locked,CancellationToken token) =>
+            long? agreementId,long? companyId,long mainId,Guid epoch,bool locked,CancellationToken token,
+            bool sectionDeletionLegacy=false) =>
             RetainedLegalContentDigest(ReadRetainedLegalContent(conn,tx,id,objectId,agreementId,companyId,
-                mainId,epoch,locked,token,allowNumberedMain:true),id,objectId,agreementId,companyId,mainId,"dop",locked);
+                mainId,epoch,locked,token,allowNumberedMain:true,sectionDeletionLegacy:sectionDeletionLegacy),
+                id,objectId,agreementId,companyId,mainId,"dop",locked,sectionDeletionLegacy);
 
         internal static string ReadRetainedMainContent(SqlConnection conn, SqlTransaction tx,
             long id, long objectId, long agreementId, long companyId, Guid epoch, bool locked,
@@ -142,12 +144,13 @@ public static partial class SqlServerWorkspace
                 null, epoch, locked, token), id, objectId, agreementId, companyId, locked);
 
         private static Original ReadRetainedLegalContent(SqlConnection conn, SqlTransaction tx,
-            long id, long objectId, long agreementId, long companyId, long? mainId, Guid epoch, bool locked,
-            CancellationToken token,bool allowNumberedMain=false)
+            long id, long objectId, long? agreementId, long? companyId, long? mainId, Guid epoch, bool locked,
+            CancellationToken token,bool allowNumberedMain=false,bool sectionDeletionLegacy=false)
         {
             var kind=mainId.HasValue?"dop":"main";
-            var sql=mainId.HasValue ? (allowNumberedMain ? SqlSectionOrderOriginal.RetainedDopIdentitySql :
-                SqlSectionOrderOriginal.RetainedSignedDopIdentitySql) : SqlSectionOrderOriginal.RetainedMainIdentitySql;
+            var sql=mainId.HasValue ? (sectionDeletionLegacy && agreementId is null ? SqlSectionOrderOriginal.RetainedUnmappedDopIdentitySql :
+                allowNumberedMain ? SqlSectionOrderOriginal.RetainedDopIdentitySql : SqlSectionOrderOriginal.RetainedSignedDopIdentitySql)
+                : SqlSectionOrderOriginal.RetainedMainIdentitySql;
             using (var identity = new SqlCommand(sql, conn, tx))
             {
                 identity.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
@@ -171,11 +174,12 @@ public static partial class SqlServerWorkspace
             long agreementId,long companyId,bool locked) =>
             RetainedLegalContentDigest(state,id,objectId,agreementId,companyId,null,"main",locked);
 
-        private static string RetainedLegalContentDigest(Original state,long id,long objectId,long agreementId,
-            long companyId,long? mainId,string kind,bool locked)
+        private static string RetainedLegalContentDigest(Original state,long id,long objectId,long? agreementId,
+            long? companyId,long? mainId,string kind,bool locked,bool sectionDeletionLegacy=false)
         {
             var owner = state.Identity;
-            if (state.Epoch == Guid.Empty || id <= 0 || objectId <= 0 || agreementId <= 0 || companyId <= 0 || mainId is <=0 ||
+            if (state.Epoch == Guid.Empty || id <= 0 || objectId <= 0 || agreementId is <=0 || companyId is <=0 || mainId is <=0 ||
+                (!sectionDeletionLegacy || kind!="dop" || mainId is null) && (agreementId is null || companyId is null) ||
                 state.ContractId != id || owner.ObjectId != objectId || owner.AgreementId != agreementId ||
                 owner.CompanyId != companyId || owner.BaseId != mainId || owner.StageOf.HasValue ||
                 owner.Kind != kind || state.Locked != locked || locked && (state.LockedAt is null ||
@@ -188,9 +192,10 @@ public static partial class SqlServerWorkspace
         // signature or stage writer. Use the same native content reader and
         // signature evidence as a retained legal MAIN/DS.
         internal static string ReadRetainedStageContent(SqlConnection conn,SqlTransaction tx,long id,
-            SqlSectionIdentity parent,bool locked,CancellationToken token)
+            SqlSectionIdentity parent,bool locked,CancellationToken token,bool computedRest=false)
         {
-            var state=Read(conn,tx,id,parent.ProtocolEpoch,token,includeContent:true,retainReadLocks:true);
+            if(computedRest && locked)throw new SqlWriteDependencyException("Расчётный остаток не является подписываемым документом.");
+            var state=Read(conn,tx,id,parent.ProtocolEpoch,token,includeContent:true,retainReadLocks:true,retainedComputedRest:computedRest);
             var owner=state.Identity;
             if(state.Epoch==Guid.Empty || id<=0 || parent.ContractId<=0 ||
                 state.ContractId!=id || owner.Kind!="kp" || owner.StageOf!=parent.ContractId || owner.BaseId is not null ||
@@ -219,8 +224,9 @@ public static partial class SqlServerWorkspace
         }
 
         private static Original Read(SqlConnection conn, SqlTransaction tx, long id, Guid epoch,
-            CancellationToken token, bool includeContent, bool retainReadLocks = false)
+            CancellationToken token, bool includeContent, bool retainReadLocks = false,bool retainedComputedRest=false)
         {
+            if(retainedComputedRest && (!includeContent || !retainReadLocks))throw new ArgumentException("Read-only computed rest content required.");
             // Scoped writes hold the canonical document lifecycle fences.
             // A PK update lock pins the selected header; never acquire a
             // database-wide or legacy revision lock to protect this graph.
@@ -248,7 +254,9 @@ public static partial class SqlServerWorkspace
                 " AND DATALENGTH(t.[key])=DATALENGTH(c.form) AND CONVERT(varbinary(64),t.[key])=CONVERT(varbinary(64),c.form)" +
                 (includeContent ? " LEFT JOIN dbo.contracts b" + shared + " ON b.id=c.base_contract_id" +
                     " LEFT JOIN dbo.contracts pdoc" + shared + " ON pdoc.id=c.stage_of" : "") +
-                " WHERE c.id=@id AND c.stage_rest=0 AND o.archived=0" +
+                (retainedComputedRest ? " WHERE c.id=@id AND c.stage_rest=1 AND c.locked=0 AND o.archived=0" +
+                    " AND NOT EXISTS(SELECT 1 FROM dbo.acts a"+shared+" WHERE a.contract_id=c.id)"
+                    : " WHERE c.id=@id AND c.stage_rest=0 AND o.archived=0") +
                 " AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))" +
                 " AND NOT EXISTS(SELECT 1 FROM dbo.meta m" + shared +
                 " WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND m.[value] IS NOT NULL)" +

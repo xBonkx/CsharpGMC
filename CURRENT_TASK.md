@@ -4,6 +4,8 @@
 
 **АКТУАЛЬНО 25.12.2026 12:19: максимально быстро закрыть все S-01 пункты через целые открытые подпункты; №01 приоритет, остальные независимые открытые задачи снова назначаются. Push → новая группа без пауз.**
 
+25.12.2026 19:44 — [A1581–A1586](docs/S1_ACCEPT_A1000.md#s01-accept-a1581): 50→50 открытых подпунктов, 14→14 основных. Exact read-only formula family, company catalog merge, warm note handoff, pending Summary first, retained DS/rest deletion, mixed generated receipt selected financial readback partial. Production +486/−67, tests +402/−27; App.Checks 0 errors; Core 533/538 (5 reproduced baseline source), all new runtime passed. WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.
+
 25.12.2026 19:28 — [A1575–A1580](docs/S1_ACCEPT_A1000.md#s01-accept-a1575): 50→50 открытых подпунктов, 14→14 основных. Exact existing supplier/fact Summary, Materials/Summary generated and role ACK, linked aggregate and changed-position readback, prepared price→qty partial. Production +817/−179, tests +440/−13; App.Checks 0 errors; Core 669/683 (14 reproduced baseline source), all new runtime passed. WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.
 
 25.12.2026 19:09 — [A1569–A1574](docs/S1_ACCEPT_A1000.md#s01-accept-a1569): 51→50 открытых подпунктов, 14→14 основных. Whole old safe 12.6.4 replacement; actual grouped Summary editor/destination, shared current-parent linked stage native preview, letter range prep and diagnostic-only exact raw opening partial. Production +1098/−86, tests +533/−5; App.Checks and RuntimeSetup 0 errors, Core 667/676 (9 reproduced baseline source), all new runtime passed. WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.

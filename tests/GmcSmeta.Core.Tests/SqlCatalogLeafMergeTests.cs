@@ -30,6 +30,9 @@ public sealed class SqlCatalogLeafMergeTests
         Assert.False((original with { Owner=original.Owner with { Locked=true } }).Eligible(10));
         Assert.False((original with { Owner=original.Owner with { StageOf=42 } }).Eligible(10));
         Assert.False((original with { Owner=original.Owner with { CompanyId=5 } }).Eligible(10));
+        Assert.True((original with { Owner=original.Owner with { CompanyId=5 } }).Eligible(10,allowCompany:true));
+        Assert.False((original with { Owner=original.Owner with { CompanyId=0 } }).Eligible(10,allowCompany:true));
+        Assert.False((original with { Owner=original.Owner with { CompanyId=5,StageOf=40 } }).Eligible(10,allowCompany:true));
         Assert.False((original with { Row=original.Row with { Parent=41 } }).Eligible(10));
         Assert.False((original with { Row=original.Row with { StageSource=42 } }).Eligible(10));
         Assert.False((original with { Row=original.Row with { Formulas=SqlWriteValue.From("{\"qty\":\"1+2\"}") } }).Eligible(10));
@@ -226,7 +229,15 @@ public sealed class SqlCatalogLeafMergeTests
             Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogLeafMergeCommand(source with { Item=source.Item with { Uses=oversized.Length } },
                 new(Target(),oversized,floor),Target().Key,operation,session));
         }
+        // A separate actual company KP is an eligible owner, not a way to
+        // accept a different company on an already reviewed native row.
         packet[^1]=packet[^1] with { Owner=packet[^1].Owner with { CompanyId=5 } };
+        Assert.False(command.MatchesBefore(source.Item,Target(),packet));
+        var companyCommand=new SqlCatalogLeafMergeCommand(source,new(Target(),packet,floor),Target().Key,operation,session);
+        Assert.Equal(scopes.Requests.Count,companyCommand.PrepareScope(companyCommand.Intent).Requests.Count);
+        Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,packet[^1].Owner.ContractId,"company_id"),SqlWriteValue.From(5L)),companyCommand.Intent.Expectations);
+        Assert.False(SqlCatalogLeafMergeCommand.EligiblePacket(packet,10,packet.Length)); // delete still refuses
+        packet[^1]=packet[^1] with { Owner=packet[^1].Owner with { CompanyId=0 } };
         Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogLeafMergeCommand(source,new(Target(),packet,floor),
             Target().Key,operation,session));
     }
@@ -329,25 +340,31 @@ public sealed class SqlCatalogLeafMergeTests
     }
 
     [Theory]
-    [InlineData(1,1,false,0,0)]
-    [InlineData(1,1,true,6000,4000)]
-    [InlineData(26,26,false,0,0)]
-    [InlineData(51,1,false,6000,4000)]
-    [InlineData(1,51,false,6000,4000)]
-    [InlineData(25,26,true,6000,4000)]
-    [InlineData(0,1,false,0,0)]
-    [InlineData(0,52,false,0,0)]
-    [InlineData(0,52,false,10000,0)]
-    [InlineData(0,52,false,0,10000)]
-    [InlineData(0,52,true,4097,5903)]
+    [InlineData(1,1,false,0,0,false)]
+    [InlineData(1,1,true,6000,4000,false)]
+    [InlineData(26,26,false,0,0,false)]
+    [InlineData(51,1,false,6000,4000,false)]
+    [InlineData(1,51,false,6000,4000,false)]
+    [InlineData(25,26,true,6000,4000,false)]
+    [InlineData(0,1,false,0,0,false)]
+    [InlineData(0,52,false,0,0,false)]
+    [InlineData(0,52,false,10000,0,false)]
+    [InlineData(0,52,false,0,10000,false)]
+    [InlineData(0,52,true,4097,5903,false)]
+    [InlineData(1,1,false,0,0,true)]
+    [InlineData(25,26,true,0,0,true)]
+    [InlineData(26,26,false,4097,5903,true)]
+    [InlineData(0,52,false,0,0,true)]
+    [InlineData(0,52,false,0,10000,true)]
     public void UsedTargetRetainsAllNativeLeavesInTheSameOrdinaryScopeBudget(
-        int sourceCount,int retainedCount,bool differentOwner,int sourceHistoryCount,int targetHistoryCount)
+        int sourceCount,int retainedCount,bool differentOwner,int sourceHistoryCount,int targetHistoryCount,bool company)
     {
         var first=Leaf();
+        if(company)first=first with { Owner=first.Owner with { CompanyId=5 } };
         var moving=Enumerable.Range(1,sourceCount).Select(i=>first with {
             Row=first.Row with { Id=100+i*2,System=100+i*2 }
         }).ToArray();
-        var owner=differentOwner?first.Owner with { ContractId=55,ObjectId=56 }:first.Owner;
+        var owner=differentOwner?first.Owner with { ContractId=55,ObjectId=56,CompanyId=company?null:first.Owner.CompanyId }:first.Owner;
         var retained=Enumerable.Range(1,retainedCount).Select(i=>first with {
             Owner=owner,DocumentName=differentOwner?"Другое КП":first.DocumentName,ObjectName=differentOwner?"Другой объект":first.ObjectName,
             Row=first.Row with { Id=100+i*2-1,System=100+i*2-1,Catalog=SqlWriteValue.From(20L),
@@ -363,7 +380,16 @@ public sealed class SqlCatalogLeafMergeTests
         var review=new SqlCatalogLeafMergeCommand.Review(b.Item,moving,floor,links.History) {
             RetainedLeaves=retained,MergedLinks=links.MergedLinks };
         var command=new SqlCatalogLeafMergeCommand(basis,review,b.Item.Key,operation,session);
-        Assert.True(SqlCatalogLeafMergeCommand.EligiblePair(moving,a.Item.Id,sourceCount,retained,b.Item.Id,retainedCount));
+        Assert.True(SqlCatalogLeafMergeCommand.EligiblePair(moving,a.Item.Id,sourceCount,retained,b.Item.Id,retainedCount,allowCompany:company));
+        if(company)
+        {
+            Assert.False(SqlCatalogLeafMergeCommand.EligiblePair(moving,a.Item.Id,sourceCount,retained,b.Item.Id,retainedCount));
+            foreach(var nativeOwner in SqlCatalogLeafMergeCommand.Owners(moving.Concat(retained).ToArray()))
+                Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,nativeOwner.ContractId,"company_id"),
+                    SqlWriteValue.From(nativeOwner.CompanyId)),command.Intent.Expectations);
+            foreach(var actual in moving.Concat(retained))
+                Assert.True(actual.Eligible(actual.Row.Catalog.Value as long?,allowCompany:true));
+        }
         var scopes=command.PrepareScope(command.Intent).Requests;
         Assert.Equal(9+19*(sourceCount+retainedCount)+(sourceCount>0&&differentOwner?5:0),scopes.Count);
         Assert.InRange(scopes.Count,1,SqlWriteScopeLocks.MaxDomainRequests);
@@ -400,7 +426,10 @@ public sealed class SqlCatalogLeafMergeTests
             review with { RetainedLeaves=[] },b.Item.Key,operation,session));
         Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogLeafMergeCommand(basis,
             review with { MergedLinks=null },b.Item.Key,operation,session));
-        foreach(var invalid in new[]{retained[0] with { Owner=retained[0].Owner with { CompanyId=5 } },
+        changed[0]=retained[0] with { Owner=retained[0].Owner with { CompanyId=9 } };
+        Assert.False(command.MatchesBefore(a.Item,b.Item,moving,links.History,changed,links.MergedLinks));
+        Assert.False(command.MatchesAfter(expected.Item,moving.Select(leaf=>leaf.Redirected(b.Item.Id)).Concat(changed).OrderBy(leaf=>leaf.Id).ToArray(),mergedHistory));
+        foreach(var invalid in new[]{retained[0] with { Owner=retained[0].Owner with { CompanyId=0 } },
             retained[0] with { Owner=retained[0].Owner with { StageOf=13 } },
             retained[0] with { Owner=retained[0].Owner with { Locked=true } },
             retained[0] with { Row=retained[0].Row with { Parent=99L } },
@@ -448,16 +477,26 @@ public sealed class SqlCatalogLeafMergeTests
         Assert.Contains("SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,group.Key,token)",source);
         var owner=File.ReadAllText(Path.Combine(db,"SqlSectionOrderCommand.cs"));
         Assert.Contains("renameAndOrder ? RenameOrderIdentitySql : OwnedIdentitySql",owner);
-        Assert.Contains("RequireIndependentExchangeRows(conn,tx,owner,positions,standalone:true",source);
+        Assert.Contains("RequireIndependentExchangeRows(conn,tx,owner,positions,standalone:owner.CompanyId is null",source);
+        Assert.Contains("owner.CompanyId is not null && !allowCompany",source);
+        Assert.Contains("allowCompany:false,detachedIds:detachedIds",source);
+        Assert.Contains("ReadLeaves(conn,tx,source.Item.Id,source.Item.Uses,ranges[1],false,ct,allowCompany:true,b.Id,b.Uses)",source);
+        Assert.Contains("ReadLeaves(conn,tx,a.Id,a.Uses,ranges[1],true,default,allowCompany:true,b.Id,b.Uses)",source);
+        var exchange=File.ReadAllText(Path.Combine(db,"SqlFinancialGraphCommand.CompanyQuantity.cs"));
+        Assert.Contains("owner.CompanyId",exchange);
+        Assert.Contains("c.company_id=@company",exchange);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.stage_of=c.id)",exchange);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.act_lines al{hold} WHERE al.position_id=p.id)",exchange);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id",exchange);
         Assert.Contains("BuildLeadingRangeProof([(\"acts\",\"contract_id\")])",source);
         Assert.Contains("RequireNoActs(conn,tx,byOwner.Select(group=>group.Key).ToArray(),pin,token)",source);
         Assert.Contains("SqlCatalogFillWorkRanges.BindKeys(check,owners)",source);
-        Assert.Contains("RequireIndependentCatalogLeaves(conn,tx,owner,group.Select(row=>row.Row.Id).ToArray(),token)",source);
+        Assert.Contains("RequireIndependentCatalogLeaves(conn,tx,owner,group.Select(row=>row.Row.Id).ToArray(),token,allowCompany)",source);
         Assert.Contains("SqlCatalogRenameCommand.MaxHistoryRows-a.History.Count",source);
         Assert.Contains("if(!SupportsSide(a.Item.Uses+b.Item.Uses)) throw Changed()",source);
         Assert.Contains("if(count>0) ReadRange(catalog,count)",source);
         Assert.Contains("if(retainedCount>0) ReadRange(retainedCatalog,retainedCount)",source);
-        Assert.Contains("ReadLeaves(conn,tx,b.Id,a.Uses+b.Uses,ranges[1],pin,token).Moving",source);
+        Assert.Contains("ReadLeaves(conn,tx,b.Id,a.Uses+b.Uses,ranges[1],pin,token,allowCompany:true).Moving",source);
         Assert.Contains("RequireSourceRemoved(conn,tx,a.Id,ranges,pin)",source);
         Assert.Contains("source.LeafHistoryMergeReady",source);
         Assert.Contains("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlCatalogUnusedMergeCommand.HistoryKind)",source);

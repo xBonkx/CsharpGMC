@@ -398,7 +398,9 @@ internal sealed partial class SqlExcelAppendCommand
                 ExcelExistingDbRow? parent,bool family,int? expectedChildren=null)
             {
                 if (diff is not { Action:ExcelExistingAction.Skip, CanConfirmLegacySource:false,
-                    Existing:{ HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old })return false;
+                    Existing:{ HasSignedAct:false, AreaMember:false } old } ||
+                    old.Formulas is not ("" or "{}") && (!family || diff.Kind!=ExcelExistingChangeKind.Unchanged ||
+                        !ExcelExistingUpdatePlan.RetainedFamilyFormula(old)))return false;
                 // On an exactly identified receiving parent retain the SQL quantity,
                 // even if the original import marker proves a later manual edit or a
                 // changed source quantity. Never infer a baseline if BOTH differ.
