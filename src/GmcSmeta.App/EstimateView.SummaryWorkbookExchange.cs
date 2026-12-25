@@ -96,7 +96,7 @@ public partial class EstimateView
                 },ct);
                 if(!Current())return;
                 var stamp=SqlActSignatureCommand.Digest(new {nonce,settings.DataSource,settings.InitialCatalog,cursor.ProtocolEpoch,
-                    cursor.TrackingStartVersion,cursor.JournalTableObjectId,contract,obj});
+                    cursor.TrackingStartVersion,cursor.JournalTableObjectId,capture.Cursor.Version,contract,obj});
                 async Task Fresh(CancellationToken t)
                 {
                     // The scope proof inside the writer remains mandatory; this check also
@@ -118,6 +118,11 @@ public partial class EstimateView
                     SummaryScopedRoundTripWorkbook.Read(book,capture.Export,stamp,ct)),ct);
                 if(!Current())return;
                 if(file.Edits.Count==0){SetStatus("В книге нет изменений.",false);return;}
+                // Some native amount adapters accept six fractional places and store FLOAT.
+                // Never round a workbook total/derived unit silently before preparing its receipt.
+                if(file.Edits.Any(e=>e.New is decimal n && (n<0 || n>NumberText.MaxNumber ||
+                    decimal.Round(n,6)!=n || (decimal)(double)n!=n)))
+                    throw new InvalidDataException("Число нельзя записать без изменения точности. Вся загрузка отменена.");
                 var ids=file.Edits.Where(e=>e.PositionId.HasValue).Select(e=>e.PositionId!.Value).Distinct().ToArray();
                 var change=new List<SummaryRoundTripPlan.Change>(file.Edits.Count);
                 var actual=capture.Export.Summary.Rows.ToDictionary(r=>r.Id);
