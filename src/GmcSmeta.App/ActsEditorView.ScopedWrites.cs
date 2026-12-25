@@ -559,7 +559,8 @@ public partial class ActsEditorView
     private void ApplyScopedInputAccess()
     {
         if(_scopedReadNonce is null) return;
-        var admitted=_scopedEditable && _actCells is null && _scopedPending is null && ScopedReadCursor is not null;
+        var admitted=_scopedEditable && _actCells is null && _scopedPending is null && ScopedReadCursor is { } cursor &&
+            (_scopedActLaunchCursor is null || cursor.IsCompletedContinuationOf(_scopedActLaunchCursor));
         var available=admitted && !_signed;
         SignedCheck.IsEnabled=admitted && _scopedInputs?.Signature is not null;
         PropsButton.IsEnabled=available && _scopedInputs?.Properties is not null;

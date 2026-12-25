@@ -71,6 +71,69 @@ public sealed class SqlRootPositionInsertProjectionTests
         Assert.Throws<InvalidDataException>(()=>add.ConfirmBlankInsertForContinuation(owner,Confirm(add,SqlWriteGeneratedIds.Encode(next.Intent,nonce,[73])),after));
     }
 
+    [Fact]
+    public void FirstSectionUsesOnlyTheExactNativeEmptyOwnerFromItsDisplayedRead()
+    {
+        const int contract=41;
+        var owner=new SqlSectionIdentity(contract,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var zero=SqlWriteValue.From(0d);
+        var empty=new SqlRootPositionInsertCommand.Original(owner,0,"","Estimate",zero,zero,zero,
+            RequiresProtectedIdentity:true);
+        var document=new EstimateDocument(contract,"","","","","",22,false,false,"",0,0,[],[],
+            new(contract,"kp","",22,0,0,0,0,0,0))
+        {
+            NativeSectionOrders=new Dictionary<int,int?>(),
+            NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>()
+        };
+        SqlRootPositionInsertCommand.Original? Match(EstimateDocument shown,SqlRootPositionInsertCommand.Original? candidate) =>
+            SqlRootPositionInsertCommand.MatchDisplayedFirstSection(shown,owner,candidate);
+        Assert.Same(empty,Match(document,empty));
+        Assert.Null(Match(document,null)); // visible emptiness cannot create a native original
+        Assert.Null(Match(document,empty with {RequiresProtectedIdentity=false}));
+        Assert.Null(Match(document,empty with {Identity=owner with {ProtocolEpoch=Guid.NewGuid()}}));
+        Assert.Null(Match(document,empty with {Identity=owner with {ObjectId=9}}));
+        Assert.Null(Match(document,empty with {SystemId=17}));
+        Assert.Null(Match(document,empty with {ParentSystemId=17}));
+        Assert.Null(Match(document,empty with {Members=[new(51,null,0,null,false)]}));
+        Assert.Null(Match(document with {ContractId=42},empty));
+        Assert.Null(Match(document with {Locked=true},empty));
+        Assert.Null(Match(document with {Systems=1},empty));
+        Assert.Null(Match(document with {Positions=1},empty));
+        Assert.Null(Match(document with {NativePositionOrders=null},empty));
+        Assert.Null(Match(document with {NativeSectionOrders=null},empty));
+        Assert.Null(Match(document with {NativeSectionOrders=new Dictionary<int,int?>{{17,0}}},empty));
+    }
+
+    [Fact]
+    public void OnlyTheFirstOwnedReadReusesTheSlotProbeAndEmptyInsertionRange()
+    {
+        var root=AppResourceSource.AppDirectory();
+        string Core(string name)=>File.ReadAllText(Path.Combine(root,"..","GmcSmeta.Core","Db",name));
+        var app=File.ReadAllText(Path.Combine(root,"EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("requiredDisplayed is null && string.IsNullOrEmpty(publishedRevision)",app);
+        Assert.Contains("pending is null && !hasCellReadbacks && stageReadbacks.Length==0 && sparse is null",app);
+        Assert.Contains("OpeningSlotProof.Capture(conn,tx,ct)",app);
+        Assert.Contains("insertOwner,openingSlot,out firstSectionOriginal",app);
+        Assert.Contains("if (!capturedFirstInsertionRead && enabled.Contains",app);
+        Assert.Contains("ReadDisplayedFirstSection(conn, tx, document, emptyOwner, ct)",app);
+        var membership=Core("SqlRootPositionInsertCommand.Membership.cs");
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,tx);",membership);
+        Assert.Contains("new(tx,SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token))",membership);
+        Assert.Contains("ReferenceEquals(transaction,tx) && ReferenceEquals(tx.Connection,conn)",membership);
+        Assert.Contains("tx.IsolationLevel==System.Data.IsolationLevel.Snapshot ? Installed : null",membership);
+        Assert.Contains("ReadSections(conn,tx,document.ContractId,null,false,token,out var empty,openingSlot)",membership);
+        Assert.Contains("MatchDisplayedFirstSection(document,expectedEmptyOwner,empty)",membership);
+        var insert=Core("SqlRootPositionInsertCommand.cs");
+        Assert.Contains("var knownSlot=system is null ? openingSlot?.In(conn,tx) : null;",insert);
+        Assert.Contains("knownSlot.HasValue ? \"\" : SqlWriteGeneratedIds.FixtureColumnProbeSql",insert);
+        Assert.Contains("SqlSectionOrderOriginal.OwnedIdentitySql",insert); // independent stricter owner remains
+        Assert.Contains("SELECT name,smr_amount,transport_amount,pnr_amount FROM dbo.contracts",insert);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.contracts child WHERE child.stage_of=@id OR child.base_contract_id=@id)",insert);
+        Assert.Contains("ReadSections(conn,tx,contract,system,expectEmpty,token,out _)",insert); // native write/inverse
+        Assert.Contains("ReadSections(conn,tx,contract,null,false,token,out var empty)",insert); // fresh empty writes
+        Assert.Contains("SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0))",insert);
+    }
+
     [Theory]
     [InlineData(true, false, null, null)]
     [InlineData(false, false, null, 53L)]

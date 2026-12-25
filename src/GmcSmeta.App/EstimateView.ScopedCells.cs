@@ -265,7 +265,8 @@ public partial class EstimateView
         // Match every accepted adapter/receipt by its target, then freeze them
         // in submission order alongside the unchanged displayed parent cells.
         if (OrdinaryEstimateMoneyOwner && _doc.ObjectId > 0 && ReferenceEquals(burst.ParentTotalsCells,cells) &&
-            TotalsFifoReadback(burst) is { } expense && expense.Before.ObjectId == _doc.ObjectId)
+            TotalsFifoReadback(burst) is { } expense && expense.Before.ObjectId == _doc.ObjectId &&
+            expense.Before.LegalOwner?.CompanyId == _doc.CompanyId)
         {
             var fifo = new (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[burst.Accepted.Count];
             var terminal = new Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();

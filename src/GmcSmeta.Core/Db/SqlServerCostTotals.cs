@@ -121,8 +121,9 @@ public static class SqlServerCostTotals
         // authorize a mixed root writer, but may keep its exact client basis.
         internal SqlFinancialArticleSnapshot? RetainedHeader { get; init; }
         internal SqlFinancialArticleSnapshot? HeaderBasis => MixedFinancial ?? RetainedHeader;
-        internal bool HasDerivedHeaderBasis(string? nonce) => !HistoryLost && (Original?.SmrMode.Value is "pos" or "systems") &&
+        internal bool HasOwnHeaderBasis(string? nonce) => !HistoryLost &&
             HeaderBasis?.OwnsHeader(nonce,Original,Cursor,Totals,Document)==true;
+        internal bool HasDerivedHeaderBasis(string? nonce) => (Original?.SmrMode.Value is "pos" or "systems") && HasOwnHeaderBasis(nonce);
 
         // This is the native root/supplier capture, not a reconstruction from the seven
         // displayed figures. Require the exact full journal position, even for an unrelated write.
@@ -159,12 +160,14 @@ public static class SqlServerCostTotals
     {
         internal ContractTotals? Document { get; init; }
         internal SqlFinancialArticleSnapshot? DerivedBasis { get; init; }
-        // A single direct article, or the already admitted second input of
-        // the SAME PNR cell. Reviewed() has proved its ordered predecessor
-        // receipt; this does not authorize another article or a longer FIFO.
+        // A company client scalar needs the original exact header in every
+        // mode. Plain derived SMR retains its existing single-article or
+        // second SAME-PNR scope; never authorize another article or longer FIFO.
+        private bool CompanyClient => SqlTotalsArticleCommand.CompanyClientReadback(Before);
         private bool RetainsDerivedHeader((SqlTotalsArticle Article,OwnExpense Step)[] reviewed) =>
-            (reviewed.Length==1 || reviewed is [{Article:SqlTotalsArticle.PnrAmount},{Article:SqlTotalsArticle.PnrAmount}]) &&
-            (Before.SmrMode.Value is "pos" or "systems") &&
+            (CompanyClient ? reviewed.Length==1 :
+                (reviewed.Length==1 || reviewed is [{Article:SqlTotalsArticle.PnrAmount},{Article:SqlTotalsArticle.PnrAmount}]) &&
+                Before.SmrMode.Value is ("pos" or "systems")) &&
             DerivedBasis?.OwnsHeader(Command.FixtureNonce,Before,Published,Data,Document)==true;
 
         private bool Supports(SqlTotalsArticle article) => SqlTotalsArticlePolicy.IsOwnReadbackArticle(article) &&
@@ -183,10 +186,10 @@ public static class SqlServerCostTotals
         internal int ReceiptCount => 1 + Tail.Length;
 
         private SqlTotalsArticle? Article =>
-            DirectReceipt && Result.Receipt!.Changes is [var delta] && Command.IsIndependentArticle(delta.Target.Field) &&
+            DirectReceipt && Result.Receipt!.Changes is [var delta] && Command.CanReadOwnArticle(delta.Target.Field) &&
             SqlTotalsArticlePolicy.TryFind(delta.Target.Field, out var a) && Supports(a) &&
             delta.Target == Before.Target(a) && (delta.Before.Equals(Before.Value(a)) || Command.RequiresParentSeriesProof) &&
-            Command.MatchesReadbackOwner(Before) && Before.Locked.Value is false ? a : null;
+            Command.MatchesOwnReadbackOwner(Before) && Before.Locked.Value is false ? a : null;
 
         private bool SharesPublication(OwnExpense next) =>
             ReferenceEquals(Data, next.Data) && ReferenceEquals(Before, next.Before) && ReferenceEquals(Published, next.Published) &&
@@ -207,7 +210,7 @@ public static class SqlServerCostTotals
                 Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
                 parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
                 Reviewed() is not { } steps) return false;
-            if (!SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) && !RetainsDerivedHeader(steps)) return false;
+            if ((CompanyClient || !SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode)) && !RetainsDerivedHeader(steps)) return false;
             if ((parent.SmrMode is "pos" or "systems") && (Data.SmrEditable ||
                 steps.Any(s=>s.Article is SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent) ||
                 parent.Statistics.Materials!=client.Materials || parent.Statistics.Smr!=client.Smr)) return false;
@@ -242,6 +245,9 @@ public static class SqlServerCostTotals
         // not an arbitrary number of successful acknowledgements.
         private (SqlTotalsArticle Article, OwnExpense Step)[]? Reviewed()
         {
+            // Company admission currently proves an independent client scalar.
+            // Its other legal/compound and multi-receipt routes retain full readback.
+            if(CompanyClient && ReceiptCount!=1) return null;
             var last = new Dictionary<SqlTotalsArticle,int>();
             var operations = new HashSet<Guid>();
             var result = new (SqlTotalsArticle, OwnExpense)[ReceiptCount];
@@ -274,6 +280,7 @@ public static class SqlServerCostTotals
                 return null;
             var step = new OwnExpense(publication.Totals,native,publication.Cursor,publication.EnabledKinds,command,result,session)
                 { Document = publication.Document, DerivedBasis=publication.HeaderBasis };
+            if(step.CompanyClient && !publication.HasOwnHeaderBasis(command.FixtureNonce)) return null;
             return prefix is null ? (!command.RequiresParentSeriesProof && step.Article is not null ? step : null) : prefix.PairWith(step);
         }
 
@@ -289,7 +296,7 @@ public static class SqlServerCostTotals
             if (checkpoint.HistoryLost || !checkpoint.EnabledKinds.SetEquals(Kinds) ||
                 !checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
                 checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor, checkpoint.Cursor) ||
-                Reviewed() is not { } steps) return null;
+                Reviewed() is not { } steps || CompanyClient && !RetainsDerivedHeader(steps)) return null;
             return page.ProvesCellWrites(Published, steps.Select(s => s.Step.Result.Receipt!).ToArray(),
                 articles: steps.Select(s => s.Article).ToArray(), exactFifo:RetainsDerivedHeader(steps)) ? SqlTotalsArticlePolicy.Column(steps[0].Article) : null;
         }
@@ -301,13 +308,15 @@ public static class SqlServerCostTotals
                 ProvenField(checkpoint) is not { } field) return null;
             var fresh = readNative();
             if (Project(field, fresh, out var header, out var percent,out var rebased) is not { } totals) return null;
+            var retained=rebased is null ? null : DerivedBasis!.RetainOwnHeader(fresh,checkpoint.Cursor,rebased,totals);
+            if(CompanyClient && retained is null) return null;
             var parent = basis?.Document;
             // A direct SMR sum changes the work statistic too, never a position
             // or its stored work price. SourceCheck reads the new totals on demand.
             return new(totals, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false)
             {
-                Document = header,
-                RetainedHeader=rebased is null ? null : DerivedBasis!.RetainOwnHeader(fresh,checkpoint.Cursor,rebased,totals),
+                Document = header, MinimumValidVersion=checkpoint.MinimumValidVersion,
+                RetainedHeader=retained,
                 Parent = parent is null || header is null ? null :
                     ReferenceEquals(header, Document) ? parent : parent with { Totals = header, SmrPercent = percent ?? parent.SmrPercent,
                         Statistics = parent.Statistics.Smr == header.Smr ? parent.Statistics : parent.Statistics with { Smr = header.Smr } }
@@ -327,7 +336,8 @@ public static class SqlServerCostTotals
             rebased=null;
             if (Article is not { } selected || SqlTotalsArticlePolicy.Column(selected) != field || Data.Locked ||
                 !Before.SameIdentity(fresh) || !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode) ||
-                Reviewed() is not { } steps || steps.GroupBy(s => s.Article).Select(g => g.Last()).Any(s =>
+                Reviewed() is not { } steps || CompanyClient && (!Command.MatchesOwnReadbackOwner(fresh) || !RetainsDerivedHeader(steps)) ||
+                steps.GroupBy(s => s.Article).Select(g => g.Last()).Any(s =>
                     !s.Step.Command.MatchesIndependentArticle(s.Step.Result.Receipt!, fresh))) return null;
             var fields = steps.Select(s => s.Article).ToHashSet();
             if (SqlTotalsArticlePolicy.Articles.Any(a => !fields.Contains(a) && !Before.Value(a).Equals(fresh.Value(a))))
@@ -418,7 +428,7 @@ public static class SqlServerCostTotals
         try
         {
             return expense.ProjectPublication(checkpoint,
-                () => SqlTotalsArticleOriginal.Read(conn, tx, contract, ct, schema32Fixture: true), basis);
+                () => SqlTotalsArticleOriginal.Read(conn, tx, contract, ct, schema32Fixture: true, stageGroup: expense.Before.ExtendedOwner), basis);
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException) { return null; }
     }
@@ -519,8 +529,11 @@ public static class SqlServerCostTotals
             Opening = checkpoint.HistoryLost || metadata.Locked ? null :
                 new(nonce, summary, rules, suppliers) { Amounts = openingAmounts }
         };
-        return prepared is not { Exact: true } || capture.Client?.Basis is not { } basis ? result :
-            result with { MixedFinancial = SqlFinancialArticleSnapshot.FromOpening(result, prepared, basis, nonce, ct) };
+        if(prepared is not {Exact:true} || capture.Client?.Basis is not { } basis) return result;
+        // Header-only legal evidence cannot authorize the plain mixed root lane.
+        if(result.Original is {} original && SqlTotalsArticleCommand.CompanyClientReadback(original))
+            return result with { RetainedHeader=SqlFinancialArticleSnapshot.FromOpening(result,prepared,basis,nonce,ct,companyHeaderOnly:true) };
+        return result with { MixedFinancial = SqlFinancialArticleSnapshot.FromOpening(result, prepared, basis, nonce, ct) };
     }
 
     // The calling mixed FIFO verifier has proved the exact root and article receipts (including their

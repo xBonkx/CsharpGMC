@@ -1172,3 +1172,10 @@
 - 13.7.1/2/10.7.3 KS unknown recovery · [№A1477](S1_ACCEPT_A1000.md#s01-accept-a1477)
 - 14.8.1 collapsed stage order exact family · [№A1478](S1_ACCEPT_A1000.md#s01-accept-a1478)
 - 04.5.2 reviewed native direct family import · [№A1479](S1_ACCEPT_A1000.md#s01-accept-a1479)
+
+- 13.4.1 direct client amount proof · [№A1480](S1_ACCEPT_A1000.md#s01-accept-a1480)
+- 15.5.1/2 exact raw member/group sequential basis · [№A1481](S1_ACCEPT_A1000.md#s01-accept-a1481)
+- 13.3.1/2 shared actual procurement ACK · [№A1482](S1_ACCEPT_A1000.md#s01-accept-a1482)
+- 10.7.3 actual embedded KS return · [№A1483](S1_ACCEPT_A1000.md#s01-accept-a1483)
+- 14.4.2 native section/subsection clipboard · [№A1484](S1_ACCEPT_A1000.md#s01-accept-a1484)
+- 16.4.3.1 duplicate first KP SQL removed · [№A1485](S1_ACCEPT_A1000.md#s01-accept-a1485)

@@ -521,6 +521,34 @@ public partial class ActsEditorView
             }
             return true;
         }
+        // The parent tab may observe a newer compatible checkpoint on return.
+        // A mandatory read retains the same receipt and owner, and can adopt
+        // only that read floor. A normal/cross-owner reload still fails closed.
+        bool AdoptRequiredLaunchAdvance()
+        {
+            if (ReferenceEquals(launchCursor,_scopedActLaunchCursor)) return false;
+            if (!requiredReadback || scopedNonce is null || _scopedActLaunchCursor is not {IsPartial:false} live ||
+                launchCursor is not null && !live.IsCompletedContinuationOf(launchCursor))
+                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
+            launchCursor=live;
+            return true;
+        }
+        bool CoversLaunch(ActLoadSnapshot snapshot) => launchCursor is null ||
+            snapshot.ScopedCursor?.IsCompletedContinuationOf(launchCursor)==true;
+        bool RetryAdvancedWorkspaceFloor(ActLoadSnapshot snapshot)
+        {
+            if (!AdoptRequiredLaunchAdvance() || CoversLaunch(snapshot)) return false;
+            prefetched=null;
+            // A synchronous binding callback may already have exposed its
+            // cursor. Revoke admission and carry only that completed observation.
+            if (ScopedReadCursor is { } current)
+            {
+                ownerCursor = observedCursor = publishedCursor = current;
+                ScopedReadCursor = null;
+                _scopedInputs=null;
+            }
+            return true;
+        }
         ScopedReadCursor = null;
         _scopedInputs = null;
         _scopedCreationEnabled=false;
@@ -548,9 +576,24 @@ public partial class ActsEditorView
                         return null;
                     attachment = _exportAttachmentGeneration;
                 }
+                if (requiredReadback)
+                {
+                    AdoptRequiredLaunchAdvance();
+                    if (prefetched is not null && !CoversLaunch(prefetched)) prefetched=null;
+                }
                 try
                 {
-                    loaded = prefetched ?? (scopedNonce is null
+                    // The ordinary receipt prefetch is the same complete
+                    // native read. Reuse its reader after a simple attachment
+                    // change only if its exact owner and both captured cursor
+                    // floors cover the original readback obligations.
+                    var ordinaryReadback=confirmedReadback is { Pending.OrdinaryHistoryReadback:true } own &&
+                        own.Pending.ActId==requested && linked is null && publishedCursor is not null &&
+                        own.Pending.Cursor.IsCompletedContinuationOf(publishedCursor) && publishedCursor.IsCompletedContinuationOf(own.Pending.Cursor) &&
+                        (ownerCursor is null || (_scopedActFeedCursor??own.Pending.Cursor).IsCompletedContinuationOf(ownerCursor));
+                    loaded = prefetched ?? (ordinaryReadback
+                        ? await _readActCellSnapshot(confirmedReadback!.Pending,confirmedReadback!,token)
+                        : scopedNonce is null
                         ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                             requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
                         : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
@@ -567,6 +610,7 @@ public partial class ActsEditorView
                     continue;
                 }
                 if (!LogicalLoadCurrent()) return null;
+                if (requiredReadback && RetryAdvancedWorkspaceFloor(loaded)) continue;
                 if (ConfirmedAttachmentCurrent()) break;
             } while (true);
             if (!LoadOwnerCurrent()) return null;
@@ -670,6 +714,7 @@ public partial class ActsEditorView
                 loaded = loaded with { PreparedRows = mounted ?? formatted as ObservableCollection<KsRowVm> ??
                     await Task.Run(() => new ObservableCollection<KsRowVm>(formatted), token) };
                 if (RetryAttachmentOnly()) goto ReadAttached;
+                if (RetryAdvancedWorkspaceFloor(loaded)) goto ReadAttached;
                 if (!LoadOwnerCurrent()) return null;
                 if (!ReferenceEquals(observedCursor, _scopedActFeedCursor) || !ReferenceEquals(launchCursor, _scopedActLaunchCursor))
                     throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
@@ -679,6 +724,7 @@ public partial class ActsEditorView
             _building = true;
             ClearActSheetState();
             if (RetryAttachmentOnly()) goto ReadAttached;
+            if (RetryAdvancedWorkspaceFloor(loaded)) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             _acts = loaded.Acts;
 
@@ -691,6 +737,7 @@ public partial class ActsEditorView
             _exactOverviewActId = null;
             var applied = ApplyActSnapshot(loaded, LoadOwnerCurrent);
             if (RetryAttachmentOnly()) goto ReadAttached;
+            if (RetryAdvancedWorkspaceFloor(loaded)) goto ReadAttached;
             if (!LoadOwnerCurrent() || !applied) return null;
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
@@ -707,6 +754,7 @@ public partial class ActsEditorView
             }
             ApplyScopedInputAccess();
             if (RetryAttachmentOnly()) goto ReadAttached;
+            if (RetryAdvancedWorkspaceFloor(loaded)) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
@@ -714,9 +762,11 @@ public partial class ActsEditorView
             var keptOpeningView = CompleteOpeningActRows(generation, _sheet, ScopedReadCursor, _rows, loaded.Revision);
             EndActLoadingPresentation();
             if (RetryAttachmentOnly()) goto ReadAttached;
+            if (RetryAdvancedWorkspaceFloor(loaded)) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             if (!keptOpeningView) RestoreActViewport(generation);
             if (RetryAttachmentOnly()) goto ReadAttached;
+            if (RetryAdvancedWorkspaceFloor(loaded)) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             publishedTargetsMatch = loaded.ConfirmedTargetsMatch;
             if (historyReadback is not null && ReferenceEquals(_scopedHistoryReadback, historyReadback))

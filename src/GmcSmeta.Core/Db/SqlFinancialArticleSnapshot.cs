@@ -98,11 +98,13 @@ public sealed class SqlFinancialArticleSnapshot
     // The full native header/rows/terms were already read for this one cold Totals
     // publication. Reject unsupported provenance or precision; do not capture again.
     internal static SqlFinancialArticleSnapshot? FromOpening(SqlServerCostTotals.OwnedTotals read,
-        CostSummaryAmounts.Snapshot amounts, DomainTotals.ClientBasis basis, string nonce, CancellationToken token)
+        CostSummaryAmounts.Snapshot amounts, DomainTotals.ClientBasis basis, string nonce, CancellationToken token,
+        bool companyHeaderOnly=false)
     {
         var summary = amounts.Data;
         if (read.Opening is not { } opening || opening.Nonce != nonce || read.HistoryLost || read.Cursor.IsPartial ||
-            read.Original is not { Schema32Fixture:true, LegalOwner:null, StageGroup:false, Locked.Value:false } original ||
+            read.Original is not { Schema32Fixture:true, StageGroup:false, Locked.Value:false } original ||
+            (companyHeaderOnly ? !SqlTotalsArticleCommand.CompanyClientReadback(original) : original.LegalOwner is not null) ||
             read.Document is not { Kind:"kp" } document || original.ContractId != document.Id ||
             original.ProtocolEpoch != read.Cursor.ProtocolEpoch || !original.Form.MatchesNative(document.Form) ||
             !ReferenceEquals(document,basis.Document) || !ReferenceEquals(document,summary.DocumentTotals) ||
@@ -120,7 +122,7 @@ public sealed class SqlFinancialArticleSnapshot
         }
         var view = SqlNoteFeedView.ForFinancialRows(original.ContractId,summary.Rows.Select(r=>r.Id),procurements,true);
         if (!basis.MatchesRoots(view.FinancialRows!) || !basis.MatchesDisplayed(summary.Rows)) return null;
-        return new(original,view,read.Cursor,amounts,read.Totals,basis,nonce,opening);
+        return new(original,view,read.Cursor,amounts,read.Totals,basis,nonce,companyHeaderOnly?null:opening);
     }
 
     internal SqlFinancialArticleRefresh? ReadMixedRootWindow(SqlConnection conn, SqlTransaction tx,

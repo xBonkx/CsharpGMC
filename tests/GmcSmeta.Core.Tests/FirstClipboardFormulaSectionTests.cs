@@ -1239,6 +1239,87 @@ public sealed class FirstClipboardFormulaSectionTests
     }
 
     [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void SelectedSectionAndSubsectionUseExactEmittedFamiliesAndResolvedLegacyPicks(bool partial,bool newCatalog)
+    {
+        // Numbered references are editor picks, not persistent source IDs.
+        var resolved=EstimateCellFormula.ResolveInput("=[1]*2",new Dictionary<int,decimal>{[1]=3m},stage:false).Input!;
+        Assert.Equal("=(3)*2",resolved);
+        var pickMap=System.Text.Json.JsonSerializer.Serialize(new {qty=resolved});
+        var header=Header(7);
+        var root=Position(18,7,Map);
+        EstimateRow Child(EstimateRow parent,int id,int sort)=>new EstimateRow(RowKind.Position,2,sort,id,true,"",
+            "Хомут","шт",3,0,0,0.3m,false,""){ParentPositionId=parent.Id,SystemId=parent.SystemId,Formulas=ChildQtyAndPlan};
+        var child=Child(root,19,2);
+        var subsection=Header(8) with {SortKey=3,ParentSystemId=7};
+        var subRoot=Position(20,8,pickMap) with {SortKey=4};
+        var otherHeader=Header(9) with {SortKey=5};
+        var otherRoot=Position(21,9,Map) with {SortKey=6};
+        var otherChild=Child(otherRoot,22,7);
+        var positions=new[]{root,child,subRoot,otherRoot,otherChild};
+        var source=Document(false) with {ContractId=42,Systems=3,Positions=positions.Length,
+            Rows=[header,root,child,subsection,subRoot,otherHeader,otherRoot,otherChild],
+            PositionsInOrder=new EstimateReader.OpeningPositions([..positions],true,
+                new(ReferenceEqualityComparer.Instance){{root,(0,1)},{subRoot,(2,0)},{otherRoot,(3,1)}}),
+            NativeSectionOrders=new Dictionary<int,int?>{[7]=0,[8]=1,[9]=2},
+            NativeSectionSources=new Dictionary<int,long?>{[7]=null,[8]=null,[9]=null},
+            NativePositionOrders=positions.ToDictionary(r=>r.Id,r=>(r.SystemId,r.ParentPositionId,(int?)r.SortKey,(long?)null,(bool?)false))};
+        var emitted=new List<EstimateRow>();
+        var selected=EstimateClipboardProjection.Build(source.Rows,r=>r,r=>ReferenceEquals(r,header),emitted.Add);
+        Assert.Single(selected); Assert.Same(root,Assert.Single(emitted)); // legacy does not recursively copy subsection headers
+        Assert.True(EstimateClipboardProjection.MatchesSelectedSections(source,[header],emitted));
+        emitted.Clear();
+        selected=EstimateClipboardProjection.Build(source.Rows,r=>r,r=>ReferenceEquals(r,header) || ReferenceEquals(r,subsection) ||
+            ReferenceEquals(r,child) || partial && ReferenceEquals(r,otherChild),emitted.Add);
+        Assert.Equal(partial?new[]{18,20,22}:new[]{18,20},emitted.Select(r=>r.Id));
+        Assert.True(EstimateClipboardProjection.MatchesSelectedSections(source,[header,subsection],emitted));
+        Assert.False(EstimateClipboardProjection.MatchesSelectedSections(source,[header,subsection],emitted.Skip(1).ToArray()));
+        Assert.False(EstimateClipboardProjection.MatchesSelectedSections(source,[header,subsection],emitted.Reverse<EstimateRow>().ToArray()));
+        Assert.False(EstimateClipboardProjection.MatchesSelectedSections(source,[header with {},subsection],emitted));
+        var linked=source.NativeSectionSources!.ToDictionary(); linked[8]=90;
+        Assert.False(EstimateClipboardProjection.MatchesSelectedSections(source with {NativeSectionSources=linked},[header,subsection],emitted));
+        var full=emitted.Take(2).Select((r,i)=>Assert.IsType<Command.FirstFormulaOriginal>(Command.FirstFormulaOriginal.Capture(
+            Nonce,Source,r.Id,r.SystemId,selected[i],Cells(),source,r,bindPlainFamily:true)).Verify(Nonce,Target,bindPlainFamily:true)).ToList();
+        if(partial)
+        {
+            var proof=Command.FirstFormulaOriginal.CapturePartial(Nonce,Source,source,[(otherChild,selected[2])]);
+            full.Add(Assert.IsType<Command.FirstFormulaOriginal>(proof![selected[2]]).Verify(Nonce,Target,bindPlainFamily:true));
+        }
+        long[] existingCatalog=partial?[71,90,71,90]:[71,90,71];
+        long[] actualCatalog=existingCatalog.Select(id=>id==90 && newCatalog?99: id).ToArray();
+        var chosenCatalog=existingCatalog.Select(id=>id==90 && newCatalog?0:id).ToArray();
+        var command=newCatalog ? Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,full,chosenCatalog,Guid.NewGuid(),Session) :
+            Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,full,chosenCatalog,Guid.NewGuid(),Session);
+        var evidence=command.Intent.Expectations.Where(e=>e.Target.Field.StartsWith("clipboard_",StringComparison.Ordinal)).ToDictionary(e=>e.Target.Field,e=>e.Expected);
+        Assert.True(evidence["clipboard_formulas_2"].MatchesNative(pickMap));
+        Assert.True(evidence["clipboard_parent_ordinal_1"].MatchesNative(0));
+        if(partial)
+        {
+            Assert.False(evidence.ContainsKey("clipboard_parent_ordinal_3"));
+            Assert.True(evidence["clipboard_partial_parent_3"].MatchesNative(21));
+        }
+        var ids=new Command.FirstSectionIds(47,partial?[91L,92,93,94]:[91L,92,93],newCatalog?actualCatalog:null);
+        SqlWriteExecutionResult Ack(Command c,Command.FirstSectionIds wire)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=c.EncodeFirstSectionIdentity(c.Intent,wire)});
+        var undo=command.CreateUndo(Session,Ack(command,ids),Guid.NewGuid(),ids);
+        Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var redo=undo.CreateRedo(Session,Ack(undo,ids),Guid.NewGuid());
+        Assert.True(redo.CreatesFirstSection);
+        Assert.Contains(redo.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_2" && e.Expected.MatchesNative(pickMap));
+        var dynamicMap="""{"qty":"=[1]*2"}""";
+        Assert.False(SqlSystemCopyCommand.CopyFormulaValuesMatch(dynamicMap,true,6d,0.3d,3d,4d));
+        Assert.False(SqlSystemCopyCommand.CopyFormulaValuesMatch("""{"qty":"=@18*2"}""",true,6d,0.3d,3d,4d));
+        var ui=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.Contains("BuildClipboardFromSelection(emitted.Add)",ui);
+        Assert.Contains("EstimateClipboardProjection.MatchesSelectedSections",ui);
+        Assert.Contains("if(headerCopy && formulas?.Count!=picked.Count) familyShape=EstimateClipboardProjection.FamilyShape.Unproven;",ui);
+    }
+
+    [Theory]
     [InlineData("""{"qty":"=A1+1"}""")]
     [InlineData("""{"price":"=0.1+0.1"}""")]
     [InlineData("""{"purchase_price":"=3/0"}""")]

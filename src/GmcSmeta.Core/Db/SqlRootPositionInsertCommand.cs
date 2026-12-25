@@ -160,13 +160,18 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     }
 
     private static IReadOnlyDictionary<long,Original> ReadSections(SqlConnection conn,SqlTransaction tx,
-        long contract,long? system,bool expectEmpty,CancellationToken token,out Original? emptyContract)
+        long contract,long? system,bool expectEmpty,CancellationToken token,out Original? emptyContract,
+        OpeningSlotProof? openingSlot=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contract,token);
+        // Only a proved current opening may spare this one metadata SELECT.
+        // Never skip the stricter owned identity, financial header or range.
+        var knownSlot=system is null ? openingSlot?.In(conn,tx) : null;
         // Select the fixed query shape instead of optional-parameter OR predicates.
         var sectionFilter=system is null?"":"AND sy.id=@system";
         var emptyFilter=expectEmpty?"AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id)":"";
-        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql+"\n"+SqlWriteGeneratedIds.FixtureColumnProbeSql+"\n"+$"""
+        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql+"\n"+
+            (knownSlot.HasValue ? "" : SqlWriteGeneratedIds.FixtureColumnProbeSql+"\n")+$"""
             SELECT name,smr_amount,transport_amount,pnr_amount FROM dbo.contracts WHERE id=@id;
             SELECT TOP(@limit) sy.name,sy.id,sy.parent_id
             FROM dbo.systems sy
@@ -185,11 +190,19 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var owner=SqlSectionIdentity.ReadOwned(reader,contract,token);
-        if(!Admitted(owner) || !reader.NextResult() || reader.FieldCount!=1 ||
-            reader.GetFieldType(0)!=typeof(int) || !reader.Read())
+        if(!Admitted(owner) || !reader.NextResult())
             throw new SqlWriteDependencyException("The section is no longer in an independent draft.");
-        var requiresProtectedIdentity=SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0));
-        if(reader.Read() || !reader.NextResult() || !reader.Read())
+        bool requiresProtectedIdentity;
+        if(knownSlot is bool installed) requiresProtectedIdentity=installed;
+        else
+        {
+            if(reader.FieldCount!=1 || reader.GetFieldType(0)!=typeof(int) || !reader.Read())
+                throw new SqlWriteDependencyException("The section is no longer in an independent draft.");
+            requiresProtectedIdentity=SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0));
+            if(reader.Read() || !reader.NextResult())
+                throw new InvalidDataException("Missing exact root owner or protected identity capability.");
+        }
+        if(!reader.Read())
             throw new InvalidDataException("Missing exact root owner or protected identity capability.");
         SqlWriteValue Field(int index)=>SqlWriteValue.From(reader.IsDBNull(index)?null:reader.GetValue(index));
         var contractName=reader.GetString(0);

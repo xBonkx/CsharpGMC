@@ -557,12 +557,14 @@ public partial class EstimateView
     private TotalsInverseInput? CaptureTotalsInverseInput((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,
         SqlWritePreparedCommand inverse)
     {
-        if (!TotalsTransportHistoryPublished(step) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+        if (!TotalsTransportHistoryPublished(step) || !OrdinaryEstimateMoneyOwner ||
             _estimate is not { } parent ||
             _scopedCursor is not {IsPartial:false} floor || _scopedCells is not { } cells ||
             _scopedCellBurst is not null || _totalsPendingDisplay is not null || _scopedConfirmedReadback is not null ||
             _totalsPublishedRead is not { HistoryLost:false,Original:{ } native,Document:not null } read ||
-            (!SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) && !read.HasDerivedHeaderBasis(_scopedReadNonce)) ||
+            native.LegalOwner?.CompanyId!=_doc.CompanyId ||
+            (_doc.CompanyId is not null ? !SqlTotalsArticleCommand.CompanyClientReadback(native) || !read.HasOwnHeaderBasis(_scopedReadNonce) :
+                !SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) && !read.HasDerivedHeaderBasis(_scopedReadNonce)) ||
             !native.SmrMode.MatchesNative(parent.SmrMode) ||
             !ReferenceEquals(read.Original,_scopedTotalsGridOriginal) || !ReferenceEquals(read.Cursor,_totalsPublishedCursor) ||
             !ReferenceEquals(read.Totals,_costTotalsData) || _totalsFeedKinds is not { } kinds || !read.EnabledKinds.SetEquals(kinds) ||
@@ -573,7 +575,7 @@ public partial class EstimateView
             // The inverse must reverse this exact terminal receipt, including the native percentage.
             prior.Target!=next.Target ||
             !prior.After.Equals(next.Expected) || !prior.Before.Equals(next.Desired) || next.Expected.Equals(next.Desired) ||
-            !article.IsIndependentArticle(next.Target.Field) || !article.MatchesReadbackOwner(native) || native.ObjectId!=_doc.ObjectId) return null;
+            !article.CanReadOwnArticle(next.Target.Field) || !article.MatchesOwnReadbackOwner(native) || native.ObjectId!=_doc.ObjectId) return null;
         return new(_totalsFeedVisit,_totalsLoadVersion,parent,cells,floor,read,inverse);
     }
 

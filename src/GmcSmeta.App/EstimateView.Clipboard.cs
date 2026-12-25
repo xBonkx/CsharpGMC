@@ -79,13 +79,13 @@ public partial class EstimateView
 
     /// <summary>Выделенные строки в порядке экрана: верхняя приносит комплектующие,
     /// отдельно выделенная комплектующая берётся сама, выделенный раздел — все его строки.</summary>
-    private List<CopiedRow> BuildClipboardFromSelection()
+    private List<CopiedRow> BuildClipboardFromSelection(Action<EditableEstimateRow>? copiedSource=null)
     {
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         if (!CommandSelectionCurrent(selected))
             return new List<CopiedRow>();
         var members = selected.ToHashSet(ReferenceEqualityComparer.Instance);
-        return EstimateClipboardProjection.Build(_rows, row => row.Source, members.Contains);
+        return EstimateClipboardProjection.Build(_rows, row => row.Source, members.Contains,copiedSource);
     }
 
     // A read-only native snapshot, common to Ctrl+C and live Ctrl+D. No Windows clipboard access.
@@ -105,7 +105,8 @@ public partial class EstimateView
     private async void CopySelectedRows()
     {
         if (_estimate?.Locked != false || _detached || !IsLoaded || !IsEnabled) return;
-        var picked = BuildClipboardFromSelection();
+        var emitted=new List<EditableEstimateRow>();
+        var picked = BuildClipboardFromSelection(emitted.Add);
         if (picked.Count == 0)
         {
             SetStatus("Выделите строки для копирования", true);
@@ -116,10 +117,23 @@ public partial class EstimateView
         var ordinaryRoots=picked.Count==selected.Length && selected.All(root=>
             root is {IsVirtual:false,IsSystem:false,IsAreaSummary:false,IsSub:false,IsGroup:false,IsTypeHeader:false} &&
             root.Source.ParentPositionId is null && !root.Source.OutOfKp) && CommandSelectionCurrent(selected);
+        // A selected system copies its own rows through the very same legacy
+        // projection. It is not a flat ordinary bundle unless every emitted
+        // direct family has the exact selected native section membership.
+        var selectedHeaders=selected.Where(row=>row.IsSystem).ToArray();
+        bool headerCopy=_scopedReadNonce is not null && selectedHeaders.Length!=0;
+        bool RealCopyRow(EditableEstimateRow row)=>!row.IsVirtual && !row.IsAreaSummary &&
+            !row.IsGroup && !row.IsTypeHeader && !row.Source.OutOfKp;
+        bool provedHeaders=headerCopy && _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} &&
+            _estimate is {MoneyFromStages:false} headerDocument && emitted.Count==picked.Count &&
+            selected.All(RealCopyRow) && emitted.All(RealCopyRow) && CommandSelectionCurrent(selected) &&
+            EstimateClipboardProjection.MatchesSelectedSections(headerDocument,selectedHeaders.Select(r=>r.Source).ToArray(),
+                emitted.Select(r=>r.Source).ToArray());
+        if(provedHeaders && emitted.All(root=>!root.IsSystem && root.Source.ParentPositionId is null)) ordinaryRoots=true;
         // The legacy projection can flatten a header or child into a bare
         // row. It does not by itself prove the source tree is complete.
         var familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
-        bool needsNativeProof=SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked);
+        bool needsNativeProof=headerCopy || SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked);
         Dictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? formulas=null;
         if(_scopedReadNonce is { } linkedNonce && _estimate is { } linkedDocument && ordinaryRoots && picked.Count>=2 &&
             _doc is {Kind:"kp",IsStage:true,StageRest:false,IsKpArchived:false} &&
@@ -157,8 +171,7 @@ public partial class EstimateView
         }
         else if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoots)
         {
-            var members=selected.ToHashSet(ReferenceEqualityComparer.Instance);
-            var ordered=_rows.Where(members.Contains).ToArray();
+            var ordered=emitted.ToArray();
             var roots=ordered.Select(r=>r.Id).ToHashSet();
             // The same document order as BuildClipboardFromSelection; the
             // native proof will refuse a missing/foreign or nested child.
@@ -182,17 +195,18 @@ public partial class EstimateView
                     if (capture(ordered[i],picked[i]) is not { } native) continue;
                     (formulas??=new(ReferenceEqualityComparer.Instance)).Add(picked[i],native);
                 }
+            // No fallback to a plain target-only paste when a selected source
+            // header failed to prove even one emitted root or hidden child.
+            if(headerCopy && formulas?.Count!=picked.Count) familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
         }
         else if(_scopedReadNonce is { } nonce && _scopedStructureIdentity is { } sourceOwner &&
-            _estimate is { } partialDocument && picked.Count==selected.Length && selected.Any(r=>r.IsSub) &&
-            selected.All(r=>!r.IsSystem && !r.IsVirtual && !r.IsAreaSummary && !r.IsGroup && !r.IsTypeHeader && !r.Source.OutOfKp) &&
-            CommandSelectionCurrent(selected))
+            _estimate is { } partialDocument && (provedHeaders || picked.Count==selected.Length && selected.All(r=>!r.IsSystem)) &&
+            emitted.Any(r=>r.IsSub) && emitted.All(RealCopyRow) && selected.All(RealCopyRow) && CommandSelectionCurrent(selected))
         {
             // The old clipboard flattens individually selected components.
             // An unselected source parent is not an implicit new parent: retain
             // its exact native proof, then use the existing independent-row paste.
-            var members=selected.ToHashSet(ReferenceEqualityComparer.Instance);
-            var ordered=_rows.Where(members.Contains).ToArray();
+            var ordered=emitted.ToArray();
             if(ordered.Length==picked.Count)
             {
                 var roots=ordered.Select((r,i)=>(r,i)).Where(x=>!x.r.IsSub).ToArray();

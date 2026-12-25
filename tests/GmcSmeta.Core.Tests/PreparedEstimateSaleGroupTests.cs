@@ -18,13 +18,13 @@ public sealed class PreparedEstimateSaleGroupTests
     private SqlSectionIdentity Owner => new(5,2,epoch,"","kp",null,null,null,"",null,null,null,false,true);
     private SqlEstimateIdentityOriginal Snapshot(IEnumerable<Row> roots, SqlSectionIdentity? owner = null) =>
         new(nonce,owner ?? Owner,roots);
-    private SqlScopedNumericCell Cell(long id, SqlPositionNumericField field, double? value, string? formula = null)
+    private SqlScopedNumericCell Cell(long id, SqlPositionNumericField field, double? value, string? formula = null,string form="")
     {
         using var table = new DataTable();
         Type[] schema = [typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
             typeof(string),typeof(string),typeof(string),typeof(string)];
         for (var i = 0; i < schema.Length; i++) table.Columns.Add($"c{i}",schema[i]);
-        table.Rows.Add(epoch,3L,2L,Name(id),"шт",DBNull.Value,"","КП","Раздел","");
+        table.Rows.Add(epoch,3L,2L,Name(id),"шт",DBNull.Value,"","КП","Раздел",form);
         using var reader = table.CreateDataReader(); reader.Read();
         return new(new(reader,5,id,schema32Fixture: true),field,V(value),V(formula));
     }
@@ -59,6 +59,7 @@ public sealed class PreparedEstimateSaleGroupTests
         var snapshot = Snapshot(ids.Append(100L).Select(Root));
         var doc = Document(count,roundRows);
         var cells = ids.ToDictionary(id => (id,"qty"),id => Cell(id,Qty,0.5));
+        foreach(var id in ids)cells[(id,"price")]=Cell(id,Sale,2);
         foreach (var cell in new[] { Cell(100,Qty,0.5),Cell(100,Sale,2),Cell(100,Work,4),Cell(100,SqlPositionNumericField.ManualArea,null) })
             cells[(100,SqlPositionNumericPolicy.Column(cell.Field))] = cell;
         var proof = Assert.IsType<SqlPurchasePriceKeyCommand.PreparedEstimateGroup>(
@@ -113,7 +114,7 @@ public sealed class PreparedEstimateSaleGroupTests
         var snapshot = Snapshot(ids.Append(100L).Select(Root));
         var doc = Document(count,false);
         var cells = ids.ToDictionary(id => (id,"qty"),id => Cell(id,Qty,0.5));
-        foreach (var id in ids) cells[(id,"price")] = Cell(id,Sale,2);
+        foreach (var id in ids) { cells[(id,"price")] = Cell(id,Sale,2); cells[(id,"work_price")]=Cell(id,Work,4); }
         Assert.Null(SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,snapshot,key,doc with { SmrMode = "systems" },count,cells));
         var proof = Assert.IsType<SqlPurchasePriceKeyCommand.PreparedEstimateGroup>(
             SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,snapshot,key,doc,count,cells));
@@ -150,6 +151,117 @@ public sealed class PreparedEstimateSaleGroupTests
         Assert.Null(SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,snapshot,key,doc,count,cells));
     }
 
+    public static IEnumerable<object[]> GroupOrders()=>PartialGroupContractMoneyTests.Terms()
+        .SelectMany(t=>new[]{true,false}.Select(q=>t.Append(q).ToArray()));
+
+    [Theory]
+    [MemberData(nameof(GroupOrders))]
+    public void ReadBackOwnMemberQuantityAndGroupPriceRetainExactCommonMoneyInEitherOrder(string mode,bool roundRows,bool vatTop,bool quantityFirst)
+    {
+        const int count=9, member=1;
+        using var settings=new DataTable();settings.Columns.Add("key");settings.Columns.Add("rules");
+        settings.Rows.Add("kp",System.Text.Json.JsonSerializer.Serialize(new{round_rows=roundRows,vat_top=vatTop}));
+        using var reader=settings.CreateDataReader();var rules=TagRules.Read(reader);
+        var terms=new TotalsContract(5,"kp","kp",22m,mode,19.125m,7.5m,8.5m,9.25m,12.5m);
+        ContractTotals Total(IEnumerable<EstimateRow> physical)=>Totals.CalculateOne(rules,terms,[new(3,7.125m)],
+            physical.Select(r=>new TotalsPosition(3,r.Qty,r.Price,r.WorkPrice!.Value,false,false)).ToArray(),count+1);
+        var document=Document(count,roundRows);
+        var totals=Total(document.PositionsInOrder);
+        document=document with{Form="kp",VatRate=22m,VatTop=vatTop,SmrMode=mode,SmrPercent=terms.SmrPercent,
+            Totals=totals,Statistics=EstimateReader.Statistics(totals),RowRounding=rules.RowRounding("kp")};
+        document=EstimateDeletePreview.Calculate(document,document.Rows,roundRows);
+        var initial=document;
+        var ids=Enumerable.Range(1,count).Select(i=>(long)i).ToArray();
+        var owner=Owner with{Form="kp"};
+        var identity=new SqlEstimateIdentityOriginal(nonce,owner,ids.Append(100L).Select(Root)){EstimateCells=true};
+        var cells=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var id in ids.Append(100L))
+        foreach(var (f,v) in new[]{(Qty,.5d),(Sale,2d),(Work,4d)})cells[(id,SqlPositionNumericPolicy.Column(f))]=Cell(id,f,v,form:"kp");
+        CostMaterialsPosition Material(EstimateRow row)=>new(row.Id,3,null,row.Name,row.Unit,row.Qty,row.Price,null,null,"","","",false);
+        CostSummaryRow Summary(EstimateRow row)=>SqlServerCostSummary.FinalizeRow(
+            SqlServerCostSummary.MapNativeSummaryPosition(row.Id,3,row.Name,row.Unit,(double)row.Qty,(double)row.Price,null,null,null,null,
+                "","","",true,null),roundClientRows:roundRows);
+        var materials=new CostMaterialsData([],document.PositionsInOrder.Select(Material).ToArray(),terms.Transport,null,false);
+        var summary=new CostSummaryData([],document.PositionsInOrder.Select(Summary).ToArray(),[],[],totals.Smr)
+            {DocumentTotals=totals,RoundClientRows=roundRows,RowRounding=document.RowRounding};
+        var receipts=new List<SqlWriteReceipt>();
+        var inverses=new List<SqlPurchasePriceKeyCommand>();
+        EstimateGroups.Group Header()=>EstimateGroups.Prepare(document.Rows).Groups.Single(g=>g.Key==key);
+        void Apply(SqlPurchasePriceKeyCommand command, EstimateDocument? prepared=null)
+        {
+            var ack=Confirm(command.Intent);var receipt=ack.Receipt!;
+            var before=document;
+            EstimateDocument? next=null;
+            Assert.NotNull(SqlServerCostSummary.PreviewMaterialsContract(before,materials,[command.Intent.Changes],default,share:image=>next=image));
+            var image=Assert.IsType<EstimateDocument>(next);
+            Assert.Equal(Total(image.PositionsInOrder),image.Totals);
+            Assert.Equal(image.Totals,SqlServerCostSummary.PreviewContract(before,summary,[command.Intent.Changes],default));
+            if(prepared is not null)Assert.Equal(prepared.Totals,image.Totals);
+            var delta=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(before,image,[command.Intent.Changes],default));
+            materials=Assert.IsType<CostMaterialsData>(delta.Materials(materials,default));
+            summary=Assert.IsType<CostSummaryData>(delta.Summary(summary,default));
+            Assert.Equal(image.Totals,summary.DocumentTotals);
+            // Same physical member and exact raw receipt, not a reconstructed aggregate.
+            if(command.Field==Qty)
+            {
+                var saved=command.AdvanceOwnedLogical(session,ack);
+                var raw=new SqlPurchasePriceOriginal(saved.Identity,saved.Value,V(null),Qty);
+                var equalDisplay=new SqlPurchasePriceOriginal(saved.Identity,V(4d),V(null),Qty);
+                Assert.Null(identity.AfterOwnLiteral(nonce,owner,equalDisplay,receipt));
+                identity=Assert.IsType<SqlEstimateIdentityOriginal>(identity.AfterOwnLiteral(nonce,owner,raw,receipt));
+                cells[(member,"qty")]=saved;
+            }
+            else
+            {
+                // The existing group path requires authoritative terminal readback,
+                // not an advancement based solely on the ACK.
+                Assert.Throws<InvalidOperationException>(()=>command.AdvanceOwnedLogicalCells(session,ack));
+                foreach(var c in receipt.Changes.Where(c=>c.Target.Field=="price"))
+                    cells[(c.Target.Id,"price")]=Cell(c.Target.Id,Sale,(double)c.After.Value!,form:"kp");
+                var actual=cells[(member,"price")];
+                cells[(member,"price")]=Cell(member,Sale,2.01d,form:"kp");
+                Assert.False(command.MatchesOwnedReadback(receipt,cells));
+                cells[(member,"price")]=actual;
+            }
+            Assert.True(command.MatchesOwnedReadback(receipt,cells));
+            Assert.True(command.MatchesOwnedGroupComposition(command.PositionIds));
+            var inverse=command.CreateInverse(session,ack,Guid.NewGuid());
+            Assert.All(inverse.Intent.Changes,c=>Assert.Equal(command.Intent.Changes.Single(x=>x.Target==c.Target).Expected,c.Desired));
+            Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+            receipts.Add(receipt);inverses.Add(inverse);document=image;
+        }
+        void Quantity()=>Apply(SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cells[(member,"qty")],Guid.NewGuid(),session,
+            "4.00000049",requireInEstimate:true,formulaCreationFromEstimateEditor:true));
+        void GroupPrice()
+        {
+            var originals=ids.Select(i=>cells[(i,"price")]).ToArray();
+            var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,originals,Guid.NewGuid(),session,
+                ids.ToDictionary(i=>i,_=>"2.00999951"),Guid.NewGuid(),SqlCostGroupOriginal.FromOwnedEstimate(originals,key),
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+            var header=Header();Assert.Equal(ids,header.PositionIds.Select(i=>(long)i));
+            var stale=cells[(member,"qty")];
+            if(quantityFirst)
+            {
+                cells[(member,"qty")]=Cell(member,Qty,4d,form:"kp");
+                Assert.Null(SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(command,identity,key,document,header.Amount,cells));
+                cells[(member,"qty")]=stale;
+            }
+            var proof=Assert.IsType<SqlPurchasePriceKeyCommand.PreparedEstimateGroup>(
+                SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(command,identity,key,document,header.Amount,cells));
+            Apply(proof.Command,proof.MoneyPreview);
+        }
+        if(quantityFirst){Quantity();GroupPrice();}else{GroupPrice();Quantity();}
+        var final=Header();Assert.Equal(8m,final.Quantity);Assert.Equal(16.12m,final.Amount);
+        Assert.Equal(initial.PositionsInOrder.Last(),document.PositionsInOrder.Last());
+        Assert.Equal(Total(document.PositionsInOrder),document.Totals);
+        var page=new SqlWriteFeedPage(new(epoch,22,1,7),receipts.Select((r,i)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(r,epoch),r.OperationId,session,epoch,r.RequestFingerprint,21+i)));
+        Assert.True(page.ProvesCellWrites(new(epoch,20,1,7),receipts));
+        Assert.False(page.ProvesCellWrites(new(epoch,20,1,7),receipts.Take(1).ToArray()));
+        Assert.Single(inverses.Single(c=>c.Field==Qty).Intent.Changes.Where(c=>c.Target.Field=="qty"));
+        Assert.DoesNotContain(inverses.Single(c=>c.Field==Sale).Intent.Changes,c=>c.Target.Field=="qty");
+    }
+
     [Fact]
     public void TerminalVerificationAndViewportAreTheExistingOwnedPaths()
     {
@@ -179,6 +291,7 @@ public sealed class PreparedEstimateSaleGroupTests
     {
         var group = Group(9); var ids = group.PositionIds.ToArray(); var roots = ids.Select(Root).ToArray();
         var cells = ids.ToDictionary(id => (id,"qty"),id => Cell(id,Qty,0.5));
+        foreach(var id in ids)cells[(id,"price")]=Cell(id,Sale,2);
         var doc = Document(9,false);
         bool Allowed(SqlPurchasePriceKeyCommand command, IEnumerable<Row> members, decimal header = 9, EstimateDocument? view = null) =>
             SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(command,Snapshot(members),key,view ?? doc,header,cells) is not null;
@@ -190,6 +303,9 @@ public sealed class PreparedEstimateSaleGroupTests
         Assert.False(Allowed(group,roots.Append(Root(100) with { Parent = 9 })));
         Assert.False(Allowed(group,roots[..^1].Append(roots[^1] with { Quantity = V(0.50000001) })));
         Assert.False(Allowed(group,roots[..^1].Append(roots[^1] with { Formulas = V("{\"qty\":\"=1/2\"}") })));
+        cells[(9,"price")]=Cell(9,Sale,2.00000001d); // same displayed price, not the command's native original
+        Assert.False(Allowed(group,roots));
+        cells[(9,"price")]=Cell(9,Sale,2d);
         Assert.False(Allowed(Group(9,lastFormula:"\"=2+5\""),roots));
         Assert.False(Allowed(Group(9,lastInput:"2.01"),roots));
         var over = Group(SqlPurchasePriceWriteCommand.MaxPositions+1);

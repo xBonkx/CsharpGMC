@@ -147,6 +147,10 @@ public partial class ContractActsWorkspace
         if (visit != _groupPresentationVersion || EditorGroupHost is null || EmbeddedEditor is null) return;
         var overview = _allActs;
         var content = EditorGroupHost.Content;
+        // Linked KS-2 is normally read-only. Nevertheless an unexpected
+        // write/readback barrier must survive a host hide/unload too, not
+        // just the main radio's defensive pin. Never discard an outcome.
+        if (content is ActsEditorView { HasActTabWriteBarrier:true }) return;
         if (content is not null)
         {
             if (ReferenceEquals(content, _publishedGroupReport))

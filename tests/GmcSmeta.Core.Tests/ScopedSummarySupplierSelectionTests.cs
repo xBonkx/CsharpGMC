@@ -481,6 +481,39 @@ public sealed class ScopedSummarySupplierSelectionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void MaterialSupplierAckMatchesUnchangedNativeCompanionAndEverySelectedRow(bool grouped)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var rows = grouped ? new[] { Original(epoch, 2, null, "shop", name: "Труба"),
+            Original(epoch, 3, 13, "buy", name: "Труба") } : new[] { Original(epoch, 2, null, "shop") };
+        var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce, rows, Guid.NewGuid(), session,
+            new(15, "Новый поставщик", epoch), Guid.NewGuid(), grouped ? [("Труба", "м")] : []);
+        SqlWriteReceipt Receipt(SqlProcurementFieldCommand action) => new(action.Intent, action.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var undo = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, Receipt(command)), Guid.NewGuid());
+        foreach (var action in new[] { command, undo })
+        {
+            var receipt = Receipt(action);
+            var native = receipt.Changes.ToDictionary(change => change.Target, change => change.After);
+            var reads = 0;
+            IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Read() { reads++; return native; }
+            Assert.Same(native, action.MatchOwnedMaterialReceipt(1, nonce, epoch, session, receipt, Read));
+            Assert.Equal(1, reads);
+            var companion = receipt.Changes.First(change => change.Target.Field == "source");
+            native[companion.Target] = SqlWriteValue.From("peer");
+            Assert.Null(action.MatchOwnedMaterialReceipt(1, nonce, epoch, session, receipt, Read));
+            native[companion.Target] = companion.After;
+            var supplier = receipt.Changes.Last(change => change.Target.Field == "supplier_id");
+            native.Remove(supplier.Target);
+            Assert.Null(action.MatchOwnedMaterialReceipt(1, nonce, epoch, session, receipt, Read));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void MixedPriorSuppliersAndSourcesHaveOneExactOwnInverse(bool assign)
     {
         const string nonce = "abcdef0123456789abcdef0123456789";

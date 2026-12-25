@@ -498,6 +498,36 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return actual;
     }
 
+    // The standalone and mixed Materials ACK use the same bounded native reader.
+    // The caller has already confirmed COMMIT; a receipt alone cannot establish
+    // the current procurement owner, membership or terminal NULL/zero value.
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialReceiptValues(
+        SqlConnection connection, SqlTransaction transaction, long contractId, string nonce, Guid epoch,
+        Guid session, SqlWriteReceipt receipt, CancellationToken token)
+    {
+        try
+        {
+            return MatchOwnedMaterialReceipt(contractId, nonce, epoch, session, receipt,
+                () => ReadRequestReceiptValues(connection, transaction, contractId, token));
+        }
+        catch (SqlWriteDependencyException) { return null; }
+    }
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? MatchOwnedMaterialReceipt(
+        long contractId, string nonce, Guid epoch, Guid session, SqlWriteReceipt receipt,
+        Func<IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>> readCurrent)
+    {
+        if ((!materialInvoiceFact && !materialSupplier) || ContractId != contractId || FixtureNonce != nonce ||
+            Intent.ProtocolEpoch != epoch || Intent.ClientSessionId != session || receipt.ClientSessionId != session ||
+            Intent.OperationId != receipt.OperationId || Intent.RequestFingerprint != receipt.RequestFingerprint ||
+            Intent.Changes.Count != receipt.Changes.Count) return null;
+        // Supplier transitions still need the authoritative published regrouping.
+        if (supplierTransition is not null) return null;
+        var current = readCurrent();
+        return current.Count == receipt.Changes.Count && receipt.Changes.All(change =>
+            current.TryGetValue(change.Target, out var value) && change.After.Equals(value)) ? current : null;
+    }
+
     internal SqlCostGroupOriginal.SupplierTransition? MaterialSupplierTransition => supplierTransition;
     internal bool IsOwnedLargeMaterialSupplier => FixtureNonce is not null && materialSupplier &&
         originals.Length > SqlPurchasePriceWriteCommand.MaxPositions;

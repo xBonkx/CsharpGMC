@@ -49,11 +49,44 @@ public static class EstimateClipboardProjection
         return hasChildren ? FamilyShape.Complete : FamilyShape.None;
     }
 
+    // A selected section is a request to copy its own root rows (not a
+    // section DTO or descendants of another subsection). Prove the exact
+    // source publication and all native root IDs before stamping the emitted
+    // families. Individually selected rows elsewhere keep their own proof.
+    internal static bool MatchesSelectedSections(EstimateDocument document,IReadOnlyList<EstimateRow> headers,
+        IReadOnlyList<EstimateRow> emitted)
+    {
+        if(headers.Count==0 || document.NativePositionOrders is not {} native || native.Count!=document.Positions ||
+            document.PositionsInOrder.Count!=document.Positions || document.NativeSectionOrders is not {} orders ||
+            document.NativeSectionSources is not {} sources || orders.Count!=document.Systems || sources.Count!=orders.Count)
+            return false;
+        var sections=new HashSet<int>();
+        bool Published(EstimateRow row)=>row.SortKey>=0 && row.SortKey<document.Rows.Count &&
+            ReferenceEquals(row,document.Rows[row.SortKey]);
+        foreach(var header in headers)
+            if(!header.IsSystem || header.SystemId<=0 || !sections.Add(header.SystemId) || !Published(header) ||
+                !orders.TryGetValue(header.SystemId,out var order) || !order.HasValue ||
+                !sources.TryGetValue(header.SystemId,out var linked) || linked.HasValue) return false;
+        var picked=emitted.Where(row=>sections.Contains(row.SystemId)).ToArray();
+        var actual=picked.Select(row=>row.Id).ToHashSet();
+        if(actual.Count!=picked.Length || picked.Any(row=>row.IsSystem || row.ParentPositionId.HasValue || !Published(row) ||
+            !native.TryGetValue(row.Id,out var n) || n.SystemId!=row.SystemId || n.ParentId.HasValue ||
+            !n.Order.HasValue || n.StageSource.HasValue || n.Outside!=false)) return false;
+        return actual.SetEquals(native.Where(p=>sections.Contains(p.Value.SystemId) && p.Value.ParentId is null).Select(p=>p.Key)) &&
+            picked.Select(row=>row.Id).SequenceEqual(document.PositionsInOrder.Where(row=>sections.Contains(row.SystemId) &&
+                row.ParentPositionId is null).Select(row=>row.Id));
+    }
+
     internal static string ComponentFormulaMap(string formulas) =>
         string.IsNullOrWhiteSpace(formulas) || formulas.Trim()=="{}" ? "" : formulas;
 
     public static List<CopiedRow> Build<T>(IReadOnlyList<T> rows,
-        Func<T, EstimateRow> source, Func<T, bool> selected)
+        Func<T, EstimateRow> source, Func<T, bool> selected) => Build(rows,source,selected,null);
+
+    // The exact same legacy projection can expose its emitted source rows to
+    // Ctrl+C; no second expansion or guessed position IDs in the writer.
+    internal static List<CopiedRow> Build<T>(IReadOnlyList<T> rows,
+        Func<T, EstimateRow> source, Func<T, bool> selected,Action<T>? copiedSource)
     {
         // Only selected section IDs need an index of their top-level rows.
         var sections = new Dictionary<int, List<int>>();
@@ -90,6 +123,7 @@ public static class EstimateClipboardProjection
             }
             result.Add(new CopiedRow(top.Name, top.Unit, top.Qty, top.Price,
                 top.PurchasePrice, top.Note, top.Formulas, children) { WorkPrice = top.WorkPrice });
+            copiedSource?.Invoke(rows[index]);
         }
 
         for (var i = 0; i < rows.Count; i++)
@@ -105,8 +139,11 @@ public static class EstimateClipboardProjection
             if (row.ParentPositionId is int parent)
             {
                 if (!emittedTops.Contains(parent) && selected(rows[i]))
+                {
                     result.Add(new CopiedRow(row.Name, row.Unit, row.Qty,
                         0m, null, row.Note, row.Formulas, null));
+                    copiedSource?.Invoke(rows[i]);
+                }
             }
             else if (selected(rows[i])) EmitTop(i);
         }

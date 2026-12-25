@@ -1,4 +1,6 @@
 
+25.12.2026 · S-01 [A1480–A1485](S1_ACCEPT_A1000.md#s01-accept-a1480): 13.4.1,10.7.3,16.4.3.1 целиком; 82→79 open steps, 16 parents. +342/−68 src, +626/−12 tests; App.Checks 0 errors, 519/528 addressed Core (9 reproduced identical baseline source). 13.3/14.4/15.5 partial, 07.6 blocked. WPF/SQL not run.
+
 25.12.2026 · S-01 [A1474–A1479](S1_ACCEPT_A1000.md#s01-accept-a1474): 10.6.3 целиком; 83→82 open steps, 16 parents. +743/−189 src, +501/−27 tests; App.Checks 0 errors, 492/498 addressed Core (6 reproduced identical baseline source). 04/10/13/14/15 partial. WPF/SQL not run.
 
 25.12.2026 · S-01 [A1468–A1473](S1_ACCEPT_A1000.md#s01-accept-a1468): 15.7.2,10.5.1/2,14.9.2 целиком; 87→83 open steps, 16 parents. +587/−150 src, +529/−44 tests; App.Checks 0 errors, 522/531 addressed Core (9 reproduced identical baseline source). 06/09/10.5.3/13.7 partial. WPF/SQL not run.

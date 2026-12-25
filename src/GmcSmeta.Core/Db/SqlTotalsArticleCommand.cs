@@ -719,6 +719,19 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
 
     internal bool IsIndependentArticle(string field) => original.LegalOwner is null && CanQueueArticle(field);
 
+    // Receipt/readback only. The existing company PNR/transport writer is
+    // already admitted; never turn its legal owner into an independent writer.
+    internal static bool CompanyClientReadback(SqlTotalsArticleOriginal owner) =>
+        CompanyArticle(owner,SqlTotalsArticle.PnrAmount) && !owner.LegalHasActs &&
+        !owner.StageGroupAllocated && !owner.StageHasTarget;
+
+    internal bool CanReadOwnArticle(string field) => IsIndependentArticle(field) ||
+        CompanyClientReadback(original) && CanQueueArticle(field);
+
+    internal bool MatchesOwnReadbackOwner(SqlTotalsArticleOriginal observed) => MatchesReadbackOwner(observed) &&
+        (original.LegalOwner is null || CompanyClientReadback(original) && CompanyClientReadback(observed) &&
+            original.LegalHasActs==observed.LegalHasActs && original.SameStageEditability(observed));
+
     internal bool CanQueueArticle(string field) =>
         FixtureNonce is not null && original is { StageGroup: false, Locked.Value: false } &&
         Intent.AtomicGroupId is null && Intent.Changes is [var change] &&

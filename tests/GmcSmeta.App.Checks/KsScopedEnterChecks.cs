@@ -28,6 +28,7 @@ internal static class KsScopedEnterChecks
         Exercise(false,precision:true);
         Exercise(false,discardDraft:true);
         Exercise(false,unknownPrefix:true);
+        Exercise(false,precision:true,workspaceReturn:true);
         Console.WriteLine("КС-2: 2500 точных строк, независимый ПНР без повторного обхода; Enter A→B при удержанном SQL, C при удержанной сверке; точный общий снимок и чужой постобраз (без БД).");
     }
 
@@ -76,14 +77,38 @@ internal static class KsScopedEnterChecks
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static void Exercise(bool superseded,bool exact=false,bool precision=false,bool discardDraft=false,bool unknownPrefix=false)
+    private static void Exercise(bool superseded,bool exact=false,bool precision=false,bool discardDraft=false,bool unknownPrefix=false,
+        bool workspaceReturn=false)
     {
-        var view=new ActsEditorView(); var win=new Window{Content=view,Width=1250,Height=820,ShowInTaskbar=false};
-        var c=new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7); var day=new DateTime(2026,1,1);
+        // Use the real main-document radios and the existing mounted workspace,
+        // not an independently hidden ActsEditorView when testing tab return.
+        var estimate=new EstimateDocument(2,"Договор","Договор","","","",0m,false,false,"",0,0,[],[],
+            new(2,"main","",0,0,0,0,0,0,0)){SmrMode="sum"};
+        using var shell=workspaceReturn ? new ScopedEnterHarness(estimate,
+            new DocRow(2,1,"main","Договор","Договор","","MAIN","",false,0,0,0,0)
+                {LegalIdentity=new(3,true,"MAIN","",null,"")}) : null;
+        var workspace=workspaceReturn ? new ContractActsWorkspace() : null;
+        var view=workspace?.FindName("EmbeddedEditor") as ActsEditorView ?? new ActsEditorView();
+        var win=shell?.Window ?? new Window{Content=view,Width=1250,Height=820,ShowInTaskbar=false};
+        var c=shell?.Cursor ?? new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7); var day=new DateTime(2026,1,1);
+        var snapshotCursor=c;
+        SemaphoreSlim? parentReadGate=null;
+        AllContractActsWindow? inertTree=null;
+        void WorkspaceField(string name,object? value)=>typeof(ContractActsWorkspace).GetField(name,Fields)!.SetValue(workspace,value);
+        void SelectTab(string name)
+        {
+            var tab=(RadioButton)shell!.Page.FindName(name);
+            tab.IsChecked=true; // production Checked handler / RestorePinnedEditorTab
+            win.UpdateLayout();
+        }
         var scope=new SqlActChargeOriginal.Scope(c.ProtocolEpoch,1,2,3,"v","MAIN","","1",day,day,day,"sum","main",null,"",null,false);
         var head=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(Fields).Single()
             .Invoke([scope,10L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,Array.Empty<SqlWriteValue>(),null,null]);
-        var nonce=Guid.NewGuid().ToString("N"); var session=(Guid)Page.GetField("_scopedSession",Fields)!.GetValue(view)!;
+        var nonce=shell?.Nonce ?? Guid.NewGuid().ToString("N");
+        var connection=workspaceReturn
+            ? $@"Data Source=(localdb)\GmcSqlConcur_{nonce[..8]};Initial Catalog=GmcSmetaPilot_SqlConcur_{nonce[..12]};Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0"
+            : @"Data Source=np:\.\pipe\gmc-enter-no-db-"+nonce+";Initial Catalog=master;Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0";
+        var session=(Guid)Page.GetField("_scopedSession",Fields)!.GetValue(view)!;
         var held=new ConcurrentQueue<(SqlWritePreparedCommand Command,TaskCompletionSource<SqlWriteExecutionResult> Done)>();
         var fifo=new ContractCellSaveQueue(new SqlWriteQueueMode(session,c.ProtocolEpoch,cmd=>
         {
@@ -139,7 +164,7 @@ internal static class KsScopedEnterChecks
         }
         var reader=new Reader(()=>Record(Page.GetNestedType("ActLoadSnapshot",BindingFlags.NonPublic)!,
             ("Acts",new List<SqlServerActs.ActInfo>{after.Act}),("ActId",10L),("Revision",""),("Sheet",after.Sheet),
-            ("Details",after.Details),("SharedExtraIds",new HashSet<long>()),("Rules",new TagRules()),("ScopedCursor",c),
+            ("Details",after.Details),("SharedExtraIds",new HashSet<long>()),("Rules",new TagRules()),("ScopedCursor",snapshotCursor),
             ("ScopedInputs",after.Inputs),("ScopedAgreementId",3L),("ConfirmedTargetsMatch",!superseded),("PreparedRows",after.Rows)));
         var read=Page.GetField("_readActCellSnapshot",Fields)!;
         var args=read.FieldType.GenericTypeArguments;
@@ -151,11 +176,32 @@ internal static class KsScopedEnterChecks
         reconcile.SetValue(view,journalMethod.CreateDelegate(reconcile.FieldType,journal));
         try
         {
-            win.Show();win.Activate();
+            if(workspaceReturn)
+            {
+                // The parent estimate's normal tab refresh is held before SQL
+                // at its existing read semaphore. Fixture-shaped connection
+                // only passes the production owner admission; no DB is opened.
+                var gate=(SemaphoreSlim)shell!.Get("_reloadLock")!;
+                if(!gate.Wait(0)) throw new Exception("КС: parent read gate is not idle.");
+                parentReadGate=gate;
+                shell.Set("_sqlConnectionString",connection);
+                WorkspaceField("_bound",true); WorkspaceField("_ownedKs2Nonce",nonce);
+                WorkspaceField("_ownedKs2LaunchCursor",c); WorkspaceField("_contractId",2);
+                WorkspaceField("_connectionString",connection); WorkspaceField("_title","Договор");
+                inertTree=new AllContractActsWindow(connection,2,"Договор") {CanReadOverview=()=>false};
+                WorkspaceField("_allActs",inertTree); // not mounted; no overview SQL
+                ((Border)shell.Page.FindName("ContractActsPanel")).Child=workspace;
+                SelectTab("ContractActsTab");
+                if(!workspace!.IsVisible || !ReferenceEquals(workspace.ActiveActTabEditor,view))
+                    throw new Exception("КС: actual workspace radio did not open the embedded editor.");
+            }
+            else win.Show();
+            win.Activate();
             Set("_scopedReadNonce",nonce);Set("_scopedEditable",true);Set("_contractId",2);Set("_actId",10L);
             Set("_publishedActId",10L);Set("_scopedActAgreementId",3L);Set("_scopedActFeedCursor",c);
             Set("_scopedHistoryCursor",c);Set("_scopedHistoryActId",10L);Set("_scopedQueue",fifo);
-            Set("_connectionString",@"Data Source=np:\\.\pipe\gmc-enter-no-db-"+nonce+";Initial Catalog=master;Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0");
+            Set("_connectionString",connection);
+            if(workspaceReturn) Set("_scopedActLaunchCursor",c);
             Page.GetProperty("ScopedReadCursor",Fields)!.SetValue(view,c);
             Set("_sheet",start.Sheet);Set("_details",start.Details);Set("_scopedInputs",start.Inputs);
             Set("_acts",new List<SqlServerActs.ActInfo>{start.Act});Set("_rows",start.Rows);grid.ItemsSource=start.Rows;
@@ -193,6 +239,49 @@ internal static class KsScopedEnterChecks
                     throw new Exception("КС: ввод или собственный Undo потерял точный FLOAT.");
                 Ack("position_31_qty");
                 Program.PumpUntil(()=>reader.Calls==1,"КС: сверка точного объёма");
+                if(workspaceReturn)
+                {
+                    var tab=(RadioButton)shell!.Page.FindName("ContractEstimateTab");
+                    SelectTab("ContractEstimateTab");
+                    if(tab.IsChecked!=true || workspace!.IsVisible ||
+                        !((FrameworkElement)shell.Page.FindName("EstimateTablePanel")).IsVisible ||
+                        view.ScopedWriteCompletion?.IsCompleted==true || !held.IsEmpty)
+                        throw new Exception("КС: actual KS→KP radio waited for confirmed native readback.");
+                    reader.Open.SetResult();
+                    Program.PumpUntil(()=>Get("_confirmedActAttachmentWait") is not null,"КС: exact readback parked on its owner");
+                    snapshotCursor=new(c.ProtocolEpoch,c.Version+1,c.TrackingStartVersion,c.JournalTableObjectId);
+                    shell.Set("_scopedCursor",snapshotCursor); shell.Set("_scopedFeedCursor",snapshotCursor);
+                    // A newer but compatible KP floor must not refuse the
+                    // return radio while this same receipt awaits attachment.
+                    SelectTab("ContractActsTab");
+                    if(!workspace.IsVisible || !ReferenceEquals(workspace.ActiveActTabEditor,view) ||
+                        !ReferenceEquals(Get("_scopedActLaunchCursor"),snapshotCursor))
+                        throw new Exception("КС: parent checkpoint forced a return-radio rollback/deadlock.");
+                    Program.PumpUntil(()=>view.ScopedWriteCompletion?.IsCompleted==true,"КС: readback after actual tab return");
+                    if(reader.Calls!=2 || !ReferenceEquals(view.ScopedReadCursor,snapshotCursor) ||
+                        !ReferenceEquals(grid.ItemsSource,after.Rows) || ((IList)Get("_scopedUndo")!).Count!=1 ||
+                        !held.IsEmpty || journal.Calls!=0)
+                        throw new Exception("КС: old snapshot published, own receipt lost, or SQL replayed.");
+
+                    // Linked KS-2 is a separate read-only group presentation.
+                    // A defensive unexpected barrier must pin its host; a
+                    // genuinely read-only presentation can be discarded on hide.
+                    var linked=new ActsEditorView(); var host=(ContentControl)workspace.FindName("EditorGroupHost");
+                    host.Content=linked; host.Visibility=Visibility.Visible; view.Visibility=Visibility.Collapsed;
+                    Page.GetField("_scopedReadNonce",Fields)!.SetValue(linked,nonce);
+                    Page.GetField("_actLoadRequired",Fields)!.SetValue(linked,true);
+                    win.UpdateLayout();
+                    SelectTab("ContractEstimateTab");
+                    if(tab.IsChecked==true || !ReferenceEquals(host.Content,linked))
+                        throw new Exception("КС: detached outcome lost through main radio.");
+                    typeof(ContractActsWorkspace).GetMethod("CloseEditorGroupReport",Fields,null,[typeof(bool)],null)!.Invoke(workspace,[false]);
+                    if(!ReferenceEquals(host.Content,linked)) throw new Exception("КС: host close discarded unexpectedly pending outcome.");
+                    Page.GetField("_actLoadRequired",Fields)!.SetValue(linked,false);
+                    SelectTab("ContractEstimateTab");
+                    if(tab.IsChecked!=true || host.Content is not null)
+                        throw new Exception("КС: settled linked read-only host kept the estimate pinned.");
+                    return;
+                }
                 reader.Open.SetResult();
                 Program.PumpUntil(()=>view.ScopedWriteCompletion?.IsCompleted==true,"КС: завершение точной сверки");
                 if(((IList)Get("_scopedUndo")!).Count!=1) throw new Exception("КС: нет собственного Undo после сверки.");
@@ -318,7 +407,18 @@ internal static class KsScopedEnterChecks
             Set("_scopedReadNonce",null); Set("_actCells",null);
             Page.GetMethod("DetachScopedWriteCloseGuards",Fields)!.Invoke(view,null);
             journal.Result.TrySetResult(new(SqlWriteExecutionState.Unconfirmed));
-            reader.Open.TrySetResult();win.Content=null;win.Close();
+            reader.Open.TrySetResult();
+            if(shell is not null)
+            {
+                shell.Set("_detached",true);
+                ((EstimateRefreshScheduler)shell.Get("_reloadTimer")!).Stop();
+                var reload=shell.Get("_reloadCancellation") as CancellationTokenSource;
+                reload?.Cancel();
+                parentReadGate?.Release();
+                if(reload is not null) Program.PumpUntil(()=>shell.Get("_reloadCancellation") is null,"КС: cancel held parent read before SQL");
+                inertTree?.Dispose();
+            }
+            else { win.Content=null;win.Close(); }
             while(held.TryDequeue(out var h)) h.Done.TrySetResult(new(SqlWriteExecutionState.Rejected));
         }
     }

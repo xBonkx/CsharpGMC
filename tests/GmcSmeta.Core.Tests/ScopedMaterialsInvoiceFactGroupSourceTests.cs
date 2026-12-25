@@ -31,6 +31,55 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("materialGroup, reverse, materialInvoiceFact", command);
     }
 
+    [Theory]
+    [InlineData(0)] // standalone root
+    [InlineData(1)] // component
+    [InlineData(2)] // identical native group with a zero no-op
+    public void MaterialReceiptReadbackReadsOnlyItsExactNativeValues(int mode)
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var original = NativeFact(41, 90, null, epoch, mode == 1 ? 17L : null);
+        var command = mode == 2 ? SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFactGroup(nonce,
+            [original, NativeFact(42, 85, 0d, epoch)], Guid.NewGuid(), session, "0", ("Фланец", "шт"), Guid.NewGuid()) :
+            SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFact(nonce, original, Guid.NewGuid(), session, "0");
+        SqlWriteReceipt Receipt(SqlProcurementFieldCommand action) => new(action.Intent, action.Intent.Changes.Select(change =>
+            new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired)));
+        var undo = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, Receipt(command)), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, Receipt(undo)), Guid.NewGuid());
+        foreach (var action in new[] { command, undo, redo })
+        {
+            var receipt = Receipt(action);
+            var native = receipt.Changes.ToDictionary(change => change.Target, change => change.After);
+            var reads = 0;
+            IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Read() { reads++; return native; }
+            Assert.Null(action.MatchOwnedMaterialReceipt(99, nonce, epoch, session, receipt, Read));
+            Assert.Null(action.MatchOwnedMaterialReceipt(12, "foreign", epoch, session, receipt, Read));
+            Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, Guid.NewGuid(), session, receipt, Read));
+            Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, epoch, Guid.NewGuid(), receipt, Read));
+            Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, epoch, session,
+                Receipt(ReferenceEquals(action, command) ? undo : command), Read));
+            Assert.Equal(0, reads);
+            Assert.Same(native, action.MatchOwnedMaterialReceipt(12, nonce, epoch, session, receipt, Read));
+            Assert.Equal(1, reads);
+            var changed = receipt.Changes.Single(change => change.Target.Id == 90);
+            native[changed.Target] = SqlWriteValue.From(changed.After.Value is null ? 0d : null);
+            Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, epoch, session, receipt, Read));
+            native.Remove(changed.Target);
+            Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, epoch, session, receipt, Read));
+            native[changed.Target] = changed.After;
+            native.Add(new(SqlWriteEntity.Procurement, 999, "cost_price"), changed.After);
+            Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, epoch, session, receipt, Read));
+        }
+        var route = Source("App/EstimateView.ScopedDiscount.cs");
+        Assert.Contains("procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct)", route);
+        Assert.Contains("invoice.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, receipt, ct)", route);
+        var reader = Source("Core/Db/SqlProcurementFieldCommand.cs");
+        Assert.Contains("() => ReadRequestReceiptValues(connection, transaction, contractId, token)", reader);
+        Assert.Contains("if (supplierTransition is not null) return null;", reader);
+    }
+
     [Fact]
     public void AtomicFactGroupRetainsNullZeroAndBothPhysicalTargetsThroughOwnUndo()
     {

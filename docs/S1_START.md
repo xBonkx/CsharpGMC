@@ -147,7 +147,7 @@
 - [ ] 07.3 Оставшиеся MAIN подписанные/особые и nonneutral документы, групповая юридическая операция
 - [ ] 07.4 Восстанавливать связанные этапы из корзины: single stage exact new native root/audit PK and own receipt ready [A1459](S1_ACCEPT_A1000.md#s01-accept-a1459); multi-root deleted group envelope absent.
 - [ ] 07.5 Окончательное удаление остальных защищённых снимков: locked/special/nonneutral/foreign/multi-root, legacy, nonzero sibling/rest/recomputed/opaque/nested/linked, nonempty company этап; точный пустой с организацией готов [№A1336](S1_ACCEPT_A1000.md#s01-accept-a1336)
-- [ ] 07.6 Копировать связанную группу КП целиком: старый CopyContract копирует один документ; нужна явная семантика группы и единый typed map
+- [ ] 07.6 Копировать связанную группу КП целиком: legacy CopyContractInTransaction and section/position copy omit stage_of/stage_no/stage_src/stage_sys_src, current typed receipt one source/target; requires explicit single group policy + bounded contract/section/position mapping and compound own inverse.
 
 **Условия и подтверждения**
 
@@ -202,7 +202,7 @@
 10.6.3 передан [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476): authoritative SetDocument retires pending display loan, exact new owner/cursor and semantic viewport; same prior frame reproject only display options, not changed source.
 - [ ] 10.7.1 Материалы purchase_price A→КП независимая клиентская цена/СМР B и обратный combined owner с exact plan token witness; остальные точные warm ordinary series готовы [№A1360](S1_ACCEPT_A1000.md#s01-accept-a1360)
 - [ ] 10.7.2 Проверить возврат между Сводной и Итогами во время подтверждения: exact ordinary return [A1474](S1_ACCEPT_A1000.md#s01-accept-a1474); company FinancialRoot Summary pinned (PassiveFinancialMode excludes Totals), standalone complex groups/linked Totals lack canonical owner/graph/receipt cross-tab witness.
-- [ ] 10.7.3 Проверить возврат из КС в КП во время сверки: embedded hidden readback recovery route ready and held harness [A1477](S1_ACCEPT_A1000.md#s01-accept-a1477); actual ContractActsWorkspace radio click / detached linked group not fully proved.
+10.7.3 передан [A1483](S1_ACCEPT_A1000.md#s01-accept-a1483): actual ContractActsWorkspace radio embedded editable KS→KP→KS, advanced compatible parent cursor exact same pending owner and read floor; no rebind/replay. Detached linked view intentionally read-only, defensive unexpected write still pinned. WPF live separately.
 - [ ] 10.7.4 Проверить следующий независимый ввод при остальных переходах между вкладками, включая text/identity outside same native owner
 
 **Условия и подтверждения**
@@ -227,11 +227,11 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-12)
 
-- [ ] 13.3.1 Сверять оставшиеся одиночные поля Материалов
-- [ ] 13.3.2 Сверять затронутые группы Материалов
+- [ ] 13.3.1 Сверять оставшиеся одиночные поля Материалов: existing exact native receipt comparison unified standalone/mixed fact and supplier [A1482](S1_ACCEPT_A1000.md#s01-accept-a1482); full projection remains where native maps cannot advance (supplier transition/creation/fact).
+- [ ] 13.3.2 Сверять затронутые группы Материалов: exact own/no-op companion membership and peer drift same common proof [A1482](S1_ACCEPT_A1000.md#s01-accept-a1482); literal group/actual supplier/fact projection still full until native maps advance.
 - [ ] 13.3.3 Сверять оставшиеся поля Сводной
 - [ ] 13.3.4 Сверять состав и суммы изменённых групп Сводной
-- [ ] 13.4.1 Точечно подтвердить клиентские суммы в Итогах
+13.4.1 передан [A1480](S1_ACCEPT_A1000.md#s01-accept-a1480): ordinary and independent company KP direct client PNR/transport all four SMR modes, exact native ClientBasis/header and one own receipt; nonexact/legal/linked/group remains safe full fallback.
 - [ ] 13.4.2 Остальные повторные статьи и non-warm fallback; две ПНР при СМР по позициям/системам готовы [№A1297](S1_ACCEPT_A1000.md#s01-accept-a1297)
 - [ ] 13.4.3 Остальные изменения СМР, multi-article FIFO и non-warm fallback; одиночные ПНР/транспорт/расходы pos/systems готовы
 - [ ] 13.5.1 Подтвердить смешанные пакеты за границами уже проверенных сочетаний
@@ -254,7 +254,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-13)
 
-- [ ] 14.4.2 Вложенные/неподтверждённые семейства, неподдерживаемые ссылки формул; точная обычная внутренняя вставка с отсутствующими ключами, включая КП без формул, готова [№A1292](S1_ACCEPT_A1000.md#s01-accept-a1292)
+- [ ] 14.4.2 Вложенные/неподтверждённые семейства, неподдерживаемые ссылки формул: old selected section/subsection header full emitted physical root/direct families now exact [A1484](S1_ACCEPT_A1000.md#s01-accept-a1484); deeper native model and persisted dynamic @/[n] unsupported in old KP calculation; точная обычная внутренняя вставка с отсутствующими ключами, включая КП без формул, готова [№A1292](S1_ACCEPT_A1000.md#s01-accept-a1292)
 14.5.1 передан [A1451](S1_ACCEPT_A1000.md#s01-accept-a1451): explicit partial clipboard child, native parent/family proof, legacy standalone, own inverse.
 - [ ] 14.5.2 Восстановить связи нескольких уровней вложенности: current legacy/native UI/clipboard supports section/subsection/root/direct child only; deeper native descendants excluded by exact count/tree proof. No safe arbitrary nested reinsert until common tree/reader model supports it.
 - [ ] 14.8.1 Перенос скрытых/свёрнутых/вложенных групп внутри этапа или между его разделами: exact hidden direct children within same stage section ready [A1478](S1_ACCEPT_A1000.md#s01-accept-a1478); cross-section stage mismatch violates native source system and legacy disallows, deeper model unsupported; плоские mixed и полностью раскрытые direct families в одном разделе Материалов готовы [№A1339](S1_ACCEPT_A1000.md#s01-accept-a1339)
@@ -273,8 +273,8 @@
 - [ ] 15.4.4 Сверить скидку между связанными группами (fixed addressed parent already tested; nonfixed stage+parent common visible preview absent)
 - [ ] 15.4.5 Сверить СМР между связанными группами (same missing common stage+parent preview)
 - [ ] 15.4.6 Сверить НДС между связанными группами (same missing common stage+parent preview, no rounding change)
-- [ ] 15.5.1 Передать подтверждённое количество в последующую правку цены одной группы
-- [ ] 15.5.2 Проверить обратный порядок изменения цены и количества
+- [ ] 15.5.1 Передать подтверждённое количество в последующую правку цены одной группы: exact raw group basis and sequential canonical/own receipt after full read ready [A1481](S1_ACCEPT_A1000.md#s01-accept-a1481); same-group ACK adoption before read still denied.
+- [ ] 15.5.2 Проверить обратный порядок изменения цены и количества: exact sequential proof after read [A1481](S1_ACCEPT_A1000.md#s01-accept-a1481); same-group `PurchasePair:null`/independence and preview unchanged cohort prohibit before read.
 - [ ] 15.6 Разобрать ввод плана первым при неполном снимке
 - [ ] 15.7.1 Сверить пересчёт по площади в м²: existing KP native area writer/own inverse exact; Materials component qty area parent admission deliberately blocked, requires shared native identity/projection route.
 15.7.2 передан [A1469](S1_ACCEPT_A1000.md#s01-accept-a1469): supported direct family exact full native parent/siblings, ordering, actual plan/fact and common row finalizer; 16 code checks, area-parent and deeper model separate.
@@ -338,7 +338,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-15-4)
 
-- [ ] 16.4.3.1 Сократить сверку при первом чтении КП
+16.4.3.1 передан [A1485](S1_ACCEPT_A1000.md#s01-accept-a1485): same exact first native Snapshot fixture slot and empty insertion original; nonempty −1 SELECT, empty −5 SELECT/−1 command, independent structural owner/state/financial headers and all write/terminal checks retained.
 - [ ] 16.4.3.2 Сверять смешанные пакеты по подтверждённым изменениям; ordinary company qty 1–128 с общим native row и пакетной квитанцией (384→2 commands receipt review) готова [№A1319](S1_ACCEPT_A1000.md#s01-accept-a1319)
 - [ ] 16.4.4.1 Сверить изменения в системном КП
 - [ ] 16.4.4.2 Сверить изменения в связанном КП

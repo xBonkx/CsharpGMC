@@ -2108,3 +2108,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1479 — №04.5.2 — reviewed direct native family preserve during spec import — CODE READY (узкий набор).** Existing explicit candidate parent review confirms all physical source→native child IDs; complete exact direct family membership, source label/unit and physical parent/section, no ambiguous inference. Existing kept-row native attestation in one append+other ordinary qty receipt/Undo, raw values/manual fields/provenance unchanged; independent new root required, no quantity-only bypass. Disputed child-specific rename/duplicates/linked/procurement/formula family remain.
 
 Общая проверка A1474–A1479: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 492/498, все 6 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Две source-проверки обновлены к фактическому защищённому маршруту и прошли. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1480"></a>
+
+- [ ] **A1480 — №13.4.1 — exact own client sums in Totals — CODE READY.** Ordinary plus independent company KP direct client PNR/transport all four SMR modes, cold native ClientCapture retains read-only RetainedHeader not new admission; own receipt and exact complete own-only event window, native legal owner and nine values, existing canonical ClientBasis and ProjectOwnHeader; own inverse same proof. Nonexact/cold missing raw/linked/staged/group use authoritative full fallback, no duplicate SQL or writer.
+
+<a id="s01-accept-a1481"></a>
+
+- [ ] **A1481 — №15.5.1/2 — exact same-group sequential raw basis after read — CODE READY (узкий набор).** Existing group price command now checks exact current native sale/work raw and logical key. 32 actual combinations of expanded member qty↔group common price, four SMR modes, independent row rounding/VAT/order, shared canonical totals with unrelated rows and exact own Undo. Same-group ACK adoption pre-read remains blocked; no invented group header qty or new queue.
+
+<a id="s01-accept-a1482"></a>
+
+- [ ] **A1482 — №13.3.1/2 — one exact native procurement ACK proof — CODE READY (узкий набор).** Existing standalone and mixed fact/supplier receipt/current-value verifier common, exact command/session/nonce/epoch/contract/target count, native NULL vs zero, no-op companions and peer drift. Supplier transition retains actual regroup and full projection, no new SQL/queue; native material maps advance still incomplete.
+
+<a id="s01-accept-a1483"></a>
+
+- [ ] **A1483 — №10.7.3 — real embedded KS↔KP workspace radio return during readback — CODE READY.** Actual SetContractWorkspace/BindOwnedKs2 launch no longer refuses same active owner required read when compatible parent floor advances; mandatory read consumes latest exact floor, stale result discarded, no rebind/intent replay. Existing actual detached linked display is read-only, defensive unexpected active write still pinned. WPF radio/held reply test added, live separately.
+
+<a id="s01-accept-a1484"></a>
+
+- [ ] **A1484 — №14.4.2 — exact selected section/subsection clipboard source — CODE READY (узкий набор).** Existing EstimateClipboardProjection.Build supplies emitted physical source IDs from exact native selected header and complete root/direct family; no duplicate expansion, hidden children and mixed selected component proven, first section typed review/receipt/Undo reused. Old `[n]` resolved before save; persisted unsupported external @/[n] and deeper native families remain. 07.6 atomic linked group copy requires explicit whole map; no fake sequential copy.
+
+<a id="s01-accept-a1485"></a>
+
+- [ ] **A1485 — №16.4.3.1 — remove duplicate first native KP read — CODE READY.** Exact same connection/transaction read-only Snapshot generated-slot probe reused by insertion section capture; empty exact native zero root/section original retained rather than second identical batch. Nonempty one SELECT less, empty five SELECTs/one command less with prior identity probe (four if absent); independent owner, financial/header/range and write/terminal guards unchanged. No global cache; live latency separate.
+
+Общая проверка A1480–A1485: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 519/528, все 9 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). All new cases pass. Живой WPF/SQL отдельно.

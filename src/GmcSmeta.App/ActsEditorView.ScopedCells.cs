@@ -48,6 +48,7 @@ public partial class ActsEditorView
         b.Sheet.NativeOwner==(act.ContractId,act.Id) && _contractId==act.ContractId && _actId==act.Id &&
         ReferenceEquals(b.Inputs,_scopedInputs) && ReferenceEquals(b.Sheet,_sheet) &&
         ReferenceEquals(b.Observed,_scopedActFeedCursor) && ReferenceEquals(b.Entries[0].Pending.Cursor,ScopedReadCursor) &&
+        (_scopedActLaunchCursor is null || b.Entries[0].Pending.Cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)) &&
         KsReadRevisionPolicy.IsSameGeneration(b.Generation,b.Attachment,_actLoadGeneration,_exportAttachmentGeneration) &&
         ScopedPendingOwnerCurrent(b.Entries[0].Pending) && b.Entries.Count<SqlWriteQueueMode.MaxPendingCommands &&
         b.Entries.All(e=>e.Target!=target);

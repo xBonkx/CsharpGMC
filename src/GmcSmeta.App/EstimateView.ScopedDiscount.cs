@@ -286,8 +286,8 @@ public partial class EstimateView
             {
                 metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx);
                 if (metadata is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false,
-                    BaseContractId: null, CompanyId: null } && metadata.Id == _contractId && metadata.ObjectId == fresh.ObjectId &&
-                    metadata.Title == verifiedParent.Title && metadata.KindTitle == verifiedParent.KindTitle && metadata.KpPhase == verifiedParent.KpPhase)
+                    BaseContractId: null } && metadata.Id == _contractId && metadata.ObjectId == fresh.ObjectId &&
+                    metadata.CompanyId == fresh.LegalOwner?.CompanyId && metadata.Title == verifiedParent.Title && metadata.KindTitle == verifiedParent.KindTitle && metadata.KpPhase == verifiedParent.KpPhase)
                 {
                     document = verifiedParent;
                     sparseCells = sparse.Cells;
@@ -469,7 +469,15 @@ public partial class EstimateView
                     smrOwnerHint: document.SmrMode == "systems"); }
                 catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             Guid? directArticleInverseOperation = null;
-            if (pendingReadback is { HistoryOwnerCurrent:true,Command.Adapter:SqlTotalsArticleCommand { IsDirectOwnInverse:true } directArticle } ownArticle &&
+            if (expenseReadback is {Original:{} companyNative,Evidence:{} companyExpense} &&
+                SqlTotalsArticleCommand.CompanyClientReadback(companyNative) &&
+                confirmedReadback is {HistoryOwnerCurrent:true,TotalsInverse:{} companyInverse} ownCompany &&
+                ReferenceEquals(companyInverse.Command,ownCompany.Command) && ReferenceEquals(companyExpense.Command,ownCompany.Command.Adapter) &&
+                ReferenceEquals(companyInverse.Evidence,companyExpense) && ReferenceEquals(companyExpense.Result.Receipt,ownCompany.Receipt) &&
+                companyExpense.Command.IsDirectOwnInverse && companyExpense.Command.MatchesOwnReadbackOwner(companyNative) &&
+                companyExpense.Command.MatchesIndependentArticle(ownCompany.Receipt,companyNative))
+                directArticleInverseOperation=ownCompany.Receipt.OperationId;
+            else if (pendingReadback is { HistoryOwnerCurrent:true,Command.Adapter:SqlTotalsArticleCommand { IsDirectOwnInverse:true } directArticle } ownArticle &&
                 directArticle.FixtureNonce==nonce && directArticle.Intent.Changes is [var inverseChange] &&
                 SqlTotalsArticlePolicy.TryFindMixedRootArticle(inverseChange.Target.Field,out _) && directArticle.IsIndependentArticle(inverseChange.Target.Field) &&
                 directArticle.Intent.ProtocolEpoch==cursor.ProtocolEpoch && directArticle.Intent.ClientSessionId==literalSession &&
@@ -500,11 +508,20 @@ public partial class EstimateView
             if (historicalSparse is null && structureIdentity is null && (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
+            var firstInsertionRead = requiredDisplayed is null && string.IsNullOrEmpty(publishedRevision) &&
+                pending is null && !hasCellReadbacks && stageReadbacks.Length==0 && sparse is null &&
+                enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
+                structureIdentity is { Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Form:"" } &&
+                document.NativePositionOrders is not null;
+            SqlRootPositionInsertCommand.OpeningSlotProof? openingSlot=null;
+            bool IdentitySlotInstalled() => firstInsertionRead
+                ? (openingSlot=SqlRootPositionInsertCommand.OpeningSlotProof.Capture(conn,tx,ct)).Installed
+                : SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct);
             SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity;
             bool retainedLiteralStructure = false;
             if (historicalSparse is null && identityCells is null && !document.Locked && !metadata.StageRest && !cursor.IsPartial &&
                 (enabled.Contains(SqlSchema32NoteCommand.CommandKind) || enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) &&
-                SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
+                IdentitySlotInstalled())
                 try
                 {
                     var cellOwner = structureIdentity ?? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, _contractId, ct);
@@ -543,17 +560,30 @@ public partial class EstimateView
                         : materialNoteTail.Length!=0 ? materialNoteTail.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray() : null,
                     completeCursor: !cursor.IsPartial) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
+            SqlRootPositionInsertCommand.Original? firstSectionOriginal = null;
+            bool capturedFirstInsertionRead = false;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
-                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
+                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } insertOwner &&
                 document.NativePositionOrders is not null)
             {
                 // Only a proved literal in the same fully published tree can carry section ordinals.
-                try { positionInserts = (retainedLiteralStructure ? sparse?.Structure?.ConfirmInserts(systemCreateOriginal, articles) : null) ??
-                    SqlRootPositionInsertCommand.ReadDisplayedSections(conn, tx, document, ct); }
+                try
+                {
+                    positionInserts = retainedLiteralStructure ? sparse?.Structure?.ConfirmInserts(systemCreateOriginal, articles) : null;
+                    if(positionInserts is null)
+                    {
+                        if(firstInsertionRead)
+                        {
+                            positionInserts=SqlRootPositionInsertCommand.ReadDisplayedSections(conn,tx,document,ct,
+                                insertOwner,openingSlot,out firstSectionOriginal);
+                            capturedFirstInsertionRead=true;
+                        }
+                        else positionInserts=SqlRootPositionInsertCommand.ReadDisplayedSections(conn,tx,document,ct);
+                    }
+                }
                 catch (SqlWriteDependencyException) { /* ineligible insertion sections stay read-only */ }
             }
-            SqlRootPositionInsertCommand.Original? firstSectionOriginal = null;
-            if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) && structureIdentity is { } emptyOwner &&
+            if (!capturedFirstInsertionRead && enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) && structureIdentity is { } emptyOwner &&
                 document.NativePositionOrders is not null)
             {
                 try { firstSectionOriginal = SqlRootPositionInsertCommand.ReadDisplayedFirstSection(conn, tx, document, emptyOwner, ct); }
@@ -586,6 +616,11 @@ public partial class EstimateView
                 ? unit.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
                 ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct)
+                : pendingReadback is { Command.Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: null } procurement } materialAck &&
+                    (procurement.IsMaterialInvoiceFact || procurement.IsMaterialSupplier)
+                ? enabled.Contains(SqlProcurementFieldCommand.FixtureKind)
+                    ? procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct)
+                    : null
                 : pending is null or { Adapter: SqlSectionCreateCommand or SqlAreaBySystemCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                     ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,
                         cursor, pendingReadback?.Receipt.GeneratedIdentity);
@@ -672,12 +707,8 @@ public partial class EstimateView
                 input.Target.Entity==SqlWriteEntity.Procurement && input.Target.Field=="cost_price" && input.Target==terminal.Target &&
                 terminal.Before.Equals(input.Expected) && terminal.After.Equals(input.Desired))
             {
-                try
-                {
-                    if (invoice.ReadRequestReceiptValues(conn,tx,_contractId,ct).TryGetValue(input.Target,out var current) && current.Equals(terminal.After))
-                        invoiceOperation=receipt.OperationId;
-                }
-                catch (SqlWriteDependencyException) { /* journal ACK remains true; this position no longer owns its fact */ }
+                if (invoice.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, receipt, ct) is not null)
+                    invoiceOperation=receipt.OperationId;
             }
             Guid? supplierWorkCostReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } supplierCost } confirmedSupplierCost &&
@@ -1924,8 +1955,16 @@ public partial class EstimateView
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (pending.HistoryOwnerCurrent && pending.Command.Adapter is SqlTotalsArticleCommand { IsDirectOwnInverse:true } directArticle &&
-                SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out _) && directArticle.IsIndependentArticle(change.Target.Field))
-                return loaded.DirectArticleInverseOperation==pending.Command.Intent.OperationId;
+                SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out _))
+            {
+                // The plain inverse still requires its existing dedicated read.
+                // A company inverse may use this exact parent publication, or
+                // its previously admitted canonical full-reader fallback.
+                if(directArticle.IsIndependentArticle(change.Target.Field))
+                    return loaded.DirectArticleInverseOperation==pending.Command.Intent.OperationId;
+                if(directArticle.CanReadOwnArticle(change.Target.Field) &&
+                    loaded.DirectArticleInverseOperation==pending.Command.Intent.OperationId) return true;
+            }
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
             if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&

@@ -175,6 +175,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 var id = ids[i];
                 var root = identity.Rows[id]; var row = rows[id];
                 if (row.SystemId != root.System || row.Name != (root.Name.Value as string) || row.Unit != (root.Unit.Value as string) ||
+                    !cells.TryGetValue((id,column),out var own) || own.Field!=field ||
+                    !command.MatchesAmountDependency(i,own,cells,command.Changes(i).Price.Expected) ||
                     !cells.TryGetValue((id,"qty"),out var q) || !command.MatchesSaleQuantity(i,q,cells) ||
                     q.Value.Value is not double quantity || quantity > (double)NumberText.MaxNumber ||
                     !root.Quantity.Equals(q.Value) || row.Qty != Money.FromDouble(quantity)) return null;

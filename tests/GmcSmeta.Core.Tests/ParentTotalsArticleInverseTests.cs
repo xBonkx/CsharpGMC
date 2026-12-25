@@ -113,7 +113,9 @@ public sealed class ParentTotalsArticleInverseTests
         Assert.Contains("!native.SmrMode.MatchesNative(parent.SmrMode)",view);
         Assert.Contains("own.CanRetainParent(input.Parent,input.Floor",view);
         Assert.Contains("prior.Target!=next.Target",view);
-        Assert.Contains("!article.IsIndependentArticle(next.Target.Field)",view);
+        Assert.Contains("!article.CanReadOwnArticle(next.Target.Field) || !article.MatchesOwnReadbackOwner(native)",view);
+        Assert.Contains("native.LegalOwner?.CompanyId!=_doc.CompanyId",view);
+        Assert.Contains("!SqlTotalsArticleCommand.CompanyClientReadback(native) || !read.HasOwnHeaderBasis(_scopedReadNonce)",view);
         Assert.Contains("!prior.After.Equals(next.Expected) || !prior.Before.Equals(next.Desired)",view);
         Assert.Contains("!ReferenceEquals(read.Original,_scopedTotalsGridOriginal)",view);
         Assert.Contains("result.AlreadyRecorded || !SqlWriteReceipt.IsConfirmed",view);

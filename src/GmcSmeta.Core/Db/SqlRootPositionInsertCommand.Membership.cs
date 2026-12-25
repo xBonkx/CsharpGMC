@@ -26,13 +26,36 @@ internal sealed partial class SqlRootPositionInsertCommand
         new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired)))
         { GeneratedIdentity=generatedIdentity };
 
+    // The opening identity reader and the insertion reader check the *same*
+    // exact generated-identity slot. Retain its result only in this active
+    // owned Snapshot; a writer or a later Snapshot always reads it afresh.
+    internal sealed class OpeningSlotProof
+    {
+        private readonly SqlTransaction transaction;
+        internal bool Installed { get; }
+        private OpeningSlotProof(SqlTransaction tx,bool installed) { transaction=tx; Installed=installed; }
+        internal static OpeningSlotProof Capture(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            return new(tx,SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token));
+        }
+        internal bool? In(SqlConnection conn,SqlTransaction tx) =>
+            ReferenceEquals(transaction,tx) && ReferenceEquals(tx.Connection,conn) &&
+            tx.IsolationLevel==System.Data.IsolationLevel.Snapshot ? Installed : null;
+    }
+
     internal static IReadOnlyDictionary<long,Original> ReadDisplayedSections(SqlConnection conn,SqlTransaction tx,
-        EstimateDocument document,CancellationToken token)
+        EstimateDocument document,CancellationToken token) =>
+        ReadDisplayedSections(conn,tx,document,token,null,null,out _);
+
+    internal static IReadOnlyDictionary<long,Original> ReadDisplayedSections(SqlConnection conn,SqlTransaction tx,
+        EstimateDocument document,CancellationToken token,SqlSectionIdentity? expectedEmptyOwner,
+        OpeningSlotProof? openingSlot,out Original? firstSection)
     {
         if(document.NativePositionOrders is not { } native || native.Count!=document.Positions ||
             document.PositionsInOrder.Count!=document.Positions)
             throw new SqlWriteDependencyException("Complete native position snapshot required for insertion.");
-        var originals=ReadSections(conn,tx,document.ContractId,null,false,token,out _);
+        var originals=ReadSections(conn,tx,document.ContractId,null,false,token,out var empty,openingSlot);
         var headers=document.Rows.Where(row=>row.IsSystem).ToDictionary(row=>(long)row.SystemId);
         var displayed=document.Rows.Where(row=>!row.IsSystem).ToLookup(row=>(long)row.SystemId);
         var bySystem=native.ToLookup(pair=>(long)pair.Value.SystemId);
@@ -51,6 +74,10 @@ internal sealed partial class SqlRootPositionInsertCommand
                 throw new SqlWriteDependencyException("Displayed insertion membership or order changed.");
             result.Add(id,owner with { Members=Array.AsReadOnly(members) });
         }
+        // A complete visible empty tree alone is not evidence that the actual
+        // independent native section range was empty. Consume the empty-owner
+        // result from the very same strict ReadSections call.
+        firstSection=expectedEmptyOwner is null ? null : MatchDisplayedFirstSection(document,expectedEmptyOwner,empty);
         return result;
     }
 
@@ -79,12 +106,20 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static Original? ReadDisplayedFirstSection(SqlConnection conn,SqlTransaction tx,EstimateDocument document,
         SqlSectionIdentity expected,CancellationToken token)
     {
-        if(document.ContractId!=expected.ContractId || document.Locked || document.Systems!=0 ||
-            document.Positions!=0 || document.Rows.Count!=0 || document.NativePositionOrders is not { Count:0 })
-            return null;
-        var empty=ReadEmptyContract(conn,tx,document.ContractId,token);
-        return empty.RequiresProtectedIdentity && empty.Identity==expected ? empty : null;
+        if(!IsDisplayedEmpty(document,expected)) return null;
+        return MatchDisplayedFirstSection(document,expected,ReadEmptyContract(conn,tx,document.ContractId,token));
     }
+
+    private static bool IsDisplayedEmpty(EstimateDocument document,SqlSectionIdentity expected) =>
+        document.ContractId==expected.ContractId && !document.Locked && document.Systems==0 &&
+        document.Positions==0 && document.Rows.Count==0 && document.NativePositionOrders is { Count:0 } &&
+        // ReadSections selects only eligible systems. Check the complete native
+        // section map as well, so an excluded/hidden section is not an empty KP.
+        document.NativeSectionOrders is { Count:0 };
+
+    internal static Original? MatchDisplayedFirstSection(EstimateDocument document,SqlSectionIdentity expected,Original? empty) =>
+        IsDisplayedEmpty(document,expected) && empty is {SystemId:0,ParentSystemId:null,RequiresProtectedIdentity:true} &&
+        Members(empty).Count==0 && empty.Identity==expected ? empty : null;
 
     // Auto-open only the created SQL row that the published projection actually
     // represents. The SQL receipt remains the authority for commit and Undo.

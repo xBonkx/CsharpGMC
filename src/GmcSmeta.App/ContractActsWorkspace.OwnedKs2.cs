@@ -431,7 +431,8 @@ public partial class ContractActsWorkspace
     // Navigation can unload a cached editor while its SQL outcome is still
     // pending. Keep the original window protected until that owner settles.
     private bool HasPendingOwnedWorkspaceOutcome =>
-        _creatingAct || _treeCommandPending || _allActs?.IsMutating == true || EmbeddedEditor.HasPendingOwnedKs2Outcome;
+        _creatingAct || _treeCommandPending || _allActs?.IsMutating == true || EmbeddedEditor.HasPendingOwnedKs2Outcome ||
+        EditorGroupHost.Content is ActsEditorView { HasPendingOwnedKs2Outcome:true };
 
     private void ReleaseOwnedKs2CloseGuardIfSettled()
     {
@@ -477,6 +478,22 @@ public partial class ActsEditorView
         // not reset a valid editor, its undo or an in-flight save needlessly.
         if (ScopedReadCursor is { IsPartial:false } displayed && displayed.IsCompletedContinuationOf(launchCursor))
             return;
+
+        // A tab return can arrive with a newer KP checkpoint while the same
+        // admitted write/readback is waiting for its attachment. Refusing that
+        // radio would prevent the writer from ever finishing. Advance only the
+        // compatible read floor; neither the pending intent nor its receipt,
+        // history/checkpoint or editor attachment is replaced here.
+        if (ActWritePending || _scopedPending is not null || _actLoadRequired)
+        {
+            var basis=SqlFeedSnapshot.RequireRecoveryBasis(_scopedActLaunchCursor,_scopedActFeedCursor);
+            basis=SqlFeedSnapshot.RequireRecoveryBasis(_scopedHistoryCursor,basis);
+            basis=SqlFeedSnapshot.RequireRecoveryBasis(_scopedPending?.Cursor,basis);
+            _=SqlFeedSnapshot.RequireRecoveryBasis(launchCursor,basis);
+            if(_scopedActLaunchCursor is null || launchCursor.IsCompletedContinuationOf(_scopedActLaunchCursor))
+                _scopedActLaunchCursor=launchCursor;
+            return;
+        }
 
         if (!TryCommitWorkspaceNavigation())
             throw new InvalidOperationException("Завершите ввод и сверку КС-2 перед обновлением договора.");
