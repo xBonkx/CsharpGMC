@@ -2979,3 +2979,31 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1683"></a>
 
 - [ ] **A1683 - Combined verification.** Initial shared Release0/539, after L experiment removed0/170, final test-only build0/354. Addressed Core857/857 0 skipped incl real rollback-only LocalDB folder/index and exact hidden FK visibility; two synthetic private constructor calls now explicit null Snapshot proof after added optional parameter, 50 test reflection assertion failures resolved, no weakened test. WPF6/6 after final production. Actual P0 raw/WPF, company creation, deferred search, SMR owner pass, Excel preview3 pure pass. Prod+156/-37 tests+354/-40, 41 open/13 parent queue unchanged. No version/release/work DB.
+
+<a id="s01-accept-a1684"></a>
+
+- [ ] **A1684 - Actual clean large ordinary KP input under held native writer.** Exact fresh isolated 2547-root ordinary KP, actual routed WPF direct selection/typing+Enter (not OS physical input), app diagnostic trace off. 30 distinct literal qty/price all accepted before first SQL ACK, exact native typed same FIFO, row displayed amount immediate30, group total immediate0/before next29, final group/header preACK true, local money final after timed series22ms. 30 confirmed actual native receipts, all30 own Undo and exact original native restore, journal60. First Enter78.6ms/max78.6/p95 27.7, next max132.6/p95 57.7 (28 visible, one scroll), strict≤50 false; test exits1 for strict budget, not native failure. No SQL wait for independent next input. Next repeated full accepted fold and all19 groups/header publish; use existing exact incremental RootSaleProjection with actual typed PreparedNumber, not reparsed input, one background frozen same-owner base, separate guards retained.
+
+<a id="s01-accept-a1685"></a>
+
+- [x] **A1685 - Actual large Materials and Summary natural opening.** Same isolated previously restored 2547-root source read-only, real tabs; parent ready1175.2ms. Materials cold first531.4ms/ready1131.8ms, 18 visible/22 mounted, actual native source/checkpoint preserved, one load generation, exact native leaf and revenue/cost/margin; provider completed9/sum149.7ms, failed0, unfinished1 diagnostic (no full SQL-count or no-duplicate claim). Summary cold first512.8ms/ready882.2ms,13 visible/16 mounted, same exact native packet/current checkpoint, six canonical tiles,10 provider commands completed, failed0 unfinished0 sum242.5ms. Actual read-only, clean, XE zero loss, no forced warm/hold. Initial test prematurely treated broad provider phase as exact packet; corrected diagnostic attribution only.
+
+<a id="s01-accept-a1686"></a>
+
+- [x] **A1686 - Existing KP note to Materials independent input with cold Summary.** Common optional third tab checked only after exact existing eligibility and real SummaryView/grid; no forced mount, additional SQL or new identity/unit admission. Actual fresh M KP ordinary note A71128 held native, switch Materials19.7ms, distinct qty B71130 first key38.6ms before A ACK, exact native pair and visible Materials/KP sums held, SummaryPanel.Child remains null throughout. Two exact native own receipts and reverse two own Undo, journal4 exact restore. A first Enter65.8ms not strict50. Existing optional third and current owner/guard retained.
+
+<a id="s01-accept-a1687"></a>
+
+- [x] **A1687 - Bound GUID letter manual numbering mixed own history.** Existing compact exact literal delta extended to one manually numbered date OR manual number with NumberingReady, old/new auto=false and no allocator, exact bytes outside one literal. Same native draft command, sorted year/uniqueness locks, exact history and own receipt. Real Subject then cross-year Date chain, separate Subject then manual Number chain, each Save2→Undo2→Redo2→restore2; 16 exact native receipts, rev/history17, two own editor sessions, exact native key and original raw restored, unchanged file/owner/company/contract/agreement. No external send/file, no combined date+number/auto/body/file extension.
+
+<a id="s01-accept-a1688"></a>
+
+- [x] **A1688 - Manual Excel review physical address within existing preview.** Same shared read-only label between actual candidate list, nested review and final default-No confirmation. Exact source sheet/block/physical row/ordinal and parent; SQL ID/system/parent and retained Excel row; raw caption/name visible case and escaping ambiguous whitespace. Synthetic duplicate sections П1/п1 source rows3/5, native systems71/72, both ambiguous; explicit chosen pair only, remaining sole candidate still requires review, no source changes or automatic/mutation mapping. Two targeted tests, existing matching/receipt unchanged. Hidden stale legacy XLS cache public API blocker retained.
+
+<a id="s01-accept-a1689"></a>
+
+- [ ] **A1689 - Unsupported ORDINARY same-target repeat remains explicit.** Two pure existing queue tests: held first work_cost/work_sell native NULL→27, independent distinct root accepted, repeated exact own positive A 27→31 via existing estimate-number successor refused before dispatch, no replay/unsent Undo. Original own inverse still exact. Separate shape does not authorize unsafe same-target predecessor; no production change.
+
+<a id="s01-accept-a1690"></a>
+
+- [ ] **A1690 - Combined verification.** Initial common Release four test-local shadowing errors, corrected shared Release0 errors/16 warnings, final test-only diagnostic rebuild0 errors/16 warnings. Addressed Core938/938 incl legacy rollback-only index and metadata proofs 0 skipped, WPF6/6. Actual large30 strict latency not met but exact held/native restore; actual both large tabs, cold Summary note pair, letter mixed manual histories pass. Prod+88/-35 tests+922/-16, 41 open/13 parent queue unchanged. No version/release/work DB.

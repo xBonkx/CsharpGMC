@@ -1092,7 +1092,8 @@ internal static partial class RuntimePhysicalInputChecks
         return failed?1:0;
     }
 
-    private static bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample,Action? editorReady=null,bool requireVisible=false)
+    private static bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample,Action? editorReady=null,bool requireVisible=false,
+        Action? enterStarting=null)
     {
         bool observe=editorReady is not null&&Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
         long locateStarted=observe?Stopwatch.GetTimestamp():0;
@@ -1152,9 +1153,10 @@ internal static partial class RuntimePhysicalInputChecks
             {sample.CommitEvents++;canceled|=e.Cancel;}
         }
         grid.CellEditEnding+=Observe;
-        long enterStarted=observe?Stopwatch.GetTimestamp():0;
-        try{ScopedEnterHarness.Enter(grid);}
-        finally{grid.CellEditEnding-=Observe;if(observe)sample.EnterMs=Stopwatch.GetElapsedTime(enterStarted).TotalMilliseconds;}
+        bool timed=observe||enterStarting is not null;
+        long enterStarted=timed?Stopwatch.GetTimestamp():0;
+        try{enterStarting?.Invoke();ScopedEnterHarness.Enter(grid);}
+        finally{grid.CellEditEnding-=Observe;if(timed)sample.EnterMs=Stopwatch.GetElapsedTime(enterStarted).TotalMilliseconds;}
         sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
             GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),
                 formula is null?sample.Input:NumberText.Parse(sample.Input)!.Value.ToString(CultureInfo.InvariantCulture));

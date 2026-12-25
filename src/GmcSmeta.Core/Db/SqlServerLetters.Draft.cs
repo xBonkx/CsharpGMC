@@ -230,11 +230,27 @@ public sealed partial class SqlServerLetters
             fileMetadata=DraftFileMetadataDelta.Create(basis,old,next,ownInverse);
             Intent=SqlWriteIntent.CreateLetterDraft(operation,session,basis.Cursor.ProtocolEpoch,old.Id,
                 basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes);
-            string? field=old.Subject!=next.Subject && old.Recipient==next.Recipient?nameof(LetterDocument.Subject):
-                old.Recipient!=next.Recipient && old.Subject==next.Subject?nameof(LetterDocument.Recipient):null;
-            string? original=field==nameof(LetterDocument.Subject)?old.Subject:old.Recipient;
-            string? changed=field==nameof(LetterDocument.Subject)?next.Subject:next.Recipient;
-            textDelta=new(()=>field is null || numberingChanged || fileMetadata is not null || original is null || changed is null
+            string? field=null,original=null,changed=null;
+            if(!numberingChanged)
+            {
+                if(old.Subject!=next.Subject && old.Recipient==next.Recipient)
+                    (field,original,changed)=(nameof(LetterDocument.Subject),old.Subject,next.Subject);
+                else if(old.Recipient!=next.Recipient && old.Subject==next.Subject)
+                    (field,original,changed)=(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
+            }
+            // Retain a single manual date OR number literal through the same
+            // exact contiguous own history. Allocated/auto, combined fields,
+            // body, storage and all other changes keep the old single slot.
+            // The resulting inverse is still the native DraftCommand: exact
+            // date/year/key admission and allocation/uniqueness locks apply.
+            else if(basis.NumberingReady && !old.NumberAuto && !next.NumberAuto && !RequiresNumberAllocation)
+            {
+                if(old.Date!=next.Date && old.Number==next.Number)
+                    (field,original,changed)=(nameof(LetterDocument.Date),old.Date,next.Date);
+                else if(old.Number!=next.Number && old.Date==next.Date)
+                    (field,original,changed)=(nameof(LetterDocument.Number),old.Number,next.Number);
+            }
+            textDelta=new(()=>field is null || fileMetadata is not null || original is null || changed is null
                 ?null:TextDelta.Capture(before.Raw,desired,field,original,changed,PayloadChange));
         }
 
@@ -359,8 +375,8 @@ public sealed partial class SqlServerLetters
         private SqlWriteChange PayloadChange=>Intent.Changes.Single(c=>c.Target.Field=="payload_digest");
         private static string DigestValue(SqlWriteValue value)=>(string)value.Value!;
 
-        // Only an exact replacement of one ordinary header string literal is
-        // eligible for retained history. Preserve all bytes outside that
+        // Only an exact replacement of one ordinary header or manual
+        // numbering string literal is eligible for retained history. Preserve all bytes outside that
         // literal, including unknown JSON members, formatting and ordering.
         // Noncanonical/ambiguous payloads keep the original single-step route.
         private sealed record TextDelta(int Offset,string Before,string After,string BeforeDigest,string AfterDigest)
@@ -397,7 +413,7 @@ public sealed partial class SqlServerLetters
         }
 
         // One contiguous own session, naturally bounded by the existing
-        // native draft history admission. A historical text step retains only
+        // native draft history admission. A historical literal step retains only
         // its exact literal delta and receipt/audit witness, not a second full
         // payload or history list. The one current confirmed basis is reused
         // for every new inverse; no older entry is walked/rebased on each save.
@@ -473,7 +489,7 @@ public sealed partial class SqlServerLetters
                     else if(previous.Text is not {} text || !text.Owns(session,current,DigestValue(anchor.Command.PayloadChange.Desired)) ||
                         text.Delta.BeforeDigest!=DigestValue(command.PayloadChange.Desired))throw Changed();
                     from.RemoveAt(from.Count-1);
-                    // A non-text edit (or unavailable exact generated proof)
+                    // A non-literal edit (or unavailable exact generated proof)
                     // never grants a wider history route. Keep one old step.
                     if(entry.Text is null){from.Clear();to.Clear();}
                     else if(to.Count!=0 && to[^1].Text is null)to.Clear();

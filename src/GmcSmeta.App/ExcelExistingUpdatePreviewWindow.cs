@@ -37,17 +37,12 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
 
     private sealed record MappingChoice(ExcelExistingDbRow? Row,bool RetainsQuantity=false,int SkippedChildren=0,
         IReadOnlyList<ExcelExistingUpdatePlan.ScopedFamilyMatch>? Family=null,
-        ExcelExistingUpdatePlan.ScopedMappingOffer? FamilyReview=null,bool NewChild=false)
+        ExcelExistingUpdatePlan.ScopedMappingOffer? FamilyReview=null,bool NewChild=false,ExcelImportBlock? SourceBlock=null)
     {
         public override string ToString() => Row is null ?
             (NewChild ? "Добавить новую комплектующую к выбранному родителю (новый SQL ID)" : SkippedChildren>0 ? $"Пропустить всю группу Excel (родитель и {SkippedChildren} комплектующих)" :
                 "Пропустить строку Excel — ни одна из возможных позиций КП не будет изменена") :
-            "SQL ID " + Row.Id + " | " + Row.SectionPath +
-            " | родитель: " + (Row.ParentName.Length == 0 ? "—" : Row.ParentName) +
-            " | КП: " + Row.Name + " / " + Row.Unit +
-            " | источник: " + ExcelSourceIdentity.MatchName(Row.ExtraJson, Row.Name) +
-            " | первая марка: " + (ExcelSourceIdentity.FirstName(Row.ExtraJson) ?? "не сохранена") +
-            " | объём " + Row.Quantity + " | сохранённая цена " + Row.Price +
+            SqlServerExcelExistingUpdate.ReviewNativeText(Row) +
             (RetainsQuantity ? " | только сопоставление, без записи в КП" : "") + FamilyText +
             (FamilyReview is null ? "" : FamilyReview.AllowsNewChildren ?
                 "\nВыберите существующие SQL ID и отдельно каждую новую комплектующую." :
@@ -56,8 +51,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             Family.Count==0 && Row?.OrdinaryFamilyChildCount is int retainedCount && retainedCount>0 ?
                 $"\nКомплектующих в Excel: 0. Все {retainedCount} существующих комплектующих SQL и родитель останутся без изменений." :
             "\n"+string.Join("\n",Family.Select(pair=>pair.Existing is {} existing ?
-            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} → SQL ID {existing.Id}: {existing.Name} / {existing.Unit}, объём {existing.Quantity}, цена {existing.Price}" :
-            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} / {pair.Source.Quantity} → добавить новую комплектующую")) +
+            SqlServerExcelExistingUpdate.ReviewSourceText(SourceBlock,pair.Source)+" → "+SqlServerExcelExistingUpdate.ReviewNativeText(existing) :
+            SqlServerExcelExistingUpdate.ReviewSourceText(SourceBlock,pair.Source)+" → добавить новую комплектующую")) +
             (Row?.OrdinaryFamilyChildCount is int count && count>Family.Count ?
                 $"\nЕщё {count-Family.Count} комплектующих КП отсутствуют в Excel и останутся без изменений." : "");
     }
@@ -517,7 +512,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     // The parent ID alone cannot resolve renamed or indistinguishable children.
     // Reuse the same 1:1 offer: no preselected native row and no partial family.
     private static IReadOnlyList<ExcelExistingUpdatePlan.ScopedFamilyMatch>? ReviewFamilyMembers(
-        Window owner,ExcelExistingUpdatePlan.ScopedMappingOffer offer)
+        Window owner,ExcelExistingUpdatePlan.ScopedMappingOffer offer,ExcelImportBlock? sourceBlock)
     {
         var dialog=new Window {Owner=owner,Title="Соответствие комплектующих",Width=860,Height=480,
             MinWidth=650,MinHeight=300,WindowStartupLocation=WindowStartupLocation.CenterOwner};
@@ -548,7 +543,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         }
         foreach(var row in offer.Rows)
         {
-            rows.Children.Add(new TextBlock {Text=$"Excel {row.Source.SourceRow}: {row.Source.Name} / {row.Source.Unit} / {row.Source.Quantity}",
+            rows.Children.Add(new TextBlock {Text=SqlServerExcelExistingUpdate.ReviewSourceText(sourceBlock,row.Source),
                 TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogIntroGap")});
             var candidates=row.Candidates.Select(candidate=>new MappingChoice(candidate,RetainsQuantity:true));
             if(offer.AllowsNewChildren)candidates=candidates.Append(new MappingChoice(null,NewChild:true));
@@ -583,13 +578,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         WorkspaceWindowUi.ApplyChrome(dialog);
         var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
         dialog.Content = panel;
+        var sourceBlock=(_blocks.SelectedItem as BlockChoice)?.Block;
         var info = new TextBlock
         {
-            Text = "EXCEL: стр. " + source.SourceRow +
-                " | stable ID " + (source.StableId?.ToString() ?? "нет") +
-                " | " + source.SectionPath + " | родитель: " + source.ParentName +
-                " | " + source.Name + " / " + source.Unit +
-                " | количество " + source.Quantity + " | цена " + source.Price +
+            Text = SqlServerExcelExistingUpdate.ReviewSourceText(sourceBlock,source) +
                 (shown is null ? "\nВыбери ровно одну SQL-позицию." : "\nВыбери ровно одну SQL-позицию или явно пропусти эту строку Excel.") +
                 " Ручная маркировка, цены, формулы и связанные документы не изменятся. " +
                 "После сопоставления все галочки сбрасываются.",
@@ -615,7 +607,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var offered=shown?.Mapping?.For(source);
         var options=candidates.Select(row=>new MappingChoice(row,shown is not null &&
             (offered?.FamilyFor(row.Id) is not null || offered?.FamilyReviewFor(row.Id) is not null || ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)),
-            Family:offered?.FamilyFor(row.Id),FamilyReview:offered?.FamilyReviewFor(row.Id)));
+            Family:offered?.FamilyFor(row.Id),FamilyReview:offered?.FamilyReviewFor(row.Id),SourceBlock:sourceBlock));
         int skippedChildren=offered?.CoveredFamily?.Count??0;
         if(shown is not null)options=options.Append(new MappingChoice(null,SkippedChildren:skippedChildren));
         var choices = new ListBox { TabIndex = 0, ItemsSource = options.ToArray() };
@@ -649,16 +641,16 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             if(old is null && shown is null)return;
             if(chosen.FamilyReview is {} familyReview)
             {
-                var reviewed=ReviewFamilyMembers(dialog,familyReview);
+                var reviewed=ReviewFamilyMembers(dialog,familyReview,sourceBlock);
                 if(reviewed is null || dialogClosed || _closed)return;
                 chosen=chosen with {Family=reviewed};
             }
             if (MessageBox.Show(dialog,
-                    "Excel: " + source.Name + " / " + source.Unit + " / " + source.Quantity +
+                    SqlServerExcelExistingUpdate.ReviewSourceText(sourceBlock,source) +
                     (old is null ? chosen.SkippedChildren>0 ?
                         $"\n\nПропустить всю группу: родителя и {chosen.SkippedChildren} комплектующих? Состав КП останется без изменений." :
                         "\n\nПропустить эту входящую строку? Все возможные позиции КП останутся без изменений. Остальной подтверждённый пакет можно применить отдельно." :
-                    "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
+                    "\n" + SqlServerExcelExistingUpdate.ReviewNativeText(old) +
                     (chosen.Family is not null ? chosen.FamilyText +
                         (chosen.Family.Any(pair=>pair.Existing is null) ?
                             "\n\nПодтвердить сопоставления и добавление новых комплектующих именно к выбранному SQL-родителю? Существующие строки и цены останутся без изменения." :

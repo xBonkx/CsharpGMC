@@ -1381,3 +1381,9 @@
 - 09.6.1 natural unmounted target search retains exact first prefix. - [A1679](S1_ACCEPT_A1000.md#s01-accept-a1679)
 - 11.4.3/11.5.2 actual selected SMR owner SQL result reuse46. - [A1680](S1_ACCEPT_A1000.md#s01-accept-a1680)
 - 04.5.2 physical XLS preview repeated block source captions/price warnings exact. - [A1681](S1_ACCEPT_A1000.md#s01-accept-a1681)
+
+- 01.3/01.7 large30 clean routed exact held/native restore, strict group/latency remains. - [A1684](S1_ACCEPT_A1000.md#s01-accept-a1684)
+- 09.6.1 actual cold large Materials/Summary visible and native packet. - [A1685](S1_ACCEPT_A1000.md#s01-accept-a1685)
+- 09.7.4 ordinary note→Materials qty, cold Summary not mounted, actual two receipts and own restore. - [A1686](S1_ACCEPT_A1000.md#s01-accept-a1686)
+- 07.3 exact mixed own manual numbering histories16. - [A1687](S1_ACCEPT_A1000.md#s01-accept-a1687)
+- 04.5.2 exact physical address review labels, no mutation. - [A1688](S1_ACCEPT_A1000.md#s01-accept-a1688)

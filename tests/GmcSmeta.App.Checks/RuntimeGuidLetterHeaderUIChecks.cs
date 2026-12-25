@@ -27,13 +27,17 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private static readonly Guid HistoryDatabaseId=Guid.Parse("848cb03a-9c2f-4b99-8b86-15dc2075462c");
     private const string CompanyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidCompany_20261225";
     private static readonly Guid CompanyDatabaseId=Guid.Parse("db2656f5-69c5-47fd-a40d-eac43dbb146f");
+    private const string MixedDatabase="GmcSmetaPilot_Test_Dot_LetterGuidMixed_20261226";
+    private static readonly Guid MixedDatabaseId=Guid.Parse("682c7607-ca88-4fe4-b4f2-e596dae4f19a");
+    internal static bool MixedNumbering=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_MIXED_NUMBERING")=="1";
     internal static bool HistoryChain=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_CHAIN")=="1";
     internal static bool CompanyPicker=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_COMPANY_PICKER")=="1";
-    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker) switch
+    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker,MixedNumbering) switch
     {
-        (true,false)=>(HistoryDatabase,HistoryDatabaseId),
-        (false,true)=>(CompanyDatabase,CompanyDatabaseId),
-        (false,false)=>(Database,DatabaseId),
+        (true,false,false)=>(HistoryDatabase,HistoryDatabaseId),
+        (false,true,false)=>(CompanyDatabase,CompanyDatabaseId),
+        (false,false,true)=>(MixedDatabase,MixedDatabaseId),
+        (false,false,false)=>(Database,DatabaseId),
         _=>throw new InvalidOperationException("Select precisely one exact GUID letter fixture.")
     };
     internal static string SelectedDatabase=>SelectedFixture.Name;
@@ -41,6 +45,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private const string AbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHeader-noarchive";
     private const string HistoryAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHistory-noarchive";
     private const string CompanyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidCompany-noarchive";
+    private const string MixedAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidMixed-noarchive";
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -123,7 +128,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     }
     private sealed record CompanyImage(long Id,string Name,string Full,string Post,string Signer,
         string CompaniesDigest,string ObjectDigest,string ContractDigest,string AgreementDigest);
-    private static CompanyImage ReadCompanyImage(string cs,string nonce)
+    private static CompanyImage ReadCompanyImage(string cs,string nonce,bool requireSyntheticPicker=true)
     {
         // Independent, test-only SQL oracle. Exact synthetic company and full
         // native owner/contract/agreement/company images; no write, no new
@@ -139,10 +144,11 @@ internal static class RuntimeGuidLetterHeaderUIChecks
             """,conn);
         cmd.Parameters.AddWithValue("@object",Owner);cmd.Parameters.AddWithValue("@document",Document);
         using var r=cmd.ExecuteReader();
-        Need(r.Read()&&SqlInteger.ReadInt64(r,0)==1&&r.GetString(1)=="S01 QA picker company"&&
-            r.GetString(2)=="S01 synthetic full company for picker"&&r.GetString(3)=="S01 QA director"&&r.GetString(4)=="S01 QA signer B",
-            "not the exact reviewed synthetic company witness");
-        string name=r.GetString(1),full=r.GetString(2),post=r.GetString(3),signer=r.GetString(4);
+        Need(r.Read()&&SqlInteger.ReadInt64(r,0)==1,"missing original company witness");
+        string Text(int i)=>r.IsDBNull(i)?"":r.GetString(i);
+        string name=Text(1),full=Text(2),post=Text(3),signer=Text(4);
+        Need(!requireSyntheticPicker||name=="S01 QA picker company"&&full=="S01 synthetic full company for picker"&&
+            post=="S01 QA director"&&signer=="S01 QA signer B","not the exact reviewed synthetic company witness");
         Need(!r.Read()&&r.NextResult()&&r.Read(),"missing native company/owner digest witness");
         string Digest(int i)=>r.GetValue(i) is byte[] {Length:32} bytes?Convert.ToHexString(bytes):throw new InvalidOperationException("missing native digest");
         var image=new CompanyImage(1,name,full,post,signer,Digest(0),Digest(1),Digest(2),Digest(3));
@@ -202,8 +208,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
         var originalRoot=Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
         try
         {
-            bool chainMode=HistoryChain,companyMode=CompanyPicker;
-            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:AbsentArchive;
+            bool chainMode=HistoryChain,companyMode=CompanyPicker,mixedMode=MixedNumbering;
+            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:mixedMode?MixedAbsentArchive:AbsentArchive;
             Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedDatabaseId&&
                 !Directory.Exists(absentArchive),"only the exact empty synthetic header fixture and absent private archive");
             Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",absentArchive);
@@ -374,6 +380,43 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                     basis.SameImage(ReadCard(basis.Cursor))&&ReadCompanyImage(cs,lease.Nonce)==company&&!Directory.Exists(absentArchive),
                     "exact 4 native receipts/5 history/current raw/unchanged company-owner-archive required");
                 Console.WriteLine("GUID_LETTER_COMPANY_PICKER_RESULT actual_owned_picker=true picker_Journal_delta=0 operations=4 history=5 own_sessions=1 exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
+                return 0;
+            }
+            if(mixedMode)
+            {
+                // Two fresh sessions, each one literal Subject and one manual
+                // numbering field. Cross-year date retains the exact same
+                // outgoing number; manual number retains the exact date.
+                // No auto allocation or combined date/number change admitted.
+                var company=ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false);
+                void CheckOwner()=>Need(ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company,
+                    "native company, object, agreement or contract changed during mixed numbering history");
+                foreach(bool date in new[]{true,false})
+                {
+                    string label=date?"mixed_manual_date":"mixed_manual_number";
+                    var editor=OpenEditor(basis);var mixedSubject=FromRaw(initialRaw);mixedSubject.Subject="S01 "+label+" subject";
+                    string mixedRawA=Json(mixedSubject);TextInput(Named<TextBox>(editor,"SubjectBox"),mixedSubject.Subject);
+                    Need(Json(editor.DraftInput())==mixedRawA&&!editor.DraftInput().NumberAuto,"exact subject proposal changed numbering");
+                    ActionCheck(editor,label+"_subject",Named<Button>(editor,"SaveButton"),mixedRawA,false,false,true,false);CheckOwner();
+                    var mixedNumbering=FromRaw(mixedRawA);
+                    if(date){mixedNumbering.Date="02.01.2027";TextInput(Named<TextBox>(editor,"DateBox"),mixedNumbering.Date);}
+                    else {mixedNumbering.Number="s01-Mixed-Manual-02";TextInput(Named<TextBox>(editor,"NumberBox"),"  "+mixedNumbering.Number+"  ");}
+                    string mixedRawB=Json(mixedNumbering);
+                    Need(!mixedNumbering.NumberAuto&&Json(editor.DraftInput())==mixedRawB,"manual one-field numbering proposal changed another operand");
+                    ActionCheck(editor,label+"_numbering",Named<Button>(editor,"SaveButton"),mixedRawB,false,false,true,false);CheckOwner();
+                    ActionCheck(editor,label+"_undo_numbering",Undo(editor),mixedRawA,true,false,true,true);CheckOwner();
+                    ActionCheck(editor,label+"_undo_subject",Undo(editor),initialRaw,true,false,false,true);CheckOwner();
+                    ActionCheck(editor,label+"_redo_subject",Redo(editor),mixedRawA,false,false,true,true);CheckOwner();
+                    ActionCheck(editor,label+"_redo_numbering",Redo(editor),mixedRawB,false,false,true,false);CheckOwner();
+                    ActionCheck(editor,label+"_restore_numbering",Undo(editor),mixedRawA,true,false,true,true);CheckOwner();
+                    ActionCheck(editor,label+"_restore_subject",Undo(editor),initialRaw,true,false,false,true);CheckOwner();
+                    CloseEditor(editor,label+" exact restore");
+                }
+                Need(operations==16&&known.Count==16&&basis.Key.Revision==17&&basis.History.Count==17&&
+                    basis.Raw==initialRaw&&sessions.Count==2&&known.SetEquals(JournalIds(cs,lease.Nonce))&&
+                    basis.SameImage(ReadCard(basis.Cursor))&&ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company&&
+                    !Directory.Exists(absentArchive),"exact 16 mixed numbering receipts/17 history/current raw/unchanged company-owner-archive required");
+                Console.WriteLine("GUID_LETTER_MIXED_NUMBERING_RESULT subject_date_cross_year=true subject_manual_number=true operations=16 history=17 own_sessions=2 exact_native_key=true exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
                 return 0;
             }
             if(chainMode)

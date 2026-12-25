@@ -40,6 +40,8 @@ internal static class RuntimeOpeningOverlapChecks
         }
         Program.PumpUntil(()=>documentNodes.ContainsKey(first.Id)&&documentNodes.ContainsKey(second.Id),"two real tree nodes");
         var firstNode=documentNodes[first.Id];var secondNode=documentNodes[second.Id];
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_COST_OPENING_READONLY")=="1")
+            return RuntimeCostOpeningReadOnlyChecks.Run(host,firstNode,connection,first);
         var release=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         EstimateView? held=null;
         bool deferredFocus=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_SEARCH_DEFERRED")=="1";

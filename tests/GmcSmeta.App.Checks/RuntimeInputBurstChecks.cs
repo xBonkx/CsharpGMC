@@ -41,6 +41,8 @@ internal static class RuntimeInputBurstChecks
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ESTIMATE_OPEN_WHOLE_EQUIVALENCE")=="1") return RuntimeEstimateOpeningProjectionEquivalenceChecks.Run(cs,lease.Nonce,document);
             bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
+            bool largeOrdinary=Environment.GetEnvironmentVariable("GMC_INPUT_LARGE_ORDINARY_BURST")=="1";
+            if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication(); GridEditInteraction.Install();
             window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
@@ -77,6 +79,7 @@ internal static class RuntimeInputBurstChecks
             }
             if(historicalSale)return RuntimeHistoricalKpSaleChecks.Run(page,cs,lease.Nonce,document);
             if(ordinaryRawSale)return RuntimeOrdinaryRawSaleChecks.Run(page,cs,lease.Nonce,document);
+            if(largeOrdinary)return RuntimePhysicalInputChecks.RunLargeOrdinary(page,cs,lease.Nonce,document);
             if(acceptedPrewarm)return RuntimeMaterialsAcceptedPrewarmChecks.Run(page,cs,lease.Nonce,document);
             if(summaryWorkRead)return RuntimeSummaryPlanningReadChecks.Run(page,cs,lease.Nonce,document);
             if(summaryWorkBurst)return RuntimeSummaryWorkBurstChecks.Run(page,cs,lease.Nonce,document);

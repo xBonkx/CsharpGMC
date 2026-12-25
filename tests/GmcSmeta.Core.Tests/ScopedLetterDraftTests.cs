@@ -341,7 +341,7 @@ public sealed class ScopedLetterDraftTests
         var confirmed=ConfirmFileCommand(command,before,raw,historyId);
         var doc=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
         return confirmed with {Basis=confirmed.Basis with {Header=before.Header with
-            {Subject=doc.Subject,Recipient=doc.Recipient}}};
+            {Subject=doc.Subject,Recipient=doc.Recipient,Date=doc.Date,Number=doc.Number.Trim()}}};
     }
 
     [Fact]
@@ -396,6 +396,79 @@ public sealed class ScopedLetterDraftTests
         Assert.Equal(initial.History,current.History.Take(initial.History.Count));
         Assert.Equal(16,current.History.Skip(initial.History.Count).Select(h=>h.Id).Distinct().Count());
         Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    private static SqlServerLetters.DraftBasis ManualNumberingHistoryBasis()
+    {
+        var (doc,basis)=FileBasis();doc.NumberAuto=false;
+        var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+        return basis with {Raw=raw,NumberingReady=true,
+            History=basis.History.Select(h=>h with {Bytes=raw.Length*2L,Digest=Hash(raw)}).ToArray()};
+    }
+
+    [Theory]
+    [InlineData(true)] // date crosses the native uniqueness year, number unchanged
+    [InlineData(false)] // manual number only, date unchanged
+    public void HeaderAndSingleManualNumberingLiteralRetainOnlyExactOwnNativeHistory(bool date)
+    {
+        var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);long id=8;
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction)
+        {
+            var expected=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
+            Assert.False(expected.NumberAuto);Assert.False(command.RequiresNumberAllocation);
+            Assert.Equal(new[]{LettersRules.ParseDate(current.Document().Date).Year,LettersRules.ParseDate(expected.Date).Year}.Distinct().Order(),command.NumberingYears);
+            Assert.Equal(2,command.Intent.Changes.Count);
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest" && c.Expected.MatchesNative(current.Digest) && c.Desired.MatchesNative(Hash(raw)));
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="history_digest" && e.Expected.MatchesNative(current.HistoryDigest));
+            var observed=ConfirmHeaderCommand(command,current,raw,++id);
+            history.Accept(current,observed,direction);
+            Assert.Same(observed,history.LastAccepted);Assert.Equal(current.History,observed.Basis.History.Take(current.History.Count));
+            current=observed.Basis;
+            Assert.Equal(expected.Number,current.Header.Number);Assert.Equal(expected.Date,current.Header.Date);
+            Assert.Equal(initial.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Title,f.Included)),
+                current.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Title,f.Included)));
+        }
+        string Save(Action<LetterDocument> edit)
+        {
+            var doc=current.Document();edit(doc);var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+            Apply(SqlServerLetters.DraftCommand.Create(current,doc,Guid.NewGuid(),session)!,raw,0);return raw;
+        }
+        void Move(bool undo,string raw)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1);
+        string a=Save(d=>d.Subject="mixed subject");
+        string b=Save(d=>{if(date)d.Date="02.01.2027";else d.Number="manual-02";});
+        Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
+        Move(true,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a);Move(false,b);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,a);Move(true,initial.Raw);
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+8,current.Key.Revision);
+        Assert.Equal(initial.History.Count+8,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    [Theory]
+    [InlineData("combined")]
+    [InlineData("auto")]
+    [InlineData("date and subject")]
+    public void MixedOrAllocatedNumberingSaveStillHasOnlyItsOneExactOwnInverse(string mode)
+    {
+        var initial=ManualNumberingHistoryBasis();var session=Guid.NewGuid();var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        var first=initial.Document();first.Subject="retained subject";
+        var a=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(initial,first,Guid.NewGuid(),session)!,initial,JsonSerializer.Serialize(first,LettersRules.Json),9);
+        history.Accept(initial,a,0);
+        var next=a.Basis.Document();next.Date="02.01.2027";
+        if(mode=="combined")next.Number="manual-02";
+        else if(mode=="auto"){next.NumberAuto=true;next.Number="02.01-01";}
+        else next.Subject="also a different literal";
+        var command=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
+        Assert.Equal(mode=="auto",command.RequiresNumberAllocation);
+        var b=ConfirmHeaderCommand(command,a.Basis,JsonSerializer.Serialize(next,LettersRules.Json),10);
+        history.Accept(a.Basis,b,0);
+        var inverse=Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(b.Basis,true,Guid.NewGuid()));
+        Assert.False(inverse.RequiresNumberAllocation);
+        history.Accept(b.Basis,ConfirmHeaderCommand(inverse,b.Basis,a.Basis.Raw,11),-1);
+        Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Assert.Null(history.CreateInverse(history.LastAccepted!.Basis,true,Guid.NewGuid()));
     }
 
     [Fact]

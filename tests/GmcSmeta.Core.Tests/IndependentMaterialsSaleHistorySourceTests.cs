@@ -731,6 +731,61 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost)]
+    [InlineData(SqlPositionNumericField.WorkSell)]
+    public async Task OrdinaryWorkSameFieldCannotBorrowEstimateNumberPredecessorEvenAfterExactOwnAck(SqlPositionNumericField field)
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var source=OrdinaryRoot(epoch,10);
+        SqlPurchasePriceKeyCommand Work(SqlNoteWriteBaseline row,double? before,string input)=>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,new SqlScopedNumericCell(row,field,
+                SqlWriteValue.From(before),SqlWriteValue.From(null)),Guid.NewGuid(),session,input,requireInEstimate:true);
+        var first=Work(source,null,"27");
+        var other=Work(OrdinaryRoot(epoch,11),12d,"29");
+        // Even a successor prepared against the actual intended raw postimage
+        // is not a supported estimate-number continuation: WORK owns one
+        // scalar, not the estimate formula-key plus scalar receipt shape.
+        var repeat=Work(source,27d,"31");
+        Assert.All(new[]{first,other,repeat},c=>Assert.True(c.RequiresOwnedSummaryWorkJournalProof));
+        var firstValue=Assert.Single(first.Intent.Changes);var again=Assert.Single(repeat.Intent.Changes);
+        Assert.Equal(firstValue.Target,again.Target);Assert.Equal(firstValue.Desired,again.Expected);
+        Assert.False(first.CanComposeLiteralPriceWith(repeat));
+        Assert.Null(first.ProjectLiteralEstimateNumber());Assert.Null(repeat.ProjectLiteralEstimateNumber());
+        var a=SqlWriteExecutor.Prepare(first.Intent,first);var b=SqlWriteExecutor.Prepare(other.Intent,other);
+        var wrongContinuation=SqlWriteExecutor.Prepare(repeat.Intent,repeat);
+        Assert.False(a.DomainScope.ConflictsWith(b.DomainScope));
+        Assert.True(a.DomainScope.ConflictsWith(wrongContinuation.DomainScope));
+        var hold=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls=new List<Guid>();var gate=new OrderedWriteGate();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,async command=>
+        {
+            await hold.Task;
+            calls.Add(command.Intent.OperationId);
+            return new(SqlWriteExecutionState.ConfirmedApplied,new(command.Intent,
+                command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired))));
+        }));
+        var firstTicket=queue.EnqueueScoped(a,gate.Reserve());
+        var independentTicket=queue.EnqueueScoped(b,gate.Reserve());
+        var repeatedTicket=queue.EnqueueAfterOwnEstimateNumber(wrongContinuation,gate.Reserve(),first,firstTicket);
+        try { Assert.False(firstTicket.IsCompleted || independentTicket.IsCompleted || repeatedTicket.IsCompleted); }
+        finally { hold.SetResult(); }
+        var receipts=await Task.WhenAll(firstTicket,independentTicket,repeatedTicket).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(new[]{first.Intent.OperationId,other.Intent.OperationId},calls);
+        Assert.True(receipts[0].Saved && receipts[1].Saved);
+        Assert.False(repeat.FollowsConfirmedEstimateNumber(first,receipts[0]));
+        Assert.False(receipts[2].Saved || receipts[2].UnknownCommit);
+        Assert.Null(receipts[2].ScopedResult);
+        Assert.Same(repeat.Intent,receipts[2].ScopedIntent);
+        Assert.False(receipts[2].RequiresScopedReconciliation(session,repeat.Intent));
+        Assert.True(queue.Blocked);
+        Assert.Equal(firstValue.Expected,Assert.Single(first.CreateInverse(session,receipts[0].ScopedResult!,Guid.NewGuid()).Intent.Changes).Desired);
+        Assert.Throws<InvalidOperationException>(()=>repeat.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        Assert.False(SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(session,
+            [receipts[0].ScopedResult!.Receipt!,receipts[1].ScopedResult!.Receipt!],
+            [receipts[0].ScopedResult!.Receipt!,receipts[1].ScopedResult!.Receipt!]));
+    }
+
+    [Theory]
     [InlineData(SqlPositionNumericField.PurchasePrice, SqlPositionNumericField.SalePrice)]
     [InlineData(SqlPositionNumericField.WorkCost, SqlPositionNumericField.WorkSell)]
     [InlineData(SqlPositionNumericField.WorkCost, SqlPositionNumericField.SalePrice)]

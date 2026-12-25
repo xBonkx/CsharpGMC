@@ -153,15 +153,22 @@ public partial class EstimateView
             _materialsRevision==_serverRevision && _publishedEstimateRevision==_serverRevision &&
             (Numeric()?ReferenceEquals(number,MixedRootNumber(tab.Mode,first.Id,first.Field)):ReferenceEquals(baseline,MixedRootNote(tab.Mode,first.Id))) && origin();
         var summaryNumbers=_scopedSummaryNumbers;var seenSummaryCursor=_scopedSummaryCursor;var seenSummaryKinds=_summaryFeedKinds;
-        var seenSummaryRows=SummaryGrid.ItemsSource;var seenSummaryLoad=_summaryLoadVersion;
-        var third=!Numeric() && summaryNumbers is not null && seenSummaryCursor?.IsSameCompletedCheckpoint(burst.Cursor)==true &&
+        WarmThirdCost? third=null;
+        if(!Numeric() && summaryNumbers is not null && seenSummaryCursor?.IsSameCompletedCheckpoint(burst.Cursor)==true &&
             _summaryFeedObserved?.IsSameCompletedCheckpoint(burst.Cursor)==true && seenSummaryKinds?.SetEquals(kinds)==true &&
-            first.Id is >0 and <=int.MaxValue && index.MountedPosition((int)first.Id) is {} parentForSummary
-            ? CaptureWarmThirdSummary(burst,parentForSummary.Source,kp,summaryNumbers,()=>Stable() &&
+            first.Id is >0 and <=int.MaxValue && index.MountedPosition((int)first.Id) is {} parentForSummary &&
+            SummaryView is { } summaryView)
+        {
+            // The optional third page is lazy. A cold/nonexistent Summary
+            // cannot revoke the already exact KP/Materials pair and must not
+            // mount another tab or launch its SQL just to acquire this lease.
+            var seenSummaryGrid=summaryView.SummaryGrid;
+            var seenSummaryRows=seenSummaryGrid.ItemsSource;var seenSummaryLoad=_summaryLoadVersion;
+            third=CaptureWarmThirdSummary(burst,parentForSummary.Source,kp,summaryNumbers,()=>Stable() &&
                 ReferenceEquals(summaryNumbers,_scopedSummaryNumbers) && ReferenceEquals(seenSummaryCursor,_scopedSummaryCursor) &&
                 ReferenceEquals(seenSummaryKinds,_summaryFeedKinds) && _summaryFeedObserved?.IsSameCompletedCheckpoint(burst.Cursor)==true &&
-                ReferenceEquals(seenSummaryRows,SummaryGrid.ItemsSource) && seenSummaryLoad==_summaryLoadVersion)
-            : null;
+                ReferenceEquals(summaryView,SummaryView) && ReferenceEquals(seenSummaryRows,seenSummaryGrid.ItemsSource) && seenSummaryLoad==_summaryLoadVersion);
+        }
         var owner=existingOwner??ArmAcceptedCostVisits(tab,tab.Mode=="summary"?"summary":"materials",Stable,third,allCostPages:tab.Mode=="summary");
         if(owner is null)return;
         if(Numeric() && tab.Mode=="materials")tab.MaterialsOriginReturn=owner;

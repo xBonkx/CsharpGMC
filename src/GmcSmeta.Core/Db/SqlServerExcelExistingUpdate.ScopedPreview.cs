@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -14,6 +15,43 @@ public static partial class SqlServerExcelExistingUpdate
         string Summary, SqlWriteFeedCursor Cursor, ScopedExcelQuantityBatchEvidence? ApplyEvidence,
         string ApplyUnavailableReason, SqlExcelAppendCommand? NewSection = null, ExcelExistingUpdatePlan.ScopedMappingOffer? Mapping = null);
 
+    // These are display-only addresses from the already retained comparison
+    // snapshot. Do not normalize the labels or infer a new mapping. Escape
+    // boundary/repeated and nonstandard whitespace so caption variants with
+    // the same comparison key remain visibly distinct at confirmation.
+    private static string ReviewLiteral(string value)
+    {
+        var text=new StringBuilder(value.Length+2).Append('«');
+        for(int i=0;i<value.Length;i++)
+        {
+            char c=value[i];
+            if(c is '\\' or '«' or '»')text.Append('\\').Append(c);
+            else if(char.IsControl(c) || char.IsWhiteSpace(c) &&
+                (c!=' ' || i==0 || i==value.Length-1 || value[i-1]==' '))
+                text.Append("\\u").Append(((int)c).ToString("X4",CultureInfo.InvariantCulture));
+            else text.Append(c);
+        }
+        return text.Append('»').ToString();
+    }
+
+    internal static string ReviewSourceAddress(ExcelImportBlock? block,ExcelExistingSourceRow row) =>
+        "Excel: "+(block is null?"лист не указан":$"лист {ReviewLiteral(block.Sheet)}, блок {block.FirstRow}–{block.LastRow}")+
+        $" | стр. {row.SourceRow} | порядок в сравнении {row.Ordinal} | stable ID {row.StableId?.ToString()??"нет"}"+
+        $" | раздел {ReviewLiteral(row.SectionPath)} | родитель (порядок {row.ParentOrdinal?.ToString()??"—"}) {ReviewLiteral(row.ParentName)}";
+
+    internal static string ReviewSourceText(ExcelImportBlock? block,ExcelExistingSourceRow row) =>
+        ReviewSourceAddress(block,row)+$" | {ReviewLiteral(row.Name)} / {ReviewLiteral(row.Unit)} | количество {row.Quantity} | цена {row.Price}";
+
+    internal static string ReviewNativeAddress(ExcelExistingDbRow row) =>
+        $"SQL ID {row.Id} | раздел SQL ID {row.SystemId} {ReviewLiteral(row.SectionPath)}"+
+        $" | родитель SQL ID {row.ParentId?.ToString()??"—"} {ReviewLiteral(row.ParentName)}"+
+        $" | ранее сохранённая строка Excel {row.SourceRow?.ToString()??"—"}";
+
+    internal static string ReviewNativeText(ExcelExistingDbRow row) =>
+        ReviewNativeAddress(row)+$" | КП: {ReviewLiteral(row.Name)} / {ReviewLiteral(row.Unit)}"+
+        $" | источник: {ReviewLiteral(ExcelSourceIdentity.MatchName(row.ExtraJson,row.Name))}"+
+        $" | первая марка: {ReviewLiteral(ExcelSourceIdentity.FirstName(row.ExtraJson)??"не сохранена")}"+
+        $" | объём {row.Quantity} | сохранённая цена {row.Price}";
     internal static bool SupportsScopedSpecificationPreview(SqlSectionIdentity owner) =>
         owner is { Schema32Fixture: true, ContractId: > 0 and <= int.MaxValue, ObjectId: > 0, Kind: "kp",
             Locked: false, StageOf: null, AgreementId: null, BaseContractId: null };
