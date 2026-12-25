@@ -2700,3 +2700,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1615 - 11.3.3/11.3.4 - Actual Materials invoice fact write to warm Summary ACK.** Existing native Material field receipt, same forwarded accepted Summary display, exact bounded row fact/current supplier source/ID and owner/current checkpoint, shared delta/aggregate and own inverse; retained fact presence reuses roles, NULL↔fact uses shared creation role rebuild. Existing Summary editor does not own fact mutation; not enabled. Cold/complex component/linked/mixed cases remain.
 
 Проверки A1610-A1615: combined Release 0 errors after test-only variable collision correction (350 warnings incremental, initial 524). Addressed Core 312/323; 11 old source assertions previously reproduced exact baseline, all new runtime-unit tests passed. WPF grid/letter/summary 3/3. Actual same-root numeric 90/90 and 6/6 history; strict timing FAIL. Actual cross Materials 2/2, Summary B refused as above (one A confirmed, no unknown replay). 44→43 / 13 parents. Working DB untouched; no version/release.
+
+<a id="s01-accept-a1616"></a>
+
+- [ ] **A1616 - 01.3/01.6/09.7.4/11.3.4 - Shared warm Summary exact group delta (ordinary company no procurement).** Exact source group member arrays, published amounts/checkpoint and membership bound to current projection options; same common accumulator during existing traversal, removable price frequencies (NULL distinct from zero), missing/flag counters, money sums; B updates only its native suffix after A and publishes both headers/tiles with independent same-owner membership. No repeated successful full group fold; unproved scopes retain 256 cap/fallback. Actual initial incorrect trimmed-baseline identity rejected B before BEGIN; fixed exact published owner, no bound increase. Restored copy docs37/38 (616/280 roots): real price/qty A -> normal Summary B before held SQL ACK, 2/2 own receipts, one FIFO, exact group/tiles/native and both Undo/Redo, no procurement generated, next159.0/148.7ms strict50 FAIL. No reverse activation.
+
+<a id="s01-accept-a1617"></a>
+
+- [ ] **A1617 - 01.3/11.3.1/11.3.2 - Shared Materials incremental exact aggregate suffix.** Existing canonical MaterialsProjection.PreviewRows used with exact projected data and group counts from A; B uses its distinct native row/system only and retains unaffected existing headers. Repeat A/full aggregate removed, no new SQL and no writer gate change. 2501 positions local WPF exact same/different system and stale witness refusal. Actual doc38 qty -> Materials before ACK 2/2 receipts, own Undo/Redo, group/tiles exact, next208.1ms strict FAIL.
+
+<a id="s01-accept-a1618"></a>
+
+- [ ] **A1618 - 07.3 - Existing eligible bound draft History button.** Reuse bound safe letter editor for read-only native history. Current exact retained metadata list and latest payload require zero SQL; older item one exact history PK + current root in one snapshot (2 resultsets), same safe decoder/current owner, exact GUID/rev/digest/time, stale choice cancels. Unknown remains reconcile-only. Add new GUID draft/create/own initial inverse/tombstone still blocked, so 07.3 stays open.
+
+<a id="s01-accept-a1619"></a>
+
+- [ ] **A1619 - 13.4.4.1/01.4 - Standalone system SMR transfer native terminal packet.** Same retained contract/system/position source after own journal, separate fresh KS/legal/links/acts receipt; common native rounded aggregate. Terminal packet 4->2 resultsets: redundant SUM GROUP BY and full native position SELECT removed, no extra SQL call, legacy/direct unchanged, linked/legal fallback preserved.
+
+<a id="s01-accept-a1620"></a>
+
+- [ ] **A1620 - 01.6/09.7.4 - Reverse cost-origin proof diagnostic only.** Native unit exact cost-origin versus parent graph two reservations, independent raw/source identity, own FIFO/inverse, stale/foreign/reordered/unknown refusals. Actual Materials A held, warm KP switch refused (one exact known committed A, exact own inverse restored A/B and unchanged procurement), B unmutated; feature_pass=false, no guard relaxation. Keep actual reverse open. Linked viewport cache A/B test no stable gain: 1 page next169 vs 4 items161.2, both functional4/4; prior default Item1 138-149, production unchanged.
+
+<a id="s01-accept-a1621"></a>
+
+- [ ] **A1621 - 09.7.1/01.7 - Real ordinary pos-mode warm purchase/work pair attempt.** Separate seeded disposable doc30072, first Materials purchase 3->7, editor33.2ms Enter108.4ms, held native A, KP switch19.7ms, warm KP PreviewPurchaseText missing before ACK; B never triggered. After release exactly one known A receipt via existing logical-key writer formula_purchase_price NULL unchanged, native other six operands unchanged, no replay. Next diagnose ShareCostPriceWithEstimate exact pending-token/source owner; reverse not tested, whole 09.7.1 open.
+
+Combined Release 0 errors/524 warnings; corrected exact-owner build 0 errors/511 warnings. Core 360/371 (all 11 exact baseline source assertions verified at 73baeb2); WPF addressed 4/4 (letter, grid, Summary exchange, Materials suffix). Broad UiResponse old unknown-COMMIT assertion initially failed, corrected exact retained raw token test; broad suite not claimed passing. Production +597/-127, tests +903/-44; 43->43 open / 13 parents, no whole transfer. Actual isolated SQL functional forward 3/3 (2 receipts + 4 own history each), strict50 not met; reverse refusal and pos pair not feature passes. No working DB/version/release.

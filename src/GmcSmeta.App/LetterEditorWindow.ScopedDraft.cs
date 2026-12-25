@@ -53,7 +53,7 @@ public partial class LetterEditorWindow
     private void ConfigureScopedDraftEditor()
     {
         foreach(UIElement action in EditorActions.Children)
-            if(action!=CloseButton && action!=SaveButton)action.Visibility=Visibility.Collapsed;
+            if(action!=CloseButton && action!=SaveButton && action!=HistoryButton)action.Visibility=Visibility.Collapsed;
         ObjectButton.Visibility=
             FileCommands.Visibility=CombineBox.Visibility=Visibility.Collapsed;
         FilesGrid.IsEnabled=false;RoleBox.IsEnabled=false;

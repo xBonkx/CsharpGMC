@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -29,6 +30,32 @@ public sealed partial class SqlServerLetters
     private static string Hash(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(value)));
     private const int MaxDraftHistory=10_000;
 
+    private const string DraftRootSelectSql="""
+        SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,l.object_name,
+               CASE WHEN DATALENGTH(l.payload_json)<=8388608 THEN l.payload_json END,
+               l.revision,l.created_utc,l.updated_utc
+        """;
+    private sealed record DraftRootImage(CardKey Key,ObjectLetterHeader Header,string Raw,
+        DateTime Created,DateTime Updated,LetterDocument Document);
+
+    // The same native root/owner/physical-header proof for draft writes and
+    // an addressed read-only historical version. Child membership remains
+    // a separate prerequisite on the write path.
+    private static DraftRootImage ReadDraftRoot(DbDataReader reader,CardKey key)
+    {
+        if(!reader.Read() || reader.IsDBNull(6))throw Changed();
+        var header=ReadHeader(reader);
+        var raw=reader.GetString(6);
+        long revision=SqlInteger.ReadInt64(reader,7);
+        var created=reader.GetDateTime(8);var updated=reader.GetDateTime(9);
+        var currentKey=key with {Revision=revision};
+        var document=ReadCard(raw,header with {Key=currentKey},reader.GetString(5));
+        if(revision<=0 || document.Status!="Черновик" ||
+            document.Sent is not null || document.Releases.Count!=0 || reader.Read())throw Changed();
+        return new(currentKey,header,raw,created,updated,document);
+    }
+
+
     // Always use the actual native leading letter_id indexes, including the
     // empty file/release ranges, and the same original native child decoder.
     private static DraftBasis ReadDraftImage(SqlConnection conn,SqlTransaction tx,string nonce,SqlWriteFeedCursor cursor,
@@ -51,11 +78,7 @@ public sealed partial class SqlServerLetters
         if(write)owner=owner.Replace("dbo.gmc_letters AS l","dbo.gmc_letters AS l WITH(UPDLOCK,HOLDLOCK)",StringComparison.Ordinal)
             .Replace("dbo.objects AS o","dbo.objects AS o WITH(HOLDLOCK)",StringComparison.Ordinal)
             .Replace("dbo.contracts AS c","dbo.contracts AS c WITH(HOLDLOCK)",StringComparison.Ordinal);
-        using var cmd=new SqlCommand("""
-            SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,l.object_name,
-                   CASE WHEN DATALENGTH(l.payload_json)<=8388608 THEN l.payload_json END,
-                   l.revision,l.created_utc,l.updated_utc
-            """+"\n"+owner+" AND l.id=@id;\n"+$"""
+        using var cmd=new SqlCommand(DraftRootSelectSql+"\n"+owner+" AND l.id=@id;\n"+$"""
             SELECT id AS file_id,title,kind,relative_path,pages,sha256,included,position,letter_id
                 FROM dbo.gmc_letter_files {Seek(1)} WHERE letter_id=@id ORDER BY position,id;
             SELECT relative_path FROM dbo.gmc_letter_releases {Seek(3)} WHERE letter_id=@id ORDER BY id;
@@ -70,15 +93,9 @@ public sealed partial class SqlServerLetters
         cmd.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=key.LetterId;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        if(!reader.Read() || reader.IsDBNull(6))throw Changed();
-        var header=ReadHeader(reader);
-        var raw=reader.GetString(6);
-        long revision=SqlInteger.ReadInt64(reader,7);
-        var created=reader.GetDateTime(8);var updated=reader.GetDateTime(9);
-        var currentKey=key with {Revision=revision};
-        var document=ReadCard(raw,header with {Key=currentKey},reader.GetString(5));
-        if(revision<=0 || document.Status!="Черновик" || document.Sent is not null || document.Releases.Count!=0 ||
-            reader.Read() || !reader.NextResult() || !CardChildrenMatch(reader,document,token,historyTail:true))throw Changed();
+        var root=ReadDraftRoot(reader,key);
+        if(!reader.NextResult() || !CardChildrenMatch(reader,root.Document,token,historyTail:true))throw Changed();
+        var revision=root.Key.Revision;
         var history=new List<DraftHistory>();
         while(reader.Read())
         {
@@ -91,8 +108,73 @@ public sealed partial class SqlServerLetters
         if(reader.NextResult() || history.Select(h=>h.Id).Distinct().Count()!=history.Count ||
             history.Select(h=>h.Revision).Distinct().Count()!=history.Count ||
             history.SingleOrDefault(h=>h.Revision==revision) is not {} latest ||
-            latest.Bytes!=raw.Length*2L || latest.Digest!=Hash(raw))throw Changed();
-        return new(nonce,cursor,currentKey,header,raw,created,updated,history.AsReadOnly(),numberingReady);
+            latest.Bytes!=root.Raw.Length*2L || latest.Digest!=Hash(root.Raw))throw Changed();
+        return new(nonce,cursor,root.Key,root.Header,root.Raw,root.Created,root.Updated,history.AsReadOnly(),numberingReady);
+    }
+
+    private static void RequireDraftHistoryWitness(DraftBasis basis,DraftHistory witness)
+    {
+        if(basis.Cursor.IsPartial || basis.Key.BoundObject!=basis.Key.ObjectId || basis.Key.BoundContract is <=0 ||
+            basis.Key.LetterId==Guid.Empty || witness.Id<=0 || witness.Revision<=0 || witness.Revision>basis.Key.Revision ||
+            witness.Bytes<=0 || witness.Bytes>8_388_608)throw Changed();
+        var matching=basis.History.Where(h=>h.Id==witness.Id || h.Revision==witness.Revision).Take(2).ToArray();
+        if(matching.Length!=1 || matching[0]!=witness)throw Changed();
+    }
+
+    internal static HistoricalVersion ConfirmDraftHistoryPayload(DraftBasis basis,DraftHistory witness,string raw)
+    {
+        RequireDraftHistoryWitness(basis,witness);
+        if(raw.Length*2L!=witness.Bytes || Hash(raw)!=witness.Digest ||
+            witness.Revision==basis.Key.Revision && raw!=basis.Raw)throw Changed();
+        var snapshot=ReadNativeLetter(raw,basis.Key.LetterId)??throw Changed();
+        // Historical pre-bind/foreign owner content is not attributed to
+        // the currently accessible legal document by name or by guess.
+        if(snapshot.ObjectId!=basis.Key.BoundObject || snapshot.ContractId!=basis.Key.BoundContract)throw Changed();
+        LettersRules.Validate(snapshot);
+        snapshot.Revision=witness.Revision;
+        return new(witness.Revision,witness.SavedUtc,snapshot);
+    }
+
+    internal static Task<HistoricalVersion> ReadScopedDraftHistoryVersionAsync(string connection,DraftBasis basis,
+        DraftHistory witness,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        // Latest payload is already authoritative in this confirmed basis:
+        // no duplicate SQL or history body read on first view; the parse
+        // and exact digest verification stay off the UI thread.
+        if(witness.Revision==basis.Key.Revision)
+            return Task.Run(()=>ConfirmDraftHistoryPayload(basis,witness,basis.Raw),token);
+        RequireDraftHistoryWitness(basis,witness);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection,basis.Nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,basis.Cursor);
+            if(!cursor.IsCompletedContinuationOf(basis.Cursor))throw Changed();
+            // The requested history PK and exact letter_id, not a full
+            // history scan. Verify the current root and the selected raw
+            // payload against the retained image in this one snapshot.
+            using var cmd=new SqlCommand(DraftRootSelectSql+"\n"+FromObjectLetters+" AND l.id=@id AND l.revision=@revision;\n"+"""
+                SELECT id,letter_id,revision,saved_utc,DATALENGTH(payload_json),
+                       CASE WHEN DATALENGTH(payload_json)<=8388608 THEN payload_json END
+                FROM dbo.gmc_letter_history WHERE id=@history AND letter_id=@id;
+                """,conn,tx);
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=basis.Key.ObjectId;
+            cmd.Parameters.Add("@document",SqlDbType.BigInt).Value=basis.Key.BoundContract!.Value;
+            cmd.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=basis.Key.LetterId;
+            cmd.Parameters.Add("@revision",SqlDbType.BigInt).Value=basis.Key.Revision;
+            cmd.Parameters.Add("@history",SqlDbType.BigInt).Value=witness.Id;
+            using var cancel=SqlReadCancellation.Register(cmd,ct);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+            var root=ReadDraftRoot(reader,basis.Key);
+            if(root.Key!=basis.Key || root.Header!=basis.Header || root.Created!=basis.Created ||
+                root.Updated!=basis.Updated || root.Raw!=basis.Raw || !reader.NextResult() || !reader.Read() ||
+                SqlInteger.ReadInt64(reader,0)!=witness.Id || !NativeIdMatches(reader,1,basis.Key.LetterId) ||
+                SqlInteger.ReadInt64(reader,2)!=witness.Revision || reader.GetDateTime(3)!=witness.SavedUtc ||
+                SqlInteger.ReadInt64(reader,4)!=witness.Bytes || reader.IsDBNull(5))throw Changed();
+            var raw=reader.GetString(5);
+            if(reader.Read() || reader.NextResult())throw Changed();
+            ct.ThrowIfCancellationRequested();
+            return ConfirmDraftHistoryPayload(basis,witness,raw);
+        },token);
     }
 
     // The existing company picker copies literal sender/signatory text.

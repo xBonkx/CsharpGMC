@@ -515,9 +515,34 @@ public partial class LetterEditorWindow : Window
         try
         {
             var attempt = _pendingSaveAttempt;
-            if (attempt is not null) RequireLegacyAdmission();
-            var (history, matchedAttempt) = await Task.Run(() => _archive.Sql.ReadHistory(_letter.Id, attempt));
-            if (attempt is not null) RequireLegacyAdmission();
+            var draft=_scopedDraft;
+            var basis=draft?.Basis;
+            IReadOnlyList<(long Revision,DateTime SavedUtc)> versions;
+            Func<int,CancellationToken,Task<SqlServerLetters.HistoricalVersion>> readVersion;
+            bool matchedAttempt=false;
+            bool Current()=>EditorWriteAdmissionCurrent && (draft is null || ReferenceEquals(draft.Basis,basis));
+            if(draft is not null)
+            {
+                if(!Current())return;
+                // Retain the proven history metadata; newest body is already
+                // in the exact current basis. Read only a selected older PK.
+                var retained=draft.Basis;
+                var witnessed=retained.History.OrderByDescending(h=>h.Revision).ThenByDescending(h=>h.Id).ToArray();
+                versions=witnessed.Select(h=>(h.Revision,h.SavedUtc)).ToArray();
+                readVersion=(index,token)=>SqlServerLetters.ReadScopedDraftHistoryVersionAsync(
+                    _connectionString,retained,witnessed[index],token);
+            }
+            else
+            {
+                if (!LegacyAdmissionCurrent) return;
+                if (attempt is not null) RequireLegacyAdmission();
+                var (history, matched) = await Task.Run(() => _archive.Sql.ReadHistory(_letter.Id, attempt));
+                if (attempt is not null) RequireLegacyAdmission();
+                matchedAttempt=matched;
+                versions=history.Select(h=>(h.Revision,h.SavedUtc)).ToArray();
+                readVersion=(index,token)=>Task.FromResult(history[index]);
+            }
+            if(!Current())return;
             var dialog = new Window
             {
                 Owner = this, Title = "История изменений — " + _letter.Number,
@@ -528,7 +553,9 @@ public partial class LetterEditorWindow : Window
             var dock = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
             var heading = new TextBlock
             {
-                Text = attempt is null ? "Сохранённые версии · только для просмотра · время UTC" :
+                Text = draft?.Pending is not null ?
+                    "Последние подтверждённые версии. Просмотр не подтверждает неизвестную запись." :
+                    attempt is null ? "Сохранённые версии · только для просмотра · время UTC" :
                     matchedAttempt ? "Эта запись найдена в журнале. Закройте и заново откройте письмо, чтобы увидеть актуальные данные." :
                     "Эта запись не подтверждена журналом. Не повторяйте запись.",
                 TextWrapping = TextWrapping.Wrap,
@@ -539,7 +566,7 @@ public partial class LetterEditorWindow : Window
             var list = new ListBox
             {
                 Width = 245, Margin = LayoutSpacing.Get("LayoutFormPairGap"),
-                ItemsSource = history.Select(h => $"Версия {h.Revision} — {h.SavedUtc:dd.MM.yyyy HH:mm:ss}").ToArray()
+                ItemsSource = versions.Select(h => $"Версия {h.Revision} — {h.SavedUtc:dd.MM.yyyy HH:mm:ss}").ToArray()
             };
             var close = ModalFormKeyboard.Cancel("Закрыть");
             DockPanel.SetDock(close, Dock.Bottom);
@@ -556,23 +583,38 @@ public partial class LetterEditorWindow : Window
             WorkspaceWindowUi.ApplyChrome(dialog);
             details.SetResourceReference(Control.FontFamilyProperty, "UiFontFamily");
             details.SetResourceReference(Control.FontSizeProperty, "UiBodySize");
-            list.SelectionChanged += (_, _) =>
+            CancellationTokenSource? active=null;
+            bool ended=false;
+            dialog.Closed+=(_,_)=>{ended=true;active?.Cancel();};
+            list.SelectionChanged += async (_, _) =>
             {
-                if (list.SelectedIndex < 0 || list.SelectedIndex >= history.Count) return;
-                var h = history[list.SelectedIndex];
-                var d = h.Snapshot;
-                details.Text = $"Версия: {h.Revision} · {h.SavedUtc:dd.MM.yyyy HH:mm:ss} UTC\n" +
-                    $"Исходящий: {d.Number} от {d.Date}\nСтатус: {d.Status}\n" +
-                    $"Объект: {d.Object}\nТема: {d.Subject}\nКому: {d.Recipient}\n" +
-                    $"Отправитель: {d.Sender}\nПодписант: {d.Signer}\n\n" +
-                    $"Текст письма:\n{LettersPdf.BodyText(d.Body)}\n\n" +
-                    "Файлы:\n" + string.Join("\n", d.Files.Select(file =>
-                        $"{file.Kind}: {file.Title} ({file.Pages} стр., SHA-256 {file.Sha256})")) +
-                    "\n\nВыпуски:\n" + string.Join("\n", d.Releases);
+                active?.Cancel();
+                details.Text="";
+                int index=list.SelectedIndex;
+                if(ended || !Current() || index<0 || index>=versions.Count)return;
+                using var request=new CancellationTokenSource();
+                active=request;
+                bool Selected()=>!ended && Current() && ReferenceEquals(active,request) &&
+                    list.SelectedIndex==index && !request.IsCancellationRequested;
+                try
+                {
+                    var history=await readVersion(index,request.Token);
+                    if(!Selected())return;
+                    // XML text extraction can be expensive for an old body;
+                    // do it off the editor; no generic XAML load or file read.
+                    var text=await Task.Run(()=>HistoryDetails(history),request.Token);
+                    if(Selected())details.Text=text;
+                }
+                catch(OperationCanceledException) when(request.IsCancellationRequested) { }
+                catch(Exception ex)
+                {
+                    if(Selected())details.Text=ex.Message;
+                }
+                finally{if(ReferenceEquals(active,request))active=null;}
             };
             dock.Children.Add(details);
             dialog.Content = dock;
-            if (history.Count > 0) list.SelectedIndex = 0;
+            if (versions.Count > 0) list.SelectedIndex = 0;
             ModalFormKeyboard.Configure(dialog, list, close, list, details, close);
             dialog.ShowDialog();
         }
@@ -581,6 +623,19 @@ public partial class LetterEditorWindow : Window
             MessageBox.Show(this, ex.Message, "История писем", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }, allowReadOnly: true);
+
+    internal static string HistoryDetails(SqlServerLetters.HistoricalVersion h)
+    {
+        var d=h.Snapshot;
+        return $"Версия: {h.Revision} · {h.SavedUtc:dd.MM.yyyy HH:mm:ss} UTC\n" +
+                    $"Исходящий: {d.Number} от {d.Date}\nСтатус: {d.Status}\n" +
+                    $"Объект: {d.Object}\nТема: {d.Subject}\nКому: {d.Recipient}\n" +
+                    $"Отправитель: {d.Sender}\nПодписант: {d.Signer}\n\n" +
+                    $"Текст письма:\n{LettersPdf.SnapshotBodyText(d.Body).Trim()}\n\n" +
+                    "Файлы:\n" + string.Join("\n", d.Files.Select(file =>
+                        $"{file.Kind}: {file.Title} ({file.Pages} стр., SHA-256 {file.Sha256})")) +
+                    "\n\nВыпуски:\n" + string.Join("\n", d.Releases);
+    }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 

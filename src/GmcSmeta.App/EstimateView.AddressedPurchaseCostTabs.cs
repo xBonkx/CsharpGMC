@@ -560,8 +560,10 @@ public partial class EstimateView
                     }
                     if(joint is not null)
                     {
-                        if(!PublishCrossSummaryMoney(joint.Projection,joint.Frame.Projection.Missing,joint.Labels,
-                            joint.Parent.Document.Totals,owns))
+                        bool JointOwner()=>owns() && joint.Frame.Owner() &&
+                            CrossSummaryHeaderCurrent(joint.Scope,SummaryGrid);
+                        if(!PublishCrossSummaryMoney(joint.Projection,joint.Missing,joint.Labels,
+                            joint.Parent.Document.Totals,JointOwner))
                         { complete(PendingCellOutcome.Rejected);Settle(PendingCellOutcome.Rejected);return null; }
                         StartupTrace.Mark("cross_financial_summary_joint_exact");
                         return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};

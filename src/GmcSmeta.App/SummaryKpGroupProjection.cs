@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Row = GmcSmeta.App.EstimateView.SummaryRow;
@@ -13,17 +14,42 @@ internal sealed class SummaryKpGroupProjection
     private readonly string _title;
     private readonly HashSet<string> _marks;
     private readonly IReadOnlyList<Row> _templates;
+    // Private membership captured with the existing live-template clone.
+    // A reused WPF header may be bound once to a successor template, but
+    // repeated independent edits never compare/copy its whole member array.
+    private sealed record MountedMembership(long[] TemplateMembers,long[] LiveMembers);
+    private static readonly ConditionalWeakTable<Row,MountedMembership> mountedHeaders=new();
     internal SummaryGroupAccumulator Amounts { get; }
+    internal CostSummaryGroupDelta? Delta { get; }
     internal int TemplateCount => _templates.Count;
 
     internal SummaryKpGroupProjection(CostSummaryRow[] members, string title,
-        HashSet<string> marks, SummaryGroupAccumulator amounts, IReadOnlyList<Row> templates)
+        HashSet<string> marks, SummaryGroupAccumulator amounts, IReadOnlyList<Row> templates,CostSummaryGroupDelta? delta=null)
     {
         _members = members;
         _title = title;
         _marks = new HashSet<string>(marks, StringComparer.Ordinal);
         Amounts = amounts;
+        Delta=delta;
         _templates = templates;
+    }
+
+    internal CostSummaryGroupDelta? CaptureMountedDelta(Row header)
+    {
+        var template=_templates[0];
+        if(Delta is not {} delta || !header.IsSystemHeader || header.SupplierGroupKey is not null ||
+            header.SystemId!=template.SystemId || header.Name!=template.Name || header.SupplierRaw!=template.SupplierRaw ||
+            header.SupplierMixed!=template.SupplierMixed || header.QtyText!=template.QtyText ||
+            header.MemberIds.Length!=delta.Count)return null;
+        if(mountedHeaders.TryGetValue(header,out var mounted) &&
+            ReferenceEquals(mounted.TemplateMembers,template.MemberIds) &&
+            ReferenceEquals(mounted.LiveMembers,header.MemberIds))return delta;
+        // A preserved header can survive publication of a new exact native
+        // group. Rebind its membership once, never on a successor's keypress.
+        if(!header.MemberIds.AsSpan().SequenceEqual(template.MemberIds))return null;
+        mountedHeaders.Remove(header);
+        mountedHeaders.Add(header,new(template.MemberIds,header.MemberIds));
+        return delta;
     }
 
     internal bool Matches(IEnumerable<CostSummaryRow> members, string title, bool collapsed,
@@ -55,7 +81,7 @@ internal sealed class SummaryKpGroupProjection
             templates.Add(format(member));
         }
         token.ThrowIfCancellationRequested();
-        return new(_members, _title, _marks, Amounts, templates);
+        return new(_members, _title, _marks, Amounts, templates,Delta);
     }
 
     // A changed system header must be recalculated from all its members.
@@ -98,8 +124,10 @@ internal sealed class SummaryKpGroupProjection
             if (folded) template.CollapseMark = "▸";
             return template;
         }
-        return template with { MemberIds = template.MemberIds.ToArray(), IsOdd = odd,
+        var live=template with { MemberIds = template.MemberIds.ToArray(), IsOdd = odd,
             CollapseMark = folded ? "▸" : template.CollapseMark };
+        if(template.IsSystemHeader)mountedHeaders.Add(live,new(template.MemberIds,live.MemberIds));
+        return live;
     }
 
     internal void AppendRows(List<Row> rows, bool collapsed, ref int stripe, System.Threading.CancellationToken token,

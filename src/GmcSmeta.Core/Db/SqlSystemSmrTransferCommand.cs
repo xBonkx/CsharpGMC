@@ -34,10 +34,11 @@ public sealed class SqlSystemSmrTransferOriginal
 
     internal static SqlSystemSmrTransferOriginal Read(SqlConnection conn, SqlTransaction tx,
         long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
-        long? directSystemId = null, bool legalDirect = false, bool captureUntargetedAmounts = false)
+        long? directSystemId = null, bool legalDirect = false, bool captureUntargetedAmounts = false,
+        SqlSystemSmrTransferOriginal? verifiedAggregate = null)
     {
         var (identity, entries, proof, source) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
-            includeTransportNote, directSystemId, legalDirect, captureUntargetedAmounts);
+            includeTransportNote, directSystemId, legalDirect, captureUntargetedAmounts, verifiedAggregate);
         return new(identity, entries, directSystemId, proof, source);
     }
 
@@ -271,8 +272,15 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         // A journaled no-op must also prove that INSERT changed nothing.
         if (changed || recordReceipt)
         {
+            // The owned aggregate's complete retained proof contains every
+            // system membership and raw source operand. Verify it and the
+            // independent KS/legal witness after the last write, before reusing
+            // the unchanged calculated amounts. Read actual system values and
+            // owner identity; legacy adapters retain their original full read.
+            RequirePreservation();
             var final = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
-                schema32Fixture: FixtureNonce is not null, captureUntargetedAmounts: true);
+                schema32Fixture: FixtureNonce is not null, captureUntargetedAmounts: true,
+                verifiedAggregate: retained is not null ? current : null);
             if (current.UntargetedAmountProof is null ||
                 !StringComparer.Ordinal.Equals(current.UntargetedAmountProof, final.UntargetedAmountProof))
                 throw new SqlWriteDependencyException("SMR transfer verification changed an untargeted system amount or membership.");
@@ -284,7 +292,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
                 (!finalAmounts.TryGetValue(change.Target.Id, out var value) || !value.Equals(change.After))))
                 throw new SqlWriteDependencyException("SMR transfer verification changed a selected system amount.");
         }
-        RequirePreservation();
+        else RequirePreservation();
         return receipt;
 
         void RequirePreservation()

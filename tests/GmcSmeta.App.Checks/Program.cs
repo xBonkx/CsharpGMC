@@ -83,6 +83,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--materials-exact-aggregate-suffix-check"])
+        {
+            var app = CreateApplication();
+            try { UiResponseChecks.CheckMaterialsExactAggregateSuffix(); Console.WriteLine("PASS exact Materials aggregate suffix"); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--materials-visible-check"])
         {
             MaterialsVisibleRowsChecks.Run();

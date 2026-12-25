@@ -64,7 +64,7 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
         }
     }
 
-    private static bool Fits(CostSummaryRow row) =>
+    internal static bool Fits(CostSummaryRow row) =>
         ExactDecimalSum.Fits(row.MCost) && ExactDecimalSum.Fits(row.MSell) &&
         ExactDecimalSum.Fits(row.WCost) && ExactDecimalSum.Fits(row.WSell);
 

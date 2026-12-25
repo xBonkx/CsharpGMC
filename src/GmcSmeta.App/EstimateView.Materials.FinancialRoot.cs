@@ -7,7 +7,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private sealed record CrossMaterialsFinancialFrame(CrossFinancialCostSource Source,CostMaterialsData Data,
-        MaterialsRow Row,MaterialsRow Header,MaterialsRow Paint,MaterialMoneyBatch Batch,MaterialAggregate Aggregate,
+        MaterialsRow Row,MaterialsRow Header,MaterialsRow Paint,MaterialAggregate Aggregate,
         EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner);
     private CrossMaterialsFinancialFrame? _crossMaterialsFinancialFrame;
 
@@ -87,7 +87,7 @@ public partial class EstimateView
                 if(!Owner())return;
                 PaintMaterialsContractPreview(parent.Document.Totals,parent.Document,publicationCurrent:Owner);
                 if(!Owner())return;
-                frame=new(source,data,row,header,paint,batch,aggregate,parent,Owner);
+                frame=new(source,data,row,header,paint,aggregate,parent,Owner);
                 _crossMaterialsFinancialFrame=frame;
                 if(Current())
                 {
@@ -279,12 +279,11 @@ public partial class EstimateView
         {
             if(_crossMaterialsFinancialFrame is not {} frame || !ReferenceEquals(frame.Source.Burst,cross) ||
                 !ReferenceEquals(frame.Source.Tab,plan.Financial) || !frame.Owner() ||
-                !ReferenceEquals(frame.Source.Parent,writerBasis) || _materialsKpCounts is not {} grouped ||
+                !ReferenceEquals(frame.Source.Parent,writerBasis) ||
                 row.Parent is not {IsSystemHeader:true} header || header.SystemId!=source.SystemId ||
                 !GridSelectionScope.IsCurrentRow(grid,header) ||
                 ExtendCrossFinancialParent(frame.Source,frame.Parent,reservation) is not {} parentImage ||
-                ProjectMaterialsAggregate(editor.Snapshot,"kp",ReferenceEquals(frame.Header,header)?[header]:[frame.Header,header],
-                    [frame.Batch,batch],grouped,null,CancellationToken.None,exactOnly:true) is not {} exact)return false;
+                ExtendExactMaterialsAggregate(frame.Aggregate,header,batch,CancellationToken.None) is not {} exact)return false;
             borrowed=frame;jointAggregate=exact;jointParent=parentImage;
         }
 

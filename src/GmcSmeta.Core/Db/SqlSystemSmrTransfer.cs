@@ -82,7 +82,8 @@ internal static partial class SqlSystemSmrTransfer
     internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof, string? SourceProof) ReadScoped(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
-        bool legalDirect = false, bool captureUntargetedAmounts = false)
+        bool legalDirect = false, bool captureUntargetedAmounts = false,
+        SqlSystemSmrTransferOriginal? verifiedAggregate = null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
         if (directSystemId is not null && (!schema32Fixture || directSystemId <= 0))
@@ -91,8 +92,14 @@ internal static partial class SqlSystemSmrTransfer
             throw new ArgumentException("Legal ownership is only for an exact direct system.");
         if (captureUntargetedAmounts && directSystemId is not null)
             throw new ArgumentException("Aggregate system amount witness is for transfer only.");
+        if (verifiedAggregate is not null && (!schema32Fixture || directSystemId is not null ||
+            !captureUntargetedAmounts || tx.IsolationLevel != IsolationLevel.ReadCommitted ||
+            verifiedAggregate.ContractId != contractId || verifiedAggregate.DirectSystemId is not null ||
+            verifiedAggregate.SourceProof is null || verifiedAggregate.UntargetedAmountProof is null))
+            throw new ArgumentException("Exact verified native aggregate required.");
         var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
-            includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect, captureUntargetedAmounts: captureUntargetedAmounts);
+            includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect,
+            captureUntargetedAmounts: captureUntargetedAmounts, verifiedAggregate: verifiedAggregate);
         return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."),
             result.Entries, result.UntargetedAmountProof, result.SourceProof);
     }
@@ -100,7 +107,8 @@ internal static partial class SqlSystemSmrTransfer
     private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof, string? SourceProof) ReadCore(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
-        bool legalDirect = false, bool captureUntargetedAmounts = false)
+        bool legalDirect = false, bool captureUntargetedAmounts = false,
+        SqlSystemSmrTransferOriginal? verifiedAggregate = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn))
@@ -129,17 +137,17 @@ internal static partial class SqlSystemSmrTransfer
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             identitySql = identitySql.Replace("FROM dbo.contracts c",
                 "FROM dbo.contracts c WITH (HOLDLOCK)", StringComparison.Ordinal);
-        var amountsSql = directSystemId is null ? ReadSql : DirectSql;
+        var amountsSql = verifiedAggregate is not null ? AmountWitnessSql : directSystemId is null ? ReadSql : DirectSql;
         // The write owns exactly this system row. Stabilize its native metadata
         // only for the short write transaction; snapshot preview stays nonlocking.
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             amountsSql = amountsSql.Replace("FROM dbo.systems sy JOIN",
                 "FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", StringComparison.Ordinal);
-        var captureSource = schema32Fixture && directSystemId is null;
+        var captureSource = schema32Fixture && directSystemId is null && verifiedAggregate is null;
         var captureLegalCollateral = legalDirect && tx.IsolationLevel == IsolationLevel.ReadCommitted;
         using var cmd = new SqlCommand((scoped ? identitySql + (schema32Fixture ? "" : dependencies) : "") + amountsSql +
             (captureLegalCollateral ? LegalFinancialSql : "") +
-            (captureUntargetedAmounts ? AmountWitnessSql : "") +
+            (captureUntargetedAmounts && verifiedAggregate is null ? AmountWitnessSql : "") +
             (captureSource ? SourceWitnessSql.Replace("dbo.positions p", "dbo.positions p" +
                 (tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : ""), StringComparison.Ordinal) : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
@@ -166,6 +174,16 @@ internal static partial class SqlSystemSmrTransfer
             if (!schema32Fixture && (!reader.NextResult() || !reader.Read() || SqlFlag.Read(reader, 0) || reader.Read()))
                 throw new SqlWriteDependencyException("SMR transfer has act or linked system dependencies.");
             if (!reader.NextResult()) throw new InvalidDataException("Missing transfer amounts.");
+        }
+        if (verifiedAggregate is not null)
+        {
+            // Only the terminal owned writer supplies this original, after
+            // exact full retained source/peer evidence on the same transaction.
+            // One existing native all-system packet verifies selected values
+            // AND the untargeted digest; do not aggregate or reread positions.
+            var (terminal, proof) = ReadVerifiedAggregateAmounts(reader, verifiedAggregate.Entries, token);
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected terminal SMR result.");
+            return (identity, terminal, proof, verifiedAggregate.SourceProof);
         }
         var entries = new List<Entry>();
         var seen = new HashSet<long>();
@@ -223,8 +241,18 @@ internal static partial class SqlSystemSmrTransfer
     // All systems contribute to systems-mode totals, even when the legacy
     // work_sell aggregate skips them. Prove only untargeted amounts here;
     // changed targets are already checked by their native receipts.
+    internal static (Entry[] Entries,string Proof) ReadVerifiedAggregateAmounts(System.Data.Common.DbDataReader reader,
+        IReadOnlyList<Entry> retained,CancellationToken token=default)
+    {
+        var entries=retained.ToDictionary(e=>e.Id);
+        var actual=new List<Entry>(entries.Count);
+        var proof=ReadUntargetedAmountProof(reader,entries.Keys.ToHashSet(),token,
+            (id,value)=>actual.Add(entries[id] with {Original=value}));
+        return (actual.ToArray(),proof);
+    }
+
     internal static string ReadUntargetedAmountProof(System.Data.Common.DbDataReader reader,
-        IReadOnlySet<long> targets, CancellationToken token = default) => SqlWriteFingerprint.ComputeEvidence(writer =>
+        IReadOnlySet<long> targets, CancellationToken token = default, Action<long,SqlWriteValue>? selectedAmount=null) => SqlWriteFingerprint.ComputeEvidence(writer =>
     {
         if (reader.FieldCount != 2) throw new InvalidDataException("Unexpected system amount witness shape.");
         var previous = 0L;
@@ -238,7 +266,13 @@ internal static partial class SqlSystemSmrTransfer
             var id = SqlInteger.ReadInt64(reader, 0);
             if (id <= previous) throw new InvalidDataException("Unordered or duplicate system amount witness.");
             previous = id;
-            if (targets.Contains(id)) { targetsSeen++; continue; }
+            if (targets.Contains(id))
+            {
+                targetsSeen++;
+                if (selectedAmount is not null)
+                    selectedAmount(id,SqlWriteValue.From(reader.IsDBNull(1) ? null : (object)reader.GetDouble(1)));
+                continue;
+            }
             writer.Write(id);
             SqlWriteBinaryCodec.Scalar(writer,
                 SqlWriteValue.From(reader.IsDBNull(1) ? null : (object)reader.GetDouble(1)));

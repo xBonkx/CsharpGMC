@@ -177,6 +177,69 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Fact]
+    public async Task LatestDraftHistoryUsesExactRetainedPayloadWithoutConnecting()
+    {
+        var (doc,basis)=Basis();
+        var witness=basis.History.Single(h=>h.Revision==basis.Key.Revision);
+        var version=await SqlServerLetters.ReadScopedDraftHistoryVersionAsync("must-not-open-a-connection",basis,witness);
+        Assert.Equal(witness.Revision,version.Revision);
+        Assert.Equal(witness.SavedUtc,version.SavedUtc);
+        Assert.Equal(doc.Subject,version.Snapshot.Subject);
+        Assert.Equal(basis.Raw,JsonSerializer.Serialize(version.Snapshot,LettersRules.Json));
+    }
+
+    [Fact]
+    public void HistoricalDraftPayloadRequiresExactNativeRowAndSameBoundOwner()
+    {
+        var (doc,basis)=Basis();
+        doc.Subject="older";doc.Body="older body";
+        var olderRaw=JsonSerializer.Serialize(doc,LettersRules.Json);
+        var witness=basis.History[0] with {Bytes=olderRaw.Length*2L,Digest=Hash(olderRaw)};
+        basis=basis with {History=[witness,basis.History[1]]};
+        var version=SqlServerLetters.ConfirmDraftHistoryPayload(basis,witness,olderRaw);
+        Assert.Equal(witness.Revision,version.Snapshot.Revision);
+        Assert.Equal("older body",version.Snapshot.Body);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ConfirmDraftHistoryPayload(basis,witness with {Id=witness.Id+100},olderRaw));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ConfirmDraftHistoryPayload(basis,witness with {SavedUtc=witness.SavedUtc.AddTicks(1)},olderRaw));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ConfirmDraftHistoryPayload(basis,witness,olderRaw.Replace("older body","OLDER BODY")));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ConfirmDraftHistoryPayload(basis with {History=[witness,witness]},witness,olderRaw));
+        doc.ContractId=88;
+        var foreign=JsonSerializer.Serialize(doc,LettersRules.Json);
+        var foreignWitness=witness with {Bytes=foreign.Length*2L,Digest=Hash(foreign)};
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ConfirmDraftHistoryPayload(
+            basis with {History=[foreignWitness,basis.History[1]]},foreignWitness,foreign));
+        doc.ContractId=null;doc.ObjectId=null;
+        var unbound=JsonSerializer.Serialize(doc,LettersRules.Json);
+        var unboundWitness=witness with {Bytes=unbound.Length*2L,Digest=Hash(unbound)};
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ConfirmDraftHistoryPayload(
+            basis with {History=[unboundWitness,basis.History[1]]},unboundWitness,unbound));
+    }
+
+    [Fact]
+    public void NativeDraftHistoryButtonUsesRetainedMetadataAndAddressedReadOnlyVersion()
+    {
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerLetters.Draft.cs");
+        Assert.Contains("DraftRootSelectSql",sql);
+        Assert.Contains("ReadDraftRoot(reader,basis.Key)",sql);
+        Assert.Contains("WHERE id=@history AND letter_id=@id",sql);
+        Assert.Contains("root.Raw!=basis.Raw",sql);
+        Assert.Contains("ConfirmDraftHistoryPayload(basis,witness,raw)",sql);
+        Assert.Contains("Hash(raw)!=witness.Digest",sql);
+        var editor=AppResourceSource.ReadSource("LetterEditorWindow.xaml.cs");
+        var graph=editor[editor.IndexOf("private async void History_Click",StringComparison.Ordinal)..
+            editor.IndexOf("private void Close_Click",StringComparison.Ordinal)];
+        Assert.Contains("retained.History.OrderByDescending",graph);
+        Assert.Contains("ReadScopedDraftHistoryVersionAsync",graph);
+        Assert.Contains("ReferenceEquals(draft.Basis,basis)",graph);
+        Assert.Contains("ReferenceEquals(active,request)",graph);
+        Assert.Contains("LettersPdf.SnapshotBodyText(d.Body)",graph);
+        Assert.DoesNotContain("LettersPdf.BodyText",graph);
+        Assert.DoesNotContain("TrySaveAsync()",graph);
+        Assert.DoesNotContain("_commitUncertain = false",graph);
+        Assert.Contains("action!=HistoryButton",AppResourceSource.ReadSource("LetterEditorWindow.ScopedDraft.cs"));
+    }
+
+    [Fact]
     public void RuntimeTwoOnlyRegistryAndActualSharedDraftDmlAreUsed()
     {
         using var v1=new Microsoft.Data.SqlClient.SqlCommand();using var v2=new Microsoft.Data.SqlClient.SqlCommand();

@@ -51,19 +51,26 @@ internal static class UiResponseChecks
         Require(ks.DisplayAmount == "" && ks.Amount == "40,01", "Pending removal cleared the original");
         ks.CompleteQuantityPreview(refused, PendingCellOutcome.Rejected);
         Require(ks.DisplayAmount == "40,01", "Rejected clear lost the confirmed amount");
-        var summary = new EstimateView.SummaryRow { PriceUnitText = "1", CostUnitText = "2", WorkCostText = "3", WorkSellText = "4" };
+        var summary = new EstimateView.SummaryRow { PriceUnitText = "1", CostUnitText = "2", WorkCostText = "3", WorkSellText = "4", TotalSellText = "5,00" };
         var cost = summary.BeginSalePricePreview("3,01", "m_ucost");
         var customer = summary.BeginSalePricePreview("4,21", "m_uprice");
+        var costToken=summary.DisplayedPrice(false);var customerToken=summary.DisplayedPrice(true);
         summary.SetBurstPriceMoney(new() { CostUnitText = "3,01", PriceUnitText = "4,21", TotalSellText = "12,63" });
-        customer(PendingCellOutcome.Uncertain);
         Require(summary.PreviewCostText == "3,01" && summary.PreviewSalePriceText == "4,21" &&
-            summary.PreviewTotalSellText == "12,63" && summary.PriceUnitText == "1",
-            "A second price or unknown receipt must not overwrite the first pending cell or original.");
+            summary.PreviewTotalSellText == "12,63", "Both admitted prices must paint their exact joint forecast before ACK.");
+        customer(PendingCellOutcome.Uncertain);
+        Require(summary.PreviewCostText == "3,01" && summary.PreviewSalePriceText == "1" &&
+            summary.PreviewTotalSellText == "5,00" && summary.PriceUnitText == "1" && summary.CostUnitText == "2" &&
+            ReferenceEquals(summary.ShownMoney.Value,summary) && costToken?.Text=="3,01" && customerToken?.Text=="4,21" &&
+            ReferenceEquals(summary.DisplayedPrice(false),costToken) && ReferenceEquals(summary.DisplayedPrice(true),customerToken),
+            "Unknown receipt must hide its forecast and derived money without losing either exact input token or original.");
         summary.SetBurstPriceMoney(null);
         cost(PendingCellOutcome.Rejected);
-        Require(summary.PreviewCostText == "2" && summary.PreviewSalePriceText == "4,21",
-            "Rejecting the purchase must preserve the customer's independently pending price.");
+        Require(summary.PreviewCostText == "2" && summary.PreviewSalePriceText == "1" && summary.DisplayedPrice(false) is null &&
+            ReferenceEquals(summary.DisplayedPrice(true),customerToken),
+            "Rejecting the purchase must retain the customer's unknown input for reconciliation, not its forecast.");
         customer(PendingCellOutcome.Rejected);
+        Require(summary.DisplayedPrice(true) is null && summary.PreviewTotalSellText=="5,00", "Definite refusal restores the original and clears only its token.");
         var reject = summary.BeginSalePricePreview("99", "w_ucost");
         Require(summary.PreviewWorkCostText == "99" && summary.PreviewSalePriceText == "1" && summary.WorkCostText == "3", "SMR cost preview targeted another cell");
         reject(PendingCellOutcome.Rejected);
@@ -101,6 +108,7 @@ internal static class UiResponseChecks
         CheckPreparedSummarySingleNativeRate();
         CheckMaterialsBulkMarkup();
         CheckMaterialsGroupAndTiles();
+        CheckMaterialsExactAggregateSuffix();
         CheckMaterialsIndependentPrices();
         CheckMaterialsSupplierTree();
         CheckFilteredSummaryClearAndTransport();
@@ -304,6 +312,39 @@ internal static class UiResponseChecks
         Require(EstimateView.ProjectMaterialsAggregate(data, "kp", [header], [first, Draft(a, a with { Price = 9m })], grouped, null, default) is null &&
             EstimateView.ProjectMaterialsAggregate(data, "kp", [header], [Draft(a with { Name = "Old view" }, a)], grouped, null, default) is null,
             "Overlapping or stale drafts cannot produce a total.");
+    }
+
+    internal static void CheckMaterialsExactAggregateSuffix()
+    {
+        var rows=Enumerable.Range(1,2501).Select(i=>new CostMaterialsPosition(i,i==2501?9:8,null,
+            "A","m",2m,3m,1m,null,"","","",false)).ToArray();
+        var data=new CostMaterialsData([(8,"S",false,null),(9,"T",false,null)],rows,0m,null,false);
+        var h8=new EstimateView.MaterialsRow {IsSystemHeader=true,SystemId=8};
+        var h9=new EstimateView.MaterialsRow {IsSystemHeader=true,SystemId=9};
+        EstimateView.MaterialMoneyBatch Draft(CostMaterialsPosition original,CostMaterialsPosition next)=>new(
+            new Dictionary<long,CostMaterialsPosition>{{original.Id,original}},new Dictionary<long,CostMaterialsPosition>{{original.Id,next}});
+        var first=Draft(rows[0],rows[0] with {Qty=4m});
+        var counts=MaterialsTileTotals.CountBySystem(data.Positions);
+        var prefix=EstimateView.ProjectMaterialsAggregate(data,"kp",[h8],[first],counts,null,default,exactOnly:true)!;
+        Require(prefix.ProjectedData is not null && prefix.KpCounts?.ExactDeltaSafe==true &&
+            ReferenceEquals(prefix.KpCounts.Source,prefix.ProjectedData.Positions),"Retain the exact A display snapshot and counts.");
+        foreach(var (i,header) in new[]{(1,h8),(2500,h9)})
+        {
+            var second=Draft(rows[i],rows[i] with {Plan=2m});
+            var both=EstimateView.ProjectMaterialsAggregate(data,"kp",[h8,h9],[first,second],counts,null,default,exactOnly:true)!;
+            var next=EstimateView.ExtendExactMaterialsAggregate(prefix,header,second,default);
+            Require(next is not null && next.Tiles==both.Tiles && next.Headers.Count==both.Headers.Count &&
+                next.Headers.All(p=>p.Value.AmountText==both.Headers[p.Key].AmountText && p.Value.CostSumText==both.Headers[p.Key].CostSumText),
+                "A then B must exactly match canonical two-root amounts for same or different headers.");
+            Require(ReferenceEquals(prefix.ProjectedData!.Positions[0],next!.ProjectedData!.Positions[0]) &&
+                CostRowPreview.TryGetChangedIndices(prefix.ProjectedData.Positions,next.ProjectedData.Positions)?.SequenceEqual([i])==true &&
+                ReferenceEquals(data.Positions[2],next.ProjectedData.Positions[2]),"The suffix replaces only B; A and every unrelated native reference remain owned.");
+            if(i==2500)Require(ReferenceEquals(prefix.Headers[h8],next.Headers[h8]),"Distinct system keeps exact first header label.");
+        }
+        Require(EstimateView.ExtendExactMaterialsAggregate(prefix,h8,Draft(rows[0],rows[0] with {Price=9m}),default) is null &&
+            EstimateView.ExtendExactMaterialsAggregate(prefix,h9,Draft(rows[1],rows[1] with {Price=9m}),default) is null &&
+            EstimateView.ExtendExactMaterialsAggregate(prefix with {ProjectedData=data},h8,Draft(rows[1],rows[1] with {Price=9m}),default) is null,
+            "A stale row, wrong system or unrelated snapshot/counts cannot acquire the display delta.");
     }
 
     private static void CheckMaterialsBulkMarkup()

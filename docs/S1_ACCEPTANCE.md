@@ -1322,3 +1322,10 @@
 - 07.4 Whole eligible bound editor safe native route — [A1613](S1_ACCEPT_A1000.md#s01-accept-a1613)
 - 11.3.1/11.3.2 Material supplier-transition ACK — [A1614](S1_ACCEPT_A1000.md#s01-accept-a1614)
 - 11.3.3/11.3.4 Materials fact→warm Summary addressed ACK — [A1615](S1_ACCEPT_A1000.md#s01-accept-a1615)
+
+- 01.3/01.6/09.7.4/11.3.4 Shared warm Summary exact group delta (ordinary company no procurement). - [A1616](S1_ACCEPT_A1000.md#s01-accept-a1616)
+- 01.3/11.3.1/11.3.2 Shared Materials incremental exact aggregate suffix. - [A1617](S1_ACCEPT_A1000.md#s01-accept-a1617)
+- 07.3 Existing eligible bound draft History button. - [A1618](S1_ACCEPT_A1000.md#s01-accept-a1618)
+- 13.4.4.1/01.4 Standalone system SMR transfer native terminal packet. - [A1619](S1_ACCEPT_A1000.md#s01-accept-a1619)
+- 01.6/09.7.4 Reverse cost-origin proof diagnostic only. - [A1620](S1_ACCEPT_A1000.md#s01-accept-a1620)
+- 09.7.1/01.7 Real ordinary pos-mode warm purchase/work pair attempt. - [A1621](S1_ACCEPT_A1000.md#s01-accept-a1621)

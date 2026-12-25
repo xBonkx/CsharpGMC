@@ -74,23 +74,9 @@ public partial class EstimateView
     private static SummaryRow SummaryRowFromGroup(long systemId, string? supplierKey, string title,
         List<SummaryRec> items, SummaryGroupAccumulator amounts, bool collapsed)
     {
-        static (string Text, string Raw, bool Uniform) Price(SummaryGroupAccumulator.UniformPrice price)
-        {
-            if (price.Value is decimal v)
-                return (SummaryGroupRateText(v), Money.EditorText(v), true);
-            return ("", "", price.IsUniform);
-        }
-
         var firstSupplier = items.Count == 0 ? "" : items[0].Supplier;
         var supplierMixed = items.Any(x => x.SupplierMixed || x.Supplier != firstSupplier);
-        var cost = Price(amounts.MaterialUnitCost);
-        var price = Price(amounts.MaterialUnitSell);
-        var wcost = Price(amounts.WorkUnitCost);
-        var wsell = Price(amounts.WorkUnitSell);
-        static string Tip(string what, bool uniform, int n) =>
-            $"Впишите {what} — получат все {n} строк этой группы" + (uniform ? "" : " (сейчас цены у них разные)");
-
-        return SetSummaryAmounts(new SummaryRow
+        return SummaryRowWithGroupAmounts(new SummaryRow
         {
             Kind = "system",
             SystemId = systemId,
@@ -101,19 +87,40 @@ public partial class EstimateView
             SupplierMixed = supplierMixed,
             QtyText = SummaryGroupCountText(items.Count),
             CollapseMark = collapsed ? "▸" : "▾",
-            CostUnitText = cost.Text, CostUnitRaw = cost.Raw,
-            CostUnitTip = Tip("закуп материала за ед.", cost.Uniform, items.Count),
-            PriceUnitText = price.Text, PriceUnitRaw = price.Raw,
-            PriceUnitTip = Tip("цена клиенту за ед.", price.Uniform, items.Count),
-            WorkCostText = wcost.Text, WorkCostRaw = wcost.Raw,
-            WorkCostTip = Tip("затраты на работу за ед.", wcost.Uniform, items.Count),
-            WorkSellText = wsell.Text, WorkSellRaw = wsell.Raw,
-            WorkSellTip = Tip("розница работы за ед.", wsell.Uniform, items.Count),
-            NoCost = amounts.NoCost,
-            NoPrice = amounts.NoPrice,
-            NowCost = amounts.NowCost,
-            NowSell = amounts.NowSell,
-        }, amounts.MaterialCost, amounts.MaterialSell, amounts.WorkCost, amounts.WorkSell);
+        },amounts,items.Count);
+    }
+
+    // The full group and an exact removable aggregate share this formatter.
+    // The supplied row is detached: never mutate its mounted header.
+    private static SummaryRow SummaryRowWithGroupAmounts(SummaryRow row,SummaryGroupAccumulator amounts,int count)
+    {
+        static (string Text, string Raw, bool Uniform) Price(SummaryGroupAccumulator.UniformPrice price)
+        {
+            if (price.Value is decimal v)
+                return (SummaryGroupRateText(v), Money.EditorText(v), true);
+            return ("", "", price.IsUniform);
+        }
+
+        var cost = Price(amounts.MaterialUnitCost);
+        var price = Price(amounts.MaterialUnitSell);
+        var wcost = Price(amounts.WorkUnitCost);
+        var wsell = Price(amounts.WorkUnitSell);
+        static string Tip(string what, bool uniform, int n) =>
+            $"Впишите {what} — получат все {n} строк этой группы" + (uniform ? "" : " (сейчас цены у них разные)");
+
+        row.CostUnitText = cost.Text; row.CostUnitRaw = cost.Raw;
+        row.CostUnitTip = Tip("закуп материала за ед.", cost.Uniform, count);
+        row.PriceUnitText = price.Text; row.PriceUnitRaw = price.Raw;
+        row.PriceUnitTip = Tip("цена клиенту за ед.", price.Uniform, count);
+        row.WorkCostText = wcost.Text; row.WorkCostRaw = wcost.Raw;
+        row.WorkCostTip = Tip("затраты на работу за ед.", wcost.Uniform, count);
+        row.WorkSellText = wsell.Text; row.WorkSellRaw = wsell.Raw;
+        row.WorkSellTip = Tip("розница работы за ед.", wsell.Uniform, count);
+        row.NoCost = amounts.NoCost;
+        row.NoPrice = amounts.NoPrice;
+        row.NowCost = amounts.NowCost;
+        row.NowSell = amounts.NowSell;
+        return SetSummaryAmounts(row,amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell);
     }
     private static SummaryRow SetSummaryAmounts(SummaryRow row, decimal mCost, decimal mSell, decimal wCost, decimal wSell)
     {

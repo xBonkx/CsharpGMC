@@ -279,7 +279,12 @@ internal static partial class RuntimePhysicalInputChecks
         if(Environment.GetEnvironmentVariable("GMC_INPUT_MATERIAL_QTY_TEXT")=="1")
             return RunMaterialQuantityText(page,connection,nonce,document,State,Idle,Unsafe);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ACTIVE_CROSS_NAVIGATION")=="1")
-            return RunActiveCrossNavigation(page,connection,nonce,document,State,Idle,Unsafe);
+        {
+            string? reverse=Environment.GetEnvironmentVariable("GMC_INPUT_CROSS_REVERSE");
+            if(reverse is not (null or "diagnostic"))throw new InvalidOperationException("Only explicit reverse refusal diagnostic is available.");
+            return reverse=="diagnostic"?RunReverseRefusalDiagnostic(page,connection,nonce,document,State,Idle,Unsafe):
+                RunActiveCrossNavigation(page,connection,nonce,document,State,Idle,Unsafe);
+        }
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_PASSIVE_NAVIGATION")=="1")
             return RunPassiveNavigation(page,connection,nonce,document,State,Idle,Unsafe);
         bool failed=false;
@@ -759,31 +764,23 @@ internal static partial class RuntimePhysicalInputChecks
             var rows=grid.Items.Cast<object>().Where(r=>PhysicalId(r)==id).Take(2).ToArray();
             return rows is [var row]?row:null;
         }
-        string[] PaintMoney(object? row)=>row switch
+        bool SameMoney(object? row,string[] expected)=>expected.Length>0&&CrossCostPaint(row).SequenceEqual(expected);
+        static string ActualHeaderFlags(EstimateView.SummaryRow row)
         {
-            EstimateView.MaterialsRow material=>MaterialPaint(material),
-            EstimateView.SummaryRow summary=>SummaryPaint(summary),
-            _=>[]
-        };
-        bool SameMoney(object? row,string[] expected)=>expected.Length>0&&PaintMoney(row).SequenceEqual(expected);
-        string[] Expected(string tab,object? row,CostSummaryData? summary,Sample sample)
+            var s=row.ShownMoney.Value;
+            return string.Join("|",s.CostUnitText,s.CostUnitRaw,s.PriceUnitText,s.PriceUnitRaw,s.WorkCostText,s.WorkCostRaw,
+                s.WorkSellText,s.WorkSellRaw,s.NoCost,s.NoPrice,s.NowCost,s.NowSell);
+        }
+        // Independent legacy full fold for the large native-group delta oracle.
+        static string ExpectedHeaderFlags(IEnumerable<CostSummaryRow> rows)
         {
-            var amount=Money.FromDouble(double.Parse(sample.Input,CultureInfo.InvariantCulture));
-            if(row is EstimateView.MaterialsRow {Source:{} cost})
-            {
-                var post=sample.Slot.Field switch {"qty"=>cost with{Qty=amount},"price"=>cost with{Price=amount},_=>cost with{Plan=amount}};
-                var painted=MaterialOracle(post);
-                return MaterialPaint(painted);
-            }
-            if(tab=="Summary"&&summary?.Rows.SingleOrDefault(r=>r.Id==sample.Slot.Id) is {} native)
-            {
-                var delta=new SqlWriteChange(new(SqlWriteEntity.Position,sample.Slot.Id,sample.Slot.Field),
-                    SqlWriteValue.From(sample.NativeBefore),SqlWriteValue.From(double.Parse(sample.Input,CultureInfo.InvariantCulture)));
-                var projected=SqlServerCostSummary.PreparedMoneyRows(summary with{Rows=[native]},[sample.Slot.Id],[delta]).GetValueOrDefault(sample.Slot.Id);
-                if(projected is not null)return [SumText(projected.MCost),SumText(projected.MSell),SumText(projected.MCost+projected.WCost),
-                    SumText(projected.MSell+projected.WSell),SummaryMoneyDisplay.Margin(projected.MCost,projected.MSell).Text];
-            }
-            return [];
+            var a=new SummaryGroupAccumulator();
+            foreach(var r in rows)a.Add(r.MCost,r.MSell,r.WCost,r.WSell,r.UCost,r.UPrice,r.UWcost,r.UWsell,
+                false,false,false,false,r.NoCost,r.NoPrice,r.NowCost,r.NowSell);
+            static string Text(SummaryGroupAccumulator.UniformPrice p)=>p.Value is decimal value&&value!=0m?Money.Format(value):"";
+            static string Raw(SummaryGroupAccumulator.UniformPrice p)=>p.Value is decimal value?Money.EditorText(value):"";
+            return string.Join("|",Text(a.MaterialUnitCost),Raw(a.MaterialUnitCost),Text(a.MaterialUnitSell),Raw(a.MaterialUnitSell),
+                Text(a.WorkUnitCost),Raw(a.WorkUnitCost),Text(a.WorkUnitSell),Raw(a.WorkUnitSell),a.NoCost,a.NoPrice,a.NowCost,a.NowSell);
         }
         // Capture visible group and tile amounts (not preview prose). Authoritative
         // final native+receipt check is separate; these strings must already equal
@@ -798,7 +795,9 @@ internal static partial class RuntimePhysicalInputChecks
                     case EstimateView.MaterialsRow {IsSystemHeader:true} m when affected.Contains(m.SystemId):
                         result.Add("system:"+m.SystemId,string.Join("|",m.PendingAmountText,m.PendingPurchaseAmount,m.PendingMarginText));break;
                     case EstimateView.SummaryRow s when s.IsTotalRow||s.IsSystemHeader&&affected.Contains(s.SystemId):
-                        result.Add(s.IsTotalRow?"total":"system:"+s.SystemId,string.Join("|",SummaryPaint(s)));break;
+                        result.Add(s.IsTotalRow?"total":"system:"+s.SystemId,string.Join("|",SummaryPaint(s)));
+                        if(absent&&!s.IsTotalRow)result.Add("system-flags:"+s.SystemId,ActualHeaderFlags(s));
+                        break;
                 }
             }
             string[] names=tab=="Materials"?["MatTileRevValue","MatTileCostValue","MatTileMarginValue"]:
@@ -854,6 +853,7 @@ internal static partial class RuntimePhysicalInputChecks
                 {
                     var g=rows.Where(r=>r.SystemId==id).ToArray();if(g.Length==0)return [];
                     result.Add("system:"+id,Group(g.Sum(r=>r.MCost),g.Sum(r=>r.MSell),g.Sum(r=>r.WCost),g.Sum(r=>r.WSell)));
+                    if(absent)result.Add("system-flags:"+id,ExpectedHeaderFlags(g));
                 }
                 result.Add("total",Group(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,amounts.OtherCost,amounts.OtherSell));
                 result.Add("SummaryTileMatValue",Money.Format(amounts.DocumentMaterialSell));
@@ -930,12 +930,24 @@ internal static partial class RuntimePhysicalInputChecks
             if(absent&&procurementBefore!.Length!=0)throw new InvalidOperationException("Absent native root selection has procurement rows.");
             first.Input=InputFor(first.Slot,first.NativeBefore,"cross");second.Input=InputFor(second.Slot,second.NativeBefore,"cross");
             var warmA=Row(targetGrid,a)??throw new InvalidOperationException("Missing warm source row");var warmB=Row(targetGrid,b)??throw new InvalidOperationException("Missing warm target row");
-            var expectedA=Expected(target,warmA,warmSummary,first);var expectedB=Expected(target,warmB,warmSummary,second);
+            var expectedA=CrossCostExpected(target,warmA,warmSummary,first);var expectedB=CrossCostExpected(target,warmB,warmSummary,second);
             var groups=new HashSet<long>{SystemId(warmA),SystemId(warmB)};
             if(expectedA.Length==0||expectedB.Length==0||groups.Contains(0))throw new InvalidOperationException("Missing target canonical money oracle");
             var parent=state("_estimate") as EstimateDocument??throw new InvalidOperationException("Missing warm authoritative parent");
             var expectedGroups=ExpectedAggregate(target,warmMaterials,warmSummary,parent,first,second,groups);
-            if(expectedGroups.Count!=groups.Count+(target=="Materials"?3:7))throw new InvalidOperationException("Missing full canonical group/tile oracle");
+            if(expectedGroups.Count!=groups.Count*(absent&&target=="Summary"?2:1)+(target=="Materials"?3:7))throw new InvalidOperationException("Missing full canonical group/tile oracle");
+            // Do not silently substitute a small group for the reported large-system failure.
+            long[]? originalHeaderMembers=null;
+            if(absent&&target=="Summary")
+            {
+                if(groups.Count!=1||targetGrid.Items.OfType<EstimateView.SummaryRow>().SingleOrDefault(r=>r.IsSystemHeader&&groups.Contains(r.SystemId)) is not {} header ||
+                    header.MemberIds.Length!=(document==37?616:280)||!header.MemberIds.Contains(a)||!header.MemberIds.Contains(b)||
+                    warmSummary is null||!header.MemberIds.Order().SequenceEqual(warmSummary.Rows.Where(r=>groups.Contains(r.SystemId)).Select(r=>r.Id).Order()))
+                    throw new InvalidOperationException("Expected exact 616/280-row native Summary system membership.");
+                originalHeaderMembers=header.MemberIds.ToArray();
+            }
+            bool HeaderCurrent()=>originalHeaderMembers is null || Grid(target).Items.OfType<EstimateView.SummaryRow>().SingleOrDefault(r=>r.IsSystemHeader&&groups.Contains(r.SystemId)) is {} h&&
+                h.MemberIds.SequenceEqual(originalHeaderMembers);
             object? burst=null,queue=null;
             bool selected=false,active=false,jointA=false,jointB=false,retained=false,held=false,sourcePending=false;
             double selectMs=double.NaN,activationMs=double.NaN,nextEditorMs=double.NaN;
@@ -984,12 +996,12 @@ internal static partial class RuntimePhysicalInputChecks
                                 (Member(burst!,"FinancialReservations") as System.Collections.ICollection)?.Count==2&&
                                 ReferenceEquals(Member(burst!,"FinancialRootBasis"),sourceBasis);
                             second.FinancialLane=retained;
-                            jointB=SameMoney(targetRow,expectedB)&&SameMoney(Row(Grid(target),a),expectedA);
+                            jointB=SameMoney(targetRow,expectedB)&&SameMoney(Row(Grid(target),a),expectedA)&&HeaderCurrent();
                             second.FinancialMoney=jointB;
                             precommitGroups=AggregatePaint(target,Grid(target),groups);
                         }
                     }
-                    Console.WriteLine($"PHYSICAL_CROSS_ACTIVE target={target} source={a} target_row={b} held_native={held} source_pending={sourcePending} selected={selected} active={active} source_joint={jointA} target_committed={second.Committed} target_joint={jointB} joint_aggregate_count={precommitGroups.Count} retained_fifo={retained} select_ms={selectMs:F1} activation_ms={activationMs:F1} next_editor_ms={nextEditorMs:F1} next_initially_visible={second.InitiallyVisible} next_scroll_ms={second.ScrollMs:F1}");
+                    Console.WriteLine($"PHYSICAL_CROSS_ACTIVE target={target} source={a} target_row={b} held_native={held} source_pending={sourcePending} selected={selected} active={active} source_joint={jointA} target_committed={second.Committed} target_joint={jointB} joint_aggregate_count={precommitGroups.Count} large_header_members={originalHeaderMembers?.Length} header_current={HeaderCurrent()} target_reason={second.Reason} retained_fifo={retained} select_ms={selectMs:F1} activation_ms={activationMs:F1} next_editor_ms={nextEditorMs:F1} next_initially_visible={second.InitiallyVisible} next_scroll_ms={second.ScrollMs:F1}");
                 }
                 finally{tx.Rollback();}
             }
@@ -1004,7 +1016,7 @@ internal static partial class RuntimePhysicalInputChecks
             bool exactTarget=Equals(state("_visibleEstimateMode"),target.ToLowerInvariant())&&SameMoney(Row(mounted,a),expectedA)&&
                 SameMoney(Row(mounted,b),expectedB)&&Row(mounted,b) is {} nativeB&&MatchesText("purchase_price",Displayed(nativeB,"purchase_price"),second.Input);
             var finalGroups=AggregatePaint(target,mounted,groups);
-            bool aggregateExact=expectedGroups.All(p=>precommitGroups.TryGetValue(p.Key,out var early)&&early==p.Value&&
+            bool aggregateExact=HeaderCurrent()&&expectedGroups.All(p=>precommitGroups.TryGetValue(p.Key,out var early)&&early==p.Value&&
                 finalGroups.TryGetValue(p.Key,out var settled)&&settled==p.Value);
             var samples=second.Committed?new List<Sample>{first,second}:new List<Sample>{first};
             if(burst is not null)VerifyFinancialReceipts("Cross"+target,samples,new HashSet<object>(ReferenceEqualityComparer.Instance){burst},1,connection,nonce,prior,final,
@@ -1032,24 +1044,36 @@ internal static partial class RuntimePhysicalInputChecks
             if(scroll is not null)sample.ScrollMs=scroll.Elapsed.TotalMilliseconds;
             cell=ScopedEnterHarness.VisibleCell(grid,row,col);
         }
-        if(cell is null)return false;
+        if(cell is null){sample.Reason="not_visible";return false;}
         var source=grid.ItemsSource;
         bool Current()=>ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(grid.CurrentCell.Item,row)&&
             ReferenceEquals(grid.CurrentCell.Column,col)&&ReferenceEquals(cell.DataContext,row);
         GridEditingChecks.Click(cell,1);
         if(!Current()||!cell.IsKeyboardFocusWithin||cell.IsEditing||GridEditInteraction.EditingCellContent(grid) is not null)
-        {Cancel();return false;}
-        var first=GridEditingChecks.TypeAtCell(cell,sample.Input[..1]);
+        {sample.Reason="single_click_selection_or_focus";Cancel();return false;}
+        // Observe actual native entry cancellation only in the requested diagnostic run.
+        DataGridBeginningEditEventArgs? entered=null;
+        void Capture(object? _,DataGridBeginningEditEventArgs e){if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col))entered=e;}
+        bool observe=editorReady is not null&&Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
+        if(observe)grid.BeginningEdit+=Capture;
+        TextCompositionEventArgs first;
+        try{first=GridEditingChecks.TypeAtCell(cell,sample.Input[..1]);}
+        finally{if(observe)grid.BeginningEdit-=Capture;}
         var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
         sample.Ready=first.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==sample.Input[..1]&&
             ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col);
-        if(!sample.Ready){Cancel();return false;}
+        if(!sample.Ready)
+        {
+            sample.Reason=entered is {Cancel:true}?"native_begin_canceled":"first_symbol_not_ready";
+            if(editorReady is not null)Console.WriteLine($"PHYSICAL_CROSS_EDITOR_BLOCKED row={sample.Slot.Id} field={sample.Slot.Field} begin_seen={entered is not null} canceled={entered?.Cancel} handled={first.Handled} editor={editor is not null} cell_readonly={cell.IsReadOnly} column_readonly={col.IsReadOnly} current={Current()} focus={editor?.IsKeyboardFocusWithin}");
+            Cancel();return false;
+        }
         editorReady?.Invoke();
         if(sample.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
         var formula=sample.Slot.Field is ("qty" or "price" or "purchase_price")?NumberText.FormulaText(sample.Input):null;
         if(!Current()||!ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)))||
             !(formula is null?MatchesText(sample.Slot.Field,editor!.Text,sample.Input):NumberText.FormulaText(editor!.Text)==formula))
-        {Cancel();return false;}
+        {sample.Reason="composition_or_owner_lost";Cancel();return false;}
         bool canceled=false;
         void Observe(object? _,DataGridCellEditEndingEventArgs e)
         {
@@ -1062,6 +1086,7 @@ internal static partial class RuntimePhysicalInputChecks
         sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
             GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),
                 formula is null?sample.Input:NumberText.Parse(sample.Input)!.Value.ToString(CultureInfo.InvariantCulture));
+        sample.Reason=sample.Committed?"committed":"commit_or_immediate_postimage_refused";
         if(!sample.Committed)Cancel();
         return sample.Committed;
         void Cancel()

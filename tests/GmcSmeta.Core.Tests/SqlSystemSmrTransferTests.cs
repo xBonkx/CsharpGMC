@@ -121,6 +121,60 @@ public sealed class SqlSystemSmrTransferTests
         Assert.Throws<SqlWriteDependencyException>(() => AmountProof(oversized));
     }
 
+    [Fact]
+    public void VerifiedAggregateTerminalReusesCalculatedAmountsButReadsAllActualNativeValues()
+    {
+        var retained=new SqlSystemSmrTransfer.Entry[]{
+            new(1,12.34m,SqlWriteValue.From((object?)null)),
+            new(3,56.78m,SqlWriteValue.From(6d))};
+        (SqlSystemSmrTransfer.Entry[] Entries,string Proof) Read(params (long Id,double? Amount)[] rows)
+        {
+            using var table=new DataTable();
+            table.Columns.Add("id",typeof(long));
+            table.Columns.Add("amount",typeof(double));
+            foreach(var (id,amount) in rows)table.Rows.Add(id,(object?)amount??DBNull.Value);
+            using var reader=table.CreateDataReader();
+            return SqlSystemSmrTransfer.ReadVerifiedAggregateAmounts(reader,retained);
+        }
+        var actual=Read((1,0d),(2,null),(3,Math.BitIncrement(6d)),(4,17d));
+        Assert.Equal(retained.Select(e=>e.Amount),actual.Entries.Select(e=>e.Amount));
+        Assert.Equal(SqlWriteValue.From(0d),actual.Entries[0].Original);
+        Assert.Equal(SqlWriteValue.From(Math.BitIncrement(6d)),actual.Entries[1].Original);
+        Assert.Equal(AmountProof([(1,0d),(2,null),(3,Math.BitIncrement(6d)),(4,17d)],1,3),actual.Proof);
+        // Receipt values change independently of the preserved untargeted digest.
+        var inverse=Read((1,null),(2,null),(3,6d),(4,17d));
+        Assert.Equal(actual.Proof,inverse.Proof);
+        Assert.Equal(retained.Select(e=>e.Original),inverse.Entries.Select(e=>e.Original));
+        Assert.NotEqual(actual.Proof,Read((1,0d),(2,0d),(3,6d),(4,17d)).Proof);
+        Assert.NotEqual(actual.Proof,Read((1,0d),(2,null),(3,6d),(4,Math.BitIncrement(17d))).Proof);
+        Assert.Throws<SqlWriteDependencyException>(()=>Read((1,0d),(2,null),(4,17d)));
+        Assert.Throws<InvalidDataException>(()=>Read((1,0d),(1,0d),(3,6d)));
+    }
+
+    [Fact]
+    public void OwnedAggregateReuseFollowsJournalAndFullIndependentPreservation()
+    {
+        const string relative="src/GmcSmeta.Core/Db/SqlSystemSmrTransferCommand.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative)))root=root.Parent;
+        Assert.NotNull(root);
+        var command=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        var bulk=command.Split("private SqlWriteReceipt ApplyCore",StringSplitOptions.None)[1]
+            .Split("private SqlWriteReceipt ApplyDirect",StringSplitOptions.None)[0];
+        var journal=bulk.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)",StringComparison.Ordinal);
+        var preserved=bulk.IndexOf("RequirePreservation();",journal,StringComparison.Ordinal);
+        var terminal=bulk.IndexOf("verifiedAggregate: retained is not null ? current : null",StringComparison.Ordinal);
+        Assert.True(journal>=0 && journal<preserved && preserved<terminal);
+        Assert.Contains("ReadRetainedProof(conn, tx, current.Identity, DirectSystemId)",bulk);
+        Assert.Contains("ReadPeerProof(conn, tx, current.Identity)",bulk);
+        Assert.Contains("!current.SameSource(final)",bulk);
+        Assert.Contains("!value.Equals(change.After)",bulk);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlSystemSmrTransfer.cs"));
+        Assert.Contains("verifiedAggregate is not null ? AmountWitnessSql",source);
+        Assert.Contains("captureUntargetedAmounts && verifiedAggregate is null",source);
+        Assert.Contains("schema32Fixture && directSystemId is null && verifiedAggregate is null",source);
+    }
+
     [Theory]
     [InlineData(null, -1, true)]
     [InlineData(null, 0, false)]

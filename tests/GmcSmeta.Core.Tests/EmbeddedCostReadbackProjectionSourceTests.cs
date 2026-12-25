@@ -202,7 +202,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var expand = group.Split("internal SummaryKpGroupProjection Expand(", StringSplitOptions.None)[1]
             .Split("internal bool CanReusePositionTemplates", StringSplitOptions.None)[0];
         Assert.Contains("if (_templates.Count > 1) return this;", expand);
-        Assert.Contains("return new(_members, _title, _marks, Amounts, templates);", expand);
+        Assert.Contains("return new(_members, _title, _marks, Amounts, templates,Delta);", expand);
         var main = Source("EstimateView.CostSummary.cs");
         Assert.Contains("_summaryPublishedKpMembership = result.KpMembership;", main);
         Assert.Contains("_summaryPublishedKpMembership = null;", main);

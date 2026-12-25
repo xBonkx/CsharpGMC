@@ -6,14 +6,19 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record CrossSummaryPainted(SummaryProjection Result,CostMissingPriceIndex Missing,SummaryProjectionOptions Options);
-    private sealed record CrossSummaryHeader(SummaryRow Header,SummaryRow Total,long SystemId,string Title,long[] Members,bool Collapsed);
-    private sealed record CrossSummarySparse(SummaryProjection Projection,IReadOnlyDictionary<SummaryRow,SummaryRow> Labels);
+    private sealed record CrossSummaryPainted(SummaryProjection Result,CostMissingPriceIndex Missing,SummaryProjectionOptions Options,
+        IReadOnlyDictionary<long,CostSummaryGroupDelta> Deltas);
+    private sealed record CrossSummaryHeader(SummaryRow Header,SummaryRow Total,long SystemId,string Title,long[] Members,bool Collapsed,
+        long[] MountedMembers,SummaryRow DetachedHeader,CostSummaryGroupDelta? Delta,
+        IReadOnlyDictionary<long,SummaryKpGroupProjection> MountedGroups,SummaryKpMembership? MountedMembership);
+    private sealed record CrossSummarySparse(SummaryProjection Projection,IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,
+        CostMissingPriceIndex Missing,IReadOnlyDictionary<long,CostSummaryGroupDelta> Deltas);
     private sealed record CrossSummaryFinancialFrame(CrossFinancialCostSource Source,CostSummaryData Data,SummaryProjection Baseline,
         SummaryRow Row,SummaryRow Paint,CrossSummaryPainted Projection,
         IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner);
     private sealed record CrossSummaryJoint(CrossSummaryFinancialFrame Frame,SummaryProjection Projection,
-        IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent);
+        IReadOnlyDictionary<SummaryRow,SummaryRow> Labels,EstimateDeletePreview.RootSaleProjection Parent,CostMissingPriceIndex Missing,
+        CrossSummaryHeader Scope);
     private CrossSummaryFinancialFrame? _crossSummaryFinancialFrame;
 
     private bool PublishCrossSummaryMoney(SummaryProjection projection,CostMissingPriceIndex missing,
@@ -41,37 +46,82 @@ public partial class EstimateView
         if(SummaryGrid is not {} grid || _summaryAggregateBaseline is not {} baseline ||
             _summaryPublishedKpGroups is not {} groups ||
             MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} headers ||
-            headers.Systems.GetValueOrDefault(row.SystemId) is not
-                {SupplierGroupKey:null,MemberIds:{Length:>0 and <=256}} header || !header.MemberIds.Contains(row.PositionId) ||
+            headers.Systems.GetValueOrDefault(row.SystemId) is not {SupplierGroupKey:null,MemberIds:{Length:>0}} header ||
             !GridSelectionScope.IsCurrentRow(grid,header) || !GridSelectionScope.IsCurrentRow(grid,headers.Total))return null;
-        return new(header,headers.Total,header.SystemId,header.Name,header.MemberIds.ToArray(),options.CollapsedSystems.Contains(header.SystemId));
+        // Aggregate baseline intentionally drops templates/membership. The
+        // separate mounted publication owns both, tied to the same data/amounts
+        // and exact accepted view predicate (as addressed Summary purchases).
+        var member=_summaryPublishedKpMembership;
+        var delta=_costSummaryData is {} data && ReferenceEquals(data,baseline.AmountSnapshot.Data) &&
+            ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) && member is not null &&
+            ReferenceEquals(groups,member.Groups) &&
+            member.Matches(MakeSummaryProjectionInput(data,_summarySearchIndex,_summaryLabels,options))
+            ? groups.GetValueOrDefault(row.SystemId)?.CaptureMountedDelta(header):null;
+        // The large membership is admissible only with the exact native
+        // indexed group captured by the mounted projection, never a raised cap.
+        if(delta is not null ? !delta.Contains(row.PositionId) :
+            header.MemberIds.Length>256 || !header.MemberIds.Contains(row.PositionId))return null;
+        return new(header,headers.Total,header.SystemId,header.Name,
+            header.MemberIds.Length<=256?header.MemberIds.ToArray():[],options.CollapsedSystems.Contains(header.SystemId),
+            header.MemberIds,header with {},delta,groups,member);
     }
 
-    // One canonical affected system, using the same exact delta snapshot
-    // and existing header accumulator for BOTH warm source and target.
-    // No new search/group/row projection, or rounded display arithmetic.
+    private bool CrossSummaryHeaderCurrent(CrossSummaryHeader scope,System.Windows.Controls.DataGrid grid)=>
+        ReferenceEquals(scope.MountedGroups,_summaryPublishedKpGroups) &&
+        ReferenceEquals(scope.MountedMembership,_summaryPublishedKpMembership) &&
+        ReferenceEquals(scope.MountedMembers,scope.Header.MemberIds) &&
+        GridSelectionScope.IsCurrentRow(grid,scope.Header) && GridSelectionScope.IsCurrentRow(grid,scope.Total);
+
+    // One exact affected system, with the same header formatter and exact
+    // document amount snapshot. Advance only the native changed row and the
+    // missing-price histogram, keeping the prior accepted system witness.
     private static CrossSummarySparse? PrepareCrossSummarySparse(SummaryProjection previous,CostSummaryData next,
-        CrossSummaryHeader scope,IReadOnlyDictionary<SummaryRow,SummaryRow>? priorLabels,CancellationToken token)
+        CrossSummaryHeader scope,IReadOnlyDictionary<SummaryRow,SummaryRow>? priorLabels,
+        CostMissingPriceIndex missing,IReadOnlyDictionary<long,CostSummaryGroupDelta>? priorDeltas,CancellationToken token)
     {
         if(previous.Filtered || !previous.AmountSnapshot.Exact ||
+            CostRowPreview.TryGetChangedIndices(previous.AmountSnapshot.Data.Rows,next.Rows) is not {} changed ||
             CostSummaryAmounts.TryUpdateSnapshot(previous.AmountSnapshot,next,token) is not {Exact:true} amounts)return null;
-        var members=new List<SummaryRec>(scope.Members.Length);
-        foreach(var id in scope.Members)
-        {
-            token.ThrowIfCancellationRequested();
-            if(!CostRowPreview.TryGetUniqueById(next.Rows,id,SqlServerCostSummary.PreviewRowId,out var member) ||
-                member.SystemId!=scope.SystemId)return null;
-            members.Add(ToRec(member));
-        }
         var labels=priorLabels is null?new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance):
             new Dictionary<SummaryRow,SummaryRow>(priorLabels,ReferenceEqualityComparer.Instance);
-        labels[scope.Header]=SummaryRowFromGroup(scope.SystemId,null,scope.Title,members,AccumulateSummaryGroup(members),scope.Collapsed);
+        var deltas=priorDeltas is null?new Dictionary<long,CostSummaryGroupDelta>():new(priorDeltas);
+        var delta=priorDeltas?.GetValueOrDefault(scope.SystemId)??scope.Delta;
+        if(delta is not null)
+        {
+            foreach(var i in changed)
+            {
+                token.ThrowIfCancellationRequested();
+                var before=previous.AmountSnapshot.Data.Rows[i];var after=next.Rows[i];
+                if(before.SystemId!=scope.SystemId || delta.TryAdvance(before,after) is not {} advanced ||
+                    missing.TryAdvance(delta,before,after) is not {} updated)return null;
+                delta=advanced;missing=updated;
+            }
+            deltas[scope.SystemId]=delta;
+            labels[scope.Header]=SummaryRowWithGroupAmounts(scope.DetachedHeader with {},delta.Amounts,delta.Count);
+        }
+        else
+        {
+            // Retain the old bounded path when no exact removable proof
+            // exists. No larger group or missing-flag change enters it.
+            if(scope.Members.Length==0)return null;
+            foreach(var i in changed)
+                if(CostMissingPriceIndex.FlagsOf(previous.AmountSnapshot.Data.Rows[i])!=CostMissingPriceIndex.FlagsOf(next.Rows[i]))return null;
+            var members=new List<SummaryRec>(scope.Members.Length);
+            foreach(var id in scope.Members)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!CostRowPreview.TryGetUniqueById(next.Rows,id,SqlServerCostSummary.PreviewRowId,out var member) ||
+                    member.SystemId!=scope.SystemId)return null;
+                members.Add(ToRec(member));
+            }
+            labels[scope.Header]=SummaryRowFromGroup(scope.SystemId,null,scope.Title,members,AccumulateSummaryGroup(members),scope.Collapsed);
+        }
         var a=amounts.Amounts;
         var totalLabel=SetSummaryAmounts(new(),a.MaterialCost,a.MaterialSell,a.WorkCost,a.WorkSell);
         totalLabel.TotalCostText=SumText(a.TotalCost);totalLabel.TotalSellText=SumText(a.PositionSell);
         labels[scope.Total]=totalLabel;
         var projection=previous with {AmountSnapshot=amounts,MCost=a.MaterialCost,MSell=a.MaterialSell,WCost=a.WorkCost,WSell=a.WorkSell};
-        return new(projection,labels);
+        return new(projection,labels,missing,deltas);
     }
 
     private CrossFinancialRootPaint? PrepareSummaryCrossFinancialRootPaint(CrossFinancialCostSource source)
@@ -100,7 +150,7 @@ public partial class EstimateView
         var generation=_summaryViewRestoreGeneration;var options=CaptureSummaryProjectionOptions();
         var cursor=_scopedSummaryCursor;var seen=_summaryFeedObserved;var kinds=_summaryFeedKinds;
         var cache=CaptureSummaryPreparationCache();var plans=_scopedSummaryPlans;var missing=_summaryMissingIndex;
-        var scope=CostMissingPriceIndex.FlagsOf(native)==CostMissingPriceIndex.FlagsOf(post)?CaptureCrossSummaryHeader(row,options):null;
+        var scope=CaptureCrossSummaryHeader(row,options);
         var sparsePaint=SummaryRowFromRec(ToRec(post),options.MarkKinds,row.IsOdd,row.IsIndented);
         SummaryRow? paint=null;CrossSummaryFinancialFrame? frame=null;
         bool linked=false,retired=false;
@@ -115,7 +165,8 @@ public partial class EstimateView
             ReferenceEquals(kinds,_summaryFeedKinds) && ReferenceEquals(plans,_scopedSummaryPlans) &&
             ReferenceEquals(missing,_summaryMissingIndex) && ReferenceEquals(data,_costSummaryData) && ReferenceEquals(baseline,_summaryAggregateBaseline) &&
             ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(items,grid.ItemsSource) &&
-            GridSelectionScope.IsCurrentRow(grid,row) && (!linked || row.OwnsCrossFinancialMoney(paint!));
+            GridSelectionScope.IsCurrentRow(grid,row) && (scope is null || CrossSummaryHeaderCurrent(scope,grid)) &&
+            (!linked || row.OwnsCrossFinancialMoney(paint!));
         bool Current()=>frame is not null && ReferenceEquals(frame,_crossSummaryFinancialFrame) && Owner() &&
             ReferenceEquals(_summaryDisplayMissing,frame.Projection.Missing) &&
             frame.Labels.All(p=>SummaryAggregateLabels.TryGetValue(p.Key,out var value) && ReferenceEquals(value,p.Value));
@@ -151,7 +202,7 @@ public partial class EstimateView
                     // The existing amount snapshot and group use exact native
                     // row deltas. Only document scalars await the shared KP
                     // task; they do not require a second row calculation.
-                    return (Data:next,Sparse:scope is null?null:PrepareCrossSummarySparse(baseline,next,scope,null,token));
+                    return (Data:next,Sparse:scope is null?null:PrepareCrossSummarySparse(baseline,next,scope,null,missing,null,token));
                 },request.Token);
                 await Task.WhenAll(parentTask,costTask);
                 var computed=await costTask;
@@ -163,7 +214,7 @@ public partial class EstimateView
                 if(computed.Sparse is {} sparse &&
                     CostSummaryAmounts.TryUpdateSnapshot(sparse.Projection.AmountSnapshot,next,request.Token) is {Exact:true} amounts)
                 {
-                    projection=new(sparse.Projection with {AmountSnapshot=amounts},missing,options);
+                    projection=new(sparse.Projection with {AmountSnapshot=amounts},sparse.Missing,options,sparse.Deltas);
                     labels=sparse.Labels;
                     paint=sparsePaint;
                     StartupTrace.Mark("cross_financial_summary_sparse_source");
@@ -181,7 +232,9 @@ public partial class EstimateView
                     if(live.Length!=2 || live.Any(r=>!byIdentity.ContainsKey(SummaryRowSequence.Identity(r))))return;
                     var fullLabels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
                     foreach(var header in live)fullLabels.Add(header,byIdentity[SummaryRowSequence.Identity(header)]);
-                    labels=fullLabels;projection=new(full.Result,full.Missing,full.Options);
+                    labels=fullLabels;projection=new(full.Result,full.Missing,full.Options,
+                        full.Result.KpGroups?.GetValueOrDefault(row.SystemId)?.Delta is {} exactGroup ?
+                            new Dictionary<long,CostSummaryGroupDelta>{{row.SystemId,exactGroup}} : new Dictionary<long,CostSummaryGroupDelta>());
                 }
                 row.LinkMoney(paint);linked=true;
                 if(!Owner() || !PublishCrossSummaryMoney(projection.Result,projection.Missing,labels,parent.Document.Totals,Owner))return;
@@ -198,21 +251,26 @@ public partial class EstimateView
         }
     }
 
-    // One bounded, affected system uses exactly the established group header
-    // calculation. A large/changed membership or missing-price predicate
-    // does not inherit a speculative aggregate; retain the passive route.
+    // A second independent edit uses the accepted source's exact advanced
+    // system witness. The same mounted membership/owner is required even if
+    // the source and next editor share a large system or change missing flags.
     private CrossSummaryJoint? PrepareCrossSummaryJoint(CrossSummaryFinancialFrame frame,SummaryRow row,CostSummaryRow native,
         IReadOnlyDictionary<long,CostSummaryRow> images,SqlFinancialGraphCommand.FinancialRootSeries.Reservation ticket)
     {
         if(!ReferenceEquals(frame,_crossSummaryFinancialFrame) || !frame.Owner() || native.Id!=ticket.Position ||
             row.PositionId!=native.Id || !GridSelectionScope.IsCurrentRow(SummaryGrid,row) ||
-            !images.TryGetValue(native.Id,out var post) || CostMissingPriceIndex.FlagsOf(native)!=CostMissingPriceIndex.FlagsOf(post) ||
+            !images.TryGetValue(native.Id,out var post) ||
             ExtendCrossFinancialParent(frame.Source,frame.Parent,ticket) is not {} parent ||
             SqlServerCostSummary.OverlaySummaryMoney(frame.Projection.Result.AmountSnapshot.Data,[images],CostMissingPrice.None,out var same,default) is not {} next ||
             !same || CaptureCrossSummaryHeader(row,frame.Projection.Options) is not {} scope)return null;
+        // If the source used a full fallback, never accidentally borrow its
+        // original group amounts for a second, different member of that system.
+        if(scope.SystemId==frame.Row.SystemId && !frame.Projection.Deltas.ContainsKey(scope.SystemId))
+            scope=scope with {Delta=null};
         next=next with {DocumentTotals=parent.Document.Totals,SmrContract=parent.Document.Totals.Smr,Origin=null};
-        return PrepareCrossSummarySparse(frame.Projection.Result,next,scope,frame.Labels,default) is {} sparse
-            ? new(frame,sparse.Projection,sparse.Labels,parent):null;
+        return PrepareCrossSummarySparse(frame.Projection.Result,next,scope,frame.Labels,
+            frame.Projection.Missing,frame.Projection.Deltas,default) is {} sparse
+            ? new(frame,sparse.Projection,sparse.Labels,parent,sparse.Missing,scope):null;
     }
 
     private sealed record SummaryFinancialRootOffer(ScopedFinancialBasis Basis,

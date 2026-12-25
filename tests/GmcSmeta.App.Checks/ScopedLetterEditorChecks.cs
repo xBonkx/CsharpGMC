@@ -143,6 +143,11 @@ internal static class ScopedLetterEditorChecks
             Check(!box.IsReadOnly && toolbar.Visibility==Visibility.Visible,"Eligible formatting was not reachable.");
             Check(((Button)window.FindName("CompanyButton")).Visibility==Visibility.Visible,
                 "Bound draft company picker was not reachable.");
+            Check(((Button)window.FindName("HistoryButton")).Visibility==Visibility.Visible,
+                "Bound draft history button was not reachable.");
+            var latest=SqlServerLetters.ReadScopedDraftHistoryVersionAsync("must-not-open-connection",basis,basis.History.Single()).GetAwaiter().GetResult();
+            Check(LetterEditorWindow.HistoryDetails(latest).Contains(doc.Body) && latest.Snapshot.Subject==doc.Subject,
+                "First history card did not use the exact retained payload.");
             box.Selection.Select(box.Document.ContentStart,box.Document.ContentEnd);
             ((Button)toolbar.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var changed=window.DraftInput();

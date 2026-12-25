@@ -36,6 +36,18 @@ public struct SummaryGroupAccumulator
         WorkUnitSell.Add(workUnitSell, workUnitSellDiff);
     }
 
+    // A removable exact group witness already owns the four sums, flag
+    // counts and uniform-price multiplicities. Keep the rendering contract
+    // identical to the ordinary one-pass accumulator.
+    internal static SummaryGroupAccumulator FromExact(decimal mc,decimal ms,decimal wc,decimal ws,
+        bool noCost,bool noPrice,bool nowCost,bool nowSell,UniformPrice unitCost,UniformPrice unitSell,
+        UniformPrice workUnitCost,UniformPrice workUnitSell) => new()
+    {
+        MaterialCost=mc,MaterialSell=ms,WorkCost=wc,WorkSell=ws,
+        NoCost=noCost,NoPrice=noPrice,NowCost=nowCost,NowSell=nowSell,
+        MaterialUnitCost=unitCost,MaterialUnitSell=unitSell,WorkUnitCost=workUnitCost,WorkUnitSell=workUnitSell
+    };
+
     public struct UniformPrice
     {
         private bool _seen;
@@ -43,6 +55,9 @@ public struct SummaryGroupAccumulator
         private decimal? _value;
         public bool IsUniform => _seen && !_mixed;
         public decimal? Value => IsUniform ? _value : null;
+
+        internal static UniformPrice FromExact(bool uniform,decimal? value) =>
+            new() {_seen=true,_mixed=!uniform,_value=value};
 
         internal void Add(decimal? value, bool differs)
         {

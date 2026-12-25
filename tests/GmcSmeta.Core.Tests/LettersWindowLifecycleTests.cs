@@ -217,7 +217,8 @@ public sealed class LettersWindowLifecycleTests
         var end = windows.IndexOf("}, allowReadOnly: true);", start, StringComparison.Ordinal);
         var history = windows[start..end];
         AssertBefore(history, "var attempt", "RequireLegacyAdmission();", "ReadHistory(_letter.Id, attempt)");
-        AssertBefore(history, "var attempt", "ReadHistory(_letter.Id, attempt)", "RequireLegacyAdmission();\n            var dialog");
+        AssertBefore(history, "ReadHistory(_letter.Id, attempt)", "RequireLegacyAdmission();", "matchedAttempt=matched;");
+        AssertBefore(history, "matchedAttempt=matched;", "if(!Current())return;", "var dialog");
         Assert.Contains("WITH (READCOMMITTEDLOCK)", sql);
         Assert.Contains("ReadHistory(id, null).Versions", sql);
         Assert.Contains("return (list, matched);", sql);

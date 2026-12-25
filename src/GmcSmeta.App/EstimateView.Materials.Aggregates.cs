@@ -109,7 +109,13 @@ public partial class EstimateView
     private bool _materialsAggregateQueued, _materialsAggregatePainted;
     private HashSet<MaterialsRow> _materialsAggregateHeaders = [];
     internal sealed record MaterialAggregate((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Tiles,
-        Dictionary<MaterialsRow, MaterialsRow> Headers);
+        Dictionary<MaterialsRow, MaterialsRow> Headers)
+    {
+        // Display-only native successor and counts from the exact same
+        // grouped projection. Never substitute either for a writable original.
+        internal CostMaterialsData? ProjectedData { get; init; }
+        internal MaterialsTileTotals.GroupedCounts? KpCounts { get; init; }
+    }
 
     private static MaterialMoneyBatch? FinancialRootMaterialBatch(IReadOnlyCollection<MaterialMoneyBatch> items)
     {
@@ -159,13 +165,15 @@ public partial class EstimateView
                 else return null;
             }
         var matched = 0; var exact = true;
-        var positions = CostRowPreview.MapSelected(data.Positions, after.Keys.ToHashSet(), static p => p.Id, p =>
+        // Use the canonical Materials selector so its immutable sparse index
+        // and changed-slot witness survive successive display projections.
+        var next = MaterialsProjection.PreviewRows(data, after.Keys.ToHashSet(), p =>
         {
             token.ThrowIfCancellationRequested();
             matched++; exact &= ReferenceEquals(p, before[p.Id]); return after[p.Id];
         });
         if (!exact || matched != after.Count) return null;
-        var next = data with { Positions = positions };
+        var positions = next.Positions;
         var plan = MaterialsKpPatchPlan.TryCreate(data, next, after.Count, mode);
         if (plan is null) return null;
         var headers = new Dictionary<MaterialsRow, MaterialsRow>();
@@ -176,7 +184,7 @@ public partial class EstimateView
             counts ??= MaterialsTileTotals.CountBySystem(positions, token);
             foreach (var header in built.Where(r => r.IsSystemHeader && plan.FinancialSystems.Contains(r.SystemId)))
                 headers[header] = MaterialsKpHeader(header.SystemId, header.Num, header.Name, false, counts.BySystem.GetValueOrDefault(header.SystemId));
-            return new(counts.Total, headers);
+            return exactOnly ? new MaterialAggregate(counts.Total,headers) {ProjectedData=next,KpCounts=counts} : new(counts.Total,headers);
         }
         var all = ordered is null ? null : MaterialsTileTotals.TryApplyExactTotalDelta(ordered, plan);
         all ??= MaterialsTileTotals.CountSnapshot(positions, token);
@@ -223,6 +231,23 @@ public partial class EstimateView
         }
         foreach (var header in _materialsAggregateHeaders.ToArray())
             if (_materialsAggregateHeaders.Remove(header)) header.ShowAggregateMoney(null);
+    }
+
+    // The warm target's first actual root already owns an exact immutable
+    // projection. Add only a distinct suffix whose old row still belongs to
+    // that same snapshot; retain the earlier header labels for other systems.
+    internal static MaterialAggregate? ExtendExactMaterialsAggregate(MaterialAggregate prefix,MaterialsRow header,
+        MaterialMoneyBatch suffix,CancellationToken token)
+    {
+        if(!header.IsSystemHeader || suffix.Before.Count!=1 || suffix.After.Count!=1 ||
+            suffix.Before.Values.Single() is not {} original || original.SystemId!=header.SystemId ||
+            suffix.After.GetValueOrDefault(original.Id) is not {} changed || changed.SystemId!=original.SystemId ||
+            prefix.ProjectedData is not {} data || prefix.KpCounts is not {ExactDeltaSafe:true} counts ||
+            !ReferenceEquals(counts.Source,data.Positions) || prefix.Tiles!=counts.Total ||
+            ProjectMaterialsAggregate(data,"kp",[header],[suffix],counts,null,token,exactOnly:true) is not {} next)return null;
+        var headers=new Dictionary<MaterialsRow,MaterialsRow>(prefix.Headers,ReferenceEqualityComparer.Instance);
+        foreach(var (row,label) in next.Headers)headers[row]=label;
+        return next with {Headers=headers};
     }
 
     private void PublishMaterialsAggregate(MaterialAggregate? projected,

@@ -471,12 +471,15 @@ public partial class EstimateView
                     if (group is null || !group.Matches(members, title, collapsed, markKinds, token))
                     {
                         var memberArray = cacheTemplates ? members.ToArray() : Array.Empty<CostSummaryRow>();
+                        var removable=cacheTemplates?new CostSummaryGroupDelta.Builder(id):null;
                         var records = SortRecs((cacheTemplates ? memberArray : members).Select(member =>
                         {
                             token.ThrowIfCancellationRequested();
+                            removable?.Add(member);
                             return DisplayRec(member);
                         }), input.Sort);
-                        var groupAmounts = AccumulateSummaryGroup(records);
+                        var delta=removable?.Build();
+                        var groupAmounts = delta?.Amounts ?? AccumulateSummaryGroup(records);
                         var templates = kpGroups is not null ? new List<SummaryRow>() : null;
                         void AddRow(SummaryRow template)
                         {
@@ -500,7 +503,7 @@ public partial class EstimateView
                             }
                         }
                         if (templates is not null)
-                            kpGroups![id] = new SummaryKpGroupProjection(memberArray, title, markKinds, groupAmounts, templates);
+                            kpGroups![id] = new SummaryKpGroupProjection(memberArray, title, markKinds, groupAmounts, templates,delta);
                         totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;
                         totWCost += groupAmounts.WorkCost; totWSell += groupAmounts.WorkSell;
                         continue;

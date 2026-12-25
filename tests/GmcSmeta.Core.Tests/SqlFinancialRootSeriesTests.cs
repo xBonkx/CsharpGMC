@@ -596,6 +596,75 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.Null(wrongProc.AdvanceOwn(tabTerminal,writes,changed,session));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CostOriginNativeFifoCanOnlyAdvanceAnExactIndependentParentGraph(bool absent)
+    {
+        // This is a core receipt/projection proof, not a UI navigation admission.
+        // The source cost tab retains its series and the parent separately
+        // captures its own immutable raw values at the same checkpoint.
+        var (parent,seed)=Basis();var epoch=parent.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        const string literalMap="{}";
+        var cells=parent.Graph.Cells.ToDictionary();
+        foreach(var id in new[]{3L,4L})cells[P(id,"formulas")]=V(literalMap);
+        parent=parent with {Graph=new(10,cells),IndependentCompanyQuantities=absent?new HashSet<long>{3L,4L}:null};
+        var cost=parent with {EstimateCells=false,Graph=new(10,cells.ToDictionary())};
+        Dictionary<long,SqlMaterialMarkupOriginal> Operands()=>seed.Keys.ToDictionary(id=>id,id=>
+            id is 3L or 4L ? Operand(epoch,id,formulas:literalMap) with
+                {Quantity=V(8d),ProcurementId=absent?null:id+500} : Operand(epoch,id));
+        var sourceOperands=Operands();var parentOperands=Operands();
+        var source=SqlFinancialGraphCommand.FinancialRootSeries.Capture(cost,sourceOperands)!;
+        var target=SqlFinancialGraphCommand.FinancialRootSeries.Capture(parent,parentOperands)!;
+        Assert.NotSame(cost.Graph,parent.Graph);Assert.NotSame(sourceOperands[3],parentOperands[3]);
+        Assert.True(SqlFinancialGraphCommand.SameFinancialRootOperands(sourceOperands[3],parentOperands[3]));
+        Assert.True(SqlFinancialGraphCommand.SameFinancialRootOperands(sourceOperands[4],parentOperands[4]));
+        Assert.True(source.TryProject(cost,3,"qty","9",null,out var a));
+        Assert.True(source.TryProject(cost,4,"price","18",null,out var b));
+        Assert.True(target.TryProject(parent,4,"price","18",null,out var foreignTicket));
+        Assert.False(source.OwnsReservation(cost,foreignTicket!,null)); // do not loan a target seal to the writer
+        Assert.Equal(a!.Before.Sale.Formulas,a.After.Sale.Formulas);
+        var first=source.Prepare(cost,a,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>source.Prepare(cost,b!,Guid.NewGuid(),session,first,
+            new(SqlWriteExecutionState.Unconfirmed)));
+        var second=source.Prepare(cost,b!,Guid.NewGuid(),session,first,Confirm(first));
+        Assert.False(first.PrepareScope(first.Intent).ConflictsWith(second.PrepareScope(second.Intent)));
+        var writes=new[]{(first,Receipt(first)),(second,Receipt(second))};
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,12,1,7);
+        var events=writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(w.Item2,epoch),
+            w.Item2.OperationId,session,epoch,w.Item2.RequestFingerprint,11+i)).ToArray();
+        var page=new SqlWriteFeedPage(end,events);
+        var changed=new Dictionary<long,SqlMaterialMarkupOriginal>{[3]=a.After,[4]=b!.After};
+        int nativeReads=0;
+        bool Native(IReadOnlyList<(long Position,long? Procurement)> roots)
+        {
+            nativeReads++;
+            return roots.SequenceEqual(new[]{(3L,absent?(long?)null:503L),(4L,absent?(long?)null:504L)});
+        }
+        SqlFinancialGraphOriginal? Read(SqlFinancialGraphOriginal displayed,SqlWriteFeedPage window,Guid owner,bool terms=true)=>
+            SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(displayed,writes,changed,owner,floor,window,end,()=>terms,Native);
+        var terminal=Read(parent,page,session);Assert.NotNull(terminal);Assert.Equal(1,nativeReads);
+        Assert.True(terminal.EstimateCells);Assert.Same(second.ExpectedGraph,terminal.Graph);
+        var retained=target.AdvanceOwn(terminal,writes,changed,session);Assert.NotNull(retained);
+        Assert.Equal(V(9d),retained.Operands[3].Quantity);Assert.Equal(V(18d),retained.Operands[4].Sale.Price);
+        Assert.Equal(V(8d),target.Operands[3].Quantity);Assert.Equal(V(12d),target.Operands[4].Sale.Price);
+        Assert.Same(parentOperands[5],retained.Operands[5]);
+        Assert.Null(Read(parent,new(end,events.Reverse()),session));
+        Assert.Null(Read(parent,new(end,events,silentJournalEntries:true),session));
+        Assert.Null(Read(parent,page,Guid.NewGuid()));Assert.Null(Read(parent,page,session,terms:false));
+        var stale=parent.Graph.Cells.ToDictionary();stale[P(5,"price")]=V(13d);
+        Assert.Null(Read(parent with {Graph=new(10,stale)},page,session)); // unrelated peer native graph
+        changed[3]=a.After with {ProcurementId=999L};Assert.Null(Read(parent,page,session));
+        changed[3]=a.After with {Fact=V(0d)};Assert.Null(Read(parent,page,session)); // zero fact is not SQL NULL
+        changed[3]=a.After;
+        var inverseB=second.CreateInverse(session,Confirm(second),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(first.ExpectedGraph,inverseB.ExpectedGraph));
+        Assert.Equal(V(9d),inverseB.ExpectedGraph.Cells[P(3,"qty")]);
+        var inverseA=first.CreateInverse(session,Confirm(first),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(cost.Graph,inverseA.ExpectedGraph));
+        Assert.Equal(V(8d),inverseA.ExpectedGraph.Cells[P(3,"qty")]);
+    }
+
     [Fact]
     public void ActualFormulaKeyOrFactOrInboundLinkDoesNotGetLiteralCapability()
     {
