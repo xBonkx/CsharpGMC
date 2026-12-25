@@ -96,6 +96,37 @@ public sealed class SharedNativeSaleReadbackTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SummaryParentProjectionUsesActualTypedNativePostimageAndExactCapturedRule(bool roundRows)
+    {
+        var rule=new TagRules.RoundRowsDecision(roundRows?TagRules.RoundRowsRule.Enabled:TagRules.RoundRowsRule.Disabled,roundRows);
+        const double qty=2d,oldPrice=10d,newPrice=12.3456789012345d;
+        var sourceRow=new EstimateRow(RowKind.Position,1,1,Id,false,"1","Монтаж воздуховодов","шт",2m,10m,20m,null,false,"")
+            {SystemId=System}.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(qty,oldPrice,null));
+        var section=new EstimateRow(RowKind.System,0,0,0,false,"1","П1","",0m,0m,20m,null,false,""){SystemId=System};
+        var raw=new EstimateDocument(Contract,"","","","","kp",0m,false,false,"",1,1,[section,sourceRow],[sourceRow],
+            new ContractTotals(Contract,"kp","kp",0m,0m,0m,0m,0m,0m,1)){RoundRows=roundRows,RowRounding=rule,SmrMode="sum"};
+        var doc=EstimateDeletePreview.Calculate(raw,raw.Rows,roundRows);
+        CostSummaryRow Summary(double q)=>SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(Id,System,sourceRow.Name,sourceRow.Unit,
+            q,oldPrice,null,null,null,null,"","","",true,null),roundClientRows:roundRows);
+        var summary=new CostSummaryData([], [Summary(qty)], [], [], doc.Totals.Smr)
+            {DocumentTotals=doc.Totals,RowRounding=rule,RoundClientRows=roundRows};
+        var change=Change(oldPrice,newPrice);
+        EstimateDocument? projected=null;
+        Assert.NotNull(SqlServerCostSummary.PreviewContract(doc,summary,[[change]],default,share:image=>projected=image));
+        Assert.NotNull(projected);Assert.Equal(Money.FromDouble(newPrice),projected.PositionsInOrder[0].Price);
+        Assert.Null(projected.PositionsInOrder[0].NativeReadValues);
+        Assert.Null(SqlServerCostSummary.PreviewContract(doc,summary with{Rows=[Summary(Math.BitIncrement(qty))]},[[change]],default));
+        Assert.Null(SqlServerCostSummary.PreviewContract(doc,summary with{RoundClientRows=!roundRows},[[change]],default));
+        var edit=new EstimateEditPreview.Edit(Id,"price","NOT A NUMBER"){NativeChange=change};
+        Assert.Equal(projected.Totals,EstimateEditPreview.TryCreate(doc,[edit])!.Totals);
+        var wrong=edit with {NativeChange=Change(Math.BitIncrement(oldPrice),newPrice)};
+        Assert.Null(EstimateEditPreview.TryCreate(doc,[wrong]));
+        Assert.Null(EstimateEditPreview.TryCreate(doc,[edit,edit]));
+    }
+
+    [Theory]
     [InlineData("price","ok")]
     [InlineData("qty","ok")]
     [InlineData("purchase_price","ok")]

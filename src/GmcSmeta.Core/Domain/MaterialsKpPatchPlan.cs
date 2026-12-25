@@ -14,7 +14,8 @@ public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterial
     public static MaterialsKpPatchPlan? TryCreate(CostMaterialsData previous, CostMaterialsData next, int maxChanged = 128,
         string? orderedMode = null)
     {
-        if (!ReferenceEquals(previous.Systems, next.Systems) || previous.Positions.Count != next.Positions.Count)
+        if (previous.NativeRowRounding != next.NativeRowRounding ||
+            !ReferenceEquals(previous.Systems, next.Systems) || previous.Positions.Count != next.Positions.Count)
             return null;
         var changed = new Dictionary<long, CostMaterialsPosition>();
         var financial = new HashSet<long>();

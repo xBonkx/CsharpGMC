@@ -14,6 +14,9 @@ internal readonly record struct NativeCostInputs(long Plan,long WorkCost,long Wo
         Totals.NativeClientValues.Bits(plan,out var p) && Totals.NativeClientValues.Bits(cost,out var c) &&
         Totals.NativeClientValues.Bits(sell,out var s) && Totals.NativeClientValues.Bits(fact,out var f)
             ? new(p,c,s,f,supplierKnown,supplierKnown?supplierId:null) : null;
+    internal bool MatchesBefore(string field,SqlWriteValue native) => field is not ("purchase_price" or "work_cost" or "work_sell" or "cost_price") ||
+        Totals.NativeClientValues.Bits(native.Value,out var bits) && bits==(field switch
+        { "purchase_price"=>Plan,"work_cost"=>WorkCost,"work_sell"=>WorkSell,_=>Fact });
     internal bool UnchangedOutside(NativeCostInputs after,SqlPositionFeedFields fields) =>
         ((fields & SqlPositionFeedFields.PurchasePrice)!=0 || Plan==after.Plan) &&
         ((fields & SqlPositionFeedFields.WorkCost)!=0 || WorkCost==after.WorkCost) &&
@@ -57,15 +60,21 @@ public sealed record CostSummaryRow(
     }
 
     private NativeSaleOperands<CostSummaryRow> _native;
-    internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
+    // Physical WORK rows still carry exact read-side bits. The ordinary
+    // independent sale proof stays a separate eligibility gate.
+    internal Totals.NativeClientValues? NativeReadValues=>_native.For(this);
+    internal Totals.NativeClientValues? NativeSaleValues=>!Work ? NativeReadValues : null;
     internal bool SameNativeSaleInputs(CostSummaryRow other)=>NativeSaleValues==other.NativeSaleValues;
-    internal bool SameNativeInputs(CostSummaryRow other)=>SameNativeSaleInputs(other) && NativeCostValues==other.NativeCostValues &&
+    internal bool SameNativeInputs(CostSummaryRow other)=>NativeReadValues==other.NativeReadValues && NativeCostValues==other.NativeCostValues &&
         NativeComponents==other.NativeComponents;
     internal CostSummaryRow CaptureNativeSaleInputs(object? qty,object? price)
     {
-        if(!_native.Captured && !Work)_native=NativeSaleOperands<CostSummaryRow>.Capture(this,qty,price);
+        if(!_native.Captured)_native=NativeSaleOperands<CostSummaryRow>.Capture(this,qty,price);
         return this;
     }
+    internal bool MatchesNativeNumber(string field,SqlWriteValue value) =>
+        (NativeReadValues is not {} native || native.MatchesSaleBefore(field,value)) &&
+        (NativeCostValues is not {} costs || costs.MatchesBefore(field,value));
     internal CostSummaryRow? ConfirmSaleReadback(CostSummaryRow original,
         Totals.NativeClientValues before,Totals.NativeClientValues after,bool confirmedEmptyComponents=false)
     {
@@ -177,6 +186,14 @@ public static partial class SqlServerCostSummary
     /// <summary>Use actual procurement price when present, otherwise the planned price.</summary>
     public static decimal? EffectiveUnitCost(decimal? actual, decimal? planned) =>
         actual ?? planned;
+
+    // Exactly the raw work-cost operand already used by the reader's markup.
+    // Do not infer it from the rounded planning column after an accepted edit.
+    private static decimal? NativeMarkupCostOverride(object? raw,decimal? displayed)
+    {
+        var native=raw is null or DBNull ? null : (decimal?)Convert.ToDecimal(raw,CultureInfo.InvariantCulture);
+        return native==displayed ? null : native;
+    }
 
     public static IReadOnlyList<CostSummaryRow> FinalizeRows(IEnumerable<CostSummaryRow> source)
     {

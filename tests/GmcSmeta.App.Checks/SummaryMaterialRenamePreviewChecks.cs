@@ -76,5 +76,57 @@ internal static class SummaryMaterialRenamePreviewChecks
             same || order is null || SummaryRowSequence.RetainBurstOwners(before.Rows, order, [1L, 2L], true) != 1 ||
             !before.Rows.Where(r => r.IsPositionRow).All(r => order.Any(p => ReferenceEquals(r, p))))
             throw new Exception("Reverse rename lost the exact order, matching sums, queue owners or original.");
+        RunFilteredCompleteGroup();
     }
+
+    private static void RunFilteredCompleteGroup()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var owner = new SqlSectionIdentity(12, 14, Guid.NewGuid(), "kp", "kp", null, null, null, "", null, null, null, false, true);
+        static SqlWriteValue V(object? value) => SqlWriteValue.From(value);
+        var root = new SqlEstimateIdentityOriginal.Row(1, 8, null, null, false, V("Кран"), V("шт"),
+            V(77L), V(2d), V(null), V(null), V(null));
+        var native = new[]{root, root with {Id=2,System=9}, root with {Id=3,System=10},
+            root with {Id=4,Name=V("Отвод"),Catalog=V(78L)}, root with {Id=5,Unit=V("м"),Catalog=V(79L)}};
+        var original = new SqlEstimateIdentityOriginal(nonce,owner,native);
+        CostSummaryRow Display(SqlEstimateIdentityOriginal.Row row) => new(row.Id,row.System,(string)row.Name.Value!,
+            (string)row.Unit.Value!,2m,"",4m,10m,2m,6m,false,false,false,false,2m,5m,1m,3m,false,2m,false,false)
+            {ProcurementIdentityKnown=true};
+        var data=new CostSummaryData([(8,"Первая",false),(9,"Вторая",false),(10,"Третья",false)],
+            native.Select(Display).ToArray(),[],[],0m) {Origin=new(12,"server","fixture","fixture",false)};
+        var labels=new Dictionary<long,string>{{8,"Первая"},{9,"Вторая"},{10,"Третья"}};
+        EstimateView.SummaryProjection View(CostSummaryData source,string query,HashSet<long>? systems=null,string sort="name") =>
+            EstimateView.BuildSummaryProjection(new(source,new CostSummarySearchIndex(source.Rows,labels),labels,systems,
+                query,"same",sort,false,CostMissingPrice.None,new(),new(),new()),default);
+        EstimateView.SummaryRow Group(EstimateView.SummaryProjection view) =>
+            view.Rows.Single(row=>row.IsMerged && row.Name=="Кран" && row.Unit=="шт");
+        foreach(var sort in new[]{"name","sell"})
+        {
+            var filtered=View(data,"кран",sort:sort);
+            var complete=Group(filtered);
+            var partial=Group(View(data,"кран",new(){8,9},sort));
+            if(!filtered.Filtered || filtered.Shown!=4 || !complete.MemberIds.Order().SequenceEqual(new long[]{1,2,3}) ||
+                !partial.MemberIds.Order().SequenceEqual(new long[]{1,2}) ||
+                !SqlEstimateIdentityCommand.SupportsSummaryGroupText(original,data,complete.MemberIds,complete.Name,complete.Unit,"name") ||
+                SqlEstimateIdentityCommand.SupportsSummaryGroupText(original,data,partial.MemberIds,partial.Name,partial.Unit,"name"))
+                throw new Exception("A filtered complete group lost its exact native member proof or a partial group acquired it.");
+            foreach(var (field,value) in new[]{("name","Отвод"),("unit","м")})
+            {
+                var command=SqlEstimateIdentityCommand.CreateSummaryGroupText(original,data,complete.MemberIds,
+                    complete.Name,complete.Unit,field,value,Guid.NewGuid(),Guid.NewGuid());
+                var image=SqlServerCostSummary.PreparedSummaryTextRows(data,command.Intent.Changes,command)!;
+                var next=SqlServerCostSummary.OverlaySummaryMoney(data,[image],CostMissingPrice.None,out _,default)!;
+                var after=View(next,"кран",sort:sort);
+                var actual=field=="name" ? View(next,"").Rows.Single(row=>row.IsMerged && row.Name=="Отвод") :
+                    after.Rows.Single(row=>row.IsMerged && row.Name=="Кран" && row.Unit=="м");
+                var expected=field=="name"?new long[]{1,2,3,4}:new long[]{1,2,3,5};
+                if(!command.Intent.Changes.Select(c=>c.Target.Id).Order().SequenceEqual(new long[]{1,2,3}) ||
+                    !image.Keys.Order().SequenceEqual(new long[]{1,2,3}) || !actual.MemberIds.Order().SequenceEqual(expected) ||
+                    after.Shown!=(field=="name"?1:4) || !ReferenceEquals(next.Rows[3],data.Rows[3]) ||
+                    !ReferenceEquals(next.Rows[4],data.Rows[4]) || View(data,"").Amounts!=View(next,"").Amounts)
+                    throw new Exception("Filtered group identity did not reproject exact peers, search membership or native amounts.");
+            }
+        }
+    }
+
 }

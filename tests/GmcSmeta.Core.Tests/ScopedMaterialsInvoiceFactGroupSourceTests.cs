@@ -308,6 +308,24 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
     }
 
     [Fact]
+    public void DiscountInvoiceUsesBothRealTicketsAndTheExistingFactDisplayOwner()
+    {
+        var facts=Source("App/EstimateView.AcceptedMaterialFacts.cs");
+        var money=Source("App/EstimateView.AcceptedMoney.cs");
+        var submit=Source("App/EstimateView.Materials.cs").Split("private bool SubmitDiscountMaterialNote(")[1]
+            .Split("private bool CollectDiscountNoteAfter(")[0];
+        Assert.True(submit.IndexOf("offer.Queue.EnqueueScoped(note,ticket)",StringComparison.Ordinal) <
+            submit.IndexOf("CaptureAdmittedDiscountFact(offer,entry,editor.Row,factBatch,combined)",StringComparison.Ordinal));
+        Assert.Contains("offer.Tail?.Accepted is [var own] && ReferenceEquals(own,entry) && !entry.Completion.IsCompleted",facts);
+        Assert.Contains("ReferenceEquals(preview.Batch,factBatch)",facts);
+        Assert.Contains("tab.SummaryAmounts=null;",facts);
+        Assert.Contains("if (Owns()) preview.Visit=_materialsFeedVisit;",facts);
+        Assert.Contains("ReferenceEquals(invoice.Tab,tab) && !MixedDiscountFacts(tab)",money);
+        Assert.Contains("tab.Mode == \"materials\" || delta.HasMaterialFacts ? _materialsData : null",money);
+        Assert.Contains("PaintAcceptedFactSummary(delta,baselineView,projection,options,Owns,undo)",money);
+    }
+
+    [Fact]
     public void AcceptedFactUsesExistingFilteredSummaryShapeAndExactOwner()
     {
         var facts=Source("App/EstimateView.AcceptedMaterialFacts.cs");

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -11,13 +12,13 @@ public sealed class MaterialsSnapshotProjectionTests
         ["name"]="Материал "+id,["unit"]="м",["qty"]=2.5d,["price"]=12.75d,["purchase_price"]=10d,
         ["cost_color"]="#abc",["cost_note"]="пометка",["extra_json"]=""
     };
-    private static string Context(string suppliers) => JsonSerializer.Serialize(
-        Enumerable.Range(0,13).Select(i=>i==3?suppliers:"[]").ToArray());
+    private static string Context(string suppliers,string tags="[]") => JsonSerializer.Serialize(
+        Enumerable.Range(0,13).Select(i=>i==3?suppliers:i==1?tags:"[]").ToArray());
     private static CellWriteBaseline Image(bool sql=true, string? context=null, bool duplicateProcurement=false)
     {
         var tables=new Dictionary<string,List<Dictionary<string,object?>>>
         {
-            ["contract"]=[new(){["id"]=1L,["transport_amount"]=125.5d,["transport_cost"]=88.75d,["transport_note"]="transport",["locked"]=true}],
+            ["contract"]=[new(){["id"]=1L,["form"]="",["transport_amount"]=125.5d,["transport_cost"]=88.75d,["transport_note"]="transport",["locked"]=true}],
             ["systems"]=[new(){["id"]=50L,["contract_id"]=1L,["order"]=2,["name"]="B",["parent_id"]=null},
                 new(){["id"]=10L,["contract_id"]=1L,["order"]=1,["name"]="A",["parent_id"]=50L}],
             ["positions"]=[Position(9,50,1),Position(8,10,2),Position(7,10,1)],
@@ -44,6 +45,24 @@ public sealed class MaterialsSnapshotProjectionTests
         Assert.Equal(125.5m,data.TransportAmount);Assert.Equal(88.75m,data.TransportCost);Assert.True(data.Locked);
         Assert.Equal("transport",data.TransportNoteJson);Assert.Equal(before,image.Snapshot.Canonical);
     }
+    [Theory]
+    [InlineData("""{"round_rows":false}""",(int)TagRules.RoundRowsRule.Disabled)]
+    [InlineData("""{"round_rows":true}""",(int)TagRules.RoundRowsRule.Enabled)]
+    [InlineData("{}",(int)TagRules.RoundRowsRule.Absent)]
+    public void ExistingNativeBaselineCarriesRuleAndPhysicalFloatBitsWithoutAnotherRead(string json,int rule)
+    {
+        var tag=JsonSerializer.Serialize(new[]{new{key="kp",rules=json}});
+        var image=Image(context:Context("""[{"id":42,"name":"a"}]""",tag));
+        image.Snapshot.Rows("contract")[0]["form"]="kp";
+        var row=image.Snapshot.Rows("positions")[1];row["qty"]=2.67499951d;row["price"]=2.67500049d;
+        var data=Assert.IsType<CostMaterialsData>(Project(image));
+        Assert.Equal((TagRules.RoundRowsRule)rule,data.RowRounding!.Value.Rule);
+        Assert.Equal("kp",data.NativeRowRounding!.Form);
+        var leaf=data.Positions.Single(p=>p.Id==8);
+        Assert.Equal(Totals.NativeClientValues.Read(2.67499951d,2.67500049d,null),leaf.NativeReadValues);
+        Assert.Null(leaf.NativeSaleValues); // component is evidence, not ordinary sale admission
+    }
+
     [Fact]
     public void OutOfKpAndNullableFinancialValuesMatchReaderSemantics()
     {

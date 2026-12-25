@@ -74,7 +74,10 @@ public partial class EstimateView
 
     private SqlEstimateIdentityOriginal? SummaryGroupIdentity(SummaryRow row,string field)
     {
-        if (_summaryMode != "same" || !ScopedSummaryUnfiltered || !SummarySupplierSelectionDocument ||
+        // A filter can hide unrelated groups, but must never hide a member
+        // of the edited group. The shared native writer below proves exact
+        // full-key membership against both original SQL and full Summary data.
+        if (_summaryMode != "same" || !SummarySupplierSelectionDocument ||
             row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, HasKids: false,
                 IsFact: false, SupplierGroupKey: null } || _estimate is not { Locked: false, MoneyFromStages: false } ||
             _scopedCursor is not { IsPartial: false } owner || _scopedSummaryCursor is not { IsPartial: false } cursor ||

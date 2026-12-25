@@ -2448,3 +2448,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1557 — №11.5.2 — linked parent ordinary root quantity retention — CODE READY (узкий набор).** Existing full linked root qty/own inverse and exact journal, only physical root qty/formula terminal and native terms, no repeated full graph read; four SMR modes and signed peers unchanged. Stage allocation/KS/mixed untouched fallback.
 
 Общая проверка A1552–A1557: финальная App.Checks Release (cross-target) 0 ошибок; Core.Tests 543/557, все 14 прежних source failures воспроизведены на прежнем main (точные имена совпали). Исправлены обнаруженные сборочные/строковые проверки, все новые runtime tests прошли. Целиком 06.6 / 14.1.3.1 переданы в приёмку; 57→55 открытых подпунктов, 14 родительских. Живая WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1558"></a>
+
+- [ ] **A1558 — №08.2 — штатные обычные company/catalog admin editing and merge — CODE READY (весь старый критерий, audit).** Current SqlWriteProtocolAdmission.RuntimeInstallKinds + exact manifest bindings, SqlRuntimeInstaller/SqlRuntimeObjectCreateUpgrade prepare actual ranges/schema, conditionally admit each enabled kind with explicit backup/idle/approved deployment/epoch; runtime-setup exposes --enable and metadata-only --status. MainWindow.Navigation → CatalogOwnedHistoryAsync/ForSelection → typed rename, unused/history/leaf merge preview/receipt; ReadOwnedCompaniesAsync/PublishOwnedCompanies → typed contact/create/unused delete/metadata. Existing evidence A1242/A1249/A1255/A1259/A1265/A1272/A1533/A1539. No new code/rescan required. Old derived independent price editor never existed (F05), 08.4/08.6 separate. Audit spotted old standalone catalog delete (legacy DeleteAsync→DeleteCatalogItem, not admitted via owned history bar; merge requires genuine target); preserved as 08.7 rather than falsely treating merge as delete. No live admin install or SQL run; acceptance separately.
+
+<a id="s01-accept-a1559"></a>
+
+- [ ] **A1559 — №14.1.3.2 — Materials exact native inputs and row rule — CODE READY.** Весь критерий транспорта данных: raw native qty/price and shared row-rounding header available before first display; same parser and rule for fallback/export, exact preview and terminal native rebind (A1535). No repeated SQL. Active cent policy stays in 14.1.5.1.
+
+<a id="s01-accept-a1560"></a>
+
+- [ ] **A1560 — №14.1.3.3 — Summary exact native inputs and row rule — CODE READY.** Весь критерий транспорта данных: physical Work raw pair, exact native cost/sale original, rule checks and shared parent calculation, actual singleton FIFO prepared image reuses canonical native values; exact rebind and stale preview rejection. Active cent policy separate.
+
+<a id="s01-accept-a1561"></a>
+
+- [ ] **A1561 — №10.6 — Complete ordinary filtered/sorted group text — CODE READY.** Узкий набор: exact native full membership and filter generation, shared group name/unit typed receipt/Undo, retired editor recovery. No partial membership or unsafe reclassification.
+
+<a id="s01-accept-a1562"></a>
+
+- [ ] **A1562 — №09.5.3 — Mixed fixed discount and accepted first fact display — CODE READY.** Узкий набор: two distinct ordinary roots, shared native fact and sale mapper, separate FIFO receipts and exact owner, KP-mode Summary/Materials and warm/cold Totals. Previously selected same/sup warm Summary remains.
+
+<a id="s01-accept-a1563"></a>
+
+- [ ] **A1563 — №10.5 — Pending Materials literal edit then first known supplier — CODE READY.** Узкий набор: separate ordinary roots, exact frozen native absence/directory/session, existing queue, generated ID receipt and own inverse, rejection/unknown recovery without replay. Other pending Summary/group cases remain.
+
+Общая проверка A1558–A1563: App.Checks Release cross-target 0 ошибок; Core.Tests 511/519 (8 source failures reproduced against base source, exact names match). Все новые runtime tests пройдены. 08.2 audit, 14.1.3.2/3 целиком; отдельный старый 08.7 обнаружен и сохранён. 55→53 открытых подпункта, 14 основных. Рабочая БД не тронута, живая WPF/SQL отдельно.

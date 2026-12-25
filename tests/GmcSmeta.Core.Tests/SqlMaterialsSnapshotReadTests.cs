@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Globalization;
 using System.Text;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Xunit;
 
 namespace GmcSmeta.Core.Tests;
@@ -49,7 +50,7 @@ public sealed class SqlMaterialsSnapshotReadTests
     private static readonly long[] TableOrder = [107, 104, 102, 105, 101];
 
     private static readonly string[] HeaderExtras =
-        ["material_transport_cost","material_transport_note","material_object_id","material_object_archived","material_protocol","material_schema","material_archived"];
+        ["material_transport_cost","material_transport_note","material_object_id","material_object_archived","material_protocol","material_schema","material_archived","material_rule_key","material_rule_json","material_rule_oversized"];
     private static readonly string[] GraphContractColumns =
         ["id", "name", "object_id", "kind", "stage_of", "stage_rest", "stage_sum", "locked", "form",
          "smr_mode", "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "material_tag_id"];
@@ -94,21 +95,21 @@ public sealed class SqlMaterialsSnapshotReadTests
     {
         var native = GraphContract(id);
         var archive = !(bool)document[4]!;
-        if (id!=Owner) return [..native, null, null, Object, archive, false, false, false];
+        if (id!=Owner) return [..native, null, null, Object, archive, false, false, false, null, null, false];
         native[12] = document[0]; native[7] = document[3];
-        return [..native, document[1], document[2], Object, archive, ..document[5..]];
+        return [..native, document[1], document[2], Object, archive, ..document[5..], null, null, false];
     }
 
     // Six result sets. The native object is joined by every contract, including stages.
     private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null, Sec[]? sections = null,
-        Func<long,object?[],object?[]>? changeHeader = null) =>
+        Func<long,object?[],object?[]>? changeHeader = null, object?[][]? tags = null) =>
         ScriptedReader.Of(
         ([..GraphContractColumns, ..HeaderExtras], (contracts ?? [Owner, StageContract])
             .Select(id=>changeHeader?.Invoke(id, MaterialContract(id,document)) ?? MaterialContract(id,document)).ToArray()),
         ([.. GraphSystemColumns, "parent_id", "order"], (sections ?? Sections).OrderBy(s => s.Id)
             .Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null, s.Parent, s.Order]).ToArray()),
         (MaterialsPositionColumns, positions.Select(MaterialsPosition).ToArray()),
-        (GraphActColumns, []), (GraphActLineColumns, []), (GraphTagColumns, []));
+        (GraphActColumns, []), (GraphActLineColumns, []), (GraphTagColumns, tags ?? []));
 
     private static SqlMaterialsSnapshotRead.Result Read(Pos[]? positions = null, object?[]? document = null,
         bool captureProcurementIdentity = true) =>
@@ -164,6 +165,8 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.Contains("mo.archived AS material_object_archived",header); Assert.Contains("pm.epoch IS NOT NULL",header);
         Assert.Contains("N'schema_version' AND [value]=N'32'",header);
         Assert.Contains("N'gmc_kp_archived:'",header);
+        Assert.Contains("CASE WHEN c.id=@owner THEN t.[key] END AS material_rule_key",header);
+        Assert.Contains("CASE WHEN c.id=@owner AND DATALENGTH(t.rules)<=32000 THEN t.rules END AS material_rule_json",header);
         Assert.DoesNotContain(statements,s=>s.StartsWith("SELECT c.transport_amount,c.transport_cost",StringComparison.Ordinal));
         var doc=Document();
         doc[0]=-17.235d; doc[1]=0d; doc[2]="owner note"; doc[3]=true;
@@ -175,6 +178,40 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.True(result.Graph.Cells[new(SqlWriteEntity.Contract,Owner,"locked")].MatchesNative(true));
         Assert.True(result.Graph.Cells[new(SqlWriteEntity.Contract,Owner,"transport_amount")].MatchesNative(-17.235d));
         Assert.DoesNotContain(result.Graph.Cells.Keys,k=>k.Field.StartsWith("material_transport_",StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("kp","kp","{}",false,(int)TagRules.RoundRowsRule.Absent,false)]
+    [InlineData("kp","kp","""{"round_rows":false}""",false,(int)TagRules.RoundRowsRule.Disabled,false)]
+    [InlineData("kp","kp","""{"round_rows":true}""",false,(int)TagRules.RoundRowsRule.Enabled,true)]
+    [InlineData("kp","kp","""{"round_rows":true,"round_rows":false}""",false,(int)TagRules.RoundRowsRule.Malformed,true)]
+    [InlineData("kp","kp","bad",false,(int)TagRules.RoundRowsRule.Malformed,false)]
+    [InlineData("kp",null,null,false,(int)TagRules.RoundRowsRule.Absent,false)]
+    [InlineData("kp","KP","""{"round_rows":true}""",false,(int)TagRules.RoundRowsRule.Absent,false)]
+    [InlineData("","","""{"round_rows":true}""",false,(int)TagRules.RoundRowsRule.Absent,false)]
+    [InlineData("kp","kp",null,true,null,false)]
+    public void FirstMaterialsFrameAndFallbackHeaderUseTheSameNativeTagDecision(string form,string? key,string? rules,
+        bool oversized,int? kind,bool effective)
+    {
+        var expected=kind is {} k ? new TagRules.RoundRowsDecision((TagRules.RoundRowsRule)k,effective) : (TagRules.RoundRowsDecision?)null;
+        using var r=Batch(Positions,Document(),changeHeader: (id,row)=>
+        {
+            if(id==Owner) {row[8]=form;row[14]=key is null?null:77L;row[22]=key;row[23]=rules;row[24]=oversized;}
+            else {row[8]="foreign";row[22]="foreign";row[23]="""{"round_rows":true}""";row[24]=false;}
+            return row;
+        },tags:key is null?[]:[[77L,key,rules]]);
+        CostMaterialsData? early=null;
+        var result=SqlMaterialsSnapshotRead.Read(r,(int)Owner,true,default,x=>early=x);
+        Assert.Same(result.Data,early);
+        Assert.Equal(expected,early!.RowRounding);
+        Assert.Equal(form,early.NativeRowRounding!.Form);
+        Assert.DoesNotContain(result.Graph!.Cells.Keys,c=>c.Field.StartsWith("material_rule_",StringComparison.Ordinal));
+
+        // The display-only/fallback/export header consumes the same helper,
+        // with its own existing owner columns ahead of these four values.
+        using var fallback=ScriptedReader.Of((["form","key","rules","oversized"],[[form,key,rules,oversized]]));
+        Assert.True(fallback.Read());
+        Assert.Equal(result.Data.NativeRowRounding,SqlServerCostSummary.ReadMaterialsRowRounding(fallback,0,1));
     }
 
     [Theory]

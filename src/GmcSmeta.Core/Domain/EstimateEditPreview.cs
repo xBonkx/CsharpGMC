@@ -16,6 +16,9 @@ public static class EstimateEditPreview
         // only for its sealed addressed-only (no stage/copy effects) capability.
         internal LinkedPriceMoney? LinkedPrice { get; init; }
         internal PreparedNumberMoney? PreparedNumber { get; init; }
+        // Already checked addressed operand from the common cost-view parent
+        // projection. It is not a writer or SQL readback authority.
+        internal SqlWriteChange? NativeChange { get; init; }
     }
 
     internal sealed record LinkedPriceMoney(SqlFinancialGraphOriginal Original,
@@ -202,6 +205,8 @@ public static class EstimateEditPreview
             ? new Dictionary<(int,string),PreparedNumberMoney>() : null;
         if(preparedLatest is not null && (nativeLatest is not null || componentParents is not null || smrDiscount))return null;
         var preparedIds=preparedLatest is null ? null : edits.Where(e=>e.PreparedNumber is not null).Select(e=>e.PositionId).ToHashSet();
+        var rawTargets=edits.Any(edit=>edit.NativeChange is not null) ? new HashSet<(int,string)>() : null;
+        if(rawTargets is not null && (nativeLatest is not null || preparedLatest is not null || smrDiscount || drafts.Count!=0))return null;
         var positions = new List<EstimateRow>();
         var systems = new List<EstimateRow>();
         foreach (var row in source.Rows)
@@ -230,7 +235,7 @@ public static class EstimateEditPreview
             if (row.Id <= 0 || !systemIds.Contains(row.SystemId) || !byId.TryAdd(row.Id, row)) return null;
         }
 
-        var originals=preparedLatest is null ? null : new Dictionary<int,EstimateRow>(byId);
+        var originals=preparedLatest is null && rawTargets is null ? null : new Dictionary<int,EstimateRow>(byId);
         try
         {
             // Validate confirmed money independently of all local drafts.
@@ -285,8 +290,20 @@ public static class EstimateEditPreview
                     byId[row.Id]=row with {Amount=Money.Amount(row.Qty,row.Price)};
                     continue;
                 }
-                if (SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
-                        out _, out var trimmed, out var value) is not null) return null;
+                decimal? value;string trimmed="";
+                if(edit.NativeChange is {} raw)
+                {
+                    if(rawTargets is null || row.Id<=0 || edit.Field is not ("qty" or "price") ||
+                        raw.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,edit.Field) || !rawTargets.Add((row.Id,edit.Field)) ||
+                        !ReaderNumber(raw.Expected,out var old) || !ReaderNumber(raw.Desired,out var decoded) ||
+                        (edit.Field=="qty"?row.Qty:row.Price)!=old || !originals![row.Id].MatchesNativeNumber(edit.Field,raw.Expected))return null;
+                    value=decoded;
+                }
+                else
+                {
+                    if(rawTargets is not null && edit.Field is ("qty" or "price" or "work_price"))return null;
+                    if(SqlServerDatabase.ValidateCellInput(edit.Field,edit.Input,out _,out trimmed,out value) is not null)return null;
+                }
                 if (!AffectsMoney(edit.Field)) continue;
                 if(nativeLatest is not null)
                 {
@@ -316,10 +333,12 @@ public static class EstimateEditPreview
                 {
                     if (edit.Field is not ("qty" or "price" or "work_price")) return null;
                     if (row.IsSub && edit.Field != "qty") return null;
-                    var native = (double)(value ?? 0m);
-                    // The КП reader and totals decode both persisted root inputs to six decimals.
-                    var number = row.Id > 0 && componentParents is null && fixedSmr is null && edit.Field is ("qty" or "price")
-                        ? ReaderNumber(native) : (decimal)native;
+                    // An addressed cost-view operand is already decoded from
+                    // the native desired FLOAT by the shared reader policy.
+                    // Do not format/reparse it (including checked children).
+                    var number = edit.NativeChange is not null ? value!.Value :
+                        row.Id > 0 && componentParents is null && fixedSmr is null && edit.Field is ("qty" or "price")
+                        ? ReaderNumber((double)(value??0m)) : (decimal)(double)(value??0m);
                     row = edit.Field switch
                     {
                         "qty" => row with { Qty = number },

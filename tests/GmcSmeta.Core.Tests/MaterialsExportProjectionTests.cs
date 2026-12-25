@@ -91,7 +91,8 @@ public sealed class MaterialsExportProjectionTests
         var report = SqlServerCostSummary.MaterialsExportArticlesReadSql;
         Assert.Contains("c.id,c.object_id,o.name,c.kind,c.number,c.[date],c.name", report);
         Assert.Contains("c.stage_of,c.stage_rest,c.base_contract_id,c.company_id,c.agreement_id", report);
-        Assert.Contains("JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id;", report);
+        Assert.Contains("JOIN dbo.objects o ON o.id=c.object_id", report);
+        Assert.Contains("LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE c.id=@id;",report);
         Assert.DoesNotContain("meta.rev", report);
     }
 }

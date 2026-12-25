@@ -145,6 +145,57 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             var extra=new SqlWriteScopePlan(note.DomainScope.Requests.Append(
                 new(new SqlWriteScopeKey(SqlWriteEntity.Position,Position,SqlWriteScopeRole.Field,"price"),SqlWriteLockMode.Shared)));
             Assert.False(image.AllowsFirstInvoice(prefix,new(note.Intent,note.Adapter,extra,note.ExecutionScope,note.FixtureNonce),fact,root,paid,plan));
+
+            var priced=Priced(123.45d);
+            var materials=new CostMaterialsData([], [priced,root],doc.Totals.Transport,null,false);
+            var before=new Dictionary<long,CostMaterialsPosition>{{root.Id,root}};
+            var invoiceAfter=new Dictionary<long,CostMaterialsPosition>{{root.Id,paid}};
+            var mixed=Assert.IsType<AcceptedMoneyImage>(image.WithFirstInvoice(prefix,note,fact,materials,before,invoiceAfter,plan,default));
+            Assert.True(mixed.HasDiscountFacts);
+            Assert.Same(image.Document,mixed.Document);Assert.Same(doc,mixed.Basis);
+            Assert.Equal(new long[]{Position,other},mixed.AffectedSummaryIds.Order().ToArray());
+            Assert.Equal(new long[]{Position,other},mixed.AffectedMaterialIds.Order().ToArray());
+            var projectedMaterials=Assert.IsType<CostMaterialsData>(mixed.Materials(materials,default));
+            Assert.Equal(111m,projectedMaterials.Positions[0].Price);
+            Assert.Equal(27.25m,projectedMaterials.Positions[1].Fact);
+            Assert.Equal(81.75m,MaterialsTileTotals.CountBySystem(projectedMaterials.Positions).BySystem[SystemId].Cost);
+            Assert.Null(materials.Positions[1].Fact);
+            Assert.Equal(123.45m,materials.Positions[0].Price);
+            Assert.Null(mixed.Materials(materials with {},default));
+            Assert.Null(image.WithFirstInvoice(prefix,note,fact,materials with {Positions=[priced,root with {}]},before,invoiceAfter,plan,default));
+            Assert.Null(image.WithFirstInvoice(prefix,note,fact,materials,before,invoiceAfter,SqlWriteValue.From(0d),default));
+
+            CostSummaryRow SummaryRow(CostMaterialsPosition p,double price) => SqlServerCostSummary.FinalizeRow(
+                new CostSummaryRow(p.Id,p.SystemId,p.Name,p.Unit,p.Qty,p.Supplier,0,0,0,0,false,false,false,false,p.UnitCost,p.Price,
+                    null,null,p.Fact.HasValue,p.Plan,false,false,FactPrice:p.Fact)
+                    {ProcurementIdentityKnown=true,NativeProcurementId=p.NativeProcurementId},roundClientRows:true)
+                .CaptureNativeSaleInputs(3d,price);
+            var sum=new CostSummaryData([], [SummaryRow(priced,123.45),SummaryRow(root,0)],[],[],doc.Totals.Smr)
+                {DocumentTotals=doc.Totals,RoundClientRows=true};
+            var sums=Assert.IsType<CostSummaryAmounts.Snapshot>(mixed.ProjectSummary(sum,CostSummaryAmounts.PrepareSnapshot(sum),default,materials));
+            Assert.Equal(333m,sums.Data.Rows[0].MSell);
+            Assert.Equal(81.75m,sums.Amounts.MaterialCost);
+            Assert.Equal(27.25m,sums.Data.Rows[1].FactPrice);
+            Assert.True(sums.Data.Rows[1].Fact);
+            Assert.Same(mixed.Document.Totals,sums.Data.DocumentTotals);
+            var totals=SqlServerCostTotals.ProjectTotals(sum.Amounts,doc.Totals,0,false,false,false,0,0,0,0,0,0,0);
+            var projectedTotals=mixed.TotalsView(totals,sums);
+            Assert.Equal(81.75m,projectedTotals.Lines.Single(r=>r.Key=="mat").Cost);
+            Assert.Equal(333m,projectedTotals.Lines.Single(r=>r.Key=="mat").Sell);
+            Assert.Equal(mixed.Document.Totals.Smr,projectedTotals.Lines.Single(r=>r.Key=="smr").Sell);
+            Assert.Null(mixed.Summary(sum,default,materials with {}));
+            Assert.Null(mixed.Summary(sum with {Rows=[sum.Rows[0],sum.Rows[1] with {NativeProcurementId=100}]},default,materials));
+            Assert.Null(mixed.Summary(sum with {Rows=[sum.Rows[0],sum.Rows[1] with {Fact=true,FactPrice=0m}]},default,materials));
+
+            var cursor=new SqlWriteFeedCursor(native.Identity.ProtocolEpoch,80,7,48);
+            HashSet<string> kinds=[prefix.Intent.Kind,note.Intent.Kind];
+            var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor,kinds,false,false);
+            Assert.True(mixed.OwnsColdCheckpoint(prefix,doc,native.FixtureNonce,Session,cursor,kinds,checkpoint));
+            Assert.False(mixed.OwnsColdCheckpoint(note,doc,native.FixtureNonce,Session,cursor,kinds,checkpoint));
+            HashSet<string> onlyDiscount=[prefix.Intent.Kind];
+            Assert.False(mixed.OwnsColdCheckpoint(prefix,doc,native.FixtureNonce,Session,cursor,onlyDiscount,
+                checkpoint with {EnabledKinds=onlyDiscount}));
+
         }
         var gate=new OrderedWriteGate();using var hold=gate.Reserve();await hold.WaitAsync();
         var calls=new List<SqlWritePreparedCommand>();

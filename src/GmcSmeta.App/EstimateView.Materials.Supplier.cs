@@ -346,8 +346,40 @@ public partial class EstimateView
         rows.All(r => r.IsGroup && !r.IsSub && !r.IsSystemHeader) &&
         rows.Sum(r => r.MemberIds.Length) == ids.Length;
 
+    // Only the existing ordinary FIFO, exact published absence and complete
+    // cached supplier directory may expose a pending first assignment. It is
+    // never a new directory creation, group, component or cross-tab writer.
+    private (ScopedCellBurst Burst,SqlEstimateIdentityCommand.IndependentRootInput Prior,SqlMaterialSupplierAbsence Absence)?
+        PendingFirstMaterialSupplier(MaterialsRow row)
+    {
+        if (_scopedCellBurst is not {Accepted:[var prior],SupersededOwnRead:null} burst ||
+            !ScopedCellBurstCurrent(burst,"materials") || !DirectInput(prior.Command) ||
+            prior.Field is not ("cost_note" or "qty" or "price" or "purchase_price") || prior.Id==row.PositionId ||
+            IndependentRootPrefix(burst,"materials") is not [var proof] || _scopedEstimateIdentity is not {} identity ||
+            _scopedMaterialsSupplier is not {Locked:false,CanCreateSupplierRow:true,Directory:not null} basis ||
+            !ReferenceEquals(basis.Cursor,_scopedMaterialsCursor) || basis.Cursor.IsPartial ||
+            basis.Cursor.Version!=burst.Cursor.Version || !basis.Cursor.IsCompletedContinuationOf(burst.Cursor) ||
+            _materialsFeedObserved is not {} observed || observed.Version!=basis.Cursor.Version ||
+            !observed.IsCompletedContinuationOf(basis.Cursor) ||
+            _materialsFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)!=true ||
+            _materialsFeedKinds.Contains(SqlProcurementFieldCommand.FixtureKind)!=true ||
+            _scopedFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)!=true ||
+            _scopedFeedKinds.Contains(SqlProcurementFieldCommand.FixtureKind)!=true ||
+            row.IsGroup || row.IsSub || row.IsSystemHeader || row.HasChildren || row.HasFact ||
+            row.Source is not {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Supplier.Length:0} source ||
+            row.PositionId!=source.Id || !_materialsById.TryGetValue(source.Id,out var displayed) || !ReferenceEquals(source,displayed) ||
+            ScopedMaterialsSupplierFirstAssignment(basis,[source.Id]) is not {} absent ||
+            !SqlMaterialSupplierCreateCommand.MatchesIndependentFirstMaterial(identity,absent)) return null;
+        return (burst,proof,absent);
+    }
+
     private MaterialsRow[]? ScopedMaterialsSupplierActionSelection(long[] ids)
     {
+        if (ids is [var pendingId] && !HasGridEdit(MaterialsGrid) &&
+            GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray() is [var pendingRow] &&
+            pendingRow.PositionId==pendingId && PendingFirstMaterialSupplier(pendingRow) is not null &&
+            ScopedMaterialsTargets(pendingRow,"supplier",pendingKnownFirstSupplier:true) is [var target] && target==pendingId)
+            return [pendingRow];
         if (ScopedMaterialsSelection("supplier", ids, supplierGroupCreation: true) is not { } rows) return null;
         if (_scopedMaterialsSupplier is { } groupBasis && ids.Any(groupBasis.Absent.ContainsKey))
         {
@@ -715,6 +747,7 @@ public partial class EstimateView
         // never the root batch or an aggregate's selection.
         var first = selection is [{ IsGroup: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
+        var pendingFirst=selection is [var pendingRow] ? PendingFirstMaterialSupplier(pendingRow) : null;
         var groupKey = ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true);
         var mixed = CaptureMixedMaterialsSupplier(basis, ids, selection, groupKey);
         // ScopedMaterialsSelection already checked each displayed group against all roots.
@@ -751,6 +784,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
+            pendingFirst is not null ? "Выберите существующего поставщика из справочника:" :
             mixed is { } batch ? $"Поставщик для {ids.Length} строк (можно ввести нового). Будет создано закупок: {batch.Missing.Length}." :
             groupKeys is not null && (firstBatch is not null || existing is not null) ? $"Поставщик для {groupKeys.Length} групп ({ids.Length} позиций). Можно ввести новое имя." :
             firstBatch is not null && groupKey.HasValue ? $"Поставщик для всей группы (можно ввести нового). Будет создано закупок: {ids.Length}." :
@@ -766,6 +800,44 @@ public partial class EstimateView
         {
             if (dialog.ShowDialog() != true) return;
             _materialsBusy = false;
+            if (pendingFirst is {} held)
+            {
+                var input=dialog.Value.Trim();
+                if(input.Length==0)return;
+                var row=selection[0];
+                bool OwnedSelection()=>contextCurrent() && _visibleEstimateMode=="materials" &&
+                    ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) &&
+                    GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().SequenceEqual(selection,ReferenceEqualityComparer.Instance);
+                void Unsent(string reason)
+                {
+                    if(ReferenceEquals(held.Burst.Document,_estimate) && held.Burst.Nonce==_scopedReadNonce)
+                    {
+                        _cellRecovery.RecordFailure(_cellRecovery.Begin(ids,"supplier",input,row.Name),false,reason);
+                        ScheduleCellRecoveryReport();
+                    }
+                    SetStatus(reason,true);
+                }
+                if (!OwnedSelection() || ScopedMaterialsSupplierActionSelection(ids) is not [var currentRow] ||
+                    !ReferenceEquals(currentRow,row) || PendingFirstMaterialSupplier(row) is not {} candidate ||
+                    !ReferenceEquals(held.Burst,candidate.Burst) || held.Absence!=candidate.Absence)
+                { Unsent("Выбор или запись изменились; поставщик не отправлен."); return; }
+                if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory,input,out var known) || known is null)
+                { Unsent("До сверки доступен только однозначный существующий поставщик."); return; }
+                var burst=candidate.Burst;
+                var command=SqlMaterialSupplierCreateCommand.Create(burst.Nonce,candidate.Absence,known,Guid.NewGuid(),_scopedSession);
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                if(!candidate.Prior.CanPrecedeFirstMaterialSupplier(prepared,candidate.Absence) ||
+                    !ScopedQueueIntentCurrent(prepared,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) || !OwnedSelection())
+                { Unsent("Исходный состав закупки изменился; поставщик не отправлен."); return; }
+                var paint=new MaterialPaintOwner(_materialsFeedVisit,_contractId,_scopedReadNonce,_materialsData);
+                if(!EnqueueScopedBurstInput(burst,row.PositionId,"supplier",known.Name,row.Name,prepared,()=>
+                {
+                    if(!OwnedSelection() || !paint.Current(this))return null;
+                    var settle=PaintMaterialsCell(row,known.Name,MaterialDisplayCell.Supplier,paint);
+                    return settle is null?null:outcome=>settle(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
+                },burst.FinishCostRow))Unsent("Поставщик не отправлен; дождитесь сверки.");
+                return;
+            }
             if (!contextCurrent() || !ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) ||
                 ScopedMaterialsSupplierActionSelection(ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))

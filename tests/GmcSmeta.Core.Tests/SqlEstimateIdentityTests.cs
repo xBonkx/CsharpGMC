@@ -871,8 +871,11 @@ public sealed class SqlEstimateIdentityTests
     public void SummaryGroupTextUsesSharedTypedWriterAndExactEditorRecoveryBeforeQueueAdmission()
     {
         var ui=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
-        Assert.Contains("!ScopedSummaryUnfiltered",ui);
-        Assert.Contains("cursor.Version != owner.Version",ui);
+        var group=ui[ui.IndexOf("private SqlEstimateIdentityOriginal? SummaryGroupIdentity",StringComparison.Ordinal)..
+            ui.IndexOf("// Linked company text",StringComparison.Ordinal)];
+        Assert.DoesNotContain("!ScopedSummaryUnfiltered",group);
+        Assert.Contains("SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field)",group);
+        Assert.Contains("cursor.Version != owner.Version",group);
         Assert.Contains("SqlEstimateIdentityCommand.CreateSummaryGroupText(original",ui);
         Assert.Contains("ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady()",ui);
         Assert.Contains("_cellRecovery.Begin(ids, field, input, name)",ui);
@@ -880,6 +883,11 @@ public sealed class SqlEstimateIdentityTests
         var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         Assert.Contains("groupMembers:edit.MemberIds,groupData:edit.Data",summary);
         Assert.Contains("ReferenceEquals(identity, SummaryGroupIdentity(row,edit.Field))",summary);
+        Assert.Contains("var groupIdentity = row.IsMerged && costTabIdentity is not null && identityTextField is not null",summary);
+        Assert.Contains("|| groupIdentity ? _summaryTransportFilterVersion : null",summary);
+        Assert.Contains("GroupIdentitySort = groupIdentity ? _summarySort : null",summary);
+        Assert.Contains("edit.GroupIdentitySort is null || edit.GroupIdentitySort == _summarySort",summary);
+        Assert.Contains("edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryGroupIdentity(edit.Row, edit.Field))",summary);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
         Assert.Contains("RequireGroup(conn, tx, terminal: false)",sql);
         Assert.Contains("RequireGroup(conn, tx, terminal: true)",sql);

@@ -14,7 +14,7 @@ public static partial class SqlServerCostSummary
     {
         token.ThrowIfCancellationRequested();
         if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr ||
-            source.RowRounding is { } rounding && estimate.RowRounding!=rounding) return null;
+            source.RowRounding is { } rounding && (estimate.RowRounding!=rounding || source.RoundClientRows!=rounding.Effective)) return null;
         return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source, fifo: fifo, share: share,detachedTextOwner:detachedTextOwner);
     }
 
@@ -27,7 +27,8 @@ public static partial class SqlServerCostSummary
         SqlEstimateIdentityCommand.ConfirmedTextNumberProjection? detachedTextOwner=null)
     {
         token.ThrowIfCancellationRequested();
-        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || detachedTextOwner is not null && directComponent is not null) return null;
+        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport ||
+            !materials.MatchesRowRounding(estimate) || detachedTextOwner is not null && directComponent is not null) return null;
         return directComponent is { } pair
             ? PreviewMaterialsComponentFamily(estimate, materials,
                 operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token, share: share)
@@ -93,7 +94,8 @@ public static partial class SqlServerCostSummary
                 cell.Field != SqlPositionNumericField.Quantity || cell.FormulaEvidence.Value is not null ||
                 source.ContractId != contract || source.ProtocolEpoch != epoch || source.PositionId != leaf.Id ||
                 source.ParentId != id || source.SystemId != root.SystemId || !TryDecode(cell.Value.Value, out var qty) ||
-                qty != leaf.Qty || (source.Name.Value as string ?? "") != leaf.Name ||
+                qty != leaf.Qty || leaf.NativeReadValues is {} raw && !raw.MatchesSaleBefore("qty",cell.Value) ||
+                (source.Name.Value as string ?? "") != leaf.Name ||
                 (source.Unit.Value as string ?? "") != leaf.Unit) continue;
             return new(leaf, root, cell);
         }
@@ -132,7 +134,8 @@ public static partial class SqlServerCostSummary
         if (source is not { ParentId: null, Fact: null, NativeProcurementId: null, IsAreaSummary: false, Work: false } ||
             LiteralRootPrice(writer) is not { } price || price.Target.Id != source.Id ||
             !TryDecode(price.Expected.Value,out var before) || !TryDecode(price.Desired.Value,out var after) ||
-            !MatchesMaterialIdentity(writer,source)) return false;
+            !MatchesMaterialIdentity(writer,source) ||
+            source.NativeReadValues is {} raw && !raw.MatchesSaleBefore(price.Target.Field,price.Expected)) return false;
         // A missing plan and a real zero can have different coverage and margin.
         return price.Target.Field == "purchase_price"
             ? source.Plan == (price.Expected.Value is null ? (decimal?)null : before) && (painted is null || painted == (source with { Plan = after }))
@@ -184,6 +187,7 @@ public static partial class SqlServerCostSummary
             source.IsAreaSummary || source.Work) return false;
         var qty = cmd.Intent.Changes.Single(c => c.Target.Field == "qty");
         if (!TryDecode(qty.Expected.Value, out var before) || before != source.Qty || !TryDecode(qty.Desired.Value, out var after) ||
+            source.NativeReadValues is {} raw && !raw.MatchesSaleBefore("qty",qty.Expected) ||
             painted is not null && painted != (source with { Qty = after })) return false;
         return MatchesMaterialIdentity(cmd, source);
     }
@@ -255,11 +259,11 @@ public static partial class SqlServerCostSummary
         Action<EstimateDocument>? share = null)
     {
         token.ThrowIfCancellationRequested();
-        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || estimate.Locked ||
-            estimate.MoneyFromStages || estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId) return null;
+        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport ||
+            !materials.MatchesRowRounding(estimate) || estimate.Locked || estimate.MoneyFromStages || estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId) return null;
         var parents = new HashSet<long>();
         var owners = new Dictionary<int, int>();
-        var beforeQty = new Dictionary<int, decimal>();
+        var beforeQty = new Dictionary<int, (decimal Display, SqlWriteValue Native)>();
         var edits = new List<EstimateEditPreview.Edit>();
         var witnesses = new List<SqlWritePreparedCommand>(3);
         bool standaloneFormula = false;
@@ -272,7 +276,7 @@ public static partial class SqlServerCostSummary
             var qty = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
             var formula = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty"));
             if (formula is null || qty is null || qty.Expected.Equals(qty.Desired) ||
-                NativeMoneyEdit(qty, out var before) is not { } edit || !beforeQty.TryAdd(child, before)) return null;
+                NativeMoneyEdit(qty, out var before) is not { } edit || !beforeQty.TryAdd(child, (before,qty.Expected))) return null;
             // A changed formula key is display-only for one command. Never parse its text
             // or compose it with a pending predecessor; use the frozen native quantity.
             bool changedFormula = !formula.Expected.Equals(formula.Desired);
@@ -291,11 +295,11 @@ public static partial class SqlServerCostSummary
         if (rootPrice is not null)
         {
             if (edits.Count != 1 || witnesses.Count != 1 || !IndependentMaterialComponentPrice(witnesses[0],rootPrice) ||
-                LiteralRootPrice(rootPrice) is not { } money || !TryDecode(money.Desired.Value,out var price)) return null;
+                LiteralRootPrice(rootPrice) is not { } money || !TryDecode(money.Desired.Value,out _)) return null;
             priceId = (int)money.Target.Id;
             // Procurement affects Materials tiles, never contractual revenue. Check the
             // complete family and native plan below, but never turn it into a sale edit.
-            if (money.Target.Field == "price") saleEdit = new(priceId.Value,"price",price.ToString(CultureInfo.InvariantCulture));
+            if (money.Target.Field == "price") saleEdit = NativeMoneyEdit(money,out _);
             parents.Add(money.Target.Id);
         }
         if (ReadOrdinaryMaterialFamilies(estimate, materials, parents, token) is not { } family) return null;
@@ -306,7 +310,8 @@ public static partial class SqlServerCostSummary
                 if (!family.TryGetValue(writer.Intent.Changes[0].Target.Id, out var source) ||
                     !MatchesComponentSnapshot(writer, source, standaloneFormula: standaloneFormula) || !UnsignedMaterialOwner(writer, estimate.ContractId)) return null;
         foreach (var (child, before) in beforeQty)
-            if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != owners[child] || leaf.Qty != before) return null;
+            if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != owners[child] || leaf.Qty != before.Display ||
+                leaf.NativeReadValues is {} raw && !raw.MatchesSaleBefore("qty",before.Native)) return null;
         var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token, saleEdit);
         if (projected is null || saleEdit is null && projected.Totals != estimate.Totals) return null;
         share?.Invoke(projected);
@@ -318,6 +323,7 @@ public static partial class SqlServerCostSummary
     internal static Dictionary<long,CostMaterialsPosition>? ReadOrdinaryMaterialFamilies(EstimateDocument estimate,
         CostMaterialsData materials,HashSet<long> parents,CancellationToken token)
     {
+        if (!materials.MatchesRowRounding(estimate)) return null;
         var family = new Dictionary<long,CostMaterialsPosition>();
         foreach(var p in materials.Positions)
         {
@@ -357,7 +363,7 @@ public static partial class SqlServerCostSummary
                 row.ParentPositionId != material.ParentId || row.IsSub != material.ParentId.HasValue ||
                 row.IsAreaSummary || row.OutOfKp || row.SystemId != material.SystemId || row.Qty != material.Qty ||
                 row.Price != material.Price || row.PurchasePrice != material.Plan ||
-                !Totals.NativeClientValues.CompatibleSale(row.NativeSaleValues,material.NativeSaleValues) ||
+                !Totals.NativeClientValues.CompatibleSale(row.NativeReadValues,material.NativeReadValues) ||
                 row.Name != material.Name || row.Unit != material.Unit) return false;
         }
         return seen.Count == family.Count;
@@ -530,7 +536,7 @@ public static partial class SqlServerCostSummary
                 summaryInputs?.TryGetValue(row.Id, out var summaryRow) == true &&
                 (summaryRow.SystemId != row.SystemId || summaryRow.Name!=row.Name || summaryRow.Unit!=row.Unit ||
                     summaryRow.Qty != row.Qty || summaryRow.UPrice != row.Price ||
-                    !Totals.NativeClientValues.CompatibleSale(summaryRow.NativeSaleValues,row.NativeSaleValues))) return null;
+                    !Totals.NativeClientValues.CompatibleSale(summaryRow.NativeReadValues,row.NativeReadValues))) return null;
             if (plans.Remove(row.Id,out var plan))
             {
                 if (!Ordinary(row) || row.PurchasePrice != plan ||
@@ -561,8 +567,8 @@ public static partial class SqlServerCostSummary
             bool RawBefore(string field,SqlWriteValue expected)
             {
                 bool Matches(Totals.NativeClientValues? native)=>native is null || native.Value.MatchesSaleBefore(field,expected);
-                return Matches(row.NativeSaleValues) && Matches(materialInputs?.GetValueOrDefault(row.Id)?.NativeSaleValues) &&
-                    Matches(summaryInputs?.GetValueOrDefault(row.Id)?.NativeSaleValues);
+                return Matches(row.NativeReadValues) && Matches(materialInputs?.GetValueOrDefault(row.Id)?.NativeSaleValues) &&
+                    Matches(summaryInputs?.GetValueOrDefault(row.Id)?.NativeReadValues);
             }
         }
         if (detachedTextOwner is not null && !rebasedText || originals.Count != 0 || plans.Count != 0 || EstimateEditPreview.TryCreate(estimate, [], edits, token: token) is not {} image) return null;
@@ -597,7 +603,8 @@ public static partial class SqlServerCostSummary
             if (p.Id == root) continue;
             bool Is(string key, object? value) => native.TryGetValue(new(SqlWriteEntity.Position,p.Id,key), out var x) && x.MatchesNative(value);
             bool Amount(string key, decimal value) => native.TryGetValue(new(SqlWriteEntity.Position,p.Id,key), out var x) &&
-                TryDecode(x.Value,out var v) && v == value;
+                TryDecode(x.Value,out var v) && v == value &&
+                (p.NativeReadValues is not {} raw || raw.MatchesSaleBefore(key,x));
             if (!Is("system_id",p.SystemId) || !Is("stage_src",null) || !Is("out_of_kp",false) || !Is("name",p.Name) ||
                 !Is("unit",p.Unit) || !Amount("qty",p.Qty) || !Amount("price",p.Price)) return false;
         }
@@ -615,8 +622,8 @@ public static partial class SqlServerCostSummary
     // Shared by Summary and both Materials projections: use the estimator's six-place native FLOAT,
     // not the editor text or the formatted unit price, for exact contract money.
     private static EstimateEditPreview.Edit? NativeMoneyEdit(SqlWriteChange c, out decimal before) =>
-        TryDecode(c.Expected.Value, out before) && TryDecode(c.Desired.Value, out var after)
-            ? new((int)c.Target.Id, c.Target.Field, after.ToString(CultureInfo.InvariantCulture)) : null;
+        TryDecode(c.Expected.Value, out before) && TryDecode(c.Desired.Value, out _)
+            ? new((int)c.Target.Id, c.Target.Field, ""){NativeChange=c} : null;
 
     private static bool TryDecode(object? raw, out decimal value)
     {

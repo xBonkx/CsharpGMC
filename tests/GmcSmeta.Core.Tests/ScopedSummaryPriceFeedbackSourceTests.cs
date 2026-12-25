@@ -37,6 +37,30 @@ public sealed class ScopedSummaryPriceFeedbackSourceTests
     }
 
     [Fact]
+    public void StandaloneRateReplacesTentativeTextOnlyWithTheActualAdmittedNativeFrame()
+    {
+        var source=Source("EstimateView.CostSummary.cs");
+        var route=source[source.IndexOf("private async Task SubmitScopedSummarySinglePriceAsync",StringComparison.Ordinal)..
+            source.IndexOf("private static string? SummaryInlineText",StringComparison.Ordinal)];
+        var prepare=route.IndexOf("EstimateGroups.PreparedRates(ids, field, command.Intent.Changes, financialGraph:",StringComparison.Ordinal);
+        var single=route.LastIndexOf("await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,",StringComparison.Ordinal);
+        var admit=route.IndexOf("displayAccepted: () =>",single,StringComparison.Ordinal);
+        var revoke=route.IndexOf("NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected)",admit,StringComparison.Ordinal);
+        var paint=route.IndexOf("var exact=BeginAdmittedSummarySingleRate(edit,rates,money)",revoke,StringComparison.Ordinal);
+        Assert.True(prepare>=0 && single>prepare && admit>single && revoke>admit && paint>revoke);
+        Assert.Contains("if(!Current())return;",route[revoke..paint]);
+        Assert.Contains("WithSummaryAggregate(exact,prepared,exact is null ? null : money)",route[paint..]);
+        Assert.DoesNotContain("BeginScopedSummarySalePreview(edit, input, money)",route);
+        var preview=Source("EstimateView.CostSummary.SalePreview.cs");
+        var singlePaint=preview[preview.IndexOf("private Action<PendingCellOutcome>? BeginAdmittedSummarySingleRate",StringComparison.Ordinal)..
+            preview.IndexOf("private Action<PendingCellOutcome>? BeginAdmittedSummaryGroupRate",StringComparison.Ordinal)];
+        Assert.Contains("rates.Rates.TryGetValue(id,out var rate)",singlePaint);
+        Assert.Contains("money.Count!=1",singlePaint);
+        Assert.Contains("post.UPrice==(rate??0m)",singlePaint);
+        Assert.DoesNotContain("ValidateCellInput",singlePaint);
+    }
+
+    [Fact]
     public void EqualWatermarkCanAdvanceObserverInstanceButQuietIsNotNoRecovery()
     {
         var source = Source("EstimateView.CostSummary.cs");

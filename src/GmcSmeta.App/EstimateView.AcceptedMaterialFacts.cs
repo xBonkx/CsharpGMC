@@ -74,6 +74,56 @@ public partial class EstimateView
         tab.BeginOwnMove=(from,to)=>Target(to) ? visits.Begin(from,to,Basis) : null;
     }
 
+    // A second real FIFO ticket may complete the frozen discount display.
+    // The acquired invoice token remains owned by its own receipt, even when
+    // the borrowed sale rows are withdrawn on a sibling visit.
+    private void CaptureAdmittedDiscountFact(DiscountNoteOffer offer,ScopedCellInput entry,MaterialsRow row,
+        MaterialMoneyBatch factBatch,AcceptedMoneyImage combined)
+    {
+        var tab=offer.Tab;
+        var native=_scopedMaterialsInvoiceFact;
+        var source=row.Source;
+        if (native is null || !ReferenceEquals(native.Cursor,_scopedMaterialsCursor) ||
+            !MatchesScopedMaterialsInvoiceFact(native,entry.Id) || !ReferenceEquals(source,factBatch.Before.GetValueOrDefault(entry.Id)) ||
+            !combined.HasDiscountFacts || !ReferenceEquals(tab,NavigableCellTab) || !offer.Owner() ||
+            entry.PricePreview is null || entry.Completion.IsCompleted || tab.ImageCurrent is not {} imageOwner ||
+            tab.WarmDiscountTarget is not {} target || tab.BeginOwnMove is not {} move ||
+            _materialsSalePreviews.Count!=1 || !_materialsSalePreviews.TryGetValue((row,null),out var preview) ||
+            !ReferenceEquals(preview.Batch,factBatch) || !ReferenceEquals(preview.Snapshot,_materialsData) ||
+            !ReferenceEquals(factBatch.Inputs,entry.Command.Intent.Changes) ||
+            !ReferenceEquals(combined.Document,tab.Image)) return;
+        bool Owns()=>imageOwner() && offer.Owner() && ReferenceEquals(offer,_submittedDiscountNote) &&
+            offer.Tail?.Accepted is [var own] && ReferenceEquals(own,entry) && !entry.Completion.IsCompleted &&
+            ReferenceEquals(native,_scopedMaterialsInvoiceFact) && ReferenceEquals(native.Cursor,_scopedMaterialsCursor) &&
+            ReferenceEquals(source,row.Source) && _materialsSalePreviews.Count==1 && ReferenceEquals(preview,_materialsSalePreviews.GetValueOrDefault((row,null))) &&
+            !preview.Uncertain && !preview.SupersededFinancial && preview.SettledAfter==long.MaxValue &&
+            _scopedFeedKinds?.Contains(entry.Command.Intent.Kind)==true && _materialsFeedKinds?.Contains(entry.Command.Intent.Kind)==true;
+        if (!Owns()) return;
+        tab.Delta=Task.FromResult<AcceptedMoneyImage?>(combined);
+        tab.DiscountMaterials=null; // that immutable image contained only the first ticket
+        tab.SummaryAmounts=null;
+        tab.AcceptedSummarySource=null;
+        tab.ImageCurrent=Owns;
+        bool Target(string mode)=>Owns() && (mode is "materials" or "estimate" || target(mode));
+        tab.WarmDiscountTarget=Target;
+        tab.BeginOwnMove=(from,to)=>
+        {
+            if (!Target(to) || move(from,to) is not {} finish) return null;
+            return () =>
+            {
+                finish();
+                // Only this observed move of the original live invoice token.
+                if (Owns()) preview.Visit=_materialsFeedVisit;
+            };
+        };
+        if (factBatch.DiscountPrefix is {} prefix)
+            factBatch.DiscountPrefix=(prefix.Sales,prefix.Totals,()=>Owns() && _visibleEstimateMode=="materials");
+    }
+
+    private bool MixedDiscountFacts(AcceptedCellTab tab) =>
+        tab.Delta is {IsCompletedSuccessfully:true} task && task.Result?.HasDiscountFacts==true &&
+        tab.ImageCurrent?.Invoke()==true;
+
     // A changed invoice may change the missing-price cohort and its cost sort.
     // Reuse the Summary's existing read-only shape/viewport publisher instead
     // of painting detached labels onto the old filter order.

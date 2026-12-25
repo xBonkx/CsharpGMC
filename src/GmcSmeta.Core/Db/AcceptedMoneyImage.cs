@@ -182,10 +182,10 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
         (DiscountWriter is {PriceDiscountSmrMode:"sum" or "pos" or "systems" or "percent"} graph && ReferenceEquals(writer.Adapter,graph) &&
             ReferenceEquals(writer.Intent,graph.Intent) && graph.Original.Identity.ContractId==source.ContractId &&
             graph.FixtureNonce==nonce && graph.Original.Identity.ProtocolEpoch==floor.ProtocolEpoch ||
-            MaterialFactsWriter is { } fact && ReferenceEquals(writer,fact) && writer.FixtureNonce==nonce) &&
+            DiscountWriter is null && MaterialFactsWriter is { } fact && ReferenceEquals(writer,fact) && writer.FixtureNonce==nonce) &&
         ReferenceEquals(Basis,source) && !source.Locked && writer.Intent.ClientSessionId==session &&
         writer.Intent.ProtocolEpoch==floor.ProtocolEpoch &&
-        checkpoint.MatchesDisplayFloor(floor,kinds) && kinds?.Contains(writer.Intent.Kind)==true;
+        checkpoint.MatchesDisplayFloor(floor,kinds) && kinds?.Contains(writer.Intent.Kind)==true && FactCheckpointMatches(nonce,session,floor,kinds);
 
     // The Materials row actually linked by the accepted fixed-discount frame. A cost_note
     // is not a price dependency; this does not authorize an edit to either monetary field.
@@ -507,7 +507,12 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
 
     internal CostMaterialsData? Materials(CostMaterialsData source, CancellationToken token)
     {
-        if (MaterialFacts is not null) return ProjectMaterialFacts(source, token);
+        if (!source.MatchesRowRounding(Basis)) return null;
+        if (MaterialFacts is not null)
+        {
+            var facts=ProjectMaterialFacts(source,token);
+            return facts is not null && HasDiscountFacts ? WithoutFacts().Materials(facts,token) : facts;
+        }
         if (Prefix is {} prefix)
             return prefix.Materials(source,token) is {} after ? (this with {Prefix=null,Basis=prefix.Document}).Materials(after,token) : null;
         if (source.Locked || source.TransportAmount != Basis.Totals.Transport ||
@@ -523,7 +528,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             valid &= missing.Remove(p.Id) && p.SystemId == old.SystemId && p.ParentId == old.ParentPositionId &&
                 p.Name == old.Name && p.Unit == old.Unit && !p.IsAreaSummary && !p.Work &&
                 p.Qty == old.Qty && p.Price == old.Price && p.Plan == old.PurchasePrice &&
-                Totals.NativeClientValues.CompatibleSale(p.NativeSaleValues,old.NativeSaleValues);
+                Totals.NativeClientValues.CompatibleSale(p.NativeReadValues,old.NativeReadValues);
             return WorkUnitsOnly ? p : p with { Qty = next.Qty, Price = next.Price, Plan = next.PurchasePrice };
         });
         if (!valid || missing.Count!=0) return null;
@@ -540,10 +545,15 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
 
     internal CostSummaryData? Summary(CostSummaryData source, CancellationToken token, CostMaterialsData? materials = null)
     {
-        if (MaterialFacts is not null) return ProjectMaterialFactsSummary(source, materials, token);
+        if (MaterialFacts is not null)
+        {
+            var facts=ProjectMaterialFactsSummary(source,materials,token);
+            return facts is not null && HasDiscountFacts ? WithoutFacts().Summary(facts,token,materials) : facts;
+        }
         if (Prefix is {} prefix)
             return prefix.Summary(source,token) is {} after ? (this with {Prefix=null,Basis=prefix.Document}).Summary(after,token) : null;
         if (source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr ||
+            source.RowRounding is {} rounding && (Basis.RowRounding!=rounding || source.RoundClientRows!=rounding.Effective) ||
             (SmrSections is { } tree && (source.SystemParents.Count!=tree.Values.Count(s=>s.Parent.HasValue) ||
                 !MatchesSections(source.Systems,s=>(s.Id,s.Label,s.IsSub,source.SystemParents.TryGetValue(s.Id,out var p) ? p : null),token)))) return null;
         if (ArticleValues is { } values)
@@ -569,7 +579,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
                 if (!Positions.TryGetValue(row.Id,out var pos)) continue;
                 if (!unseen.Remove(row.Id) || row.Work || row.Kids || row.SystemId!=pos.Before.SystemId ||
                     row.Name!=pos.Before.Name || row.Unit!=pos.Before.Unit || row.Qty!=pos.Before.Qty ||
-                    row.UPrice!=pos.Before.Price) return null;
+                    row.UPrice!=pos.Before.Price || !Totals.NativeClientValues.CompatibleSale(row.NativeReadValues,pos.Before.NativeReadValues)) return null;
             }
             return unseen.Count==0 ? ApplyTotals(source) : null;
         }
@@ -578,7 +588,9 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
         if (edits.Length != 0)
         {
             var ids = edits.Select(c => c.Target.Id).Distinct().ToArray();
-            var rows = SqlServerCostSummary.PreparedMoneyRows(source, ids, edits);
+            var rows = SqlServerCostSummary.PreparedMoneyRows(source, ids, edits,matchesSource:old=>
+                Positions.TryGetValue(old.Id,out var pos) && old.SystemId==pos.Before.SystemId && old.Name==pos.Before.Name && old.Unit==pos.Before.Unit &&
+                old.Qty==pos.Before.Qty && old.UPrice==pos.Before.Price && Totals.NativeClientValues.CompatibleSale(old.NativeReadValues,pos.Before.NativeReadValues));
             if (rows.Count != ids.Length || rows.Any(p => p.Value.Work || p.Value.SystemId != Positions[p.Key].Before.SystemId ||
                 p.Value.Qty != Positions[p.Key].After.Qty || p.Value.UPrice != Positions[p.Key].After.Price) ||
                 SqlServerCostSummary.OverlaySummaryMoney(source, [rows], CostMissingPrice.None, out _, token) is not { } next) return null;

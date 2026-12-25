@@ -255,6 +255,70 @@ public sealed class CostSummaryDeltaTests
             (groupAfter.MaterialPurchase,groupAfter.MaterialRetail,groupAfter.WorkPurchase,groupAfter.WorkRetail));
     }
 
+    [Theory]
+    [InlineData(17,"qty")]
+    [InlineData(18,"price")]
+    [InlineData(17,"null-zero")]
+    [InlineData(18,"signed-zero")]
+    public void NativeWorkRowsKeepPhysicalBitsButNeverGainOrdinarySaleProof(int ordinal,string field)
+    {
+        double? qty=field=="null-zero"?null:field=="signed-zero"?BitConverter.Int64BitsToDouble(long.MinValue):2d;
+        double price=10d;
+        CostSummaryRow Read(object? q,object? p)
+        {
+            object?[] values=[1L,2L,"Монтаж воздуховодов","шт",q,p,5d,3d,4d,false,null,null,"","sum","","",null];
+            if(ordinal==18)values=[..values,7d]; // existing client work_price column
+            values=[..values,null];
+            using var table=new DataTable();for(int i=0;i<values.Length;i++)table.Columns.Add("c"+i,typeof(object));
+            table.Rows.Add(values.Select(v=>v??DBNull.Value).ToArray());
+            using var reader=table.CreateDataReader();Assert.True(reader.Read());
+            return SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapSummaryPosition(reader,supplierIdOrdinal:ordinal));
+        }
+        var before=Read(qty,price);
+        var after=Read(field=="qty"?Math.BitIncrement(2d):field is "null-zero" or "signed-zero"?0d:qty,
+            field=="price"?Math.BitIncrement(price):price);
+        Assert.True(before.Work); Assert.Equal(before,after);
+        Assert.Null(before.NativeSaleValues);Assert.Null(after.NativeSaleValues);
+        Assert.NotNull(before.NativeReadValues);Assert.NotNull(after.NativeReadValues);
+        Assert.False(before.SameNativeInputs(after));Assert.Null((before with{}).NativeReadValues);
+        var mask=field=="price"?SqlPositionFeedFields.SalePrice:SqlPositionFeedFields.Quantity;
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before,after,mask));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,after,SqlPositionFeedFields.WorkCost));
+        var data=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([before,Row() with {Id=2}],default),[],[],0m);
+        var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,
+            new Dictionary<long,SqlPositionFeedFields>{{1,mask}},[after],out _));
+        Assert.Same(after,next.Rows[0]); Assert.Same(data.Rows[1],next.Rows[1]);
+        Assert.Null(SqlServerCostSummary.TryReuseEqualReadback(data,next));
+        var scalar=field=="price"?"price":"qty";
+        object? original=field=="price"?(object)price:qty;
+        var change=new SqlWriteChange(new(SqlWriteEntity.Position,1,scalar),SqlWriteValue.From(original),SqlWriteValue.From(7d));
+        Assert.Single(SqlServerCostSummary.PreparedMoneyRows(data,[1], [change]));
+        Assert.Empty(SqlServerCostSummary.PreparedMoneyRows(next,[1],[change]));
+    }
+
+    [Theory]
+    [InlineData("purchase_price",5d)]
+    [InlineData("work_cost",3d)]
+    [InlineData("work_sell",4d)]
+    public void PreparedPlanningScalarChecksNativeSelectedOldBitsAndRetainsRawMarkupOperand(string field,double raw)
+    {
+        var original=NativeCostsRow(field=="purchase_price"?Math.BitIncrement(raw):5d,
+            field=="work_cost"?Math.BitIncrement(raw):3d,field=="work_sell"?Math.BitIncrement(raw):4d,6d);
+        var data=new CostSummaryData([], [original], [], [], 0m);
+        const double desired=7.123456789012345d;
+        SqlWriteChange Change(double old)=>new(new(SqlWriteEntity.Position,1,field),SqlWriteValue.From(old),SqlWriteValue.From(desired));
+        Assert.Empty(SqlServerCostSummary.PreparedMoneyRows(data,[1],[Change(raw)]));
+        Assert.Empty(SqlServerCostSummary.PreparedMoneyRows(data,[1],[Change(raw)],clearFamilies:true));
+        var predicted=Assert.Single(SqlServerCostSummary.PreparedMoneyRows(data,[1],[Change(Math.BitIncrement(raw))])).Value;
+        Assert.Null(predicted.NativeReadValues);Assert.Null(predicted.NativeCostValues);
+        if(field=="work_cost")
+        {
+            Assert.Equal(GmcSmeta.Core.Money.FromDouble(desired),predicted.UWcost);
+            Assert.Equal(Convert.ToDecimal(desired),predicted.MarkupCostOverride);
+        }
+        Assert.Same(original,data.Rows[0]);
+    }
+
     [Fact]
     public void ExactSameNativeSaleOperandsStillReuseUnchangedSummaryRows()
     {

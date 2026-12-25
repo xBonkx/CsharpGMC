@@ -60,6 +60,15 @@ public sealed class MaterialsPlanThenComponentTests
         index[53] = folded with {Qty=3m};
         Assert.False(witness.IsCurrent(root.Id,index,numbers,12,_epoch));
         Assert.Null(Find(hidden with {Positions=[root,parent,formula,index[53]]}));
+        var exactLeaf=(folded with {}).CaptureNativeSaleInputs(2d,4d);
+        var drift=(folded with {}).CaptureNativeSaleInputs(Math.BitIncrement(2d),4d);
+        var exact=Assert.IsType<SqlServerCostSummary.MaterialPlanLeaf>(Find(hidden with {Positions=[root,parent,formula,exactLeaf]}));
+        index[53]=drift;
+        Assert.False(exact.IsCurrent(root.Id,index,numbers,12,_epoch));
+        Assert.Null(Find(hidden with {Positions=[root,parent,formula,drift]}));
+        var quantity=Prepare(Number(53,52,2d,"3"));
+        Assert.True(SqlServerCostSummary.MatchesComponentSnapshot(quantity,exactLeaf));
+        Assert.False(SqlServerCostSummary.MatchesComponentSnapshot(quantity,drift));
         index[53] = folded; numbers[(53,"qty")] = Original(53,52,2d);
         Assert.False(witness.IsCurrent(root.Id,index,numbers,12,_epoch));
         Assert.Null(Find(hidden with {Locked=true}));

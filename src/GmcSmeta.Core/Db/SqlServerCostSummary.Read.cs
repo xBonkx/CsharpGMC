@@ -452,12 +452,11 @@ public static partial class SqlServerCostSummary
         static decimal? Dec(object? raw) => raw is null or DBNull ? null : Money.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture));
         var plan=Dec(rawPlan); var fact=Dec(rawFact);
         var workCost=Dec(rawWorkCost);
-        var markupCost=rawWorkCost is null or DBNull ? null : (decimal?)Convert.ToDecimal(rawWorkCost,CultureInfo.InvariantCulture);
         return new CostSummaryRow(id,system,name,unit,Dec(qty) ?? 0m,supplier,
             0m,0m,0m,0m,false,false,false,false,EffectiveUnitCost(fact,plan),Dec(sale) ?? 0m,workCost,Dec(workSell),
             fact.HasValue,plan,false,EstimateStatistics.IsWorkName(name),color,note,fact)
         {
-            MarkupCostOverride=markupCost==workCost ? null : markupCost,
+            MarkupCostOverride=NativeMarkupCostOverride(rawWorkCost,workCost),
             ProcurementIdentityKnown=procurementKnown,NativeProcurementId=procurement
         }.CaptureNativeSaleInputs(qty,sale).CaptureNativeCostInputs(rawPlan,rawWorkCost,workSell,rawFact,
             supplierKnown || procurementKnown && procurement is null,supplierId);

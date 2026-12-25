@@ -10,8 +10,7 @@ public partial class EstimateView
     private sealed record SummarySalePreviewOwner(List<Action<PendingCellOutcome>> Cells);
     private SummarySalePreviewOwner? _summarySalePreviewOwner;
 
-    private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input,
-        IReadOnlyDictionary<long, CostSummaryRow>? money = null)
+    private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)
     {
         var row = edit.Row;
         if (!IsScopedSummaryRate(edit.Field) || row.Kind is not ("pos" or "system") || row.IsTransport ||
@@ -21,7 +20,35 @@ public partial class EstimateView
             SqlServerDatabase.ValidateCellInput(ScopedSummaryNumericField(edit.Field)!, input, out _, out _, out var value) is not null)
             return null;
 
-        return BeginSummaryDisplay(edit, edit.Field, value is decimal rate ? Money.Format(rate) : "", money);
+        return BeginSummaryDisplay(edit, edit.Field, value is decimal rate ? Money.Format(rate) : "");
+    }
+
+    private Action<PendingCellOutcome>? BeginAdmittedSummarySingleRate(ScopedSummaryInlineEdit edit,
+        EstimateGroups.PreparedRateFrame? rates,IReadOnlyDictionary<long,CostSummaryRow> money)
+    {
+        if(edit.IsComplexGroup || !ScopedSummaryInlineAdmissionCurrent(edit) ||
+            PreparedSummarySingleRateText(edit.Row,edit.MemberIds,edit.Field,rates,money) is not {} text)return null;
+        return BeginSummaryDisplay(edit,edit.Field,text,money);
+    }
+
+    // Both the rate and dependent money are decoded from the SAME actual
+    // prepared intent. No empty/mismatched proof can retain tentative text.
+    internal static string? PreparedSummarySingleRateText(SummaryRow row,IReadOnlyList<long> members,string column,
+        EstimateGroups.PreparedRateFrame? rates,IReadOnlyDictionary<long,CostSummaryRow> money)
+    {
+        if(row.Kind!="pos" || row.IsTransport || members is not [var id] || id<=0 || row.PositionId!=id ||
+            row.MemberIds is not [var selected] || selected!=id || rates is not {IsUniform:true} || rates.Rates.Count!=1 ||
+            !rates.Rates.TryGetValue(id,out var rate) || money.Count!=1 || !money.TryGetValue(id,out var post) ||
+            post.Id!=id || post.SystemId!=row.SystemId || post.Name!=row.Name || post.Unit!=row.Unit ||
+            post.Work!=row.IsWork || post.Fact!=row.IsFact || post.Kids!=row.HasKids)return null;
+        var matches=column switch
+        {
+            "m_uprice"=>post.UPrice==(rate??0m),"m_ucost"=>post.Plan==rate,
+            "w_ucost"=>post.UWcost==rate,"w_usell"=>post.UWsell==rate,_=>false
+        };
+        if(!matches)return null;
+        var display=column=="m_ucost" && post.Fact ? post.UCost : rate;
+        return display is decimal exact ? Money.Format(exact) : "";
     }
 
     private Action<PendingCellOutcome>? BeginAdmittedSummaryGroupRate(ScopedSummaryInlineEdit edit,

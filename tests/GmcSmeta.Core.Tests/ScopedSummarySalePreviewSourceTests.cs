@@ -11,7 +11,8 @@ public sealed class ScopedSummarySalePreviewSourceTests
         Assert.Contains("ClipboardContentBinding=\"{Binding PriceUnitText}\"", grid);
         Assert.Contains("{Binding PriceUnitRaw, Mode=OneWay}", grid);
         var owner = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
-        Assert.Contains("cellOutcome: pricePreview", owner);
+        Assert.Contains("cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome)", owner);
+        Assert.Contains("var exact=BeginAdmittedSummarySingleRate(edit,rates,money)",owner);
         Assert.Contains("NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected)", owner);
         Assert.Contains("pricePreview = BeginScopedSummarySalePreview(edit, input);", owner);
         var preview = AppResourceSource.ReadSource("EstimateView.CostSummary.SalePreview.cs");

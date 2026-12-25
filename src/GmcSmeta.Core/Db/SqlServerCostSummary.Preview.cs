@@ -87,7 +87,8 @@ public static partial class SqlServerCostSummary
     // The SQL reader's finalizer owns rounding, component costs, and invoice-over-plan priority.
     internal static IReadOnlyDictionary<long, CostSummaryRow> PreparedMoneyRows(CostSummaryData data,
         IReadOnlyCollection<long> ids, IReadOnlyList<SqlWriteChange> changes, bool clearFamilies = false,
-        Func<CostSummaryRow,CostSummaryRow,CostSummaryRow?>? confirmedReadback = null)
+        Func<CostSummaryRow,CostSummaryRow,CostSummaryRow?>? confirmedReadback = null,
+        Func<CostSummaryRow,bool>? matchesSource=null)
     {
         var selected = ids.ToHashSet();
         var numeric = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && selected.Contains(c.Target.Id) &&
@@ -97,6 +98,8 @@ public static partial class SqlServerCostSummary
         var touched = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position).Select(c => c.Target.Id).Distinct().Take(2).Count();
         void Project(CostSummaryRow original)
         {
+            var physical=original;
+            if(matchesSource?.Invoke(physical)==false)return;
             if (clearFamilies) original = original with { Kids = false, ComponentCost = 0m };
             if (original.Kids && touched != 1) return; // Cannot infer whether a folded child's cost changed.
             var row = original with { MCost = original.ComponentCost };
@@ -104,7 +107,7 @@ public static partial class SqlServerCostSummary
             {
                 foreach (var c in numeric[row.Id])
                 {
-                    if (original.NativeSaleValues is {} native && !native.MatchesSaleBefore(c.Target.Field,c.Expected) ||
+                    if (!physical.MatchesNativeNumber(c.Target.Field,c.Expected) ||
                         c.Expected.Value is not (null or double) || c.Desired.Value is not (null or double) ||
                         c.Expected.Value is double a && !double.IsFinite(a) || c.Desired.Value is double b && !double.IsFinite(b)) return;
                     decimal? before = c.Expected.Value is double old ? Money.FromDouble(old) : null;
@@ -115,7 +118,8 @@ public static partial class SqlServerCostSummary
                         case "price" when original.UPrice == (before ?? 0m): row = row with { UPrice = next ?? 0m }; break;
                         case "purchase_price" when original.ProcurementIdentityKnown && original.Plan == before:
                             row = row with { Plan = next, UCost = EffectiveUnitCost(original.FactPrice, next) }; break;
-                        case "work_cost" when original.UWcost == before: row = row with { UWcost = next }; break;
+                        case "work_cost" when original.UWcost == before:
+                            row = row with { UWcost = next, MarkupCostOverride=NativeMarkupCostOverride(c.Desired.Value,next) }; break;
                         case "work_sell" when original.UWsell == before: row = row with { UWsell = next }; break;
                         default: return; // This displayed snapshot does not match the command's before-image.
                     }
@@ -123,7 +127,7 @@ public static partial class SqlServerCostSummary
                 var final=FinalizeRow(row, roundClientRows: data.RoundClientRows);
                 if(confirmedReadback is not null)
                 {
-                    if(confirmedReadback(original,final) is not {} confirmed) return;
+                    if(confirmedReadback(physical,final) is not {} confirmed) return;
                     final=confirmed;
                 }
                 found[row.Id] = final;
@@ -256,7 +260,7 @@ public static partial class SqlServerCostSummary
                     ? new(vacant.SystemId, vacant.ObjectId, vacant.PositionName, vacant.Unit, vacant.Form, vacant.CatalogId) : null;
             if (leaf is not { } before || row.SystemId != before.System || row.Name != before.Name ||
                 row.Unit != before.Unit || totals.Form != before.Form ||
-                !work && row.Qty != (workQuantity!.Value.Value is double q ? Money.FromDouble(q) : 0m)) return null;
+                !work && (!row.MatchesNativeNumber("qty",workQuantity!.Value) || row.Qty != (workQuantity.Value.Value is double q ? Money.FromDouble(q) : 0m))) return null;
             bool Witness(SqlWriteEntity entity, long id, string field, object? expected) =>
                 identity.Intent.Expectations.Any(e => e.Target.Entity == entity && e.Target.Id == id &&
                     e.Target.Field == field && e.Expected.MatchesNative(expected));

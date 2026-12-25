@@ -1076,8 +1076,8 @@ public partial class EstimateView
         if (tab.Display is not null || tab.SharedPrice is not null ||
             !ReferenceEquals(tab, NavigableCellTab) || !OrdinaryEstimateMoneyOwner ||
             mode == "estimate" && tab.StandaloneCurrent is null && burst.Accepted is [{ Field: "price" or "purchase_price" }]) return;
-        if (mode is ("summary" or "materials") && _submittedDiscountNote is {Tail.Accepted:[{Field:"cost_price"}]} invoice &&
-            ReferenceEquals(invoice.Tab,tab))
+        if (mode is ("summary" or "materials" or "totals") && _submittedDiscountNote is {Tail.Accepted:[{Field:"cost_price"}]} invoice &&
+            ReferenceEquals(invoice.Tab,tab) && !MixedDiscountFacts(tab))
         {
             // The invoice is independently admitted: the first command's price image
             // alone is no longer the complete cost. Keep the actual grid, never replay either write.
@@ -1343,7 +1343,7 @@ public partial class EstimateView
                 else if(painted && rootPrefix is not null) OfferMixedRootContinuation(tab,delta,Owns);
             }
             else if (mode == "materials" && _materialsData is { } materials &&
-                (_materialsSalePreviews.Count==0 || tab.ReverseMaterials is not null && tab.WarmPairReturn?.Owner()==true) &&
+                (_materialsSalePreviews.Count==0 || tab.ReverseMaterials is not null && tab.WarmPairReturn?.Owner()==true || MixedDiscountFacts(tab)) &&
                 MaterialsGrid is { } grid && !HasGridEdit(grid))
             {
                 var built = _materialsBuilt;
@@ -1381,8 +1381,9 @@ public partial class EstimateView
                 {
                     if ((checkedMaterials ?? delta.Materials(materials, token)) is not { } updated) return null;
                     nativeImage=updated;
-                    var before = materials.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
-                    var after = updated.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
+                    var touched=delta.AffectedMaterialIds.ToHashSet();
+                    var before = materials.Positions.Where(p => touched.Contains(p.Id)).ToDictionary(p => p.Id);
+                    var after = updated.Positions.Where(p => touched.Contains(p.Id)).ToDictionary(p => p.Id);
                     discountBatch=new(before,after);
                     var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [discountBatch], grouped, ordered, token);
                     if (aggregate is null) return null;
@@ -1404,6 +1405,8 @@ public partial class EstimateView
                 foreach (var (row, next) in patch.Headers)
                 {
                     if (!Owns()) return;
+                    if (delta.HasDiscountFacts && !row.IsSystemHeader && !row.IsGroup &&
+                        _materialsSalePreviews.ContainsKey((row,null))) continue; // the admitted fact editor owns this row
                     undo.Push(() => row.LinkMoney(null));
                     row.LinkMoney(next);
                     if (returning is not null && row.AggregateMoney is {} priorAggregate)
@@ -1419,10 +1422,10 @@ public partial class EstimateView
                     var retained=returning?.Source()==true ? returning : null;
                     MaterialsFillTiles(retained?.First?.Tiles ?? baseline.Value);
                     if(retained is not null) PaintMaterialsContractPreview(retained.Prefix.Image.Totals,retained.Prefix.Image);
-                    else if(returning is not null || thirdPair) HideMaterialsContractPreview();
+                    else if(returning is not null || thirdPair || delta.HasDiscountFacts) HideMaterialsContractPreview();
                 });
                 MaterialsFillTiles(patch.Tiles);
-                if(returning is not null || thirdPair) PaintMaterialsContractPreview(image.Totals,image);
+                if(returning is not null || thirdPair || delta.HasDiscountFacts) PaintMaterialsContractPreview(image.Totals,image);
                 painted = Owns();
                 if (painted && grouping=="kp" && RootSource(allowSale:true,allowWork:true) is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
                     patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==warm.Input.Id)
@@ -1443,7 +1446,7 @@ public partial class EstimateView
                         ()=>Current() && _materialsSalePreviews.Count==0 && ReferenceEquals(original.LinkedSaleSource,money.Source))
                         {Prepared=(1,image,Basis)};
                 }
-                if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab))
+                if (painted && !delta.HasDiscountFacts && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab))
                 { offer.Painted=lease; offer.Sales=discountBatch; }
             }
             else if (mode is "summary" or "totals")
@@ -1547,7 +1550,7 @@ public partial class EstimateView
                 if (tab.SummaryAmounts is null)
                 {
                     if (source is null) return;
-                    var components = tab.Mode == "materials" ? _materialsData : null;
+                    var components = tab.Mode == "materials" || delta.HasMaterialFacts ? _materialsData : null;
                     var amounts = await Task.Run(() => delta.ProjectSummary(source, prior, token, components), token);
                     if (amounts is null || !Current() || cold is not null && !ColdCurrent() || !(SummaryCurrent() && ReferenceEquals(source, _costSummaryData) ||
                         TotalsCurrent() && (ReferenceEquals(source, _totalsPublishedRead?.Opening?.Data) ||

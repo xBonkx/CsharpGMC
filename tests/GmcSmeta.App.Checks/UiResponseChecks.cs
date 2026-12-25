@@ -98,6 +98,7 @@ internal static class UiResponseChecks
         Require(EstimateView.SummaryMarkupText(0m, 4m) == "", "Undefined markup must stay blank");
         CheckPreparedSummaryClear();
         CheckPreparedSummaryGroupDisplay();
+        CheckPreparedSummarySingleNativeRate();
         CheckMaterialsBulkMarkup();
         CheckMaterialsGroupAndTiles();
         CheckMaterialsIndependentPrices();
@@ -383,6 +384,30 @@ internal static class UiResponseChecks
             "Headers with all plan values cleared stay blank, not missing");
         Require(EstimateView.PreparedSummaryPlanClearLabel(detail with { IsFact = true }, marks) is null,
             "An invoice fact must never be shown as cleared");
+    }
+
+    private static void CheckPreparedSummarySingleNativeRate()
+    {
+        var mounted=new EstimateView.SummaryRow{Kind="pos",PositionId=1,MemberIds=[1],SystemId=2,Name="QA",Unit="м"};
+        const double raw=2.67499951d;
+        var original=SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(1,2,"QA","м",1d,1d,
+            4d,3d,5d,null,"","","",true,null));
+        var data=new CostSummaryData([], [original], [], [], 0m);
+        foreach(var (column,field,before) in new[]{("m_uprice","price",1d),("m_ucost","purchase_price",4d),
+            ("w_ucost","work_cost",3d),("w_usell","work_sell",5d)})
+        {
+            var change=new SqlWriteChange(new(SqlWriteEntity.Position,1,field),SqlWriteValue.From(before),SqlWriteValue.From(raw));
+            var rates=EstimateGroups.PreparedRates([1L],field,[change]);
+            var money=SqlServerCostSummary.PreparedMoneyRows(data,[1L],[change]);
+            Require(EstimateView.PreparedSummarySingleRateText(mounted,[1L],column,rates,money)==GmcSmeta.Core.Money.Format(GmcSmeta.Core.Money.FromDouble(raw)),
+                "A standalone rate must use the native reader postimage rather than the typed decimal.");
+            var stale=change with {Expected=SqlWriteValue.From(Math.BitIncrement(before))};
+            var rejected=SqlServerCostSummary.PreparedMoneyRows(data,[1L],[stale]);
+            Require(EstimateView.PreparedSummarySingleRateText(mounted,[1L],column,rates,rejected) is null,
+                "A rounded-equal stale native source must not retain tentative text.");
+            Require(EstimateView.PreparedSummarySingleRateText(mounted,[1L],column,null,money) is null,
+                "A missing rate witness must not retain tentative text.");
+        }
     }
 
     private static void CheckPreparedSummaryDependentAmounts()

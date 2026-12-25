@@ -168,7 +168,7 @@ public partial class EstimateView
     private sealed class MaterialsSalePreview(PendingCellDisplay.Edit token, int visit)
     {
         internal PendingCellDisplay.Edit Token { get; } = token;
-        internal int Visit { get; } = visit;
+        internal int Visit { get; set; } = visit;
         internal CostMaterialsData? Snapshot { get; init; }
         internal bool Financial { get; init; }
         internal bool SupersededFinancial { get; init; }
@@ -648,7 +648,8 @@ public partial class EstimateView
                         column == SqlServerCostSummary.IsolatedGraphMoneyField(writer, changes, c.Target.Id));
                 continue;
             }
-            if (!Decode(c.Expected.Value, out var before) || !Decode(c.Desired.Value, out var value)) return result;
+            if (source.NativeReadValues is {} raw && !raw.MatchesSaleBefore(key,c.Expected) ||
+                !Decode(c.Expected.Value, out var before) || !Decode(c.Desired.Value, out var value)) return result;
             var oldMatches = key switch { "qty" => source.Qty == (before ?? 0m), "price" => source.Price == (before ?? 0m),
                 "purchase_price" => source.Plan == before, _ => source.Fact == before };
             if (!oldMatches || key == column && !matched.Add(source.Id)) return result;

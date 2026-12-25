@@ -23,7 +23,8 @@ public sealed class EstimateReadBatchRoundtripSourceTests
         Assert.Contains("ORDER BY sy.[order], sy.id, p.[order], p.id", statements[1]);
         Assert.Contains("LEFT JOIN dbo.procurement pr ON pr.position_id=p.id", statements[1]);
         Assert.Contains("transport_amount, transport_cost, transport_note, locked", statements[2]);
-        Assert.Contains("WHERE id=@id", statements[2]);
+        Assert.Contains("WHERE c.id=@id", statements[2]);
+        Assert.Contains("LEFT JOIN dbo.tags t ON t.[key]=c.form",statements[2]);
         var code = Source("SqlServerCostSummary.Materials.cs");
         Assert.Single(code.Split("new SqlCommand(").Skip(1));
         Assert.Contains("SqlReadCancellation.Register(read, token)", code);

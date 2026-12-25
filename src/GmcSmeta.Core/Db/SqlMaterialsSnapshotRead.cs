@@ -123,7 +123,7 @@ internal static class SqlMaterialsSnapshotRead
     }
 
     private readonly record struct DocumentRow(decimal TransportAmount, decimal? TransportCost,
-        string NoteJson, bool Locked, bool MarkupOwner);
+        string NoteJson, bool Locked, bool MarkupOwner, CostMaterialsData.MaterialRowRounding RowRounding);
 
     // Private to one reader and one owner system. SQL emits native graph ID order,
     // which is often already the display order within a section, even when systems interleave.
@@ -160,7 +160,10 @@ internal static class SqlMaterialsSnapshotRead
          CASE WHEN c.id=@owner AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
              THEN 1 ELSE 0 END AS material_schema,
          CASE WHEN c.id=@owner AND EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
-             THEN 1 ELSE 0 END AS material_archived
+             THEN 1 ELSE 0 END AS material_archived,
+         CASE WHEN c.id=@owner THEN t.[key] END AS material_rule_key,
+         CASE WHEN c.id=@owner AND DATALENGTH(t.rules)<=32000 THEN t.rules END AS material_rule_json,
+         CASE WHEN c.id=@owner AND DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END AS material_rule_oversized
         """;
     internal const string HeaderJoins = " LEFT JOIN dbo.objects mo ON mo.id=c.object_id" +
         " LEFT JOIN dbo.gmc_write_protocol pm ON c.id=@owner AND pm.id=1 AND pm.protocol_version=2";
@@ -169,10 +172,11 @@ internal static class SqlMaterialsSnapshotRead
     internal static void RequireHeaderShape(DbDataReader row)
     {
         bool Is(int ordinal,string name) => name.Equals(row.GetName(ordinal),StringComparison.OrdinalIgnoreCase);
-        if (row.FieldCount != NativeContractColumns + 7 || !Is(0,"id") || !Is(2,"object_id") || !Is(7,"locked") ||
+        if (row.FieldCount != NativeContractColumns + 10 || !Is(0,"id") || !Is(2,"object_id") || !Is(7,"locked") ||
             !Is(12,"transport_amount") || !Is(14,"material_tag_id") || !Is(15,"material_transport_cost") ||
             !Is(16,"material_transport_note") || !Is(17,"material_object_id") || !Is(18,"material_object_archived") ||
-            !Is(19,"material_protocol") || !Is(20,"material_schema") || !Is(21,"material_archived"))
+            !Is(19,"material_protocol") || !Is(20,"material_schema") || !Is(21,"material_archived") ||
+            !Is(22,"material_rule_key") || !Is(23,"material_rule_json") || !Is(24,"material_rule_oversized"))
             throw new IncompleteHeader();
     }
 
@@ -282,7 +286,8 @@ internal static class SqlMaterialsSnapshotRead
             document = new(row.IsDBNull(12) ? 0m : Money.FromDouble(Convert.ToDouble(row.GetValue(12), CultureInfo.InvariantCulture)),
                 row.IsDBNull(15) ? null : Money.FromDouble(Convert.ToDouble(row.GetValue(15), CultureInfo.InvariantCulture)),
                 row.IsDBNull(16) ? "" : row.GetString(16), Flag(row,7), objectArchive?.Value is { } archived &&
-                !SqlFlag.Require(archived) && Flag(row,19) && Flag(row,20) && !Flag(row,21));
+                !SqlFlag.Require(archived) && Flag(row,19) && Flag(row,20) && !Flag(row,21),
+                SqlServerCostSummary.ReadMaterialsRowRounding(row,8,22));
             if (document.Value.MarkupOwner) { roots = []; operands = []; }
         }
 
@@ -367,7 +372,7 @@ internal static class SqlMaterialsSnapshotRead
             }
             token.ThrowIfCancellationRequested();
             return new(sections, ordered.AsReadOnly(), header.TransportAmount, header.TransportCost, header.Locked)
-                { TransportNoteJson = header.NoteJson };
+                { TransportNoteJson = header.NoteJson, NativeRowRounding = header.RowRounding };
         }
         var graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,
             displayReady is null ? null : () => displayReady(display = BuildDisplay()))

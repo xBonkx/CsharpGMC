@@ -792,11 +792,32 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     // Two explicit, unrelated empty KP roots may share the FIFO, never an intent or Undo.
     // Reassignment/by-name/group/inverse commands retain their existing single-owner route.
-    internal bool IsKnownFirstSummaryRoot => summaryLeaves && previous is null && !delete &&
-        selected is { Id: > 0 } supplier && summaryFirstName == supplier.Name && requestedName is null &&
-        summaryCatalogId is null && materialGroup is null && rows.Length == 0 && createTargets.Length == 0 &&
-        original.ParentId is null && original.OrdinaryRootForm is ("" or "kp") &&
+    private bool IsKnownFirstRoot => previous is null && !delete && !procurementAssignment &&
+        selected is { Id: > 0 } && requestedName is null && summaryCatalogId is null &&
+        materialGroup is null && rows.Length == 0 && createTargets.Length == 0 &&
+        original is { ParentId:null, Locked:false, OrdinaryRootForm:"" or "kp" } &&
         Intent.Changes is [{ Target.Field: "material_supplier_creation" }];
+
+    internal bool IsKnownFirstSummaryRoot => summaryLeaves && IsKnownFirstRoot &&
+        selected is {} supplier && summaryFirstName==supplier.Name;
+    internal bool IsKnownFirstMaterialRoot => !summaryLeaves && IsKnownFirstRoot && summaryFirstName is null;
+
+    internal static bool MatchesIndependentFirstMaterial(SqlEstimateIdentityOriginal source,SqlMaterialSupplierAbsence absence)
+    {
+        var owner=source.Owner;
+        return source.EstimateCells && owner is {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,
+            AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:""} &&
+            absence is {ParentId:null,Locked:false,LockedBy:null,LockedAt:null,OrdinaryRootForm:"" or "kp"} &&
+            owner.ContractId==absence.ContractId && owner.ObjectId==absence.ObjectId && owner.ProtocolEpoch==absence.ProtocolEpoch &&
+            owner.Form==absence.OrdinaryRootForm && source.Rows.TryGetValue(absence.PositionId,out var row) &&
+            row is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} && row.Catalog.Value is null &&
+            !source.HasChildren(row.Id) && row.System==absence.SystemId && row.Name.MatchesNative(absence.Name) &&
+            row.Unit.MatchesNative(absence.Unit) && SqlEstimateIdentityCommand.SupportsCostTabRootText(source,row.Id,"name");
+    }
+
+    internal bool MatchesFrozenIndependentFirstMaterial(SqlEstimateIdentityOriginal source,SqlMaterialSupplierAbsence frozen) =>
+        IsKnownFirstMaterialRoot && original==frozen && FixtureNonce==source.Nonce &&
+        MatchesIndependentFirstMaterial(source,original);
 
     internal bool IndependentFirstSummaryRoot(SqlMaterialSupplierCreateCommand next) =>
         IsKnownFirstSummaryRoot && next.IsKnownFirstSummaryRoot && selected == next.selected &&
@@ -816,12 +837,13 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         foreach (var (command, receipt) in writes)
         {
             token.ThrowIfCancellationRequested();
-            if (!command.IsKnownFirstSummaryRoot || command.FixtureNonce != nonce || command.original.ContractId != contract ||
+            if (!(command.IsKnownFirstSummaryRoot || writes.Length==1 && command.IsKnownFirstMaterialRoot) ||
+                command.FixtureNonce != nonce || command.original.ContractId != contract ||
                 command.Intent.ProtocolEpoch != epoch || command.Intent.ClientSessionId != session ||
                 receipt.ClientSessionId != session || receipt.OperationId != command.Intent.OperationId ||
                 receipt.RequestFingerprint != command.Intent.RequestFingerprint ||
-                receipt.Changes is not [var delta] ||
-                command.ReadReceiptValues(conn, tx, contract, token, receipt.GeneratedIdentity) is not { } native ||
+                receipt.Changes is not [var delta] || receipt.GeneratedIdentity is not {} generated ||
+                command.ReadReceiptValues(conn, tx, contract, token, generated) is not { } native ||
                 !native.TryGetValue(delta.Target, out var value) || !value.Equals(delta.After)) return new HashSet<Guid>();
             verified.Add(receipt.OperationId);
         }
@@ -832,7 +854,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         SqlConnection conn, SqlTransaction tx, long contract, CancellationToken token, byte[]? expectedFirstProof = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (contract != original.ContractId || expectedFirstProof is not null && !IsKnownFirstSummaryRoot) return null;
+        if (contract != original.ContractId || expectedFirstProof is not null &&
+            !(IsKnownFirstSummaryRoot || IsKnownFirstMaterialRoot)) return null;
         if (IsSummaryMixed)
         {
             var mixed = ReadBatchProof(conn, tx, new(Intent), token);

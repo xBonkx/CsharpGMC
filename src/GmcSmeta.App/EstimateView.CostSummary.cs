@@ -1827,6 +1827,7 @@ public partial class EstimateView
         internal string? SingleWorkSupplier { get; init; }
         internal SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier { get; init; }
         internal bool IsComplexGroup { get; init; }
+        internal string? GroupIdentitySort { get; init; }
         internal SummaryEditSelector Selector { get; init; }
         internal string RecoveryLabel { get; init; } = "";
         internal string? RecoveredDraft { get; set; }
@@ -1839,7 +1840,8 @@ public partial class EstimateView
     // and don't let a later Cancel/navigation discard an unsubmitted draft.
     private bool SummaryGroupEditorCurrent(ScopedSummaryInlineEdit edit) =>
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) && ReferenceEquals(edit.Data, _costSummaryData) &&
-        ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) && edit.Unfiltered == ScopedSummaryUnfiltered;
+        ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) && edit.Unfiltered == ScopedSummaryUnfiltered &&
+        (edit.GroupIdentitySort is null || ReferenceEquals(edit.CostTabIdentity, SummaryGroupIdentity(edit.Row, edit.Field)));
 
     private bool PreserveRetiredSummaryGroupDraft(ScopedSummaryInlineEdit edit, SummaryRow row,
         DataGridColumn column, string input, bool force = false)
@@ -1874,6 +1876,7 @@ public partial class EstimateView
         edit.Mode == _summaryMode && edit.Nonce == _scopedReadNonce &&
         edit.Connection == _sqlConnectionString && edit.Contract == _contractId &&
         (edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion) &&
+        (edit.GroupIdentitySort is null || edit.GroupIdentitySort == _summarySort) &&
         edit.Visit == _summaryFeedVisit && edit.LoadVersion == _summaryLoadVersion &&
         ReferenceEquals(edit.Cursor, _scopedSummaryCursor) &&
         ReferenceEquals(edit.Owner, _scopedCursor) &&
@@ -1956,7 +1959,8 @@ public partial class EstimateView
                 }
                 var command = Prepare();
                 return (command, SqlServerCostSummary.PreparedMoneyRows(edit.Data!, ids, command.Intent.Changes),
-                    edit.IsComplexGroup ? EstimateGroups.PreparedRates(ids, field, command.Intent.Changes) : null);
+                    edit.IsComplexGroup ? EstimateGroups.PreparedRates(ids, field, command.Intent.Changes) :
+                        EstimateGroups.PreparedRates(ids, field, command.Intent.Changes, financialGraph: command.Adapter is SqlFinancialGraphCommand));
             });
             _scopedWritePending = false;
             Interlocked.Decrement(ref _pendingWrites);
@@ -1975,10 +1979,18 @@ public partial class EstimateView
             }
             else
             {
-                if (money.Count != 0) pricePreview = BeginScopedSummarySalePreview(edit, input, money) ?? pricePreview;
-                pricePreview = WithSummaryAggregate(pricePreview, prepared, money);
                 await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
-                    cellOutcome: pricePreview);
+                    cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
+                    {
+                        // The actual FIFO admission, not preparation or the
+                        // editor's formatted input, now owns this scalar.
+                        var tentative=pricePreview;pricePreview=null;
+                        NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected);
+                        if(!Current())return;
+                        var exact=BeginAdmittedSummarySingleRate(edit,rates,money);
+                        if(!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected);return; }
+                        pricePreview=WithSummaryAggregate(exact,prepared,exact is null ? null : money);
+                    });
             }
         }
         catch (Exception ex)
@@ -2091,6 +2103,7 @@ public partial class EstimateView
         var identityTextOriginal = identityTextField is not null ? ScopedSummaryIdentityTextOriginal(row) : null;
         var costTabIdentity = identityTextField is null ? null : SummaryCostTabIdentity(row, identityTextField);
         if (identityTextField is not null && identityTextOriginal is null && costTabIdentity is null) return null;
+        var groupIdentity = row.IsMerged && costTabIdentity is not null && identityTextField is not null;
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
         var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
             _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
@@ -2099,7 +2112,7 @@ public partial class EstimateView
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
-            row.IsTransport || column == "supplier" && _summaryMode == "sup" ? _summaryTransportFilterVersion : null,
+            row.IsTransport || column == "supplier" && _summaryMode == "sup" || groupIdentity ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
             singlePlan is not null ? _scopedSummaryFinancial :
@@ -2114,6 +2127,7 @@ public partial class EstimateView
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column),
             IsComplexGroup = row.IsMerged || row.IsSystemHeader,
+            GroupIdentitySort = groupIdentity ? _summarySort : null,
             Selector = SummaryEditSelector.Capture(row),
             RecoveryLabel = row.Name
         };

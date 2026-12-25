@@ -22,6 +22,7 @@ public static partial class SqlServerCostSummary
 internal static class MaterialsSnapshotProjection
 {
     // Wire format of ReadCellWriteBaseline's context SELECT. Source guards enforce this contract.
+    internal const int TagsContextOrdinal = 1;
     internal const int SuppliersContextOrdinal = 3;
     internal const int ContextFieldCount = 13;
     private sealed class Unsupported : Exception { }
@@ -82,26 +83,31 @@ internal static class MaterialsSnapshotProjection
                 var position = Id(p, "position_id");
                 if (!allIds.Contains(position) || !procurement.TryAdd(position, p)) return null;
             }
-            var suppliers = procurement.Count == 0 ? new Dictionary<long, string>() : ReadSuppliers(baseline.Context, token);
+            using var context = JsonDocument.Parse(baseline.Context);
+            var rowRounding = ReadRowRounding(context.RootElement, Text(contract,"form"),token);
+            var suppliers = procurement.Count == 0 ? new Dictionary<long, string>() : ReadSuppliers(context.RootElement, token);
             var result = new List<CostMaterialsPosition>(positions.Count);
             foreach (var p in positions.OrderBy(p => p.SystemOrder).ThenBy(p => p.System).ThenBy(p => p.Order).ThenBy(p => p.Id))
             {
                 token.ThrowIfCancellationRequested();
                 var row = p.Row; var name = Text(row, "name");
-                decimal? fact = null; var supplier = "";
+                decimal? fact = null; var supplier = ""; object? rawFact = null;
                 if (procurement.TryGetValue(p.Id, out var pr))
                 {
-                    fact = Number(pr, "cost_price");
+                    fact = Number(pr, "cost_price"); rawFact = Field(pr,"cost_price");
                     if (OptionalId(pr, "supplier_id") is { } supplierId) supplier = suppliers.GetValueOrDefault(supplierId, "");
                 }
                 result.Add(new CostMaterialsPosition(p.Id, p.System, OptionalId(row, "parent_id"), name, Text(row, "unit"),
                     Number(row, "qty") ?? 0m, Number(row, "price") ?? 0m, Number(row, "purchase_price"), fact,
                     supplier, Text(row, "cost_color"), Text(row, "cost_note"), EstimateStatistics.IsWorkName(name))
-                { IsAreaSummary = Area.IsSummary(Text(row, "extra_json")) });
+                { IsAreaSummary = Area.IsSummary(Text(row, "extra_json")) }
+                    .CaptureNativeSaleInputs(Field(row,"qty"),Field(row,"price"))
+                    .CaptureNativeCostInputs(Field(row,"purchase_price"),rawFact,false,null));
             }
             token.ThrowIfCancellationRequested();
             return new CostMaterialsData(systems, result, Number(contract, "transport_amount") ?? 0m,
-                Number(contract, "transport_cost"), Flag(contract, "locked")) { TransportNoteJson = Text(contract, "transport_note") };
+                Number(contract, "transport_cost"), Flag(contract, "locked"))
+                { TransportNoteJson = Text(contract, "transport_note"), NativeRowRounding = rowRounding };
         }
         catch (Exception error) when (error is Unsupported or InvalidCastException or OverflowException or FormatException or JsonException)
         {
@@ -109,12 +115,39 @@ internal static class MaterialsSnapshotProjection
         }
     }
 
-    private static Dictionary<long, string> ReadSuppliers(string context, CancellationToken token)
+    private static JsonDocument ReadContextRows(JsonElement context,int ordinal)
     {
-        using var outer = JsonDocument.Parse(context);
-        if (outer.RootElement.ValueKind != JsonValueKind.Array || outer.RootElement.GetArrayLength() != ContextFieldCount ||
-            outer.RootElement[SuppliersContextOrdinal].ValueKind != JsonValueKind.String) throw new Unsupported();
-        using var inner = JsonDocument.Parse(outer.RootElement[SuppliersContextOrdinal].GetString()!);
+        if (context.ValueKind != JsonValueKind.Array || context.GetArrayLength() != ContextFieldCount ||
+            context[ordinal].ValueKind != JsonValueKind.String) throw new Unsupported();
+        return JsonDocument.Parse(context[ordinal].GetString()!);
+    }
+
+    private static CostMaterialsData.MaterialRowRounding ReadRowRounding(JsonElement context, string form,CancellationToken token)
+    {
+        using var tags = ReadContextRows(context,TagsContextOrdinal);
+        if(tags.RootElement.ValueKind!=JsonValueKind.Array)throw new Unsupported();
+        string? Text(JsonElement row,string field) => row.GetProperty(field).ValueKind switch
+        { JsonValueKind.Null=>null, JsonValueKind.String=>row.GetProperty(field).GetString(), _=>throw new Unsupported() };
+        var result=CostMaterialsData.MaterialRowRounding.Read(form,null,null);
+        bool matched=false;
+        foreach(var row in tags.RootElement.EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            if(row.ValueKind!=JsonValueKind.Object || !row.TryGetProperty("key",out _) || !row.TryGetProperty("rules",out _))
+                throw new Unsupported();
+            var key=Text(row,"key");
+            if(form.Length==0 || key!=form)continue;
+            if(matched)return result with {Decision=null};
+            var rules=Text(row,"rules");
+            result=CostMaterialsData.MaterialRowRounding.Read(form,key,rules,rules?.Length>16000);
+            matched=true;
+        }
+        return result;
+    }
+
+    private static Dictionary<long, string> ReadSuppliers(JsonElement context, CancellationToken token)
+    {
+        using var inner = ReadContextRows(context,SuppliersContextOrdinal);
         if (inner.RootElement.ValueKind != JsonValueKind.Array) throw new Unsupported();
         var result = new Dictionary<long, string>();
         foreach (var row in inner.RootElement.EnumerateArray())

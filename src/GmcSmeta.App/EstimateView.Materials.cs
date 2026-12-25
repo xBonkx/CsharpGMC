@@ -350,11 +350,12 @@ public partial class EstimateView
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false,
-        bool probeReadback = false)
+        bool probeReadback = false, bool pendingKnownFirstSupplier = false)
     {
         if (_scopedCellBurst is {AdoptedPrefix:not null} && (!inline && !probeReadback || field!="price")) return null;
         if (_estimate is not { } estimate ||
-            !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
+            !(ScopedEstimateReady(estimate) || field=="supplier" && pendingKnownFirstSupplier &&
+                PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
                 _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
                      _scopedMaterialsFinancial is {} crossTab && CrossFinancialRootOffer("materials",crossTab) is not null) &&
@@ -516,6 +517,9 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
+        // The narrow known-first supplier tail has its own generated receipt.
+        // No subsequent scalar can borrow the now-obsolete vacant procurement witness.
+        if (_scopedCellBurst?.Accepted.Any(a=>a.Command.Adapter is SqlMaterialSupplierCreateCommand)==true) return false;
         var noteProbe=field=="cost_note";
         bool MixedNote(ScopedCellBurst burst)=>ConfirmedMixedNoteEditor(burst,row.PositionId,noteProbe?"cost_note":field,"materials") ||
             IndependentRootCandidate(burst,row.PositionId,noteProbe?"cost_note":field,"materials",confirmed:probeReadback);
@@ -759,6 +763,7 @@ public partial class EstimateView
             editor.Ids is not [var id] || editor.Originals is not {} cells ||
             !ScopedQueueIntentCurrent(note,offer.Tab.Burst.Connection,offer.Tab.Burst.Nonce,offer.Tab.Burst.Cursor.ProtocolEpoch)) return false;
         MaterialsRow? frame=null;
+        AcceptedMoneyImage? combined=null;
         if (editor.Field=="cost_price")
         {
             frame=PreparedMaterialMoneyRow(editor.Row,editor.Ids,note,"cost_price");
@@ -769,6 +774,7 @@ public partial class EstimateView
                 frame?.PreparedMoneyBatch is not {} money || !ReferenceEquals(source,money.Before.GetValueOrDefault(id)) ||
                 !money.After.TryGetValue(id,out var result) || offer.Sales is not {} sales || sales.After.ContainsKey(id) ||
                 !offer.Image.AllowsFirstInvoice(offer.Prefix.Command,note,fact,source,result,nativePlan.Value)) return false;
+            combined=offer.Image.WithFirstInvoice(offer.Prefix.Command,note,fact,editor.Snapshot,money.Before,money.After,nativePlan.Value,default);
         }
         else if (!cells.AdditionalText.TryGetValue((id,"cost_note"),out var original) ||
             !offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original,editor.Row.Source,editor.OpenedSale)) return false;
@@ -795,6 +801,7 @@ public partial class EstimateView
                     offer.Owner() && offer.Painted is {IsCancellationRequested:false} && ReferenceEquals(offer.Painted,offer.Tab.Display) &&
                     _visibleEstimateMode=="materials" && !_serverConflict && _scopedUnresolved is null);
                 entry.PricePreview=BeginMaterialsCellDisplay(editor,frame.FactText,MaterialDisplayCell.Fact,frame);
+                if (combined is not null) CaptureAdmittedDiscountFact(offer,entry,editor.Row,factBatch,combined);
             }
             else entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note);
         }

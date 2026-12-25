@@ -18,12 +18,12 @@ public sealed record CostMaterialsPosition(
 
     private NativeSaleOperands<CostMaterialsPosition> _native;
     private NativeRowOperands<CostMaterialsPosition,NativeCostInputs> _nativeCosts;
-    private Totals.NativeClientValues? NativeReadValues=>_native.For(this);
+    internal Totals.NativeClientValues? NativeReadValues=>_native.For(this);
     // Components participate in exact readback, not in ordinary root sale admission.
     internal Totals.NativeClientValues? NativeSaleValues=>ParentId is null && !Work && !IsAreaSummary ? NativeReadValues : null;
     internal (double Qty,double Price)? NativeSaleInputs=>NativeSaleValues?.SalePair;
     internal NativeCostInputs? NativeCostValues=>_nativeCosts.For(this);
-    internal bool SameNativeSaleInputs(CostMaterialsPosition other)=>NativeSaleValues==other.NativeSaleValues;
+    internal bool SameNativeSaleInputs(CostMaterialsPosition other)=>NativeReadValues==other.NativeReadValues;
     internal bool SameNativeInputs(CostMaterialsPosition other)=>NativeReadValues==other.NativeReadValues && NativeCostValues==other.NativeCostValues;
 
     // Called only for a newly constructed row after the actual owned
@@ -60,6 +60,28 @@ public sealed record CostMaterialsData(
     decimal TransportAmount, decimal? TransportCost, bool Locked)
 {
     public string TransportNoteJson { get; init; } = "";
+
+    // Captured with the existing Materials header, before the first display.
+    // A real but ambiguous/unavailable rule is not an absent rule. Null
+    // NativeRowRounding is reserved for older/synthetic display DTOs.
+    internal MaterialRowRounding? NativeRowRounding { get; init; }
+    internal TagRules.RoundRowsDecision? RowRounding => NativeRowRounding?.Decision;
+    internal bool MatchesRowRounding(EstimateDocument estimate) =>
+        NativeRowRounding is null || NativeRowRounding is { Decision: {} decision } native &&
+        native.Form == estimate.Form && estimate.RowRounding == decision && estimate.RoundRows == decision.Effective;
+
+    internal sealed record MaterialRowRounding(string Form, TagRules.RoundRowsDecision? Decision)
+    {
+        internal static MaterialRowRounding Read(string? form, string? key, string? rules, bool oversized = false)
+        {
+            // TagRules is ordinal and ignores the empty form, unlike the
+            // SQL join's default collation. A namesake is not the rule.
+            form ??= "";
+            if (form.Length == 0 || !string.Equals(form,key,StringComparison.Ordinal))
+                return new(form, default(TagRules.RoundRowsDecision));
+            return new(form, oversized ? null : TagRules.ParseRoundRows(rules));
+        }
+    }
 
     // Late native evidence only. The early grid and this data stay immutable;
     // no formatted value, grouping, aggregate or write admission consults the proof.
@@ -109,16 +131,21 @@ internal sealed record MaterialsExportSnapshot(CostMaterialsData Data, Materials
 
 public static partial class SqlServerCostSummary
 {
+    private const string MaterialsRuleColumns = ",c.form,t.[key]," +
+        "CASE WHEN DATALENGTH(t.rules)<=32000 THEN t.rules END," +
+        "CASE WHEN DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END";
+    private const string MaterialsRuleJoin = " LEFT JOIN dbo.tags t ON t.[key]=c.form";
     private const string MaterialsArticlesReadSql =
-        "SELECT transport_amount, transport_cost, transport_note, locked FROM dbo.contracts WHERE id=@id;";
+        "SELECT transport_amount, transport_cost, transport_note, locked" + MaterialsRuleColumns +
+        " FROM dbo.contracts c" + MaterialsRuleJoin + " WHERE c.id=@id;";
     // Export needs the exact title source and owner. Read these on the same
     // existing final result, not a second header query or the full estimate.
     internal const string MaterialsExportArticlesReadSql =
         "SELECT c.transport_amount,c.transport_cost,c.transport_note,c.locked,c.id,c.object_id,o.name," +
         "c.kind,c.number,c.[date],c.name,c.stage_of,c.stage_rest,c.base_contract_id,c.company_id,c.agreement_id," +
         "(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=" +
-        "N'gmc_kp_archived:' + CONVERT(nvarchar(32),c.id)) " +
-        "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id;";
+        "N'gmc_kp_archived:' + CONVERT(nvarchar(32),c.id))" + MaterialsRuleColumns +
+        " FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id" + MaterialsRuleJoin + " WHERE c.id=@id;";
 
     internal const string MaterialsReadBatchSql =
         "SELECT id, name, parent_id FROM dbo.systems WHERE contract_id=@id ORDER BY [order], id;" +
@@ -216,6 +243,8 @@ public static partial class SqlServerCostSummary
         decimal? transportCost = null;
         bool locked = false;
         string noteJson = "";
+        var rowRounding = new CostMaterialsData.MaterialRowRounding("",null);
+        bool duplicateHeader = false;
         Next();
         {
             if (r.Read())
@@ -227,16 +256,29 @@ public static partial class SqlServerCostSummary
                 noteJson = r.IsDBNull(2) ? "" : r.GetString(2);
                 locked = !r.IsDBNull(3) && SqlFlag.Read(r, 3);
                 if (captureExportOwner) exportOwner = ReadMaterialsExportOwner(r);
+                rowRounding = ReadMaterialsRowRounding(r, captureExportOwner ? 17 : 4,
+                    captureExportOwner ? 18 : 5);
+                // The old table remains displayable if duplicate tag rows
+                // occur; no exact client rule may be inferred from them.
+                duplicateHeader = r.Read();
+                if (duplicateHeader) rowRounding = rowRounding with { Decision = null };
             }
         }
         token.ThrowIfCancellationRequested();
-        if (captureExportOwner && (exportOwner is null || r.Read() || r.NextResult()))
+        if (captureExportOwner && (exportOwner is null || duplicateHeader || r.NextResult()))
             throw new SqlWriteDependencyException("Не получен полный снимок документа материалов.");
         token.ThrowIfCancellationRequested();
         return new CostMaterialsData(systems, positions, transportAmount, transportCost, locked)
         {
-            TransportNoteJson = noteJson,
+            TransportNoteJson = noteJson, NativeRowRounding = rowRounding,
         };
+    }
+
+    internal static CostMaterialsData.MaterialRowRounding ReadMaterialsRowRounding(IDataRecord row, int form, int key)
+    {
+        string? Text(int i) => row.IsDBNull(i) ? null : row.GetString(i);
+        return CostMaterialsData.MaterialRowRounding.Read(Text(form),Text(key),Text(key+1),
+            !row.IsDBNull(key+2) && SqlFlag.Read(row,key+2));
     }
 
     // Column positions of one table row. The legacy batch and the shared Materials

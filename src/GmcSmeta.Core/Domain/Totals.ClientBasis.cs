@@ -241,7 +241,7 @@ public static partial class Totals
             foreach(var row in displayed)
                 if(!ids.Add(row.Id) || !rows.TryGetValue(row.Id,out var value) ||
                     value.SystemId!=row.SystemId || value.Qty!=row.Qty || value.Price!=row.UPrice ||
-                    !NativeClientValues.CompatibleSale(value.Native,row.NativeSaleValues))return false;
+                    !NativeClientValues.CompatibleSale(value.Native,row.NativeReadValues))return false;
             return true;
         }
 

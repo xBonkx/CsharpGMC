@@ -9,9 +9,35 @@ internal sealed partial record AcceptedMoneyImage
     private (CostMaterialsData Source, IReadOnlyDictionary<long, (CostMaterialsPosition Before, CostMaterialsPosition After)> Rows)? MaterialFacts { get; init; }
     private SqlWritePreparedCommand? MaterialFactsWriter { get; init; }
     internal bool HasMaterialFacts => MaterialFacts.HasValue;
-    internal IEnumerable<long> AffectedSummaryIds => MaterialFacts is { } facts
-        ? facts.Rows.Values.Select(p => p.Before.ParentId ?? p.Before.Id)
-        : Positions.Values.Select(p => (long)(p.Before.ParentPositionId ?? p.Before.Id));
+    internal bool HasDiscountFacts => HasMaterialFacts && DiscountWriter is not null;
+    private static IEnumerable<long> FactSummaryIds(IReadOnlyDictionary<long, (CostMaterialsPosition Before, CostMaterialsPosition After)> rows) =>
+        rows.Values.Select(p => p.Before.ParentId ?? p.Before.Id);
+    internal IEnumerable<long> AffectedSummaryIds => (MaterialFacts is { } facts ? FactSummaryIds(facts.Rows) : Enumerable.Empty<long>())
+        .Concat(Positions.Values.Select(p => (long)(p.Before.ParentPositionId ?? p.Before.Id)));
+    internal IEnumerable<long> AffectedMaterialIds => (MaterialFacts is { } facts ? facts.Rows.Keys : Enumerable.Empty<long>()).Concat(Positions.Keys);
+
+    // The existing discount/invoice lane has admitted a disjoint first positive
+    // fact on this same native Materials snapshot. Preserve both immutable
+    // postimages; neither is an editable or journal original for the other.
+    internal AcceptedMoneyImage? WithFirstInvoice(SqlWritePreparedCommand prefix,SqlWritePreparedCommand next,
+        SqlProcurementFieldOriginal fact,CostMaterialsData source,
+        IReadOnlyDictionary<long,CostMaterialsPosition> before,IReadOnlyDictionary<long,CostMaterialsPosition> after,
+        SqlWriteValue nativePlan,CancellationToken token)
+    {
+        if (HasMaterialFacts || before.Count!=1 || !before.TryGetValue(fact.PositionId,out var row) ||
+            !after.TryGetValue(fact.PositionId,out var projected) ||
+            !AllowsFirstInvoice(prefix,next,fact,row,projected,nativePlan) ||
+            FromMaterialFacts(Basis,source,next,new Dictionary<long,SqlProcurementFieldOriginal>{{fact.PositionId,fact}},before,after,token)
+                is not {} invoice) return null;
+        return this with {MaterialFacts=invoice.MaterialFacts,MaterialFactsWriter=next};
+    }
+
+    private AcceptedMoneyImage WithoutFacts() => this with {MaterialFacts=null,MaterialFactsWriter=null};
+
+    private bool FactCheckpointMatches(string nonce,Guid session,SqlWriteFeedCursor floor,IReadOnlySet<string>? kinds) =>
+        !HasDiscountFacts || MaterialFactsWriter is {} fact && fact.FixtureNonce==nonce &&
+            fact.Intent.ClientSessionId==session && fact.Intent.ProtocolEpoch==floor.ProtocolEpoch &&
+            kinds?.Contains(fact.Intent.Kind)==true;
 
     internal static AcceptedMoneyImage? FromMaterialFacts(EstimateDocument basis, CostMaterialsData source,
         SqlWritePreparedCommand writer, IReadOnlyDictionary<long, SqlProcurementFieldOriginal> originals,
@@ -59,7 +85,7 @@ internal sealed partial record AcceptedMoneyImage
             source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr ||
             Basis.RoundRows is bool roundRows && source.RoundClientRows != roundRows ||
             source.RowRounding is { } rule && Basis.RowRounding != rule) return null;
-        var touched = AffectedSummaryIds.ToHashSet();
+        var touched = FactSummaryIds(facts.Rows).ToHashSet();
         var parents = facts.Rows.Values.Where(p => p.Before.ParentId.HasValue).Select(p => p.Before.ParentId!.Value).ToHashSet();
         // The Summary reader accumulates component costs in SQL order, with
         // rounding after each contribution. Use its same accumulator and the

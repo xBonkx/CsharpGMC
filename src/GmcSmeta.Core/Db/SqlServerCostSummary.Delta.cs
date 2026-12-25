@@ -33,8 +33,8 @@ public static partial class SqlServerCostSummary
         // the same operand-mask proof as the exact client basis; a missing
         // witness on only one side or an unaddressed bit change requires a
         // full read. Two legacy/synthetic rows retain their display contract.
-        var priorNative=previous.NativeSaleValues;
-        var currentNative=observed.NativeSaleValues;
+        var priorNative=previous.NativeReadValues;
+        var currentNative=observed.NativeReadValues;
         if(priorNative is {} old ? currentNative is not {} current || !old.UnchangedOutside(current,fields) :
             currentNative.HasValue)return false;
         // Component membership/order and all native cost operands are

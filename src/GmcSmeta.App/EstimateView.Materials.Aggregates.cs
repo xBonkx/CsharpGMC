@@ -56,6 +56,7 @@ public partial class EstimateView
                 SqlPositionNumericPolicy.Column(native.Field)!=field ||
                 writer.Intent.Changes is not [_,{Target.Id:var id,Target.Field:var targetField,Expected.Value:double before,Desired.Value:double after}] ||
                 id!=source.Id || targetField!=field) return false;
+            if (source.NativeReadValues is {} raw && !raw.MatchesSaleBefore(field,SqlWriteValue.From(before))) return false;
             var old=GmcSmeta.Core.Money.FromDouble(before);
             var next=GmcSmeta.Core.Money.FromDouble(after);
             return field=="qty" ? source.Qty==old && painted==(source with {Qty=next}) :
@@ -279,6 +280,7 @@ public partial class EstimateView
         var rowRounding = estimate is not null && FinancialBasisCurrent(financial,cursor)
             ? financial!.Original.Graph.RowRounding(financial.Original.Identity.Form) : null;
         bool SameContractBasis() => estimate is not null && estimate.ContractId == _contractId &&
+            data.MatchesRowRounding(estimate) &&
             (rowRounding is null || ReferenceEquals(financial,_scopedMaterialsFinancial) &&
                 estimate.Form==financial!.Original.Identity.Form && estimate.RowRounding==rowRounding) &&
             !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&

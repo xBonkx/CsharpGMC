@@ -54,6 +54,18 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         internal bool CanPrecede(IndependentRootInput next)=>FormsIndependentSeries([this,next]);
 
+        // The supplier operation is still its own typed creation/receipt/Undo.
+        // Unlike a rename, this known Materials root needs no exclusive common
+        // contract-membership exception. Never admit a directory free-name write.
+        internal bool CanPrecedeFirstMaterialSupplier(SqlWritePreparedCommand next,SqlMaterialSupplierAbsence frozen) =>
+            (Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} ||
+             Command.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true}) &&
+            Position!=frozen.PositionId && Command.Intent.OperationId!=next.Intent.OperationId &&
+            Command.Intent.ClientSessionId==next.Intent.ClientSessionId && next.Intent.ProtocolEpoch==source.Owner.ProtocolEpoch &&
+            next.FixtureNonce==source.Nonce && next.Intent.AtomicGroupId is null &&
+            next.Adapter is SqlMaterialSupplierCreateCommand supplier && ReferenceEquals(next.Intent,supplier.Intent) &&
+            supplier.MatchesFrozenIndependentFirstMaterial(source,frozen) && !Command.DomainScope.ConflictsWith(next.DomainScope);
+
         internal static bool FormsIndependentSeries(IReadOnlyList<IndependentRootInput> inputs)
         {
             if(inputs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands)return false;
