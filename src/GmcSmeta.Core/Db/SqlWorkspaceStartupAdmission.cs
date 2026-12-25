@@ -121,10 +121,10 @@ internal static class SqlWorkspaceStartupAdmission
         // The ordinary application reuses the established retained transport,
         // Snapshot, projection and one-time handoff without a fixture profile.
         internal static Task<OwnedStartupLease> ReadForRuntimeAsync(string connectionString, string deployment,
-            Guid expectedEpoch, CancellationToken token)
+            Guid expectedEpoch, CancellationToken token,int contractVersion=SqlRuntimeSecurity.LegacyContractVersion)
         {
             token.ThrowIfCancellationRequested();
-            SqlRuntimeAdmission.BeginLaunch(connectionString, deployment, expectedEpoch);
+            SqlRuntimeAdmission.BeginLaunch(connectionString, deployment, expectedEpoch,contractVersion);
             return ReadRetainedLaunchAsync(connectionString, deployment, expectedEpoch, AppContext.BaseDirectory, token);
         }
 

@@ -34,8 +34,8 @@ internal static class StartupEntryPoint
         }
         if (SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(args))
         {
-            if (SqlRuntimeAdmission.TryParse(args, out var deployment, out var runtimeEpoch))
-                return RunRuntimeApplication(deployment!, runtimeEpoch);
+            if (SqlRuntimeAdmission.TryParse(args, out var deployment, out var runtimeEpoch,out var contractVersion))
+                return RunRuntimeApplication(deployment!, runtimeEpoch,contractVersion);
             if (SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out var nonce, out var epoch))
                 return RunOwnedApplication(nonce!, epoch);
             return OwnedWorkspaceStartupProbe.Run(args);
@@ -114,7 +114,7 @@ internal static class StartupEntryPoint
         }
     }
 
-    private static int RunRuntimeApplication(string deployment, Guid epoch)
+    private static int RunRuntimeApplication(string deployment, Guid epoch,int contractVersion)
     {
         try
         {
@@ -122,7 +122,7 @@ internal static class StartupEntryPoint
                 ?? throw new InvalidOperationException("Explicit runtime SQL connection required.");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease
-                .ReadForRuntimeAsync(connectionString, deployment, epoch, timeout.Token).GetAwaiter().GetResult();
+                .ReadForRuntimeAsync(connectionString, deployment, epoch, timeout.Token,contractVersion).GetAwaiter().GetResult();
             return RunApplication(lease);
         }
         catch (Exception ex)

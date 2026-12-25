@@ -173,7 +173,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
     }
 
-    internal static void BindCostTabLeafReferenceProbe(SqlCommand references,IReadOnlyList<long> selected,bool writing)
+    internal static void BindCostTabLeafReferenceProbe(SqlCommand references,IReadOnlyList<long> selected,bool writing,long? retainedDraftOwner=null)
     {
         if (selected.Count is < 1 or > 128 || selected.Any(id=>id<=0) || selected.Distinct().Count()!=selected.Count)
             throw new SqlWriteDependencyException("Недоступен точный состав строк КП.");
@@ -184,12 +184,25 @@ internal sealed partial class SqlEstimateIdentityCommand
             references.Parameters.Add(parameter, SqlDbType.BigInt).Value = id;
             return parameter;
         }));
+        if(retainedDraftOwner is <=0)throw new SqlWriteDependencyException("Недоступен исходный владелец КС-2.");
+        if(retainedDraftOwner is long owner)references.Parameters.Add("@draftOwner",SqlDbType.BigInt).Value=owner;
+        var actGuard=retainedDraftOwner is null ? $"OR EXISTS(SELECT 1 FROM dbo.act_lines{hold} WHERE position_id IN ({ids}))" : $"""
+            OR EXISTS(SELECT 1 FROM dbo.act_lines l{hold} WHERE l.position_id IN ({ids}) AND NOT EXISTS(
+                SELECT 1 FROM dbo.acts a{hold} WHERE a.id=l.act_id AND a.contract_id=@draftOwner AND a.signed=0))
+            OR EXISTS(SELECT 1 FROM dbo.procurement{hold} WHERE position_id IN ({ids}))
+            OR EXISTS(SELECT 1 FROM dbo.movements{hold} WHERE position_id IN ({ids}))
+            OR EXISTS(SELECT 1 FROM dbo.shipment_lines{hold} WHERE position_id IN ({ids}))
+            """;
         references.CommandText = $"""
             SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE parent_id IN ({ids}))
              OR EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE stage_src IN ({ids}))
-             OR EXISTS(SELECT 1 FROM dbo.act_lines{hold} WHERE position_id IN ({ids}))
+             {actGuard}
              THEN 1 ELSE 0 END;
-            """;
+            """ + (retainedDraftOwner is null?"":$"""
+            SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id,a.contract_id,a.signed
+            FROM dbo.act_lines l{hold} JOIN dbo.acts a{hold} ON a.id=l.act_id
+            WHERE l.position_id IN ({ids}) ORDER BY l.id;
+            """);
     }
 
     private void RequireGroup(SqlConnection conn, SqlTransaction tx, bool terminal)

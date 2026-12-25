@@ -31,12 +31,29 @@ internal sealed class LinkedStageClientMoney
         {return null;}
     }
 
+    // Only the exact full linked own receipt readback invokes this overload,
+    // after its complete current terms and changed native position proof.
+    // The projected graph never acquires the native decoder's Snapshot seal.
+    internal static LinkedStageClientMoney? TryReadOwnTerminal(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
+        SqlFinancialGraphCommand writer,SqlWriteReceipt own,Guid session,CancellationToken token)
+    {
+        if(!ReferenceEquals(original.Graph,writer.ExpectedGraph) || original.Identity!=writer.Original.Identity ||
+            own.OperationId!=writer.Intent.OperationId || own.RequestFingerprint!=writer.Intent.RequestFingerprint ||
+            own.ClientSessionId!=session || writer.Intent.ClientSessionId!=session ||
+            !own.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
+        try{return Read(conn,tx,original,token,ownTerminal:true);}
+        catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
     // One small sidecar read in the very same Snapshot as the graph. Only
     // missing terms/order columns, not a second position-price/quantity read.
-    internal static LinkedStageClientMoney? Read(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
+    private static LinkedStageClientMoney? Read(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token,bool ownTerminal=false)
     {
-        if(original.Identity is not {Kind:"kp",StageOf:null,Locked:false,AgreementId:null,BaseContractId:null,Schema32Fixture:true} ||
-            original.SummaryLink is not null || !original.Graph.HasCompleteNativeSnapshot || !EligibleOwners(original.Graph,out _))return null;
+        if(original.Identity is not {Kind:"kp",Locked:false,AgreementId:null,BaseContractId:null,Schema32Fixture:true} ||
+            original.SummaryLink is not null || original.Graph.OwnerId!=original.Identity.ContractId ||
+            (!original.Graph.HasCompleteNativeSnapshot && !ownTerminal) || !EligibleOwners(original.Graph,out _) ||
+            !V(original.Graph,C,original.Graph.OwnerId,"stage_of").MatchesNative(original.Identity.StageOf))return null;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         using var cmd=new SqlCommand("""
             DECLARE @clientOwners TABLE(id bigint PRIMARY KEY);
@@ -74,16 +91,21 @@ internal sealed class LinkedStageClientMoney
     private static bool EligibleOwners(SqlLinkedFinancialGraph.Snapshot graph,out long[] owners)
     {
         owners=Ids(graph,C,"object_id");
-        if(owners.Length<2 || owners.Length>10_000 || !owners.Contains(graph.OwnerId) ||
+        if(owners.Length==0 || owners.Length>10_000 || !owners.Contains(graph.OwnerId) ||
             owners.Any(id=>id is <=0 or >int.MaxValue) ||
             graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine))return false;
         try
         {
             var obj=V(graph,C,graph.OwnerId,"object_id").Value;
+            var parent=V(graph,C,graph.OwnerId,"stage_of").Value;
+            // A separately mounted regular stage owns only its own complete
+            // graph, never the parent's edit authority. The parent model owns
+            // all direct stages; a fixed/locked/act cohort still refuses.
+            if(parent is null ? owners.Length<2 : parent is not long full || full<=0 || full==graph.OwnerId || owners.Length!=1)return false;
             return obj is long id && V(graph,SqlWriteEntity.Object,id,"archived").MatchesNative(false) &&
                 owners.All(owner=>V(graph,C,owner,"object_id").MatchesNative(obj) && V(graph,C,owner,"kind").MatchesNative("kp") &&
                     V(graph,C,owner,"locked").MatchesNative(false) &&
-                    V(graph,C,owner,"stage_of").MatchesNative(owner==graph.OwnerId?null:graph.OwnerId) &&
+                    V(graph,C,owner,"stage_of").MatchesNative(owner==graph.OwnerId?parent:graph.OwnerId) &&
                     (owner==graph.OwnerId?V(graph,C,owner,"stage_rest").MatchesNative(false):V(graph,C,owner,"stage_rest").Value is bool) &&
                     V(graph,C,owner,"stage_sum").Value is null);
         }
@@ -204,12 +226,13 @@ internal sealed partial record SqlFinancialGraphOriginal
 internal sealed partial class SqlFinancialGraphCommand
 {
     internal sealed record LinkedClientPreview(EstimateDocument Parent,LinkedStageClientMoney.Frame Owners);
+    internal bool HasLinkedClientMoney=>original.ClientStageMoney?.Owns(original.Graph)==true;
 
     // Keep the entire actual intent. Select its addressed parent-only display
     // operands; never drop the other owners' effects from the write or receipt.
     internal SqlWriteChange[]? LinkedParentChanges(IReadOnlyCollection<long>? selected=null)
     {
-        if(inverse || original.ClientStageMoney?.Owns(original.Graph)!=true)return null;
+        if(inverse || !HasLinkedClientMoney)return null;
         var parent=new List<SqlWriteChange>();
         foreach(var c in Intent.Changes)
         {
@@ -239,7 +262,9 @@ internal sealed partial class SqlFinancialGraphCommand
     internal LinkedClientPreview? PreviewLinkedClientMoney(EstimateDocument source,CancellationToken token,
         IReadOnlyCollection<long>? selected=null,CostMaterialsData? materials=null,CostSummaryData? summary=null)
     {
-        if(!source.MoneyFromStages || source.Locked || source.ContractId!=original.Identity.ContractId ||
+        // MoneyFromStages denotes an actual fixed contractual stage target.
+        // It is false for the ordinary nonfixed family and freely mounted stage.
+        if(source.MoneyFromStages || source.Locked || source.ContractId!=original.Identity.ContractId ||
             source.RoundRows is not bool round || source.NativePositionOrders is null ||
             original.ClientStageMoney is not {} model || !model.MatchesRules(source) || LinkedParentChanges(selected) is not {} changes ||
             model.Project(original.Graph,expected,token) is not {} frame ||

@@ -38,6 +38,117 @@ public sealed class SqlRuntimeAdmissionTests
     }
 
     [Theory]
+    [InlineData("--s01-runtime",1)]
+    [InlineData("--s01-runtime-guid",2)]
+    public void RuntimeContractGenerationIsAnExplicitImmutableLaunchChoice(string selector,int version)
+    {
+        string[] args=[selector,Deployment,Epoch];
+        Assert.True(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(args));
+        Assert.True(SqlRuntimeAdmission.TryParse(args,out var deployment,out var epoch,out var generation));
+        Assert.Equal(version,generation);
+        Assert.Equal(Deployment,deployment);
+        var binding=new SqlRuntimeAdmission.LaunchBinding(Target,deployment!,epoch,generation);
+        Assert.Equal(version,binding.ContractVersion);
+        Assert.True(binding.AllowsCursor(new(epoch,5,1,7)));
+        Assert.False(binding.AllowsCursor(new(Guid.NewGuid(),5,1,7)));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args,out _,out _));
+        Assert.False(SqlRuntimeAdmission.TryParse([selector,Deployment,Epoch,"--demo"],out _,out _,out _));
+        Assert.False(SqlRuntimeAdmission.TryParse(["--s01-runtime-guid3",Deployment,Epoch],out _,out _,out _));
+        Assert.Throws<InvalidOperationException>(()=>new SqlRuntimeAdmission.LaunchBinding(Target,Deployment,epoch,3));
+    }
+
+    [Fact]
+    public void OnlyFreshGuidRuntimeUsesTheFixedTrustedPersistentGeneration()
+    {
+        var old=SqlRuntimeSecurity.IdentityPredicateFor(1);
+        var newer=SqlRuntimeSecurity.IdentityPredicateFor(2);
+        Assert.Equal(SqlRuntimeSecurity.IdentityPredicate,old);
+        Assert.Contains("r.contract_version=1",old);
+        Assert.Contains("r.contract_version=2",newer);
+        Assert.DoesNotContain("r.contract_version=1",newer);
+        Assert.Contains(SqlRuntimeSecurity.GuidGenerationConstraint,newer);
+        Assert.Contains("cc.is_disabled=0 AND cc.is_not_trusted=0 AND cc.is_not_for_replication=0",newer);
+        Assert.Contains("cc.definition",newer);
+        Assert.Contains("N'contract_version=2'",newer);
+        Assert.DoesNotContain("gmc_write_adapters",newer); // disabling registry cannot downgrade reader fence
+        Assert.Equal(SqlRuntimeSecurity.DeploymentSql,SqlRuntimeSecurity.DeploymentSqlFor(1));
+        var ddl=SqlRuntimeSecurity.DeploymentSqlFor(2);
+        Assert.Contains("CONSTRAINT "+SqlRuntimeSecurity.GuidGenerationConstraint+" CHECK(contract_version=2)",ddl);
+        Assert.Contains("INSERT dbo.gmc_write_runtime VALUES(1,2,@deployment,@epoch",ddl);
+        Assert.DoesNotContain("CHECK(contract_version=1)",ddl);
+        Assert.DoesNotContain("DROP ",ddl);
+        Assert.DoesNotContain("ALTER ",ddl);
+        Assert.Contains("protocol_version=2 AND epoch=@epoch",ddl);
+        Assert.Equal(2,SqlWriteProtocolSchema.Version);
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlRuntimeSecurity.DeploymentSqlFor(3));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>SqlRuntimeSecurity.IdentityPredicateFor(3));
+        Assert.Contains(newer,SqlRuntimeAdmission.IdentityPredicateFor(2));
+        Assert.Contains(SqlRuntimeSecurity.ActiveDeploymentPredicate,SqlRuntimeAdmission.IdentityPredicateFor(2));
+    }
+
+    [Fact]
+    public void GuidReaderGenerationKeepsBinaryDomainsDistinctButDoesNotAdmitAnyWriter()
+    {
+        var id=Guid.NewGuid();var session=Guid.NewGuid();var epoch=Guid.NewGuid();
+        SqlWriteTarget[] addresses=[new(SqlWriteEntity.Position,2,"name"),new(SqlWriteEntity.Letter,id,"state"),
+            new(SqlWriteEntity.LetterFile,id,"state"),new(SqlWriteEntity.LetterSending,id,"state")];
+        SqlWriteNotification Decode(SqlWriteTarget[] targets)
+        {
+            var intent=new SqlWriteIntent(Guid.NewGuid(),session,"native_guid_probe",
+                targets.Select(t=>new SqlWriteChange(t,SqlWriteValue.From(null),SqlWriteValue.From("checked"))),protocolEpoch:epoch);
+            if(intent.HasGuidTargets)Assert.Throws<SqlWriteDependencyException>(intent.RequireDurableTargets);
+            var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+            return SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(receipt,epoch),intent.OperationId,session,epoch,intent.RequestFingerprint,5);
+        }
+        var numeric=Decode([addresses[0]]);
+        Assert.True(SqlWriteNotificationFeed.SupportsAddressDomain(numeric,false));
+        var mixed=Decode(addresses);
+        Assert.False(SqlWriteNotificationFeed.SupportsAddressDomain(mixed,false)); // v1 and fixtures
+        Assert.True(SqlWriteNotificationFeed.SupportsAddressDomain(mixed,true));
+        Assert.Equal(addresses,mixed.Targets);
+        Assert.Equal(3,mixed.Targets.Where(t=>t.GuidId==id).Distinct().Count());
+        Assert.DoesNotContain("native_guid_probe",SqlWriteProtocolAdmission.RuntimeInstallKinds);
+    }
+
+    [Fact]
+    public void GuidFenceIsWiredToFreshInstallLauncherAdmissionAndFeedWithoutWriterAdmission()
+    {
+        string Source(string file)
+        {
+            DirectoryInfo? root=new(AppContext.BaseDirectory);
+            while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx")))root=root.Parent;
+            Assert.NotNull(root);
+            return File.ReadAllText(Path.Combine(root!.FullName,file));
+        }
+        var core="src/GmcSmeta.Core/Db/";
+        var setup=Source("tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs");
+        Assert.Contains("args[0]==\"--install-guid-runtime\"",setup);
+        Assert.Contains("SqlRuntimeInstaller.Install(conn, tx, target, deployment, epoch,config.PrepareLegacyStorage,contractVersion)",setup);
+        Assert.Contains("DurableGuidWriterReady=false",setup);
+        var install=Source(core+"SqlRuntimeInstaller.cs");
+        Assert.Contains("target.RequireIdentity(conn, tx); RequireIdle(conn, tx); RequirePristine(conn, tx);",install);
+        Assert.Contains("SqlRuntimeSecurity.DeploymentSqlFor(contractVersion)",install);
+        Assert.Contains("SqlRuntimeSecurity.IdentityPredicateFor(contractVersion)",install);
+        Assert.Contains("SqlLetterOwnerRanges.Ensure(conn,tx,requireNativeOwnerShape:true)",install);
+        var launch=Source("tools/runtime-setup/Launch-S01Application.ps1");
+        Assert.Contains("$runtimeSwitch=if($contractVersion -eq 2) { '--s01-runtime-guid' } else { '--s01-runtime' }",launch);
+        Assert.Contains("ArgumentList @($runtimeSwitch,$config.Deployment,$config.Epoch)",launch);
+        Assert.Contains("SqlRuntimeAdmission.TryParseCurrent",Source("src/GmcSmeta.App/App.xaml.cs"));
+        var runtime=Source(core+"SqlRuntimeAdmission.cs");
+        Assert.Contains("SqlRuntimeSecurity.IdentityPredicateFor(ContractVersion)",runtime);
+        Assert.Contains("ContractVersion=contractVersion",runtime);
+        Assert.Contains("SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(cmd)",runtime);
+        var feed=Source(core+"SqlWriteNotificationFeed.cs");
+        Assert.Contains("SqlRuntimeAdmission.BindFeedAdmission(command)",feed);
+        var domain=feed.IndexOf("if(!SupportsAddressDomain(notification,SqlRuntimeAdmission.GuidReaderReady))",StringComparison.Ordinal);
+        Assert.True(domain>0 && domain<feed.IndexOf("events.Add(notification)",StringComparison.Ordinal));
+        Assert.Contains("return new(cursor,[],reason:\"NativeGuidReaderNotAdmitted\")",feed);
+        Assert.Contains("SqlRuntimeAdmission.PrependJournalIdentity(command)",Source(core+"SqlWriteReceiptStore.cs"));
+        Assert.Contains("intent.RequireDurableTargets();",Source(core+"SqlWriteExecutor.cs"));
+        Assert.Contains("intent.RequireDurableTargets();",Source(core+"SqlWriteReceiptStore.cs"));
+    }
+
+    [Theory]
     [InlineData("--s01-runtime ", Deployment, Epoch)]
     [InlineData(" --s01-runtime", Deployment, Epoch)]
     [InlineData("--s01-runtime", "ABCDEF1234567890abcdef1234567890", Epoch)]

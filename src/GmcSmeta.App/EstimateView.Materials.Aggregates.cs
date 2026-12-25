@@ -449,6 +449,8 @@ public partial class EstimateView
             if (tab is { Mode: "materials" } && request.IsCurrent && Publishable() && SameContractBasis() &&
                 (tab.Burst.Accepted.Count == batches.Length && tab.Burst.Accepted.All(a =>
                     batches.Any(b => ReferenceEquals(b.Inputs, a.Command.Intent.Changes))) ||
+                 ExactCrossNoteMoneyTail(tab.Burst) is {} noteTail && batches is [var noteBatch] &&
+                    ReferenceEquals(noteBatch.Inputs,noteTail.Intent.Changes) ||
                  ExactWarmPlanTail(tab.Burst) && tab.Burst.Accepted is [{Field:"work_price"},var ownPlan] &&
                     batches is [var planBatch] && ReferenceEquals(planBatch.NativeWriter,ownPlan.Command) &&
                     ReferenceEquals(planBatch.Inputs,ownPlan.Command.Intent.Changes)))

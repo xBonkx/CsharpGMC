@@ -264,13 +264,28 @@ public sealed class IndependentMixedRootSeriesTests
     }
 
     [Theory]
-    [InlineData(true,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(true,SqlWriteExecutionState.Rejected)]
-    [InlineData(true,SqlWriteExecutionState.Unconfirmed)]
-    [InlineData(false,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(false,SqlWriteExecutionState.Rejected)]
-    [InlineData(false,SqlWriteExecutionState.Unconfirmed)]
-    public async Task WarmKpAndMaterialNotesShareOnlyTheirDistinctNativeRootsBeforeAck(bool materialFirst,SqlWriteExecutionState outcome)
+    [InlineData(true,SqlWriteExecutionState.ConfirmedApplied,null)]
+    [InlineData(true,SqlWriteExecutionState.Rejected,null)]
+    [InlineData(true,SqlWriteExecutionState.Unconfirmed,null)]
+    [InlineData(false,SqlWriteExecutionState.ConfirmedApplied,null)]
+    [InlineData(false,SqlWriteExecutionState.Rejected,null)]
+    [InlineData(false,SqlWriteExecutionState.Unconfirmed,null)]
+    [InlineData(true,SqlWriteExecutionState.ConfirmedApplied,SqlPositionNumericField.Quantity)]
+    [InlineData(true,SqlWriteExecutionState.ConfirmedApplied,SqlPositionNumericField.SalePrice)]
+    [InlineData(true,SqlWriteExecutionState.Rejected,SqlPositionNumericField.Quantity)]
+    [InlineData(true,SqlWriteExecutionState.Rejected,SqlPositionNumericField.SalePrice)]
+    [InlineData(true,SqlWriteExecutionState.Unconfirmed,SqlPositionNumericField.Quantity)]
+    [InlineData(true,SqlWriteExecutionState.Unconfirmed,SqlPositionNumericField.SalePrice)]
+    [InlineData(false,SqlWriteExecutionState.ConfirmedApplied,SqlPositionNumericField.Quantity)]
+    [InlineData(false,SqlWriteExecutionState.ConfirmedApplied,SqlPositionNumericField.SalePrice)]
+    [InlineData(false,SqlWriteExecutionState.ConfirmedApplied,SqlPositionNumericField.PurchasePrice)]
+    [InlineData(false,SqlWriteExecutionState.Rejected,SqlPositionNumericField.Quantity)]
+    [InlineData(false,SqlWriteExecutionState.Rejected,SqlPositionNumericField.SalePrice)]
+    [InlineData(false,SqlWriteExecutionState.Rejected,SqlPositionNumericField.PurchasePrice)]
+    [InlineData(false,SqlWriteExecutionState.Unconfirmed,SqlPositionNumericField.Quantity)]
+    [InlineData(false,SqlWriteExecutionState.Unconfirmed,SqlPositionNumericField.SalePrice)]
+    [InlineData(false,SqlWriteExecutionState.Unconfirmed,SqlPositionNumericField.PurchasePrice)]
+    public async Task WarmKpAndMaterialNotesShareOnlyTheirDistinctNativeRootsBeforeAck(bool materialFirst,SqlWriteExecutionState outcome,SqlPositionNumericField? field)
     {
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
         var owner=new SqlSectionIdentity(12,13,epoch,"","kp",null,null,null,"",null,null,null,false,true);
@@ -292,15 +307,28 @@ public sealed class IndependentMixedRootSeriesTests
             var command=SqlSchema32NoteCommand.Create(nonce,native,Guid.NewGuid(),actor??session,"new");
             return SqlWriteExecutor.Prepare(command.Intent,command);
         }
+        SqlScopedNumericCell? Number(SqlNoteWriteBaseline native)=>field is {} f?new(Native(native.PositionId,true,native.ProtocolEpoch),f,V(8d),V(null)):null;
+        SqlWritePreparedCommand PrepareTail(SqlNoteWriteBaseline native,Guid? actor=null)
+        {
+            if(Number(native) is not {} cell)return Prepare(native,actor);
+            var command=!materialFirst && field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)
+                ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,Guid.NewGuid(),actor??session,"9")
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),actor??session,"9",requireInEstimate:true);
+            return SqlWriteExecutor.Prepare(command.Intent,command);
+        }
+        Input? CaptureTail(SqlEstimateIdentityOriginal tree,SqlWritePreparedCommand command,SqlNoteWriteBaseline native)=>
+            Input.Capture(tree,command,native.PositionId,Number(native),field is null?native:null);
         var a=Native(1,materialFirst);var b=Native(2,!materialFirst);
-        var first=Prepare(a);var second=Prepare(b);
-        var head=Assert.IsType<Input>(Input.Capture(source,first,1,note:a));var tail=Assert.IsType<Input>(Input.Capture(source,second,2,note:b));
+        var first=Prepare(a);var second=PrepareTail(b);
+        if(field is not null)Assert.True(((SqlPurchasePriceKeyCommand)second.Adapter).IsOrdinaryInputLiteral);
+        var head=Assert.IsType<Input>(Input.Capture(source,first,1,note:a));var tail=Assert.IsType<Input>(CaptureTail(source,second,b));
         Assert.True(head.CanPrecede(tail));Assert.False(first.DomainScope.ConflictsWith(second.DomainScope));
-        var same=Native(1,!materialFirst);Assert.False(head.CanPrecede(Assert.IsType<Input>(Input.Capture(source,Prepare(same),1,note:same))));
-        Assert.False(head.CanPrecede(Assert.IsType<Input>(Input.Capture(source,Prepare(b,Guid.NewGuid()),2,note:b))));
+        var same=Native(1,!materialFirst);Assert.False(head.CanPrecede(Assert.IsType<Input>(CaptureTail(source,PrepareTail(same),same))));
+        Assert.False(head.CanPrecede(Assert.IsType<Input>(CaptureTail(source,PrepareTail(b,Guid.NewGuid()),b))));
         var replaced=new SqlEstimateIdentityOriginal(nonce,owner,[Row(1),Row(2)]){EstimateCells=true};
-        Assert.False(head.CanPrecede(Assert.IsType<Input>(Input.Capture(replaced,second,2,note:b))));
-        var stale=Native(2,!materialFirst,Guid.NewGuid());Assert.Null(Input.Capture(source,second,2,note:stale));
+        Assert.False(head.CanPrecede(Assert.IsType<Input>(CaptureTail(replaced,second,b))));
+        var stale=Native(2,!materialFirst,Guid.NewGuid());Assert.Null(CaptureTail(source,second,stale));
+        if(field is {} f)Assert.Null(Input.Capture(source,second,2,new SqlScopedNumericCell(Number(b)!.Identity,f,V(Math.BitIncrement(8d)),V(null))));
         var gate=new OrderedWriteGate();using var hold=gate.Reserve();var attempts=new List<Guid>();
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,command=>
         {
@@ -318,9 +346,18 @@ public sealed class IndependentMixedRootSeriesTests
             Assert.True(head.Confirmed(results[0].ScopedResult,session));Assert.True(tail.Confirmed(results[1].ScopedResult,session));
             for(int i=0;i<2;i++)
             {
-                var command=(SqlSchema32NoteCommand)(i==0?first.Adapter:second.Adapter);
-                var change=Assert.Single(command.CreateInverse(session,results[i].ScopedResult!,Guid.NewGuid()).Intent.Changes);
-                Assert.Equal(i==0?1L:2L,change.Target.Id);Assert.Equal(i==0?a.Field:b.Field,change.Target.Field);Assert.Equal(V("old"),change.Desired);
+                if(i==1 && field is {} inverseField)
+                {
+                    var command=(SqlPurchasePriceKeyCommand)second.Adapter;
+                    var change=command.CreateInverse(session,results[i].ScopedResult!,Guid.NewGuid()).Intent.Changes.Single(c=>c.Target.Field==SqlPositionNumericPolicy.Column(inverseField));
+                    Assert.Equal(2L,change.Target.Id);Assert.Equal(V(8d),change.Desired);
+                }
+                else
+                {
+                    var command=(SqlSchema32NoteCommand)(i==0?first.Adapter:second.Adapter);
+                    var change=Assert.Single(command.CreateInverse(session,results[i].ScopedResult!,Guid.NewGuid()).Intent.Changes);
+                    Assert.Equal(i==0?1L:2L,change.Target.Id);Assert.Equal(i==0?a.Field:b.Field,change.Target.Field);Assert.Equal(V("old"),change.Desired);
+                }
             }
         }
         else
@@ -336,13 +373,23 @@ public sealed class IndependentMixedRootSeriesTests
         var offer=AppResourceSource.ReadSource("EstimateView.CrossTabNotes.cs");
         var fifo=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
         var materials=AppResourceSource.ReadSource("EstimateView.Materials.cs");
-        Assert.Contains("ArmAcceptedCostVisits(tab,\"materials\",Stable)",offer);
+        Assert.Contains("ArmAcceptedCostVisits(tab,\"materials\",Stable,third)",offer);
+        Assert.Contains("CaptureWarmThirdSummary(burst,parent.Source,kp,summaryNumbers",offer);
         Assert.Contains("materialCursor.IsSameCompletedCheckpoint(burst.Cursor)",offer);
         Assert.Contains("id==offer.First.Id",offer);
         Assert.Contains("admission.Offer.Native.CanPrecede(target)",offer);
         Assert.Contains("OwnCellReceipt(burst,first)",offer);
         Assert.Contains("noteHandoff:noteArrival",fifo);Assert.Contains("noteHandoff:noteArrival,noteTargetOwner:Owns",materials);
         Assert.Contains("burst.CrossNotesJoined=true",fifo);
+        Assert.Contains("burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!)",fifo);
+        Assert.Contains("SupportsIndependentRootNumber(offer.Identity,number)",offer);
+        Assert.Contains("native.MatchesNativeNumber(field,number.Value)",offer);
+        var prefix=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
+        Assert.Contains("ReferenceEquals(cross.Origin.First,item) ? cross.Origin.Native",prefix);
+        var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("noteHandoff:noteArrival,noteTargetOwner:Owns",summary);
+        var accepted=AppResourceSource.ReadSource("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("var noteTail=ExactCrossNoteMoneyTail(burst)",accepted);
     }
 
 }

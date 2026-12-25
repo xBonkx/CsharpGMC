@@ -83,6 +83,12 @@ internal sealed class OrdinarySalePublication<TRow> where TRow:class
         openings.TryGetValue(image,out var publication)?publication.For(image,cursor,row,pending):null;
 
 
+    // Actual row formatters take this only from their exact published DTO.
+    // The accessor owns the original image, cursor and reference-keyed rows;
+    // unrelated clones and synthetic headers cannot discover its evidence.
+    internal static Func<TRow,OrdinarySaleEvidence?>? OpeningAccessor(object image) =>
+        openings.TryGetValue(image,out var publication)?row=>publication.For(image,publication.cursor,row):null;
+
     internal OrdinarySalePublication(object image,object cursor,IEnumerable<(TRow Row,OrdinarySaleEvidence Evidence)> proofs)
     {
         ArgumentNullException.ThrowIfNull(image);ArgumentNullException.ThrowIfNull(cursor);

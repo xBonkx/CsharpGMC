@@ -76,6 +76,16 @@ try {
     if($config.Deployment -cnotmatch '^[0-9a-f]{32}$' -or $config.Epoch -cnotmatch '^[0-9a-f]{32}$') {
         throw 'Invalid runtime deployment or epoch.'
     }
+    # Missing generation retains the original explicit runtime (1).
+    $contractVersion=1
+    if ($config.PSObject.Properties['ContractVersion']) {
+        $selected=$config.ContractVersion
+        if (($selected -isnot [int] -and $selected -isnot [long]) -or $selected -notin @(1,2)) {
+            throw 'Invalid runtime contract version.'
+        }
+        $contractVersion=[int]$selected
+    }
+    $runtimeSwitch=if($contractVersion -eq 2) { '--s01-runtime-guid' } else { '--s01-runtime' }
     $publication=Enter-S01PublicationLock -InstallRoot $base
     $build=Get-S01Current -InstallRoot $base
     $env:GMC_SMETA_SQL_CONNECTION=$config.ConnectionString
@@ -85,13 +95,13 @@ try {
         $env:GMC_SMETA_STARTUP_TRACE_DIR=Join-Path $base 'state\startup'
         $env:GMC_SMETA_PERF_RUN_ID='s01-home-startup'; $env:GMC_SMETA_PERF_CACHE='cold'
     }
-    $app=Start-Process -FilePath $build.Exe -WorkingDirectory $build.Directory -WindowStyle Normal -ArgumentList @('--s01-runtime',$config.Deployment,$config.Epoch) -PassThru
+    $app=Start-Process -FilePath $build.Exe -WorkingDirectory $build.Directory -WindowStyle Normal -ArgumentList @($runtimeSwitch,$config.Deployment,$config.Epoch) -PassThru
     $running=Join-Path $base 'state\running'
     New-Item -ItemType Directory -Path $running -Force | Out-Null
     $pinPath=Join-Path $running ($app.Id.ToString()+'.json')
     Write-S01AtomicJson $pinPath ([pscustomobject]@{Pid=$app.Id;Exe=$build.Exe})
     $publication.Dispose(); $publication=$null
-    [pscustomobject]@{Pid=$app.Id;WindowsIdentity=$identity.Name;Deployment=$config.Deployment;Epoch=$config.Epoch;Commit=$build.Commit;Version=$build.Version;Exe=$build.Exe} |
+    [pscustomobject]@{Pid=$app.Id;WindowsIdentity=$identity.Name;Deployment=$config.Deployment;Epoch=$config.Epoch;ContractVersion=$contractVersion;Commit=$build.Commit;Version=$build.Version;Exe=$build.Exe} |
         ConvertTo-Json | Out-File -LiteralPath (Join-Path $base 'state\application-process.json') -Encoding utf8
     # Keep the caller's normal Windows profile and wait for its process to exit.
     $app.WaitForExit()

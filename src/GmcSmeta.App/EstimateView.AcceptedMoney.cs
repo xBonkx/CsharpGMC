@@ -276,7 +276,8 @@ public partial class EstimateView
         CostSummaryAmounts.Snapshot? summary = null)
     {
         if (!ReferenceEquals(tab, NavigableCellTab) || !current() || !OrdinaryEstimateMoneyOwner) return;
-        if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
+        if (image is null && (tab.Burst.Accepted.All(a => a.Field == "purchase_price") ||
+            ExactCrossNoteMoneyTail(tab.Burst)?.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.PurchasePrice})) image = tab.Burst.Document;
         if (image is null || tab.Image is not null) return;
         // Either direction may have left the source before its local worker
         // completed. Never replace that observed visit lease with a weaker guard.
@@ -1091,7 +1092,8 @@ public partial class EstimateView
             SetStatus("Идёт запись скидки и факта по счёту. Суммы вкладки обновятся после сверки.",false);
             return;
         }
-        if (tab.Image is null && tab.Mode == "estimate" && burst.Accepted.All(a => a.Field == "purchase_price"))
+        if (tab.Image is null && tab.Mode == "estimate" && (burst.Accepted.All(a => a.Field == "purchase_price") ||
+            ExactCrossNoteMoneyTail(burst)?.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.PurchasePrice}))
         {
             tab.Image = burst.Document;
             tab.ImageCurrent = () => ReferenceEquals(burst.Document, _estimate);
@@ -1165,13 +1167,19 @@ public partial class EstimateView
         var painted = false;
         try
         {
-            if (!Current() || burst.Accepted.Any(a => a.PricePreview is null) || tab.Delta is null && burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
-                !SqlServerCostSummary.UnsignedMaterialOwner(a.Command, _contractId))) return;
+            var noteTail=ExactCrossNoteMoneyTail(burst);
+            if (!Current() || (noteTail is not null ? burst.Accepted[^1].PricePreview is null : burst.Accepted.Any(a => a.PricePreview is null)) || tab.Delta is null && (noteTail is not null
+                ? !SqlServerCostSummary.UnsignedMaterialOwner(noteTail,_contractId)
+                : burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
+                    !SqlServerCostSummary.UnsignedMaterialOwner(a.Command, _contractId)))) return;
             cold = tab.ColdDisplay = CaptureAcceptedColdTarget(mode, out var matOptions, out var matFilter, out var sumOptions);
             if (!Current()) return;
             if (tab.Delta is null)
             {
-                var operations = burst.Accepted.Select(a => a.Command.Intent.Changes).ToArray();
+                // An unchanged native note has no contractual operand. Keep
+                // both real FIFO receipts, but the verified money tail alone
+                // supplies the existing immutable display calculation.
+                IReadOnlyList<SqlWriteChange>[] operations = noteTail is null?burst.Accepted.Select(a => a.Command.Intent.Changes).ToArray():[noteTail.Intent.Changes];
                 tab.Delta = Task.Run(() => AcceptedMoneyImage.Create(burst.Document, image, operations, CancellationToken.None));
             }
             if (await tab.Delta is not { } delta || !Current() || cold is not null && !ColdCurrent()) return;

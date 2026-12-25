@@ -260,7 +260,7 @@ public sealed class PendingEstimatePriceTests
         Assert.Contains("linkedGroupMoney=client.Parent;",price);
         var accepted = groupDisplay.IndexOf("displayAccepted: () =>",StringComparison.Ordinal);
         var checkOwner = groupDisplay.IndexOf("if (!OwnerCurrent()) return;",accepted + 1,StringComparison.Ordinal);
-        var checkLinked = groupDisplay.IndexOf("else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:true} && SourceCurrent())",accepted + 1,StringComparison.Ordinal);
+        var checkLinked = groupDisplay.IndexOf("else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:false} && SourceCurrent())",accepted + 1,StringComparison.Ordinal);
         var paintLinked = groupDisplay.IndexOf("PublishCellMoneyTotals(linked,preserveEditor:true);",accepted + 1,StringComparison.Ordinal);
         Assert.True(accepted >= 0 && checkOwner > accepted && checkLinked > checkOwner && paintLinked > checkLinked);
         var queue = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));

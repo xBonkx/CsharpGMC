@@ -144,6 +144,7 @@ public partial class EstimateView
         internal bool CanProjectEstimateMoney { get; set; } = true;
         internal bool HasCrossTabSale { get; set; }
         internal bool CrossNotesJoined { get; set; }
+        internal CrossNoteSeries? CrossNoteSeries { get; set; }
         internal InputReadback? SupersededOwnRead { get; set; }
     }
 
@@ -1395,8 +1396,9 @@ public partial class EstimateView
         SqlScopedNumericCell? otherFieldOriginal=null,CrossNoteAdmission? noteHandoff=null,Func<bool>? noteTargetOwner=null)
     {
         if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null) return false;
-        if (noteHandoff is not null && (!CanAppendCrossTabNote(noteHandoff,burst,prepared) ||
-            (_visibleEstimateMode=="materials")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
+        var crossNoteNative=noteHandoff is null?null:CanAppendCrossTabNote(noteHandoff,burst,prepared);
+        if (noteHandoff is not null && (crossNoteNative is null ||
+            (_visibleEstimateMode!="estimate")!=(noteTargetOwner is not null) || noteTargetOwner?.Invoke()==false))return false;
         var required=(IWarmInput?)reverse ?? (IWarmInput?)handoff?.Prefix ?? totalsHandoff?.Prefix;
         var retainedPlan=afterMaterialPurchase && reverse is null && _acceptedCellTab is {Row:MaterialsRow planRow} planTab &&
             ReferenceEquals(planTab.Burst,burst) && burst.Accepted is [var plan] && ExactPendingMaterialPlan(planTab,planRow,plan) && plan.Id is >0 and <=int.MaxValue
@@ -1516,6 +1518,7 @@ public partial class EstimateView
             // The destination owns its actual accepted scalar only after the
             // common FIFO reserved it; the borrowed visit was not writer admission.
             burst.CrossNotesJoined=true;
+            burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!);
             burst.CostTabOwner=noteTargetOwner;
             burst.CostTabReadOwner=null;
         }

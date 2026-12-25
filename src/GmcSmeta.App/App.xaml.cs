@@ -68,7 +68,7 @@ public partial class App : Application
         {
             if (!DemoMode.OwnedShellActive || !lease.HasRetainedTransport ||
                 !(SqlRuntimeAdmission.Active
-                    ? SqlRuntimeAdmission.TryParse(e.Args, out var nonce, out var epoch)
+                    ? SqlRuntimeAdmission.TryParseCurrent(e.Args, out var nonce, out var epoch)
                     : SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(e.Args, out nonce, out epoch)) ||
                 nonce != lease.Nonce || epoch != lease.Cursor.ProtocolEpoch || lease.Cursor.IsPartial)
             {

@@ -47,7 +47,7 @@ internal sealed partial class SqlStageTargetCommand
         SqlSectionIdentity owner, IReadOnlyList<SqlWriteChange> changes, CancellationToken token = default,
         bool preserveDirectTransportPeers=false,SqlLinkedFinancialGraph.Snapshot? saleGraph=null,
         IDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>? saleCharges=null,
-        IReadOnlyList<SqlWriteChange>? replacementActChanges=null)
+        IReadOnlyList<SqlWriteChange>? replacementActChanges=null,bool retainDirectDopStages=false)
     {
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
         var hint = writing ? " WITH (HOLDLOCK)" : "";
@@ -94,12 +94,20 @@ internal sealed partial class SqlStageTargetCommand
             SELECT t.id,t.[key],t.rules FROM dbo.tags t{{hint}}
             WHERE EXISTS(SELECT 1 FROM dbo.contracts c JOIN @owners o ON o.id=c.id WHERE c.form=t.[key]) ORDER BY t.id;
             """ : "";
+        // A retained unmapped DS stage is not discovered via @agreement.
+        // Its full native KS/header witness must be part of the same selected
+        // main section operation; no new writer or amount mask is introduced.
+        var nestedDopStages=retainDirectDopStages ? $$"""
+                OR EXISTS(SELECT 1 FROM dbo.contracts d{{hint}} WHERE d.id=c.stage_of
+                    AND d.base_contract_id=@full AND d.kind=N'dop' AND d.stage_of IS NULL)
+            """ : "";
         using var cmd = new SqlCommand($$"""
             {{saleInput}}
             DECLARE @owners TABLE(id bigint PRIMARY KEY);
             INSERT INTO @owners SELECT c.id FROM dbo.contracts c{{hint}}
             WHERE c.id=@full OR c.stage_of=@full OR c.base_contract_id=@full
                 OR c.id=(SELECT base_contract_id FROM dbo.contracts WHERE id=@full)
+                {{nestedDopStages}}
                 OR (@agreement IS NOT NULL AND c.agreement_id=@agreement AND
                     (c.kind IN(N'main',N'dop') OR EXISTS(SELECT 1 FROM dbo.contracts f
                         WHERE f.id=c.stage_of AND f.agreement_id=@agreement AND f.kind IN(N'main',N'dop'))));

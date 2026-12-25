@@ -132,9 +132,10 @@ public static partial class SqlServerWorkspace
 
         internal static string ReadRetainedDopContent(SqlConnection conn,SqlTransaction tx,long id,long objectId,
             long? agreementId,long? companyId,long mainId,Guid epoch,bool locked,CancellationToken token,
-            bool sectionDeletionLegacy=false) =>
+            bool sectionDeletionLegacy=false,bool sectionDeletionNestedStages=false) =>
             RetainedLegalContentDigest(ReadRetainedLegalContent(conn,tx,id,objectId,agreementId,companyId,
-                mainId,epoch,locked,token,allowNumberedMain:true,sectionDeletionLegacy:sectionDeletionLegacy),
+                mainId,epoch,locked,token,allowNumberedMain:true,sectionDeletionLegacy:sectionDeletionLegacy,
+                sectionDeletionNestedStages:sectionDeletionNestedStages),
                 id,objectId,agreementId,companyId,mainId,"dop",locked,sectionDeletionLegacy);
 
         internal static string ReadRetainedMainContent(SqlConnection conn, SqlTransaction tx,
@@ -145,10 +146,13 @@ public static partial class SqlServerWorkspace
 
         private static Original ReadRetainedLegalContent(SqlConnection conn, SqlTransaction tx,
             long id, long objectId, long? agreementId, long? companyId, long? mainId, Guid epoch, bool locked,
-            CancellationToken token,bool allowNumberedMain=false,bool sectionDeletionLegacy=false)
+            CancellationToken token,bool allowNumberedMain=false,bool sectionDeletionLegacy=false,bool sectionDeletionNestedStages=false)
         {
+            if(sectionDeletionNestedStages && (!sectionDeletionLegacy || mainId is null))
+                throw new ArgumentException("Exact read-only retained DS stage group required.");
             var kind=mainId.HasValue?"dop":"main";
-            var sql=mainId.HasValue ? (sectionDeletionLegacy && agreementId is null ? SqlSectionOrderOriginal.RetainedUnmappedDopIdentitySql :
+            var sql=sectionDeletionNestedStages ? SqlSectionOrderOriginal.RetainedSectionDeletionDopIdentitySql(agreementId is null) :
+                mainId.HasValue ? (sectionDeletionLegacy && agreementId is null ? SqlSectionOrderOriginal.RetainedUnmappedDopIdentitySql :
                 allowNumberedMain ? SqlSectionOrderOriginal.RetainedDopIdentitySql : SqlSectionOrderOriginal.RetainedSignedDopIdentitySql)
                 : SqlSectionOrderOriginal.RetainedMainIdentitySql;
             using (var identity = new SqlCommand(sql, conn, tx))
@@ -192,13 +196,15 @@ public static partial class SqlServerWorkspace
         // signature or stage writer. Use the same native content reader and
         // signature evidence as a retained legal MAIN/DS.
         internal static string ReadRetainedStageContent(SqlConnection conn,SqlTransaction tx,long id,
-            SqlSectionIdentity parent,bool locked,CancellationToken token,bool computedRest=false)
+            SqlSectionIdentity parent,bool locked,CancellationToken token,bool computedRest=false,long? nestedDopParent=null)
         {
+            if(nestedDopParent is not null && (nestedDopParent<=0 || nestedDopParent==parent.ContractId || parent.Kind!="main"))
+                throw new SqlWriteDependencyException("Не подтверждён сохраняемый этап ДС.");
             if(computedRest && locked)throw new SqlWriteDependencyException("Расчётный остаток не является подписываемым документом.");
             var state=Read(conn,tx,id,parent.ProtocolEpoch,token,includeContent:true,retainReadLocks:true,retainedComputedRest:computedRest);
             var owner=state.Identity;
             if(state.Epoch==Guid.Empty || id<=0 || parent.ContractId<=0 ||
-                state.ContractId!=id || owner.Kind!="kp" || owner.StageOf!=parent.ContractId || owner.BaseId is not null ||
+                state.ContractId!=id || owner.Kind!="kp" || owner.StageOf!=(nestedDopParent??parent.ContractId) || owner.BaseId is not null ||
                 owner.ObjectId!=parent.ObjectId || owner.AgreementId!=parent.AgreementId || owner.CompanyId!=parent.CompanyId ||
                 state.Locked!=locked || locked && (state.LockedAt is null || string.IsNullOrEmpty(state.LockedBy)) ||
                 state.Content.Length!=64)

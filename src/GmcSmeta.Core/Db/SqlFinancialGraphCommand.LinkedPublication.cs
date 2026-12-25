@@ -128,6 +128,6 @@ internal sealed partial class SqlFinancialGraphCommand
         // this Snapshot, not from stale capability maps or display amounts.
         retained=retained with {IndependentCompanyQuantities=ReadIndependentCompanyQuantities(conn,tx,current,token:token)};
         retained=retained with {AddressedPurchases=AddressedPurchase.CaptureAll(conn,tx,retained,token)};
-        return retained with {ClientStageMoney=LinkedStageClientMoney.TryRead(conn,tx,retained,token)};
+        return retained with {ClientStageMoney=LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token)};
     }
 }

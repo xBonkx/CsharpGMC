@@ -24,7 +24,7 @@ internal static class SqlRuntimeInstaller
             CREATE INDEX IX_s1_subject_migration ON dbo.agreement_migration_links(agreement_id,document_id);
         """;
 
-    internal sealed record Result(string Deployment, Guid Epoch, int Guards, int Adapters);
+    internal sealed record Result(string Deployment, Guid Epoch, int Guards, int Adapters,int ContractVersion);
     internal static readonly string[] AddedTables = ["gmc_write_protocol", "gmc_write_guard_manifest",
         "gmc_write_adapters", "gmc_write_operations", "gmc_write_runtime"];
 
@@ -67,9 +67,9 @@ internal static class SqlRuntimeInstaller
     // Transaction and COMMIT belong to the admin CLI, so it can compare original
     // business values before allowing installation to become visible.
     internal static Result Install(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
-        string deployment, Guid epoch, bool prepareLegacyStorage = false)
+        string deployment, Guid epoch, bool prepareLegacyStorage = false,int contractVersion=SqlRuntimeSecurity.LegacyContractVersion)
     {
-        if (tx.IsolationLevel != IsolationLevel.ReadCommitted || !ReferenceEquals(tx.Connection, conn) ||
+        if (!SqlRuntimeSecurity.SupportedContractVersion(contractVersion) || tx.IsolationLevel != IsolationLevel.ReadCommitted || !ReferenceEquals(tx.Connection, conn) ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
             throw new InvalidOperationException("Exact deployment and epoch required.");
         target.RequireIdentity(conn, tx); RequireIdle(conn, tx); RequirePristine(conn, tx);
@@ -101,7 +101,9 @@ internal static class SqlRuntimeInstaller
         // Same exact owner indexes already prepared by deletion in this transaction.
         var companyMetadataReady=companyDeleteReady && SqlCompanyCreateCommand.ReviewedColumns(conn,tx,contactShapeProven:true);
         SqlEmptyKpFolderIndex.Ensure(conn, tx);
-        SqlLetterOwnerRanges.Ensure(conn,tx,requireNativeOwnerShape:false);
+        if(contractVersion==SqlRuntimeSecurity.GuidContractVersion)
+            SqlLetterOwnerRanges.Ensure(conn,tx,requireNativeOwnerShape:true);
+        else SqlLetterOwnerRanges.Ensure(conn,tx,requireNativeOwnerShape:false);
         Execute(LegalIndexDdl, conn, tx);
         var catalogLeafMergeReady=catalogMergeReady && SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx);
 
@@ -147,7 +149,7 @@ internal static class SqlRuntimeInstaller
             command.Parameters.Add("@trigger", SqlDbType.NVarChar, 128).Value = "dbo." + SqlWriteProtocolSchema.TriggerName(table.Id);
             command.ExecuteNonQuery();
         }
-        using (var command = new SqlCommand(SqlRuntimeSecurity.DeploymentSql, conn, tx))
+        using (var command = new SqlCommand(SqlRuntimeSecurity.DeploymentSqlFor(contractVersion), conn, tx))
         {
             command.Parameters.Add("@deployment", SqlDbType.NVarChar, 32).Value = deployment;
             command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
@@ -157,12 +159,14 @@ internal static class SqlRuntimeInstaller
         {
             command.CommandText = "SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate + " AND (" +
                 SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate + ") AND (" +
-                SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command) + ") " +
+                SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command) + ") AND ("+
+                SqlRuntimeSecurity.IdentityPredicateFor(contractVersion)+") AND ("+SqlRuntimeSecurity.ActiveDeploymentPredicate+") "+
                 "AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count THEN 1 ELSE 0 END;";
+            command.Parameters.Add("@nonce",SqlDbType.NVarChar,32).Value=deployment;
             command.Parameters.Add("@count", SqlDbType.Int).Value = tables.Count;
             if (!Equals(command.ExecuteScalar(), 1)) throw new InvalidOperationException("Installed protection/manifest verification failed.");
         }
-        return new(deployment, epoch, tables.Count, kinds.Length);
+        return new(deployment, epoch, tables.Count, kinds.Length,contractVersion);
     }
 
     private static string Id(string name) => "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]";

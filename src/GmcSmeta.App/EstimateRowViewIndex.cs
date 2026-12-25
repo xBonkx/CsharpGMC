@@ -134,7 +134,8 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     // Create detached rows on the worker. Only the exact checked opening prefix may
     // already be UI-owned: place those same instances without writing any property.
     internal static List<EditableEstimateRow> PrepareUnpublished(
-        IReadOnlyList<EstimateRow> sources, bool prepareArea, CancellationToken token, OpeningPrefix? prefix = null)
+        IReadOnlyList<EstimateRow> sources, bool prepareArea, CancellationToken token, OpeningPrefix? prefix = null,
+        Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null)
     {
         token.ThrowIfCancellationRequested();
         var rows = new List<EditableEstimateRow>(sources.Count);
@@ -149,7 +150,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
                 rows.Add(prefix.Rows[placed++]); // already formatted; never mutate it on this worker
                 continue;
             }
-            var row = new EditableEstimateRow(source);
+            var row = new EditableEstimateRow(source,ordinarySale?.Invoke(source));
             if (prepareArea) row.FillArea();
             rows.Add(row);
         }
@@ -218,9 +219,9 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     internal readonly record struct InitialViewportRow(EstimateRow Source, bool Collapsed, int Ordinal)
     {
-        internal EditableEstimateRow CreateDisplay(bool prepareArea)
+        internal EditableEstimateRow CreateDisplay(bool prepareArea,Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null)
         {
-            var row = new EditableEstimateRow(Source) { IsCollapsed = Collapsed };
+            var row = new EditableEstimateRow(Source,ordinarySale?.Invoke(Source)) { IsCollapsed = Collapsed };
             if (prepareArea) row.FillArea();
             return row;
         }
@@ -284,11 +285,12 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         }
     }
 
-    internal sealed class OpeningPrefix(IReadOnlyList<EstimateRow> sources, IReadOnlyList<InitialViewportRow> entries, bool area)
+    internal sealed class OpeningPrefix(IReadOnlyList<EstimateRow> sources, IReadOnlyList<InitialViewportRow> entries, bool area,
+        Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null)
     {
         internal readonly IReadOnlyList<EstimateRow> Sources = sources;
         internal readonly IReadOnlyList<InitialViewportRow> Entries = entries;
-        internal readonly EditableEstimateRow[] Rows = entries.Select(entry => entry.CreateDisplay(area)).ToArray();
+        internal readonly EditableEstimateRow[] Rows = entries.Select(entry => entry.CreateDisplay(area,ordinarySale)).ToArray();
     }
 
     // Default and initial search use the same canonical projection. The
@@ -350,17 +352,18 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     // Keep the original list when all SQL records are equal. A changed record
     // always gets a new model; previously published lists are never mutated.
     internal static List<EditableEstimateRow> Reconcile(
-        List<EditableEstimateRow> previous, IReadOnlyList<EstimateRow> sources, bool allowReuse)
+        List<EditableEstimateRow> previous, IReadOnlyList<EstimateRow> sources, bool allowReuse,
+        Func<EstimateRow,OrdinarySaleEvidence?>? ordinarySale=null)
     {
         if (!allowReuse || previous.Count != sources.Count)
-            return sources.Select(source => new EditableEstimateRow(source)).ToList();
+            return sources.Select(source => new EditableEstimateRow(source,ordinarySale?.Invoke(source))).ToList();
 
         List<EditableEstimateRow>? next = null;
         for (var i = 0; i < sources.Count; i++)
         {
-            if (previous[i].TryReuseAuthoritative(sources[i])) continue;
+            if (previous[i].TryReuseAuthoritative(sources[i],ordinarySale?.Invoke(sources[i]))) continue;
             next ??= new List<EditableEstimateRow>(previous);
-            next[i] = new EditableEstimateRow(sources[i]);
+            next[i] = new EditableEstimateRow(sources[i],ordinarySale?.Invoke(sources[i]));
         }
         return next ?? previous;
     }

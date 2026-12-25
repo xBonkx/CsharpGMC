@@ -22,10 +22,11 @@ try
     var folderStatus = args is ["--empty-kp-folder-status", _, _, _];
     var folderPrepare = args is ["--prepare-empty-kp-folder", _, _, _];
     var letterRangesStatus = args is ["--letter-ranges-status", _, _, _];
-    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status <approved target json> <deployment> <epoch>");
+    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status <approved target json> <deployment> <epoch>");
     var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
+    var contractVersion=args[0]=="--install-guid-runtime"?SqlRuntimeSecurity.GuidContractVersion:SqlRuntimeSecurity.LegacyContractVersion;
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
         ?? throw new InvalidOperationException("Missing configuration.");
@@ -194,20 +195,31 @@ try
     }
     if(args[0]=="--status")
     {
-        using var command=new SqlCommand("SELECT r.deployment_id,p.epoch FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id AND p.epoch=r.epoch WHERE r.id=1;",conn);
+        using var command=new SqlCommand("SELECT r.deployment_id,p.epoch,r.contract_version FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id AND p.epoch=r.epoch WHERE r.id=1;",conn);
         using var reader=command.ExecuteReader();
         if(!reader.Read())throw new InvalidOperationException("No matching installed runtime deployment.");
-        var installed=reader.GetString(0); var installedEpoch=reader.GetGuid(1);
-        if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(installed)||reader.Read())throw new InvalidOperationException("Ambiguous installed deployment.");
+        var installed=reader.GetString(0); var installedEpoch=reader.GetGuid(1);var installedVersion=reader.GetInt32(2);
+        if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(installed)||!SqlRuntimeSecurity.SupportedContractVersion(installedVersion)||reader.Read())
+            throw new InvalidOperationException("Ambiguous installed deployment.");
+        reader.Close();
+        bool guidFence=installedVersion==SqlRuntimeSecurity.GuidContractVersion;
+        if(guidFence)
+        {
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            target.RequireIdentity(conn,tx);
+            if(!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,installed,installedEpoch,installedVersion))
+                throw new InvalidOperationException("Exact GUID reader generation/manifest required.");
+            tx.Commit();
+        }
         Directory.CreateDirectory(config.EvidenceDirectory);
         var checks=new Dictionary<string,string> {
-            ["Identity"]=SqlRuntimeSecurity.IdentityPredicate,["ActiveDeployment"]=SqlRuntimeSecurity.ActiveDeploymentPredicate,
-            ["RuntimeAdmission"]=SqlRuntimeAdmission.IdentityPredicate
+            ["Identity"]=SqlRuntimeSecurity.IdentityPredicateFor(installedVersion),["ActiveDeployment"]=SqlRuntimeSecurity.ActiveDeploymentPredicate,
+            ["RuntimeAdmission"]=SqlRuntimeAdmission.IdentityPredicateFor(installedVersion)
         };
         var sql="SET NOCOUNT ON; DECLARE @nonce nvarchar(32)=N'"+installed+"'; SELECT ORIGINAL_LOGIN() AS actual_login,USER_NAME() AS actual_user; "+
             string.Join(" ",checks.Select(c=>"SELECT CASE WHEN ("+c.Value+") THEN 1 ELSE 0 END AS ["+c.Key+"];"));
         File.WriteAllText(Path.Combine(config.EvidenceDirectory,"runtime-readonly-check.sql"),sql);
-        Console.WriteLine(JsonSerializer.Serialize(new{target.Server,target.Database,target.DatabaseGuid,Deployment=installed,Epoch=installedEpoch}));
+        Console.WriteLine(JsonSerializer.Serialize(new{target.Server,target.Database,target.DatabaseGuid,Deployment=installed,Epoch=installedEpoch,ContractVersion=installedVersion,GuidReaderFenceInstalled=guidFence,DurableGuidWriterReady=false}));
         return 0;
     }
     SqlRuntimeInstaller.RequirePristine(conn); SqlRuntimeInstaller.RequireIdle(conn);
@@ -228,7 +240,7 @@ try
     var deployment = Guid.NewGuid().ToString("N"); var epoch = Guid.NewGuid();
     using (var file = new FileStream(attempt, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
     {
-        JsonSerializer.Serialize(file, new { target.Server, target.Database, target.DatabaseGuid, deployment, epoch });
+        JsonSerializer.Serialize(file, new { target.Server, target.Database, target.DatabaseGuid, deployment, epoch,ContractVersion=contractVersion });
         file.Flush(flushToDisk: true);
     }
     var backup = Backup(conn, target, deployment);
@@ -241,7 +253,7 @@ try
         var originals = MigrationFingerprint.Describe(conn, tx);
         var canonical=config.PrepareLegacyStorage?SqlRuntimeSchemaPreparation.CanonicalStorage:null;
         var before = MigrationFingerprint.Read(conn, originals, transaction: tx,canonicalStorage:canonical);
-        result = SqlRuntimeInstaller.Install(conn, tx, target, deployment, epoch,config.PrepareLegacyStorage);
+        result = SqlRuntimeInstaller.Install(conn, tx, target, deployment, epoch,config.PrepareLegacyStorage,contractVersion);
         var allowed = SqlRuntimeInstaller.AddedTables.Select(t => "[dbo].[" + t + "]").ToHashSet(StringComparer.Ordinal);
         MigrationFingerprint.RequireSame(before, MigrationFingerprint.Read(conn, originals, transaction: tx,
             allowedAddedTables: allowed,canonicalStorage:canonical), "S-01 installation before COMMIT");
@@ -252,11 +264,12 @@ try
     {
         File.WriteAllText(Path.Combine(output,"installation-status.json"), JsonSerializer.Serialize(new {
             Status = commitAttempted ? "UNKNOWN_COMMIT_REQUIRES_INSPECTION" : "ROLLED_BACK_PROTOCOL_OPTIONS_RETAINED",
-            backup, deployment, epoch }));
+            backup, deployment, epoch,ContractVersion=contractVersion }));
         throw;
     }
     var evidence = new { Status="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED", target.Server, target.Database, target.DatabaseGuid,
-        result.Deployment, result.Epoch, result.Guards, result.Adapters, Backup=backup,
+        result.Deployment, result.Epoch, result.Guards, result.Adapters,result.ContractVersion,
+        GuidReaderFenceInstalled=result.ContractVersion==SqlRuntimeSecurity.GuidContractVersion,DurableGuidWriterReady=false,Backup=backup,
         OriginalValuesVerifiedBeforeCommit=true };
     File.WriteAllText(Path.Combine(output,"installation-status.json"), JsonSerializer.Serialize(evidence,
         new JsonSerializerOptions { WriteIndented=true }));

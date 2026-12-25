@@ -10,12 +10,12 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_system_create";
     internal const string CreationField = "system_creation";
-    internal sealed record DeletionDependent(long Id,bool Stage,bool Locked,bool ComputedRest=false);
+    internal sealed record DeletionDependent(long Id,bool Stage,bool Locked,bool ComputedRest=false,long? StageParentId=null);
     internal sealed record Original(SqlSectionIdentity Identity,
         SqlServerDatabase.SectionAuditTitleBasis Title, IReadOnlyList<Entry> Sections)
     {
         // Only the irreversible section-delete reader captures these actual
-        // direct native dependents. Creation and copy still require absence.
+        // direct native dependents and the physical stages of retained DS. Creation and copy still require absence.
         internal IReadOnlyList<DeletionDependent> DeletionDependents { get; init; }=[];
     }
     internal string FixtureNonce { get; }
@@ -103,12 +103,14 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         var locks = writing ? "WITH (UPDLOCK,HOLDLOCK)" : "";
         var linkedLocks = writing ? "WITH (HOLDLOCK)" : "";
         // Keep the original creation/copy gate intact. Only a section-delete
-        // read replaces the absence gate with a complete direct owner set.
+        // read replaces the absence gate with an exact owner set including retained DS stages.
         var dependentGuard=sectionDelete?"":$" AND NOT EXISTS(SELECT 1 FROM dbo.contracts d {linkedLocks} "+
             $"WHERE {(systemCopy ? "" : "d.stage_of=@id OR ")}d.base_contract_id=@id)";
         var dependentSql=sectionDelete?$"""
             SELECT TOP(@peerLimit) id,object_id,kind,agreement_id,company_id,base_contract_id,stage_of,stage_rest,locked,annex_number,form,number
-            FROM dbo.contracts {linkedLocks} WHERE stage_of=@id OR base_contract_id=@id ORDER BY id;
+            FROM dbo.contracts {linkedLocks} WHERE stage_of=@id OR base_contract_id=@id
+              OR stage_of IN (SELECT d.id FROM dbo.contracts d {linkedLocks}
+                  WHERE d.base_contract_id=@id AND d.kind=N'dop' AND d.stage_of IS NULL) ORDER BY id;
             """:"";
         using var cmd = new SqlCommand((writing ? SqlWriteGeneratedIds.RequireFixtureColumnSql : "") +
             (readIdentity ? sectionDelete ? SqlSectionOrderOriginal.SectionDeletionIdentitySql :
@@ -150,32 +152,41 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
                 token.ThrowIfCancellationRequested();
                 if(dependents.Count==SqlActChargeOriginal.MaxNativePeerActs)
                     throw new SqlWriteDependencyException("Состав связанных документов слишком велик.");
-                dependents.Add(ReadDeletionDependent(r,owner));
+                dependents.Add(ReadDeletionDependent(r,owner,allowNestedStage:true));
             }
-            if(dependents.Select(d=>d.Id).Distinct().Count()!=dependents.Count || dependents.Count(d=>d.ComputedRest)>1)
-                throw new SqlWriteDependencyException("Неоднозначные связанные документы.");
+            RequireDeletionDependents(owner,dependents);
         }
         if (r.NextResult()) throw new InvalidDataException("Unexpected system creation original.");
         return dependents.Count==0 ? new(owner,title,rows.AsReadOnly()) :
             new Original(owner,title,rows.AsReadOnly()) { DeletionDependents=dependents.AsReadOnly() };
     }
 
-    internal static DeletionDependent ReadDeletionDependent(IDataRecord r,SqlSectionIdentity owner)
+    internal static DeletionDependent ReadDeletionDependent(IDataRecord r,SqlSectionIdentity owner,bool allowNestedStage=false)
     {
         if(r.FieldCount!=12) throw new InvalidDataException("Unexpected retained section owner.");
         long? Id(int i)=>r.IsDBNull(i)?null:SqlInteger.ReadInt64(r,i);
         string? Text(int i)=>r.IsDBNull(i)?null:r.GetString(i);
-        var id=Id(0);var stage=Id(6)==owner.ContractId;
+        var id=Id(0);var stageParent=Id(6);
+        var stage=stageParent==owner.ContractId || allowNestedStage && owner.Kind=="main" && stageParent is >0;
         if(r.IsDBNull(7) || r.IsDBNull(8))throw new SqlWriteDependencyException("Нет исходного состояния зависимого документа.");
         var rest=SqlFlag.Read(r,7);var locked=SqlFlag.Read(r,8);
-        if(id is not >0 || id==owner.ContractId || Id(1)!=owner.ObjectId ||
+        if(id is not >0 || id==owner.ContractId || id==stageParent || Id(1)!=owner.ObjectId ||
             Id(3)!=owner.AgreementId || Id(4)!=owner.CompanyId || rest && (!stage || locked) ||
             Text(9) is null || Text(10) is null ||
             !(stage ? Text(2)=="kp" && Id(5) is null && Text(9)=="" :
                 owner.Kind=="main" && owner.AgreementId is (null or >0) && owner.CompanyId is (null or >0) && Text(2)=="dop" &&
                 Id(5)==owner.ContractId && Id(6) is null && (owner.AgreementId is null || !string.IsNullOrWhiteSpace(Text(11)))))
             throw new SqlWriteDependencyException("Не подтверждён сохраняемый зависимый документ.");
-        return new(id.Value,stage,locked,rest);
+        return new(id.Value,stage,locked,rest,stage && stageParent!=owner.ContractId?stageParent:null);
+    }
+
+    internal static void RequireDeletionDependents(SqlSectionIdentity owner,IReadOnlyList<DeletionDependent> dependents)
+    {
+        var ds=dependents.Where(d=>!d.Stage && d.StageParentId is null).Select(d=>d.Id).ToHashSet();
+        if(dependents.Select(d=>d.Id).Distinct().Count()!=dependents.Count ||
+            dependents.Any(d=>d.StageParentId is long parent && (!d.Stage || owner.Kind!="main" || parent==d.Id || !ds.Contains(parent))) ||
+            dependents.Where(d=>d.ComputedRest).GroupBy(d=>d.StageParentId).Any(g=>g.Count()>1))
+            throw new SqlWriteDependencyException("Неоднозначные связанные документы или владелец сохраняемого этапа ДС.");
     }
 
     internal static bool MatchesDisplayed(Original basis, EstimateDocument document)

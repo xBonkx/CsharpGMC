@@ -565,8 +565,11 @@ public partial class EstimateView
             if (tab is {Mode:"summary"} && tab.SummaryOriginReturn?.Invoke()==true)
                 tab.RestoreSummaryAggregate=()=>Apply(afterIdle:false);
             if (tab is { Mode: "summary" } && SameContractBasis() && computed.View is { } viewForTabs &&
-                (arrival is not null ? ExactArrival() : tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
-                    drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes)))))
+                (arrival is not null ? ExactArrival() :
+                    tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
+                        drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes))) ||
+                    ExactCrossNoteMoneyTail(tab.Burst) is {} noteTail && drafts is [var noteDraft] &&
+                        ReferenceEquals(noteDraft.Inputs,noteTail.Intent.Changes)))
             {
                 if(tab.Burst.Accepted.Count==1) tab.SummaryPrepared=viewForTabs;
                 KeepAcceptedMoney(tab, image, () => version == _summaryDraftGeneration && SameContractBasis() && ExactArrival() &&

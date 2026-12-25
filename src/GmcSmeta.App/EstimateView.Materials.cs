@@ -76,6 +76,7 @@ public partial class EstimateView
         public string QtyRaw { get; init; } = "";
         public string PriceText { get; init; } = "";
         public string PriceRaw { get; init; } = "";
+        internal OrdinarySaleEvidence? OrdinarySaleDisplay { get; init; }
         private string _amountText = "";
         public string AmountText { get => _amountText; init => _amountText = value; }
         public string CostText { get; init; } = "";
@@ -358,7 +359,7 @@ public partial class EstimateView
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
                 _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
-                     field=="cost_note" && CrossTabNoteEditor(active,row,row.PositionId,field,"materials") is not null ||
+                     CrossTabNoteEditor(active,row,row.PositionId,field,"materials") is not null ||
                      _scopedMaterialsFinancial is {} crossTab && CrossFinancialRootOffer("materials",crossTab) is not null) &&
                 MaterialsBurstScalarReady(row, field)) ||
                 probeReadback && MaterialsBurstScalarReady(row,field,probeReadback:true)) ||
@@ -637,7 +638,8 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if (CrossTabNoteEditor(burst,row,id,editor.Field,"materials") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,
-                ()=>BeginMaterialsPreparedPreview(editor,input,prepared,scalarPair:true),CaptureCostGridIdleRow(grid,row,Owns),
+                ()=>editor.Field=="qty"?BeginPreparedCostTabQuantityPreview(row,editor.Ids,prepared):
+                    BeginMaterialsPreparedPreview(editor,input,prepared,scalarPair:true),CaptureCostGridIdleRow(grid,row,Owns),
                 noteHandoff:noteArrival,noteTargetOwner:Owns);
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
@@ -1662,7 +1664,7 @@ public partial class EstimateView
 
     private static string MissingMaterialPurchaseText(decimal sale) => sale == 0m ? "" : "—";
 
-    private static MaterialsRow MaterialsPositionRow(CostMaterialsPosition p, string num, string? systemLabel = null, MaterialsRow? parent = null)
+    private static MaterialsRow MaterialsPositionRow(CostMaterialsPosition p, string num, string? systemLabel = null, MaterialsRow? parent = null, OrdinarySaleEvidence? ordinarySale=null)
     {
         var values = MaterialsProjection.Position(p);
         var cu = values.UnitCost;
@@ -1728,6 +1730,7 @@ public partial class EstimateView
             PriceText = priceText,
             PriceRaw = MaterialsSaleInput(p),
             AmountText = sub ? "" : MatMoney(amount),
+            OrdinarySaleDisplay = ordinarySale,
             CostText = costText,
             CostRaw = MaterialsPlanInput(p),
             CostSumText = costSumText,
@@ -1758,6 +1761,7 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         // These are the actual grid headers, so their money must be exact before the handoff.
         var countsBySystem = groupedCounts().BySystem;
+        var ordinarySale=OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data);
         void Add(MaterialsRow row, bool visible = true)
         {
             rows.Add(row);
@@ -1788,7 +1792,7 @@ public partial class EstimateView
         }
         MaterialsRow Root(CostMaterialsPosition p, int number, MaterialsRow header)
         {
-            var position = MaterialsPositionRow(p, number.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
+            var position = MaterialsPositionRow(p, number.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header,ordinarySale?.Invoke(p));
             if (gridOpening is not null) position.HasChildren = bands.Get(true, p.Id).Count != 0;
             return position;
         }
@@ -1912,13 +1916,14 @@ public partial class EstimateView
         MaterialsComputeSystemLabels();
         ++_materialsOrderVersion;
         var top = MaterialsOrderedTop(data);
-        return MaterialsBuildOrderedRows(top, _materialsLabels, _materialsMode, CancellationToken.None);
+        return MaterialsBuildOrderedRows(top, _materialsLabels, _materialsMode, CancellationToken.None,
+            ordinarySale:OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data));
     }
 
     internal static List<MaterialsRow> MaterialsBuildOrderedRows(List<CostMaterialsPosition> top,
         Dictionary<long, string> labels, string mode, CancellationToken token, bool regroupPublished = false,
         int openingRows = 0, Action<MaterialsRow[]>? gridOpening = null, Predicate<MaterialsRow>? openingLeafFilter = null,
-        Predicate<CostMaterialsPosition>? openingNativeFilter = null)
+        Predicate<CostMaterialsPosition>? openingNativeFilter = null,Func<CostMaterialsPosition,OrdinarySaleEvidence?>? ordinarySale=null)
     {
         token.ThrowIfCancellationRequested();
         var rows = new List<MaterialsRow>();
@@ -1934,7 +1939,7 @@ public partial class EstimateView
             return header;
         }
         MaterialsRow SupplierPosition(CostMaterialsPosition p, MaterialsRow header) =>
-            MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header);
+            MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header,ordinarySale?.Invoke(p));
         MaterialsRow MergedHeader(List<CostMaterialsPosition> members, MaterialsRow? parent)
         {
             var group = MaterialsMergedHeader(members, labels, parent);
@@ -1942,10 +1947,10 @@ public partial class EstimateView
             return group;
         }
         MaterialsRow MergedPosition(CostMaterialsPosition p, MaterialsRow? group, bool member) =>
-            member && regroupPublished
+            member && regroupPublished && ordinarySale is null
                 ? new MaterialsRow { RegroupMember = true, Source = p, PositionId = p.Id, SystemId = p.SystemId,
                     SystemLabel = labels.GetValueOrDefault(p.SystemId, ""), Parent = group }
-                : MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group);
+                : MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group,ordinarySale?.Invoke(p));
         MaterialsRow? Parent(int index) => index < 0 ? null : rows[index];
         bool MatchesNative(CostMaterialsPosition p)
         {
@@ -2043,7 +2048,7 @@ public partial class EstimateView
             foreach (var p in top)
             {
                 token.ThrowIfCancellationRequested();
-                Add(MaterialsPositionRow(p, (number++).ToString(Ru), labels.GetValueOrDefault(p.SystemId)));
+                Add(MaterialsPositionRow(p, (number++).ToString(Ru), labels.GetValueOrDefault(p.SystemId),ordinarySale:ordinarySale?.Invoke(p)));
             }
             return Finish();
         }

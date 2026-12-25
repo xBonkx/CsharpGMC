@@ -175,7 +175,7 @@ public sealed class NativeWarmSummaryTests
         Assert.DoesNotContain("SqlLinkedFinancialGraph.Read(conn,tx",read);
         Assert.Contains("ReadIndependentCompanyQuantities(conn,tx,current,token:token)",read);
         Assert.Contains("AddressedPurchase.CaptureAll(conn,tx,retained,token)",read);
-        Assert.Contains("LinkedStageClientMoney.TryRead(conn,tx,retained,token)",read);
+        Assert.Contains("LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token)",read);
         var sql=File.ReadAllText(Path.Combine(core,"SqlLinkedFinancialGraph.cs"));
         Assert.Contains("WarmLinkedTermsSql+\"\\n\"+PositionGraphSql+\" WHERE p.id IN (\"",sql);
         var ui=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedDiscount.cs"));

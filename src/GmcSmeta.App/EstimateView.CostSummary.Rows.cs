@@ -28,7 +28,7 @@ public partial class EstimateView
         var workSell = SummaryMoneyDisplay.Unit(r.UWsell, r.UWsellDiff, isPrice: false,
             markMissing: kinds.Contains("nowsell") && r.NowSell);
         var qty = NumberText.QtyText(r.Qty);
-        return SetSummaryAmounts(new SummaryRow
+        var display=SetSummaryAmounts(new SummaryRow
         {
             Kind = "pos", IsOdd = odd, IsIndented = indented,
             SystemId = r.SystemId,
@@ -60,6 +60,14 @@ public partial class EstimateView
             WorkCostMark = workCost.Marked,
             WorkSellMark = workSell.Marked,
         }, r.MCost, r.MSell, r.WCost, r.WSell);
+        if(r.Ids.Count==1 && r.OrdinarySaleDisplay is {} ordinary)
+        {
+            // Raw row label only. Numeric group/contract/material margins above
+            // retain the established canonical calculation and 2.68 total.
+            display.MSellText=SumText(ordinary.Amount);
+            if(r.WSell==0m)display.TotalSellText=display.MSellText;
+        }
+        return display;
     }
 
     /// <summary>Шапка системы / поставщика: суммы группы и цены, вписываемые во все строки.</summary>

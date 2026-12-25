@@ -49,7 +49,7 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Изменилось поколение финансового снимка.");
             // Optional exact linked client display proof; an unsupported
             // graph must not revoke the existing writer.
-            if(original.Graph.HasOtherContract)
+            if(original.Graph.HasOtherContract || original.Identity.StageOf is not null)
                 original=original with {ClientStageMoney=LinkedStageClientMoney.TryRead(connection,transaction,original,token)};
             return new(cursor, original);
         }
@@ -209,16 +209,21 @@ public partial class EstimateView
                         ? financial.PreparedEstimateGroupPreview(basis.Original,document,ids,field,input) : null;
                     groupRates = command.Adapter is SqlFinancialGraphCommand ? graph?.Rates :
                         EstimateGroups.PreparedRates(ids, field, command.Intent.Changes);
-                    if(groupRates is not null && document is {MoneyFromStages:true} &&
-                        command.Adapter is SqlFinancialGraphCommand linked &&
-                        linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids) is {} client)
+                    if(command.Adapter is SqlFinancialGraphCommand {HasLinkedClientMoney:true} linked)
                     {
-                        linkedGroupMoney=client.Parent;
-                        if(field=="price")
+                        if(groupRates is not null && document is not null &&
+                            linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids) is {} client)
                         {
-                            var members=ids.ToHashSet();
-                            groupAmount=client.Parent.PositionsInOrder.Where(r=>members.Contains(r.Id)).Sum(r=>r.Amount);
+                            linkedGroupMoney=client.Parent;
+                            if(field=="price")
+                            {
+                                var members=ids.ToHashSet();
+                                groupAmount=client.Parent.PositionsInOrder.Where(r=>members.Contains(r.Id)).Sum(r=>r.Amount);
+                            }
                         }
+                        // The linked native model owns this amount. No second
+                        // standalone forecast can replace a refused exact proof.
+                        return command;
                     }
                     if (groupRates is null || !canProjectGroupMoney || document is null || field is not ("price" or "work_price")) return command;
                     var edits = command.Adapter is SqlFinancialGraphCommand ? graph?.Edits :

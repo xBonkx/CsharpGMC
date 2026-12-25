@@ -251,6 +251,13 @@ internal sealed class SqlSectionOrderOriginal
           AND (b.company_id=c.company_id OR (b.company_id IS NULL AND c.company_id IS NULL))
         """ + "\n" + OwnedIdentityTail + "\n" + RetainedLegalIndependentGraph;
 
+    // Only the explicit section-delete preservation may retain a direct DS
+    // with an enumerated stage group. All native owner, archive, structure and
+    // foreign act/link predicates remain identical to the independent reader.
+    internal static string RetainedSectionDeletionDopIdentitySql(bool unmapped) =>
+        (unmapped?RetainedUnmappedDopIdentitySql:RetainedDopIdentitySql).Replace(
+            "AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)","",StringComparison.Ordinal);
+
     internal static readonly string RetainedMainIdentitySql =
         "SELECT " + OwnedIdentityColumns + " " + RetainedLegalNumberedIdentityFrom + """
           AND c.kind=N'main' AND c.locked IN (0,1) AND c.stage_of IS NULL

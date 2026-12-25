@@ -96,7 +96,9 @@ public sealed class ScopedSectionDeletionTests
         Assert.Contains("""var dependentGuard=sectionDelete?"":""",creation); // creation/copy still require absence
         Assert.Contains("d.stage_of=@id OR ",creation);
         Assert.Contains("d.base_contract_id=@id",creation);
-        Assert.Contains("WHERE stage_of=@id OR base_contract_id=@id ORDER BY id",creation);
+        Assert.Contains("WHERE stage_of=@id OR base_contract_id=@id",creation);
+        Assert.Contains("OR stage_of IN (SELECT d.id FROM dbo.contracts d",creation);
+        Assert.Contains("d.base_contract_id=@id AND d.kind=N'dop' AND d.stage_of IS NULL",creation);
         Assert.Contains("current.DeletionDependents.SequenceEqual(expected.DeletionDependents)",creation);
         Assert.Contains("snapshotIdentity is not null && owner!=snapshotIdentity",creation);
     }
@@ -107,14 +109,14 @@ public sealed class ScopedSectionDeletionTests
     private static object?[] Stage(bool locked=false)=>[51L,8L,"kp",80L,90L,null,42L,0,locked,"","",null];
     private static object?[] Dop(bool locked=false)=>[61L,8L,"dop",80L,90L,42L,null,false,locked,"","legal","ДС №61"];
 
-    private static SqlSectionCreateCommand.DeletionDependent NativeDependent(object?[] row,SqlSectionIdentity owner)
+    private static SqlSectionCreateCommand.DeletionDependent NativeDependent(object?[] row,SqlSectionIdentity owner,bool allowNestedStage=false)
     {
         using var table=new DataTable();
         for(int i=0;i<row.Length;i++) table.Columns.Add("c"+i,typeof(object));
         table.Rows.Add(row.Select(v=>v??DBNull.Value).ToArray());
         using var reader=table.CreateDataReader();
         Assert.True(reader.Read());
-        return SqlSectionCreateCommand.ReadDeletionDependent(reader,owner);
+        return SqlSectionCreateCommand.ReadDeletionDependent(reader,owner,allowNestedStage);
     }
 
     [Fact]
@@ -173,6 +175,37 @@ public sealed class ScopedSectionDeletionTests
         Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,LegalMain));
         native=Dop();native[7]=true;
         Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,LegalMain));
+    }
+
+    [Fact]
+    public void NestedStageMustBelongToAnEnumeratedDirectDopAndEachRestToItsOwnGroup()
+    {
+        var owner=LegalMain;
+        var dop=NativeDependent(Dop(locked:true),owner);
+        var native=Stage(locked:true);native[6]=dop.Id;
+        Assert.Throws<SqlWriteDependencyException>(()=>NativeDependent(native,owner));
+        var nested=NativeDependent(native,owner,allowNestedStage:true);
+        Assert.Equal(new SqlSectionCreateCommand.DeletionDependent(51,true,true,StageParentId:61),nested);
+        SqlSectionCreateCommand.RequireDeletionDependents(owner,[nested,dop]);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionCreateCommand.RequireDeletionDependents(owner,[nested]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionCreateCommand.RequireDeletionDependents(owner,[nested,dop with {Stage=true}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionCreateCommand.RequireDeletionDependents(owner,[nested with {StageParentId=51},dop]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionCreateCommand.RequireDeletionDependents(owner,[nested,nested,dop]));
+        var rest=nested with {Id=52,Locked=false,ComputedRest=true};
+        var parentRest=rest with {Id=53,StageParentId=null};
+        SqlSectionCreateCommand.RequireDeletionDependents(owner,[nested,dop,rest,parentRest]);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionCreateCommand.RequireDeletionDependents(owner,[dop,rest,rest with {Id=54}]));
+        var basis=Basis([S(7,null,3)]) with {Identity=owner,DeletionDependents=[dop,nested]};
+        Assert.False(SqlSectionCreateCommand.SameSections(basis,basis with {DeletionDependents=[dop,nested with {StageParentId=62}]}));
+        Assert.Equal(new[]{7L},Command.SectionDeletionClosure(basis,7));
+        foreach(bool unmapped in new[]{false,true})
+        {
+            var independent=unmapped?SqlSectionOrderOriginal.RetainedUnmappedDopIdentitySql:SqlSectionOrderOriginal.RetainedDopIdentitySql;
+            const string absence="AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)";
+            var retained=SqlSectionOrderOriginal.RetainedSectionDeletionDopIdentitySql(unmapped);
+            Assert.Contains(absence,independent);
+            Assert.Equal(independent.Replace(absence,"",StringComparison.Ordinal),retained);
+        }
     }
 
     private static SqlLinkedFinancialGraph.Snapshot RetainedGraph()
@@ -245,6 +278,33 @@ public sealed class ScopedSectionDeletionTests
         Assert.NotNull(Command.ProjectSectionDeletionGraph(new(42,empty),42,new HashSet<long>{7},new HashSet<long>()));
         empty[new(SqlWriteEntity.System,90,"stage_sys_src")]=SqlWriteValue.From(7L);
         Assert.Null(Command.ProjectSectionDeletionGraph(new(42,empty),42,new HashSet<long>{7},new HashSet<long>()));
+    }
+
+    [Theory]
+    [InlineData("ok",true)]
+    [InlineData("stage-parent",false)]
+    [InlineData("stage-lock",false)]
+    [InlineData("foreign-system",false)]
+    [InlineData("foreign-position",false)]
+    [InlineData("wrong-system",false)]
+    [InlineData("foreign-act",false)]
+    [InlineData("unknown-stage",false)]
+    public void RetainedDopAndOwnStageRequireExactNativeOwnersLinksAndSignedAct(string drift,bool valid)
+    {
+        var cells=RetainedGraph().Cells.ToDictionary();
+        void Set(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=SqlWriteValue.From(value);
+        Set(SqlWriteEntity.Contract,42,"kind","dop");Set(SqlWriteEntity.Contract,42,"stage_of",null);Set(SqlWriteEntity.Contract,42,"stage_rest",false);
+        Set(SqlWriteEntity.Contract,51,"kind","kp");Set(SqlWriteEntity.Contract,51,"stage_of",42L);Set(SqlWriteEntity.Contract,51,"stage_rest",false);
+        if(drift=="stage-parent")Set(SqlWriteEntity.Contract,51,"stage_of",99L);
+        if(drift=="stage-lock")Set(SqlWriteEntity.Contract,51,"locked",false);
+        if(drift=="foreign-system")Set(SqlWriteEntity.System,90,"stage_sys_src",99L);
+        if(drift=="foreign-position")Set(SqlWriteEntity.Position,200,"stage_src",999L);
+        if(drift=="wrong-system")Set(SqlWriteEntity.Position,200,"stage_src",100L);
+        if(drift=="foreign-act")Set(SqlWriteEntity.Act,801,"contract_id",42L);
+        if(drift=="unknown-stage")Set(SqlWriteEntity.Contract,98,"object_id",8L);
+        var dop=new SqlSectionCreateCommand.DeletionDependent(42,false,false);
+        var nested=new SqlSectionCreateCommand.DeletionDependent(51,true,true,StageParentId:42);
+        Assert.Equal(valid,Command.MatchesRetainedDopGraph(new(42,cells),LegalMain with {ContractId=99},dop,[nested]));
     }
 
     [Theory]

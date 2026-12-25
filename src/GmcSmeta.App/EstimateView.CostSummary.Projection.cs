@@ -345,7 +345,15 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         var data = input.Data;
         var markKinds = input.MarkKinds;
-        var cacheTemplates = input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
+        var ordinarySale=OrdinarySalePublication<CostSummaryRow>.OpeningAccessor(data);
+        SummaryRec DisplayRec(CostSummaryRow row)
+        {
+            var record=ToRec(row);
+            record.OrdinarySaleDisplay=ordinarySale?.Invoke(row);
+            return record;
+        }
+        // Never reuse previously cached canonical presentation templates for a raw frame.
+        var cacheTemplates = ordinarySale is null && input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
         var retained = cacheTemplates && firstRows is null && input.CachedKpMembership?.Matches(input) == true
             ? input.CachedKpMembership : null;
         // Each grouping branch consumes the matches exactly once. Count while grouping:
@@ -415,7 +423,7 @@ public partial class EstimateView
         {
             // «Одинаковые вместе»: одна строка на (наименование + ед.), суммы количеств
             var merged = CostViewGroups.FoldInFirstSeenOrder(rows,
-                static r => MaterialsMerge.IdentityKey(r.Name, r.Unit), static (_, r) => ToRec(r), MergeInto, token);
+                static r => MaterialsMerge.IdentityKey(r.Name, r.Unit), (_, r) => DisplayRec(r), MergeInto, token);
             var list = SortRecs(merged, input.Sort);
             foreach (var item in list)
             {
@@ -446,7 +454,7 @@ public partial class EstimateView
                     if (group is null) continue;
                     if (!collapsed)
                     {
-                        var expanded = group.Expand(member => SummaryRowFromRec(ToRec(member), markKinds, odd: false, indented: true), token);
+                        var expanded = group.Expand(member => SummaryRowFromRec(DisplayRec(member), markKinds, odd: false, indented: true), token);
                         if (!ReferenceEquals(expanded, group))
                         {
                             (kpGroups ??= new Dictionary<long, SummaryKpGroupProjection>(retained.Groups))[id] = expanded;
@@ -466,7 +474,7 @@ public partial class EstimateView
                         var records = SortRecs((cacheTemplates ? memberArray : members).Select(member =>
                         {
                             token.ThrowIfCancellationRequested();
-                            return ToRec(member);
+                            return DisplayRec(member);
                         }), input.Sort);
                         var groupAmounts = AccumulateSummaryGroup(records);
                         var templates = kpGroups is not null ? new List<SummaryRow>() : null;
@@ -510,7 +518,7 @@ public partial class EstimateView
         {
             // группы: по системам или по поставщикам; свёрнутая группа тоже редактируется
             var groups = SummaryProjectionGroups.InViewOrder<SummaryRec>(rows, data.Systems, input.Labels,
-                input.Mode == "sup", ToRec, token);
+                input.Mode == "sup", DisplayRec, token);
             foreach (var (title, sysId, supplierKey, items) in groups)
             {
                 token.ThrowIfCancellationRequested();

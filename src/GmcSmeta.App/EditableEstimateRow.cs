@@ -61,9 +61,12 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     private string? _displayNum;
     private int? _displayIndentLevel;
 
-    public EditableEstimateRow(EstimateRow row)
+    private OrdinarySaleEvidence? _ordinarySaleDisplay;
+    public EditableEstimateRow(EstimateRow row) : this(row,null) { }
+    internal EditableEstimateRow(EstimateRow row,OrdinarySaleEvidence? ordinarySale)
     {
         Source = row;
+        _ordinarySaleDisplay=ordinarySale;
         _name = row.Name;
         _unit = row.Unit;
         _qty = row.IsSystem ? "" : EstimateVisualPolicy.Quantity(row.Qty);
@@ -77,11 +80,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // Reuse an unchanged authoritative row without retaining optimistic text
     // from a cancelled, rejected or no-op edit. Source equality includes all
     // structural fields, amounts and area metadata.
-    internal bool TryReuseAuthoritative(EstimateRow row)
+    internal bool TryReuseAuthoritative(EstimateRow row,OrdinarySaleEvidence? ordinarySale=null)
     {
         if (IsVirtual || IsAmountPending || Source != row || !Source.SameNativeSaleInputs(row)) return false;
         // Reuse the visual container, not the previous authoritative snapshot.
+        var hadOrdinary=_ordinarySaleDisplay is not null;
         Source=row;
+        _ordinarySaleDisplay=ordinarySale;
         ClearPricePreview();
         ClearColorPreview();
         Name = row.Name;
@@ -97,6 +102,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         var workBeforeReset = DisplayWorkAmount;
         var amountBeforeReset = DisplayAmount;
         _dirtyText = DirtyText.None;
+        if(hadOrdinary || ordinarySale is not null)OnPropertyChanged(nameof(DisplayAmountText));
         if (DisplayAmount != amountBeforeReset)
         {
             OnPropertyChanged(nameof(DisplayAmount));
@@ -516,7 +522,10 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     public string DisplayAmountText => IsSub ? "" : _editAmountPending ? "…" :
         _editSectionAmount is decimal projected ? N2(projected) : IsAmountPending ? "…" :
-        N2(IsGroup || IsSystem ? Source.Amount : OptimisticAmount());
+        N2(IsGroup || IsSystem ? Source.Amount : _ordinarySaleDisplay is {} ordinary &&
+            !IsVirtual && _sharedPrice is null && (_dirtyText & (DirtyText.Qty|DirtyText.Price))==0 &&
+            _pricePreview?.Current is null && _numericPreviews?.GetValueOrDefault("qty")?.Current is null
+                ? ordinary.Amount : OptimisticAmount());
 
     // Python: money(p.work_price) if p.work_price else "—" (СМР «по поз.»); subs stay empty.
     public bool HasNoWorkPrice => !IsSystem && !IsSub &&

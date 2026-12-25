@@ -536,7 +536,7 @@ public partial class EstimateView
                     paintedMoney = true;
                     PublishCellMoneyTotals(groupMoney.Document, preserveEditor: true);
                 }
-                else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:true} && SourceCurrent())
+                else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:false} && SourceCurrent())
                 {
                     paintedMoney=true;
                     PublishCellMoneyTotals(linked,preserveEditor:true);

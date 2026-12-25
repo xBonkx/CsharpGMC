@@ -43,6 +43,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly SqlSectionOrderOriginal? excelReplacementSections;
     private readonly ExcelReplacementFamily? excelReplacementFamily;
     private readonly IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies;
+    private readonly SummaryGroupDraftWitness? summaryGroupDraft;
     private bool SummaryGroupKindChange => IsSummaryGroupText && this.field=="name" && selected.Any(id=>
         EstimateStatistics.IsWorkName(before[id].Name.Value as string??"")!=EstimateStatistics.IsWorkName(after[id].Name.Value as string??""));
 
@@ -53,7 +54,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         SqlSectionOrderOriginal? excelReplacementSections = null, ExcelReplacementFamily? excelReplacementFamily = null,
         LinkedQuantitySeries? linkedQuantity = null, (string Name, string Unit)? summaryGroupKey = null,
         bool summaryGroupText = false,ExcelReplacementTerms? excelReplacementTerms=null,
-        IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null)
+        IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null)
     {
         this.linkedQuantity=linkedQuantity;
         this.original = original; this.field = field; this.selected = selected;
@@ -64,6 +65,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         this.excelReplacementFamily = excelReplacementFamily;
         this.excelReplacementTerms = excelReplacementTerms;
         this.summaryGroupFamilies = summaryGroupFamilies;
+        this.summaryGroupDraft=summaryGroupDraft;
         IsCostTabRootText = costTabRootText;
         selectedIds = selected.ToHashSet();
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
@@ -79,6 +81,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             dependencies = dependencies.Concat(selected.Select(id => summaryGroupFamilies is {} families && families.TryGetValue(id,out var familyProof)
                 ? new SqlWriteExpectation(Target(id,"summary_identity_family"),SqlWriteValue.From(familyProof.Digest))
                 : new SqlWriteExpectation(Target(id, "summary_identity_leaf"), SqlWriteValue.From(true))));
+        if(summaryGroupDraft is {} draft)
+            dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,original.Owner.ContractId,"summary_identity_draft_acts"),SqlWriteValue.From(draft.Digest)));
         if (IsCostTabRootText && !IsCostTabFamilyText)
             dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
         if (RequiresCompanyCostTabLeaf)
@@ -261,7 +265,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
         ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null,
-        (string Name, string Unit)? summaryGroupKey = null,IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null)
+        (string Name, string Unit)? summaryGroupKey = null,IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null,SummaryGroupDraftWitness? summaryGroupDraft=null)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -332,7 +336,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         }
         return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText,
             excelReplacementFamily: family,linkedQuantity:linkedQuantity,summaryGroupKey:summaryGroupKey,
-            summaryGroupText:summaryGroupKey is not null,summaryGroupFamilies:summaryGroupFamilies)
+            summaryGroupText:summaryGroupKey is not null,summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 
@@ -346,7 +350,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
             excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText,
-            excelReplacementTerms:excelReplacementTerms?.Reverse(),summaryGroupFamilies:summaryGroupFamilies);
+            excelReplacementTerms:excelReplacementTerms?.Reverse(),summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft);
     }
 
     private void Require(SqlWriteIntent intent)
@@ -372,6 +376,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             SqlPlainPositionRead.FieldScope(Target(id, "formulas"), SqlWriteLockMode.Exclusive)) : [];
         return new(original.Owner.IdentityScopes(exclusiveContract: excelQuantity is not null || IsExcelReplacement).Concat(fields)
             .Concat(linkedQuantity?.Scopes(selected[0]) ?? [])
+            .Concat(summaryGroupDraft?.Acts.SelectMany(act=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
+                .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Act,act,role),SqlWriteLockMode.Shared)))??[])
             .Concat(IsExcelReplacement ? ExcelReplacementCatalogScopes() : []).Concat(ExcelReplacementLegalScopes()).Concat(membership).Concat(formulaLocks).Concat(
             before.Keys.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
                 .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, id, role),

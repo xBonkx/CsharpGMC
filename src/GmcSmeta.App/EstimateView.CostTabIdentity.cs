@@ -301,8 +301,16 @@ public partial class EstimateView
         var inputs=new List<SqlEstimateIdentityCommand.IndependentRootInput>(burst.Accepted.Count);
         foreach(var item in burst.Accepted)
         {
+            // The common prefix is source-bound, not destination-bound. A
+            // cross-tab pair retains its actual admitted original for each slot.
+            var input=burst.CrossNoteSeries is {} cross
+                ? ReferenceEquals(cross.Origin.Identity,source) && burst.Accepted.Count==2
+                    ? ReferenceEquals(cross.Origin.First,item) ? cross.Origin.Native :
+                        ReferenceEquals(cross.Target.Command,item.Command) ? cross.Target : null
+                    : null
+                : IndependentRootInput(source,mode,item.Command,item.Id,item.Field);
             if(!ScopedQueueIntentCurrent(item.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
-                !PendingOrConfirmedPrice(item) || IndependentRootInput(source,mode,item.Command,item.Id,item.Field) is not {} input )return null;
+                !PendingOrConfirmedPrice(item) || input is null || !ReferenceEquals(input.Command,item.Command) || input.Position!=item.Id)return null;
             if(item.Completion.IsCompleted || confirmed || inputs.Count<(burst.SupersededOwnRead?.Count??0))
             {
                 if(!OwnCellReceipt(burst,item) || !input.Confirmed(item.Completion.Result.ScopedResult,_scopedSession))return null;
@@ -501,6 +509,8 @@ public partial class EstimateView
         var ids = groupMembers ?? [id];
         var recovery = _cellRecovery.Begin(ids, field, input, name);
         var groupUnit = groupMembers is not null && row is SummaryRow group ? group.Unit : null;
+        var relatedGraph=groupMembers is not null && FinancialBasisCurrent(_scopedEstimateFinancial,cursor) &&
+            _scopedEstimateFinancial is {} graph && graph.Original.Identity==original.Owner ? graph.Original.Graph:null;
         var preparing = false;
         Action<PendingCellOutcome>? preview = null;
         bool Current() => !_detached && IsLoaded && IsVisible && IsEnabled &&
@@ -519,8 +529,8 @@ public partial class EstimateView
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
             var prepared = groupMembers is not null
-                ? groupData is not null && cursor is not null && SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(original,groupData,ids,field,input)
-                    ? await SqlEstimateIdentityCommand.PrepareSummaryGroupTextAsync(connection,original,groupData,ids,name,groupUnit??"",field,input,cursor,session)
+                ? groupData is not null && cursor is not null && SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(original,groupData,ids,field,input,relatedGraph)
+                    ? await SqlEstimateIdentityCommand.PrepareSummaryGroupTextAsync(connection,original,groupData,ids,name,groupUnit??"",field,input,cursor,session,relatedGraph)
                     : await Task.Run(() =>
                     {
                         var command = SqlEstimateIdentityCommand.CreateSummaryGroupText(original,

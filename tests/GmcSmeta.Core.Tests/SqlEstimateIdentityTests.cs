@@ -912,6 +912,30 @@ public sealed class SqlEstimateIdentityTests
     }
 
     [Fact]
+    public void SummaryGroupDraftActProofKeepsOnlyExactUnsignedOwnNativeEdges()
+    {
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        void Put(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=V(value);
+        Put(SqlWriteEntity.ActLine,41,"position_id",1L);Put(SqlWriteEntity.ActLine,41,"act_id",51L);
+        Put(SqlWriteEntity.ActLine,41,"qty",2d);Put(SqlWriteEntity.ActLine,41,"price",7d);Put(SqlWriteEntity.ActLine,41,"work_price",null);
+        Put(SqlWriteEntity.Act,51,"contract_id",12L);Put(SqlWriteEntity.Act,51,"signed",false);
+        var line=new SqlEstimateIdentityCommand.SummaryGroupDraftLine(41,1,51,V(2d),V(7d),V(null));
+        Assert.True(SqlEstimateIdentityCommand.MatchesSummaryGroupDraftGraph(new(12,cells),new HashSet<long>{1,2},[line]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupDraftGraph(new(12,cells),new HashSet<long>{1,2},[]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupDraftGraph(new(12,cells),new HashSet<long>{1,2},[line with {Qty=V(3d)}]));
+        Put(SqlWriteEntity.Act,51,"signed",true);
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupDraftGraph(new(12,cells),new HashSet<long>{1,2},[line]));
+        Put(SqlWriteEntity.Act,51,"signed",false);Put(SqlWriteEntity.Act,51,"contract_id",91L);
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupDraftGraph(new(12,cells),new HashSet<long>{1,2},[line]));
+        using var probe=new Microsoft.Data.SqlClient.SqlCommand();
+        SqlEstimateIdentityCommand.BindCostTabLeafReferenceProbe(probe,[1,2],true,12);
+        Assert.Contains("a.contract_id=@draftOwner AND a.signed=0",probe.CommandText);
+        Assert.Contains("l.qty_formula",probe.CommandText);
+        Assert.Contains("dbo.procurement WITH(HOLDLOCK)",probe.CommandText);
+        Assert.Contains("stage_src IN (@id0,@id1)",probe.CommandText);
+    }
+
+    [Fact]
     public void SummaryGroupTextUsesSharedTypedWriterAndExactEditorRecoveryBeforeQueueAdmission()
     {
         var ui=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
@@ -943,7 +967,7 @@ public sealed class SqlEstimateIdentityTests
         Assert.Contains("retainedRootFact:family.RetainedRootFact)!=family.Digest",family);
         Assert.Contains("SqlServerCostSummary.PreviewCell(data,selected,\"name\"",family);
         var identity=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs");
-        Assert.Contains("summaryGroupFamilies:summaryGroupFamilies);",identity);
+        Assert.Contains("summaryGroupFamilies:summaryGroupFamilies,summaryGroupDraft:summaryGroupDraft);",identity);
         Assert.Contains("RequireCostTabLeafReferences(conn, tx, writing, token)",sql);
         Assert.Contains("parent_id IN ({ids})",sql);
         Assert.Contains("stage_src IN ({ids})",sql);

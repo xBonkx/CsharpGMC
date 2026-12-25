@@ -209,22 +209,19 @@ internal static class SqlRuntimeObjectCreateUpgrade
     }
 
     // Shared proof for a metadata-only Snapshot or the existing explicit migration transaction.
-    internal static bool HasExactInstallation(SqlConnection conn, SqlTransaction tx, string deployment, Guid epoch)
+    internal static bool HasExactInstallation(SqlConnection conn, SqlTransaction tx, string deployment, Guid epoch,int? contractVersion=null)
     {
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var registry = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(cmd);
-        cmd.CommandText = """
-            SELECT CASE WHEN EXISTS(
-                SELECT 1 FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id
-                WHERE r.id=1 AND r.contract_version=1 AND p.protocol_version=2 AND p.epoch=@epoch AND r.epoch=p.epoch
-                  AND DATALENGTH(r.deployment_id)=DATALENGTH(@deployment)
-                  AND CONVERT(varbinary(64),r.deployment_id)=CONVERT(varbinary(64),@deployment)
-                  AND CONVERT(varbinary(256),r.database_name)=CONVERT(varbinary(256),DB_NAME())
-                  AND CONVERT(varbinary(512),r.server_name)=CONVERT(varbinary(512),@@SERVERNAME))
-            """ + " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") AND (" +
-            SqlWriteProtocolSchema.ActiveTrackingPredicate + ") AND (" +
-            SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate + ") AND (" + registry +
-            ") THEN 1 ELSE 0 END;";
+        // Administrative tools inspect either exact supported installation;
+        // a running client always has a single immutable selected generation.
+        var identity=contractVersion is int version?SqlRuntimeSecurity.IdentityPredicateFor(version):
+            "("+SqlRuntimeSecurity.IdentityPredicate+") OR ("+SqlRuntimeSecurity.GuidIdentityPredicate+")";
+        cmd.CommandText="SELECT CASE WHEN ("+identity.Replace("@nonce","@deployment",StringComparison.Ordinal)+") AND ("+
+            SqlRuntimeSecurity.ActiveDeploymentPredicate+") AND EXISTS(SELECT 1 FROM dbo.gmc_write_protocol "+
+            "WHERE id=1 AND protocol_version=2 AND epoch=@epoch) AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+") AND ("+
+            SqlWriteProtocolSchema.ActiveTrackingPredicate+") AND ("+SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate+") AND ("+
+            registry+") THEN 1 ELSE 0 END;";
         cmd.Parameters.Add("@deployment", SqlDbType.NVarChar, 32).Value = deployment;
         cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
         return Equals(cmd.ExecuteScalar(), 1);

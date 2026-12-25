@@ -275,12 +275,26 @@ public sealed class SharedNativeSaleReadbackTests
         if(rule.Effective)
         {
             Assert.Null(kpProof);Assert.Null(materialProof);Assert.Null(summaryProof);
+            Assert.Null(OrdinarySalePublication<EstimateRow>.OpeningAccessor(doc));
+            Assert.Equal(EstimateVisualPolicy.AmountText(2.68m),new EditableEstimateRow(kp).DisplayAmountText);
             return;
         }
         OrdinarySalePublication<EstimateRow>.RetainOpening(kpProof!);
         OrdinarySalePublication<CostMaterialsPosition>.RetainOpening(materialProof!);
         OrdinarySalePublication<CostSummaryRow>.RetainOpening(summaryProof!);
         var expected=Money.FromDouble(cents);
+        var access=OrdinarySalePublication<EstimateRow>.OpeningAccessor(doc)!;
+        Assert.Null(OrdinarySalePublication<EstimateRow>.OpeningAccessor(doc with{}));
+        Assert.Null(access(kp with{}));
+        Assert.Equal(expected,OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(md)!(material)!.Amount);
+        Assert.Equal(expected,OrdinarySalePublication<CostSummaryRow>.OpeningAccessor(sd)!(summary)!.Amount);
+        var opening=new EstimateRowViewIndex.OpeningPrefix(doc.Rows,[new(kp,false,0)],false,access);
+        var display=Assert.Single(EstimateRowViewIndex.PrepareUnpublished(doc.Rows,false,default,opening,access));
+        Assert.Equal(EstimateVisualPolicy.AmountText(expected),display.DisplayAmountText);
+        Assert.Equal(kp.DisplayAmount,display.DisplayAmount);
+        var next=Position(1d,price);
+        Assert.True(display.TryReuseAuthoritative(next));
+        Assert.Equal(EstimateVisualPolicy.AmountText(2.68m),display.DisplayAmountText);
         Assert.Equal(expected,OrdinarySalePublication<EstimateRow>.OpeningFor(doc,cursor,kp)!.Amount);
         Assert.Equal(expected,OrdinarySalePublication<CostMaterialsPosition>.OpeningFor(md,cursor,material)!.Amount);
         Assert.Equal(expected,OrdinarySalePublication<CostSummaryRow>.OpeningFor(sd,cursor,summary)!.Amount);
@@ -328,4 +342,21 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.Contains("openingSales?.Bind(transaction,contractId,data,token)",summary);
     }
 
+    [Fact]
+    public void ActualFirstFrameRowFormattersUseIdenticalSealedDisplayProofWithoutChangingContractTotals()
+    {
+        var kp=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var row=AppResourceSource.ReadSource("EditableEstimateRow.cs");
+        var materials=AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var materialLabel=AppResourceSource.ReadSource("EstimateView.Materials.PricePreview.cs");
+        var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
+        var summaryLabel=AppResourceSource.ReadSource("EstimateView.CostSummary.Rows.cs");
+        Assert.Contains("OpeningAccessor(initial)",kp);Assert.Contains("offered = new(initial.Rows, prefix, prepareInitialArea,ordinarySale)",kp);
+        Assert.Contains("? ordinary.Amount : OptimisticAmount()",row);
+        Assert.Contains("OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data)",materials);
+        Assert.Contains("MatMoney(ordinary.Amount)",materialLabel);
+        Assert.Contains("OrdinarySalePublication<CostSummaryRow>.OpeningAccessor(data)",summary);
+        Assert.Contains("display.MSellText=SumText(ordinary.Amount)",summaryLabel);
+        Assert.Contains("r.MCost, r.MSell, r.WCost, r.WSell",summaryLabel);
+    }
 }

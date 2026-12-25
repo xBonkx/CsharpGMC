@@ -31,6 +31,8 @@ public sealed class LinkedStageClientMoneyTests
             Put(SqlWriteEntity.Position,p,"stage_src",id==1?null:21L);Put(SqlWriteEntity.Position,p,"out_of_kp",false);
             Put(SqlWriteEntity.Position,p,"qty",id==1?4d:2d);Put(SqlWriteEntity.Position,p,"price",25.125d);
             Put(SqlWriteEntity.Position,p,"work_price",3d);
+            Put(SqlWriteEntity.Position,p,"name","Материал");Put(SqlWriteEntity.Position,p,"unit","шт");
+            Put(SqlWriteEntity.Position,p,"formulas",null);Put(SqlWriteEntity.Position,p,"purchase_price",null);
         }
         var original=new SqlLinkedFinancialGraph.Snapshot(1,cells);
         var terms=new Dictionary<long,(SqlWriteValue Vat,SqlWriteValue Discount)> {
@@ -49,6 +51,43 @@ public sealed class LinkedStageClientMoneyTests
         Assert.Equal(120.5m,frame.After[1].Totals.Materials);
         Assert.Equal(60.25m,frame.After[2].Totals.Materials);
         Assert.Equal(top,frame.After[2].VatTop);
+        // Exercise the real typed price command and its complete mounted
+        // owner projection, not only the pure family arithmetic. A nonfixed
+        // family has MoneyFromStages=false in the actual SQL reader.
+        foreach(int id in new[]{1,2})
+        {
+            var ownerGraph=id==1?original:new SqlLinkedFinancialGraph.Snapshot(2,cells.Where(x=>x.Key.Entity switch
+            {
+                SqlWriteEntity.Contract=>x.Key.Id==2,SqlWriteEntity.System=>x.Key.Id==12,
+                SqlWriteEntity.Position=>x.Key.Id==22,_=>true
+            }).ToDictionary());
+            var ownModel=id==1?model:Assert.IsType<LinkedStageClientMoney>(LinkedStageClientMoney.FromNative(ownerGraph,
+                new Dictionary<long,(SqlWriteValue Vat,SqlWriteValue Discount)>{[2]=terms[2]},new Dictionary<long,long?>{[22]=1}));
+            var own=Assert.IsType<LinkedStageClientMoney.Frame>(ownModel.Project(ownerGraph,ownerGraph,default)).Before[id];
+            var owner=new SqlSectionIdentity(id,7,Guid.NewGuid(),form,"kp",null,null,null,"",null,null,null,false,true, id==1?null:1L);
+            var basis=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),owner,ownerGraph){EstimateCells=true,ClientStageMoney=ownModel};
+            var sy=id+10;var position=id+20;var qty=id==1?4d:2d;
+            var row=new EstimateRow(RowKind.Position,1,1,position,false,"1","Материал","шт",(decimal)qty,25.125m,
+                Money.Amount((decimal)qty,25.125m),null,false,""){SystemId=sy,WorkPrice=3m};
+            row.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(qty,25.125d,null));
+            row.CaptureNativeWorkBits(BitConverter.DoubleToInt64Bits(3d));
+            var section=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0m,0m,own.Totals.Materials,null,false,""){SystemId=sy};
+            var document=new EstimateDocument(id,"КП","КП","Объект","",form,own.Totals.VatRate,top,false,"",1,1,[section,row],[row],own.Totals)
+            {
+                SmrMode=mode,SmrPercent=10m,RoundRows=round,RowRounding=TagRules.ParseRoundRows(own.Rules!.Value.Raw),
+                FormRuleEvidence=own.Rules,NativeVatRate=own.Vat,NativeDiscountRate=own.Discount,
+                NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[position]=(sy,null,1,id==1?null:21L,false)}
+            };
+            document=EstimateDeletePreview.Calculate(document,document.Rows,round);
+            var command=SqlFinancialGraphCommand.CreateCells(basis,"price",new Dictionary<long,string>{[position]="30.125"},Guid.NewGuid(),Guid.NewGuid());
+            Assert.True(command.HasLinkedClientMoney);
+            var preview=Assert.IsType<SqlFinancialGraphCommand.LinkedClientPreview>(command.PreviewLinkedClientMoney(document,default,selected:[position]));
+            Assert.Equal(own.Totals.DiscountPercent,preview.Parent.Totals.DiscountPercent);
+            Assert.Equal(own.Totals.VatRate,preview.Parent.Totals.VatRate);
+            Assert.Equal(preview.Owners.After[id].Totals,preview.Parent.Totals);
+            Assert.Equal(id==1?2:1,preview.Owners.After.Count);
+            Assert.Null(command.PreviewLinkedClientMoney(document with {MoneyFromStages=true},default,selected:[position]));
+        }
         Assert.Null(model.Project(after,projected,default)); // exact original reference
         Assert.Null(LinkedStageClientMoney.FromNative(original,terms,new Dictionary<long,long?>{[21]=1}));
         next[new(SqlWriteEntity.Contract,2,"locked")]=SqlWriteValue.From(true);
@@ -68,9 +107,18 @@ public sealed class LinkedStageClientMoneyTests
         Assert.Contains("model.MatchesOrder(row.Id,coordinate.Order)",common);
         var kp=File.ReadAllText(Path.Combine(app,"EstimateView.FinancialGraph.cs"));
         Assert.Contains("linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids)",kp);
+        Assert.Contains("SqlFinancialGraphCommand {HasLinkedClientMoney:true} linked",kp);
+        Assert.Contains("original.Graph.HasOtherContract || original.Identity.StageOf is not null",kp);
+        Assert.DoesNotContain("document is {MoneyFromStages:true}",kp);
+        var reader=File.ReadAllText(Path.Combine(db,"..","Domain","Estimate.cs"));
+        Assert.Contains("st.stage_sum IS NOT NULL AND ISNULL(st.stage_rest,0)=0",reader);
+        Assert.Contains("if(source.MoneyFromStages || source.Locked",common);
+        Assert.Contains("original.Graph.HasCompleteNativeSnapshot && !ownTerminal",common);
         var shared=File.ReadAllText(Path.Combine(db,"SqlServerCostSummary.ContractPreview.cs"));
         Assert.Contains("linked.PreviewLinkedClientMoney(estimate,token,materials:materials,summary:summary)",shared);
         Assert.Contains("ReferenceEquals(operation,rootWriter.Intent.Changes)",shared);
+        Assert.Contains("if(rootWriter?.Adapter is SqlFinancialGraphCommand {HasLinkedClientMoney:true} linked)",shared);
+        Assert.Contains("if(estimate.MoneyFromStages)return null;",shared);
         var materials=File.ReadAllText(Path.Combine(app,"EstimateView.Materials.PricePreview.cs"));
         Assert.Contains("Inputs = changes, NativeWriter=linked is not null?writer:null",materials);
         var summary=File.ReadAllText(Path.Combine(app,"EstimateView.CostSummary.Aggregates.cs"));

@@ -50,7 +50,8 @@ public partial class EstimateView
             _scalarMoney = _scalarSlots.Count == 1 ? money : combined;
             return token;
         }
-        public string PendingAmountText => AggregateMoney?.AmountText ?? VisibleMoney?.AmountText ?? AmountText;
+        public string PendingAmountText => AggregateMoney?.AmountText ?? VisibleMoney?.AmountText ??
+            (OrdinarySaleDisplay is {} ordinary && !IsGroup && !IsSystemHeader && !IsSub ? MatMoney(ordinary.Amount) : AmountText);
         public string PendingPurchaseAmount => AggregateMoney?.CostSumText ?? VisibleMoney?.CostSumText ?? CostSumText;
         public string PendingMarginText => AggregateMoney?.MarginText ?? VisibleMoney?.MarginText ?? MarginText;
         public bool PendingMarginNegative => AggregateMoney?.MarginNegative ?? VisibleMoney?.MarginNegative ?? MarginNegative;

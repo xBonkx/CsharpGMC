@@ -406,15 +406,16 @@ public static partial class SqlServerCostSummary
         SqlEstimateIdentityCommand.ConfirmedTextNumberProjection? detachedTextOwner=null)
     {
         if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId || estimate.Locked) return null;
-        if(estimate.MoneyFromStages)
+        if(rootWriter?.Adapter is SqlFinancialGraphCommand {HasLinkedClientMoney:true} linked)
         {
             if(fifo is not null || detachedTextOwner is not null ||
-                rootWriter?.Adapter is not SqlFinancialGraphCommand linked || !ReferenceEquals(rootWriter.Intent,linked.Intent) ||
+                !ReferenceEquals(rootWriter.Intent,linked.Intent) ||
                 operations.Take(2).ToArray() is not [var operation] || !ReferenceEquals(operation,rootWriter.Intent.Changes) ||
                 linked.PreviewLinkedClientMoney(estimate,token,materials:materials,summary:summary) is not {} preview)return null;
             share?.Invoke(preview.Parent);
             return preview.Parent.Totals;
         }
+        if(estimate.MoneyFromStages)return null;
         if(detachedTextOwner is not null && (fifo is not null || !ReferenceEquals(rootWriter,detachedTextOwner.Writer)))return null;
         var edits = new List<EstimateEditPreview.Edit>();
         var originals = new Dictionary<(int Id,string Field),(decimal Display,SqlWriteValue Native)>();

@@ -301,6 +301,10 @@ public static class SqlWriteNotificationFeed
 
     internal const int MaxCompleteOperations = 1024;
 
+    // In-memory codec support alone is not durable reader admission.
+    internal static bool SupportsAddressDomain(SqlWriteNotification notification,bool nativeGuidReader)=>
+        nativeGuidReader || notification.Targets.All(t=>t.GuidId is null);
+
     // A projection may be retained only after the entire bounded window
     // has been examined. The caller supplies its reviewed dependency filter;
     // unknown targets must not silently advance the cursor.
@@ -435,6 +439,8 @@ public static class SqlWriteNotificationFeed
                     // A corrupt durable event invalidates the entire unpublished page.
                     return new(cursor, [], reason: "InvalidNotificationPayload");
                 }
+                if(!SupportsAddressDomain(notification,SqlRuntimeAdmission.GuidReaderReady))
+                    return new(cursor,[],reason:"NativeGuidReaderNotAdmitted");
                 if (notification.Targets.Count > 0) events.Add(notification);
                 bytes += length;
             }
@@ -469,18 +475,20 @@ public static class SqlWriteNotificationFeed
         SqlWriteClientAdmission.RequireScopedPilot(connection);
         var guardPredicate = requireCompleteGuardCoverage
             ? " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate : "";
-        using var command = new SqlCommand($$"""
+        using var command = new SqlCommand {Connection=connection,Transaction=transaction};
+        var runtimePredicate=SqlRuntimeAdmission.BindFeedAdmission(command);
+        command.CommandText=$$"""
             SELECT p.epoch,CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(N'dbo.gmc_write_operations')),
               CHANGE_TRACKING_CURRENT_VERSION(),CASE WHEN EXISTS(
                 SELECT 1 FROM dbo.gmc_write_guard_manifest m JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id
                 WHERE m.table_object_id=OBJECT_ID(N'dbo.gmc_write_operations') AND tr.parent_id=m.table_object_id
                   AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),m.table_object_id) AND tr.is_disabled=0
                   AND HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id)))=m.definition_hash
-              ) AND {{SqlWriteProtocolSchema.ActiveTrackingPredicate}}{{guardPredicate}}
+              ) AND {{SqlWriteProtocolSchema.ActiveTrackingPredicate}}{{guardPredicate}}{{runtimePredicate}}
                THEN 1 ELSE 0 END,ct.begin_version,ct.object_id
             FROM dbo.gmc_write_protocol p LEFT JOIN sys.change_tracking_tables ct
               ON ct.object_id=OBJECT_ID(N'dbo.gmc_write_operations') WHERE p.id=1 AND p.protocol_version=2;
-            """, connection, transaction);
+            """;
         token.ThrowIfCancellationRequested();
         using var registration = SqlReadCancellation.Register(command, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);

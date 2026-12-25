@@ -119,6 +119,7 @@ public partial class EstimateView
         public string Unit = "";
         public decimal Qty;
         public decimal MCost, MSell, WCost, WSell;
+        internal OrdinarySaleEvidence? OrdinarySaleDisplay;
         public decimal? UCost; public bool UCostDiff;
         public decimal? UPrice; public bool UPriceDiff;
         public decimal? UWcost; public bool UWcostDiff;
@@ -1381,6 +1382,9 @@ public partial class EstimateView
 
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
+        if(_scopedCellBurst?.CrossNotesJoined==true)return false;
+        if(!resumingRead && _scopedCellBurst is {} noteBurst &&
+            CrossTabNoteEditor(noteBurst,row,row.PositionId,ScopedSummaryNumericField(column),"summary") is not null)return true;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
             return _estimate is { } financialEstimate && SummaryFinancialRoot(row,column,financialEstimate) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)
@@ -1467,6 +1471,15 @@ public partial class EstimateView
             CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
+        if(CrossTabNoteEditor(burst,edit.Row,id,field,"summary") is {} noteArrival)
+        {
+            bool Owns()=>filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&
+                ScopedSummaryInlineAdmissionCurrent(edit);
+            return EnqueueScopedBurstInput(burst,id,field,input,edit.Row.Name,prepared,
+                ()=>field=="qty"?BeginPreparedCostTabQuantityPreview(edit.Row,edit.MemberIds,prepared):
+                    BeginSummaryBurstPrice(burst,edit,prepared,null),CaptureScopedSummaryAckIdleRow(document,edit.Owner,edit.MemberIds),
+                noteHandoff:noteArrival,noteTargetOwner:Owns);
+        }
         if(burst.CostTabOwner is null || burst.Arrival is WarmSummaryRoot)
         {
             if(field is not ("price" or "qty") || WarmSiblingInput(burst,"summary") is not WarmSummaryRoot warm ||

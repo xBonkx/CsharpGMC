@@ -341,7 +341,8 @@ public partial class EstimateView : UserControl
         List<EditableEstimateRow> nextRows;
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
             nextRows = initialRows is not null && previousRows.Count == 0
-                ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, allowReuse: true);
+                ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, allowReuse: true,
+                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est));
         if (initialProjection is not null && ReferenceEquals(initialProjection.Index.Rows, nextRows))
             _rowViewIndex = initialProjection.Index;
         else if (_rowViewIndex is { } index &&
@@ -1962,6 +1963,7 @@ public partial class EstimateView : UserControl
                         : null;
                     var preparation = Task.Run(() =>
                     {
+                        var ordinarySale=OrdinarySalePublication<EstimateRow>.OpeningAccessor(initial);
                         EstimateRowViewIndex.OpeningPrefix? offered = null;
                         var searchIndex = prepareProjection && GridSearchDisclosure.IsSearching(query)
                             ? new EstimateSearchIndex(initial.Rows) : null;
@@ -1975,13 +1977,13 @@ public partial class EstimateView : UserControl
                                     collapsed!, expanded!, componentsCollapsed, rowBudget, token);
                             if (prefix.Count > 0)
                             {
-                                offered = new(initial.Rows, prefix, prepareInitialArea);
+                                offered = new(initial.Rows, prefix, prepareInitialArea,ordinarySale);
                                 viewportReady.TrySetResult(offered.Rows);
                             }
                         }
                         List<EditableEstimateRow> rows;
                         using (StartupTrace.Measure("estimate_initial_rows_prepare"))
-                            rows = EstimateRowViewIndex.PrepareUnpublished(initial.Rows, prepareInitialArea, token, offered);
+                            rows = EstimateRowViewIndex.PrepareUnpublished(initial.Rows, prepareInitialArea, token, offered,ordinarySale);
                         if (collapsed is null || expanded is null)
                             return (rows, (EstimateRowViewIndex.InitialProjection?)null);
                         using var timing = StartupTrace.Measure("estimate_initial_projection_prepare");

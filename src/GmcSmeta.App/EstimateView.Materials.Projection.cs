@@ -86,7 +86,7 @@ public partial class EstimateView
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token,
             regroupPublished: regroupPublished && initialFilter is null && gridOpening is null,
             openingRows: openingRows, gridOpening: stream ? gridOpening : null, openingLeafFilter: leafFilter,
-            openingNativeFilter: nativeFilter);
+            openingNativeFilter: nativeFilter,ordinarySale:OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data));
         token.ThrowIfCancellationRequested();
         return new(data, top, byId, topIndices, labels, counts.Total, built, options, OrderedCounts: counts,
             InitialVisibility: PrepareVisibility(built));

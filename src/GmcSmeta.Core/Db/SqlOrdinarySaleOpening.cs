@@ -108,14 +108,17 @@ internal sealed class SqlOrdinarySaleOpening
     { if(metadata is not {Kind:"kp",Locked:false,IsKpArchived:false,IsStage:false,StageRest:false,CompanyId:null,BaseContractId:null} ||
             metadata.Id!=contract || metadata.ObjectId!=header?.ObjectId || data.Locked || data.MoneyFromStages || data.VatTop ||
             !Ready(tx,data.ContractId,data.Form,data.RowRounding))return;
-        BindRows(data,data.PositionsInOrder,row=>(row.SystemId,row.Id,row.Qty,row.Price,row.NativeSaleValues),token); }
+        BindRows(data,data.PositionsInOrder,row=>(row.SystemId,row.Id,row.Qty,row.Price,
+            row.IsSub || row.IsAreaSummary || row.AreaManual is not null || row.OutOfKp || EstimateStatistics.IsWorkName(row.Name)?null:row.NativeSaleValues),token); }
     internal void Bind(SqlTransaction tx,int owner,CostMaterialsData data,CancellationToken token)
     { if(data.Locked || data.NativeRowRounding is not {} rounding || !Ready(tx,owner,rounding.Form,rounding.Decision))return;
-        BindRows(data,data.Positions,row=>(row.SystemId,row.Id,row.Qty,row.Price,row.NativeSaleValues),token); }
+        BindRows(data,data.Positions,row=>(row.SystemId,row.Id,row.Qty,row.Price,
+            row.ParentId is not null || row.Work || row.IsAreaSummary || row.NativeProcurementId is not null?null:row.NativeSaleValues),token); }
     internal void Bind(SqlTransaction tx,int owner,CostSummaryData data,CancellationToken token)
     { if(data.Origin?.ContractId!=owner || data.DocumentTotals is not {Kind:"kp"} terms || terms.Id!=owner ||
             !Ready(tx,owner,terms.Form,data.RowRounding))return;
-        BindRows(data,data.Rows,row=>(row.SystemId,row.Id,row.Qty,row.UPrice,row.NativeSaleValues),token); }
+        BindRows(data,data.Rows,row=>(row.SystemId,row.Id,row.Qty,row.UPrice,
+            row.Work || row.Kids || row.Fact || !row.ProcurementIdentityKnown || row.NativeProcurementId is not null || EstimateStatistics.IsWorkName(row.Name)?null:row.NativeSaleValues),token); }
 
     private void BindRows<T>(object image,IReadOnlyList<T> rows,
         Func<T,(long System,long Id,decimal Qty,decimal Price,Totals.NativeClientValues? Raw)> read,CancellationToken token) where T:class

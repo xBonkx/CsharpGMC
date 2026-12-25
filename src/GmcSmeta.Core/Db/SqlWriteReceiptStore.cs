@@ -31,6 +31,7 @@ public static class SqlWriteReceiptStore
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         AppendLookup(command, intent);
+        SqlRuntimeAdmission.PrependJournalIdentity(command);
         using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
         var result = ReadLookup(reader, intent);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected journal lookup result.");
@@ -228,6 +229,7 @@ public static class SqlWriteReceiptStore
                     THROW 51009,'Persisted generated identity differs from the submitted terminal result',1;
                 """;
         }
+        SqlRuntimeAdmission.PrependJournalIdentity(command);
         if (SqlDmlCount.Execute(command, verification) != 1)
             throw new DBConcurrencyException("Terminal SQL journal insert did not persist exactly one row.");
     }
@@ -250,6 +252,7 @@ public static class SqlWriteReceiptStore
         using var command = Command(connection,transaction,intent);
         BindTerminal(command,intent,SqlWriteReceiptCodec.Encode(ack),SqlWriteNotificationCodec.Encode(ack,intent.ProtocolEpoch));
         command.CommandText = VerifyTerminal;
+        SqlRuntimeAdmission.PrependJournalIdentity(command);
         command.ExecuteNonQuery();
     }
 

@@ -2574,3 +2574,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1586 — №14.4.3.2 — Mixed generated supplier receipt selected financial readback — CODE READY (узкий набор).** Узкий набор: actual mixed known/by-name supplier existing+generated, exact same protected receipt/reference, standalone no-company/no-acts/links, ≤64 changed native positions using existing LinkedTerminalCurrent; no stale role carried and no extra SQL. Wider mixed legal/structure/financial remain.
 
 Общая проверка A1581–A1586: App.Checks Release cross-target 0 ошибок; Core.Tests 533/538 (5 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 50→50 открытых подпунктов, 14 родителей; целые критерии пока не завершены. Живая WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1587"></a>
+
+- [ ] **A1587 — №01.3 — Shared source-bound warm cross-note numeric FIFO — CODE READY (узкий набор).** Узкий набор: preserves actual source-native tokens across warm ordinary KP/Materials/Summary; independent note→literal qty/client price or origin KP→cost tab plan, exact shared FIFO/receipt and money tail. KP purchase target not admitted by existing literal writer; cold/reverse/group/timing still open.
+
+<a id="s01-accept-a1588"></a>
+
+- [ ] **A1588 — №07.2 — Durable GUID identity/reader generation fence — CODE READY (весь критерий).** Весь criterion for explicit pristine future installation: generation 2 named trusted runtime CHECK, exact immutable launch binding and current strict manifest/epoch, startup/reconnect/receipt/journal/feed exact generation. Old v1 and fixture readers reject GUID window; no actual typed writer admission, no automatic v1→2 retrofit, clean installer/live acceptance separate. 07.3–6 remain.
+
+<a id="s01-accept-a1589"></a>
+
+- [ ] **A1589 — №12.7.3 — Complete safe legacy section removal with nested retained DS stages — CODE READY (весь критерий).** Весь remaining safe old criterion: exact direct and nested retained stage owner/content, native stage/system/position source maps and local act references, lifecycle scopes and exact before/after signature; independent chosen section only. Actual affected links/signed/foreign/overbudget or allocation-changing Rest remain intentionally guarded, original irreversible confirmation and receipt. Parent №12 closed by code and transferred to acceptance.
+
+<a id="s01-accept-a1590"></a>
+
+- [ ] **A1590 — №10.6 — Complete ordinary group with own unsigned draft act name/unit — CODE READY (узкий набор).** Узкий набор: exact native retained selected draft act lines and owner/signature, same native held incoming range guard, typed identity receipt + own inverse/redo, no change to act finance. Linked/stage/m² and signed/foreign/unproved remain.
+
+<a id="s01-accept-a1591"></a>
+
+- [ ] **A1591 — №former 13.4.4/5/6 → 12.4.4/5/6 — Actual nonfixed parent and stage-local money preview — CODE READY (узкий набор).** Узкий набор: fix actual nonfixed admission based on existing exact native model, not fixed MoneyFromStages; shared parent and ordinary mounted stage local model, exact fresh own ACK sidecar. Actual parent→stage separately mounted owner handoff remains.
+
+<a id="s01-accept-a1592"></a>
+
+- [ ] **A1592 — №former 14.1.5.1 → 13.1.5.1 — Experimental exact native first-frame row labels — CODE READY (узкий набор).** Подготовительный узкий набор: shared actual raw NativeSaleCents display in first-frame KP/Materials/Summary only existing explicit diagnostic case, canonical row/contract totals unchanged and zero ordinary query overhead. Pending/ACK/Undo, normal default authority remain.
+
+Общая проверка A1587–A1592: App.Checks Release cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 685/694 (9 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 07.2 и остаток 12.7.3 целиком переданы; 50→48 открытых подпунктов, 14→13 основных, прежние №13→12, №14→13. Живая WPF/SQL отдельно, working DB untouched.

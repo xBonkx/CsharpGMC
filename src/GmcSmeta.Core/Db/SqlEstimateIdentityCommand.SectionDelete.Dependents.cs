@@ -64,7 +64,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         var owner=original.Owner.ContractId;
         if(!graph.HasCompleteNativeSnapshot || graph.OwnerId!=owner)return false;
-        var expectedOwners=basis.DeletionDependents.Where(d=>d.Stage).Select(d=>d.Id).Append(owner).ToHashSet();
+        var expectedOwners=basis.DeletionDependents.Where(d=>d.Stage && d.StageParentId is null).Select(d=>d.Id).Append(owner).ToHashSet();
         if(!expectedOwners.SetEquals(graph.Cells.Keys.Where(k=>k is {Entity:SqlWriteEntity.Contract,Field:"object_id"}).Select(k=>k.Id)))
             return false;
         var systems=graph.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"contract_id"} &&
@@ -87,6 +87,56 @@ internal sealed partial class SqlEstimateIdentityCommand
         return true;
     }
 
+    // The existing native graph of each retained DS includes its direct
+    // physical stages. Prove the exact owner set and internal source/act
+    // edges before retaining that graph; no stage/foreign row is deleted.
+    internal static bool MatchesRetainedDopGraph(SqlLinkedFinancialGraph.Snapshot graph,SqlSectionIdentity main,
+        SqlSectionCreateCommand.DeletionDependent dop,IReadOnlyList<SqlSectionCreateCommand.DeletionDependent> stages)
+    {
+        var cells=graph.Cells;var owners=stages.Select(s=>s.Id).Append(dop.Id).ToHashSet();
+        if(graph.OwnerId!=dop.Id || dop.Stage || stages.Any(s=>!s.Stage || s.StageParentId!=dop.Id) ||
+            owners.Count!=stages.Count+1 || !owners.SetEquals(cells.Keys.Where(k=>k is {Entity:SqlWriteEntity.Contract,Field:"object_id"}).Select(k=>k.Id)))return false;
+        SqlWriteValue? Field(SqlWriteEntity entity,long id,string field)=>cells.GetValueOrDefault(new(entity,id,field));
+        bool Is(SqlWriteEntity entity,long id,string field,object? value)=>Field(entity,id,field)?.MatchesNative(value)==true;
+        bool Header(long id,bool stage,bool locked,bool rest)=>Is(SqlWriteEntity.Contract,id,"object_id",main.ObjectId) &&
+            Is(SqlWriteEntity.Contract,id,"kind",stage?"kp":"dop") && Is(SqlWriteEntity.Contract,id,"stage_of",stage?(long?)dop.Id:null) &&
+            Is(SqlWriteEntity.Contract,id,"stage_rest",rest) && Is(SqlWriteEntity.Contract,id,"locked",locked);
+        if(!Header(dop.Id,false,dop.Locked,false) || stages.Any(s=>!Header(s.Id,true,s.Locked,s.ComputedRest)))return false;
+        var systems=cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"contract_id"})
+            .ToDictionary(p=>p.Key.Id,p=>SqlInteger.RequireInt64(p.Value.Value));
+        var positions=cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"system_id"})
+            .ToDictionary(p=>p.Key.Id,p=>SqlInteger.RequireInt64(p.Value.Value));
+        var systemSources=new HashSet<(long Owner,long Source)>();
+        foreach(var (id,owner) in systems)
+        {
+            if(!owners.Contains(owner) || Field(SqlWriteEntity.System,id,"stage_sys_src") is not {} link)return false;
+            if(link.Value is null)continue;
+            var source=SqlInteger.RequireInt64(link.Value);
+            if(owner==dop.Id || systems.GetValueOrDefault(source)!=dop.Id || !Is(SqlWriteEntity.System,source,"stage_sys_src",null) ||
+                !systemSources.Add((owner,source)))return false;
+        }
+        var positionSources=new HashSet<(long Owner,long Source)>();
+        foreach(var (id,system) in positions)
+        {
+            if(!systems.TryGetValue(system,out var owner) || Field(SqlWriteEntity.Position,id,"parent_id") is not {} parent ||
+                parent.Value is long parentId && positions.GetValueOrDefault(parentId)!=system ||
+                Field(SqlWriteEntity.Position,id,"stage_src") is not {} link)return false;
+            if(link.Value is null)continue;
+            var source=SqlInteger.RequireInt64(link.Value);
+            if(owner==dop.Id || !positions.TryGetValue(source,out var sourceSystem) || systems.GetValueOrDefault(sourceSystem)!=dop.Id ||
+                !Is(SqlWriteEntity.System,system,"stage_sys_src",sourceSystem) || !Is(SqlWriteEntity.Position,source,"stage_src",null) ||
+                !positionSources.Add((owner,source)))return false;
+        }
+        var acts=cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Act,Field:"contract_id"})
+            .ToDictionary(p=>p.Key.Id,p=>SqlInteger.RequireInt64(p.Value.Value));
+        if(acts.Values.Any(id=>!owners.Contains(id) || stages.Any(s=>s.Id==id && s.ComputedRest)))return false;
+        foreach(var line in cells.Where(p=>p.Key is {Entity:SqlWriteEntity.ActLine,Field:"act_id"}))
+            if(line.Value.Value is not long act || !acts.TryGetValue(act,out var owner) ||
+                Field(SqlWriteEntity.ActLine,line.Key.Id,"position_id")?.Value is not long position ||
+                !positions.TryGetValue(position,out var system) || systems.GetValueOrDefault(system)!=owner)return false;
+        return true;
+    }
+
     private static string ReadSectionDeletionPeers(SqlConnection conn,SqlTransaction tx,SqlSectionCreateCommand.Original basis,
         CancellationToken token)=>SqlWriteFingerprint.ComputeEvidence(writer=>
     {
@@ -95,24 +145,26 @@ internal sealed partial class SqlEstimateIdentityCommand
         // tags, articles, legal storage and all act headers/lines. Its own
         // transport mask is separately covered by the exact source graph.
         SqlWriteBinaryCodec.Text(writer,SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.ContractId,owner,[],
-            token,preserveDirectTransportPeers:true));
+            token,preserveDirectTransportPeers:true,retainDirectDopStages:basis.DeletionDependents.Any(d=>d.StageParentId is not null)));
         writer.Write(basis.DeletionDependents.Count);
         foreach(var peer in basis.DeletionDependents)
         {
             token.ThrowIfCancellationRequested();
             writer.Write(peer.Id);writer.Write(peer.Stage);writer.Write(peer.Locked);writer.Write(peer.ComputedRest);
+            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(peer.StageParentId));
             if(peer.Stage)
                 SqlWriteBinaryCodec.Text(writer,SqlServerWorkspace.SqlContractLockCommand.ReadRetainedStageContent(conn,tx,
-                    peer.Id,owner,peer.Locked,token,computedRest:peer.ComputedRest));
+                    peer.Id,owner,peer.Locked,token,computedRest:peer.ComputedRest,nestedDopParent:peer.StageParentId));
             else
             {
                 if(owner.Kind!="main" || owner.AgreementId is <=0 || owner.CompanyId is <=0)
                     throw DependentDeletionChanged();
+                var stages=basis.DeletionDependents.Where(d=>d.StageParentId==peer.Id).ToArray();
                 SqlWriteBinaryCodec.Text(writer,SqlServerWorkspace.SqlContractLockCommand.ReadRetainedDopContent(conn,tx,
                     peer.Id,owner.ObjectId,owner.AgreementId,owner.CompanyId,owner.ContractId,owner.ProtocolEpoch,peer.Locked,token,
-                    sectionDeletionLegacy:true));
+                    sectionDeletionLegacy:true,sectionDeletionNestedStages:stages.Length!=0));
                 var graph=SqlLinkedFinancialGraph.Read(conn,tx,peer.Id);
-                if(graph.HasOtherContract)throw DependentDeletionChanged();
+                if(stages.Length==0?graph.HasOtherContract:!MatchesRetainedDopGraph(graph,owner,peer,stages))throw DependentDeletionChanged();
                 SqlWriteBinaryCodec.Text(writer,SqlLinkedFinancialGraph.Digest(graph));
             }
         }

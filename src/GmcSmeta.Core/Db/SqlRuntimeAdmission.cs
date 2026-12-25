@@ -8,28 +8,42 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlRuntimeAdmission
 {
     internal const string Switch = "--s01-runtime";
+    internal const string GuidSwitch = "--s01-runtime-guid";
+    internal static int ContractVersion=>_launch?.ContractVersion??SqlRuntimeSecurity.LegacyContractVersion;
+    internal static bool GuidReaderReady=>_launch is {ContractVersion:SqlRuntimeSecurity.GuidContractVersion,Cursor:{IsPartial:false}};
     private static LaunchBinding? _launch;
     internal static bool Active => _launch is not null;
     internal static SqlWriteFeedCursor? LaunchCursor => _launch?.Cursor;
 
-    internal static bool TryParse(string[] args, out string? deployment, out Guid epoch)
+    internal static bool TryParse(string[] args, out string? deployment, out Guid epoch) =>
+        TryParse(args,out deployment,out epoch,out _);
+
+    internal static bool TryParse(string[] args,out string? deployment,out Guid epoch,out int contractVersion)
     {
         deployment = null;
         epoch = Guid.Empty;
+        contractVersion=0;
         if (args is not [var selector, var candidate, var expected] ||
-            !string.Equals(selector, Switch, StringComparison.OrdinalIgnoreCase) ||
+            !(string.Equals(selector,Switch,StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(selector,GuidSwitch,StringComparison.OrdinalIgnoreCase)) ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(candidate) ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(expected)) return false;
         deployment = candidate;
         epoch = Guid.ParseExact(expected, "N");
+        contractVersion=string.Equals(selector,GuidSwitch,StringComparison.OrdinalIgnoreCase)
+            ?SqlRuntimeSecurity.GuidContractVersion:SqlRuntimeSecurity.LegacyContractVersion;
         return true;
     }
 
+    internal static bool TryParseCurrent(string[] args,out string? deployment,out Guid epoch)=>
+        TryParse(args,out deployment,out epoch,out int version) && Active && version==ContractVersion;
+
     // Published before the first physical open. Failure is terminal for this
     // process: no reset API, no fallback and no replacement of this identity.
-    internal static void BeginLaunch(string connectionString, string deployment, Guid epoch)
+    internal static void BeginLaunch(string connectionString, string deployment, Guid epoch,
+        int contractVersion=SqlRuntimeSecurity.LegacyContractVersion)
     {
-        var binding = new LaunchBinding(connectionString, deployment, epoch);
+        var binding = new LaunchBinding(connectionString, deployment, epoch,contractVersion);
         if (DemoMode.OwnedShellActive || Interlocked.CompareExchange(ref _launch, binding, null) is not null)
             throw new InvalidOperationException("S-01 launch already selected.");
     }
@@ -74,7 +88,7 @@ internal static class SqlRuntimeAdmission
     // an epoch change. AppendWriteAdmission guards a missing operation separately.
     internal static void PrependWriterIdentity(SqlCommand command, string deployment)
     {
-        command.CommandText = "IF CASE WHEN (" + SqlRuntimeSecurity.IdentityPredicate +
+        command.CommandText = "IF CASE WHEN (" + SqlRuntimeSecurity.IdentityPredicateFor(ContractVersion) +
             ") THEN 1 ELSE 0 END<>1 THROW 51006,'Runtime identity mismatch',1; " + command.CommandText;
         command.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = deployment;
     }
@@ -82,16 +96,34 @@ internal static class SqlRuntimeAdmission
     internal static void BindIdentity(SqlCommand cmd, string deployment, bool snapshot, SqlWriteFeedCursor? launch)
     {
         cmd.CommandText = "SELECT CASE WHEN (" + (snapshot
-                ? IdentityPredicate : SqlRuntimeSecurity.IdentityPredicate) +
+                ? IdentityPredicate : SqlRuntimeSecurity.IdentityPredicateFor(ContractVersion)) +
             (snapshot ? SqlWriteProtocolAdmission.BindOwnedLaunchGeneration(cmd, launch) : "") +
             ") THEN 1 ELSE 0 END;";
         cmd.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = deployment;
     }
 
-    internal static string IdentityPredicate => "(" + SqlRuntimeSecurity.IdentityPredicate + ") AND (" +
+    internal static string IdentityPredicate=>IdentityPredicateFor(ContractVersion);
+    internal static string IdentityPredicateFor(int version) => "(" + SqlRuntimeSecurity.IdentityPredicateFor(version) + ") AND (" +
         SqlRuntimeSecurity.ActiveDeploymentPredicate + ") AND (" +
         SqlWriteProtocolSchema.RuntimeEnvironmentPredicate +
         ") AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ")";
+
+    // Direct journal APIs use the same identity in their current SQL batch.
+    // The combined preparation already prepends this identity.
+    internal static void PrependJournalIdentity(SqlCommand cmd)
+    {
+        if(Active)PrependWriterIdentity(cmd,_launch!.Deployment);
+    }
+
+    // A GUID-capable reader must prove the retained generation and exact
+    // manifest in this same Snapshot before publishing ANY feed watermark.
+    internal static string BindFeedAdmission(SqlCommand cmd)
+    {
+        if(!Active)return "";
+        cmd.Parameters.Add("@nonce",SqlDbType.NVarChar,40).Value=_launch!.Deployment;
+        return " AND ("+IdentityPredicate+")"+(ContractVersion==SqlRuntimeSecurity.GuidContractVersion
+            ?" AND ("+SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(cmd)+")":"");
+    }
 
     internal static void AppendWriteAdmission(SqlCommand cmd)
     {
@@ -112,16 +144,19 @@ internal static class SqlRuntimeAdmission
         private readonly SqlConnectionStringBuilder _target;
         internal string Deployment { get; }
         internal Guid Epoch { get; }
+        internal int ContractVersion { get; }
         internal SqlWriteFeedCursor? Cursor { get; private set; }
 
-        internal LaunchBinding(string connectionString, string deployment, Guid epoch)
+        internal LaunchBinding(string connectionString, string deployment, Guid epoch,int contractVersion=SqlRuntimeSecurity.LegacyContractVersion)
         {
-            if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
+            if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty ||
+                !SqlRuntimeSecurity.SupportedContractVersion(contractVersion))
                 throw new InvalidOperationException("Exact runtime deployment and epoch required.");
             var builder = new SqlConnectionStringBuilder(connectionString);
             ValidateTransport(builder);
             Deployment = deployment;
             Epoch = epoch;
+            ContractVersion=contractVersion;
             _target = DemoMode.OwnedSessionBinding.ComparableTarget(builder);
         }
 
