@@ -2334,3 +2334,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1531 — №06.3 — reversible ordinary empty ДС with protected retained MAIN — CODE READY (узкий набор).** Existing paired empty ДС trash/restore native retained MAIN exact signed estimate author/date/content or unlocked local signed/draft acts; numbered/unnumbered native read-only owner, native VAT and zero selected DS contribution, retained nonzero sums and exact act headers/lines/KS3 storage unchanged pre/post journal. No new legal archive marker. Existing Create/Excel and irreversible Forget keep old strict guards. Special/non-sum, selected nonneutral, signed retained ДС in numbered MAIN and legal multi-root envelope remain.
 
 Общая проверка A1526–A1531: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 372/373, единственный исходный source failure воспроизведён на прежнем main (точное имя/проверка). Обновлена строковая проверка exact structural receipt output (дополнительный native system terminal). Все новые проверки прошли. Живой WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1532"></a>
+
+- [ ] **A1532 — №09.7.2 — company Totals → cold Summary native header loan — CODE READY (узкий набор).** Exact currently published native own direct PNR/transport batch incl header-only ACK without Opening, exact owner/checkpoint/kinds/real mounted accepted receipt command fields; reuse same complete retained HeaderBasis.Amounts via AcceptedMoneyImage.ProjectSummary, no second SQL or writer, same direct return. Complex/linked/cold reverse company root and unprepared source remain.
+
+<a id="s01-accept-a1533"></a>
+
+- [ ] **A1533 — №08.6 — native catalog merge to used ordinary target — CODE READY (узкий набор).** Existing single typed leaf command/receipt for ≥1 source and ≥1 retained target ordinary independently reviewed leaves, total ≤52 under actual union owner scope 998, combined history 0–10000. Shared exact indexed before/after union native positions/history sorted by physical IDs; one proof per owner, only source catalog links move, retained target native links shared expectation not DML. Existing irreversible semantics unchanged. Source unused→used target, larger, linked/stage/company/acts remain. №07.2 old durable GUID gate remains blocked pending actual compatible retained reader rollout, no new protocol.
+
+<a id="s01-accept-a1534"></a>
+
+- [ ] **A1534 — №11.3.1/2 — exact native Material root/component cost and supplier readback — CODE READY (узкий набор).** Shared existing native cost wrapper, actual full/batch mapper same existing SQL with supplier_id, no new round trips. Private physical components retain qty/price raw without ordinary sale admission, exact raw plan/fact/supplier ID and same display source replacement through existing lookup/patch and tile delta; current native supplier group witness rejects same name wrong ID. Full editor native original maps after ACK remain.
+
+<a id="s01-accept-a1535"></a>
+
+- [ ] **A1535 — №14.1.3.2/3 — exact confirmed addressed native raw sale pair across cost tabs — CODE READY (узкий набор).** Existing actual post-COMMIT addressed Material/Summary route requires retained prior native pair equal graph, exact own qty/price receipt and unchanged outside bits; common NativeSaleOperands.AfterConfirmed rebinds newly constructed confirmed row, no pending clone authority/amount policy flip. Own inverse and actual terminal source checks; other modes and active common row cents remain.
+
+<a id="s01-accept-a1536"></a>
+
+- [ ] **A1536 — №04.5.2 — reviewed repeated parent labels and exact native extra child preservation — CODE READY (узкий набор).** Existing explicit nested one-to-one family offer for repeated/renamed source parents, fresh actual physical parent/child ordinal→ID map; release only unresolved family rows from occupancy, reject unreviewed duplicate append. Exact source<native subset maps explicit chosen children, unmatched complete native eligible extras retained read-only and entire graph terminal/own inverse. No new SQL/DML; disputed source>native newly added children/linked/formula/m²/deeper still not guessed.
+
+<a id="s01-accept-a1537"></a>
+
+- [ ] **A1537 — №06.3 — reversible rich retained legal peer proof — CODE READY (узкий набор).** Existing shared read-only retained legal identity/content across numbered MAIN/signed DS, rich retained reviewed special form or non-sum terms (all four supported modes), raw VAT/local act headers/lines/KS3 storage + canonical ActInfo/Totals.ReadSelected confirms selected zero and exact retained per-doc sums. No new arithmetic, selected strict neutral and irreversible Forget unchanged; mixed VAT, selected nonneutral, foreign/unreviewed and multi-root envelope remain.
+
+Общая проверка A1532–A1537: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 435/442, все семь исходных source failures воспроизведены на прежнем main (exact names). Исправлено экранирование строки новой source-проверки; production не менялся. Все новые проверки прошли. Живой WPF/SQL отдельно, working DB untouched.

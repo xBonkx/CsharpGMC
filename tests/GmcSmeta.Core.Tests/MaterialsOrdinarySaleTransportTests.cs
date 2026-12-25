@@ -112,4 +112,61 @@ public sealed class MaterialsOrdinarySaleTransportTests
         cancel.Cancel();
         Assert.Throws<OperationCanceledException>(() => image.CaptureOrdinarySales(27, cursor, Exact, cancel.Token));
     }
+
+    private static CostMaterialsPosition NativeMaterial(long id,long? parent,double qty=2d,double price=10d,
+        double? plan=5d,double? fact=6d,long supplier=31)
+    {
+        object?[] values=[id,17L,parent,"Позиция","шт",qty,price,plan,fact,"Поставщик","","","",id+100,supplier];
+        using var table=new DataTable();for(var i=0;i<values.Length;i++) table.Columns.Add("f"+i,typeof(object));
+        table.Rows.Add(values.Select(v=>v??DBNull.Value).ToArray());
+        using var reader=table.CreateDataReader();Assert.True(reader.Read());
+        var shape=new SqlServerCostSummary.MaterialsPositionOrdinals(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14);
+        return SqlServerCostSummary.ReadMaterialsPosition(reader,shape,true);
+    }
+
+    [Theory]
+    [InlineData("plan",false)] [InlineData("plan",true)]
+    [InlineData("fact",false)] [InlineData("fact",true)]
+    [InlineData("supplier",false)] [InlineData("supplier",true)]
+    [InlineData("qty",true)] [InlineData("price",true)]
+    public void ActualEqualDisplayReadbackReplacesRawRootOrComponentSourceWithoutRecalculatingMoney(string field,bool child)
+    {
+        long? parent=child?2L:null;
+        var before=NativeMaterial(1,parent);
+        var fresh=NativeMaterial(1,parent,field=="qty"?Math.BitIncrement(2d):2d,field=="price"?Math.BitIncrement(10d):10d,
+            field=="plan"?Math.BitIncrement(5d):5d,field=="fact"?Math.BitIncrement(6d):6d,field=="supplier"?32L:31L);
+        Assert.Equal(before,fresh); Assert.False(before.SameNativeInputs(fresh));
+        if(child) Assert.Null(fresh.NativeSaleInputs); // no new ordinary money admission
+        Assert.NotNull(fresh.NativeCostValues); Assert.Null((fresh with {}).NativeCostValues);
+        var untouched=NativeMaterial(2,null);
+        var data=Image(before,untouched);
+        var next=MaterialsProjection.PreviewRows(data,new HashSet<long>{1},_=>fresh);
+        Assert.Same(fresh,next.Positions[0]); Assert.Same(untouched,next.Positions[1]);
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(data,next));
+        var patch=Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(data,next,orderedMode:"kp"));
+        Assert.Same(fresh,Assert.Single(patch.Changed).Value); Assert.Empty(patch.FinancialChanges);
+        var lookup=MaterialsProjection.BuildLookup(data.Positions);
+        Assert.True(MaterialsProjection.TryRefreshLookup(data.Positions,next.Positions,lookup.Top,lookup.ById,topIndices:lookup.TopIndices));
+        Assert.Same(fresh,lookup.ById[1]); Assert.Same(untouched,lookup.ById[2]);
+        var counts=MaterialsTileTotals.CountSnapshot(data.Positions);
+        Assert.Equal(counts.Total,MaterialsTileTotals.TryApplyExactTotalDelta(counts,patch)!.Total);
+    }
+
+    [Fact]
+    public void ActualComponentFactZeroAndClearKeepPhysicalParentAndUseExistingTileDelta()
+    {
+        var root=NativeMaterial(1,null); var child=NativeMaterial(2,1L,fact:0d);
+        var cleared=NativeMaterial(2,1L,fact:null);
+        var data=Image(root,child);
+        Assert.Equal(0m,child.UnitCost); Assert.Equal(5m,cleared.UnitCost);
+        Assert.Equal(child.NativeProcurementId,cleared.NativeProcurementId);
+        var next=MaterialsProjection.PreviewRows(data,new HashSet<long>{2},_=>cleared);
+        var patch=Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(data,next));
+        Assert.Same(root,next.Positions[0]); Assert.Equal(17L,Assert.Single(patch.FinancialSystems));
+        var before=MaterialsTileTotals.CountSnapshot(data.Positions);
+        var after=MaterialsTileTotals.TryApplyExactTotalDelta(before,patch)!;
+        Assert.Equal(before.Total.Cost+10m,after.Total.Cost); Assert.Equal(MaterialsTileTotals.Count(next.Positions),after.Total);
+        Assert.Null(MaterialsKpPatchPlan.TryCreate(data,data with {Positions=[root,cleared with {ParentId=9L}]}));
+    }
+
 }

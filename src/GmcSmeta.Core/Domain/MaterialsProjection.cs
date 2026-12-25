@@ -40,7 +40,7 @@ public static class MaterialsProjection
         if (preview != equivalent ||
             !CostReadbackEquality.Ordered(preview.Systems, observed.Systems, token) ||
             !CostReadbackEquality.Ordered(preview.Positions, observed.Positions, token,
-                static (before, after) => before.SameNativeSaleInputs(after)))
+                static (before, after) => before.SameNativeInputs(after)))
             return null;
         return equivalent;
     }

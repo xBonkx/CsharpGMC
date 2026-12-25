@@ -6,6 +6,22 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
+// Reader-only raw planning and invoice scalars: the same SQL FLOAT/NULL
+// bit representation and row-reference owner as the existing client pair.
+internal readonly record struct NativeCostInputs(long Plan,long WorkCost,long WorkSell,long Fact,bool SupplierKnown,long? SupplierId)
+{
+    internal static NativeCostInputs? Read(object? plan,object? cost,object? sell,object? fact,bool supplierKnown,long? supplierId) =>
+        Totals.NativeClientValues.Bits(plan,out var p) && Totals.NativeClientValues.Bits(cost,out var c) &&
+        Totals.NativeClientValues.Bits(sell,out var s) && Totals.NativeClientValues.Bits(fact,out var f)
+            ? new(p,c,s,f,supplierKnown,supplierKnown?supplierId:null) : null;
+    internal bool UnchangedOutside(NativeCostInputs after,SqlPositionFeedFields fields) =>
+        ((fields & SqlPositionFeedFields.PurchasePrice)!=0 || Plan==after.Plan) &&
+        ((fields & SqlPositionFeedFields.WorkCost)!=0 || WorkCost==after.WorkCost) &&
+        ((fields & SqlPositionFeedFields.WorkSell)!=0 || WorkSell==after.WorkSell) &&
+        ((fields & SqlPositionFeedFields.FactCost)!=0 || Fact==after.Fact) &&
+        SupplierKnown==after.SupplierKnown && (!SupplierKnown || (fields & SqlPositionFeedFields.Supplier)!=0 || SupplierId==after.SupplierId);
+}
+
 /// <summary>Строка «Сводной» себестоимости — одна верхняя строка КП
 /// (cost_summary_view.row_rec): закуп компонентов сложен в свою строку.</summary>
 public sealed record CostSummaryRow(
@@ -16,26 +32,11 @@ public sealed record CostSummaryRow(
     bool Fact, decimal? Plan, bool Kids, bool Work, string CostColor = "", string CostNote = "",
     decimal? FactPrice = null)
 {
-    // Reader-only raw planning and invoice scalars: the same SQL FLOAT/NULL
-    // bit representation and row-reference owner as the existing client pair.
-    internal readonly record struct NativeCosts(long Plan,long WorkCost,long WorkSell,long Fact,bool SupplierKnown,long? SupplierId)
-    {
-        internal static NativeCosts? Read(object? plan,object? cost,object? sell,object? fact,bool supplierKnown,long? supplierId) =>
-            Totals.NativeClientValues.Bits(plan,out var p) && Totals.NativeClientValues.Bits(cost,out var c) &&
-            Totals.NativeClientValues.Bits(sell,out var s) && Totals.NativeClientValues.Bits(fact,out var f)
-                ? new(p,c,s,f,supplierKnown,supplierKnown?supplierId:null) : null;
-        internal bool UnchangedOutside(NativeCosts after,SqlPositionFeedFields fields) =>
-            ((fields & SqlPositionFeedFields.PurchasePrice)!=0 || Plan==after.Plan) &&
-            ((fields & SqlPositionFeedFields.WorkCost)!=0 || WorkCost==after.WorkCost) &&
-            ((fields & SqlPositionFeedFields.WorkSell)!=0 || WorkSell==after.WorkSell) &&
-            ((fields & SqlPositionFeedFields.FactCost)!=0 || Fact==after.Fact) &&
-            SupplierKnown==after.SupplierKnown && (!SupplierKnown || (fields & SqlPositionFeedFields.Supplier)!=0 || SupplierId==after.SupplierId);
-    }
-    private NativeRowOperands<CostSummaryRow,NativeCosts> _nativeCosts;
-    internal NativeCosts? NativeCostValues=>_nativeCosts.For(this);
+    private NativeRowOperands<CostSummaryRow,NativeCostInputs> _nativeCosts;
+    internal NativeCostInputs? NativeCostValues=>_nativeCosts.For(this);
     internal CostSummaryRow CaptureNativeCostInputs(object? plan,object? cost,object? sell,object? fact,bool supplierKnown,long? supplierId)
     {
-        if(!_nativeCosts.Captured && NativeCosts.Read(plan,cost,sell,fact,supplierKnown,supplierId) is {} native) _nativeCosts=new(this,native);
+        if(!_nativeCosts.Captured && NativeCostInputs.Read(plan,cost,sell,fact,supplierKnown,supplierId) is {} native) _nativeCosts=new(this,native);
         return this;
     }
 
@@ -46,6 +47,14 @@ public sealed record CostSummaryRow(
     internal CostSummaryRow CaptureNativeSaleInputs(object? qty,object? price)
     {
         if(!_native.Captured && !Work)_native=NativeSaleOperands<CostSummaryRow>.Capture(this,qty,price);
+        return this;
+    }
+    internal CostSummaryRow? ConfirmSaleReadback(CostSummaryRow original,
+        Totals.NativeClientValues before,Totals.NativeClientValues after)
+    {
+        if(Id!=original.Id || SystemId!=original.SystemId || Work || original.Work || Kids || original.Kids || NativeSaleValues is not null ||
+            original._native.AfterConfirmed(original,this,before,after,Qty,UPrice) is not {} native) return null;
+        _native=native;
         return this;
     }
     internal CostSummaryRow RetainNativeSaleInputs(CostSummaryRow original)

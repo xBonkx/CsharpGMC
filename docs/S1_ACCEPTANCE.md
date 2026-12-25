@@ -1233,3 +1233,10 @@
 - 11.3.3/4 exact native supplier ID · [№A1529](S1_ACCEPT_A1000.md#s01-accept-a1529)
 - 09.6.2 КС · group accepted pending own quantity/amount · [№A1530](S1_ACCEPT_A1000.md#s01-accept-a1530)
 - 06.3 reversible empty ДС protected retained MAIN · [№A1531](S1_ACCEPT_A1000.md#s01-accept-a1531)
+
+- 09.7.2 direct company cold Summary from native header · [№A1532](S1_ACCEPT_A1000.md#s01-accept-a1532)
+- 08.6 native catalog merge to used ordinary target · [№A1533](S1_ACCEPT_A1000.md#s01-accept-a1533)
+- 11.3.1/2 exact native Material root/component readback · [№A1534](S1_ACCEPT_A1000.md#s01-accept-a1534)
+- 14.1.3.2/3 exact confirmed raw sale pair · [№A1535](S1_ACCEPT_A1000.md#s01-accept-a1535)
+- 04.5.2 reviewed repeated parent labels/extra children · [№A1536](S1_ACCEPT_A1000.md#s01-accept-a1536)
+- 06.3 reversible rich retained legal peer proof · [№A1537](S1_ACCEPT_A1000.md#s01-accept-a1537)

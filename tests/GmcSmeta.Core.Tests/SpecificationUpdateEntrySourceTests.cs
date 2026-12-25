@@ -154,6 +154,14 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("plan.ScopedQuantityMapping(actual,ct,capabilities.CanAppend)",compare);
         Assert.Contains("ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(member,old,parent,0,allowReviewedRename:true)",spec);
         Assert.Contains("keep.Add(new(member,old,RetainsOrdinaryValues:true))",spec);
+        Assert.Contains("repeatedParentLabels.Contains(Normal(p.Name))",spec);
+        Assert.Contains("actualChildren.Length!=nativeCount",spec);
+        Assert.Contains("ExcelExistingUpdatePlan.IsRetainableFamilyMember(row.Existing!,parent,0)",spec);
+        Assert.Contains("row is not {Kind:ExcelExistingChangeKind.DeletedInSource,Source:null,Action:ExcelExistingAction.Skip}",spec);
+        Assert.Contains("OriginalWithDigest(conn,tx,owner,protectedGraph,ct)",spec);
+        Assert.Contains("ExistingDigest(conn,tx,doc,false,ct,absent ? null",spec);
+        Assert.Contains("комплектующих КП отсутствуют в Excel и останутся без изменений",ui);
+
         Assert.Contains("spec.ChildParents,spec.ReviewProof),quantityEvidence)",spec);
         Assert.DoesNotContain("PublishPlan(",scoped);
         Assert.DoesNotContain("ApprovedScopedRows",scoped);

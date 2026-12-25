@@ -126,9 +126,14 @@ public static partial class SqlServerWorkspace
         // used by sign/unlock, with exact current legal owner and graph proof.
         internal static string ReadRetainedDopSignature(SqlConnection conn, SqlTransaction tx,
             long id, long objectId, long agreementId, long companyId, long mainId, Guid epoch,
-            CancellationToken token) =>
+            CancellationToken token,bool allowNumberedMain=false) =>
             RetainedDopSignatureDigest(ReadRetainedLegalContent(conn, tx, id, objectId, agreementId, companyId,
-                mainId, epoch, locked:true, token), id, objectId, agreementId, companyId, mainId);
+                mainId, epoch, locked:true, token, allowNumberedMain), id, objectId, agreementId, companyId, mainId);
+
+        internal static string ReadRetainedDopContent(SqlConnection conn,SqlTransaction tx,long id,long objectId,
+            long agreementId,long companyId,long mainId,Guid epoch,bool locked,CancellationToken token) =>
+            RetainedLegalContentDigest(ReadRetainedLegalContent(conn,tx,id,objectId,agreementId,companyId,
+                mainId,epoch,locked,token,allowNumberedMain:true),id,objectId,agreementId,companyId,mainId,"dop",locked);
 
         internal static string ReadRetainedMainContent(SqlConnection conn, SqlTransaction tx,
             long id, long objectId, long agreementId, long companyId, Guid epoch, bool locked,
@@ -138,11 +143,12 @@ public static partial class SqlServerWorkspace
 
         private static Original ReadRetainedLegalContent(SqlConnection conn, SqlTransaction tx,
             long id, long objectId, long agreementId, long companyId, long? mainId, Guid epoch, bool locked,
-            CancellationToken token)
+            CancellationToken token,bool allowNumberedMain=false)
         {
             var kind=mainId.HasValue?"dop":"main";
-            using (var identity = new SqlCommand(mainId.HasValue ? SqlSectionOrderOriginal.RetainedSignedDopIdentitySql :
-                SqlSectionOrderOriginal.RetainedMainIdentitySql, conn, tx))
+            var sql=mainId.HasValue ? (allowNumberedMain ? SqlSectionOrderOriginal.RetainedDopIdentitySql :
+                SqlSectionOrderOriginal.RetainedSignedDopIdentitySql) : SqlSectionOrderOriginal.RetainedMainIdentitySql;
+            using (var identity = new SqlCommand(sql, conn, tx))
             {
                 identity.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
                 using var cancellation = SqlReadCancellation.Register(identity, token);

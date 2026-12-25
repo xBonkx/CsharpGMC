@@ -422,6 +422,10 @@ public sealed class SqlCostGroupOriginal
                     continue;
                 if (row.Work || row.IsAreaSummary || !expected.TryGetValue(row.Id, out var member) || !seen.Add(row.Id))
                     return false;
+                // The exact current supplier original and the displayed native
+                // row must agree, not merely the supplier name. Older projections
+                // without the raw row witness still require the existing full proof.
+                if (row.NativeCostValues is {} native && (!native.SupplierKnown || native.SupplierId!=member.SupplierId)) return false;
                 if (member.Procurement is null)
                 {
                     if (row.NativeProcurementId is not null || row.Supplier.Length != 0 || originals.ContainsKey(row.Id) ||

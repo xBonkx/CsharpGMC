@@ -353,6 +353,26 @@ public partial class EstimateView
                     (Amount(operand.Sale.Price)??0m)==sale && Amount(operand.Plan.Price)==plan;
             }
 
+            // This branch is post-COMMIT only: before/after are the exact
+            // retained and verified terminal graphs, not projected editor rows.
+            // Reuse the same native pair binding in both cost projections.
+            (Totals.NativeClientValues Before,Totals.NativeClientValues After) SalePairs(long id)
+            {
+                return Totals.NativeClientValues.ReadConfirmedSale(before.Graph,after.Graph,id,values) ??
+                    throw new InvalidDataException("Unproved native sale operands");
+            }
+            CostMaterialsPosition ConfirmMaterial(CostMaterialsPosition original,CostMaterialsPosition next)
+            {
+                var raw=SalePairs(original.Id);
+                return next.ConfirmSaleReadback(original,raw.Before,raw.After) ??
+                    throw new InvalidDataException("Stale native Materials sale operands");
+            }
+            CostSummaryRow? ConfirmSummary(CostSummaryRow original,CostSummaryRow next)
+            {
+                var raw=SalePairs(original.Id);
+                return next.ConfirmSaleReadback(original,raw.Before,raw.After);
+            }
+
             // Every changed native plan operand (including optional bulk markup)
             // must match its old raw witness, never a formatted price.
             IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? AdvancePlans(IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? old)
@@ -459,7 +479,7 @@ public partial class EstimateView
                             p.CostNote!=(original.OriginalNote.Value as string??"") ||
                             !MatchesOperands(p.Id,p.Qty,p.Price) || p.Plan!=Amount(native.Plan.Price))
                             throw new InvalidDataException("Stale Materials cost note");
-                        return p with {CostNote=note.OriginalNote.Value as string??""};
+                        return ConfirmMaterial(p,p with {CostNote=note.OriginalNote.Value as string??""});
                     }
                     if(financialPlanSeries)
                     {
@@ -468,13 +488,13 @@ public partial class EstimateView
                             (operand.Plan.Identity.Name.Value as string??"")!=p.Name || (operand.Plan.Identity.Unit.Value as string??"")!=p.Unit ||
                             !MatchesRootDisplay(p.Id,p.Qty,p.Price,p.Plan,terminal:false))throw new InvalidDataException("Stale Materials financial root");
                         var actual=financialRead!.Operands[p.Id];
-                        return p with {Qty=Amount(actual.Quantity!)??0m,Price=Amount(actual.Sale.Price)??0m,Plan=Amount(actual.Plan.Price)};
+                        return ConfirmMaterial(p,p with {Qty=Amount(actual.Quantity!)??0m,Price=Amount(actual.Sale.Price)??0m,Plan=Amount(actual.Plan.Price)});
                     }
                     var delta=values[new(SqlWriteEntity.Position,p.Id,"purchase_price")];
                     if(p.NativeProcurementId is not null || p.Supplier.Length!=0 ||
                         !before.AddressedPurchases!.TryGetValue(p.Id,out var proof) || !proof.MatchesDisplay(before,p.Id,p.SystemId,p.Name,p.Unit) ||
                         p.Plan!=Amount(delta.Before) || !MatchesOperands(p.Id,p.Qty,p.Price))throw new InvalidDataException("Stale Materials purchase");
-                    return p with {Plan=Amount(delta.After)};
+                    return ConfirmMaterial(p,p with {Plan=Amount(delta.After)});
                 });
                 if(!applied.SetEquals(displayIds))return null;
                 var supplier=old.Suppliers;
@@ -553,7 +573,7 @@ public partial class EstimateView
                             !MatchesRootDisplay(id,row.Qty,row.UPrice,row.Plan,terminal:false))return Refused("before_row");
                     }
                 }
-                var money=SqlServerCostSummary.PreparedMoneyRows(old.Data,ids,changes);
+                var money=SqlServerCostSummary.PreparedMoneyRows(old.Data,ids,changes,confirmedReadback:ConfirmSummary);
                 if(!ids.SetEquals(money.Keys))return Refused("money_keys");
                 if(money.Any(p=>p.Value is not
                     {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||

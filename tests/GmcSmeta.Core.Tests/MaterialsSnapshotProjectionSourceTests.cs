@@ -144,7 +144,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("new SqlCommand(sql, conn, tx)",db);
         // One table decoder for the legacy batch row and the shared Materials batch row.
         Assert.Contains("positions.Add(ReadMaterialsPosition(r, BatchPositionOrdinals, captureProcurementIdentity));",db);
-        Assert.Contains("new(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)",db);
+        Assert.Contains("new(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)",db);
         Assert.Contains("captureProcurementIdentity && !r.IsDBNull(o.ProcurementId)",db);
     }
 

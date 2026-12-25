@@ -194,6 +194,7 @@ internal sealed partial class SqlExcelAppendCommand
         // belongs to its own explicitly reviewed physical quantity target.
         var keys=new Dictionary<(string,string,string),bool>();
         var keep=new List<KeptRow>();
+        ILookup<long,ExcelExistingDifference>? reviewedNativeChildren=null;
         // Audit key still denotes the entire reviewed worksheet span. Do not mask a
         // previous import by minting a shorter range for the selected sections.
         var added=new ExcelImportBlock { Sheet=block.Sheet, FirstRow=block.FirstRow, LastRow=block.LastRow };
@@ -210,10 +211,12 @@ internal sealed partial class SqlExcelAppendCommand
             bool exists=rooms.TryGetValue(path,out var owner);
             if(exists && (owner is not { Id:>0,ParentId:null,ParentName:null or "" } || owner.Value.Name!=section.Name))
                 return null;
-            // The comparison grid identifies a component family by its parent label as
-            // well as ordinal. Do not approve two indistinguishable parent labels.
-            if (section.Positions.Any(p=>p.Children.Count!=0) && section.Positions.GroupBy(p=>Normal(p.Name))
-                .Any(group=>group.Skip(1).Any() && group.Any(p=>p.Children.Count!=0)))return null;
+            // Duplicate parent labels remain forbidden for automatic append
+            // and matching. Only the complete fresh ordinal->native family
+            // review (or explicit whole-family skip) may disambiguate them.
+            var repeatedParentLabels=section.Positions.GroupBy(p=>Normal(p.Name))
+                .Where(group=>group.Skip(1).Any() && group.Any(p=>p.Children.Count!=0))
+                .Select(group=>group.Key).ToHashSet(StringComparer.Ordinal);
             ExcelImportSection? selected=null;
             var ordinaryTail=new List<ExcelImportPosition>();
             foreach(var p in section.Positions)
@@ -235,13 +238,21 @@ internal sealed partial class SqlExcelAppendCommand
                 }
                 var key=Key(section.Name,p.Name,p.Unit);
                 bool reviewed=exists && reviewedMapping?.Invoke(diff)==true;
+                if(repeatedParentLabels.Contains(Normal(p.Name)) &&
+                    (!exists || family && (!diff.ReviewedRetained || !reviewed || reviewProof is null)))return null;
                 if(!keys.TryAdd(key,reviewed) && (!reviewed || !keys[key]))return null;
                 if(family && diff.ReviewedRetained)
                 {
                     if(!reviewed || reviewProof is null || !PlainOrBasis(p) ||
                         diff.Existing is not {} parent || parent.SystemId!=owner!.Value.Id ||
-                        !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(source,parent,null,p.Children.Count))
+                        parent.OrdinaryFamilyChildCount is not int nativeCount || nativeCount<p.Children.Count ||
+                        !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(source,parent,null,nativeCount))
                         return null;
+                    reviewedNativeChildren??=differences.Where(row=>row.Existing?.ParentId is not null)
+                        .ToLookup(row=>row.Existing!.ParentId!.Value);
+                    var actualChildren=reviewedNativeChildren[parent.Id].ToArray();
+                    if(actualChildren.Length!=nativeCount || actualChildren.Any(row=>
+                        !ExcelExistingUpdatePlan.IsRetainableFamilyMember(row.Existing!,parent,0)))return null;
                     keep.Add(new(source,parent,RetainsOrdinaryValues:true));
                     var members=new HashSet<long>();
                     foreach(var child in p.Children)
@@ -255,6 +266,12 @@ internal sealed partial class SqlExcelAppendCommand
                             return null;
                         keep.Add(new(member,old,RetainsOrdinaryValues:true));
                     }
+                    // An explicitly mapped subset may leave extra ordinary
+                    // physical children in the immutable native graph. None
+                    // may be claimed by any other source row or append target.
+                    if(actualChildren.Any(row=>!members.Contains(row.Existing!.Id) &&
+                        row is not {Kind:ExcelExistingChangeKind.DeletedInSource,Source:null,Action:ExcelExistingAction.Skip}))
+                        return null;
                     continue; // complete native family is covered by the same kept-row attestation
                 }
                 bool originalPreserved=exists && !family && ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(diff);

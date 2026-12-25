@@ -51,7 +51,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             (RetainsQuantity ? " | только сопоставление, без записи в КП" : "") + FamilyText +
             (FamilyReview is null ? "" : "\nНужно выбрать SQL ID каждой комплектующей отдельно.");
         internal string FamilyText => Family is null ? "" : "\n"+string.Join("\n",Family.Select(pair=>
-            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} → SQL ID {pair.Existing.Id}: {pair.Existing.Name} / {pair.Existing.Unit}, объём {pair.Existing.Quantity}, цена {pair.Existing.Price}"));
+            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} → SQL ID {pair.Existing.Id}: {pair.Existing.Name} / {pair.Existing.Unit}, объём {pair.Existing.Quantity}, цена {pair.Existing.Price}")) +
+            (Row?.OrdinaryFamilyChildCount is int count && count>Family.Count ?
+                $"\nЕщё {count-Family.Count} комплектующих КП отсутствуют в Excel и останутся без изменений." : "");
     }
 
     private readonly string _connectionString;

@@ -124,7 +124,7 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("scope.Acts.Any(a => a.ContractId == selected)", write);
         Assert.Contains("sy.contract_id IS NULL OR sy.contract_id<>a.contract_id", write);
         Assert.Contains("scope.LegalAgreementId != evidence.AgreementId", write);
-        Assert.Contains("membershipOnly: true", write);
+        Assert.Contains("membershipOnly: !expandedTerms", write);
         Assert.Contains("storage.Ledger, storage.Order, storage.Initial, storage.Opening, storage.OptionalDeductions", write);
         Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
         Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true) != original.Family", write);
@@ -165,7 +165,7 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("Header = rows[signed.Id], Signature = signature", bases);
         var write = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
         Assert.Contains("retainedSignatureEpoch: cursor.ProtocolEpoch, hasLockedRetained: out var hasLockedRetained", write);
-        Assert.Contains("if (acts == 0 && lines == 0 && !hasLockedRetained)", write);
+        Assert.Contains("if (acts == 0 && lines == 0 && !hasLockedRetained && !expandedTerms)", write);
         Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
         var sign = File.ReadAllText(Path.Combine(db, "SqlServerWorkspace.ContractLockCommand.cs"));
         Assert.Contains("RetainedDopSignatureDigest(ReadRetainedLegalContent(conn, tx, id,", sign);
@@ -253,6 +253,58 @@ public sealed class PairedEmptyDopTrashWriteTests
             native with {Identity=owner with {CompanyId=9}},native with {Identity=owner with {BaseId=19}},
             native with {Identity=owner with {StageOf=19}},native with {Identity=owner with {Kind="dop"}}})
             Assert.Throws<SqlWriteDependencyException>(()=>Proof(changed));
+    }
+
+    [Fact]
+    public void NumberedMainAndSpecialTermsUseOnlyTheReversibleRetainedIdentity()
+    {
+        var old=SqlSectionOrderOriginal.RetainedSignedDopIdentitySql;
+        var reviewed=SqlSectionOrderOriginal.RetainedDopIdentitySql;
+        Assert.Contains("DATALENGTH(b.annex_number)=0",old);
+        Assert.Contains("DATALENGTH(b.annex_number) BETWEEN 0 AND 400",reviewed);
+        Assert.Contains("c.kind=N'dop' AND c.locked IN (0,1) AND c.stage_of IS NULL",reviewed);
+        Assert.Contains("a.contract_id<>d.id",reviewed);
+        Assert.Contains("parentSy.contract_id<>c.id",reviewed);
+        Assert.DoesNotContain("OR a.signed<>0",reviewed);
+        Assert.Contains("AND c.locked=0",SqlSectionOrderOriginal.OwnedIdentitySql);
+        using var regular=SqlExcelCreateCommand.BindDsBaseRead(7,11,15,true,true,[19]);
+        using var paired=SqlExcelCreateCommand.BindDsBaseRead(7,11,15,true,true,[19],allowLockedRetained:true,allowRetainedMain:true);
+        Assert.DoesNotContain(",c.form,c.smr_mode",regular.CommandText);
+        Assert.Equal(2,paired.CommandText.Split(",c.form,c.smr_mode",StringSplitOptions.None).Length-1);
+        var db=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db");
+        var write=File.ReadAllText(Path.Combine(db,"SqlServerTrash.EmptyDopWrite.cs"));
+        Assert.Contains("membershipOnly: !expandedTerms",write);
+        Assert.Contains("Totals.ReadSelected(conn,",write);
+        Assert.Contains("RequireNeutralRetainedTotals",write);
+        Assert.Contains("ReadContractMaterialTags(conn,tx,[document.Id],token,",write);
+        Assert.Contains("protectNativeKeys: forWrite",write);
+        Assert.Contains("RequireSpecialForm",write);
+        var bases=File.ReadAllText(Path.Combine(db,"SqlExcelCreateCommand.Legal.cs"));
+        Assert.Contains("allowNumberedMain: allowRetainedMain",bases);
+        Assert.Contains("if(expandedTerms)",bases);
+        Assert.Contains("ReadRetainedDopContent",bases);
+        var restore=File.ReadAllText(Path.Combine(db,"SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("allowRetainedMain: !forForget",restore);
+        Assert.Contains("allowRetainedMain: false",restore);
+    }
+
+    [Fact]
+    public void CanonicalRetainedFinancialTotalsExcludeOnlyAnActuallyZeroSelectedDs()
+    {
+        var main=new GmcSmeta.Core.Domain.ContractTotals(10,"main","r4",20,100,30,130,130,21.67m,1);
+        var peer=new GmcSmeta.Core.Domain.ContractTotals(20,"dop","dns",20,200,30,230,276,46,2);
+        var selected=new GmcSmeta.Core.Domain.ContractTotals(30,"dop","",20,0,0,0,0,0,0);
+        var retained=SqlServerTrash.RequireNeutralRetainedTotals([peer,selected,main],[10L,20L],30);
+        Assert.Equal(new[]{main,peer},retained);
+        Assert.Equal(retained,SqlServerTrash.RequireNeutralRetainedTotals([peer,main],[10L,20L],null));
+        foreach(var nonzero in new[]{selected with {Materials=1,Smr=-1},selected with {Transport=1},
+            selected with {Pnr=1},selected with {DiscountPercent=1},selected with {DiscountAmount=1},
+            selected with {Net=1},selected with {Vat=1},selected with {Total=1},selected with {Positions=1},
+            selected with {Kind="main"},selected with {Form="r4"}})
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,peer,nonzero],[10L,20L],30));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,peer],[10L,20L],30));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,peer,selected],[10L,20L],null));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,selected,selected],[10L,20L],30));
     }
 
     [Fact]

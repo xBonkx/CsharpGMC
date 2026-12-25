@@ -247,6 +247,33 @@ public sealed class CompanyTotalsClientReadbackTests
         Assert.Null(image.Summary(amounts.Data with {Extra=[]},default));
         Assert.Null(image.Summary(amounts.Data with {Rows=amounts.Data.Rows.Select(r=>r with {Name=r.Name+" peer"}).ToArray()},default));
         Assert.Equal(published.Document,parent.Totals);Assert.Equal(amounts.Data.DocumentTotals,parent.Totals);
+        // A subsequent authoritative header ACK need not keep Opening. The
+        // retained native source still projects the exact cold Summary.
+        var cold=published with {Opening=null};
+        Assert.True(cold.HasOwnHeaderBasis(nonce));
+        var loan=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(parent,native,changes,companyRead:cold,nonce:nonce));
+        var header=cold.HeaderBasis!;
+        var projected=Assert.IsType<CostSummaryAmounts.Snapshot>(loan.ProjectSummary(header.Summary,header.Amounts,default));
+        Assert.Same(header.Summary.Rows,projected.Data.Rows);
+        Assert.Equal(f.Full(after).Document,projected.Data.DocumentTotals);
+        Assert.Equal(CostSummaryAmounts.PrepareSnapshot(summary).Amounts,projected.Amounts);
+        Assert.Null(AcceptedMoneyImage.FromArticles(parent,native,changes,companyRead:cold with {HistoryLost=true},nonce:nonce));
+        Assert.Null(AcceptedMoneyImage.FromArticles(parent,native,changes,companyRead:cold with {Cursor=f.End},nonce:nonce));
+    }
+
+    [Fact]
+    public void CompanyColdSummaryReturnUsesActualPendingBatchAndRetainedHeaderWithoutAnotherReadOrWriter()
+    {
+        var display=AppResourceSource.ReadSource("EstimateView.CompanySummaryTotals.cs");
+        foreach(var guard in new[]{"ReferenceEquals(tab,NavigableCellTab)","ExactTotalsArticleHeader(original)","ReferenceEquals(read,burst.TotalsBasis)",
+            "ReferenceEquals(pending.Writer,burst)","batch.Count!=burst.Accepted.Count","PendingOrConfirmedPrice(entry)",
+            "SqlTotalsArticlePolicy.Prepare(pair.First.Input).Equals(change.Desired)","ColdAcceptedAvailable(\"summary\",tab) && CompanyTotalsColdHeader(tab) is not null"})Assert.Contains(guard,display);
+        Assert.DoesNotContain("EnqueueScoped",display);
+        var money=AppResourceSource.ReadSource("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("var verifyCold = companyCold is null &&",money);
+        Assert.Contains("companyCold?.Amounts ?? ownFinancial?.Amounts",money);
+        Assert.Contains("ReferenceEquals(companyCold,CompanyTotalsColdHeader(tab))",money);
+        Assert.Contains("delta.ProjectSummary(source, prior, token, components)",money);
     }
 
     [Fact]

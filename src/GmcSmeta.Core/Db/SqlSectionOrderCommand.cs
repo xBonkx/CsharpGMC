@@ -211,13 +211,22 @@ internal sealed class SqlSectionOrderOriginal
         "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom +
         "\n AND c.kind=N'dop' AND c.locked=1 AND c.stage_of IS NULL\n" + RetainedLegalIndependentGraph;
 
-    // Only the reversible empty-DS lifecycle may read this parent, including
-    // a signed estimate or one with local signed/draft acts; never edit it.
-    internal static readonly string RetainedMainIdentitySql =
-        "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityHead + " AND " +
+    // Only reversible empty-DS operations consume these read-only identities.
+    // Numbered MAIN and its direct retained DS share the exact same legal graph.
+    private static readonly string RetainedLegalNumberedIdentityFrom = OwnedIdentityHead + " AND " +
         OwnedDocumentShape.Replace(MainWithEmptyAnnex, MainWithEmptyAnnex +
             " OR (r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL" +
-            " AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)", StringComparison.Ordinal) + OwnedIdentityTail + """
+            " AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)", StringComparison.Ordinal)
+        .Replace("DATALENGTH(b.annex_number)=0", "DATALENGTH(b.annex_number) BETWEEN 0 AND 400", StringComparison.Ordinal) + OwnedIdentityTail;
+
+    internal static readonly string RetainedDopIdentitySql =
+        "SELECT " + OwnedIdentityColumns + " " + RetainedLegalNumberedIdentityFrom + """
+          AND c.kind=N'dop' AND c.locked IN (0,1) AND c.stage_of IS NULL
+          AND c.stage_no IS NULL AND c.stage_sum IS NULL AND DATALENGTH(c.annex_number)=0
+        """ + "\n" + RetainedLegalIndependentGraph;
+
+    internal static readonly string RetainedMainIdentitySql =
+        "SELECT " + OwnedIdentityColumns + " " + RetainedLegalNumberedIdentityFrom + """
           AND c.kind=N'main' AND c.locked IN (0,1) AND c.stage_of IS NULL
           AND c.base_contract_id IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL
         """ + "\n" + RetainedLegalIndependentGraph;

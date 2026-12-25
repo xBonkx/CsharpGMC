@@ -14,10 +14,34 @@ public partial class EstimateView
         burst is {FinancialRootBasis:not null,CostTabOwner:not null,LinkedPriceSeries:null,Arrival:null,AddressedPurchaseLane:false,MixedArticleRead:null} &&
         !HasFinancialRootNotes(burst);
 
+    // A cold Summary may borrow the native header already held by the actual
+    // direct company article FIFO, even after a header-only ACK retired Opening.
+    // This is the same complete owner/checkpoint as the visible Totals, not a
+    // new read or a destination edit original.
+    private SqlFinancialArticleSnapshot? CompanyTotalsColdHeader(AcceptedCellTab tab)
+    {
+        var burst=tab.Burst;
+        if(tab.Mode!="totals" || !ReferenceEquals(tab,NavigableCellTab) || TotalsGrid is not {} grid ||
+            !ReferenceEquals(tab.Grid,grid) || !ReferenceEquals(tab.Rows,grid.ItemsSource) ||
+            _totalsLoading || _totalsBindingIncomplete || _scopedTotalsGridOriginal is not {LegalOwner:not null} original ||
+            original.ObjectId!=_objectId || !SqlTotalsArticleCommand.CompanyClientReadback(original) ||
+            ExactTotalsArticleHeader(original) is not {HeaderBasis:{Amounts:{Exact:true}} header} read ||
+            !ReferenceEquals(read,burst.TotalsBasis) || _scopedFeedKinds is not {} kinds || !read.EnabledKinds.SetEquals(kinds) ||
+            _totalsPendingDisplay is not {Batch:{} batch} pending || !ReferenceEquals(pending.Writer,burst) ||
+            burst.Accepted.Count==0 || batch.Count!=burst.Accepted.Count)return null;
+        return batch.Zip(burst.Accepted).All(pair=>pair.Second is {PricePreview:not null} entry &&
+            PendingOrConfirmedPrice(entry) && entry.Id==original.ContractId && entry.Command.Adapter is SqlTotalsArticleCommand writer &&
+            ReferenceEquals(writer.Intent,entry.Command.Intent) && writer.CanReadOwnArticle(entry.Field) &&
+            entry.Command.Intent.Changes is [var change] && TotalsField(pair.First.Row.Key,pair.First.Column)==entry.Field &&
+            SqlTotalsArticlePolicy.Prepare(pair.First.Input).Equals(change.Desired) &&
+            GridSelectionScope.IsCurrentRow(grid,pair.First.Row)) ? header : null;
+    }
+
     // The opposite company source is an already admitted direct PNR/transport
     // FIFO. Do not expose a stale/cold Summary as if that loan were complete.
     private bool CompanyTotalsSummaryBlocked(string? mode) => mode=="summary" && _visibleEstimateMode=="totals" &&
-        CurrentAcceptedCellTab is {Mode:"totals",Burst:{TotalsBasis:{Original:{LegalOwner:not null}} read} burst} &&
+        CurrentAcceptedCellTab is {Mode:"totals",Burst:{TotalsBasis:{Original:{LegalOwner:not null}} read} burst} tab &&
+        !(ColdAcceptedAvailable("summary",tab) && CompanyTotalsColdHeader(tab) is not null) &&
         (!read.HasOwnHeaderBasis(burst.Nonce) || !ReferenceEquals(read,_totalsPublishedRead) ||
             !ReferenceEquals(read.Original,_scopedTotalsGridOriginal) || _costSummaryData is not {} data ||
             !ReferenceEquals(data,read.HeaderBasis?.Summary) && !ReferenceEquals(data,read.Opening?.Data) ||

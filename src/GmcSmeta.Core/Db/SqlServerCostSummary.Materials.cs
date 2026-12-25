@@ -17,15 +17,37 @@ public sealed record CostMaterialsPosition(
     internal long? NativeProcurementId { get; init; }
 
     private NativeSaleOperands<CostMaterialsPosition> _native;
-    internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
+    private NativeRowOperands<CostMaterialsPosition,NativeCostInputs> _nativeCosts;
+    private Totals.NativeClientValues? NativeReadValues=>_native.For(this);
+    // Components participate in exact readback, not in ordinary root sale admission.
+    internal Totals.NativeClientValues? NativeSaleValues=>ParentId is null && !Work && !IsAreaSummary ? NativeReadValues : null;
     internal (double Qty,double Price)? NativeSaleInputs=>NativeSaleValues?.SalePair;
+    internal NativeCostInputs? NativeCostValues=>_nativeCosts.For(this);
     internal bool SameNativeSaleInputs(CostMaterialsPosition other)=>NativeSaleValues==other.NativeSaleValues;
+    internal bool SameNativeInputs(CostMaterialsPosition other)=>NativeReadValues==other.NativeReadValues && NativeCostValues==other.NativeCostValues;
+
+    // Called only for a newly constructed row after the actual owned
+    // terminal graph and its retained predecessor were proved.
+    internal CostMaterialsPosition? ConfirmSaleReadback(CostMaterialsPosition original,
+        Totals.NativeClientValues before,Totals.NativeClientValues after)
+    {
+        if(Id!=original.Id || SystemId!=original.SystemId || ParentId is not null || original.ParentId is not null ||
+            Work || original.Work || IsAreaSummary || original.IsAreaSummary || NativeSaleValues is not null ||
+            original._native.AfterConfirmed(original,this,before,after,Qty,Price) is not {} native) return null;
+        _native=native;
+        return this;
+    }
 
     // Called only during construction, before the row can leave the decoder.
     internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty,object? price)
     {
-        if(!_native.Captured && ParentId is null && !Work && !IsAreaSummary)
-            _native=NativeSaleOperands<CostMaterialsPosition>.Capture(this,qty,price);
+        if(!_native.Captured) _native=NativeSaleOperands<CostMaterialsPosition>.Capture(this,qty,price);
+        return this;
+    }
+    internal CostMaterialsPosition CaptureNativeCostInputs(object? plan,object? fact,bool supplierKnown,long? supplierId)
+    {
+        if(!_nativeCosts.Captured && NativeCostInputs.Read(plan,null,null,fact,supplierKnown,supplierId) is {} values)
+            _nativeCosts=new(this,values);
         return this;
     }
 
@@ -154,7 +176,7 @@ public static partial class SqlServerCostSummary
         // The supplier editor needs the exact existing procurement identity;
         // add it to the already joined row, not a separate existence query.
         var sql = captureProcurementIdentity ? MaterialsReadBatchSql.Replace(
-            "p.cost_note, p.extra_json ", "p.cost_note, p.extra_json, pr.id ", StringComparison.Ordinal) : MaterialsReadBatchSql;
+            "p.cost_note, p.extra_json ", "p.cost_note, p.extra_json, pr.id, pr.supplier_id ", StringComparison.Ordinal) : MaterialsReadBatchSql;
         if (captureExportOwner)
             sql = sql.Replace(MaterialsArticlesReadSql, MaterialsExportArticlesReadSql, StringComparison.Ordinal);
         using var read = new SqlCommand(sql, conn, tx);
@@ -220,34 +242,34 @@ public static partial class SqlServerCostSummary
     // Column positions of one table row. The legacy batch and the shared Materials
     // snapshot batch (SqlMaterialsSnapshotRead) name the same native columns differently.
     internal readonly record struct MaterialsPositionOrdinals(int Id, int SystemId, int ParentId, int Name, int Unit,
-        int Qty, int Price, int Plan, int Fact, int Supplier, int CostColor, int CostNote, int ExtraJson, int ProcurementId);
+        int Qty, int Price, int Plan, int Fact, int Supplier, int CostColor, int CostNote, int ExtraJson, int ProcurementId, int SupplierId=-1);
 
-    private static readonly MaterialsPositionOrdinals BatchPositionOrdinals = new(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+    private static readonly MaterialsPositionOrdinals BatchPositionOrdinals = new(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
 
     // One decoder for every Materials table read: the same native values, ordering is the caller's SQL.
     internal static CostMaterialsPosition ReadMaterialsPosition(IDataRecord r, in MaterialsPositionOrdinals o,
         bool captureProcurementIdentity)
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
-        decimal? Dec(int i) => r.IsDBNull(i)
-            ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+        object? Raw(int i) => r.IsDBNull(i) ? null : r.GetValue(i);
+        static decimal? Dec(object? raw) => raw is null ? null : Money.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture));
         var name = Text(o.Name);
-        var qty = r.IsDBNull(o.Qty) ? null : r.GetValue(o.Qty);
-        var price = r.IsDBNull(o.Price) ? null : r.GetValue(o.Price);
+        var qty = Raw(o.Qty); var price = Raw(o.Price); var plan = Raw(o.Plan); var fact = Raw(o.Fact);
+        var procurement = captureProcurementIdentity && !r.IsDBNull(o.ProcurementId) ? SqlInteger.ReadInt64(r,o.ProcurementId) : (long?)null;
+        var supplierKnown = captureProcurementIdentity && (procurement is null || o.SupplierId>=0);
+        var supplierId = captureProcurementIdentity && o.SupplierId>=0 && !r.IsDBNull(o.SupplierId) ? SqlInteger.ReadInt64(r,o.SupplierId) : (long?)null;
         return new CostMaterialsPosition(
             SqlInteger.ReadInt64(r, o.Id),
             SqlInteger.ReadInt64(r, o.SystemId),
             r.IsDBNull(o.ParentId) ? null : SqlInteger.ReadInt64(r, o.ParentId),
             name, Text(o.Unit),
-            qty is null ? 0m : Money.FromDouble(Convert.ToDouble(qty, CultureInfo.InvariantCulture)),
-            price is null ? 0m : Money.FromDouble(Convert.ToDouble(price, CultureInfo.InvariantCulture)),
-            Dec(o.Plan), Dec(o.Fact), Text(o.Supplier), Text(o.CostColor), Text(o.CostNote),
+            Dec(qty) ?? 0m, Dec(price) ?? 0m,
+            Dec(plan), Dec(fact), Text(o.Supplier), Text(o.CostColor), Text(o.CostNote),
             EstimateStatistics.IsWorkName(name))
         {
             IsAreaSummary = Area.IsSummary(Text(o.ExtraJson)),
-            NativeProcurementId = captureProcurementIdentity && !r.IsDBNull(o.ProcurementId)
-                ? SqlInteger.ReadInt64(r, o.ProcurementId) : null,
-        }.CaptureNativeSaleInputs(qty, price);
+            NativeProcurementId = procurement,
+        }.CaptureNativeSaleInputs(qty, price).CaptureNativeCostInputs(plan,fact,supplierKnown,supplierId);
     }
 
     private static MaterialsExportOwner ReadMaterialsExportOwner(IDataRecord row)

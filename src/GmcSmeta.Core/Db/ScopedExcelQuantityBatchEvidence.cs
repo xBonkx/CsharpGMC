@@ -88,7 +88,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         // can account for unmatched family/section rows. It is not a quantity-only
         // exception and never authorizes selecting those rows as quantity targets.
         var reviewProof=plan.ReviewedNoWriteProof(expectedOwner);
-        if(plan.HasReviewedFamily && appendSelection is null)
+        if((plan.HasReviewedFamily || plan.HasUnreviewedRequiredFamilyParents) && appendSelection is null)
             throw new SqlWriteDependencyException("Рассмотренная семья требует полного пакета добавлений с проверкой всех её исходных строк.");
         Dictionary<int,ExcelExistingSourceRow>? appended=null;
         Dictionary<int,SqlExcelAppendCommand.KeptRow>? preservedRows=null;

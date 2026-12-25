@@ -37,7 +37,7 @@ public sealed record MaterialsKpPatchPlan(IReadOnlyDictionary<long, CostMaterial
                 old.IsAreaSummary != row.IsAreaSummary) return null;
             // Equal decimals are not an equal native publication. Rebind the
             // actual source row even when no aggregate contribution changed.
-            if (old == row && old.SameNativeSaleInputs(row)) continue;
+            if (old == row && old.SameNativeInputs(row)) continue;
             // Alternative views can patch only if their grouping keys stay
             // unchanged. Raw text equality is deliberately conservative.
             if (row.ParentId is null &&

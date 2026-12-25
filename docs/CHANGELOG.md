@@ -1,4 +1,6 @@
 
+25.12.2026 · S-01 [A1532–A1537](S1_ACCEPT_A1000.md#s01-accept-a1532): exact company cold Summary, used target catalog, Material raw source, confirmed native sale pair, repeated parent import and rich retained legal peer partial; 60→60 steps, 14 parents. +492/−161 src, +476/−31 tests; App.Checks 0 errors, 435/442 Core (7 reproduced baseline source). WPF/SQL separately.
+
 25.12.2026 · S-01 [A1526–A1531](S1_ACCEPT_A1000.md#s01-accept-a1526): exact stage receipt, company system readback, mixed catalog leaves/history, native supplier/regroup, accepted pending KS group sum, reversible empty DС protected MAIN. Partial 60→60 open steps, 14 parents. +418/−164 src, +349/−41 tests; App.Checks 0 errors, 372/373 Core (1 reproduced baseline source). WPF/SQL separately.
 
 25.12.2026 · S-01 [A1520–A1525](S1_ACCEPT_A1000.md#s01-accept-a1520): user KS shared search/identical-row grouping/new act dialog code ready; 60→60 open steps, 14 parents. Exact system/linked/summary native readbacks partial. +817/−226 src, +407/−14 tests; App.Checks 0 errors, 324/326 addressed Core (2 reproduced baseline source). Live WPF/SQL separately.

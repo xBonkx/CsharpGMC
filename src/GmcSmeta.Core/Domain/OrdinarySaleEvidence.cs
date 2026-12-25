@@ -54,6 +54,13 @@ internal readonly struct NativeSaleOperands<TRow> : IEquatable<NativeSaleOperand
     internal bool Captured=>input.Captured;
     internal Totals.NativeClientValues? For(TRow owner)=>input.For(owner);
     internal NativeSaleOperands<TRow> Rebind(TRow owner,TRow final)=>new(input.Rebind(owner,final));
+    // Only the confirmed, exact own native terminal graph may advance these
+    // operands. A pending clone, a rounded equal before-image or a missing
+    // pair never becomes a native SQL publication.
+    internal NativeSaleOperands<TRow>? AfterConfirmed(TRow owner,TRow final,
+        Totals.NativeClientValues before,Totals.NativeClientValues after,decimal qty,decimal price) =>
+        !ReferenceEquals(owner,final) && For(owner)==before && after.MatchesSaleDisplay(qty,price)
+            ? new NativeSaleOperands<TRow>(final,after) : null;
     internal static NativeSaleOperands<TRow> Capture(TRow owner,object? qty,object? price) =>
         Totals.NativeClientValues.Read(qty,price,null) is {} v ? new(owner,v):default;
     public bool Equals(NativeSaleOperands<TRow> other)=>input.Equals(other.input);

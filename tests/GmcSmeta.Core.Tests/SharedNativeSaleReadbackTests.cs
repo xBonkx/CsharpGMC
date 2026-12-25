@@ -95,6 +95,81 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.Equal(2.68m,totals.Materials);Assert.Equal(row.Amount,projected.PositionsInOrder.Single().Amount);
     }
 
+    [Theory]
+    [InlineData("price","ok")]
+    [InlineData("qty","ok")]
+    [InlineData("purchase_price","ok")]
+    [InlineData("price","peer")]
+    [InlineData("price","missing")]
+    [InlineData("price","stale")]
+    [InlineData("purchase_price","peer")]
+    [InlineData("purchase_price","stale")]
+    [InlineData("price","wrong_receipt")]
+    public void ConfirmedCostProjectionRetainsOnlyExactOwnNativeSaleOperands(string field,string drift)
+    {
+        // Use the ordinary cost readers and the actual addressed money-overlay
+        // paths. The two graph values can have the same visible decimals.
+        var oldMaterial=Material(1d,Lower);var oldSummary=Summary(1d,Lower);
+        var materials=new CostMaterialsData([], [oldMaterial],0m,null,false);
+        var summary=new CostSummaryData([], [oldSummary],[],[],0m);
+        SqlWriteTarget Target(string name)=>new(SqlWriteEntity.Position,Id,name);
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        var original=field=="price"?V(Lower):field=="qty"?V(1d):V(null);
+        var desired=field=="price"?V(Higher):field=="qty"?V(Math.BitIncrement(1d)):V(5d);
+        var change=new SqlWriteChange(Target(field),original,desired);
+        var receipt=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>
+        {
+            [change.Target]=new(change.Target,change.Expected,drift=="wrong_receipt"?V(2.675d):change.Desired)
+        };
+        var beforeQty=1d;
+        var beforePrice=drift=="stale"?Higher:Lower;
+        var afterQty=field=="qty"?(double)desired.Value!:drift=="peer"?Math.BitIncrement(1d):beforeQty;
+        var afterPrice=field=="price"?(double)desired.Value!:beforePrice;
+        var beforeGraph=new SqlLinkedFinancialGraph.Snapshot(Contract,new Dictionary<SqlWriteTarget,SqlWriteValue>
+        { [Target("qty")]=V(beforeQty),[Target("price")]=V(beforePrice) });
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>
+        { [Target("qty")]=V(afterQty),[Target("price")]=V(afterPrice) };
+        if(drift=="missing")cells.Remove(Target("price"));
+        var afterGraph=new SqlLinkedFinancialGraph.Snapshot(Contract,cells);
+        var native=Totals.NativeClientValues.ReadConfirmedSale(beforeGraph,afterGraph,Id,receipt);
+        if(native is not {} pair)
+        {
+            Assert.True(drift is "peer" or "missing" or "wrong_receipt" || drift=="stale" && field=="price");
+            return;
+        }
+        var pending=oldMaterial with {Qty=Money.FromDouble(afterQty),Price=Money.FromDouble(afterPrice),
+            Plan=field=="purchase_price"?5m:oldMaterial.Plan};
+        var prepared=pending.ConfirmSaleReadback(oldMaterial,pair.Before,pair.After);
+        var money=SqlServerCostSummary.PreparedMoneyRows(summary,[Id],[change],confirmedReadback:
+            (old,next)=>next.ConfirmSaleReadback(old,pair.Before,pair.After));
+        if(drift!="ok")
+        {
+            Assert.Null(prepared);
+            Assert.Empty(money);
+            return;
+        }
+        Assert.NotNull(prepared);
+        var nextMaterials=MaterialsProjection.PreviewRows(materials,new HashSet<long>{Id},row=>prepared!);
+        var nextSummary=Assert.IsType<CostSummaryData>(SqlServerCostSummary.OverlaySummaryMoney(summary,[money],CostMissingPrice.None,out _,default));
+        Assert.Equal(pair.After,nextMaterials.Positions.Single().NativeSaleValues);
+        Assert.Equal(pair.After,nextSummary.Rows.Single().NativeSaleValues);
+        Assert.Equal(pair.Before,oldMaterial.NativeSaleValues);
+        Assert.Equal(pair.Before,oldSummary.NativeSaleValues);
+        Assert.Null((nextMaterials.Positions.Single() with {}).NativeSaleValues);
+        Assert.Null((nextSummary.Rows.Single() with {}).NativeSaleValues);
+        var inverse=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>
+        { [change.Target]=new(change.Target,change.Desired,change.Expected) };
+        var undo=Totals.NativeClientValues.ReadConfirmedSale(afterGraph,beforeGraph,Id,inverse);
+        Assert.True(undo.HasValue);
+        var inverseMaterial=nextMaterials.Positions.Single() with {Qty=oldMaterial.Qty,Price=oldMaterial.Price,Plan=oldMaterial.Plan};
+        var restored=inverseMaterial.ConfirmSaleReadback(nextMaterials.Positions.Single(),undo.Value.Before,undo.Value.After);
+        Assert.Equal(pair.Before,Assert.IsType<CostMaterialsPosition>(restored).NativeSaleValues);
+        var inverseMoney=SqlServerCostSummary.PreparedMoneyRows(nextSummary,[Id],
+            [new SqlWriteChange(change.Target,change.Desired,change.Expected)],confirmedReadback:
+            (old,next)=>next.ConfirmSaleReadback(old,undo.Value.Before,undo.Value.After));
+        Assert.Equal(pair.Before,inverseMoney[Id].NativeSaleValues);
+    }
+
     [Fact]
     public void AllNativeReuseGatesDistinguishSqlNullPositiveZeroNegativeZeroAndUnavailableProof()
     {

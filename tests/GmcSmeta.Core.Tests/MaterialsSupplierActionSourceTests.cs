@@ -469,6 +469,11 @@ public sealed class MaterialsSupplierActionSourceTests
         var published = ToData(assigned, destination);
         Assert.True(command.MatchesMaterialSupplierPublication(published, ById(assigned, destination), absentById,
             epoch, receipt, CancellationToken.None));
+        var wrongNative=Material(1,assigned,99);
+        Assert.Equal(published.Positions[0],wrongNative); // same displayed supplier is not the same native group
+        Assert.False(command.MatchesMaterialSupplierPublication(published with
+            {Positions=[wrongNative,published.Positions[1],published.Positions[2]]},ById(assigned,destination),absentById,
+            epoch,receipt,CancellationToken.None));
         Assert.True(inverse.MatchesMaterialSupplierPublication(ToData(selected, destination), ById(selected, destination),
             absentById, epoch, Confirm(inverse), CancellationToken.None));
         // A peer can acquire a physical row while displaying the same blank supplier.
@@ -521,9 +526,10 @@ public sealed class MaterialsSupplierActionSourceTests
         static CostMaterialsData ToData(SqlProcurementFieldOriginal picked, SqlProcurementFieldOriginal dest,
             SqlProcurementFieldOriginal? alternate = null) =>
             new([], [Material(1, picked), Material(2, alternate), Material(3, dest)], 0, null, false);
-        static CostMaterialsPosition Material(long id, SqlProcurementFieldOriginal? row) =>
-            new(id, 10, null, "Material", "ea", 1, 0, null, null, row?.SupplierName ?? "", "", "", false)
-            { NativeProcurementId = row?.ProcurementId };
+        static CostMaterialsPosition Material(long id, SqlProcurementFieldOriginal? row,long? overrideSupplier = null) =>
+            new CostMaterialsPosition(id, 10, null, "Material", "ea", 1, 0, null, null, row?.SupplierName ?? "", "", "", false)
+            { NativeProcurementId = row?.ProcurementId }.CaptureNativeCostInputs(null,null,true,
+                overrideSupplier ?? (row?.Value.Value is long supplierId ? supplierId : null));
     }
 
     [Fact]

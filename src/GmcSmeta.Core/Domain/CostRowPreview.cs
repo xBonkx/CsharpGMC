@@ -214,7 +214,7 @@ public static class CostRowPreview
     private static bool SameNativeInputs<T>(T before, T after) where T : class =>
         ReferenceEquals(before, after) || ((before, after) switch
         {
-            (CostMaterialsPosition a, CostMaterialsPosition b) => a.SameNativeSaleInputs(b),
+            (CostMaterialsPosition a, CostMaterialsPosition b) => a.SameNativeInputs(b),
             (CostSummaryRow a, CostSummaryRow b) => a.SameNativeInputs(b),
             _ => true,
         });

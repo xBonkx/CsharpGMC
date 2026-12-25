@@ -197,7 +197,7 @@ internal static class SqlMaterialsSnapshotRead
         SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,c.name,sy.name,c.form,
                p.purchase_price,p.formulas,pr.id,pr.cost_price,p.id,
                p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.work_price,p.work_sell,p.work_cost,
-               sup.name,p.cost_color,p.cost_note,p.extra_json,p.[order],sy.contract_id
+               sup.name,p.cost_color,p.cost_note,p.extra_json,p.[order],sy.contract_id,pr.supplier_id
         FROM dbo.positions p
         JOIN dbo.systems sy ON sy.id=p.system_id
         JOIN @owners o ON o.id=sy.contract_id
@@ -217,7 +217,7 @@ internal static class SqlMaterialsSnapshotRead
     internal static readonly int[] PositionGraphOrdinals = [14, 3, 4, 1, 15, 16, 17, 18, 6, 10, 11, 19, 20, 21];
     internal static readonly SqlServerCostSummary.MaterialsPositionOrdinals PositionOrdinals = new(
         Id: 14, SystemId: 1, ParentId: 16, Name: 3, Unit: 4, Qty: 18, Price: 6, Plan: 10, Fact: 13,
-        Supplier: 22, CostColor: 23, CostNote: 24, ExtraJson: 25, ProcurementId: 12);
+        Supplier: 22, CostColor: 23, CostNote: 24, ExtraJson: 25, ProcurementId: 12, SupplierId: 28);
 
     /// <summary>
     /// Читается в снимке владельца (owned Snapshot). Без <paramref name="graphAndMarkup"/>

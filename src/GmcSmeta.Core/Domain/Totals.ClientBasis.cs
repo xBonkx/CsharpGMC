@@ -24,6 +24,36 @@ public static partial class Totals
             Bits(qty,out var q) && Bits(price,out var p) && Bits(work,out var w) ? new(q,p,w) : null;
         internal (double Qty,double Price)? SalePair => QtyBits!=NullBits && PriceBits!=NullBits
             ? (BitConverter.Int64BitsToDouble(QtyBits),BitConverter.Int64BitsToDouble(PriceBits)):null;
+        internal bool MatchesSaleDisplay(decimal qty,decimal price)
+        {
+            static decimal Display(long bits)=>bits==NullBits?0m:Money.FromDouble(BitConverter.Int64BitsToDouble(bits));
+            try { return Display(QtyBits)==qty && Display(PriceBits)==price; }
+            catch(OverflowException) { return false; }
+        }
+        internal static NativeClientValues? ReadSale(SqlLinkedFinancialGraph.Snapshot graph,long id) =>
+            graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty) &&
+            graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"price"),out var price)
+                ? Read(qty.Value,price.Value,null):null;
+        // The caller already proved the exact own receipt window and graph
+        // membership. Match the affected operand bits and preserve every
+        // unaddressed operand, even where decimal displays happen to agree.
+        internal static (NativeClientValues Before,NativeClientValues After)? ReadConfirmedSale(
+            SqlLinkedFinancialGraph.Snapshot before,SqlLinkedFinancialGraph.Snapshot after,long id,
+            IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> receipt)
+        {
+            if(before.OwnerId!=after.OwnerId || id<=0 || ReadSale(before,id) is not {} old ||
+                ReadSale(after,id) is not {} next) return null;
+            bool Matches(string field,long a,long b)
+            {
+                var target=new SqlWriteTarget(SqlWriteEntity.Position,id,field);
+                return receipt.TryGetValue(target,out var delta)
+                    ? delta.Target==target && old.MatchesSaleBefore(field,delta.Before) &&
+                        next.MatchesSaleBefore(field,delta.After)
+                    : a==b;
+            }
+            return Matches("qty",old.QtyBits,next.QtyBits) && Matches("price",old.PriceBits,next.PriceBits)
+                ? (old,next):null;
+        }
         internal bool MatchesSaleBefore(string field,SqlWriteValue native) => field is not ("qty" or "price") ||
             Bits(native.Value,out var bits) && bits==(field=="qty"?QtyBits:PriceBits);
         // Display-only compatibility can use an older/synthetic projection,

@@ -63,7 +63,7 @@ public static partial class SqlServerTrash
         var native = SqlExcelCreateCommand.ReadDsBases(conn, tx, evidence.ObjectId, evidence.ParentMainId, expectedChildId,
             token, lockExactParent: forWrite, requireUnlocked: true, retainedDops: retained,
             retainedSignatureEpoch: cursor.ProtocolEpoch, hasLockedRetained: out var hasLockedRetained,
-            allowRetainedMain: allowRetainedMain);
+            expandedTerms: out var expandedTerms, allowRetainedMain: allowRetainedMain);
         var nativeFamily = EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native);
 
         // Restoring this pair preserves the saved document form, not the folder default.
@@ -73,7 +73,7 @@ public static partial class SqlServerTrash
             folder.Members.Any(e => e.Id != expectedChildId && e.Order == evidence.Order))
             throw new SqlWriteDependencyException("Исходное место ДС в объекте изменилось или уже занято.");
         var acts = retained.Length == 0 && !allowRetainedMain ? null :
-            ReadRetainedDopActs(conn, tx, evidence, members, expectedChildId, token, hasLockedRetained);
+            ReadRetainedDopActs(conn, tx, evidence, members, expectedChildId, token, hasLockedRetained,expandedTerms,forWrite);
         return new(nativeFamily, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name, acts);
     }
 
@@ -83,7 +83,7 @@ public static partial class SqlServerTrash
     // paired lifecycle. Use the same native peer read as act deletion/creation.
     private static EmptyDopActWitness? ReadRetainedDopActs(SqlConnection conn, SqlTransaction tx,
         EmptyDopEvidence evidence, IReadOnlyList<long> members, long? selected, CancellationToken token,
-        bool hasLockedRetained)
+        bool hasLockedRetained,bool expandedTerms,bool forWrite)
     {
         using var count = new SqlCommand($"""
             SELECT (SELECT COUNT(*) FROM (SELECT TOP({SqlActChargeOriginal.MaxNativePeerActs + 1}) a.id
@@ -94,16 +94,17 @@ public static partial class SqlServerTrash
                     JOIN dbo.contracts c ON c.id=a.contract_id WHERE c.agreement_id=@agreement) l0),
                 main.vat_rate, CONVERT(bit,CASE WHEN NOT EXISTS(
                     SELECT 1 FROM dbo.contracts c WHERE c.agreement_id=@agreement AND
-                    (c.form IS NULL OR DATALENGTH(c.form)<>0 OR c.smr_mode IS NULL OR
-                     DATALENGTH(c.smr_mode)<>6 OR CONVERT(varbinary(32),c.smr_mode)<>0x730075006D00 OR
-                     c.vat_rate IS NULL OR CONVERT(binary(8),c.vat_rate)<>CONVERT(binary(8),main.vat_rate)))
+                    (c.vat_rate IS NULL OR CONVERT(binary(8),c.vat_rate)<>CONVERT(binary(8),main.vat_rate)))
                     AND NOT EXISTS(SELECT 1 FROM dbo.acts a
                     JOIN dbo.contracts c ON c.id=a.contract_id
                     JOIN dbo.act_lines l ON l.act_id=a.id
                     LEFT JOIN dbo.positions p ON p.id=l.position_id
                     LEFT JOIN dbo.systems sy ON sy.id=p.system_id
                     WHERE c.agreement_id=@agreement AND (sy.contract_id IS NULL OR sy.contract_id<>a.contract_id))
-                    THEN 1 ELSE 0 END)
+                    THEN 1 ELSE 0 END),
+                CONVERT(bit,CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.agreement_id=@agreement AND
+                    (c.form IS NULL OR DATALENGTH(c.form)<>0 OR c.smr_mode IS NULL OR
+                     DATALENGTH(c.smr_mode)<>6 OR CONVERT(varbinary(32),c.smr_mode)<>0x730075006D00)) THEN 1 ELSE 0 END)
             FROM dbo.contracts main WHERE main.id=@main;
             """, conn, tx);
         count.Parameters.Add("@agreement", SqlDbType.BigInt).Value = evidence.AgreementId;
@@ -119,19 +120,20 @@ public static partial class SqlServerTrash
             // A signed estimate, like a signed KS, must never acquire a
             // different legal overview merely because the removed DS was empty.
             // Reuse the ordinary native VAT/zero-contribution requirement.
-            if (acts == 0 && lines == 0 && !hasLockedRetained)
+            if (acts == 0 && lines == 0 && !hasLockedRetained && !expandedTerms)
             {
                 if (reader.Read() || reader.NextResult()) throw InvalidEmptyDop();
                 return null;
             }
             if (acts > SqlActChargeOriginal.MaxNativePeerActs || lines > SqlActChargeOriginal.MaxNativeActLines ||
-                reader.IsDBNull(2) || !double.IsFinite(reader.GetDouble(2)) || !SqlFlag.Read(reader, 3))
+                reader.IsDBNull(2) || !double.IsFinite(reader.GetDouble(2)) || !SqlFlag.Read(reader, 3) ||
+                !expandedTerms && !SqlFlag.Read(reader,4))
                 throw new SqlWriteDependencyException("Не подтверждён обычный местный состав КС других ДС.");
             vatBits = BitConverter.DoubleToInt64Bits(reader.GetDouble(2));
             if (reader.Read() || reader.NextResult()) throw InvalidEmptyDop();
         }
         var scope = SqlServerKsContractScope.Read(conn, evidence.ParentMainId, 32, token, tx,
-            requireOverview: true, membershipOnly: true);
+            requireOverview: true, membershipOnly: !expandedTerms);
         var retained = scope.Documents.Where(d => d.Id != selected).OrderBy(d => d.Id).ToArray();
         if (scope.LegalAgreementId != evidence.AgreementId ||
             !retained.Select(d => d.Id).ToHashSet().SetEquals(members) ||
@@ -140,7 +142,7 @@ public static partial class SqlServerTrash
             throw new SqlWriteDependencyException("Изменился исходный юридический состав КС.");
         var native = SqlActLifecycleCommand.ReadNativeDeletionLines(conn, tx, 0, lines, token,
             agreementId: evidence.AgreementId, expectedPeerActs: acts, boundByCapturedCount: true);
-        return new(vatBits, SqlActSignatureCommand.Digest(new
+        var proof=new
         {
             Documents = retained, Acts = scope.Acts.OrderBy(a => a.Id).ToArray(),
             scope.AgreementNumber,
@@ -149,7 +151,66 @@ public static partial class SqlServerTrash
                 storage.Ledger, storage.Order, storage.Initial, storage.Opening, storage.OptionalDeductions
             } : null,
             Native = native
-        }));
+        };
+        return new(vatBits,expandedTerms ? SqlActSignatureCommand.Digest(new {Proof=proof,
+            Financial=ReadRetainedFinancialProof(conn,tx,scope,retained,members,selected,vatBits,token,forWrite)}) :
+            SqlActSignatureCommand.Digest(proof));
+    }
+
+    // Use the ordinary document totals reader and the already-loaded complete
+    // KS financial scope, never approximate a special form or SMR calculator.
+    // Removing only a zero-valued selected DS changes no retained sum or act.
+    private static string ReadRetainedFinancialProof(SqlConnection conn,SqlTransaction tx,
+        SqlServerKsContractScope.Scope scope,IReadOnlyList<SqlServerKsContractScope.Document> retained,
+        IReadOnlyList<long> members,long? selected,long vatBits,CancellationToken token,bool forWrite)
+    {
+        double vat=BitConverter.Int64BitsToDouble(vatBits);
+        if(vat is <0d or >100d || scope.Documents.Any(d=>d.SmrMode is not ("sum" or "pos" or "percent" or "systems")))
+            throw new SqlWriteDependencyException("Не подтверждены финансовые режимы сохраняемого договора.");
+        var totals=RequireNeutralRetainedTotals(Totals.ReadSelected(conn,
+            scope.Documents.Select(d=>checked((int)d.Id)),token,tx,32),members,selected);
+        // One exact native key per retained form, including the blank key.
+        // The same reviewed tag reader fences the ranges in a write transaction.
+        var tags=new List<SqlStageTargetCommand.TagWitness>();
+        foreach(var document in retained.GroupBy(d=>d.Form,StringComparer.Ordinal).Select(g=>g.First()).OrderBy(d=>d.Id))
+        {
+            var tag=SqlStageTargetCommand.ReadContractMaterialTags(conn,tx,[document.Id],token,
+                exactNativeText:true,protectNativeKeys: forWrite).Single();
+            if(tag.ContractId!=document.Id || tag.Form!=document.Form || tag.Oversized)
+                throw new SqlWriteDependencyException("Не подтверждён точный тег сохраняемого договора.");
+            if(document.Form.Length!=0)
+            {
+                if(tag.Id is not long id || tag.Key is not string key || tag.Rules is not string rules)
+                    throw new SqlWriteDependencyException("Не подтверждены правила сохраняемой особой формы.");
+                _=SqlActChargeOriginal.RequireSpecialForm(document.Form,id,key,rules,vat,rowsExact:false);
+            }
+            else if(tag.Id is long blank ? blank<=0 || tag.Key!="" || tag.Rules is not (null or "") :
+                tag.Key is not null || tag.Rules is not null)
+                throw new SqlWriteDependencyException("Не подтверждены правила пустой формы сохраняемого договора.");
+            tags.Add(tag);
+        }
+        var nativeTags=SqlWriteFingerprint.ComputeEvidence(writer=>
+        {
+            writer.Write(tags.Count);
+            foreach(var tag in tags)
+                foreach(var value in new object?[]{tag.ContractId,tag.Form,tag.Id,tag.Key,tag.Rules,tag.Oversized})
+                    SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(value));
+        });
+        return SqlActSignatureCommand.Digest(new {Totals=totals,NativeTags=nativeTags});
+    }
+
+    internal static ContractTotals[] RequireNeutralRetainedTotals(IReadOnlyList<ContractTotals> totals,
+        IReadOnlyList<long> members,long? selected)
+    {
+        var expected=members.ToHashSet();
+        if(expected.Count!=members.Count || expected.Count==0 || expected.Any(id=>id<=0) ||
+            selected is long id && (id<=0 || !expected.Add(id)) || totals.Count!=expected.Count ||
+            !totals.Select(t=>(long)t.Id).ToHashSet().SetEquals(expected))
+            throw new SqlWriteDependencyException("Не подтверждены полные финансовые итоги сохраняемых документов.");
+        if(selected is long child && totals.Single(t=>t.Id==child) is not {Kind:"dop",Form:"",Positions:0,
+            Materials:0m,Smr:0m,Net:0m,Total:0m,Vat:0m,Transport:0m,Pnr:0m,DiscountPercent:0m,DiscountAmount:0m})
+            throw new SqlWriteDependencyException("Выбранное ДС вносит вклад в финансовые итоги договора.");
+        return totals.Where(t=>t.Id!=selected).OrderBy(t=>t.Id).ToArray();
     }
 
     internal sealed class SqlEmptyDopTrashCommand : ISqlWriteAdapter

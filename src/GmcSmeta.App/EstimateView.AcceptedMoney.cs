@@ -1101,7 +1101,9 @@ public partial class EstimateView
             ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
             read.Document == burst.Document.Totals;
         AcceptedColdTarget? cold = null;
-        bool ColdCurrent() => cold?.Current == true && Current();
+        SqlFinancialArticleSnapshot? companyCold = null;
+        bool ColdCurrent() => cold?.Current == true && Current() &&
+            (companyCold is null || ReferenceEquals(companyCold,CompanyTotalsColdHeader(tab)));
         void MountCold(object source)
         {
             var target = cold!;
@@ -1443,10 +1445,17 @@ public partial class EstimateView
                 }
                 var ownFinancial = mode=="totals" && TotalsCurrent() && RootSources(true,2) is not null
                     ? _totalsPublishedRead?.MixedFinancial : null;
-                var prior = ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
+                // A native retained company header is already the complete
+                // Summary source. It is not a projected/foreign cold cache.
+                if (delta.HasCompanyArticles && mode=="summary" && cold is {Empty:true})
+                {
+                    companyCold=CompanyTotalsColdHeader(tab);
+                    if(companyCold is null)return;
+                }
+                var prior = companyCold?.Amounts ?? ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
                 var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
-                if (delta.HasMaterialFacts && !ReferenceEquals(tab.AcceptedSummarySource,source))
+                if ((delta.HasMaterialFacts || delta.HasCompanyArticles) && !ReferenceEquals(tab.AcceptedSummarySource,source))
                 {
                     tab.SummaryAmounts=null; // only the very same native source may retain derived costs
                     tab.AcceptedSummarySource=source;
@@ -1455,7 +1464,7 @@ public partial class EstimateView
                 var coldSummary = mode == "summary" && cold is { Empty: true };
                 var checkedCold=standalone && (coldSummary || coldTotals);
                 var coldVisit = coldTotals ? _totalsFeedVisit : _summaryFeedVisit;
-                var verifyCold = (coldSummary || coldTotals) && !ReuseAcceptedColdRead(coldTotals ? tab.ColdTotalsRead : tab.ColdSummaryRead,
+                var verifyCold = companyCold is null && (coldSummary || coldTotals) && !ReuseAcceptedColdRead(coldTotals ? tab.ColdTotalsRead : tab.ColdSummaryRead,
                     burst.Cursor,kinds,coldVisit);
                 var retained=checkedCold && TotalsCurrent() ? _totalsPublishedRead : null;
                 var borrowedWarm = checkedCold && coldTotals && prior is not null && SummaryCurrent() && _scopedSummaryTotalsRules is not null ? prior.Data : null;
@@ -1508,7 +1517,8 @@ public partial class EstimateView
                         TotalsCurrent() && (ReferenceEquals(source, _totalsPublishedRead?.Opening?.Data) ||
                             ownFinancial is not null && ReferenceEquals(ownFinancial,_totalsPublishedRead?.MixedFinancial) &&
                             ReferenceEquals(source,ownFinancial.Summary)) ||
-                        ReferenceEquals(source, tab.ColdSummary))) return;
+                        ReferenceEquals(source, tab.ColdSummary) || companyCold is not null &&
+                        ReferenceEquals(source,companyCold.Summary) && ReferenceEquals(companyCold,CompanyTotalsColdHeader(tab)))) return;
                     tab.SummaryAmounts = amounts;
                 }
                 var totals = tab.SummaryAmounts;

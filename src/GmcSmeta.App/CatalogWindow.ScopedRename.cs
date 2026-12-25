@@ -77,16 +77,18 @@ public sealed partial class CatalogWindow
                         if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
                         // Show every exact native position grouped by its
                         // actual reviewed document, not only usage counts.
-                        var owners=review.Leaves.GroupBy(leaf=>leaf.Owner.ContractId).ToArray();
+                        var owners=review.Leaves.Concat(review.RetainedLeaves).GroupBy(leaf=>leaf.Owner.ContractId).ToArray();
                         var positions=string.Join("\n\n",owners.Select(group=>
                         {
                             var first=group.First();
                             return $"Объект: {first.ObjectName} (ID {first.Owner.ObjectId}), КП: {first.DocumentName} (ID {first.Owner.ContractId}).\n"+
                                 string.Join("\n",group.Select(leaf=>
-                                    $"Раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}."));
+                                    $"Раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}. "+
+                                    (leaf.Row.Catalog.MatchesNative(review.Target.Id)?"Существующая, без изменений.":"Переносится.")));
                         }));
                         var message=$"Объединить «{entry.Name}» ({entry.Unit}) с «{review.Target.Name}» ({review.Target.Unit})?\n"+
-                            $"КП: {owners.Length}, позиций: {review.Leaves.Count}. Будет изменена только их привязка к справочнику. Наименования, количества и цены в КП останутся прежними. "+
+                            $"КП: {owners.Length}, переносится позиций: {review.Leaves.Count}, остаётся в целевой карточке: {review.RetainedLeaves.Count}. "+
+                            "Будет изменена только привязка исходных позиций к справочнику. Наименования, количества и цены в КП останутся прежними. "+
                             (review.History is { } history ? $"История цен: {history.SourceCount} записей в исходной, {history.TargetCount} в целевой карточке; всего {history.SourceCount+history.TargetCount} после объединения. "+
                                 "Цены и реквизиты записей истории останутся прежними. " : "")+
                             "Исходная карточка будет удалена; отмены нет.\n\n"+positions;

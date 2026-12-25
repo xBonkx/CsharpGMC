@@ -86,7 +86,8 @@ public static partial class SqlServerCostSummary
     // Display only: project all monetary native targets of each admitted visible position.
     // The SQL reader's finalizer owns rounding, component costs, and invoice-over-plan priority.
     internal static IReadOnlyDictionary<long, CostSummaryRow> PreparedMoneyRows(CostSummaryData data,
-        IReadOnlyCollection<long> ids, IReadOnlyList<SqlWriteChange> changes, bool clearFamilies = false)
+        IReadOnlyCollection<long> ids, IReadOnlyList<SqlWriteChange> changes, bool clearFamilies = false,
+        Func<CostSummaryRow,CostSummaryRow,CostSummaryRow?>? confirmedReadback = null)
     {
         var selected = ids.ToHashSet();
         var numeric = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && selected.Contains(c.Target.Id) &&
@@ -119,7 +120,13 @@ public static partial class SqlServerCostSummary
                         default: return; // This displayed snapshot does not match the command's before-image.
                     }
                 }
-                found[row.Id] = FinalizeRow(row, roundClientRows: data.RoundClientRows);
+                var final=FinalizeRow(row, roundClientRows: data.RoundClientRows);
+                if(confirmedReadback is not null)
+                {
+                    if(confirmedReadback(original,final) is not {} confirmed) return;
+                    final=confirmed;
+                }
+                found[row.Id] = final;
             }
             catch (OverflowException) { } // An unrepresentable preview must never veto or replay a write.
         }

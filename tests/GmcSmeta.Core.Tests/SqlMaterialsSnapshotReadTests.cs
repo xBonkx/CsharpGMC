@@ -23,7 +23,7 @@ public sealed class SqlMaterialsSnapshotReadTests
     private sealed record Pos(long Id, long SystemId, long SystemOrder, long? Order, long? ParentId, string Name, string Unit,
         double Qty, double Price, double? PurchasePrice = null, string Formulas = "", bool OutOfKp = false,
         long? ProcurementId = null, double? Fact = null, string? Supplier = null, long? CatalogId = null,
-        string CostColor = "", string CostNote = "", string ExtraJson = "", long? StageSrc = null, long Contract = Owner);
+        string CostColor = "", string CostNote = "", string ExtraJson = "", long? StageSrc = null, long Contract = Owner, long? SupplierId = null);
 
     private static readonly Sec[] Sections =
     [
@@ -36,7 +36,7 @@ public sealed class SqlMaterialsSnapshotReadTests
     private static readonly Pos[] Positions =
     [
         new(101, 10, 2, 2, null, "Уголок 50", "кг", 10, 500, 300, ProcurementId: 7, Fact: 280,
-            Supplier: "Металл-снаб", CatalogId: 55, CostColor: "#FFF3B0", CostNote: "срочно"),
+            Supplier: "Металл-снаб", SupplierId: 77, CatalogId: 55, CostColor: "#FFF3B0", CostNote: "срочно"),
         new(102, 10, 2, 1, 101, "Комплектующая", "шт", 2, 100),
         new(103, 11, 1, 1, null, "Вне КП", "шт", 1, 10, OutOfKp: true),
         new(104, 11, 1, 1, null, "Труба", "м", 20, 250, 150, Formulas: "{\"price\":\"=100*2.5\"}"),
@@ -64,7 +64,7 @@ public sealed class SqlMaterialsSnapshotReadTests
     private static readonly string[] MaterialsPositionColumns =
         ["epoch", "system_id", "object_id", "name", "unit", "catalog_item_id", "price", "name", "name", "form",
          "purchase_price", "formulas", "id", "cost_price", "id", "stage_src", "parent_id", "out_of_kp", "qty",
-         "work_price", "work_sell", "work_cost", "name", "cost_color", "cost_note", "extra_json", "order", "contract_id"];
+         "work_price", "work_sell", "work_cost", "name", "cost_color", "cost_note", "extra_json", "order", "contract_id", "supplier_id"];
 
     private static object?[] GraphContract(long id) =>
         [id, id == Owner ? "КП" : "Этап", Object, "kp", id == Owner ? null : (long?)Owner, false, null, false, "",
@@ -75,7 +75,7 @@ public sealed class SqlMaterialsSnapshotReadTests
         [Epoch, p.SystemId, Object, p.Name, p.Unit, p.CatalogId, p.Price, "КП №1", Sections.Single(s => s.Id == p.SystemId).Name, "",
          p.PurchasePrice, p.Formulas, p.ProcurementId, p.Fact, p.Id,
          p.StageSrc, p.ParentId, p.OutOfKp, p.Qty, null, null, null,
-         p.Supplier ?? "", p.CostColor, p.CostNote, p.ExtraJson, p.Order, p.Contract];
+         p.Supplier ?? "", p.CostColor, p.CostNote, p.ExtraJson, p.Order, p.Contract, p.SupplierId];
 
     // transport, transport cost, transport note, locked; then the markup owner predicates:
     // object not archived, write protocol v2, schema 32, KP not archived.
@@ -117,7 +117,7 @@ public sealed class SqlMaterialsSnapshotReadTests
 
     private static object?[] LegacyPosition(Pos p) =>
         [p.Id, p.SystemId, p.ParentId, p.Name, p.Unit, p.Qty, p.Price, p.PurchasePrice, p.Fact, p.Supplier ?? "",
-         p.CostColor, p.CostNote, p.ExtraJson, p.ProcurementId];
+         p.CostColor, p.CostNote, p.ExtraJson, p.ProcurementId, p.SupplierId];
 
     private static string Native(string column)
     {
@@ -246,12 +246,13 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.False(data.Locked);
 
         // The same native values as the legacy batch row: one table decoder serves both shapes.
-        var legacy = ScriptedReader.Of(("id,system_id,parent_id,name,unit,qty,price,purchase_price,cost_price,supplier,cost_color,cost_note,extra_json,procurement_id"
+        var legacy = ScriptedReader.Of(("id,system_id,parent_id,name,unit,qty,price,purchase_price,cost_price,supplier,cost_color,cost_note,extra_json,procurement_id,supplier_id"
             .Split(','), TableOrder.Select(id => LegacyPosition(Positions.Single(p => p.Id == id))).ToArray()));
         var expected = new List<CostMaterialsPosition>();
-        var ordinals = new SqlServerCostSummary.MaterialsPositionOrdinals(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+        var ordinals = new SqlServerCostSummary.MaterialsPositionOrdinals(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
         while (legacy.Read()) expected.Add(SqlServerCostSummary.ReadMaterialsPosition(legacy, ordinals, true));
         Assert.Equal(expected, data.Positions);
+        for(var i=0;i<expected.Count;i++) Assert.True(expected[i].SameNativeInputs(data.Positions[i]));
         Assert.Equal(7L, data.Positions.Single(p => p.Id == 101).NativeProcurementId);
         Assert.All(data.Positions.Where(p => p.Id != 101), p => Assert.Null(p.NativeProcurementId));
     }
@@ -275,10 +276,10 @@ public sealed class SqlMaterialsSnapshotReadTests
 
         var expectedOrder = positions.Where(p => p.Contract == Owner && !p.OutOfKp)
             .OrderBy(p => p.SystemOrder).ThenBy(p => p.SystemId).ThenBy(p => p.Order).ThenBy(p => p.Id);
-        using var legacy = ScriptedReader.Of(("id,system_id,parent_id,name,unit,qty,price,purchase_price,cost_price,supplier,cost_color,cost_note,extra_json,procurement_id"
+        using var legacy = ScriptedReader.Of(("id,system_id,parent_id,name,unit,qty,price,purchase_price,cost_price,supplier,cost_color,cost_note,extra_json,procurement_id,supplier_id"
             .Split(','), expectedOrder.Select(LegacyPosition).ToArray()));
         var expected = new List<CostMaterialsPosition>();
-        var ordinals = new SqlServerCostSummary.MaterialsPositionOrdinals(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+        var ordinals = new SqlServerCostSummary.MaterialsPositionOrdinals(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
         while (legacy.Read()) expected.Add(SqlServerCostSummary.ReadMaterialsPosition(legacy, ordinals, true));
 
         using var reader = Batch(positions, Document());
@@ -579,6 +580,7 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.Equal("cost_note", columns[o.CostNote]);
         Assert.Equal("extra_json", columns[o.ExtraJson]);
         Assert.Equal("id", columns[o.ProcurementId]);
+        Assert.Equal("supplier_id", columns[o.SupplierId]);
         Assert.Equal(MaterialsPositionColumns, columns);
     }
 

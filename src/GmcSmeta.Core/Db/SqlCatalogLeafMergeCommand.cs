@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 // A bounded explicitly reviewed set of ordinary independent leaves in their actual KPs. The old merge only
-// redirects catalog_item_id; it never renames or reprices an estimate row.
+// redirects source catalog_item_id; existing destination leaves are retained without renaming or repricing.
 internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind="fixture32_catalog_merge_leaf";
@@ -50,22 +50,35 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         ownerCount>=1 && ownerCount<=leafCount && objectCount>=1 && objectCount<=ownerCount &&
         FitsScopeBudget(leafCount,ContractScopes*ownerCount+ObjectScopes*objectCount);
     internal sealed record Review(SqlCatalogRenameCommand.Row Target,IReadOnlyList<NativeLeaf> Leaves,SqlWriteFeedCursor Cursor,
-        SqlCatalogUnusedMergeCommand.HistoryReview? History=null);
+        SqlCatalogUnusedMergeCommand.HistoryReview? History=null)
+    {
+        internal IReadOnlyList<NativeLeaf> RetainedLeaves { get; init; }=[];
+        internal string? MergedLinks { get; init; }
+    }
     private static IEnumerable<SqlSectionIdentity> Owners(IReadOnlyList<NativeLeaf> leaves)=>
         leaves.Select(leaf=>leaf.Owner).Distinct();
     private static IEnumerable<SqlWriteScopeRequest> OwnerScopes(IReadOnlyList<NativeLeaf> leaves)=>
         Owners(leaves).SelectMany(owner=>owner.IdentityScopes(exclusiveContract:false)).Distinct();
-    internal static bool EligiblePacket(IReadOnlyList<NativeLeaf> leaves,long catalog,long count)
+    internal static bool EligiblePacket(IReadOnlyList<NativeLeaf> leaves,long catalog,long count)=>
+        EligiblePair(leaves,catalog,count,[],0,0);
+    internal static bool EligiblePair(IReadOnlyList<NativeLeaf> moving,long source,long sourceCount,
+        IReadOnlyList<NativeLeaf> retained,long target,long targetCount)
     {
-        if(!Supports(count) || leaves.Count!=count || leaves.Any(leaf=>!leaf.Eligible(catalog)) ||
-            !leaves.Zip(leaves.Skip(1), (a,b)=>a.Id<b.Id).All(ordered=>ordered)) return false;
-        // Every owner is a separate exact witness; duplicate labels for one
-        // physical object/contract/section cannot contradict that witness.
+        bool EligibleRange(IReadOnlyList<NativeLeaf> leaves,long catalog,long count)=>
+            leaves.Count==count && leaves.All(leaf=>leaf.Eligible(catalog)) &&
+            leaves.Zip(leaves.Skip(1),(a,b)=>a.Id<b.Id).All(ordered=>ordered);
+        if(!Supports(sourceCount) || targetCount<0 || targetCount>MaxLeaves ||
+            !Supports(sourceCount+targetCount) ||
+            !EligibleRange(moving,source,sourceCount) || !EligibleRange(retained,target,targetCount)) return false;
+        // The entire reviewed union shares one scope budget and consistent
+        // physical owner/section witness, including unchanged target leaves.
+        var leaves=moving.Concat(retained).ToArray();
         var byOwner=leaves.GroupBy(leaf=>leaf.Owner.ContractId).ToArray();
-        return byOwner.All(group=>group.Select(leaf=>(leaf.Owner,leaf.DocumentName)).Distinct().Count()==1) &&
+        return leaves.Select(leaf=>leaf.Id).Distinct().Count()==leaves.Length &&
+            byOwner.All(group=>group.Select(leaf=>(leaf.Owner,leaf.DocumentName)).Distinct().Count()==1) &&
             leaves.GroupBy(leaf=>leaf.Owner.ObjectId).All(group=>group.Select(leaf=>leaf.ObjectName).Distinct().Count()==1) &&
             leaves.GroupBy(leaf=>leaf.Row.System).All(group=>group.Select(leaf=>(leaf.Owner.ContractId,leaf.SystemName)).Distinct().Count()==1) &&
-            FitsScopeBudget(leaves.Count,OwnerScopes(leaves).Count());
+            FitsScopeBudget(leaves.Length,OwnerScopes(leaves).Count());
     }
     internal SqlCatalogRenameCommand.Basis Original { get; }
     internal Review Confirmed { get; }
@@ -77,16 +90,21 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
     {
         if(!Supports(source.Item.Uses) || approved.Leaves.Count!=source.Item.Uses) throw Changed();
         var leaves=Array.AsReadOnly(approved.Leaves.ToArray());
+        var retained=Array.AsReadOnly(approved.RetainedLeaves.ToArray());
+        var all=leaves.Concat(retained).ToArray();
         if(!source.LeafMergeReady || !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(source.Nonce) ||
             !approved.Cursor.IsCompletedContinuationOf(source.Cursor) ||
             !SqlCatalogRenameCommand.Reversible(source.Item) || !SqlCatalogRenameCommand.Reversible(approved.Target) ||
-            approved.Target.Uses!=0 ||
-            (approved.History is null ? !approved.Target.UnusedWithoutHistory :
-                !source.LeafHistoryMergeReady || !approved.History.HasExactBounds) ||
+            (retained.Count>0 && approved.MergedLinks is null) ||
+            (approved.MergedLinks is not null && approved.MergedLinks.Length!=64) ||
+            (approved.History is null ? retained.Count==0 && !approved.Target.UnusedWithoutHistory :
+                !source.LeafHistoryMergeReady || !approved.History.HasExactBounds ||
+                (approved.MergedLinks is not null && approved.MergedLinks!=approved.History.MergedLinks)) ||
             source.Item.Id==approved.Target.Id ||
-            approved.Target.Key!=key || source.Item.Key==key || !EligiblePacket(leaves,source.Item.Id,source.Item.Uses) ||
-            Owners(leaves).Any(owner=>owner.ProtocolEpoch!=source.Cursor.ProtocolEpoch)) throw Changed();
-        Original=source; Confirmed=approved with { Leaves=leaves };
+            approved.Target.Key!=key || source.Item.Key==key ||
+            !EligiblePair(leaves,source.Item.Id,source.Item.Uses,retained,approved.Target.Id,approved.Target.Uses) ||
+            Owners(all).Any(owner=>owner.ProtocolEpoch!=source.Cursor.ProtocolEpoch)) throw Changed();
+        Original=source; Confirmed=approved with { Leaves=leaves,RetainedLeaves=retained };
         var a=source.Item;
         var b=approved.Target;
         var history=approved.History;
@@ -102,8 +120,9 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         Intent=new(operation,session,Kind,changes,[
             new(new(SqlWriteEntity.CatalogItem,b.Id,"merge_destination"),
                 SqlWriteValue.From(history?.DigestTarget(b)??SqlActSignatureCommand.Digest(b))),
-            .. Owners(leaves).SelectMany(owner=>owner.Dependencies()),
-            .. leaves.SelectMany(leaf=>leaf.Witnesses())
+            .. Owners(all).SelectMany(owner=>owner.Dependencies()),
+            .. all.SelectMany(leaf=>leaf.Witnesses()),
+            .. retained.Select(leaf=>new SqlWriteExpectation(new(SqlWriteEntity.Position,leaf.Id,"catalog_item_id"),leaf.Row.Catalog))
         ],protocolEpoch:source.Cursor.ProtocolEpoch);
     }
     private static SqlWriteDependencyException Changed()=>new("Позиция, владелец, история или реквизиты каталога изменились. Объединение отменено.");
@@ -126,29 +145,36 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             WHERE p.catalog_item_id=@catalog ORDER BY p.id;
             """;
     }
-    private static IReadOnlyList<NativeLeaf> ReadLeaves(SqlConnection conn,SqlTransaction tx,long catalog,long count,
-        string index,bool pin,CancellationToken token)
+    private static (IReadOnlyList<NativeLeaf> Moving,IReadOnlyList<NativeLeaf> Retained) ReadLeaves(
+        SqlConnection conn,SqlTransaction tx,long catalog,long count,string index,bool pin,CancellationToken token,
+        long retainedCatalog=0,long retainedCount=0)
     {
-        if(!Supports(count)) throw Changed();
-        var rows=new List<(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Work,long Owner,long ObjectId,
+        if(!Supports(count) || retainedCount<0 || retainedCount>MaxLeaves || !Supports(count+retainedCount)) throw Changed();
+        var rows=new List<(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Work,long Catalog,long Owner,long ObjectId,
             string ObjectName,string DocumentName,string SystemName)>();
-        using(var cmd=new SqlCommand(LeafSql(index,pin),conn,tx))
+        var budget=new SqlFeedProjectionBudget();
+        ReadRange(catalog,count);
+        if(retainedCount>0) ReadRange(retainedCatalog,retainedCount);
+
+        void ReadRange(long id,long expected)
         {
-            cmd.Parameters.Add("@catalog",SqlDbType.BigInt).Value=catalog;
+            var start=rows.Count;
+            using var cmd=new SqlCommand(LeafSql(index,pin),conn,tx);
+            cmd.Parameters.Add("@catalog",SqlDbType.BigInt).Value=id;
             using var cancel=SqlReadCancellation.Register(cmd,token);
             using var r=SqlReadCancellation.ExecuteReader(cmd,token);
-            var budget=new SqlFeedProjectionBudget();
             SqlWriteValue Value(int i)=>SqlWriteValue.From(r.IsDBNull(i)?null:r.GetValue(i));
             string Label(int i) { budget.Charge(r,i); return r.IsDBNull(i)?"":r.GetString(i); }
             while(r.Read())
             {
-                if(rows.Count==count) throw Changed();
+                if(rows.Count-start==expected) throw Changed();
                 token.ThrowIfCancellationRequested();
                 var row=SqlEstimateIdentityOriginal.ReadRow(r,budget) with { Price=Value(13),Purchase=Value(14),Order=Value(15) };
-                rows.Add((row,Value(16),SqlInteger.ReadInt64(r,17),SqlInteger.ReadInt64(r,18),Label(19),Label(20),Label(21)));
+                rows.Add((row,Value(16),id,SqlInteger.ReadInt64(r,17),SqlInteger.ReadInt64(r,18),Label(19),Label(20),Label(21)));
             }
-            if(rows.Count!=count || r.NextResult()) throw Changed();
+            if(rows.Count-start!=expected || r.NextResult()) throw Changed();
         }
+
         var byOwner=rows.GroupBy(row=>row.Owner).OrderBy(group=>group.Key).ToArray();
         if(!SupportsPacketOwners(rows.Count,byOwner.Length,rows.Select(row=>row.ObjectId).Distinct().Count()) ||
             byOwner.Any(group=>group.Select(row=>row.ObjectId).Distinct().Count()!=1)) throw Changed();
@@ -161,17 +187,19 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             foreach(var row in group)
             {
                 var leaf=new NativeLeaf(owner,row.Row,row.Work,row.ObjectName,row.DocumentName,row.SystemName);
-                if(row.ObjectId!=owner.ObjectId || !leaf.Eligible(catalog)) throw Changed();
+                if(row.ObjectId!=owner.ObjectId || !leaf.Eligible(row.Catalog)) throw Changed();
                 leaves.Add(leaf);
             }
-            // One existing native batch guard per independently proven owner,
-            // never a query per position or a substitute global fence.
+            // One existing native batch guard per independently proven owner
+            // over both ranges, never a query per position.
             SqlFinancialGraphCommand.RequireIndependentCatalogLeaves(conn,tx,owner,group.Select(row=>row.Row.Id).ToArray(),token);
         }
         var ordered=leaves.OrderBy(leaf=>leaf.Id).ToArray();
-        if(!EligiblePacket(ordered,catalog,count)) throw Changed();
+        var moving=ordered.Where(leaf=>leaf.Row.Catalog.MatchesNative(catalog)).ToArray();
+        var retained=ordered.Where(leaf=>leaf.Row.Catalog.MatchesNative(retainedCatalog)).ToArray();
+        if(!EligiblePair(moving,catalog,count,retained,retainedCatalog,retainedCount)) throw Changed();
         RequireNoActs(conn,tx,byOwner.Select(group=>group.Key).ToArray(),pin,token);
-        return ordered;
+        return (moving,retained);
     }
     private static readonly string ActRangeSql=SqlCatalogFillWorkRanges.BuildLeadingRangeProof([("acts","contract_id")]);
     internal static bool ReviewedActRange(SqlConnection conn,SqlTransaction tx)=>
@@ -208,17 +236,23 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         var a=SqlCatalogRenameCommand.ReadNative(conn,tx,source,pin,token,ranges)??throw Changed();
         var b=SqlCatalogRenameCommand.ReadNative(conn,tx,destination,pin,token,ranges,
             SqlCatalogRenameCommand.MaxHistoryRows-a.History.Count)??throw Changed();
-        if(b.Item.Uses!=0) throw Changed();
+        if(!Supports(a.Item.Uses+b.Item.Uses)) throw Changed();
         return (a,b);
     }
 
-    internal static SqlCatalogUnusedMergeCommand.HistoryReview? ReviewHistory(
+    internal static (SqlCatalogUnusedMergeCommand.HistoryReview? History,string MergedLinks) ReviewLinks(
         SqlCatalogRenameCommand.NativeCard source,SqlCatalogRenameCommand.NativeCard target)
     {
-        if(target.Item.Uses!=0 || target.Positions.Count!=0 || source.Item.Uses!=source.Positions.Count)
-            throw Changed();
-        return source.History.Count==0 && target.History.Count==0?null:
-            SqlCatalogUnusedMergeCommand.ReviewHistory(new(source.History,target.History),source.Positions);
+        if(source.Item.Uses!=source.Positions.Count || target.Item.Uses!=target.Positions.Count ||
+            !Supports(source.Item.Uses+target.Item.Uses)) throw Changed();
+        var positions=source.Positions.Concat(target.Positions).ToArray();
+        if(positions.Any(row=>row.Length!=9)) throw Changed();
+        var ordered=positions.OrderBy(row=>SqlInteger.RequireInt64(row[0])).ToArray();
+        var ids=ordered.Select(row=>SqlInteger.RequireInt64(row[0])).ToArray();
+        if(ids.Any(id=>id<=0) || ids.Distinct().Count()!=ids.Length) throw Changed();
+        var history=source.History.Count==0 && target.History.Count==0?null:
+            SqlCatalogUnusedMergeCommand.ReviewHistory(new(source.History,target.History),ordered);
+        return (history,history?.MergedLinks??SqlCatalogRenameCommand.DigestLinks(ordered,[]));
     }
 
     // Missing card alone does not prove that the two native source ranges
@@ -248,13 +282,13 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             var pair=ReadPair(conn,tx,source.Item.Id,target.Value,ranges,false,ct);
             var b=pair.Target.Item;
             if(pair.Source.Item!=source.Item || !SqlCatalogRenameCommand.Reversible(b) || b.Key!=key) throw Changed();
-            var history=ReviewHistory(pair.Source,pair.Target);
-            if(history is not null && (!source.LeafHistoryMergeReady ||
+            var links=ReviewLinks(pair.Source,pair.Target);
+            if(links.History is not null && (!source.LeafHistoryMergeReady ||
                 !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlCatalogUnusedMergeCommand.HistoryKind) ||
                 !SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx))) throw Changed();
-            var leaves=ReadLeaves(conn,tx,source.Item.Id,source.Item.Uses,ranges[1],false,ct);
-            if(Owners(leaves).Any(owner=>owner.ProtocolEpoch!=cursor.ProtocolEpoch)) throw Changed();
-            return new(b,leaves,cursor,history);
+            var leaves=ReadLeaves(conn,tx,source.Item.Id,source.Item.Uses,ranges[1],false,ct,b.Id,b.Uses);
+            if(Owners(leaves.Moving.Concat(leaves.Retained).ToArray()).Any(owner=>owner.ProtocolEpoch!=cursor.ProtocolEpoch)) throw Changed();
+            return new(b,leaves.Moving,cursor,links.History) { RetainedLeaves=leaves.Retained,MergedLinks=links.MergedLinks };
         },default);
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -264,30 +298,33 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        return new(OwnerScopes(Confirmed.Leaves)
-            .Concat(Confirmed.Leaves.SelectMany(PositionScopes))
+        return new(OwnerScopes(Confirmed.Leaves.Concat(Confirmed.RetainedLeaves).ToArray())
+            .Concat(Confirmed.Leaves.SelectMany(leaf=>PositionScopes(leaf,true)))
+            .Concat(Confirmed.RetainedLeaves.SelectMany(leaf=>PositionScopes(leaf,false)))
             .Concat(new[]{Original.Item.Id,Confirmed.Target.Id}.SelectMany(id=>new[]{
                 new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive),
                 new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)})));
     }
-    private static IEnumerable<SqlWriteScopeRequest> PositionScopes(NativeLeaf leaf) =>
+    private static IEnumerable<SqlWriteScopeRequest> PositionScopes(NativeLeaf leaf,bool moving) =>
         leaf.Witnesses().Where(e=>e.Target.Entity==SqlWriteEntity.Position)
             .Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))
-            .Append(SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position,leaf.Id,"catalog_item_id"),SqlWriteLockMode.Exclusive))
+            .Append(SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position,leaf.Id,"catalog_item_id"),moving?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))
             .Concat(new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership}
                 .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Position,leaf.Id,role),
-                    role is SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared)));
+                    moving && (role is SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership)?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared)));
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         throw new InvalidOperationException("Объединение требует терминальной квитанции.");
     internal SqlCatalogRenameCommand.Row ExpectedTarget=>Confirmed.Target with {
-        Uses=Original.Item.Uses,Links=Confirmed.History?.MergedLinks??Original.Item.Links };
+        Uses=Original.Item.Uses+Confirmed.Target.Uses,Links=Confirmed.MergedLinks??Confirmed.History?.MergedLinks??Original.Item.Links };
     internal bool MatchesBefore(SqlCatalogRenameCommand.Row? source,SqlCatalogRenameCommand.Row? target,IReadOnlyList<NativeLeaf> leaves,
-        SqlCatalogUnusedMergeCommand.HistoryReview? history=null)=>
-        source==Original.Item && target==Confirmed.Target && history==Confirmed.History && leaves.SequenceEqual(Confirmed.Leaves);
+        SqlCatalogUnusedMergeCommand.HistoryReview? history=null,IReadOnlyList<NativeLeaf>? retained=null,string? mergedLinks=null)=>
+        source==Original.Item && target==Confirmed.Target && history==Confirmed.History && leaves.SequenceEqual(Confirmed.Leaves) &&
+        (retained??[]).SequenceEqual(Confirmed.RetainedLeaves) && (Confirmed.MergedLinks is null || mergedLinks==Confirmed.MergedLinks);
     internal bool MatchesAfter(SqlCatalogRenameCommand.Row? target,IReadOnlyList<NativeLeaf> leaves,
         IReadOnlyList<object?[]>? history=null)=>
-        target==ExpectedTarget && leaves.SequenceEqual(Confirmed.Leaves.Select(leaf=>leaf.Redirected(Confirmed.Target.Id))) &&
+        target==ExpectedTarget && leaves.SequenceEqual(Confirmed.Leaves.Select(leaf=>leaf.Redirected(Confirmed.Target.Id))
+            .Concat(Confirmed.RetainedLeaves).OrderBy(leaf=>leaf.Id)) &&
         (Confirmed.History is { } reviewed ? history is not null && reviewed.MatchesMerged(history) : history is null || history.Count==0);
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
@@ -299,9 +336,10 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         var keySeek=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx);
         if(SqlCatalogUnusedMergeCommand.TargetId(conn,tx,b.Key,keySeek)!=b.Id) throw Changed();
         var pair=ReadPair(conn,tx,a.Id,b.Id,ranges,true,default);
-        var leaves=ReadLeaves(conn,tx,a.Id,a.Uses,ranges[1],true,default);
-        if(!MatchesBefore(pair.Source.Item,pair.Target.Item,leaves,ReviewHistory(pair.Source,pair.Target))) throw Changed();
-        SqlServerCatalog.RedirectCatalogPositions(conn,tx,a.Id,b.Id,a.Uses,leaves.Select(leaf=>leaf.Id).ToArray(),ranges[1]);
+        var leaves=ReadLeaves(conn,tx,a.Id,a.Uses,ranges[1],true,default,b.Id,b.Uses);
+        var links=ReviewLinks(pair.Source,pair.Target);
+        if(!MatchesBefore(pair.Source.Item,pair.Target.Item,leaves.Moving,links.History,leaves.Retained,links.MergedLinks)) throw Changed();
+        SqlServerCatalog.RedirectCatalogPositions(conn,tx,a.Id,b.Id,a.Uses,leaves.Moving.Select(leaf=>leaf.Id).ToArray(),ranges[1]);
         if(history)
             SqlServerCatalog.RedirectCatalogHistory(conn,tx,a.Id,b.Id,pair.Source.History.Select(SqlCatalogUnusedMergeCommand.HistoryId).ToArray(),ranges[2]);
         SqlServerCatalog.MergeRoot(conn,tx,a.Id,a.Name,b.Name);
@@ -316,7 +354,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         var a=Original.Item; var b=Confirmed.Target;
         RequireSourceRemoved(conn,tx,a.Id,ranges,pin);
         var target=SqlCatalogRenameCommand.ReadNative(conn,tx,b.Id,pin,token,ranges);
-        return target is not null && MatchesAfter(target.Item,ReadLeaves(conn,tx,b.Id,a.Uses,ranges[1],pin,token),target.History);
+        return target is not null && MatchesAfter(target.Item,ReadLeaves(conn,tx,b.Id,a.Uses+b.Uses,ranges[1],pin,token).Moving,target.History);
     }
     internal Task<(bool Matches,SqlWriteFeedCursor Cursor)> ReadbackAsync(string cs,SqlWriteFeedCursor floor)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
