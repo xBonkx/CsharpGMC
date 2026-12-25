@@ -483,11 +483,14 @@ public sealed class ScopedNewWholeAreaSectionTests
         var basis=Basis(problem:"existing",principal:sid).WholeVariant!;
         Assert.Equal(4L,basis.ExistingWholeSystemId);
         Assert.Null(basis.NewWholeSystemOrder);
+        // Existing service-section rows are deliberately excluded by the ordinary
+        // area planner. Only the rectangular family from system 3 is collapsed.
+        Assert.Equal(31L,Assert.Single(Assert.Single(basis.Groups).Rows).Id);
         basis.Image.Snapshot.Rows("positions")[0]["extra_json"]=raw;
         var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),Guid.NewGuid());
-        var bytes=Ack(collapse,90,91).Receipt!.GeneratedIdentity!;
+        var bytes=Ack(collapse,90).Receipt!.GeneratedIdentity!;
         var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
-        var image=basis.WithMarker(key.ToString()).ProjectCollapsed([90,91]);
+        var image=basis.WithMarker(key.ToString()).ProjectCollapsed([90]);
         const string visitor="010500000000000515000000BBBBBBBB";
         var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,image,visitor);
         var visit=Guid.NewGuid();
