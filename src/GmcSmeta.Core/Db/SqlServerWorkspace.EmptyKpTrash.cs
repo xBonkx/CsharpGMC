@@ -129,8 +129,8 @@ public static partial class SqlServerWorkspace
               ))
             """;
 
-        internal static string NoIncomingRanges(string hold) => string.Concat(RelatedKeys.Select(key =>
-            " AND NOT EXISTS(SELECT 1 FROM dbo." + key.Table + hold + " WHERE " + key.Column + "=@id)"));
+        internal static string NoIncomingRanges(string hold, string idExpression = "@id") => string.Concat(RelatedKeys.Select(key =>
+            " AND NOT EXISTS(SELECT 1 FROM dbo." + key.Table + hold + " WHERE " + key.Column + "=" + idExpression + ")"));
 
         // Separate queries by leading key so the writer doesn't turn a single
         // empty document into a table lock. Missing usable indexes fail closed.

@@ -98,7 +98,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long trashId,
-        SqlServerTrash.StageRestoreRecord record, CancellationToken token = default, bool protectWholeGroup = false)
+        SqlServerTrash.StageRestoreRecord record, CancellationToken token = default, bool protectWholeGroup = true)
     {
         var root = record.Document.RootElement;
         TrashRestoreSafety.ValidateSnapshot(root, record.Entry.Kind, allowStage: true, allowStageAgreement: true);
@@ -120,6 +120,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                 ? null : stage.GetProperty("company_id").GetInt64()
         };
         var group = SqlStageCreationCommand.Read(conn, tx, snapshot.FullId, false, token, validateCreation: false);
+        RequireNoStageLedger(conn,tx,group,snapshot.OldId,token);
         if (snapshot.OldId <= 0 || snapshot.Number <= 0 || snapshot.ObjectId != group.ObjectId ||
             group.AgreementId != snapshot.AgreementId || group.Members.Any(m => m.Number == snapshot.Number))
             throw new SqlWriteDependencyException("Исходное КП или номер восстанавливаемого этапа изменились.");
@@ -167,6 +168,27 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
 
         decimal Amount(string field) => stage.GetProperty(field).ValueKind == JsonValueKind.Null
             ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
+    }
+
+    // A legal card can still contain explicit KS-3 membership even if its old
+    // stage/act ids no longer join live rows. Do not silently restore into it.
+    // The logical agreement scopes and this native key/range protect the
+    // read until commit; snapshot preparation needs no native write lock.
+    internal static void RequireIndependentStageLedger(string? native, IReadOnlySet<long> affected)
+    {
+        if (SqlServerKsExplicitGroups.ParseLedger(native).ValidatedMembership().Members.Values.Any(m=>affected.Contains(m.ContractId)))
+            throw new SqlWriteDependencyException("КС-3 ссылается на один из этапов или полное КП. Этап не восстановлен.");
+    }
+
+    private static void RequireNoStageLedger(SqlConnection conn, SqlTransaction tx, SqlStageCreationCommand.Original group, long oldId, CancellationToken token)
+    {
+        if (group.AgreementId is not long id) return;
+        var hold = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH(HOLDLOCK,FORCESEEK)" : "";
+        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta" + hold + " WHERE [key]=@key;", conn, tx);
+        cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = SqlServerKsExplicitGroups.Key(id);
+        var raw = SqlReadCancellation.Scalar(cmd, token);
+        if (raw is DBNull) throw new SqlWriteDependencyException("Повреждена запись КС-3 юридической карточки.");
+        RequireIndependentStageLedger((string?)raw,group.Members.Select(m=>m.Id).Append(group.FullId).Append(oldId).ToHashSet());
     }
 
     // Match the native parent-money WHERE parent_id IS NULL AND out_of_kp=0.
@@ -370,12 +392,13 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             restored.Id != ReadRestoredId(conn, tx, emitted: recorded.GeneratedIdentity))
             throw new InvalidDataException("Не подтверждён восстановленный этап.");
         var group = SqlStageCreationCommand.Read(conn, tx, s.FullId, false, validateCreation: false);
+        RequireNoStageLedger(conn,tx,group,s.OldId,default);
         var created = group.Members.Single(m => m.Id == restored.Id);
         if (created.Number != s.Number || created.Name != s.Name || created.Rest || created.Locked || created.HasTarget ||
             !group.Members.Where(m => m.Id != restored.Id).SequenceEqual(current.Group.Members))
             throw new InvalidDataException("Восстановление изменило чужие этапы.");
         var after = SqlStageTargetCommand.ReadNative(conn, tx, s.FullId, restored.Id, default,
-            captureMaterialTags: true, captureLifecycleTags: true, lifecycleHasRestDigest: true);
+            captureMaterialTags: true, captureLifecycleTags: true, lifecycleHasRestDigest: true, protectWholeGroup: true);
         // A newly restored percent form is consumed only in the signed group.
         if (!after.MaterialTags.Where(t => t.ContractId != restored.Id || refreshParent)
                 .OrderBy(t => t.ContractId).SequenceEqual(current.MaterialTags

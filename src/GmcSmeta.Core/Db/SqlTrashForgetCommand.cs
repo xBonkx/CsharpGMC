@@ -17,9 +17,10 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
 
     internal sealed record Original(SqlServerTrash.TrashEntry Entry, string Digest, Guid Epoch,
-        PairedDop.Original? Paired = null, SqlServerTrash.StageForgetBasis? Stage = null);
+        PairedDop.Original? Paired = null, SqlServerTrash.StageForgetBasis? Stage = null, System.Text.Json.JsonElement? Ordinary = null);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
+    private readonly SqlServerTrash.RetiredTrashRows? ordinaryRows;
 
     private SqlTrashForgetCommand(string nonce, Original original, Guid operation, Guid session)
     {
@@ -62,6 +63,11 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         }
         else if (original.Entry.IsPairedEmptyDop || original.Entry.StageOf is not null)
             throw new ArgumentException("Exact paired trash original required.");
+        if(original.Ordinary is { } envelope)
+        {
+            if(original.Stage is not null || original.Paired is not null) throw new ArgumentException("Ambiguous trash snapshot.");
+            ordinaryRows=SqlServerTrash.ReadOrdinaryForgetRows(envelope,original.Entry.Kind,original.Entry.Rows);
+        }
         this.original = original;
         Intent = new(operation, session, FixtureKind,
             [new(target, SqlWriteValue.From(original.Digest), SqlWriteValue.From(null))],
@@ -96,8 +102,10 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
                 if(stage.Stage.Snapshot.FullId!=parent) throw new SqlWriteDependencyException("Изменился исходный этап корзины.");
                 return new Original(displayed,record.Digest,epoch,Stage:stage);
             }
-            TrashRestoreSafety.ValidateForget(record.Document.RootElement, record.Entry.Kind);
-            return new Original(record.Entry, record.Digest, epoch);
+            var rows=SqlServerTrash.ReadOrdinaryForgetRows(record.Document.RootElement,record.Entry.Kind,record.Entry.Rows);
+            SqlServerTrash.RequireOrdinaryForgetColumns(conn,tx,record.Document.RootElement);
+            SqlServerTrash.RequireOrdinaryRowsRetired(conn,tx,rows,false,ct);
+            return new Original(record.Entry, record.Digest, epoch, Ordinary:record.Document.RootElement.Clone());
         }, token).ConfigureAwait(false);
     }
 
@@ -130,6 +138,12 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         // Only the guarded transaction checks that our DML/journal touched no
         // live family. Later reconciliation must not mistake a legitimate
         // subsequent peer edit for a failure of this trash-only operation.
+        if(forWrite && original.Paired is null && original.Stage is null)
+        {
+            SqlServerTrash.VerifyOrdinaryForgetExternal(conn,tx,original.Ordinary!.Value);
+            SqlServerTrash.RequireOrdinaryRowsRetired(conn,tx,ordinaryRows ??
+                throw new SqlWriteDependencyException("Не подтверждён состав удалённого снимка."),true,token);
+        }
         if (forWrite && original.Paired is { } paired)
             PairedDop.VerifyForgottenFamily(conn, tx, paired, FixtureNonce, token);
         if(forWrite && original.Stage is { } stage)
@@ -168,6 +182,15 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         }
         if(original.Stage is { } stage)
             SqlServerTrash.RequireSameStageForget(stage,SqlServerTrash.ReadStageForget(conn,tx,record,original.Epoch,true,default));
+        if(original.Paired is null && original.Stage is null)
+        {
+            // The original already binds the native digest, but also check the
+            // exact tree used for the post-journal retirement and archive proof.
+            if(ordinaryRows is null || original.Ordinary is not { } envelope ||
+                !System.Text.Json.JsonElement.DeepEquals(envelope,record.Document.RootElement))
+                throw new SqlWriteDependencyException("Не подтверждён исходный состав корзины.");
+            SqlServerTrash.RequireOrdinaryRowsRetired(conn,tx,ordinaryRows,true,default);
+        }
         if (!SqlServerTrash.ForgetCore(conn, tx, original.Entry.Id, record.Entry.Kind,
             record.Document.RootElement, Marker, original.Paired?.Evidence, original.Stage))
             throw new SqlWriteDependencyException("Запись корзины уже отсутствует.");

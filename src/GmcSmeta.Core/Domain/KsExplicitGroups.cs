@@ -28,7 +28,10 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         Apply(source with { Acts = source.Acts.Select(a => a with
             { ExplicitKs3Group = null, PreviewKs3Group = null, ExplicitKs3Date = null }).ToArray() });
 
-    public SqlServerKsContractScope.Scope Apply(SqlServerKsContractScope.Scope source)
+    // Structural ledger validation is also used by lifecycle operations:
+    // an old document id in a stored group is a real reference even if the
+    // old act no longer joins a live row.
+    internal (HashSet<string> Keys, Dictionary<long, (long ContractId, string Number, DateTime? Date)> Members) ValidatedMembership()
     {
         if (Version != 1 || Groups is null || Groups.Length > 500)
             throw new InvalidOperationException("Неизвестный формат сохранённых групп КС-3.");
@@ -47,6 +50,12 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
                     !memberships.TryAdd(member.ActId, (member.ContractId, group.Number, group.Date)))
                     throw new InvalidOperationException("КС-2 входит в несколько сохранённых групп.");
         }
+        return (keys,memberships);
+    }
+
+    public SqlServerKsContractScope.Scope Apply(SqlServerKsContractScope.Scope source)
+    {
+        var (keys,memberships)=ValidatedMembership();
         var matched = new HashSet<long>();
         var next = source.Acts.Select(act =>
         {

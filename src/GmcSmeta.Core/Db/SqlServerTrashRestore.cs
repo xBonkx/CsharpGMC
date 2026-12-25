@@ -755,7 +755,10 @@ public static partial class SqlServerTrash
             var tables = new[] { "objects", "contracts", "systems", "positions" };
             var columns = LoadColumns(conn, tx, tables);
             foreach (var table in tables)
-                _ = SnapshotRows(root, table, columns[table]);
+            {
+                var decoded=SnapshotRows(root, table, columns[table]);
+                if(scopedAudit is not null) RequireCompleteSnapshotColumns(columns[table],decoded);
+            }
         }
         else
         {
