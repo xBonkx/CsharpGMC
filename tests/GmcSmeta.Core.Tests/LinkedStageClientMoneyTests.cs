@@ -89,6 +89,7 @@ public sealed class LinkedStageClientMoneyTests
                 var stages=new[]{new SqlServerStages.StageInfo(2,1,false,"Этап","Этап",null)};
                 var rows=new[]{new SqlServerStages.StageTableRow(11,"Раздел",21,"Материал","шт",4m,25.125m,[2m],2m){StageFormulas=[""]}};
                 var cards=Assert.IsAssignableFrom<IReadOnlyList<ContractTotals>>(offer.TryStageTotals(basis.FixtureNonce,1,cursor,"Полное КП",stages,null,rows,default));
+                Assert.Null(offer.TryStageTotals(basis.FixtureNonce,1,new(owner.ProtocolEpoch,14,2,7),"Полное КП",stages,null,rows,default));
                 Assert.Equal(frame.Before[2].Totals,Assert.Single(cards));
                 Assert.Equal(3m,cards[0].DiscountPercent);Assert.Equal(10m,cards[0].VatRate);
                 Assert.Null(offer.TryStageTotals(basis.FixtureNonce,1,new(owner.ProtocolEpoch,16,2,7),"Полное КП",stages,null,rows,default));
@@ -180,6 +181,13 @@ public sealed class LinkedStageClientMoneyTests
         }
         Assert.Null(model.Project(after,projected,default)); // exact original reference
         Assert.Null(LinkedStageClientMoney.FromNative(original,terms,new Dictionary<long,long?>{[21]=1}));
+        foreach (long protectedId in new[]{1L,2L})
+        {
+            var signed=cells.ToDictionary();
+            signed[new(SqlWriteEntity.Contract,protectedId,"locked")]=SqlWriteValue.From(true);
+            Assert.Null(LinkedStageClientMoney.FromNative(new(1,signed),terms,orders));
+            Assert.Equal(SqlWriteValue.From(false),original.Cells[new(SqlWriteEntity.Contract,protectedId,"locked")]);
+        }
         next[new(SqlWriteEntity.Contract,2,"locked")]=SqlWriteValue.From(true);
         Assert.Null(model.Project(original,new(1,next),default));
     }

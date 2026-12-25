@@ -132,6 +132,53 @@ public sealed class PartialGroupContractMoneyTests
         var terminal=Assert.IsType<Totals.ClientBasis>(basis.TryAdvance(mask,observations,default));
         Assert.Equal(canonical,terminal.Document);
         Assert.Null(basis.TryAdvance(mask,new Dictionary<long,Totals.ClientRow>{{a.Id,observations[a.Id]}},default));
+        // The second operation must use the first confirmed group, even
+        // when a filtered view still holds the original physical rows.
+        foreach (bool quantityFirst in new[]{true,false})
+        {
+            var current=basis;
+            var physical=rows;
+            var document=estimate;
+            foreach (bool quantity in new[]{quantityFirst,!quantityFirst})
+            {
+                var before=current;
+                var batch=new List<SqlWriteChange>();
+                var updated=physical.Select(r=>r.Id is 1 or 2
+                    ? (quantity ? r with {Qty=r.Qty+1.25m} : NewPrice(r)) : r).ToArray();
+                var changes=new Dictionary<long,SqlPositionFeedFields>();
+                var actual=new Dictionary<long,Totals.ClientRow>();
+                foreach (var old in physical.Take(2))
+                {
+                    var value=Native(updated.Single(r=>r.Id==old.Id));
+                    var edit=quantity ? new SqlWriteChange(new(SqlWriteEntity.Position,old.Id,"qty"),
+                        SqlWriteValue.From((double)old.Qty),SqlWriteValue.From((double)value.Qty)) : Change(old);
+                    batch.Add(edit);
+                    Assert.True(before.TryProjectLiteral(edit,value,out var result));
+                    Assert.Equal(value,result);
+                    changes.Add(old.Id,quantity ? SqlPositionFeedFields.Quantity : SqlPositionFeedFields.SalePrice);
+                    actual.Add(old.Id,result);
+                    if (quantity!=quantityFirst)
+                    {
+                        var stale=quantity ? value with {Price=a.Price} : value with {Qty=old.Qty-1.25m};
+                        Assert.False(before.TryProjectLiteral(edit,stale,out _));
+                        Assert.Null(before.TryAdvance(changes,new Dictionary<long,Totals.ClientRow>(actual)
+                            {[old.Id]=stale},default));
+                    }
+                }
+                current=Assert.IsType<Totals.ClientBasis>(before.TryAdvance(changes,actual,default));
+                Assert.Equal(Total(updated),current.Document);
+                Assert.Equal(Total(physical),before.Document);
+                var materialView=partialMaterials with {Positions=physical.Take(2).Select(Material).ToArray()};
+                var summaryView=partialSummary with {Rows=physical.Take(2).Select(Summary).ToArray(),
+                    DocumentTotals=before.Document,SmrContract=before.Document.Smr};
+                EstimateDocument? sharedDocument=null;
+                Assert.Equal(current.Document,SqlServerCostSummary.PreviewMaterialsContract(
+                    document,materialView,[batch],default,share:d=>sharedDocument=d));
+                Assert.Equal(current.Document,SqlServerCostSummary.PreviewContract(document,summaryView,[batch],default));
+                document=Assert.IsType<EstimateDocument>(sharedDocument);
+                physical=updated;
+            }
+        }
         Assert.Equal(confirmed,basis.Document);
     }
 }

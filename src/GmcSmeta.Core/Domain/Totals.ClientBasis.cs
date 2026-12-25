@@ -67,15 +67,13 @@ public static partial class Totals
         internal NativeClientValues? Apply(SqlWriteChange change,ClientRow display)
         {
             if (!Bits(change.Expected.Value,out var expected) || !Bits(change.Desired.Value,out var desired)) return null;
-            decimal value;
-            try { value=desired==NullBits ? 0m : Money.FromDouble(BitConverter.Int64BitsToDouble(desired)); }
-            catch (OverflowException) { return null; }
-            return change.Target.Field switch
+            NativeClientValues? next=change.Target.Field switch
             {
-                "qty" when expected==QtyBits && display.Qty==value => this with { QtyBits=desired },
-                "price" when expected==PriceBits && display.Price==value => this with { PriceBits=desired },
+                "qty" when expected==QtyBits => this with { QtyBits=desired },
+                "price" when expected==PriceBits => this with { PriceBits=desired },
                 _ => null
             };
+            return next is { } pair && pair.MatchesSaleDisplay(display.Qty,display.Price) ? pair : null;
         }
     }
 
@@ -259,7 +257,9 @@ public static partial class Totals
                     ((mask & SqlPositionFeedFields.SalePrice) == 0 && row.Price != old.Price) ||
                     ((mask & SqlPositionFeedFields.WorkPrice) == 0 && row.WorkPrice != old.WorkPrice) ||
                     row.Native.HasValue!=old.Native.HasValue ||
-                    old.Native is { } original && row.Native is { } current && !original.UnchangedOutside(current,mask))
+                    old.Native is { } original && row.Native is { } current &&
+                    (!original.UnchangedOutside(current,mask) ||
+                     !current.MatchesSaleDisplay(row.Qty,row.Price)))
                     return false;
             }
             return true;
