@@ -388,10 +388,19 @@ public static partial class SqlServerCostSummary
             Form is "" or "kp";
 
         internal bool Matches(SqlProcurementFieldOriginal current, Guid epoch, long contract, long position) =>
+            MatchesRoot(current,epoch,contract,position) && current.Field == SqlProcurementField.Supplier &&
+            MatchesProcurement(current.ProcurementId, current.Value, current.Companion, current.SupplierName);
+
+        // Fact and supplier commands share the exact physical root coordinates,
+        // but the fact owns only its native FLOAT/NULL, not the directory or source.
+        internal bool MatchesFact(SqlProcurementFieldOriginal current,Guid epoch,long contract,long position) =>
+            !IsProcurementAbsent && ProcurementId==current.ProcurementId && MatchesRoot(current,epoch,contract,position) &&
+            SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(current) && !current.DocumentLocked &&
+            current.LegalOutOfKp!=true && current.Value.Equals(SqlWriteValue.From(NativeInvoiceFact));
+
+        private bool MatchesRoot(SqlProcurementFieldOriginal current,Guid epoch,long contract,long position) =>
             current.ProtocolEpoch == epoch && current.ContractId == contract && current.PositionId == position &&
-            current.Field == SqlProcurementField.Supplier && current.NativeParentId is null &&
-            current.LegalOwner is null && current.Identity.ParentId is null &&
-            MatchesProcurement(current.ProcurementId, current.Value, current.Companion, current.SupplierName) &&
+            current.NativeParentId is null && current.LegalOwner is null && current.Identity.ParentId is null &&
             current.Identity.SystemId == SystemId && current.Identity.ObjectId == ObjectId &&
             current.Identity.Name.Equals(SqlWriteValue.From(PositionName)) &&
             current.Identity.Unit.Equals(SqlWriteValue.From(Unit)) &&

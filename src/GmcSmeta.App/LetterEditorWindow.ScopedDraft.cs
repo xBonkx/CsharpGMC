@@ -18,16 +18,10 @@ public partial class LetterEditorWindow
         internal SqlServerLetters.DraftCommand.Confirmed? Undo,Redo;
         internal DraftHeaders? InitialHeaders;
         internal (SqlServerLetters.DraftBasis Basis,string Date,string Number)? NumberPreview;
-        internal string? InitialRichBody,OwnBody,PreviousOwnBody;
-        internal bool Authored(string body)=>body==OwnBody || body==PreviousOwnBody;
-        internal void AdoptAuthored(string prior,string current,string? submitted)
-        {
-            if(submitted is null || submitted!=current)return;
-            PreviousOwnBody=Authored(prior)?prior:null;
-            OwnBody=current;
-        }
+        internal string? InitialRichBody;
+        internal bool BodyEditable;
     }
-    private sealed record PendingDraft(SqlServerLetters.DraftCommand Command,int Direction,string? AuthoredBody=null,
+    private sealed record PendingDraft(SqlServerLetters.DraftCommand Command,int Direction,
         SqlWriteExecutionResult? Result=null);
     private sealed record DraftHeaders(string Object,string Subject,string Sender,string Recipient,string Greeting,string Signer,
         string Date,string Number)
@@ -72,13 +66,20 @@ public partial class LetterEditorWindow
         RefreshDraftButtons();
     }
 
-    private bool CanEditDraftBody=>_scopedDraft is {} draft &&
-        (!_letter.Body.StartsWith("xaml:",StringComparison.Ordinal) || draft.Authored(_letter.Body));
+    private bool CanEditDraftBody=>_scopedDraft is {BodyEditable:true};
     private FlowDocument ScopedDraftBody(string? plain)
     {
-        // Never instantiate arbitrary stored XAML in an S-01 card. An exact
-        // locally generated body is safe; otherwise retain the original bytes.
-        return CanEditDraftBody?LettersPdf.ReadBody(_letter.Body):LettersPdf.PlainBody(plain??LettersPdf.SnapshotBodyText(_letter.Body));
+        var draft=_scopedDraft!;
+        if(!_letter.Body.StartsWith("xaml:",StringComparison.Ordinal))
+        {
+            draft.BodyEditable=true;
+            return LettersPdf.ReadPlainBody(_letter.Body);
+        }
+        // The same typed whitelist applies to every stored rich body,
+        // including our own last save and a restarted editor. Authorship
+        // is not permission to load executable XAML.
+        draft.BodyEditable=ScopedLetterRichBody.TryDecode(_letter.Body,out var safe);
+        return safe??LettersPdf.PlainBody(plain??LettersPdf.SnapshotBodyText(_letter.Body));
     }
 
     private void RefreshScopedDraftFields()
@@ -122,7 +123,14 @@ public partial class LetterEditorWindow
             var current=LettersPdf.SaveBody(BodyBox.Document);
             // Compare the local rich projection, not just its text. If unchanged,
             // keep the original (including plain/imported) body byte for byte.
-            if(current!=initial)proposed.Body=current;
+            if(current!=initial)
+            {
+                // Refuse an unsupported clipboard object/format rather
+                // than save a body that this editor cannot safely reopen.
+                if(!ScopedLetterRichBody.TryDecode(current,out _))
+                    throw new SqlWriteDependencyException("Формат текста не поддерживается безопасным редактором.");
+                proposed.Body=current;
+            }
         }
         return proposed;
     }
@@ -153,8 +161,7 @@ public partial class LetterEditorWindow
             }
         }
         var command=SqlServerLetters.DraftCommand.Create(draft.Basis,proposed,Guid.NewGuid(),draft.Session);
-        return command is null || await SubmitDraftAsync(command,0,
-            CanEditDraftBody && proposed.Body!=_letter.Body?proposed.Body:null);
+        return command is null || await SubmitDraftAsync(command,0);
     }
 
     private async Task RunDraftHistoryAsync(bool undo)
@@ -171,14 +178,14 @@ public partial class LetterEditorWindow
         await SubmitDraftAsync(previous.Command.CreateInverse(draft.Session,previous,Guid.NewGuid()),undo?-1:1);
     }
 
-    private async Task<bool> SubmitDraftAsync(SqlServerLetters.DraftCommand command,int direction,string? authoredBody=null)
+    private async Task<bool> SubmitDraftAsync(SqlServerLetters.DraftCommand command,int direction)
     {
         var draft=_scopedDraft!;
         if(draft.Pending is not null || !EditorWriteAdmissionCurrent)return false;
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(draft.Session,command.Intent.ProtocolEpoch!.Value,
             submitted=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,submitted))));
-        var pending=new PendingDraft(command,direction,authoredBody);
+        var pending=new PendingDraft(command,direction);
         draft.Pending=pending;RefreshDraftButtons();
         OrderedWriteGate.Ticket? ticket=null;
         try
@@ -231,9 +238,7 @@ public partial class LetterEditorWindow
             draft.Basis=confirmed.Basis;
             if(pending.Direction<0){draft.Undo=null;draft.Redo=confirmed;}
             else {draft.Undo=confirmed;draft.Redo=null;}
-            var priorBody=_letter.Body;
             _letter=confirmed.Basis.Document();
-            draft.AdoptAuthored(priorBody,_letter.Body,pending.AuthoredBody);
             draft.Pending=null;
             LoadLetter();
             return true;

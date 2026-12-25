@@ -700,6 +700,12 @@ public partial class EstimateView
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
                 ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct,
                     pendingReadback is {HistoryOwnerCurrent:true} summaryGeneratedSupplierReceipt ? summaryGeneratedSupplierReceipt.Receipt : null,out summarySupplierNative,out supplierCreationNative)
+                : pendingReadback is { Command.Adapter:SqlProcurementFieldCommand {MaterialSupplierTransition:not null} transition } transitionAck &&
+                    capturedMaterialsProcurement?.Materials?.SupplierPublication is not null
+                ? enabled.Contains(SqlProcurementFieldCommand.FixtureKind)
+                    ? transition.ReadOwnedMaterialTransitionReceiptValues(conn,tx,_contractId,nonce,cursor.ProtocolEpoch,literalSession,
+                        transitionAck.Receipt,ct,out summarySupplierNative)
+                    : null
                 : pendingReadback is { Command.Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: null } procurement } materialAck &&
                     (procurement.IsMaterialInvoiceFact || procurement.IsMaterialSupplier)
                 ? enabled.Contains(SqlProcurementFieldCommand.FixtureKind)
@@ -916,6 +922,8 @@ public partial class EstimateView
                     {
                         SqlPurchasePriceKeyCommand workWriter=>PrepareConfirmedSummaryWorkRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,
                             workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers,ct),
+                        SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} when structural is not null=>
+                            PrepareConfirmedSummaryFactRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
                         SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} when structural is not null=>
                             PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
                         SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true} when structural is not null=>
@@ -2197,6 +2205,11 @@ public partial class EstimateView
             if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch)
             {
                 _saveAwaitingReadback = false;
+                if(loaded.AddressedCostReadback is {Materials:{} material,Source.Materials.SupplierPublication:{} marker} &&
+                    ReferenceEquals(marker.Command,pending.Command.Adapter) && ReferenceEquals(marker.Receipt,pending.Receipt) &&
+                    _materialsSupplierPublication is null && ReferenceEquals(_materialsData,material.Data) &&
+                    ReferenceEquals(_scopedMaterialsCursor,material.Cursor))
+                    return true;
                 SetStatus("Запись подтверждена SQL; состав групп будет сверён во вкладке «Материалы».", false);
                 // SetDocument normally starts the Materials read. The
                 // existing idle owner handles an abandoned/superseded load.

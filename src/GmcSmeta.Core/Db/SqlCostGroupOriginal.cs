@@ -410,11 +410,24 @@ public sealed class SqlCostGroupOriginal
         internal bool MatchesPublished(CostMaterialsData data,
             IReadOnlyDictionary<long, SqlProcurementFieldOriginal> originals,
             IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> absent, Guid protocolEpoch,
-            CancellationToken token)
+            CancellationToken token) => MatchesPublished(data,originals,absent,protocolEpoch,token,after,requireNative:false);
+
+        // A sparse ACK borrows the complete retained before-group from its
+        // actual opening packet. Do not construct an inverse/second journal
+        // digest for a read comparison; use the same matcher in both phases.
+        internal bool MatchesPublishedBefore(CostMaterialsData data,
+            IReadOnlyDictionary<long, SqlProcurementFieldOriginal> originals,
+            IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> absent, Guid protocolEpoch,
+            CancellationToken token) => MatchesPublished(data,originals,absent,protocolEpoch,token,before,requireNative:true);
+
+        private bool MatchesPublished(CostMaterialsData data,
+            IReadOnlyDictionary<long, SqlProcurementFieldOriginal> originals,
+            IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> absent, Guid protocolEpoch,
+            CancellationToken token,IReadOnlyList<Member> members,bool requireNative)
         {
             if (data.Locked != locked || protocolEpoch != epoch) return false;
             var seen = new HashSet<long>();
-            var expected = this.after.ToDictionary(member => member.Id);
+            var expected = members.ToDictionary(member => member.Id);
             foreach (var row in data.Positions)
             {
                 token.ThrowIfCancellationRequested();
@@ -425,7 +438,8 @@ public sealed class SqlCostGroupOriginal
                 // The exact current supplier original and the displayed native
                 // row must agree, not merely the supplier name. Older projections
                 // without the raw row witness still require the existing full proof.
-                if (row.NativeCostValues is {} native && (!native.SupplierKnown || native.SupplierId!=member.SupplierId)) return false;
+                if ((row.NativeCostValues is {} native ? !native.SupplierKnown || native.SupplierId!=member.SupplierId : requireNative) ||
+                    requireNative && row.NativeReadValues is null) return false;
                 if (member.Procurement is null)
                 {
                     if (row.NativeProcurementId is not null || row.Supplier.Length != 0 || originals.ContainsKey(row.Id) ||

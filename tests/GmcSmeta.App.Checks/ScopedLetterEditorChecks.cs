@@ -27,6 +27,102 @@ internal static class ScopedLetterEditorChecks
         return new("abcdef0123456789abcdef0123456789",new(Guid.NewGuid(),4,1,7),key,header,raw,stamp,stamp,
             [new(8,2,stamp,raw.Length*2L,Hash(raw))]);
     }
+    private static string Text(FlowDocument d)=>new TextRange(d.ContentStart,d.ContentEnd).Text;
+    private static string Xaml(string xml)=>"xaml:"+Convert.ToBase64String(Encoding.UTF8.GetBytes(xml));
+    private static IEnumerable<Run> Runs(InlineCollection inlines)
+    {
+        foreach(var inline in inlines)
+        {
+            if(inline is Run run)yield return run;
+            else if(inline is Span span)
+                foreach(var nested in Runs(span.Inlines))yield return nested;
+        }
+    }
+    private static void CloseOffline(LetterEditorWindow w)
+    {
+        typeof(LetterEditorWindow).GetField("_closeApproved",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(w,true);
+        w.Close();
+    }
+    private static void CheckActualWpfVocabulary()
+    {
+        var rich=new FlowDocument();
+        var p=new Paragraph{TextAlignment=TextAlignment.Center,Margin=new Thickness(0,2,0,5)};
+        p.Inlines.Add(new Bold(new Run("bold")));
+        p.Inlines.Add(new Run(" "));
+        p.Inlines.Add(new Italic(new Run("italic")));
+        p.Inlines.Add(new LineBreak());
+        p.Inlines.Add(new Underline(new Run("underlined")));
+        rich.Blocks.Add(p);
+        var list=new System.Windows.Documents.List{MarkerStyle=TextMarkerStyle.Decimal,StartIndex=3};
+        list.ListItems.Add(new ListItem(new Paragraph(new Run("list body"))));
+        rich.Blocks.Add(list);
+        var encoded=LettersPdf.SaveBody(rich);
+        Check(ScopedLetterRichBody.TryDecode(encoded,out var decoded),"Actual WPF serializer vocabulary was refused.");
+        Check(Text(rich)==Text(decoded!),"Safe WPF reconstruction changed content or line breaks.");
+        var reconstructed=decoded!.Blocks.OfType<Paragraph>().Single();
+        var runs=Runs(reconstructed.Inlines).ToArray();
+        Check(reconstructed.TextAlignment==TextAlignment.Center &&
+            reconstructed.Margin==new Thickness(0,2,0,5) &&
+            runs.Single(r=>r.Text=="bold").FontWeight==FontWeights.Bold &&
+            runs.Single(r=>r.Text=="italic").FontStyle==FontStyles.Italic,
+            "Safe WPF reconstruction lost alignment or text styles.");
+        bool Underlined(Inline inline)
+        {
+            for(Inline? current=inline;current is not null;current=current.Parent as Inline)
+                if(current.TextDecorations?.Any(x=>x.Location==TextDecorationLocation.Underline)==true)return true;
+            return false;
+        }
+        Check(Underlined(runs.Single(r=>r.Text=="underlined")),"Safe WPF reconstruction lost underlining.");
+        var parsedList=decoded.Blocks.OfType<System.Windows.Documents.List>().Single();
+        Check(parsedList.MarkerStyle==TextMarkerStyle.Decimal && parsedList.StartIndex==3 &&
+            parsedList.ListItems.Count==1,"Safe WPF reconstruction lost list semantics.");
+        Check(ScopedLetterRichBody.TryDecode(LettersPdf.SaveBody(decoded),out var twice) &&
+            Text(twice)==Text(decoded),"Safe reconstruction cannot be saved and reopened again.");
+    }
+    private static void CheckOpaqueBodies(SqlServerLetters.DraftBasis basis)
+    {
+        const string prefix="<Section xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xml:space=\"preserve\">";
+        var opaque=new[]
+        {
+            "xaml:invalid base64",
+            Xaml(prefix+"<Paragraph></Section>"),
+            Xaml("<!DOCTYPE Section [<!ENTITY bad SYSTEM 'file:///does-not-exist'>]>"+prefix+"<Paragraph>&bad;</Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph><Run Text=\"{Binding Path=DataContext}\"/></Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph FontFamily=\"https://example.invalid/font#Remote\"><Run>text</Run></Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph FontFamily=\"../font.ttf#Local\"><Run>text</Run></Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph Foreground=\"{StaticResource Brush}\">text</Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph><Hyperlink NavigateUri=\"https://example.invalid\">text</Hyperlink></Paragraph></Section>"),
+            Xaml(prefix+"<Section.Resources><Run>resource</Run></Section.Resources><Paragraph>text</Paragraph></Section>"),
+            Xaml(prefix+"<ObjectDataProvider ObjectType=\"System.Diagnostics.Process\"/><Paragraph>text</Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"Bad\">text</Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph xmlns=\"clr-namespace:System;assembly=mscorlib\">text</Paragraph></Section>"),
+            Xaml(prefix+"<Paragraph><Run Text=\"okay\" Tag=\"unexpected\"/></Paragraph></Section>"),
+            Xaml(prefix+string.Concat(Enumerable.Repeat("<Section>",60))+"<Paragraph>deep</Paragraph>"+
+                string.Concat(Enumerable.Repeat("</Section>",60))+"</Section>")
+        };
+        var literal=Xaml(prefix+"<Paragraph><Run Text=\"{}{Binding literal}\"/><Run>{StaticResource literal}</Run></Paragraph></Section>");
+        Check(ScopedLetterRichBody.TryDecode(literal,out var literalBody) &&
+            Text(literalBody).Contains("{Binding literal}{StaticResource literal}"),"Escaped and element-text braces did not remain literal.");
+        Check(!ScopedLetterRichBody.TryDecode("xaml:"+new string('A',1_000_000),out _),"Oversized encoded body was admitted.");
+        var tooMany=Xaml(prefix+"<Paragraph>"+string.Concat(Enumerable.Repeat("<Run>x</Run>",20_001))+"</Paragraph></Section>");
+        Check(!ScopedLetterRichBody.TryDecode(tooMany,out _),"Oversized XML node count was admitted.");
+        foreach(var body in opaque)
+        {
+            Check(!ScopedLetterRichBody.TryDecode(body,out _),"Unsupported/malicious stored XML was activated.");
+            var doc=basis.Document();doc.Body=body;
+            var original=Basis(doc);
+            var view=LetterEditorWindow.EditScopedDraft(original,LettersPdf.SnapshotBodyText(body),"",new(),()=>false);
+            try
+            {
+                Check(((RichTextBox)view.FindName("BodyBox")).IsReadOnly &&
+                    ((WrapPanel)view.FindName("FormattingBar")).Visibility==Visibility.Collapsed,
+                    "Unrecognized stored body was editable.");
+                ((TextBox)view.FindName("SubjectBox")).Text="changed header";
+                Check(view.DraftInput().Body==body,"Header edit rewrote opaque native body.");
+            }
+            finally{CloseOffline(view);}
+        }
+    }
     internal static void Run()
     {
         // This is the real scoped window/formatting button and the command
@@ -36,7 +132,7 @@ internal static class ScopedLetterEditorChecks
             Sender=" sender ",Greeting=" greeting ",Recipient=" line 1\nline 2 ",Object=" object ",Body="plain"};
         var basis=Basis(doc);var session=Guid.NewGuid();
         var window=LetterEditorWindow.EditScopedDraft(basis,"plain","",new(),()=>false);
-        LetterEditorWindow? foreign=null,numbered=null;
+        LetterEditorWindow? reopened=null,numbered=null;
         try
         {
             var first=window.DraftInput();
@@ -50,7 +146,8 @@ internal static class ScopedLetterEditorChecks
             box.Selection.Select(box.Document.ContentStart,box.Document.ContentEnd);
             ((Button)toolbar.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var changed=window.DraftInput();
-            Check(changed.Body.StartsWith("xaml:",StringComparison.Ordinal) && LettersPdf.BodyText(changed.Body)=="plain",
+            Check(changed.Body.StartsWith("xaml:",StringComparison.Ordinal) &&
+                ScopedLetterRichBody.TryDecode(changed.Body,out var projected) && Text(projected).Trim()=="plain",
                 "Formatting-only input was lost.");
             Check(changed.Subject==doc.Subject && changed.Recipient==doc.Recipient && changed.Signer==doc.Signer &&
                 changed.Object==doc.Object && changed.Sender==doc.Sender && changed.Greeting==doc.Greeting,
@@ -71,14 +168,40 @@ internal static class ScopedLetterEditorChecks
             Check(headerEdit.Subject=="new" && headerEdit.Recipient==doc.Recipient && headerEdit.Body==changed.Body,
                 "Editing one header disturbed another field.");
 
-            // Fresh window has no local authorship evidence, even for this same
-            // serialized string. The foreign body stays untouched and read-only.
-            foreign=LetterEditorWindow.EditScopedDraft(next,"plain","",new(),()=>false);
-            Check(((RichTextBox)foreign.FindName("BodyBox")).IsReadOnly &&
-                ((WrapPanel)foreign.FindName("FormattingBar")).Visibility==Visibility.Collapsed,
-                "Untrusted stored markup became editable.");
-            ((TextBox)foreign.FindName("SubjectBox")).Text="new";
-            Check(foreign.DraftInput().Body==changed.Body,"A header edit rewrote foreign rich text.");
+            // New editor instance, no in-session authorship bypass. Native
+            // confirmed rich text is reconstructed by the same safe decoder.
+            reopened=LetterEditorWindow.EditScopedDraft(next,"plain","",new(),()=>false);
+            var reopenedBox=(RichTextBox)reopened.FindName("BodyBox");
+            var reopenedToolbar=(WrapPanel)reopened.FindName("FormattingBar");
+            Check(!reopenedBox.IsReadOnly && reopenedToolbar.Visibility==Visibility.Visible &&
+                Text(reopenedBox.Document).Trim()=="plain","Confirmed rich body could not reopen safely.");
+            Check(reopened.DraftInput().Body==changed.Body &&
+                SqlServerLetters.DraftCommand.Create(next,reopened.DraftInput(),Guid.NewGuid(),session) is null,
+                "Reopening an unchanged rich body changed native bytes or created a write.");
+            reopenedBox.Selection.Select(reopenedBox.Document.ContentStart,reopenedBox.Document.ContentEnd);
+            ((Button)reopenedToolbar.Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var editedRich=reopened.DraftInput();
+            Check(editedRich.Body!=changed.Body && ScopedLetterRichBody.TryDecode(editedRich.Body,out var editedProjection) &&
+                Text(editedProjection).Trim()=="plain","Second formatting-only edit after reopen was lost.");
+            var second=SqlServerLetters.DraftCommand.Create(next,editedRich,Guid.NewGuid(),session) ??
+                throw new Exception("No draft command for the reopened rich edit.");
+            var editedRaw=JsonSerializer.Serialize(editedRich,LettersRules.Json);
+            var secondReceipt=new SqlWriteReceipt(second.Intent,second.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+                {GeneratedIdentity=SqlWriteGeneratedIds.Encode(second.Intent,next.Nonce,[10L])};
+            var secondPost=next with {Key=next.Key with {Revision=4},Raw=editedRaw,
+                History=[..next.History,new(10,4,next.Updated,editedRaw.Length*2L,Hash(editedRaw))]};
+            var secondUndo=second.CreateInverse(session,new(second,new(SqlWriteExecutionState.ConfirmedApplied,secondReceipt),secondPost,10),Guid.NewGuid());
+            Check(secondUndo.Intent.Changes.Any(c=>c.Target.Field=="payload_digest" && c.Desired.MatchesNative(next.Digest)),
+                "Reopened rich edit lost the exact own inverse.");
+            reopenedBox.Document.Blocks.Add(new Paragraph(new Hyperlink(new Run("unsupported paste"))));
+            try
+            {
+                _=reopened.DraftInput();
+                throw new InvalidOperationException("Unsupported newly pasted body was writable.");
+            }
+            catch(SqlWriteDependencyException) { }
+            CheckActualWpfVocabulary();
+            CheckOpaqueBodies(basis);
             Check(((TextBox)window.FindName("NumberBox")).IsReadOnly && ((TextBox)window.FindName("DateBox")).IsReadOnly &&
                 ((Button)window.FindName("NumberButton")).Visibility==Visibility.Collapsed,
                 "Unproved native index exposed editable numbering.");
@@ -96,15 +219,14 @@ internal static class ScopedLetterEditorChecks
                 edited.Subject==doc.Subject && edited.Body==doc.Body,"Manual native numbering lost input or changed unrelated fields.");
             Check(SqlServerLetters.DraftCommand.Create(numbering,edited,Guid.NewGuid(),session) is {RequiresNumberAllocation:false},
                 "Manual native numbering unexpectedly allocated a number.");
-            Console.WriteLine("PASS scoped letter editor: exact no-op, format-only save, own inverse, foreign markup, native manual numbering.");
+            Console.WriteLine("PASS scoped letter editor: exact no-op, rich re-open and format-only own inverse, native WPF vocabulary, opaque markup, manual numbering.");
         }
         finally
         {
             // Close these offline check windows without invoking the normal
             // save-on-close dialog or starting any database work.
-            var close=typeof(LetterEditorWindow).GetField("_closeApproved",BindingFlags.Instance|BindingFlags.NonPublic)!;
-            foreach(var w in new[]{window,foreign,numbered})
-                if(w is not null){close.SetValue(w,true);w.Close();}
+            foreach(var w in new[]{window,reopened,numbered})
+                if(w is not null)CloseOffline(w);
         }
     }
 }

@@ -1315,3 +1315,10 @@
 - 11.3.2 Complete Material by-name group ACK — [A1607](S1_ACCEPT_A1000.md#s01-accept-a1607)
 - 04.5.2 Qty-only reviewed complete family — [A1608](S1_ACCEPT_A1000.md#s01-accept-a1608)
 - 01.6/13.3 Unknown commit WPF expectation — [A1609](S1_ACCEPT_A1000.md#s01-accept-a1609)
+
+- 01.3/01.5/01.7 Eliminate redundant native reservation projection — [A1610](S1_ACCEPT_A1000.md#s01-accept-a1610)
+- 01.3/01.6/09.7.4 Actual held forward cross-tab absent — [A1611](S1_ACCEPT_A1000.md#s01-accept-a1611)
+- 01.7 Large linked scroll diagnostic — [A1612](S1_ACCEPT_A1000.md#s01-accept-a1612)
+- 07.4 Whole eligible bound editor safe native route — [A1613](S1_ACCEPT_A1000.md#s01-accept-a1613)
+- 11.3.1/11.3.2 Material supplier-transition ACK — [A1614](S1_ACCEPT_A1000.md#s01-accept-a1614)
+- 11.3.3/11.3.4 Materials fact→warm Summary addressed ACK — [A1615](S1_ACCEPT_A1000.md#s01-accept-a1615)

@@ -156,4 +156,53 @@ internal static partial class RuntimePhysicalInputChecks
         before.Zip(after).All(row=>row.First.Length==row.Second.Length && row.First.Zip(row.Second).All(v=>
             v.First is byte[] bytes?v.Second is byte[] current && bytes.AsSpan().SequenceEqual(current):
             SqlWriteValue.From(v.First).MatchesNative(v.Second)));
+
+    // For the two actual cross-tab tickets, undo/redo each one in reverse/forward
+    // order using the mounted normal history buttons. Every other native field
+    // and the originally absent procurement relation must be unchanged.
+    private static bool VerifyCrossBothOwnHistory(EstimateView page,string connection,string nonce,int document,
+        IReadOnlyList<Sample> samples,Dictionary<(long Id,string Field),object?> before,
+        Dictionary<(long Id,string Field),object?> after,Func<string,object?> state,Func<bool> idle,
+        Func<bool> unsafeState,object?[][] procurementBefore)
+    {
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string key)=>
+            state(key) is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> entries?entries.ToArray():[];
+        if(samples.Count!=2||state("_scopedSession") is not Guid session)return false;
+        var ids=samples.Select(s=>s.Slot.Id).ToArray();
+        var expected=before.ToDictionary(p=>p.Key,p=>p.Value);
+        var original=History("_scopedUndo");
+        if(original.Length<2||!original.TakeLast(2).Select(s=>s.Command.Intent.OperationId).SequenceEqual(samples.Select(s=>s.OperationId)))return false;
+        var own=original.TakeLast(2).ToArray();
+        for(int i=0;i<own.Length;i++)
+        {
+            if(!SqlWriteReceipt.IsConfirmed(session,own[i].Command.Intent,own[i].Result) || own[i].Result.Receipt is not {} receipt ||
+                !receipt.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,samples[i].Slot.Id,samples[i].Slot.Field)))return false;
+            foreach(var c in receipt.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position))
+                if(expected.ContainsKey((c.Target.Id,c.Target.Field)))
+                    expected[(c.Target.Id,c.Target.Field)]=c.After.Value;
+        }
+        bool Exact(Dictionary<(long Id,string Field),object?> candidate)=>candidate.Count==expected.Count&&
+            expected.All(p=>candidate.TryGetValue(p.Key,out var value)&&SqlWriteValue.From(p.Value).MatchesNative(value))&&
+            SameClickProcurement(procurementBefore,ClickCommitProcurement(connection,nonce,document,ids));
+        if(!Exact(after))return false;
+        foreach(bool inverse in new[]{true,false})
+        for(int step=0;step<samples.Count;step++)
+        {
+            int i=inverse?samples.Count-1-step:step;
+            string key=inverse?"_scopedUndo":"_scopedRedo", name=inverse?"UndoButton":"RedoButton";
+            var stack=History(key);
+            if(unsafeState()||stack.Length==0||page.FindName(name) is not Button {IsEnabled:true} button ||
+                !SqlWriteReceipt.IsConfirmed(session,stack[^1].Command.Intent,stack[^1].Result) ||
+                !stack[^1].Command.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,samples[i].Slot.Id,samples[i].Slot.Field)))return false;
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Program.PumpUntil(()=>unsafeState()||idle()&&History(key).Length==stack.Length-1,"active cross own "+name);
+            foreach(var c in own[i].Result.Receipt!.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position))
+                if(expected.ContainsKey((c.Target.Id,c.Target.Field)))
+                    expected[(c.Target.Id,c.Target.Field)]=(inverse?c.Before:c.After).Value;
+            bool exact=!unsafeState()&&History(key).Length==stack.Length-1&&Exact(ReadNative(connection,nonce,document,ids));
+            Console.WriteLine($"PHYSICAL_CROSS_OWN_HISTORY route={name} root={ids[i]} both_exact={exact}");
+            if(!exact)return false;
+        }
+        return true;
+    }
 }

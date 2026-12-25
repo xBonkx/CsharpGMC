@@ -152,6 +152,31 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Fact]
+    public void ScopedRichLetterBodyUsesOnlyTypedXmlDecoderAndPreservesNativeNoOp()
+    {
+        var decoder=AppResourceSource.ReadSource("ScopedLetterRichBody.cs");
+        Assert.Contains("DtdProcessing=DtdProcessing.Prohibit",decoder);
+        Assert.Contains("XmlResolver=null",decoder);
+        Assert.Contains("MaxDepth",decoder);
+        Assert.Contains("new FlowDocument()",decoder);
+        Assert.Contains("new Span()",decoder);
+        Assert.Contains("new WpfList()",decoder);
+        Assert.DoesNotContain("XamlReader",decoder);
+        Assert.DoesNotContain("TextRange.Load",decoder);
+        Assert.DoesNotContain("DataFormats.Xaml",decoder);
+        var editor=AppResourceSource.ReadSource("LetterEditorWindow.ScopedDraft.cs");
+        Assert.Contains("ScopedLetterRichBody.TryDecode(_letter.Body",editor);
+        Assert.Contains("ScopedLetterRichBody.TryDecode(current",editor);
+        Assert.Contains("if(current!=initial)",editor);
+        Assert.DoesNotContain("LettersPdf.ReadBody(",editor);
+        Assert.DoesNotContain("OwnBody",editor);
+        var pdf=AppResourceSource.ReadSource("LettersPdf.cs");
+        Assert.Contains("internal static FlowDocument ReadPlainBody",pdf);
+        Assert.Contains("DtdProcessing = DtdProcessing.Prohibit",pdf);
+        Assert.Contains("return unreadable",pdf);
+    }
+
+    [Fact]
     public void RuntimeTwoOnlyRegistryAndActualSharedDraftDmlAreUsed()
     {
         using var v1=new Microsoft.Data.SqlClient.SqlCommand();using var v2=new Microsoft.Data.SqlClient.SqlCommand();

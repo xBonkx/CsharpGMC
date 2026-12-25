@@ -529,13 +529,28 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialReceiptValues(
         SqlConnection connection,SqlTransaction transaction,long contractId,string nonce,Guid epoch,Guid session,
         SqlWriteReceipt receipt,CancellationToken token,
-        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative)
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative) =>
+        ReadOwnedMaterialReceiptValuesCore(connection,transaction,contractId,nonce,epoch,session,receipt,token,out summaryNative,transition:false);
+
+    // A material supplier regroup still requires its complete retained
+    // publication proof; expose only the same exact native terminal reader.
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialTransitionReceiptValues(
+        SqlConnection connection,SqlTransaction transaction,long contractId,string nonce,Guid epoch,Guid session,
+        SqlWriteReceipt receipt,CancellationToken token,
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native) =>
+        ReadOwnedMaterialReceiptValuesCore(connection,transaction,contractId,nonce,epoch,session,receipt,token,out native,transition:true);
+
+    private IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialReceiptValuesCore(
+        SqlConnection connection,SqlTransaction transaction,long contractId,string nonce,Guid epoch,Guid session,
+        SqlWriteReceipt receipt,CancellationToken token,
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,bool transition)
     {
         summaryNative=null;
+        if(transition ? !materialSupplier || supplierTransition is null : supplierTransition is not null)return null;
         try
         {
             IReadOnlyList<SqlProcurementFieldOriginal>? actual=null;
-            var verified=MatchOwnedMaterialReceipt(contractId,nonce,epoch,session,receipt,
+            var verified=MatchOwnedMaterialReceiptCore(contractId,nonce,epoch,session,receipt,
                 ()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual));
             if(verified is not null && actual is not null && actual.Count==originals.Length)
                 summaryNative=originals.Zip(actual,(before,after)=>(Before:before,After:after)).ToArray();
@@ -548,12 +563,19 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         long contractId, string nonce, Guid epoch, Guid session, SqlWriteReceipt receipt,
         Func<IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>> readCurrent)
     {
+        // The general receipt consumer cannot admit a supplier transition.
+        if (supplierTransition is not null) return null;
+        return MatchOwnedMaterialReceiptCore(contractId,nonce,epoch,session,receipt,readCurrent);
+    }
+
+    private IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? MatchOwnedMaterialReceiptCore(
+        long contractId,string nonce,Guid epoch,Guid session,SqlWriteReceipt receipt,
+        Func<IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>> readCurrent)
+    {
         if ((!materialInvoiceFact && !materialSupplier) || ContractId != contractId || FixtureNonce != nonce ||
             Intent.ProtocolEpoch != epoch || Intent.ClientSessionId != session || receipt.ClientSessionId != session ||
             Intent.OperationId != receipt.OperationId || Intent.RequestFingerprint != receipt.RequestFingerprint ||
-            Intent.Changes.Count != receipt.Changes.Count) return null;
-        // Supplier transitions still need the authoritative published regrouping.
-        if (supplierTransition is not null) return null;
+            !receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))) return null;
         var current = readCurrent();
         return current.Count == receipt.Changes.Count && receipt.Changes.All(change =>
             current.TryGetValue(change.Target, out var value) && change.After.Equals(value)) ? current : null;

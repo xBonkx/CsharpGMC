@@ -21,16 +21,20 @@ public static class LettersPdf
 {
     public static FlowDocument ReadBody(string body)
     {
-        var document = new FlowDocument();
-        if (body.StartsWith("xaml:", StringComparison.Ordinal))
-        {
-            var bytes = Convert.FromBase64String(body[5..]);
-            using var memory = new MemoryStream(bytes);
-            new TextRange(document.ContentStart, document.ContentEnd).Load(memory, DataFormats.Xaml);
-        }
-        else
-            foreach (var line in ImportedBodyText(body).Replace("\r", "").Split('\n'))
-                document.Blocks.Add(new Paragraph(new Run(line)) { Margin = new Thickness(0, 2, 0, 5) });
+        if(!body.StartsWith("xaml:",StringComparison.Ordinal))return ReadPlainBody(body);
+        var document=new FlowDocument();
+        var bytes=Convert.FromBase64String(body[5..]);
+        using var memory=new MemoryStream(bytes);
+        new TextRange(document.ContentStart,document.ContentEnd).Load(memory,DataFormats.Xaml);
+        return document;
+    }
+
+    // Shared plain-text/legacy HTML projection, never invokes a XAML loader.
+    internal static FlowDocument ReadPlainBody(string body)
+    {
+        var document=new FlowDocument();
+        foreach(var line in ImportedBodyText(body).Replace("\r","").Split('\n'))
+            document.Blocks.Add(new Paragraph(new Run(line)){Margin=new Thickness(0,2,0,5)});
         return document;
     }
 
@@ -52,20 +56,34 @@ public static class LettersPdf
     internal static string SnapshotBodyText(string body)
     {
         if (!body.StartsWith("xaml:", StringComparison.Ordinal)) return ImportedBodyText(body);
-        using var stream = new MemoryStream(Convert.FromBase64String(body[5..]));
-        using var reader = XmlReader.Create(stream, new XmlReaderSettings
-            { XmlResolver = null, DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 1_000_000 });
-        var text = new StringBuilder();
-        while (reader.Read())
+        const string unreadable="Текст не поддерживается; оригинал сохранён.";
+        if(body.Length>1_000_000)return unreadable;
+        try
         {
-            if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace)
-                text.Append(reader.Value);
-            else if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "Run")
-                text.Append(reader.GetAttribute("Text"));
-            else if ((reader.NodeType == XmlNodeType.Element && reader.LocalName == "LineBreak") ||
-                (reader.NodeType == XmlNodeType.EndElement && reader.LocalName == "Paragraph")) text.AppendLine();
+            using var stream = new MemoryStream(Convert.FromBase64String(body[5..]));
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings
+                { XmlResolver = null, DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 1_000_000 });
+            var text = new StringBuilder();
+            int nodes=0;
+            while (reader.Read())
+            {
+                if(reader.Depth>48 || ++nodes>40_000)return unreadable;
+                if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace)
+                    text.Append(reader.Value);
+                else if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "Run")
+                    text.Append(reader.GetAttribute("Text"));
+                else if ((reader.NodeType == XmlNodeType.Element && reader.LocalName == "LineBreak") ||
+                    (reader.NodeType == XmlNodeType.EndElement && reader.LocalName == "Paragraph")) text.AppendLine();
+                if(text.Length>1_000_000)return unreadable;
+            }
+            return text.ToString();
         }
-        return text.ToString();
+        catch(Exception ex) when(ex is FormatException or XmlException or ArgumentException)
+        {
+            // The card remains readable and the opaque native Body stays
+            // untouched, even if its old Base64/XML cannot be displayed.
+            return unreadable;
+        }
     }
 
     public static string SaveBody(FlowDocument body)

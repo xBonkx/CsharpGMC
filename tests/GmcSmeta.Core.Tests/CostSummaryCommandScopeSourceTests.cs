@@ -437,8 +437,12 @@ public sealed class CostSummaryCommandScopeSourceTests
     public void ConfirmedSummarySupplierRegroupRebuildsTheCompleteCurrentNativeWorkMap()
     {
         var src=Source("EstimateView.ScopedSummaryAckReadback.cs");
+        var window=src.Split("private static bool ExactSummaryProcurementReceipt(")[1]
+            .Split("private static AddressedCostReadback? PrepareConfirmedSummaryFactRead(")[0];
+        Assert.Contains("!page.HasSilentJournalEntries",window);
+        Assert.Contains("notification.RequestFingerprint==receipt.RequestFingerprint",window);
         var proof=src.Split("private static AddressedCostReadback? PrepareConfirmedSummarySupplierRead(")[1].Split("// WPF's row transaction")[0];
-        foreach(var fragment in new[]{"IsOwnedSummarySupplier:true","page.HasSilentJournalEntries","notification.RequestFingerprint!=receipt.RequestFingerprint",
+        foreach(var fragment in new[]{"IsOwnedSummarySupplier:true","ExactSummaryProcurementReceipt",
             "witness.Matches(before","next.Matches(after","SqlServerCostSummary.ReadFinancialRootRows","SqlServerCostSummary.TryPatchPlanningRows",
             "SummarySupplierWorkTargets(old.Data,originalSuppliers","SummarySupplierWorkTargets(projected,suppliers",
             "oldTargets.Contains(key.Id)","ReadSummarySupplierWorkOpening(conn,tx,nextTargets.Keys,nextTargets.FactKeys,token)",
@@ -462,7 +466,7 @@ public sealed class CostSummaryCommandScopeSourceTests
     {
         var source=Source("EstimateView.ScopedSummaryAckReadback.cs");
         var proof=source.Split("private static AddressedCostReadback? PrepareConfirmedSummaryCreationRead(")[1].Split("// WPF's row transaction")[0];
-        foreach(var guard in new[]{"IsOwnedSummaryCreation:true","page.HasSilentJournalEntries","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document,rebuildRoles:true)",
+        foreach(var guard in new[]{"IsOwnedSummaryCreation:true","ExactSummaryProcurementReceipt","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document,rebuildRoles:true)",
             "witness!=(native.Delete?present:absent)","SummaryProcurementRowMatches","procurementTransitions:transitions","ReadFinancialRootRows",
             "ReadScopedSummaryNumbers","SummarySupplierWorkTargets","AppendExactRegroupedSummaryWork","SummaryPlanCandidates","ReadScopedSummaryPlans",
             "WithFinancialRootSeries","AdvanceOrdinarySummaryPlanRole","CaptureOrdinarySales","CarrySummaryPlanningSales"})Assert.Contains(guard,proof);

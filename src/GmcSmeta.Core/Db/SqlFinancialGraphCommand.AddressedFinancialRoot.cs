@@ -136,17 +136,39 @@ internal sealed partial class SqlFinancialGraphCommand
             if(!MatchesNative(actual))throw InvalidRoot();
         }
 
+        // The pre-ACK reservation already holds one proven, immutable native
+        // row (or the same seal's exact predecessor). Its next scalar and raw
+        // map describe the whole local postimage; no temporary graph is needed.
+        internal static SqlMaterialMarkupOriginal ProjectOperand(SqlMaterialMarkupOriginal row,SqlWriteChange amount,SqlWriteValue map)
+        {
+            var field=amount.Target.Field;
+            var before=field switch {"qty"=>row.Quantity,"price"=>row.Sale.Price,"purchase_price"=>row.Plan.Price,_=>null};
+            if(amount.Target.Entity!=SqlWriteEntity.Position || amount.Target.Id!=row.PositionId ||
+                before is null || !before.Equals(amount.Expected) || amount.Desired.Value is not double ||
+                !row.Sale.Formulas.Equals(row.Plan.Formulas) || field!="qty" && !row.Plan.Formulas.Equals(map))throw InvalidRoot();
+            return WithNativeScalars(row,field=="price"?amount.Desired:row.Sale.Price,
+                field=="purchase_price"?amount.Desired:row.Plan.Price,map,field=="qty"?amount.Desired:row.Quantity);
+        }
+
+        // Both optimistic native rows and actual verified graph postimages use
+        // the same operand construction. Never fabricate an uncaptured qty.
+        private static SqlMaterialMarkupOriginal WithNativeScalars(SqlMaterialMarkupOriginal source,SqlWriteValue price,
+            SqlWriteValue plan,SqlWriteValue map,SqlWriteValue? qty) => source with
+        {
+            Sale=source.Sale.Price.Equals(price) && source.Sale.Formulas.Equals(map)?source.Sale:
+                new SqlPurchasePriceOriginal(source.Sale.Identity,price,map,SqlPositionNumericField.SalePrice),
+            Plan=source.Plan.Price.Equals(plan) && source.Plan.Formulas.Equals(map)?source.Plan:
+                new SqlPurchasePriceOriginal(source.Plan.Identity,plan,map,SqlPositionNumericField.PurchasePrice),
+            Quantity=qty
+        };
+
         internal AddressedFinancialRoot Advance(SqlLinkedFinancialGraph.Snapshot expected)
         {
             var price=expected.Cells[new(SqlWriteEntity.Position,Position,"price")];
             var plan=expected.Cells[new(SqlWriteEntity.Position,Position,"purchase_price")];
             var map=expected.Cells[new(SqlWriteEntity.Position,Position,"formulas")];
-            return new(basis with {Graph=expected},row with
-            {
-                Sale=new SqlPurchasePriceOriginal(row.Sale.Identity,price,map,SqlPositionNumericField.SalePrice),
-                Plan=new SqlPurchasePriceOriginal(row.Plan.Identity,plan,map,SqlPositionNumericField.PurchasePrice),
-                Quantity=row.Quantity is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"qty")]
-            },rootField);
+            return new(basis with {Graph=expected},WithNativeScalars(row,price,plan,map,
+                row.Quantity is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"qty")]),rootField);
         }
     }
 }

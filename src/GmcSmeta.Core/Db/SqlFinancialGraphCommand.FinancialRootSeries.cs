@@ -44,13 +44,12 @@ internal sealed partial class SqlFinancialGraphCommand
             internal SqlWriteChange Change {get;}
             internal Reservation? Previous {get;}
             internal int Depth {get;}
-            internal SqlLinkedFinancialGraph.Snapshot ProjectedGraph {get;}
             internal ConfirmedLabel? Label {get;}
             internal Reservation(object seal,long position,string field,string input,SqlMaterialMarkupOriginal before,
-                SqlMaterialMarkupOriginal after,SqlWriteChange change,Reservation? previous,SqlLinkedFinancialGraph.Snapshot projectedGraph,ConfirmedLabel? label=null)
+                SqlMaterialMarkupOriginal after,SqlWriteChange change,Reservation? previous,ConfirmedLabel? label=null)
             {
                 this.seal=seal;Position=position;Field=field;Input=input;Before=before;After=after;Change=change;
-                Previous=previous;ProjectedGraph=projectedGraph;Label=label;Depth=(previous?.Depth??0)+1;
+                Previous=previous;Label=label;Depth=(previous?.Depth??0)+1;
             }
             internal bool IssuedBy(object issuer)=>ReferenceEquals(seal,issuer);
         }
@@ -313,9 +312,13 @@ internal sealed partial class SqlFinancialGraphCommand
                 input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null ||
                 prior is not null && (!prior.IssuedBy(reservationSeal) || prior.Position!=position ||
                     prior.Depth>=SqlWriteQueueMode.MaxPendingCommands))return false;
+            // Capture/RebaseConfirmedLabel verified the original graph and
+            // exact native operand; an issued same-root predecessor can only
+            // carry its own immutable local postimage forward. The actual
+            // SQL command still projects/revalidates the full confirmed graph.
             var row=prior?.After??label?.Operand??roots[position].Row;
-            var graph=prior?.ProjectedGraph??label?.Original.Graph??original.Graph;
-            var old=field=="qty"?row.Quantity!:field=="price"?row.Sale.Price:row.Plan.Price;
+            var old=field=="qty"?row.Quantity:field=="price"?row.Sale.Price:row.Plan.Price;
+            if(old is null)return false;
             var raw=row.Plan.Formulas;
             try
             {
@@ -324,12 +327,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 if(next.Price.Value is not double || old.Equals(next.Price) && next.Formulas.Equals(raw) ||
                     field!="qty" && !next.Formulas.Equals(raw))return false;
                 var amount=new SqlWriteChange(new(SqlWriteEntity.Position,position,field),old,next.Price);
-                // The same exact one/two-cell overlay used by the writer; no
-                // owner-wide graph copy or native read on the dispatcher.
-                var projected=field=="qty"?graph.ProjectCells([amount,
-                    new(new(SqlWriteEntity.Position,position,"formulas"),raw,next.Formulas)]):graph.ProjectCell(amount);
-                var after=new AddressedFinancialRoot(original with {Graph=graph},row,field).Advance(projected).Row;
-                reservation=new(reservationSeal,position,field,input,row,after,amount,prior,projected,label);
+                var after=AddressedFinancialRoot.ProjectOperand(row,amount,next.Formulas);
+                reservation=new(reservationSeal,position,field,input,row,after,amount,prior,label);
                 return true;
             }
             catch(Exception ex) when(ex is ArgumentException or OverflowException or InvalidDataException or SqlWriteDependencyException)

@@ -887,6 +887,14 @@ public sealed class SqlFinancialRootSeriesTests
         var plan=Preview(3,"purchase_price","9",p);
         var restorePrice=Preview(3,"price","12",plan);
         var restoreQty=Preview(3,"qty","8",restorePrice);
+        Assert.Same(operands[3],q.Before);
+        Assert.Same(q.After,p.Before);Assert.Same(p.After,plan.Before);
+        Assert.Same(plan.After,restorePrice.Before);Assert.Same(restorePrice.After,restoreQty.Before);
+        Assert.Same(p.Before.Plan,p.After.Plan); // unchanged exact native plan/bytes
+        Assert.Same(plan.Before.Sale,plan.After.Sale); // unchanged exact native sale/bytes
+        Assert.Same(restorePrice.Before.Plan,restorePrice.After.Plan);
+        Assert.False(series.TryProject(basis,3,"qty","invalid",p,out _));
+        Assert.False(series.TryProject(basis,3,"price","=2*3",p,out _));
         Assert.True(series.OwnsReservation(basis,p,q));
         Assert.False(series.OwnsReservation(basis,p,null));
         Assert.False(series.OwnsReservation(basis,p,other));
@@ -927,6 +935,17 @@ public sealed class SqlFinancialRootSeriesTests
         var revert=series.Prepare(basis,restorePrice,Guid.NewGuid(),session,purchase,Confirm(purchase));
         var last=series.Prepare(basis,restoreQty,Guid.NewGuid(),session,revert,Confirm(revert));
         SqlFinancialGraphCommand[] commands=[first,side,sale,purchase,revert,last];
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation[] reservations=[q,other,p,plan,restorePrice,restoreQty];
+        for(int i=0;i<commands.Length;i++)
+        {
+            var token=reservations[i];var post=commands[i].ExpectedGraph.Cells;var postOperand=token.After;
+            Assert.Equal(postOperand.Quantity,post[P(token.Position,"qty")]);
+            Assert.Equal(postOperand.Sale.Price,post[P(token.Position,"price")]);
+            Assert.Equal(postOperand.Plan.Price,post[P(token.Position,"purchase_price")]);
+            Assert.Equal(postOperand.Plan.Formulas,post[P(token.Position,"formulas")]);
+            Assert.Equal(token.Before.ProcurementId,postOperand.ProcurementId);
+            Assert.Equal(token.Before.Fact,postOperand.Fact);
+        }
         var writes=commands.Select(c=>(c,Receipt(c))).ToArray();
         for(int i=1;i<commands.Length;i++)
             Assert.True(series.FollowsConfirmedPrefix(commands[i],writes.Take(i).ToArray(),session));
@@ -989,6 +1008,61 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.False(series.TryProject(basis,3,"price","99",prior,out _));
         Assert.True(series.TryProject(basis,4,"price","99",null,out var extra));
         Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,extra,Guid.NewGuid(),session,predecessor,Confirm(predecessor!)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ScalarReservationsPreserveCapturedSqlNullAndNeverInventMissingQty(bool captured)
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var cells=basis.Graph.Cells.ToDictionary();cells[P(3,"qty")]=V(null);cells[P(3,"formulas")]=V(null);
+        basis=basis with {Graph=new(10,cells),IndependentCompanyQuantities=new HashSet<long>{3L}};
+        operands[3]=Operand(epoch,3,formulas:null) with {ProcurementId=null,Quantity=captured?V(null):null};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.True(series.TryProject(basis,3,"price","18",null,out var sale));
+        Assert.True(series.TryProject(basis,3,"purchase_price","9",sale,out var plan));
+        Assert.Same(sale!.After,plan!.Before);
+        Assert.Equal(captured?V(null):null,sale.After.Quantity);
+        Assert.Equal(captured?V(null):null,plan.After.Quantity);
+        Assert.Equal(V(null),plan.After.Plan.Formulas);
+        Assert.Null(plan.After.ProcurementId);
+        Assert.False(series.TryProject(basis,3,"price","invalid",plan,out _));
+        Assert.False(series.TryProject(basis,3,"purchase_price","9",plan,out _));
+        Assert.False(series.TryProject(basis,3,"qty","=2+3",plan,out _));
+        Assert.Equal(captured,series.TryProject(basis,3,"qty","2",plan,out var qty));
+        var first=series.Prepare(basis,sale,Guid.NewGuid(),session);
+        var second=series.Prepare(basis,plan,Guid.NewGuid(),session,first,Confirm(first));
+        Assert.Equal(V(null),second.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(V(null),second.ExpectedGraph.Cells[P(3,"formulas")]);
+        if(!captured){Assert.Null(qty);return;}
+        Assert.NotNull(qty);Assert.Same(plan.After,qty.Before);Assert.Equal(V(2d),qty.After.Quantity);
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,qty,Guid.NewGuid(),session,first,Confirm(first)));
+        var third=series.Prepare(basis,qty,Guid.NewGuid(),session,second,Confirm(second));
+        Assert.Equal(V(2d),third.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(qty.After.Plan.Formulas,third.ExpectedGraph.Cells[P(3,"formulas")]);
+        var undo=third.CreateInverse(session,Confirm(third),Guid.NewGuid());
+        Assert.Equal(V(null),undo.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(V(null),undo.ExpectedGraph.Cells[P(3,"formulas")]);
+        Assert.Equal(V(18d),undo.ExpectedGraph.Cells[P(3,"price")]);
+        Assert.Equal(V(9d),undo.ExpectedGraph.Cells[P(3,"purchase_price")]);
+    }
+
+    [Fact]
+    public void PreAckReservationsUseNativeOperandInsteadOfAnIntermediateGraphOverlay()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlFinancialGraphCommand.FinancialRootSeries.cs"));
+        var preview=source.Split("private bool TryProjectCore(")[1].Split("internal bool OwnsReservation(")[0];
+        Assert.Contains("AddressedFinancialRoot.ProjectOperand(row,amount,next.Formulas)",preview);
+        Assert.DoesNotContain("ProjectCell(",preview);Assert.DoesNotContain("ProjectCells(",preview);
+        Assert.DoesNotContain("ProjectedGraph",source);
+        // CPU/SQL preparation is still required to prove the actual complete
+        // confirmed graph and exact physical postimage before dispatch.
+        Assert.Contains("AddressedFinancialRoot.MatchesGraph(current,row)",source);
+        Assert.Contains("SameFinancialRootOperands(proof.Advance(command.ExpectedGraph).Row,reservation.After)",source);
     }
 
     [Theory]

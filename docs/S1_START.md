@@ -1,5 +1,8 @@
 # S‑01 · Недоступные штатные команды
 
+**25.12.2026 21:51 — [A1610-A1615](S1_ACCEPT_A1000.md#s01-accept-a1610):** 44→43 open / 13 parents; 07.4 eligible bound editor transferred to acceptance (07.3/5/6 remain). Numeric same-root 90/90 native/6 history, duplicate projected graph removed. KP→Materials actual absent held cross PASS, Summary B refused by current 256 header bound on doc37 (616); next build shared exact header delta and reverse cost-origin warm ownership, no large synchronous scan or relaxed guard. 01.7 strict max50 remains open.
+
+
 **25.12.2026 21:35 — [A1603-A1609](S1_ACCEPT_A1000.md#s01-accept-a1603):** 45→44 open steps / 13 parents; 12.8.1 whole transferred to acceptance (12.8.2 keeps original ID). Actual test doc38 90/90 all three numeric tabs on common native FIFO, strict latency still FAIL. 01.3/01.6/01.7, 07.4 reopened rich-body decoder, 11.3.2 complex supplier transitions, 04.5.2 other protected families remain.
 
 
@@ -159,7 +162,6 @@
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-07)
 
 - [ ] 07.3 Сохранять черновик и историю с подтверждением записи и отменой: legacy SaveOnce local rev/year lock; no admitted GUID writer, letter_id leading indexed ranges for files/history/releases absent, generated exact history receipt and own inverse/editor needed. [A1569](S1_ACCEPT_A1000.md#s01-accept-a1569): exact GUID/identity PK, trusted FK, three owner-leading ranges available through explicit preparation; typed draft/history receipt and inverse/editor still missing. [A1596](S1_ACCEPT_A1000.md#s01-accept-a1596): bound existing ordinary draft, exact body/header and native history generated receipt, append-only own Undo/Redo, shared old update kernel and common queue; number/date/files, rich body and multi-step history remain.
-- [ ] 07.4 Записывать изменения редактора без старого механизма [A1596](S1_ACCEPT_A1000.md#s01-accept-a1596): actual eligible bound draft editor uses common ordered FIFO and exact native receipt, no legacy Save; ineligible/foreign body remains read-only.
 - [ ] 07.5 Сохранять вложения вместе с письмом
 - [ ] 07.6 Подключить отправку с проверкой истории
 

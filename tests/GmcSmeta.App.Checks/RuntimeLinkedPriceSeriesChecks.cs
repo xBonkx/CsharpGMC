@@ -31,6 +31,54 @@ internal static class RuntimeLinkedPriceSeriesChecks
     private static object? Get(object o,string key)=>o.GetType().GetField(key,Members)?.GetValue(o) ??
         o.GetType().GetProperty(key,Members)?.GetValue(o);
 
+    // Diagnostic only, AFTER the measured real opening. Reuse the common
+    // stock 1-page / bounded four-item A/B option rather than changing the
+    // production XAML. Count any immediate cache realization separately from
+    // the real Enter/click/type timings; do not scroll, wait or pick a new row.
+    private static void ApplyCacheTrial(DataGrid grid,Func<bool> ownerCurrent)
+    {
+        if(!ownerCurrent())throw new InvalidOperationException("Linked cache A/B owner not current.");
+        RuntimeViewportCacheOption.Report(grid,"linked_before_apply");
+        var source=grid.ItemsSource;
+        var cell=grid.CurrentCell;
+        var selected=grid.SelectedItems.Cast<object>().ToArray();
+        var offsets=GridViewportOffsets.Capture(grid)??throw new InvalidOperationException("No linked cache viewport.");
+        var anchors=GridViewportOffsets.CaptureReferenceAnchors(grid,cell.IsValid?cell.Item:null);
+        int loaded=0,unloaded=0,layouts=0;
+        void Load(object? sender,DataGridRowEventArgs e)=>loaded++;
+        void Unload(object? sender,DataGridRowEventArgs e)=>unloaded++;
+        void Layout(object? sender,EventArgs e)=>layouts++;
+        grid.LoadingRow+=Load;grid.UnloadingRow+=Unload;grid.LayoutUpdated+=Layout;
+        double applyMs,layoutMs;
+        try
+        {
+            var watch=Stopwatch.StartNew();
+            RuntimeViewportCacheOption.Apply(grid);
+            applyMs=watch.Elapsed.TotalMilliseconds; // includes existing option snapshot/report
+            watch.Restart();
+            grid.UpdateLayout(); // charge immediate prefetch outside the input interval
+            layoutMs=watch.Elapsed.TotalMilliseconds;
+        }
+        finally
+        {
+            grid.LoadingRow-=Load;grid.UnloadingRow-=Unload;grid.LayoutUpdated-=Layout;
+        }
+        static bool SameAnchor(GridViewportOffsets.ReferenceAnchor? before,GridViewportOffsets.ReferenceAnchor? after) =>
+            before is { } a ? after is { } b && ReferenceEquals(a.Item,b.Item) && Math.Abs(a.Y-b.Y)<=.1 : after is null;
+        var current=grid.CurrentCell;
+        var now=GridViewportOffsets.Capture(grid);
+        var next=GridViewportOffsets.CaptureReferenceAnchors(grid,current.IsValid?current.Item:null);
+        if(!ownerCurrent() || !ReferenceEquals(source,grid.ItemsSource) ||
+            current.IsValid!=cell.IsValid || !ReferenceEquals(cell.Item,current.Item) || !ReferenceEquals(cell.Column,current.Column) ||
+            !selected.SequenceEqual(grid.SelectedItems.Cast<object>(),ReferenceEqualityComparer.Instance) ||
+            now is null || Math.Abs(now.Vertical-offsets.Vertical)>.1 || Math.Abs(now.Horizontal-offsets.Horizontal)>.1 ||
+            !SameAnchor(anchors?.Current,next?.Current) || !SameAnchor(anchors?.Top,next?.Top))
+            throw new InvalidOperationException("Diagnostic cache option changed the exact mounted owner/selection/viewport.");
+        Console.WriteLine($"LINKED_CACHE_PREFETCH post_open=true apply_with_report_ms={applyMs:F2} layout_ms={layoutMs:F2} "+
+            $"loaded={loaded} unloaded={unloaded} layout_notifications={layouts} same_owner_selection_anchor=true");
+        RuntimeViewportCacheOption.Report(grid,"linked_before_series");
+    }
+
     internal static int Run(EstimateView page,string connection,string nonce)
     {
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
@@ -38,6 +86,8 @@ internal static class RuntimeLinkedPriceSeriesChecks
             Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")!="1")
             throw new InvalidOperationException("Linked price series diagnostic requires the authorized disposable real KP 13");
         bool narrowOnly=Environment.GetEnvironmentVariable("GMC_LINKED_PRICE_SERIES_NARROW_ONLY")=="1";
+        bool cacheTest=Environment.GetEnvironmentVariable("GMC_LINKED_PRICE_CACHE_TEST")=="1";
+        if(cacheTest && !narrowOnly)throw new InvalidOperationException("Cache A/B requires the same reviewed narrow linked roots.");
         var exactIds=narrowOnly?
             (Environment.GetEnvironmentVariable("GMC_LINKED_SALE_EFFECT_POSITIONS")??"6361,6378,6394,6410")
                 .Split(',').Select(x=>long.Parse(x,CultureInfo.InvariantCulture)).ToHashSet():new HashSet<long>();
@@ -76,6 +126,9 @@ internal static class RuntimeLinkedPriceSeriesChecks
         }
         var grid=(DataGrid)page.FindName("EstimateGrid");
         page.UpdateLayout();
+        if(cacheTest)
+            ApplyCacheTrial(grid,()=>Idle() && !Failed() && ReferenceEquals(document,Field("_estimate")) &&
+                ReferenceEquals(financial,Field("_scopedEstimateFinancial")));
         var col=grid.Columns.SingleOrDefault(c=>c.SortMemberPath=="price" && !c.IsReadOnly && c.Visibility==Visibility.Visible);
         if(col is null)
         {
@@ -192,7 +245,7 @@ internal static class RuntimeLinkedPriceSeriesChecks
         var phases=new List<(string Name,double Ms)>();
         var timings=new List<(string Target,double Enter,double Next,bool Transition)>();
         var messages=new List<string>();
-        bool scrollDiagnostic=Environment.GetEnvironmentVariable("GMC_LINKED_PRICE_SCROLL_PHASES")=="1";
+        bool scrollDiagnostic=cacheTest || Environment.GetEnvironmentVariable("GMC_LINKED_PRICE_SCROLL_PHASES")=="1";
         var scrollObservations=new List<ScrollObservation>();
         var scrollAppPhases=new List<(long Id,string Phase,double Ms)>();
         object? burst=null;
@@ -345,6 +398,7 @@ internal static class RuntimeLinkedPriceSeriesChecks
             var next=group.Select(t=>t.Next).Order().ToArray();
             Console.WriteLine($"TARGET LinkedPrice {target} n={next.Length} next_p95_ms={P95(next):F1} next_max_ms={Max(next):F1} enter_max_ms={Max(group.Select(t=>t.Enter).ToArray()):F1}");
         }
+        if(cacheTest)RuntimeViewportCacheOption.Report(grid,"linked_after_series");
         var settle=Stopwatch.StartNew();
         Program.PumpUntil(Idle,"linked price real SQL/graph readback");
         Console.WriteLine($"LINKED_SETTLED submitted={actual.Count}/{targetCount} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");

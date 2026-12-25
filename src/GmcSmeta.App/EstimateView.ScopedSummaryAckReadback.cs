@@ -17,6 +17,7 @@ public partial class EstimateView
     {
         SqlPurchasePriceKeyCommand work when IsSummaryWorkReadback(work)=>work.Intent,
         SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} supplier=>supplier.Intent,
+        SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} fact=>fact.Intent,
         SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true} named=>named.Intent,
         SqlMaterialSupplierCreateCommand {IsOwnedSummaryCreation:true} create=>create.Intent,
         _=>null
@@ -148,6 +149,90 @@ public partial class EstimateView
         return sales;
     }
 
+    // Native procurement receipts are not position-cell journal entries. The
+    // exact one-operation Summary window is shared by supplier, generated
+    // procurement and actual fact mutation; never publish from display parity.
+    private static bool ExactSummaryProcurementReceipt(AddressedCostRead source,ScopedFinancialBasis terminal,
+        SqlWriteFeedPage page,IReadOnlySet<string> kinds,SqlWriteIntent intent,SqlWriteReceipt receipt,bool generated) =>
+        intent.ProtocolEpoch==terminal.Cursor.ProtocolEpoch && intent.ClientSessionId==source.Session &&
+        receipt.ClientSessionId==source.Session && (receipt.GeneratedIdentity is not null)==generated &&
+        receipt.OperationId==intent.OperationId && receipt.RequestFingerprint==intent.RequestFingerprint &&
+        receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) &&
+        source.Kinds.SetEquals(kinds) && page.Cursor.IsSameCompletedCheckpoint(terminal.Cursor) &&
+        !source.Parent.Cursor.IsPartial && !page.MoreInWindow && !page.HasSilentJournalEntries &&
+        page.HasValidContinuationFrom(source.Parent.Cursor) && page.Notifications is [var notification] &&
+        page.ContainsNotificationAfter(source.Parent.Cursor,notification) && notification.OperationId==receipt.OperationId &&
+        notification.ClientSessionId==source.Session && notification.RequestFingerprint==receipt.RequestFingerprint &&
+        receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets);
+
+    private static AddressedCostReadback? PrepareConfirmedSummaryFactRead(SqlConnection conn,SqlTransaction tx,string nonce,
+        AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,
+        IReadOnlySet<string> kinds,IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,
+        CancellationToken token)
+    {
+        if(source.Summary is not {} summary || source.Readback.Writes is not [(SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} writer,var receipt)] ||
+            writer.FixtureNonce!=nonce || native is null ||
+            !ExactSummaryProcurementReceipt(source,terminal,page,kinds,writer.Intent,receipt,generated:false) ||
+            ExactSummaryPlanningOwner(conn,nonce,source,terminal,document,rebuildRoles:true) is not {} owner ||
+            !SqlLinkedFinancialGraph.Same(source.Parent.Original.Graph,terminal.Original.Graph))return null;
+        var old=summary.Original;
+        if(old.Suppliers is not {} originalSuppliers || old.Data.Rows.Any(r=>!r.ProcurementIdentityKnown))return null;
+        var ids=writer.PositionIds.ToHashSet();
+        if(ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions || native.Count!=ids.Count || receipt.Changes.Count!=ids.Count ||
+            receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement || c.Target.Field!="cost_price"))return null;
+        var cursor=terminal.Cursor;var suppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(originalSuppliers);
+        var procurements=new Dictionary<long,long>();var seen=new HashSet<long>();var changes=receipt.Changes.ToDictionary(c=>c.Target);
+        bool presenceChanged=false;
+        foreach(var (before,after) in native)
+        {
+            token.ThrowIfCancellationRequested();var id=before.PositionId;
+            if(!ids.Contains(id) || !seen.Add(id) || !procurements.TryAdd(before.ProcurementId,id) ||
+                !originalSuppliers.TryGetValue(id,out var witness) || !witness.MatchesFact(before,cursor.ProtocolEpoch,owner.ContractId,id) ||
+                !before.SameOwnership(after) || after.Value.Value is not (null or double) ||
+                after.Value.Value is double amount && (!double.IsFinite(amount) || amount<0) ||
+                !changes.TryGetValue(new(SqlWriteEntity.Procurement,before.ProcurementId,"cost_price"),out var change) ||
+                !before.Value.Equals(change.Before) || !after.Value.Equals(change.After) ||
+                !CostRowPreview.TryGetUniqueById(old.Data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row,token) ||
+                !SummaryProcurementRowMatches(row,witness))return null;
+            var next=witness with {NativeInvoiceFact=(double?)after.Value.Value};
+            if(!next.MatchesFact(after,cursor.ProtocolEpoch,owner.ContractId,id))return null;
+            presenceChanged|=witness.NativeInvoiceFact.HasValue!=next.NativeInvoiceFact.HasValue;
+            suppliers[id]=next;
+        }
+        // The invoice receipt does NOT carry the source string or supplier
+        // directory identity. Confirm that retained writer-role evidence only
+        // for the affected roots; do not infer it from unchanged display cost.
+        var retained=SqlProcurementFieldOriginal.ReadCurrent(conn,tx,ids.Select(id=>(owner.ContractId,id)).ToArray(),
+            SqlProcurementField.Supplier,schema32Fixture:true,materialSupplier:true);
+        if(retained.Count!=ids.Count || !retained.Select(row=>row.PositionId).ToHashSet().SetEquals(ids) ||
+            retained.Any(row=>!suppliers.TryGetValue(row.PositionId,out var w) ||
+                !w.Matches(row,cursor.ProtocolEpoch,owner.ContractId,row.PositionId)))return null;
+        var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurements),
+            ids,token,roundClientRows:old.Data.RoundClientRows);
+        if(observed.Any(r=>!suppliers.TryGetValue(r.Id,out var w) || !SummaryProcurementRowMatches(r,w)))return null;
+        if(SqlServerCostSummary.TryPatchPlanningRows(old.Data,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.FactCost),
+            observed,out _,token) is not {} projected)return null;
+        OwnedSummarySnapshot? snapshot;
+        if(presenceChanged)
+        {
+            // NULL versus a real zero changes the plain, plan and group writer
+            // eligibility. Reuse the same bounded current role rebuild as a
+            // generated first procurement; no second full Summary projection.
+            snapshot=RebuildSummaryProcurementRoles(conn,tx,nonce,source,terminal,document,projected,suppliers,owner,kinds,token);
+        }
+        else
+        {
+            var financial=source.Tab with {Cursor=cursor,Original=source.Tab.Original with {Graph=terminal.Original.Graph}};
+            var numbered=old.NumberedPlan is {} plan?AdvanceOrdinarySummaryPlanRole(plan,source.Tab,terminal):null;
+            if(old.NumberedPlan is not null && numbered is null)return null;
+            snapshot=old with {Data=projected,Suppliers=suppliers,Financial=financial,NumberedPlan=numbered};
+        }
+        if(snapshot is null)return null;
+        // Procurement presence does not change, so the existing ordinary sale
+        // publication remains valid, re-bound to the same precise new cursor.
+        snapshot=snapshot with {OrdinarySales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,cursor,token)};
+        return new(source,terminal,Summary:snapshot,SummaryProjection:PrepareSummaryProjection(projected,summary.Options,token,summary.Cache));
+    }
     private static AddressedCostReadback? PrepareConfirmedSummarySupplierRead(SqlConnection conn,SqlTransaction tx,string nonce,
         AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,
         IReadOnlySet<string> kinds,IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,
@@ -160,15 +245,8 @@ public partial class EstimateView
         var intent=writer?.Intent??named!.Intent;
         var ids=(writer?.PositionIds??named!.SummaryReassignmentPositionIds).ToHashSet();
         bool generated=named is not null;
-        if((writer?.FixtureNonce??named?.FixtureNonce)!=nonce || intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
-            intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session || (receipt.GeneratedIdentity is not null)!=generated ||
-            receipt.OperationId!=intent.OperationId || receipt.RequestFingerprint!=intent.RequestFingerprint ||
-            !receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
-            !source.Kinds.SetEquals(kinds) || !page.Cursor.IsSameCompletedCheckpoint(terminal.Cursor) ||
-            source.Parent.Cursor.IsPartial || page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(source.Parent.Cursor) ||
-            page.Notifications is not [var notification] || !page.ContainsNotificationAfter(source.Parent.Cursor,notification) ||
-            notification.OperationId!=receipt.OperationId || notification.ClientSessionId!=source.Session || notification.RequestFingerprint!=receipt.RequestFingerprint ||
-            !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets) ||
+        if((writer?.FixtureNonce??named?.FixtureNonce)!=nonce ||
+            !ExactSummaryProcurementReceipt(source,terminal,page,kinds,intent,receipt,generated) ||
             receipt.Changes.Any(c=>generated ? c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!="material_supplier_reassignment" || !ids.Contains(c.Target.Id) :
                 c.Target.Entity!=SqlWriteEntity.Procurement || c.Target.Field is not ("supplier_id" or "source") ||
                 c.Target.Field=="source" && !c.Before.Equals(c.After)) ||
@@ -273,15 +351,8 @@ public partial class EstimateView
         IReadOnlySet<string> kinds,SqlMaterialSupplierCreateCommand.CreationReadback? native,CancellationToken token)
     {
         if(source.Summary is not {} summary || source.Readback.Writes is not [(SqlMaterialSupplierCreateCommand {IsOwnedSummaryCreation:true} writer,var receipt)] ||
-            native is null || native.Created.Count==0 || writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
-            writer.Intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session || receipt.GeneratedIdentity is null ||
-            receipt.OperationId!=writer.Intent.OperationId || receipt.RequestFingerprint!=writer.Intent.RequestFingerprint ||
-            !receipt.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
-            !source.Kinds.SetEquals(kinds) || !page.Cursor.IsSameCompletedCheckpoint(terminal.Cursor) ||
-            source.Parent.Cursor.IsPartial || page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(source.Parent.Cursor) ||
-            page.Notifications is not [var notification] || !page.ContainsNotificationAfter(source.Parent.Cursor,notification) ||
-            notification.OperationId!=receipt.OperationId || notification.ClientSessionId!=source.Session || notification.RequestFingerprint!=receipt.RequestFingerprint ||
-            !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets) ||
+            native is null || native.Created.Count==0 || writer.FixtureNonce!=nonce ||
+            !ExactSummaryProcurementReceipt(source,terminal,page,kinds,writer.Intent,receipt,generated:true) ||
             receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field is not ("material_supplier_creation" or "material_supplier_reassignment")) ||
             ExactSummaryPlanningOwner(conn,nonce,source,terminal,document,rebuildRoles:true) is not {} owner ||
             !SqlLinkedFinancialGraph.Same(source.Parent.Original.Graph,terminal.Original.Graph))return null;
@@ -335,9 +406,35 @@ public partial class EstimateView
         if(observed.Any(r=>!suppliers.TryGetValue(r.Id,out var w) || !SummaryProcurementRowMatches(r,w)))return null;
         if(SqlServerCostSummary.TryPatchPlanningRows(old.Data,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.Supplier),observed,
             out _,token,procurementTransitions:transitions) is not {} projected)return null;
-        // Presence changed. Recompute the same complete bounded native role
-        // selections as opening; never retain the old NoProcurement/plan map.
         var cursor=terminal.Cursor;var contract=document.ContractId;
+        if(RebuildSummaryProcurementRoles(conn,tx,nonce,source,terminal,document,projected,suppliers,owner,kinds,token) is not
+            {Financial:{} financial} rebuilt)return null;
+        var fresh=SqlServerCostSummary.CaptureOrdinarySales(conn,tx,contract,nonce,cursor,projected,old.Rules,probe,financial.Original,token);
+        if(native.Delete && !old.Rules.Has(owner.Form,"vat_top") && projected.RowRounding is {Explicit:false} &&
+            SqlLinkedFinancialGraph.OrdinarySaleRows.MatchesOwner(financial.Original))
+            foreach(var row in observed.Where(r=>r.NativeProcurementId is null))
+                if(probe.TrySaleRoot(conn,tx,contract,row.Id,out var raw) && raw.TryLiteralSale(out var qty,out var price) &&
+                    SqlLinkedFinancialGraph.OrdinarySaleRows.MatchesRow(financial.Original.Graph,row.SystemId,row.Id,qty,price) &&
+                    OrdinarySaleEvidence.Capture(contract,row.SystemId,row.Id,false,qty,price) is not null &&
+                    fresh?.For(projected,cursor,row) is null)return null;
+        var sales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,cursor,token,ids,fresh is null?null:(nonce,fresh));
+        var snapshot=rebuilt with {OrdinarySales=sales};
+        var prepared=PrepareSummaryProjection(projected,summary.Options,token,summary.Cache);
+        return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);
+    }
+
+    // A native procurement presence or NULL/fact role transition can change
+    // eligibility anywhere the bounded global grouping budget applies. Both
+    // receipt families use the exact same current opening role selection.
+    private static OwnedSummarySnapshot? RebuildSummaryProcurementRoles(SqlConnection conn,SqlTransaction tx,string nonce,
+        AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,CostSummaryData projected,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> suppliers,SqlSectionIdentity owner,
+        IReadOnlySet<string> kinds,CancellationToken token)
+    {
+        if(source.Summary is not {} summary || projected.Rows.Count>SqlFeedSnapshot.MaxLargeRows ||
+            projected.Rows.Any(r=>!r.ProcurementIdentityKnown || !r.Work && r.NativeProcurementId.HasValue && !suppliers.ContainsKey(r.Id)))
+            return null;
+        var old=summary.Original;var cursor=terminal.Cursor;var contract=document.ContractId;var epoch=cursor.ProtocolEpoch;
         var exclusions=new SqlServerCostSummary.PlainProbeExclusions();
         var candidates=projected.Rows.Where(r=>!r.Fact && !r.Kids).Select(r=>SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(r,exclusions)).ToArray();
         var numbers=kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)?ReadScopedSummaryNumbers(conn,tx,nonce,contract,candidates,false,epoch,
@@ -354,18 +451,7 @@ public partial class EstimateView
         financial=WithFinancialRootSeries(financial,plans,token)!;
         var numbered=old.NumberedPlan is {} plan?AdvanceOrdinarySummaryPlanRole(plan,source.Tab,terminal):null;
         if(old.NumberedPlan is not null && numbered is null)return null;
-        var fresh=SqlServerCostSummary.CaptureOrdinarySales(conn,tx,contract,nonce,cursor,projected,old.Rules,probe,financial.Original,token);
-        if(native.Delete && !old.Rules.Has(owner.Form,"vat_top") && projected.RowRounding is {Explicit:false} &&
-            SqlLinkedFinancialGraph.OrdinarySaleRows.MatchesOwner(financial.Original))
-            foreach(var row in observed.Where(r=>r.NativeProcurementId is null))
-                if(probe.TrySaleRoot(conn,tx,contract,row.Id,out var raw) && raw.TryLiteralSale(out var qty,out var price) &&
-                    SqlLinkedFinancialGraph.OrdinarySaleRows.MatchesRow(financial.Original.Graph,row.SystemId,row.Id,qty,price) &&
-                    OrdinarySaleEvidence.Capture(contract,row.SystemId,row.Id,false,qty,price) is not null &&
-                    fresh?.For(projected,cursor,row) is null)return null;
-        var sales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,cursor,token,ids,fresh is null?null:(nonce,fresh));
-        var snapshot=old with {Data=projected,Numbers=cells,Suppliers=suppliers,Financial=financial,Plans=plans,NumberedPlan=numbered,OrdinarySales=sales};
-        var prepared=PrepareSummaryProjection(projected,summary.Options,token,summary.Cache);
-        return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);
+        return old with {Data=projected,Numbers=cells,Suppliers=suppliers,Financial=financial,Plans=plans,NumberedPlan=numbered};
     }
 
     // WPF's row transaction can outlive CellEditEnding. Remember only the row
