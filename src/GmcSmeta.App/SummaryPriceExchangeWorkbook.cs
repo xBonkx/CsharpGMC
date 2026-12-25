@@ -90,7 +90,7 @@ internal static class SummaryPriceExchangeWorkbook
         string path,SqlSummaryPriceExchange.MixedSource source) =>
         ReadFile(path,book=>MixedChanges(book,source));
 
-    private static T ReadFile<T>(string path,Func<XLWorkbook,T> read)
+    internal static T ReadFile<T>(string path,Func<XLWorkbook,T> read)
     {
         using var stream = File.OpenRead(path);
         if (stream.Length is <= 0 or > 8_000_000) throw Invalid();

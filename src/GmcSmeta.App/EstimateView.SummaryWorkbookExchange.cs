@@ -1,0 +1,254 @@
+using System.IO;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Microsoft.Win32;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    // A view-local origin marker only. Undo still requires the exact confirmed receipt,
+    // command, current owner and SQL domain; an estimate-origin operation stays on its route.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SqlEstimateIdentityCommand,object> _summaryWorkbookRows=new();
+
+    // One explicit workbook operation. It is never split into separate SQL saves.
+    private void AddSummaryWorkbookExchange(Button button,Func<bool> menuOwner)
+    {
+        if(button.ContextMenu is not {IsOpen:true} menu || _scopedReadNonce is not {} nonce ||
+            _scopedCursor is not {IsPartial:false} parent || _scopedSummaryCursor is not {IsPartial:false} cursor ||
+            _summaryFeedObserved is not {IsPartial:false} shown || !shown.IsCompletedContinuationOf(cursor) ||
+            _summaryFeedKinds is not {} kinds || _estimate is not {Locked:false} estimate ||
+            _doc is not {IsKpArchived:false,StageRest:false} doc || _costSummaryData is not {} data)return;
+        var identity=_scopedEstimateIdentity; var graph=_scopedEstimateFinancial;
+        var articles=_scopedSummaryArticles;var suppliers=_scopedSummarySuppliers;var numbers=_scopedSummaryNumbers;
+        var priceBasis=doc.Kind is "main" or "dop"?_scopedSummaryNumberedPlan:_scopedSummaryFinancial;
+        var linkBasis=_scopedSummaryNumberedPlan??_scopedSummaryFinancial;
+        bool PricesReady()=>kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            (!doc.IsStage && !estimate.MoneyFromStages && FinancialBasisCurrent(priceBasis,cursor) &&
+                 priceBasis!.Original.FixtureNonce==nonce && priceBasis.Original.Identity.ObjectId==_objectId ||
+             FinancialBasisCurrent(linkBasis,cursor) && linkBasis!.Original.FixtureNonce==nonce && linkBasis.Original.Identity.ObjectId==_objectId &&
+                SqlSummaryPriceExchange.SupportsLinkedSaleWorkbook(linkBasis.Original,data));
+        var connection=_sqlConnectionString;var contract=_contractId;var obj=_objectId;
+        var session=_scopedSession;var visit=_summaryFeedVisit;var load=_summaryLoadVersion;
+        var window=Window.GetWindow(this);
+        bool RowsReady()=>identity is not null && graph is not null && estimate.NativePositionOrders is not null &&
+            ReferenceEquals(_scopedIdentityCursor,parent) && parent.Version==cursor.Version &&
+            identity.Nonce==nonce && identity.Owner.ContractId==contract && identity.Owner.ObjectId==obj &&
+            identity.Owner.ProtocolEpoch==cursor.ProtocolEpoch && graph.Original.Identity==identity.Owner &&
+            graph.Original.FixtureNonce==nonce && FinancialBasisCurrent(graph,parent) &&
+            kinds.Contains(SqlSchema32NoteCommand.CommandKind) && SqlEstimateIdentityCommand.SupportsExcelReplacementOwner(identity) &&
+            SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(identity,graph.Original);
+        bool TransportReady()=>articles is not null && kinds.Contains(SqlTotalsArticleCommand.FixtureKind) &&
+            articles.ContractId==contract && articles.ObjectId==obj && articles.ProtocolEpoch==cursor.ProtocolEpoch &&
+            SqlSummaryPriceExchange.SupportsTransportExchangeOwner(articles) && (!articles.StageGroup || kinds.Contains(SqlStageTargetCommand.FixtureKind));
+        bool SupplierReady()=>SummarySupplierSelectionDocument && suppliers is {Count:>0} &&
+            kinds.Contains(SqlProcurementFieldCommand.FixtureKind);
+        bool OwnerCurrent()=>menuOwner() && _visibleEstimateMode=="summary" && _summaryMode=="kp" && SummaryPanel.IsVisible &&
+            ScopedSummaryUnfiltered && !HasActiveEstimateEdit() && !HasGridEdit(SummaryGrid) &&
+            !HasNestedCacheActivity && !_summaryCellWorkerActive && !_summaryReadOnlyShape && SummaryDisplayCurrent &&
+            !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null && visit==_summaryFeedVisit && load==_summaryLoadVersion &&
+            IsLoaded && IsVisible && IsEnabled && window is { IsLoaded:true,IsVisible:true } && ReferenceEquals(window,Window.GetWindow(this)) &&
+            nonce==_scopedReadNonce && session==_scopedSession && connection==_sqlConnectionString &&
+            ReferenceEquals(parent,_scopedCursor) && ReferenceEquals(cursor,_scopedSummaryCursor) && ReferenceEquals(shown,_summaryFeedObserved) &&
+            ReferenceEquals(kinds,_summaryFeedKinds) && ReferenceEquals(estimate,_estimate) && ReferenceEquals(data,_costSummaryData) &&
+            ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(graph,_scopedEstimateFinancial) &&
+            ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
+            ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(priceBasis,doc.Kind is "main" or "dop"?_scopedSummaryNumberedPlan:_scopedSummaryFinancial) &&
+            ReferenceEquals(linkBasis,_scopedSummaryNumberedPlan??_scopedSummaryFinancial);
+        bool Current()=>OwnerCurrent() && !_scopedWritePending && ScopedSummaryInputReady(estimate);
+        if(!Current() || !RowsReady() && !TransportReady() && !SupplierReady() && !PricesReady())return;
+        var group=new MenuItem{Header="Расчётная сводная с обратной загрузкой…",
+            ToolTip="Реквизиты, количество и цены строк вместе; отдельно — назначение поставщика или транспорт. Неподдерживаемое сочетание отменяет загрузку целиком."};
+        var download=new MenuItem{Header="Выгрузить книгу для правки…"};
+        var upload=new MenuItem{Header="Загрузить изменения и проверить…"};
+        download.Click+=(_,_)=>_=Run(false);
+        upload.Click+=(_,_)=>_=Run(true);
+        group.Items.Add(download);group.Items.Add(upload);menu.Items.Insert(1,group);
+
+        async Task Run(bool importing)
+        {
+            if(!Current() || _summaryExcelCancellation is not null)return;
+            using var cancel=new CancellationTokenSource();
+            _summaryExcelCancellation=cancel;
+            var ct=cancel.Token;
+            var settings=new SqlConnectionStringBuilder(connection);
+            try
+            {
+                string? path=null;
+                if(importing)
+                {
+                    var pick=new OpenFileDialog{Title="Загрузить изменения расчётной сводной",Filter="Excel (*.xlsx)|*.xlsx",CheckFileExists=true};
+                    if(pick.ShowDialog(window)!=true || !Current())return;
+                    path=pick.FileName;
+                }
+                var capture=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,t)=>
+                {
+                    var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,t,displayed:shown);
+                    if(!cp.MatchesDisplayFloor(shown,kinds))throw Changed();
+                    var snap=SqlServerSummaryExcel.CaptureForCalculation(conn,tx,contract,data.Rows.FirstOrDefault()?.ProcurementIdentityKnown==true,t);
+                    if(!SqlKpExportProjection.SameSummary(data,snap.Financial) || snap.Export.Document.Identity.ObjectId!=obj)throw Changed();
+                    return (snap.Export,cp.Cursor);
+                },ct);
+                if(!Current())return;
+                var stamp=SqlActSignatureCommand.Digest(new {nonce,settings.DataSource,settings.InitialCatalog,cursor.ProtocolEpoch,
+                    cursor.TrackingStartVersion,cursor.JournalTableObjectId,contract,obj});
+                async Task Fresh(CancellationToken t)
+                {
+                    // The scope proof inside the writer remains mandatory; this check also
+                    // prevents approving a view that changed while the modal dialog was open.
+                    await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,inner)=>
+                    {
+                        var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,inner,displayed:capture.Cursor);
+                        if(!cp.MatchesDisplayFloor(capture.Cursor,kinds) || cp.Cursor.Version!=capture.Cursor.Version)throw Changed();
+                        return true;
+                    },t);
+                }
+                if(!importing)
+                {
+                    await ContractDocumentSave.XlsxAsync(window,$"Сводная для правки — {contract}",
+                        ()=>SummaryScopedRoundTripWorkbook.Create(capture.Export,stamp,ct),ct,Current,Fresh);
+                    return;
+                }
+                var file=await Task.Run(()=>SummaryPriceExchangeWorkbook.ReadFile(path!,book=>
+                    SummaryScopedRoundTripWorkbook.Read(book,capture.Export,stamp,ct)),ct);
+                if(!Current())return;
+                if(file.Edits.Count==0){SetStatus("В книге нет изменений.",false);return;}
+                var ids=file.Edits.Where(e=>e.PositionId.HasValue).Select(e=>e.PositionId!.Value).Distinct().ToArray();
+                var change=new List<SummaryRoundTripPlan.Change>(file.Edits.Count);
+                var actual=capture.Export.Summary.Rows.ToDictionary(r=>r.Id);
+                foreach(var e in file.Edits)
+                    change.Add(new(e,e.PositionId is long id?actual[id].Name:"Транспорт",e.Old,SummaryRoundTripPlan.Status.Apply));
+                var preview=new SummaryRoundTripPlan.Preview(file.Document,stamp,change);
+                SqlWritePreparedCommand prepared;
+                if(file.Edits.All(e=>e.Field is "price" or "purchase_price") && PricesReady())
+                {
+                    prepared=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,t)=>
+                    {
+                        var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,t,displayed:capture.Cursor);
+                        if(!cp.MatchesDisplayFloor(capture.Cursor,kinds))throw Changed();
+                        var sales=Values("price");var plans=Values("purchase_price");var op=Guid.NewGuid();
+                        SqlFinancialGraphCommand? command=null;
+                        if(plans.Count==0 && linkBasis is not null && FinancialBasisCurrentAt(linkBasis) &&
+                            SqlSummaryPriceExchange.SupportsLinkedSaleWorkbook(linkBasis.Original,data))
+                        {
+                            var proof=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,linkBasis.Original,t,
+                                companyFamilyRoots:SqlSummaryPriceExchange.CompanyFamilySaleRoots(linkBasis.Original,data));
+                            var source=SqlSummaryPriceExchange.CaptureLinkedSale(proof,data,cursor,settings.DataSource,settings.InitialCatalog);
+                            if(source is not null && Matches(source,"price"))
+                                command=SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(source,sales,op,session);
+                        }
+                        if(command is null && priceBasis is not null && FinancialBasisCurrentAt(priceBasis) && !doc.IsStage && !estimate.MoneyFromStages)
+                        {
+                            var offers=SqlSummaryPriceExchange.CapturePriceOffers(priceBasis.Original,data,cursor,
+                                settings.DataSource,settings.InitialCatalog,numbers?.Numbers,suppliers);
+                            if(offers.Mixed is {} mixed && Matches(mixed.Sale,"price") && Matches(mixed.Plan,"purchase_price"))
+                            {
+                                SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,mixed,t);
+                                command=SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixed,sales,plans,op,session);
+                            }
+                            else if(sales.Count==0 && offers.Plan is {} plan && Matches(plan,"purchase_price"))
+                            {
+                                SqlFinancialGraphCommand.RequireSummaryPlanExchangeSources(conn,tx,plan,t);
+                                command=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,plans,op,session);
+                            }
+                            else if(plans.Count==0 && offers.Sale is {} sale && Matches(sale,"price"))
+                            {
+                                command=sale.CompanySaleBasis is not null
+                                    ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(sale,sales,op,session)
+                                    : SqlFinancialGraphCommand.CreateCells(priceBasis.Original,"price",sales,op,session);
+                                SqlFinancialGraphCommand.RequireExchangeGraph(command,sale);
+                            }
+                        }
+                        if(command is null)throw new SqlWriteDependencyException("Цены и связи строк не подтверждены единым исходным снимком.");
+                        return SqlWriteExecutor.Prepare(command.Intent,command);
+
+                        bool FinancialBasisCurrentAt(ScopedFinancialBasis b)=>ReferenceEquals(b.Cursor,cursor) &&
+                            b.Original.Identity.ContractId==contract && b.Original.Identity.ObjectId==obj && b.Original.FixtureNonce==nonce;
+                        Dictionary<long,string> Values(string field)=>file.Edits.Where(e=>e.Field==field).ToDictionary(e=>e.PositionId!.Value,
+                            e=>e.New is decimal n?SqlSummaryPriceExchange.PriceText(n):"");
+                        bool Matches(SqlSummaryPriceExchange.Source source,string f)
+                        {
+                            var rows=source.Rows.ToDictionary(r=>r.Id);
+                            return file.Edits.Where(e=>e.Field==f).All(e=>e.PositionId is long id && rows.TryGetValue(id,out var r) &&
+                                r.System==e.SystemId && r.Name==e.OriginalName && r.Unit==e.OriginalUnit && r.Price==(decimal?)e.Old);
+                        }
+                    },ct);
+                }
+                else if(file.Edits.All(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price") && RowsReady())
+                {
+                    var updates=SummaryReplacementInputs(file,estimate,identity!,graph!.Original);
+                    var sections=updates.Select(r=>identity!.Rows[r.Input.PositionId].System).Distinct().Skip(1).Any()
+                        ? SqlSectionOrderOriginal.FromDisplayed(identity!.Owner,estimate):null;
+                    prepared=await SqlEstimateIdentityCommand.PrepareExcelReplacementAsync(connection,identity!,graph.Original,
+                        updates,capture.Cursor,session,sections);
+                }
+                else if(file.Edits.All(e=>e.Field=="supplier") && SupplierReady())
+                    prepared=await SqlServerSummaryExcel.PrepareSuppliersAsync(connection,nonce,contract,session,capture.Cursor,
+                        kinds,data,suppliers!,file.Edits,ct);
+                else if(file.Edits.All(e=>e.Field is "transport_cost" or "transport_amount") && TransportReady())
+                {
+                    var source=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,t)=>
+                    {
+                        var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,t,displayed:capture.Cursor);
+                        if(!cp.MatchesDisplayFloor(capture.Cursor,kinds) || cp.Cursor.Version!=capture.Cursor.Version)throw Changed();
+                        var proof=SqlSummaryPriceExchange.ReadTransportProof(conn,tx,articles!,t);
+                        return SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,proof.Group)
+                            ??throw Changed();
+                    },ct);
+                    var values=file.Edits.ToDictionary(e=>(long)(e.Field=="transport_cost"?SqlTotalsArticle.TransportCost:SqlTotalsArticle.TransportAmount),
+                        e=>e.New is decimal value?SqlSummaryPriceExchange.PriceText(value):"");
+                    prepared=SqlSummaryPriceExchange.PrepareTransportCommand(source,values,nonce,session);
+                    preview=SummaryPriceExchangeWorkbook.Preview(source,values);
+                }
+                else throw new InvalidDataException("Для этого сочетания полей и формы не подтверждена единая запись с отменой. Ни одно изменение не отправлено.");
+                if(!Current())return;
+                await Fresh(ct);
+                if(!Current() || !SummaryRoundTripUi.Confirm(window,preview))return;
+                await Fresh(ct);
+                if(!Current())throw Changed();
+                if(prepared.Adapter is SqlEstimateIdentityCommand rowCommand)_summaryWorkbookRows.GetOrCreateValue(rowCommand);
+                await SubmitScopedCellAsync(prepared,ids,"Импорт расчётной сводной","summary_workbook",$"Загружено полей: {file.Edits.Count}",OwnerCurrent);
+            }
+            catch(OperationCanceledException) when(ct.IsCancellationRequested){}
+            catch(Exception e){if(!_detached)SetStatus("Excel: "+e.Message,true);}
+            finally{if(ReferenceEquals(cancel,_summaryExcelCancellation))_summaryExcelCancellation=null;}
+        }
+        static SqlWriteDependencyException Changed()=>new("Снимок сводной изменился. Откройте обмен заново.");
+    }
+
+    private static IReadOnlyList<SqlEstimateIdentityCommand.ExcelReplacement> SummaryReplacementInputs(
+        SummaryRoundTrip.ReadResult file,EstimateDocument estimate,SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal graph)
+    {
+        var groups=file.Edits.ToLookup(e=>e.PositionId);
+        var orders=estimate.NativePositionOrders??throw Invalid();
+        var result=new List<SqlEstimateIdentityCommand.ExcelReplacement>();
+        foreach(var row in estimate.PositionsInOrder)
+        {
+            var fields=groups[(long)row.Id].ToDictionary(e=>e.Field);
+            if(fields.Count==0)continue;
+            if(!orders.TryGetValue(row.Id,out var native) || native.Order is not int order ||
+                !identity.Rows.TryGetValue(row.Id,out var original) || native.SystemId!=original.System ||
+                fields.Values.Any(e=>e.SystemId!=native.SystemId || e.OriginalName!=(original.Name.Value as string)?.Trim() ||
+                    e.OriginalUnit!=(original.Unit.Value as string)?.Trim()) ||
+                fields.TryGetValue("purchase_price",out var plan) && plan.New is null)throw Invalid();
+            foreach(var e in fields.Values)
+            {
+                if(!graph.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,e.Field),out var raw) ||
+                    e.Old is string old && !string.Equals((raw.Value as string)?.Trim(),old,StringComparison.Ordinal) ||
+                    e.Old is not string && (raw.Value is double d?Convert.ToDecimal(d):e.Field is "qty" or "price"?0m:(decimal?)null)!=(decimal?)e.Old)
+                    throw Invalid();
+            }
+            object? Value(string key)=>fields.GetValueOrDefault(key)?.New;
+            result.Add(new(new(row.Id,(string?)Value("name"),(string?)Value("unit"),(decimal?)Value("qty"),
+                (decimal?)Value("price"),(decimal?)Value("purchase_price")),order));
+        }
+        if(result.Count!=groups.Count || !SqlEstimateIdentityCommand.SupportsExcelReplacement(identity,result.Select(r=>r.Input.PositionId).ToArray()))throw Invalid();
+        return result;
+        static SqlWriteDependencyException Invalid()=>new("Не подтверждены исходные реквизиты, порядок, цены или связи строк. Вся загрузка отменена.");
+    }
+}

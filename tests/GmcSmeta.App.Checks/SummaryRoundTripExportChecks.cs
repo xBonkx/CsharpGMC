@@ -14,6 +14,32 @@ internal static class SummaryRoundTripExportChecks
             [("Транспорт", 0m, 30m, "trans"), ("Монтаж", 2m, 0m, "works")], [], 6m);
         var snapshot = new SummaryRoundTripExport.Snapshot(new(12, 4, "2026-11-29T00:00:00"),
             "КП", summary, null, 30m);
+        var scoped=new SummaryRoundTripPlan.Snapshot(new(snapshot.Identity,snapshot.Title,false,false,false,false,false,
+            snapshot.TransportCost,snapshot.TransportAmount),summary,new Dictionary<long,SummaryRoundTripPlan.Dependencies>{{7,new(false,true)}},"");
+        using(var export=SummaryScopedRoundTripWorkbook.Create(scoped,"owner-A",default))
+        {
+            using var tmp=new System.IO.MemoryStream();export.SaveAs(tmp);tmp.Position=0;
+            using var physical=new XLWorkbook(tmp);
+            Require(SummaryScopedRoundTripWorkbook.Read(physical,scoped,"owner-A",default).Edits.Count==0,"Physical unchanged scoped XLSX");
+            var tab=physical.Worksheet(SummaryRoundTrip.Sheet);
+            tab.Cell("B5").Value="Изделие";tab.Cell("D5").Value=3d;tab.Cell("H5").Value=21d;
+            tab.Cell("E5").Value="Поставка";
+            var scopedEdits=SummaryScopedRoundTripWorkbook.Read(physical,scoped,"owner-A",default).Edits;
+            Require(scopedEdits.Select(e=>e.Field).ToHashSet().SetEquals(new[]{"name","qty","price","supplier"}) &&
+                scopedEdits.All(e=>e.PositionId==7 && e.SystemId==8),"All candidate changes must stay together.");
+            void Reject(string stamp)
+            {
+                try{_=SummaryScopedRoundTripWorkbook.Read(physical,scoped,stamp,default);}
+                catch(System.IO.InvalidDataException){return;}
+                throw new Exception("Stale, tampered or foreign workbook accepted.");
+            }
+            Reject("owner-B");
+            tab.Cell("E5").FormulaA1="1+1";Reject("owner-A");tab.Cell("E5").Value="Поставка";
+            tab.Cell("G5").Value=16d;Reject("owner-A");tab.Cell("G5").Value=5d;
+            physical.Worksheet(SummaryRoundTrip.Meta).Cell("C3").Value="{}";Reject("owner-A");
+            Require(physical.Worksheet(SummaryRoundTrip.Meta).Cell("A1").GetString()==SummaryScopedRoundTripWorkbook.Format,
+                "Legacy marker must not escape scoped parsing.");
+        }
         using var book = SummaryRoundTripExport.Create(snapshot);
         using var bytes = new System.IO.MemoryStream();
         book.SaveAs(bytes);

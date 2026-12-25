@@ -121,9 +121,19 @@ public partial class EstimateView
     {
         if(previous.Command.Adapter is not SqlEstimateIdentityCommand {IsExcelReplacementHistory:true} command)return false;
         if(_estimate is not { } snapshot || _scopedCursor is not {IsPartial:false} cursor ||
-            _scopedEstimateIdentity is not {} identity || !command.MatchesExcelReplacementOwner(identity) ||
-            !ScopedExcelReplacementContextReady(snapshot) || !EstimateTablePanel.IsVisible)
-            throw new SqlWriteDependencyException("Вернитесь в исходную смету и дождитесь сверки замены Excel.");
+            _scopedEstimateIdentity is not {} identity || !command.MatchesExcelReplacementOwner(identity))
+            throw new SqlWriteDependencyException("Дождитесь сверки исходной сметы.");
+        var summary=_visibleEstimateMode=="summary" && _summaryWorkbookRows.TryGetValue(command,out _);
+        var summaryVisit=_summaryFeedVisit;var summaryCursor=_scopedSummaryCursor;var summaryData=_costSummaryData;
+        bool Surface()=>summary ? _visibleEstimateMode=="summary" && SummaryPanel.IsVisible && _summaryMode=="kp" &&
+            ScopedSummaryUnfiltered && !HasGridEdit(SummaryGrid) && !_summaryCellWorkerActive && !_summaryReadOnlyShape &&
+            SummaryDisplayCurrent && summaryVisit==_summaryFeedVisit && ReferenceEquals(summaryCursor,_scopedSummaryCursor) &&
+            summaryCursor is {IsPartial:false} && summaryCursor.IsCompletedContinuationOf(cursor) &&
+            _summaryFeedObserved?.IsCompletedContinuationOf(summaryCursor)==true && _summaryFeedKinds?.Contains(command.Kind)==true &&
+            ReferenceEquals(summaryData,_costSummaryData) && ReferenceEquals(_scopedIdentityCursor,cursor) :
+            _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible;
+        bool Ready()=>Surface() && (summary ? ScopedSummaryInputReady(snapshot) : ScopedExcelReplacementContextReady(snapshot));
+        if(!Ready())throw new SqlWriteDependencyException("Вернитесь в исходную смету и дождитесь сверки замены Excel.");
         var owner=Window.GetWindow(this);var visit=_scopedEstimateVisit;var session=_scopedSession;
         var nonce=_scopedReadNonce;var connection=_sqlConnectionString;var steps=undo?_scopedUndo:_scopedRedo;
         bool Current()=>steps.Count!=0 && ReferenceEquals(steps[^1].Command,previous.Command) &&
@@ -131,12 +141,13 @@ public partial class EstimateView
             ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
             ReferenceEquals(owner,Window.GetWindow(this)) && visit==_scopedEstimateVisit && session==_scopedSession &&
             nonce==_scopedReadNonce && connection==_sqlConnectionString && !_inlineStagesOn &&
-            _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && !snapshot.Locked &&
+            Surface() && !snapshot.Locked &&
             ScopedIdentityHandoffReady() && !_detached && IsLoaded && IsVisible && IsEnabled &&
             !HasActiveEstimateEdit() && !HasNestedCacheActivity && _publishedEstimateRevision==_serverRevision &&
             _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true && _scopedFeedKinds?.Contains(command.Kind)==true;
         var inverse=await Task.Run(()=>command.CreateInverse(session,previous.Result,Guid.NewGuid()));
-        if(!Current() || !ScopedExcelReplacementContextReady(snapshot))return true;
+        if(!Current() || !Ready())return true;
+        if(_summaryWorkbookRows.TryGetValue(command,out _))_summaryWorkbookRows.GetOrCreateValue(inverse);
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse),undo?"Отмена замены Excel":"Повтор замены Excel",
             "excel_replace","Подтверждённая замена Excel",undo?-1:1,ownerBeforeAdmission:Current,
             recoveryPositions:inverse.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct().ToArray());
