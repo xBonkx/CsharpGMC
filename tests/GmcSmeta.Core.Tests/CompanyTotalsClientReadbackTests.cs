@@ -342,6 +342,59 @@ public sealed class CompanyTotalsClientReadbackTests
         Assert.Null(Cold(graph with {Graph=new(10,drift)},expected,nonce));
     }
 
+    [Theory]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("pos")]
+    [InlineData("systems")]
+    public void OrdinarySummaryGroupUsesSameNativeColdAndWarmTotalsBaseline(string mode)
+    {
+        var (f,nonce,identity,Capture,parent,published,amounts,client)=Fixture(mode,false,false,planned:true);
+        var original=published.Original!;var warm=published.HeaderBasis!;
+        var cold=Assert.IsType<CostTotalsData>(SqlFinancialArticleSnapshot.OrdinarySummaryColdBaseline(original,client,new TagRules(),amounts));
+        Assert.True(cold.SameTotals(published.Totals));
+        Assert.True(warm.MatchesOrdinarySummarySource(original,amounts,default));
+        var adjacent=f.Before.ToArray();adjacent[(int)SqlTotalsArticle.PnrCost]=SqlWriteValue.From(Math.BitIncrement((double)adjacent[(int)SqlTotalsArticle.PnrCost].Value!));
+        Assert.False(warm.MatchesOrdinarySummarySource(Capture(adjacent),amounts,default));
+        Assert.Null(SqlFinancialArticleSnapshot.OrdinarySummaryColdBaseline(Capture(f.Before,stage:true),client,new TagRules(),amounts));
+        Assert.Null(SqlFinancialArticleSnapshot.OrdinarySummaryColdBaseline(Capture(f.Before,locked:true),client,new TagRules(),amounts));
+        Assert.Null(SqlFinancialArticleSnapshot.OrdinarySummaryColdBaseline(Capture(f.Before,acts:true),client,new TagRules(),amounts));
+        var shifted=f.Before.ToArray();shifted[(int)SqlTotalsArticle.PnrAmount]=SqlWriteValue.From(999d);
+        Assert.Null(SqlFinancialArticleSnapshot.OrdinarySummaryColdBaseline(Capture(shifted),client,new TagRules(),amounts));
+        using var tagTable=new System.Data.DataTable();tagTable.Columns.Add("key",typeof(string));tagTable.Columns.Add("rules",typeof(string));
+        tagTable.Rows.Add(parent.Form,"""{"vat_top":true,"round_rows":true}""");
+        using var reader=tagTable.CreateDataReader();var contradictory=TagRules.Read(reader);
+        Assert.Null(SqlFinancialArticleSnapshot.OrdinarySummaryColdBaseline(original,client,contradictory,amounts));
+        var stale=CostSummaryAmounts.PrepareSnapshot(amounts.Data with { Rows=amounts.Data.Rows.Select((r,i)=>i==0?r with { UPrice=r.UPrice+1m }:r).ToArray() });
+        Assert.False(warm.MatchesOrdinarySummarySource(original,stale,default));
+        var preview=amounts.Amounts with { MaterialCost=amounts.Amounts.MaterialCost+3m,WorkCost=amounts.Amounts.WorkCost+5m };
+        Assert.True(SqlServerCostTotals.ApplyFinancialAmounts(cold,preview,parent.Totals,amounts.NoCost)
+            .SameTotals(SqlServerCostTotals.ApplyFinancialAmounts(published.Totals,preview,parent.Totals,amounts.NoCost)));
+        Assert.True(cold.SameTotals(published.Totals));
+    }
+
+    [Fact]
+    public void StandaloneSummaryLogicalGroupUsesAdmittedTaskOneWorkerAndExistingBinderWithExactHiddenRollback()
+    {
+        var source=AppResourceSource.ReadSource("EstimateView.CompanySummaryTotals.cs");
+        var group=source.Split("private void CaptureAdmittedSummaryGroup(")[1].Split("private bool CompanySummaryDisplayCandidate(")[0];
+        foreach(var guard in new[]{"draft.AwaitStandaloneGroup","ReferenceEquals(draft.Inputs,writer.Intent.Changes)",
+            "SetEquals(recovery.PositionIds)","command.MatchesOwnedGroupComposition(recovery.PositionIds)","!completion.IsCompleted && visits.Current && Stable()",
+            "StartStandaloneMoney(doc,owner,nonce","visits.Begin(from,to,Stable)","ReferenceEquals(tab,_acceptedCellTab) && Mounted()",
+            "_summaryMoneyRequest.Cancel()","RestoreSummaryMoneyShape(OwnedSource)","ClearSummarySalePreview(paint)",
+            "PaintSummaryTileValues(baseline,_summaryMissingIndex","OrdinarySummaryColdBaseline(articles","MatchesOrdinarySummarySource(articles",
+            "ReferenceEquals(held.Basis,now.Basis)","tab.CompanySummaryTotals=new(cold?null:read,before,projected,Stable)"}) Assert.Contains(guard,group);
+        Assert.DoesNotContain("EnqueueScoped",group);Assert.DoesNotContain("RunOwnedSchema32",group);
+        var actual=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("completion=>CaptureAdmittedSummaryGroup(prepared,completion,recovery,cellOutcome)",actual);
+        var worker=AppResourceSource.ReadSource("EstimateView.CostSummary.Aggregates.cs");
+        Assert.Contains("if(!deferRefresh && !awaitingStandalone) RefreshSummaryMoneyDrafts(baseline)",worker);
+        Assert.Contains("CaptureStandaloneSummaryTotals(tab,baseline,groupAmounts,groupContract)",worker);
+        var paint=AppResourceSource.ReadSource("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("if(!PendingOrConfirmedPrice(own))tab.WithdrawSummaryGroup?.Invoke()",paint);
+        Assert.Contains("finally { RetireAcceptedCellTab(); }",paint);
+    }
+
     [Fact]
     public void CompanySummaryColdTotalsUsesSameNativeOpeningAndReadOnlyDisplayBinder()
     {

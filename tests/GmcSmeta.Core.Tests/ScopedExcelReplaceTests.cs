@@ -193,7 +193,12 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("MatchesExcelReplacementOwner(identity)",ui);
         Assert.Contains("SqlLinkedFinancialGraph.RestoreChanges(conn,tx,terminal,terms.Graph)",same);
         Assert.Contains("SqlServerDatabase.SyncActWork(conn,tx,terms.RecalculateActs??[])",same);
-        Assert.Contains("ProjectLinkedSaleLegal(basis,terminal!.Graph)",owner);
+        Assert.Contains("ProjectLinkedSaleLegal(basis,terminal!.Graph,allowReplacementSmrCorrection:true)",owner);
+        Assert.Contains(".Concat(excelReplacementTerms?.ActChanges??[])",undo);
+        var witness=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlStageTargetCommand.FinancialArticles.cs");
+        Assert.Contains("a.contract_id=@full AND a.signed=0",witness);
+        Assert.Contains("@replacementSmrActs x WHERE x.id=a.id",witness);
+        Assert.Contains("c.Target.Entity==SqlWriteEntity.Act).Select(c=>c.Target.Id)",witness);
     }
 
     [Fact]
@@ -233,6 +238,131 @@ public sealed class ScopedExcelReplaceTests
         Set(SqlWriteEntity.Act,52,"contract_id",42L);
         Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ProjectReplacementActs(
             new(41,cells),before,after,new HashSet<long>{10}));
+    }
+
+    [Fact]
+    public void IncomingDirectStageSourceAllowsOnlyPurchaseReplacementAndKeepsTheStageNativeGraph()
+    {
+        var old=Row(10);
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        void Set(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=SqlWriteValue.From(value);
+        Set(SqlWriteEntity.Contract,41,"object_id",8L);
+        Set(SqlWriteEntity.Contract,41,"smr_mode","sum");
+        Set(SqlWriteEntity.Contract,42,"stage_of",41L);
+        Set(SqlWriteEntity.Contract,42,"object_id",8L);
+        Set(SqlWriteEntity.System,18,"contract_id",42L);
+        Set(SqlWriteEntity.Position,99,"stage_src",10L);
+        Set(SqlWriteEntity.Position,99,"system_id",18L);
+        Set(SqlWriteEntity.Position,99,"parent_id",null);
+        Set(SqlWriteEntity.Position,99,"out_of_kp",false);
+        Set(SqlWriteEntity.Position,99,"purchase_price",17.0000001d);
+        Set(SqlWriteEntity.Position,99,"price",19d);
+        Set(SqlWriteEntity.Position,99,"qty",1d);
+        var graph=new SqlLinkedFinancialGraph.Snapshot(41,cells);
+        var before=new Dictionary<long,SqlEstimateIdentityOriginal.Row>{{10,old}};
+        var physical=new HashSet<long>{10};
+        var purchase=SqlEstimateIdentityCommand.PlanExcelReplacement(old,new(10,null,null,null,null,0));
+        var after=new Dictionary<long,SqlEstimateIdentityOriginal.Row>{{10,purchase}};
+        var terminal=SqlEstimateIdentityCommand.ProjectReplacementActs(graph,before,after,physical);
+        Assert.True(SqlLinkedFinancialGraph.Same(graph,terminal.Graph));
+        Assert.True(purchase.Purchase.MatchesNative(0d));
+        Assert.DoesNotContain("purchase_price",(string)purchase.Formulas.Value!);
+        Assert.Contains("qty",(string)purchase.Formulas.Value!);
+        Assert.Equal(new[]{(Id:99L,Source:10L)},SqlEstimateIdentityCommand.ReplacementIncomingStages(graph,physical));
+        foreach(var changed in new[]{purchase with {Price=SqlWriteValue.From(22d)},purchase with {Quantity=SqlWriteValue.From(3d)},
+            purchase with {Name=SqlWriteValue.From("Новое")},purchase with {Unit=SqlWriteValue.From("шт")}})
+        {
+            after[10]=changed;
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ProjectReplacementActs(graph,before,after,physical));
+        }
+        after[10]=purchase;
+        Set(SqlWriteEntity.Contract,42,"object_id",9L);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ProjectReplacementActs(new(41,cells),before,after,physical));
+    }
+
+    [Theory]
+    [InlineData(99,10,false,true)]
+    [InlineData(99,11,false,false)]
+    [InlineData(98,10,false,false)]
+    [InlineData(99,10,true,false)]
+    public void IncomingStageRangeRequiresEveryExactNativeEdge(long id,long source,bool extra,bool allowed)
+    {
+        using var table=new DataTable();
+        table.Columns.Add("id",typeof(long));table.Columns.Add("stage_src",typeof(long));
+        table.Rows.Add(id,source);
+        if(extra)table.Rows.Add(100L,10L);
+        using var reader=table.CreateDataReader();
+        void Require()=>SqlEstimateIdentityCommand.RequireReplacementIncomingStages(reader,[(99L,10L)],default);
+        if(allowed)Require();
+        else Assert.Throws<SqlWriteDependencyException>(Require);
+    }
+
+    [Theory]
+    [InlineData(17d)]
+    [InlineData(23d)] // The draft line may already have the desired sale price.
+    public void PlainUnsignedPosDraftRestoresNativeWorkEvenWithoutAnActualActPriceChange(double linePrice)
+    {
+        const long owner=41;
+        var identity=new SqlSectionIdentity(owner,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var old=Row(10);
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        void Set(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=SqlWriteValue.From(value);
+        Set(SqlWriteEntity.Contract,owner,"smr_mode","pos");
+        Set(SqlWriteEntity.Position,10,"system_id",17L);
+        Set(SqlWriteEntity.Position,10,"price",20d);
+        foreach(var (act,line,isSigned,price,qty,work,smr) in new[]{(51L,61L,false,linePrice,2d,3d,5d),(52L,62L,true,17d,1d,4d,4d)})
+        {
+            Set(SqlWriteEntity.Act,act,"signed",isSigned);
+            Set(SqlWriteEntity.Act,act,"contract_id",owner);
+            Set(SqlWriteEntity.Act,act,"smr_amount",smr);
+            Set(SqlWriteEntity.ActLine,line,"act_id",act);
+            Set(SqlWriteEntity.ActLine,line,"position_id",10L);
+            Set(SqlWriteEntity.ActLine,line,"price",price);
+            Set(SqlWriteEntity.ActLine,line,"qty",qty);
+            Set(SqlWriteEntity.ActLine,line,"work_price",work);
+        }
+        var graph=new SqlLinkedFinancialGraph.Snapshot(owner,cells);
+        var physical=new HashSet<long>{10};
+        var before=new Dictionary<long,SqlEstimateIdentityOriginal.Row>{{10,old}};
+        var after=new Dictionary<long,SqlEstimateIdentityOriginal.Row>{{10,old with {Price=SqlWriteValue.From(23d)}}};
+        var terminal=SqlEstimateIdentityCommand.ProjectReplacementActs(graph,before,after,physical);
+        var effects=SqlLinkedFinancialGraph.Changes(SqlEstimateIdentityCommand.RetainReplacementPeers(graph,physical),
+            SqlEstimateIdentityCommand.RetainReplacementPeers(terminal.Graph,physical));
+        var charge=Assert.Single(effects.Where(c=>c.Target.Entity==SqlWriteEntity.Act));
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Act,51,"smr_amount"),charge.Target);
+        Assert.True(charge.Expected.MatchesNative(5d));
+        Assert.True(charge.Desired.MatchesNative(6d));
+        Assert.All(effects,c=>Assert.True(c.Target.Id is 51 or 61));
+        Assert.Equal(new[]{51L},terminal.Acts);
+        var date=new DateTime(2026,1,1);
+        SqlServerActs.ActInfo Act(long id,bool isSigned,decimal materials,decimal smr)
+        {
+            var m=KsFinancialPolicy.Calculate(materials,smr,2m,1m,20m,true,discountPercent:3m);
+            return new(id,isSigned?"1":"2",isSigned?date.AddDays(-1):date,null,null,isSigned,1,m.Gross,
+                ContractId:owner,Ks3Net:m.Ks3Net,Vat:m.Vat,Materials:materials,Smr:smr,Transport:2m,Pnr:1m,VatRate:20m,
+                VatOnTop:true,RowsExact:true,DiscountPercent:3m);
+        }
+        var signed=Act(52,true,17m,4m);
+        var draft=Act(51,false,(decimal)linePrice*2m,5m);
+        var document=new SqlServerKsContractScope.Document(owner,8,"kp","","",null,"",20m,"","pos");
+        var scope=new SqlServerKsContractScope.Scope(owner,"",[document],[signed,draft]);
+        var original=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),identity,graph){EstimateCells=true};
+        var basis=new SqlFinancialGraphCommand.LinkedSaleBasis(original,identity,scope,[new(17,owner,null,0)],"native-peer",
+            new Dictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>());
+        var result=SqlFinancialGraphCommand.ProjectLinkedSaleLegal(basis,terminal.Graph,allowReplacementSmrCorrection:true)!;
+        Assert.Equal(signed,result.Acts[0]);
+        Assert.Equal(46m,result.Acts[1].Materials);
+        Assert.Equal(6m,result.Acts[1].Smr);
+        var money=KsFinancialPolicy.Calculate(46m,6m,2m,1m,20m,true,discountPercent:3m);
+        Assert.Equal(money.Gross,result.Acts[1].Total);
+        Assert.Equal(money.Vat,result.Acts[1].Vat);
+        Assert.Equal(money.Ks3Net,result.Acts[1].Ks3Net);
+        var allocated=scope with {Acts=[signed,draft with {SmrBySystem=true}]};
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.ProjectLinkedSaleLegal(
+            basis with {Legal=allocated},terminal.Graph,allowReplacementSmrCorrection:true));
+        var wrongBefore=scope with {Acts=[signed,draft with {Smr=7m}]};
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.ProjectLinkedSaleLegal(
+            basis with {Legal=wrongBefore},terminal.Graph,allowReplacementSmrCorrection:true));
     }
 
     [Fact]

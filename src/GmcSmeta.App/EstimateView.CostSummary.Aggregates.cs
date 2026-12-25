@@ -23,6 +23,7 @@ public partial class EstimateView
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? RootReservation = null,
         IReadOnlyDictionary<long,CostSummaryRow>? RootCombined = null, SummaryRow? RootDisplay = null, SummaryMoneyDraft? TextBase = null)
     {
+        internal bool AwaitStandaloneGroup { get; init; }
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
     }
     private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
@@ -217,8 +218,11 @@ public partial class EstimateView
         Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false)
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
-        var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
-        var writer = complete && !fixedDocument && rows.Count == 1 && prepared.Adapter is (SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand) ? prepared : null;
+        var linked=prepared.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(prepared.Intent,graph.Intent)
+            ? graph.LinkedParentChanges(rows.Keys.ToArray()):null;
+        var complete = SqlServerCostSummary.CompleteSummaryMoneyScope((IReadOnlyList<SqlWriteChange>?)linked??prepared.Intent.Changes, rows, out var fixedDocument);
+        var writer = complete && !fixedDocument && (rows.Count == 1 || linked is not null) &&
+            prepared.Adapter is (SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand) ? prepared : null;
         var draft=new SummaryMoneyDraft(rows,complete,fixedDocument,PriceOwner:priceOwner,Inputs:prepared.Intent.Changes,RootWriter:writer);
         if(complete && rows.Count==1 && _costSummaryData is {} data &&
             _scopedCellBurst is {SupersededOwnRead:{Mode:"summary",Count:1},Accepted:[var text,var number]} mixed &&
@@ -290,9 +294,14 @@ public partial class EstimateView
     {
         if (_summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data, _costSummaryData)) return cell;
         var id = prepared.Intent.OperationId;
-        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline) })) return cell;
+        // This draft is produced by displayAccepted, immediately before the
+        // actual admitted callback receives its FIFO task. Start its existing
+        // worker exactly once there, rather than computing a second group frame.
+        var awaitingStandalone=cell is not null && _scopedCellBurst is null && _scopedWritePending &&
+            _visibleEstimateMode=="summary" && StandaloneSummaryGroupWriter(prepared);
+        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone })) return cell;
         if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data, preparedPaint);
-        if(!deferRefresh) RefreshSummaryMoneyDrafts(baseline);
+        if(!deferRefresh && !awaitingStandalone) RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
         {
             try { cell?.Invoke(outcome); }
@@ -567,6 +576,10 @@ public partial class EstimateView
             if(Current() && exactFinancialOrder && computed.SameMembers && computed.View is {Result.AmountSnapshot:{Exact:true} complete} &&
                 (stableDocument ? estimate?.Totals : computed.Contract) is {} companyContract && seriesCurrent())
                 CaptureCompanySummaryTotals(baseline,complete.Amounts,complete.NoCost,companyContract);
+            if(Current() && tab is {Mode:"summary",WithdrawSummaryGroup:not null} && computed.SameMembers &&
+                computed.View is {Result.AmountSnapshot:{Exact:true} groupAmounts} &&
+                (stableDocument ? estimate?.Totals : computed.Contract) is {} groupContract && seriesCurrent())
+                CaptureStandaloneSummaryTotals(tab,baseline,groupAmounts,groupContract);
             void Apply(bool afterIdle)
             {
                 if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;

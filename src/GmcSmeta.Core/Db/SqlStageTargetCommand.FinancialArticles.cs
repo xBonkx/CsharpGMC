@@ -59,7 +59,7 @@ internal sealed partial class SqlStageTargetCommand
         // other native legal/header/line fields, including foreign peers.
         var sale=saleGraph is not null;
         var replacement=replacementActChanges is {Count:>0};
-        if(replacement && (sale || replacementActChanges!.Any(c=>c.Target is not {Entity:SqlWriteEntity.ActLine,Field:"price"})))
+        if(replacement && (sale || replacementActChanges!.Any(c=>!SqlEstimateIdentityCommand.IsReplacementActEffect(c))))
             throw new SqlWriteDependencyException("Недопустимый финансовый свидетель замены.");
         var saleInput=sale || replacement ? """
             DECLARE @saleLines TABLE(id bigint PRIMARY KEY);
@@ -69,6 +69,15 @@ internal sealed partial class SqlStageTargetCommand
             INSERT @saleOwners SELECT n.value('(@id)[1]','bigint') FROM @saleOwnerIds.nodes('/ids/i') AS x(n);
             IF @@ROWCOUNT<>@saleOwnerCount THROW 51007,'Incomplete sale owner witness',1;
             """ : "";
+        if(replacement) saleInput+="""
+
+            DECLARE @replacementSmrActs TABLE(id bigint PRIMARY KEY);
+            INSERT @replacementSmrActs SELECT n.value('(@id)[1]','bigint') FROM @replacementSmrIds.nodes('/ids/i') AS x(n);
+            IF @@ROWCOUNT<>@replacementSmrCount THROW 51007,'Incomplete replacement SMR witness',1;
+            """;
+        // Only exact own unsigned act header effects belong to the replacement
+        // receipt; every other native charge and signed header remains hashed.
+        var actSmr=replacement ? "CASE WHEN a.contract_id=@full AND a.signed=0 AND EXISTS(SELECT 1 FROM @replacementSmrActs x WHERE x.id=a.id) THEN NULL ELSE a.smr_amount END" : "a.smr_amount";
         var linePrice=sale || replacement ? "CASE WHEN EXISTS(SELECT 1 FROM @saleLines x WHERE x.id=l.id) THEN NULL ELSE l.price END" : "l.price";
         var directClientFields=sale ? """
             ,c.smr_mode,c.smr_percent,
@@ -95,7 +104,7 @@ internal sealed partial class SqlStageTargetCommand
                     (c.kind IN(N'main',N'dop') OR EXISTS(SELECT 1 FROM dbo.contracts f
                         WHERE f.id=c.stage_of AND f.agreement_id=@agreement AND f.kind IN(N'main',N'dop'))));
             SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to,a.signed,
-                a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
+                a.ds_no,a.ds_date,a.ds_extra,{{actSmr}},a.transport_amount,a.pnr_amount,
                 a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
                 a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
             FROM dbo.acts a{{hint}} JOIN @owners o ON o.id=a.contract_id ORDER BY a.id;
@@ -138,8 +147,9 @@ internal sealed partial class SqlStageTargetCommand
             // and all foreign rows outside this complete graph remain raw.
             if(replacement)
             {
-                Bind("@saleLineIds","@saleLineCount",replacementActChanges!.Select(c=>c.Target.Id));
+                Bind("@saleLineIds","@saleLineCount",replacementActChanges!.Where(c=>c.Target.Entity==SqlWriteEntity.ActLine).Select(c=>c.Target.Id));
                 Bind("@saleOwnerIds","@saleOwnerCount",[]);
+                Bind("@replacementSmrIds","@replacementSmrCount",replacementActChanges!.Where(c=>c.Target.Entity==SqlWriteEntity.Act).Select(c=>c.Target.Id));
             }
             else
             {

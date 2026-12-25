@@ -240,4 +240,92 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.True(old.SameNativeSaleInputs(inverse));
     }
 
+
+    [Theory]
+    [InlineData("{}",2.67499951,2.67)]
+    [InlineData("{}",2.675,2.67)]
+    [InlineData("{}",2.67500049,2.68)]
+    [InlineData("{\"round_rows\":false}",2.67499951,2.67)]
+    [InlineData("{\"round_rows\":false}",2.675,2.67)]
+    [InlineData("{\"round_rows\":false}",2.67500049,2.68)]
+    [InlineData("{\"round_rows\":true}",2.67499951,2.68)]
+    [InlineData("{\"round_rows\":true}",2.675,2.68)]
+    [InlineData("{\"round_rows\":true}",2.67500049,2.68)]
+    public void OneOpeningPublicationUsesAllThreeExistingNativeTransportsWithoutChangingCanonicalTotals(string json,double price,double cents)
+    {
+        var rule=SqlOrdinarySaleOpening.ReadRule("kp","kp",json,false)!.Value;
+        using var settings=new DataTable();settings.Columns.Add("key");settings.Columns.Add("rules");settings.Rows.Add("kp",json);
+        using var reader=settings.CreateDataReader();var tags=TagRules.Read(reader);
+        Assert.Equal(tags.RowRounding("kp"),rule);
+        var terms=new TotalsContract(Contract,"kp","kp",0m,"sum",0m,0m,0m,0m,0m);
+        var total=Totals.CalculateOne(tags,terms,[new(System,0m)],[new(System,1m,2.675m,0m,false,false)],1);
+        var kp=Position(1d,price);var material=Material(1d,price);var summary=Summary(1d,price);
+        var doc=new EstimateDocument(Contract,"","","","","kp",0m,false,false,"",1,1,[kp],[kp],total)
+            {RoundRows=rule.Effective,RowRounding=rule};
+        var md=new CostMaterialsData([], [material],0m,null,false);
+        var sd=new CostSummaryData([], [summary],[],[],total.Smr){DocumentTotals=total,RowRounding=rule};
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),3,1,7);
+        var kpProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,doc,doc.PositionsInOrder,
+            r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default);
+        var materialProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,md,md.Positions,
+            r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default);
+        var summaryProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,sd,sd.Rows,
+            r=>(r.SystemId,r.Id,r.Qty,r.UPrice,r.NativeSaleValues),default);
+        Assert.Equal(2.68m,total.Materials);Assert.Equal(2.68m,kp.Amount);
+        if(rule.Effective)
+        {
+            Assert.Null(kpProof);Assert.Null(materialProof);Assert.Null(summaryProof);
+            return;
+        }
+        OrdinarySalePublication<EstimateRow>.RetainOpening(kpProof!);
+        OrdinarySalePublication<CostMaterialsPosition>.RetainOpening(materialProof!);
+        OrdinarySalePublication<CostSummaryRow>.RetainOpening(summaryProof!);
+        var expected=Money.FromDouble(cents);
+        Assert.Equal(expected,OrdinarySalePublication<EstimateRow>.OpeningFor(doc,cursor,kp)!.Amount);
+        Assert.Equal(expected,OrdinarySalePublication<CostMaterialsPosition>.OpeningFor(md,cursor,material)!.Amount);
+        Assert.Equal(expected,OrdinarySalePublication<CostSummaryRow>.OpeningFor(sd,cursor,summary)!.Amount);
+        Assert.Null(OrdinarySalePublication<EstimateRow>.OpeningFor(doc with{},cursor,kp));
+        Assert.Null(OrdinarySalePublication<CostMaterialsPosition>.OpeningFor(md with{},cursor,material));
+        Assert.Null(OrdinarySalePublication<CostSummaryRow>.OpeningFor(sd with{},cursor,summary));
+        Assert.Null(OrdinarySalePublication<EstimateRow>.OpeningFor(doc,cursor,kp with{}));
+        Assert.Null(OrdinarySalePublication<CostMaterialsPosition>.OpeningFor(md,cursor,material with{}));
+        Assert.Null(OrdinarySalePublication<CostSummaryRow>.OpeningFor(sd,cursor,summary with{}));
+        Assert.Null(OrdinarySalePublication<EstimateRow>.OpeningFor(doc,new SqlWriteFeedCursor(cursor.ProtocolEpoch,3,1,7),kp));
+        Assert.Null(OrdinarySalePublication<CostMaterialsPosition>.OpeningFor(md,cursor,material,pending:true));
+        Assert.Null(OrdinarySalePublication<CostSummaryRow>.OpeningFor(sd,cursor,summary,pending:true));
+    }
+
+    [Theory]
+    [InlineData("kp",null,null,false,true)]
+    [InlineData("",null,null,false,true)]
+    [InlineData("kp","kp","{}",false,true)]
+    [InlineData("kp","KP","{}",false,false)]
+    [InlineData("kp","kp","{\"round_rows\":false}",true,false)]
+    [InlineData("kp","kp","{\"round_rows\":true,\"vat_top\":true}",false,false)]
+    [InlineData("kp","kp","{\"round_rows\":false,\"round_rows\":true}",false,false)]
+    public void OpeningRuleIsExactOrdinalAbsentOrExplicitAndNeverMalformed(string form,string? key,string? json,bool oversized,bool accepted) =>
+        Assert.Equal(accepted,SqlOrdinarySaleOpening.ReadRule(form,key,json,oversized) is not null);
+
+    [Fact]
+    public void EarlyOpeningProbeIsAnOptInPackedResultBeforeAllThreeActualFirstFrames()
+    {
+        var core=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core");
+        var header=File.ReadAllText(Path.Combine(core,"Db","SqlOrdinarySaleOpening.cs"));
+        Assert.Contains("GMC_S01_DIAGNOSTIC_CASE_ID",header);Assert.Contains("ordinary_sale_opening",header);
+        Assert.Contains("SqlWriteProtocolAdmission.Fixture32SchemaPredicate",header);
+        Assert.Contains("c.locked=0 AND o.archived=0",header);
+        Assert.Contains("c.vat_rate=0 AND c.discount_percent=0",header);
+        Assert.DoesNotContain("ExecuteReader",header);
+        var kp=File.ReadAllText(Path.Combine(core,"Domain","Estimate.cs"));
+        Assert.Contains("openingSales.Prefix(\"@id\")+cmd.CommandText",kp);
+        Assert.Contains("openingSales?.Bind(transaction,document,metadata,token)",kp);
+        var material=File.ReadAllText(Path.Combine(core,"Db","SqlMaterialsSnapshotRead.cs"));
+        Assert.Contains("openingSales?.Prefix(\"@owner\")",material);
+        var attach=material.IndexOf("openingSales.Bind(tx,contractId,data,token)",StringComparison.Ordinal);
+        Assert.True(attach>=0 && material.IndexOf("displayReady?.Invoke(data)",attach,StringComparison.Ordinal)>attach);
+        var summary=File.ReadAllText(Path.Combine(core,"Db","SqlServerCostSummary.Read.cs"));
+        Assert.Contains("openingSales.Prefix(\"@id\")+command.CommandText",summary);
+        Assert.Contains("openingSales?.Bind(transaction,contractId,data,token)",summary);
+    }
+
 }

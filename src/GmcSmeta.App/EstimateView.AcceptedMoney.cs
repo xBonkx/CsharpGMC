@@ -244,14 +244,20 @@ public partial class EstimateView
             if (offer.Tail?.Accepted is [{Field:"cost_price"}]) ResetMaterialsAggregate(restoreTiles:true);
             _discountNoteOffer=null;
         }
-        if (_acceptedCellTab is { StandaloneCurrent:not null, Burst.Accepted:[var own] } && ReferenceEquals(own.Command,writer))
-            RetireAcceptedCellTab();
+        if (_acceptedCellTab is { StandaloneCurrent:not null, Burst.Accepted:[var own] } tab && ReferenceEquals(own.Command,writer))
+        {
+            // Dispatch retires the standalone context before any journal/drain wait.
+            // The exact hidden original is still available even if task ownership ended.
+            try { if(!PendingOrConfirmedPrice(own))tab.WithdrawSummaryGroup?.Invoke(); }
+            finally { RetireAcceptedCellTab(); }
+        }
     }
 
     private bool CanShowStandaloneMoney(AcceptedCellTab tab,string mode)
     {
         if (!ReferenceEquals(tab,NavigableCellTab)) return false;
         if (mode == tab.Mode) return true;
+        if (tab.WithdrawSummaryGroup is not null) return mode=="totals" && tab.CompanySummaryTotals?.Current()==true;
         if (mode=="materials" && _submittedDiscountNote is {Tail.Accepted:[{Field:"cost_price"}]} invoice &&
             ReferenceEquals(invoice.Tab,tab) && invoice.Owner()) return true;
         if (tab.Mode=="estimate" || tab.Delta is { IsCompletedSuccessfully:true } material && material.Result?.HasMaterialFacts==true)

@@ -136,7 +136,9 @@ internal sealed partial class SqlEstimateIdentityCommand
             RequireCostTabFamilyRoot(conn,tx,token,pin:writing);
             RequireExcelReplacementFamily(conn,tx,token,pin:writing);
         }
-        else if (IsCostTabRootText || IsSummaryGroupText)
+        else if (IsSummaryGroupText)
+            RequireSummaryGroupProof(conn,tx,token,writing);
+        else if (IsCostTabRootText)
             RequireCostTabLeafReferences(conn, tx, writing, token);
         // Parent membership is a range, not just the previously known IDs.
         // FORCESEEK refuses a missing usable index instead of taking a scan lock.
@@ -158,9 +160,10 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     // The existing singleton leaf guard also protects every member of an
     // exact Summary group. Bound each native range, including the inverse.
-    private void RequireCostTabLeafReferences(SqlConnection conn, SqlTransaction tx, bool writing, CancellationToken token)
+    private void RequireCostTabLeafReferences(SqlConnection conn, SqlTransaction tx, bool writing, CancellationToken token,
+        IEnumerable<long>? roots=null)
     {
-        foreach (var chunk in selected.Chunk(128))
+        foreach (var chunk in (roots??selected).Chunk(128))
         {
             using var references = new SqlCommand { Connection = conn, Transaction = tx };
             BindCostTabLeafReferenceProbe(references,chunk,writing);

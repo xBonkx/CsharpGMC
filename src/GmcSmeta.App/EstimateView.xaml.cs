@@ -765,6 +765,7 @@ public partial class EstimateView : UserControl
         internal Func<bool>? MaterialsOriginReturn;
         internal Func<bool>? SummaryOriginReturn;
         internal CompanySummaryTotalsPreview? CompanySummaryTotals;
+        internal Action? WithdrawSummaryGroup;
         internal Action? RestoreSummaryAggregate;
         internal PreparedSummaryProjection? SummaryPrepared;
         internal WarmCostReturn? ReverseCost;

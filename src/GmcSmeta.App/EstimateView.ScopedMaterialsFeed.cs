@@ -43,7 +43,8 @@ public partial class EstimateView
         var common = SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,
             captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind),
             graphAndMarkup: financial, displayReady: displayReady,
-            captureRootExtras: financial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind));
+            captureRootExtras: financial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind),
+            openingSales:financial && !checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor):null);
         var data = common.Data;
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,

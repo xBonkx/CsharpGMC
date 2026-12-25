@@ -594,7 +594,7 @@ public static partial class SqlServerCostSummary
         Dictionary<long, long>? financialProcurements = null, Totals.ClientCapture? clientCapture = null,
         Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null, bool includeSupplierAbsences = false,
         SqlServerCostTotals.DisplayMetadataCapture? totalsMetadata = null, bool includeProcurementIdentity = false,
-        bool openingSummary = false, PlainProbeExclusions? plainProbe = null)
+        bool openingSummary = false, PlainProbeExclusions? plainProbe = null, SqlOrdinarySaleOpening? openingSales=null)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
@@ -618,6 +618,7 @@ public static partial class SqlServerCostSummary
         var saleOperands = openingSummary && plainProbe is not null && includeProcurementIdentity;
         using var command = new SqlCommand(openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null,
             financialProcurements is not null || includeProcurementIdentity, totalsMetadata is not null, saleOperands) : batch, conn);
+        if(openingSales is not null)command.CommandText=openingSales.Prefix("@id")+command.CommandText;
         var supplierBudgetExceeded = false;
         var supplierBudget = supplierWitnesses is null ? null : new SqlFeedProjectionBudget();
         // A large set of missing rows must not revoke previously admitted
@@ -628,6 +629,7 @@ public static partial class SqlServerCostSummary
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
+        openingSales?.ReadHeader(r,token);
 
         void Next()
         {
@@ -831,6 +833,8 @@ public static partial class SqlServerCostSummary
                 new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(systemParents),
             Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals, RoundClientRows = roundClientRows, RowRounding = rowRounding
         };
-        return openingBounds?.Attach(data) ?? data;
+        data=openingBounds?.Attach(data) ?? data;
+        if(transaction is not null)openingSales?.Bind(transaction,contractId,data,token);
+        return data;
     }
 }

@@ -81,16 +81,39 @@ public sealed class SqlFinancialArticleSnapshot
         IReadOnlyList<IReadOnlyList<SqlWriteChange>> roots,ContractTotals expected,CancellationToken token)
     {
         if(!SqlTotalsArticleCommand.CompanyClientReadback(original) || graph.Identity!=original.LegalOwner ||
-            graph.FixtureNonce!=nonce || original.ProtocolEpoch!=graph.Identity.ProtocolEpoch || !source.Exact ||
+            graph.FixtureNonce!=nonce || original.ProtocolEpoch!=graph.Identity.ProtocolEpoch ||
+            roots.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || !MatchesSummaryColdBasis(original,basis,rules,source) ||
+            !MatchesCompanySummaryRootOperands(basis,graph,source,roots,expected,token))return null;
+        return BuildSummaryColdTotals(original,rules,source);
+    }
+
+    // Same native baseline as the company lane; this loan owns no legal or stage writer.
+    internal static CostTotalsData? OrdinarySummaryColdBaseline(SqlTotalsArticleOriginal original,DomainTotals.ClientBasis basis,
+        TagRules rules,CostSummaryAmounts.Snapshot source) =>
+        original is {Schema32Fixture:true,LegalOwner:null,StageGroup:false,Locked.Value:false,LegalHasActs:false,
+            StageGroupAllocated:false,StageHasTarget:false} && MatchesSummaryColdBasis(original,basis,rules,source)
+            ? BuildSummaryColdTotals(original,rules,source) : null;
+
+    internal bool MatchesOrdinarySummarySource(SqlTotalsArticleOriginal original,CostSummaryAmounts.Snapshot source,CancellationToken token) =>
+        clientBasis is not null && Original is {Schema32Fixture:true,LegalOwner:null,StageGroup:false,Locked.Value:false} &&
+        original.SameMixedHeader(Original) && source.Exact && source.Amounts==Amounts.Amounts && source.NoCost==Amounts.NoCost &&
+        source.Data.DocumentTotals==clientBasis.Document &&
+        (ReferenceEquals(source.Data,Summary) || SqlServerCostSummary.TryReuseEqualReadback(source.Data,Summary,token) is not null);
+
+    private static bool MatchesSummaryColdBasis(SqlTotalsArticleOriginal original,DomainTotals.ClientBasis basis,
+        TagRules rules,CostSummaryAmounts.Snapshot source) => !( !source.Exact ||
             source.Data.DocumentTotals is not {Kind:"kp"} document || !ReferenceEquals(document,basis.Document) ||
             original.ContractId!=document.Id || !original.Form.MatchesNative(document.Form) || !MatchesTerms(basis,original) ||
             source.Data.SmrContract!=document.Smr || SqlTotalsArticlePolicy.Articles.Any(a=>original.Value(a).Value is not (null or double)) ||
-            !basis.MatchesDisplayed(source.Data.Rows) || roots.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            !basis.MatchesDisplayed(source.Data.Rows) ||
             !basis.MatchesTerms(new TotalsContract(document.Id,document.Kind,document.Form,document.VatRate,Mode(original),
                 Amount(original,SqlTotalsArticle.SmrAmount),Amount(original,SqlTotalsArticle.SmrPercent),
                 Amount(original,SqlTotalsArticle.TransportAmount),Amount(original,SqlTotalsArticle.PnrAmount),document.DiscountPercent),rules) ||
-            source.Data.RowRounding is {} rounding && rounding!=rules.RowRounding(document.Form) ||
-            !MatchesCompanySummaryRootOperands(basis,graph,source,roots,expected,token))return null;
+            source.Data.RowRounding is {} rounding && rounding!=rules.RowRounding(document.Form));
+
+    private static CostTotalsData? BuildSummaryColdTotals(SqlTotalsArticleOriginal original,TagRules rules,CostSummaryAmounts.Snapshot source)
+    {
+        var document=source.Data.DocumentTotals!;
         // These are the seven native articles, not reconstructed from the
         // Summary display strings. CompanyClientReadback excludes stages,
         // signed/linked and allocated owners. The canonical projector is shared.

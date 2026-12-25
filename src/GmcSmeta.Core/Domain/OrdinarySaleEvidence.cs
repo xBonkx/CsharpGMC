@@ -74,6 +74,14 @@ internal sealed class OrdinarySalePublication<TRow> where TRow:class
 {
     private readonly object image, cursor;
     private readonly Dictionary<TRow,OrdinarySaleEvidence> byRow=new(ReferenceEqualityComparer.Instance);
+    // Opening proof belongs to the exact DTO, never its record equality or a
+    // 'with' projection. A detached row/cursor cannot discover another image.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object,OrdinarySalePublication<TRow>> openings=new();
+    internal static void RetainOpening(OrdinarySalePublication<TRow> publication) =>
+        openings.GetValue(publication.image,_=>publication);
+    internal static OrdinarySaleEvidence? OpeningFor(object image,object cursor,TRow? row,bool pending=false) =>
+        openings.TryGetValue(image,out var publication)?publication.For(image,cursor,row,pending):null;
+
 
     internal OrdinarySalePublication(object image,object cursor,IEnumerable<(TRow Row,OrdinarySaleEvidence Evidence)> proofs)
     {

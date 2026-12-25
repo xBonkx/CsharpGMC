@@ -77,15 +77,15 @@ public partial class EstimateView
         // A filter can hide unrelated groups, but must never hide a member
         // of the edited group. The shared native writer below proves exact
         // full-key membership against both original SQL and full Summary data.
-        if (_summaryMode != "same" || !SummarySupplierSelectionDocument ||
-            row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, HasKids: false,
-                IsFact: false, SupplierGroupKey: null } || _estimate is not { Locked: false, MoneyFromStages: false } ||
+        if (_summaryMode != "same" || _doc is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,
+                BaseContractId:null,CompanyId:null or >0,LegalIdentity:{AgreementId:null}} || _doc.LegalIdentity.CompanyId!=_doc.CompanyId ||
+            row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, SupplierGroupKey: null } || _estimate is not { Locked: false, MoneyFromStages: false } ||
             _scopedCursor is not { IsPartial: false } owner || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             !ReferenceEquals(_scopedIdentityCursor,owner) || cursor.Version != owner.Version ||
             !cursor.IsCompletedContinuationOf(owner) || _summaryFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             _scopedEstimateIdentity is not { } native || native.Nonce != _scopedReadNonce ||
             native.Owner.ContractId != _contractId || native.Owner.ObjectId != _objectId || native.Owner.ProtocolEpoch != owner.ProtocolEpoch ||
-            _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+            native.Owner.CompanyId != _doc.CompanyId || _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             !SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field))
             return null;
@@ -519,13 +519,15 @@ public partial class EstimateView
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
             var prepared = groupMembers is not null
-                ? await Task.Run(() =>
-                {
-                    var command = SqlEstimateIdentityCommand.CreateSummaryGroupText(original,
-                        groupData ?? throw new SqlWriteDependencyException("Недоступен исходный снимок группы."),
-                        ids,name,groupUnit ?? "",field,input,Guid.NewGuid(),session);
-                    return SqlWriteExecutor.Prepare(command.Intent,command);
-                })
+                ? groupData is not null && cursor is not null && SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(original,groupData,ids,field,input)
+                    ? await SqlEstimateIdentityCommand.PrepareSummaryGroupTextAsync(connection,original,groupData,ids,name,groupUnit??"",field,input,cursor,session)
+                    : await Task.Run(() =>
+                    {
+                        var command = SqlEstimateIdentityCommand.CreateSummaryGroupText(original,
+                            groupData ?? throw new SqlWriteDependencyException("Недоступен исходный снимок группы."),
+                            ids,name,groupUnit ?? "",field,input,Guid.NewGuid(),session);
+                        return SqlWriteExecutor.Prepare(command.Intent,command);
+                    })
                 : row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
                 SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,id,field,input)
                 ? await SqlEstimateIdentityCommand.PrepareCostTabFamilyTextAsync(connection,original,data,id,field,input,cursor,session)

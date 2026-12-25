@@ -47,6 +47,11 @@ public partial class EstimateView
             if (original is null) return null;
             if (original.Identity.ProtocolEpoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение финансового снимка.");
+            // Optional exact linked client display proof; an unsupported
+            // graph must not revoke the existing writer.
+            if(original.Graph.HasOtherContract)
+                try { original=original with {ClientStageMoney=LinkedStageClientMoney.Read(connection,transaction,original,token)}; }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException) { }
             return new(cursor, original);
         }
         catch (SqlWriteDependencyException) { return null; }
@@ -162,6 +167,7 @@ public partial class EstimateView
         decimal? groupAmount = null;
         EstimateGroups.PreparedRateFrame? groupRates = null;
         AcceptedMoneyImage? groupMoney = null;
+        EstimateDocument? linkedGroupMoney=null;
         var canProjectGroupMoney = PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner;
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
@@ -204,6 +210,17 @@ public partial class EstimateView
                         ? financial.PreparedEstimateGroupPreview(basis.Original,document,ids,field,input) : null;
                     groupRates = command.Adapter is SqlFinancialGraphCommand ? graph?.Rates :
                         EstimateGroups.PreparedRates(ids, field, command.Intent.Changes);
+                    if(groupRates is not null && document is {MoneyFromStages:true} &&
+                        command.Adapter is SqlFinancialGraphCommand linked &&
+                        linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids) is {} client)
+                    {
+                        linkedGroupMoney=client.Parent;
+                        if(field=="price")
+                        {
+                            var members=ids.ToHashSet();
+                            groupAmount=client.Parent.PositionsInOrder.Where(r=>members.Contains(r.Id)).Sum(r=>r.Amount);
+                        }
+                    }
                     if (groupRates is null || !canProjectGroupMoney || document is null || field is not ("price" or "work_price")) return command;
                     var edits = command.Adapter is SqlFinancialGraphCommand ? graph?.Edits :
                         (command.Adapter as SqlPurchasePriceKeyCommand)?.PreparedEstimatePreviewEdits(field,input) ??
@@ -249,7 +266,7 @@ public partial class EstimateView
                 return;
             }
             if (groupWork)
-                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney);
+                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedGroupMoney);
             else
             {
                 var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field);

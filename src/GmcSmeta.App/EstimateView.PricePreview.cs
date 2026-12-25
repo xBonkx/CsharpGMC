@@ -477,7 +477,7 @@ public partial class EstimateView
 
     private Task SubmitScopedGroupedPriceAsync(SqlWritePreparedCommand prepared, EditableEstimateRow row,
         IReadOnlyList<long> ids, string field, string input, Func<bool>? ownerBeforeAdmission, decimal? groupAmount = null,
-        EstimateGroups.PreparedRateFrame? groupRates = null, AcceptedMoneyImage? groupMoney = null)
+        EstimateGroups.PreparedRateFrame? groupRates = null, AcceptedMoneyImage? groupMoney = null,EstimateDocument? linkedGroupMoney=null)
     {
         var document = _estimate;
         var metadata = _doc;
@@ -524,6 +524,11 @@ public partial class EstimateView
                 {
                     paintedMoney = true;
                     PublishCellMoneyTotals(groupMoney.Document, preserveEditor: true);
+                }
+                else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:true} && SourceCurrent())
+                {
+                    paintedMoney=true;
+                    PublishCellMoneyTotals(linked,preserveEditor:true);
                 }
             });
     }

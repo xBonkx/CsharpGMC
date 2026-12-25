@@ -24,9 +24,15 @@ internal static class SqlCatalogFillWorkRanges
     internal static string BuildLeadingRangeProof(IReadOnlyList<(string Table,string Key)> ranges)=>
         BuildIndexProof(ranges,requireRowLocks:true,requirePhysicalTail:false);
 
+    internal static string BuildLeadingGuidRangeProof(IReadOnlyList<(string Table,string Key)> ranges)=>
+        BuildIndexProof(ranges,requireRowLocks:true,requirePhysicalTail:false,guidKey:true);
+
     private static string BuildIndexProof(IEnumerable<(string Table,string Key)> ranges,
-        bool requireRowLocks,bool requirePhysicalTail)
+        bool requireRowLocks,bool requirePhysicalTail,bool guidKey=false)
     {
+        var nativeType=guidKey ? "uniqueidentifier" : "bigint";
+        var nativeLength=guidKey ? 16 : 8;
+        var notNullable=guidKey ? " AND c.is_nullable=0" : "";
         var values = string.Join(",", ranges.Select((r,i) => $"({i+1},N'dbo.{r.Table}',N'{r.Key}')"));
         var physical = requireRowLocks ? """
                 AND i.allow_row_locks=1 AND EXISTS(SELECT 1 FROM sys.tables st
@@ -47,8 +53,8 @@ internal static class SqlCatalogFillWorkRanges
             JOIN sys.columns AS c ON c.object_id=k.object_id AND c.column_id=k.column_id
             WHERE i.object_id=OBJECT_ID(wanted.table_name,N'U') AND i.type IN(1,2)
                 AND i.has_filter=0 AND i.is_disabled=0 AND i.is_hypothetical=0
-                AND c.name=wanted.column_name AND c.system_type_id=TYPE_ID(N'bigint')
-                AND c.user_type_id=c.system_type_id AND c.max_length=8 AND c.is_computed=0
+                AND c.name=wanted.column_name AND c.system_type_id=TYPE_ID(N'{nativeType}')
+                AND c.user_type_id=c.system_type_id AND c.max_length={nativeLength} AND c.is_computed=0{notNullable}
             {physical}
             ORDER BY i.index_id
         ) AS found;

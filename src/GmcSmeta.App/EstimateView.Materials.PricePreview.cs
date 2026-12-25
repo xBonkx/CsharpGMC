@@ -609,6 +609,9 @@ public partial class EstimateView
     {
         var result = new Dictionary<MaterialsRow, MaterialsRow>();
         if (column is not ("qty" or "price" or "purchase_price" or "cost_price")) return result;
+        var linked=writer?.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(writer.Intent,graph.Intent) &&
+            ReferenceEquals(changes,writer.Intent.Changes) ? graph.LinkedParentChanges(sources.Keys.ToArray()) : null;
+        var localChanges=linked??changes;
         var projected = new Dictionary<long, CostMaterialsPosition>();
         var modified = new HashSet<long>();
         var matched = new HashSet<long>();
@@ -621,7 +624,7 @@ public partial class EstimateView
             if (raw is not double d || !double.IsFinite(d) || Math.Abs(d) >= (double)decimal.MaxValue) return false;
             value = Money.FromDouble(d); return true;
         }
-        foreach (var c in changes)
+        foreach (var c in localChanges)
         {
             var key = c.Target.Field;
             CostMaterialsPosition? source;
@@ -645,7 +648,8 @@ public partial class EstimateView
                 // discount, linked positions etc.) are not evidence for the full Materials total.
                 complete &= c.Expected.Equals(c.Desired) || c.Target.Entity == SqlWriteEntity.Position &&
                     sources.ContainsKey(c.Target.Id) && (key == "formula_" + column || key == "formulas" &&
-                        column == SqlServerCostSummary.IsolatedGraphMoneyField(writer, changes, c.Target.Id));
+                        (column == SqlServerCostSummary.IsolatedGraphMoneyField(writer, changes, c.Target.Id) ||
+                        linked is not null && linked.Any(v=>v.Target.Id==c.Target.Id && v.Target.Field==column)));
                 continue;
             }
             if (source.NativeReadValues is {} raw && !raw.MatchesSaleBefore(key,c.Expected) ||
@@ -679,7 +683,7 @@ public partial class EstimateView
         catch (OverflowException) { result.Clear(); }
         if (complete && result.Count != 0)
         {
-            var batch = new MaterialMoneyBatch(sources, projected) { Inputs = changes };
+            var batch = new MaterialMoneyBatch(sources, projected) { Inputs = changes, NativeWriter=linked is not null?writer:null };
             foreach (var shown in result.Values) shown.PreparedMoneyBatch = batch;
         }
         return result;
@@ -706,7 +710,7 @@ public partial class EstimateView
             if (sources.Count == ids.Length)
             {
                 var shown = grid.Items.OfType<MaterialsRow>().ToArray();
-                var projected = await Task.Run(() => ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, shown));
+                var projected = await Task.Run(() => ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, shown,prepared));
                 if (projected.Count != 0) markup = projected;
             }
         }

@@ -377,12 +377,17 @@ internal sealed partial class SqlEstimateIdentityCommand
             // parent, owner and all native values. Never ignore an extra edge.
             var knownChildren=excelReplacementFamily is not { } family?"":" AND q.id NOT IN ("+
                 BindExcelReplacementIds(cmd,family.Children.Select(r=>r.Id).ToArray(),prefix:"child")+")";
+            var incoming=excelReplacementTerms is {Dependent:true} terms
+                ? ReplacementIncomingStages(terms.Graph,chunk.ToHashSet()) : [];
             cmd.CommandText="SELECT p.id,p.note,p.source_row FROM dbo.positions p WHERE p.id IN ("+ids+") "+
-                "AND NOT EXISTS(SELECT 1 FROM dbo.positions q"+hold+" WHERE (q.parent_id=p.id"+knownChildren+") OR q.stage_src=p.id) "+
+                "AND NOT EXISTS(SELECT 1 FROM dbo.positions q"+hold+" WHERE (q.parent_id=p.id"+knownChildren+")"+
+                (incoming.Length==0?" OR q.stage_src=p.id":"")+") "+
                 (excelReplacementTerms is {Dependent:true}?"":"AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a"+hold+" WHERE a.position_id=p.id) ")+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.procurement q"+hold+" WHERE q.position_id=p.id) "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.movements m"+hold+" WHERE m.position_id=p.id) "+
-                "AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s"+hold+" WHERE s.position_id=p.id) ORDER BY p.id;";
+                "AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s"+hold+" WHERE s.position_id=p.id) ORDER BY p.id;"+
+                (incoming.Length==0?"":" SELECT q.id,q.stage_src FROM dbo.positions q"+hold+
+                    " WHERE q.stage_src IN ("+ids+") ORDER BY q.id;");
             using var cancellation=SqlReadCancellation.Register(cmd,ct);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
             var budget=new SqlFeedProjectionBudget();
@@ -394,9 +399,25 @@ internal sealed partial class SqlEstimateIdentityCommand
                 result.Add(id,(SqlWriteValue.From(reader.IsDBNull(1)?null:reader.GetString(1)),
                     SqlWriteValue.From(reader.IsDBNull(2)?null:reader.GetValue(2))));
             }
-            if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Не подтверждён состав заменяемых строк.");
+            if(reader.Read() || reader.NextResult()!=(incoming.Length!=0))
+                throw new InvalidDataException("Не подтверждён состав заменяемых строк.");
+            // All incoming references, including those outside the owner's
+            // graph, are matched to the retained stage rows; no broad exemption.
+            if(incoming.Length!=0)RequireReplacementIncomingStages(reader,incoming,ct);
         }
         return result;
+    }
+
+    internal static void RequireReplacementIncomingStages(System.Data.Common.DbDataReader reader,
+        IReadOnlyList<(long Id,long Source)> incoming,CancellationToken token)
+    {
+        foreach(var (id,source) in incoming)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=id || SqlInteger.ReadInt64(reader,1)!=source)
+                throw new SqlWriteDependencyException("Изменился состав связанных этапов замены.");
+        }
+        if(reader.Read() || reader.NextResult())throw new SqlWriteDependencyException("Появилась лишняя связь этапа замены.");
     }
 
     private static string BindExcelReplacementIds(SqlCommand cmd,long[] ids,string prefix="i")

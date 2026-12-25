@@ -163,6 +163,15 @@ internal static class SqlRuntimeObjectCreateUpgrade
         return true;
     }
 
+    internal static bool PrepareLetterRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)
+    {
+        RequireUpgrade(conn,tx,target,deployment,epoch);
+        var added=SqlLetterOwnerRanges.Ensure(conn,tx,requireNativeOwnerShape:true);
+        RequireExactInstallation(conn,tx,deployment,epoch);
+        return added;
+    }
+
     internal static bool PrepareCatalogPurchase(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch)
     {

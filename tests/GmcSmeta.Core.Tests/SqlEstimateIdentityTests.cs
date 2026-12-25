@@ -267,7 +267,11 @@ public sealed class SqlEstimateIdentityTests
         var read=load.IndexOf("identityRead?.Complete(conn,tx,document,metadata,cellOwner,cursor,ct)",StringComparison.Ordinal);
         var fallback=load.IndexOf("SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true)",StringComparison.Ordinal);
         Assert.True(gate>=0 && read>gate && fallback>read);
-        Assert.Contains("identityRead:identityRead).GetAwaiter()",load);
+        Assert.Contains("EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,",load);
+        Assert.Contains("includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,",load);
+        Assert.Contains("identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult()",load);
+        Assert.Contains("cmd.Transaction = transaction;",display);
+        Assert.Contains("Workspace.AppendDocumentMetadataQuery(cmd, conn, contractId, transaction, token);",display);
     }
 
     [Theory]
@@ -867,6 +871,46 @@ public sealed class SqlEstimateIdentityTests
         if(field=="name") Assert.Throws<SqlWriteDependencyException>(()=>Make(original,data,[1,2],"Монтаж"));
     }
 
+    [Theory]
+    [InlineData("",null)]
+    [InlineData("kp",null)]
+    [InlineData("kp",55L)]
+    public void SummaryGroupRequiresExactFactAndComponentCohorts(string form,long? company)
+    {
+        var owner=Owner() with {Form=form,CompanyId=company};
+        var first=R(1,"Материал","шт");var second=R(2,"Материал","шт",system:12);
+        var component=R(3,parent:1);var peer=R(4,"Другое","шт");
+        var native=new SqlEstimateIdentityOriginal(Nonce,owner,[first,second,component,peer]);
+        var a=new CostSummaryRow(1,11,"Материал","шт",5m,"Завод",35m,20m,8m,10m,false,false,true,true,
+            6m,4m,2m,2m,true,3m,true,false,FactPrice:6m)
+            {ProcurementIdentityKnown=true,NativeProcurementId=101,ComponentCost=5m};
+        var b=a with {Id=2,SystemId=12,FactPrice=0m,UCost=0m,Kids=false,ComponentCost=0m,NativeProcurementId=102,MCost=0m};
+        var data=new CostSummaryData([], [a,b], [], [], 0m) {
+            Origin=new((int)owner.ContractId,"qa","pilot","",true),
+            DocumentTotals=new((int)owner.ContractId,"kp",owner.Form,0m,1.01m,0m,1.01m,1.01m,0m,1),
+            PlanComponents=[new(3,1,11,103,true)] };
+        bool Allows(SqlEstimateIdentityOriginal original,CostSummaryData shown,string field="name",long[]? ids=null) =>
+            SqlEstimateIdentityCommand.SupportsSummaryGroupText(original,shown,ids??[1,2],a.Name,a.Unit,field);
+        Assert.True(Allows(native,data));
+        Assert.True(Allows(native,data,"unit"));
+        Assert.True(SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(native,data,[1,2],"name","Другое"));
+        Assert.True(SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(native,data,[1,2],"unit","м"));
+        Assert.True(SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(native,data,[1,2],"name","Монтаж"));
+        // A visible group cannot manufacture the durable family proof in the UI.
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateSummaryGroupText(native,data,[1,2],a.Name,a.Unit,
+            "unit","м",Guid.NewGuid(),Guid.NewGuid()));
+        Assert.False(Allows(native,data,ids:[1]));
+        Assert.False(Allows(native,data,ids:[1,4]));
+        Assert.False(Allows(native,data with {PlanComponents=[]}));
+        Assert.False(Allows(native,data with {PlanComponents=[new(3,2,11,103,true)]}));
+        Assert.False(Allows(native,data with {Rows=[a,b with {FactPrice=null}]}));
+        Assert.False(Allows(native,data with {Rows=[a,b with {Kids=true}]}));
+        Assert.False(Allows(native,data with {Rows=[a,b with {ComponentCost=5m}]}));
+        Assert.False(Allows(native,data with {Rows=[a,b with {NativeProcurementId=null}]}));
+        Assert.False(Allows(new(Nonce,owner,[first,second,component with {StageSource=20},peer]),data));
+        Assert.False(Allows(new(Nonce,owner with {Locked=true},[first,second,component,peer]),data));
+    }
+
     [Fact]
     public void SummaryGroupTextUsesSharedTypedWriterAndExactEditorRecoveryBeforeQueueAdmission()
     {
@@ -891,7 +935,15 @@ public sealed class SqlEstimateIdentityTests
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
         Assert.Contains("RequireGroup(conn, tx, terminal: false)",sql);
         Assert.Contains("RequireGroup(conn, tx, terminal: true)",sql);
-        Assert.Contains("else if (IsCostTabRootText || IsSummaryGroupText)",sql);
+        Assert.Contains("RequireSummaryGroupProof(conn,tx,token,writing)",sql);
+        Assert.Contains("SqlEstimateIdentityCommand.PrepareSummaryGroupTextAsync(connection,original,groupData,ids",ui);
+        var family=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.SummaryGroup.cs");
+        Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false",family);
+        Assert.Contains("knownChildren:family.Children.Select(c=>c.Id).ToArray()",family);
+        Assert.Contains("retainedRootFact:family.RetainedRootFact)!=family.Digest",family);
+        Assert.Contains("SqlServerCostSummary.PreviewCell(data,selected,\"name\"",family);
+        var identity=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs");
+        Assert.Contains("summaryGroupFamilies:summaryGroupFamilies);",identity);
         Assert.Contains("RequireCostTabLeafReferences(conn, tx, writing, token)",sql);
         Assert.Contains("parent_id IN ({ids})",sql);
         Assert.Contains("stage_src IN ({ids})",sql);

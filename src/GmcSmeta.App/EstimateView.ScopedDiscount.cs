@@ -449,8 +449,12 @@ public partial class EstimateView
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
             }
             if (document is null)
+            {
+                var openingSales=!checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,_contractId,nonce,cursor):null;
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
-                    includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead, identityRead:identityRead).GetAwaiter().GetResult();
+                    includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,
+                    identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult();
+            }
             else
                 metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
@@ -1843,6 +1847,8 @@ public partial class EstimateView
         try
         {
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
+                historyDirection==0 && _visibleEstimateMode=="summary" && cellOutcome is not null && StandaloneSummaryGroupWriter(prepared) ?
+                    completion=>CaptureAdmittedSummaryGroup(prepared,completion,recovery,cellOutcome) :
                 field is not ("price" or "cost_price") || cellOutcome is null ? null :
                 historyDirection==0 && _visibleEstimateMode == "materials" ? completion => CaptureAdmittedMaterialGroup(prepared, completion, recovery, cellOutcome) :
                 discountImage is not null && (historyDirection==0 || checkedInverseBasis is not null) ?

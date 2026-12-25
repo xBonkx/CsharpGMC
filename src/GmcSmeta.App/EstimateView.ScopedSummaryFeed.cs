@@ -68,7 +68,9 @@ public partial class EstimateView
             transaction: tx, rehearsalSchema: 32, supplierWitnesses: capture,
             includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
             includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
-            openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture);
+            openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture,
+            openingSales:!locked && !cursor.IsPartial && !checkpoint.HistoryLost && plainProbe is not null
+                ? SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor):null);
         if (document is null || document.Id != contract || rules is null)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // The display projection is now complete and immutable. Edit witnesses below are

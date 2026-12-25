@@ -101,6 +101,7 @@ internal static class SqlRuntimeInstaller
         // Same exact owner indexes already prepared by deletion in this transaction.
         var companyMetadataReady=companyDeleteReady && SqlCompanyCreateCommand.ReviewedColumns(conn,tx,contactShapeProven:true);
         SqlEmptyKpFolderIndex.Ensure(conn, tx);
+        SqlLetterOwnerRanges.Ensure(conn,tx,requireNativeOwnerShape:false);
         Execute(LegalIndexDdl, conn, tx);
         var catalogLeafMergeReady=catalogMergeReady && SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx);
 

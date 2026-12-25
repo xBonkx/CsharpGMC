@@ -137,12 +137,16 @@ internal sealed partial class SqlFinancialGraphCommand
         return rows.AsReadOnly();
     }
 
-    internal static SqlServerKsContractScope.Scope? ProjectLinkedSaleLegal(LinkedSaleBasis basis,SqlLinkedFinancialGraph.Snapshot after)
+    internal static SqlServerKsContractScope.Scope? ProjectLinkedSaleLegal(LinkedSaleBasis basis,SqlLinkedFinancialGraph.Snapshot after,
+        bool allowReplacementSmrCorrection=false)
     {
         var before=basis.Original.Graph;
-        var acts=SqlLinkedFinancialGraph.Changes(before,after)
-            .Where(c=>c.Target is {Entity:SqlWriteEntity.ActLine,Field:"price"})
+        var changes=SqlLinkedFinancialGraph.Changes(before,after);
+        var acts=changes.Where(c=>c.Target is {Entity:SqlWriteEntity.ActLine,Field:"price"})
             .Select(c=>(long)before.Cells[new(SqlWriteEntity.ActLine,c.Target.Id,"act_id")].Value!).ToHashSet();
+        var correctedSmr=allowReplacementSmrCorrection ? changes.Where(c=>c.Target is {Entity:SqlWriteEntity.Act,Field:"smr_amount"})
+            .ToDictionary(c=>c.Target.Id) : new Dictionary<long,SqlWriteChange>();
+        acts.UnionWith(correctedSmr.Keys);
         if(acts.Count==0) return basis.Legal;
         var scope=basis.Legal ?? throw new SqlWriteDependencyException("Нет юридического финансового состава изменяемых КС.");
         if(!acts.IsSubsetOf(scope.Acts.Select(a=>a.Id)) ||
@@ -173,6 +177,24 @@ internal sealed partial class SqlFinancialGraphCommand
             if(old.Count!=act.Lines || old.Select(l=>l.PositionId).Distinct().Count()!=old.Count ||
                 KsQuantityPreview.ReplaceMaterials(act,old.Select(l=>(l.Qty,l.Price)),next.Select(l=>(l.Qty,l.Price)),true) is not decimal materials)
                 throw new SqlWriteDependencyException("Не подтверждён исходный материал КС для цены книги.");
+            var smrAmount=act.Smr;
+            if(correctedSmr.TryGetValue(act.Id,out var correction))
+            {
+                // Only plain positional draft charges were recalculated by
+                // the old replacement. Allocated/header shares need a
+                // different complete native write, not a scalar correction.
+                decimal NativeSmr(SqlWriteValue value)=>value.Value switch
+                {
+                    null=>0m,
+                    double amount when double.IsFinite(amount)=>Money.FromDouble(amount),
+                    _=>throw InvalidSaleExchange()
+                };
+                if(act.ContractId!=before.OwnerId || act.SmrBySystem || act.SectionAmountsJson.Length!=0 ||
+                    !before.Cells[new(SqlWriteEntity.Contract,act.ContractId,"smr_mode")].MatchesNative("pos") ||
+                    NativeSmr(correction.Expected)!=act.Smr || correction.Desired.Value is not double)
+                    throw new SqlWriteDependencyException("Не подтверждён собственный пересчёт позиционного СМР черновика.");
+                smrAmount=NativeSmr(correction.Desired);
+            }
             if(act.SmrBySystem || act.SectionAmountsJson.Length!=0)
             {
                 var systems=basis.Sections.Where(s=>s.Contract==act.ContractId).Select(s=>s.Id).ToHashSet();
@@ -186,7 +208,7 @@ internal sealed partial class SqlFinancialGraphCommand
                     SqlActExtraCommand.ResolvePayableShares(next.OrderBy(l=>l.PositionId).ToArray(),mapped,systems,act,null,positional) is null)
                     throw new SqlWriteDependencyException("Не подтверждено распределение начислений КС при изменении цены.");
             }
-            var amounts=KsFinancialPolicy.Calculate(materials,act.Smr,act.Transport,act.Pnr,act.VatRate,act.VatOnTop,
+            var amounts=KsFinancialPolicy.Calculate(materials,smrAmount,act.Transport,act.Pnr,act.VatRate,act.VatOnTop,
                 act.GrossAdjustmentCents,act.DiscountPercent,act.ManualTotalCents);
             return SqlActExtraCommand.PayableLegalProof.FinancialPostimage(act,act.Lines,amounts);
         }

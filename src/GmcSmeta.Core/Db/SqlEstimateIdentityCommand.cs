@@ -42,6 +42,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         current.Nonce==original.Nonce && current.Owner==original.Owner;
     private readonly SqlSectionOrderOriginal? excelReplacementSections;
     private readonly ExcelReplacementFamily? excelReplacementFamily;
+    private readonly IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies;
+    private bool SummaryGroupKindChange => IsSummaryGroupText && this.field=="name" && selected.Any(id=>
+        EstimateStatistics.IsWorkName(before[id].Name.Value as string??"")!=EstimateStatistics.IsWorkName(after[id].Name.Value as string??""));
 
     private SqlEstimateIdentityCommand(SqlEstimateIdentityOriginal original, string field, long[] selected,
         IReadOnlyDictionary<long, Row> before, IReadOnlyDictionary<long, Row> after, string? groupKey,
@@ -49,7 +52,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         bool costTabRootText = false, ScopedExcelQuantityBatchEvidence? excelQuantity = null,
         SqlSectionOrderOriginal? excelReplacementSections = null, ExcelReplacementFamily? excelReplacementFamily = null,
         LinkedQuantitySeries? linkedQuantity = null, (string Name, string Unit)? summaryGroupKey = null,
-        bool summaryGroupText = false,ExcelReplacementTerms? excelReplacementTerms=null)
+        bool summaryGroupText = false,ExcelReplacementTerms? excelReplacementTerms=null,
+        IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null)
     {
         this.linkedQuantity=linkedQuantity;
         this.original = original; this.field = field; this.selected = selected;
@@ -59,6 +63,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         this.excelReplacementSections = excelReplacementSections;
         this.excelReplacementFamily = excelReplacementFamily;
         this.excelReplacementTerms = excelReplacementTerms;
+        this.summaryGroupFamilies = summaryGroupFamilies;
         IsCostTabRootText = costTabRootText;
         selectedIds = selected.ToHashSet();
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
@@ -71,8 +76,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
                 !(f == "catalog_item_id" && previous is not null && selectedIds.Contains(row.Id)))
                 .Select(f => new SqlWriteExpectation(Target(row.Id, f), Value(row, f)))));
         if (IsSummaryGroupText)
-            dependencies = dependencies.Concat(selected.Select(id => new SqlWriteExpectation(
-                Target(id, "summary_identity_leaf"), SqlWriteValue.From(true))));
+            dependencies = dependencies.Concat(selected.Select(id => summaryGroupFamilies is {} families && families.TryGetValue(id,out var familyProof)
+                ? new SqlWriteExpectation(Target(id,"summary_identity_family"),SqlWriteValue.From(familyProof.Digest))
+                : new SqlWriteExpectation(Target(id, "summary_identity_leaf"), SqlWriteValue.From(true))));
         if (IsCostTabRootText && !IsCostTabFamilyText)
             dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
         if (RequiresCompanyCostTabLeaf)
@@ -183,7 +189,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         if (linkedQuantity is not null && selectedIds.Contains(id))
         { yield return "catalog_item_id"; yield return "area_manual"; yield return "formulas"; }
         if (IsCostTabRootText || IsSummaryGroupText) yield return "formulas";
-        if (IsCostTabFamilyText) yield return "qty";
+        if (IsCostTabFamilyText || IsSummaryGroupText && summaryGroupFamilies?.ContainsKey(id)==true) yield return "qty";
     }
 
     internal static SqlEstimateIdentityCommand Create(SqlEstimateIdentityOriginal original, string field,
@@ -255,7 +261,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
         ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null,
-        (string Name, string Unit)? summaryGroupKey = null)
+        (string Name, string Unit)? summaryGroupKey = null,IReadOnlyDictionary<long,ExcelReplacementFamily>? summaryGroupFamilies=null)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -326,7 +332,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         }
         return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText,
             excelReplacementFamily: family,linkedQuantity:linkedQuantity,summaryGroupKey:summaryGroupKey,
-            summaryGroupText:summaryGroupKey is not null)
+            summaryGroupText:summaryGroupKey is not null,summaryGroupFamilies:summaryGroupFamilies)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 
@@ -340,7 +346,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
             excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText,
-            excelReplacementTerms:excelReplacementTerms?.Reverse());
+            excelReplacementTerms:excelReplacementTerms?.Reverse(),summaryGroupFamilies:summaryGroupFamilies);
     }
 
     private void Require(SqlWriteIntent intent)

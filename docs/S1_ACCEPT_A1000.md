@@ -2496,3 +2496,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1568 — №11.3.1/2 — Materials existing supplier/fact addressed ACK — CODE READY.** Узкий набор: existing exact native receipt tuples, same own-only journal/terms and complete role/row map, stable existing fact/supplier for standalone/component/group; no new SQL command. Root first/clear/optional budget transition, supplier regroup/creation remain.
 
 Общая проверка A1564–A1568: App.Checks Release cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 448/459 (11 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 08.7/09.5.3 целиком переданы; 53→51 открытых подпункта, 14 родителей. Рабочая БД не тронута, живая WPF/SQL отдельно.
+
+<a id="s01-accept-a1569"></a>
+
+- [ ] **A1569 — №07.2/3 — Letter native owner ranges preparation — CODE READY.** Узкий набор: exact native GUID and BIGINT identity PK, trusted single-column FK and 3 leading owner ranges through common explicit runtime installation/backup/epoch prep and metadata status; no GUID writer admission or old-reader fence change.
+
+<a id="s01-accept-a1570"></a>
+
+- [ ] **A1570 — №12.6.4 — Safe legacy replacement retained incoming stages and own act SMR — CODE READY.** Весь remaining safe old criterion: same-count purchase-only selected incoming ordinary stage source retains exact native stage rows and membership; own unsigned plain position SMR recalculated through existing ProjectMarkupActs/CalculateActWork, exact Act.smr_amount and price in same receipt and own inverse, signed peer preserved. Old incoming resize already blocked, unsupported linked sale/qty/name/unit did not sync; unsafe allocated or signed/foreign bypass remains prohibited.
+
+<a id="s01-accept-a1571"></a>
+
+- [ ] **A1571 — №09.7.2 — Standalone Summary logical group to Totals — CODE READY.** Узкий набор: actual admitted complete ordinary logical group, same one existing preview worker and immutable native warm/cold Totals binder, read-only return and exact hidden rollback before reconciliation. Complex graph/unprepared source remains.
+
+<a id="s01-accept-a1572"></a>
+
+- [ ] **A1572 — №10.6 — Complete ordinary complex group editor — CODE READY.** Узкий набор: exact full same-mode ordinary group with fact (even zero), supplier/plan, direct complete component families and ordinary company, existing typed identity, native owner and receipt/Undo. Linked/act/m²/unproved remain.
+
+<a id="s01-accept-a1573"></a>
+
+- [ ] **A1573 — №13.4.4/5/6 — Shared nonfixed linked-stage owner money and current parent preview — CODE READY.** Узкий набор: one two-result scoped native sidecar with exact order/VAT/discount/tag, canonical Totals per unsigned no-act parent/stage, actual current-parent КП/Materials/Summary preview. Separate mounted stage owners, durable handoff/readback and protected cases remain.
+
+<a id="s01-accept-a1574"></a>
+
+- [ ] **A1574 — №14.1.5.1 — Diagnostic early ordinary native sale evidence — CODE READY.** Узкий подготовительный набор: one packed header proof in each current reader only existing explicit diagnostic case ordinary_sale_opening; shares exact raw qty/price and rule, preserves canonical contract and signed policy. No ordinary-mode query overhead or active cents change, pending/ACK/Undo and actual three-tab publication remain.
+
+Общая проверка A1569–A1574: App.Checks Release cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 667/676 (9 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. Целиком 12.6.4 (supported safe old route); 51→50 открытых подпунктов, 14 родителей. Живая WPF/SQL отдельно, working DB untouched.

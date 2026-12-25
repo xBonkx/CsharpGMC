@@ -269,7 +269,7 @@ public static partial class EstimateReader
         Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
         Microsoft.Data.SqlClient.SqlTransaction? transaction, bool? includeDiscount,
         bool captureNativeSectionOrders, bool withMetadata, OrdinarySalesRead? saleRead = null,
-        SqlEstimateIdentityOriginal.DisplayRead? identityRead = null)
+        SqlEstimateIdentityOriginal.DisplayRead? identityRead = null, SqlOrdinarySaleOpening? openingSales = null)
     {
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
@@ -289,7 +289,13 @@ public static partial class EstimateReader
             if (transaction is null) throw new InvalidOperationException("Для реквизитов сметы требуется общий снимок.");
             Workspace.AppendDocumentMetadataQuery(cmd, conn, contractId, transaction, token);
         }
+        if(openingSales is not null)cmd.CommandText=openingSales.Prefix("@id")+cmd.CommandText;
         using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+        if(openingSales is not null)
+        {
+            using var registration=SqlReadCancellation.Register(cmd,token);
+            openingSales.ReadHeader(r,token);
+        }
         if (!await r.ReadAsync(token).ConfigureAwait(false))
             throw new InvalidOperationException($"нет документа {contractId}");
         var head = ReadHeadCurrent(r);
@@ -332,6 +338,7 @@ public static partial class EstimateReader
             transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot;
         var document=BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders, scopedOpening,saleRead);
         if (collectIdentity) identityRead!.Seal(document,metadata);
+        if(transaction is not null)openingSales?.Bind(transaction,document,metadata,token);
         return (document, metadata);
     }
 

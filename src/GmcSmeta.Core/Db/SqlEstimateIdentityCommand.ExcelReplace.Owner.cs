@@ -92,16 +92,16 @@ internal sealed partial class SqlEstimateIdentityCommand
             var acts=terminal?.Acts;
             var expected=terminal is null?null:RetainReplacementPeers(terminal.Graph,physicalIds);
             IReadOnlyList<SqlWriteChange> changes=expected is null?[]:SqlLinkedFinancialGraph.Changes(retained,expected);
-            if(changes.Any(c=>c.Target.Entity!=SqlWriteEntity.ActLine))throw InvalidReplacementTerms();
+            if(changes.Any(c=>!IsReplacementActEffect(c)))throw InvalidReplacementTerms();
             SqlServerKsContractScope.Scope? legalBefore=null,legalAfter=null;
-            if(changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine))
+            if(changes.Count!=0)
             {
-                // The shared payable projection validates every actual draft
-                // line and signed group. It has no proof for correcting an old
-                // noncanonical payable header simultaneously with a sale.
+                // The legacy positional recalculation can correct a stale
+                // draft header even when its line already has the desired price.
                 var basis=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,financial,token,estimateReplacement:true);
                 legalBefore=basis.Legal??throw InvalidReplacementTerms();
-                legalAfter=SqlFinancialGraphCommand.ProjectLinkedSaleLegal(basis,terminal!.Graph)??throw InvalidReplacementTerms();
+                legalAfter=SqlFinancialGraphCommand.ProjectLinkedSaleLegal(basis,terminal!.Graph,allowReplacementSmrCorrection:true)??
+                    throw InvalidReplacementTerms();
             }
             return new(retained,ReadDependentReplacementTerms(conn,tx,original.Owner,retained,physicalIds,token,
                 exactActChanges:changes),true,expected,acts,legalBefore,legalAfter);
@@ -115,6 +115,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         return new(graph,ReadExcelReplacementTerms(conn,tx,original.Owner,graph,token));
     }
 
+    internal static bool IsReplacementActEffect(SqlWriteChange change) => change.Target is
+        {Entity:SqlWriteEntity.ActLine,Field:"price"} or {Entity:SqlWriteEntity.Act,Field:"smr_amount"};
+
+    internal static (long Id,long Source)[] ReplacementIncomingStages(SqlLinkedFinancialGraph.Snapshot graph,
+        IReadOnlySet<long> physicalIds) => graph.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} &&
+            p.Value.Value is long source && physicalIds.Contains(source)).Select(p=>(Id:p.Key.Id,Source:(long)p.Value.Value!))
+            .OrderBy(p=>p.Id).ToArray();
+
     internal sealed record ReplacementActProjection(SqlLinkedFinancialGraph.Snapshot Graph,long[] Acts);
     internal static ReplacementActProjection ProjectReplacementActs(SqlLinkedFinancialGraph.Snapshot graph,
         IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> before,IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> after,
@@ -125,6 +133,21 @@ internal sealed partial class SqlEstimateIdentityCommand
         var changed=price.Select(c=>c.Target.Id).ToHashSet();
         var cells=graph.Cells;
         SqlWriteValue Field(SqlWriteEntity entity,long id,string field)=>cells.GetValueOrDefault(new(entity,id,field))??throw InvalidReplacementTerms();
+        // Unlike sale/quantity/identity, purchase_price does not propagate
+        // to an allocated stage in the old same-count writer. Retain every
+        // exact incoming stage row, but never admit an unowned/foreign edge.
+        foreach(var (id,source) in ReplacementIncomingStages(graph,physicalIds))
+        {
+            if(!before.TryGetValue(source,out var old) || !after.TryGetValue(source,out var next) ||
+                (old with {Purchase=next.Purchase,Formulas=next.Formulas})!=next ||
+                old.Purchase.Equals(next.Purchase) && !old.Formulas.Equals(next.Formulas))throw InvalidReplacementTerms();
+            var system=SqlInteger.RequireInt64(Field(SqlWriteEntity.Position,id,"system_id").Value);
+            var owner=SqlInteger.RequireInt64(Field(SqlWriteEntity.System,system,"contract_id").Value);
+            if(owner==graph.OwnerId || !Field(SqlWriteEntity.Contract,owner,"stage_of").MatchesNative(graph.OwnerId) ||
+                !Field(SqlWriteEntity.Contract,owner,"object_id").Equals(Field(SqlWriteEntity.Contract,graph.OwnerId,"object_id")) ||
+                !Field(SqlWriteEntity.Position,id,"parent_id").MatchesNative(null) ||
+                !Field(SqlWriteEntity.Position,id,"out_of_kp").MatchesNative(false))throw InvalidReplacementTerms();
+        }
         foreach(var edge in cells.Where(p=>p.Key is {Entity:SqlWriteEntity.ActLine,Field:"position_id"} &&
             p.Value.Value is long id && physicalIds.Contains(id)))
         {

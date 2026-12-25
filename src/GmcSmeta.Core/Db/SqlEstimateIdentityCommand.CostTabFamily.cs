@@ -32,7 +32,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         CostTabFamily(original,id,field) is { } children && MatchesCostTabFamily(original,data,id,field,children,out _,out _,out _);
 
     private static bool MatchesCostTabFamily(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string field,IReadOnlyList<Row> children,
-        out IReadOnlyDictionary<long,long>? retainedPlans,out IReadOnlySet<long>? retainedFacts,out decimal? rootFact)
+        out IReadOnlyDictionary<long,long>? retainedPlans,out IReadOnlySet<long>? retainedFacts,out decimal? rootFact,bool summaryGroup=false)
     {
         retainedPlans=null; retainedFacts=null; rootFact=null;
         if(data is null ||
@@ -43,7 +43,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             row.UCost!=SqlServerCostSummary.EffectiveUnitCost(row.FactPrice,row.Plan) ||
             (row.NativeProcurementId is null ? children.Count==0 || row.Supplier.Length!=0 || row.Fact :
                 field is not ("name" or "unit") || row.NativeProcurementId<=0 ||
-                    children.Count==0 && !row.Work && field!="name") ||
+                    children.Count==0 && !row.Work && field!="name" && !summaryGroup) ||
             row.SystemId!=original.Rows[id].System || row.Name!=(string?)original.Rows[id].Name.Value ||
             row.Unit!=((string?)original.Rows[id].Unit.Value??"") || row.Qty!=(original.Rows[id].Quantity.Value is double q?Money.FromDouble(q):0m)) return false;
         // The Summary opening already captured every in-KP component. Compare

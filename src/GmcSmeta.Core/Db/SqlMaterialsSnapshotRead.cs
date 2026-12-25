@@ -229,7 +229,8 @@ internal static class SqlMaterialsSnapshotRead
     /// остаётся один прежний пакет таблицы.
     /// </summary>
     internal static Result Read(SqlConnection conn, SqlTransaction tx, int contractId, CancellationToken token,
-        bool captureProcurementIdentity, bool graphAndMarkup, Action<CostMaterialsData>? displayReady = null, bool captureRootExtras = false)
+        bool captureProcurementIdentity, bool graphAndMarkup, Action<CostMaterialsData>? displayReady = null, bool captureRootExtras = false,
+        SqlOrdinarySaleOpening? openingSales=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         Result DisplayOnly()
@@ -240,13 +241,20 @@ internal static class SqlMaterialsSnapshotRead
             return new(data) { GraphRequested = graphAndMarkup };
         }
         if (!graphAndMarkup) return DisplayOnly();
-        using var read = new SqlCommand(BatchSql, conn, tx);
+        using var read = new SqlCommand((openingSales?.Prefix("@owner")??"")+BatchSql, conn, tx);
         read.Parameters.Add("@owner", SqlDbType.BigInt).Value = contractId;
         try
         {
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
-            return Read(r, contractId, captureProcurementIdentity, token, displayReady, tx,captureRootExtras);
+            openingSales?.ReadHeader(r,token);
+            Action<CostMaterialsData>? ready=displayReady;
+            if(openingSales is not null)ready=data=>
+            {
+                openingSales.Bind(tx,contractId,data,token);
+                displayReady?.Invoke(data);
+            };
+            return Read(r, contractId, captureProcurementIdentity, token, ready, tx,captureRootExtras);
         }
         catch (IncompleteHeader) { return DisplayOnly(); }
         catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)

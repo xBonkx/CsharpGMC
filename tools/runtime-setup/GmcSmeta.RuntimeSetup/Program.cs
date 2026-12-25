@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
-    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder", _, _, _];
+    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--prepare-letter-ranges", _, _, _];
     var catalogStatus = args is ["--catalog-purchase-status", _, _, _];
     var catalogRenameStatus = args is ["--catalog-rename-status", _, _, _];
     var catalogMergeStatus = args is ["--catalog-unused-merge-status", _, _, _];
@@ -21,9 +21,10 @@ try
     var optionalStatus = args is ["--optional-kinds-status", _, _, _];
     var folderStatus = args is ["--empty-kp-folder-status", _, _, _];
     var folderPrepare = args is ["--prepare-empty-kp-folder", _, _, _];
-    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status <approved target json> <deployment> <epoch>");
-    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare ?
+    var letterRangesStatus = args is ["--letter-ranges-status", _, _, _];
+    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status <approved target json> <deployment> <epoch>");
+    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
@@ -55,6 +56,19 @@ try
                 Ready=ready, RuntimeStartupVerified=false }));
             return ready ? 0 : 1;
         }
+    }
+    if (letterRangesStatus)
+    {
+        using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+        target.RequireIdentity(conn,tx);
+        if (!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,optionalBinding.Deployment!,optionalBinding.Epoch))
+            throw new InvalidOperationException("The selected S-01 installation does not match.");
+        var status=SqlLetterOwnerRanges.ReadStatus(conn,tx);
+        var missing=status.MissingSlots.Select(slot=>SqlLetterOwnerRanges.Ranges[slot-1].Table+".letter_id").ToArray();
+        tx.Commit(); // metadata only, never installs or enables letter writes
+        Console.WriteLine(JsonSerializer.Serialize(new{Scope="DATABASE_METADATA_ONLY",status.NativeOwnerShape,
+            Missing=missing,NativeRangesReady=status.Ready,DurableGuidWriterReady=false,RuntimeStartupVerified=false}));
+        return status.Ready?0:1;
     }
     if (catalogStatus)
     {
@@ -134,6 +148,7 @@ try
         var added = operation switch
         {
             "--prepare-empty-kp-folder" => SqlRuntimeObjectCreateUpgrade.PrepareEmptyKpFolder(conn, tx, target, args[2], upgradeEpoch),
+            "--prepare-letter-ranges" => SqlRuntimeObjectCreateUpgrade.PrepareLetterRanges(conn,tx,target,args[2],upgradeEpoch),
             "--prepare-catalog-purchase" => SqlRuntimeObjectCreateUpgrade.PrepareCatalogPurchase(conn, tx, target, args[2], upgradeEpoch),
             "--enable-object-create" => SqlRuntimeObjectCreateUpgrade.Enable(conn, tx, target, args[2], upgradeEpoch),
             "--enable-procurement-first-receipt" => SqlRuntimeObjectCreateUpgrade.EnableFirstReceipt(conn, tx, target, args[2], upgradeEpoch),
@@ -152,7 +167,7 @@ try
                 kpApplication: operation == "--enable-kp-application")
         };
         try { tx.Commit(); }
-        catch when (operation is "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata")
+        catch when (operation is "--prepare-letter-ranges" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata")
         {
             Console.Error.WriteLine("UNKNOWN_COMMIT_REQUIRES_INSPECTION");
             throw;
@@ -160,6 +175,9 @@ try
         if (operation == "--prepare-empty-kp-folder")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "FOLDER_INDEX_CREATED" : "FOLDER_INDEX_PRESENT",
                 target.Database, Backup = backupPath }));
+        else if (operation=="--prepare-letter-ranges")
+            Console.WriteLine(JsonSerializer.Serialize(new{Status=added?"LETTER_RANGES_CREATED":"LETTER_RANGES_PRESENT",
+                target.Database,Backup=backupPath,DurableGuidWriterReady=false}));
         else if (operation == "--prepare-catalog-purchase")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "CATALOG_INDEXES_CREATED" : "CATALOG_INDEXES_PRESENT",
                 target.Database, Backup = backupPath }));
