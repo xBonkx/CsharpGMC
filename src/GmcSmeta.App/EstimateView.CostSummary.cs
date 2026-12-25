@@ -1607,25 +1607,41 @@ public partial class EstimateView
         var native = prepared.Intent.Changes.Single(c => c.Target.Field == ScopedSummaryNumericField(edit.Field)).Desired.Value;
         var text = native switch { null => "", double v when double.IsFinite(v) => Money.Format(Money.FromDouble(v)), _ => null };
         if (text is null) return null;
+        using var moneyTiming=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_prepare_money");
         var money = alreadyPrepared ?? SqlServerCostSummary.PreparedMoneyRows(edit.Data!, edit.MemberIds, prepared.Intent.Changes);
         var series=burst.Accepted.Where(a=>edit.MemberIds.Contains(a.Id)).Select(a=>a.Command).Append(prepared)
             .Distinct<SqlWritePreparedCommand>(ReferenceEqualityComparer.Instance).ToArray();
+        moneyTiming?.Dispose();
+        SummarySingleWorkDisplay? sharedDisplay=null;
+        Lazy<SummaryRow?>? ScalarMoney()
+        {
+            // Build after any old preview has been cleared, immediately before
+            // the actual scalar notification. Other scenarios keep their lazy
+            // established amount-only projection and combined-row fallback.
+            if(alreadyPrepared is null && PrepareSingleSummaryWorkDisplay(burst,edit,prepared,money,series) is {} shared)
+            {
+                sharedDisplay=shared;
+                return new(()=>shared.Display);
+            }
+            return SummaryMoneyForDisplaySeries(edit.Row,money,series);
+        }
         if (burst.SummaryPrices is not { } token)
         {
-            if (BeginSummaryDisplay(edit,edit.Field,text,money,prepared,series) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
+            if (BeginSummaryDisplay([edit.Row],row=>row.BeginSalePricePreview(text,edit.Field,money:ScalarMoney()),
+                ()=>ScopedSummaryInlineAdmissionCurrent(edit)) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
-            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null);
+            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null,sharedDisplay:sharedDisplay);
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
-        var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplaySeries(edit.Row,money,series));
+        var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: ScalarMoney());
         if (!ReferenceEquals(token, _summarySalePreviewOwner) || !ScopedSummaryInlineAdmissionCurrent(edit))
         {
             complete(PendingCellOutcome.Rejected);
             return null;
         }
         token.Cells.Add(complete);
-        return WithSummaryAggregate(complete, prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null);
+        return WithSummaryAggregate(complete, prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null,sharedDisplay:sharedDisplay);
     }
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
@@ -2432,10 +2448,13 @@ public partial class EstimateView
                     if (SummaryBurstScalarReady(row, column))
                     {
                         // This literal one-row route prepares a scalar (and its formula if present), no graph or SQL.
+                        using var prepareTiming=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_rate_prepare");
                         var rate = PrepareConfirmedMixedNumber("summary",row.PositionId,plan.Field,text) ?? PrepareScopedSummaryRateCommand(plan,text,_scopedSession,
                             MixedRootNumber("summary",row.PositionId,plan.Field) is {} numeric && ProtectedOrdinaryCostQuantity(numeric,"summary"));
+                        prepareTiming?.Dispose();
                         if (IsDirectCostBurstScalarCommand(rate, row.PositionId, plan.Field))
                         {
+                            using var acceptTiming=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_rate_accept");
                             _scopedSummaryInlineEdit = null;
                             if (!AcceptSummaryScalar(edit, rate, text))
                             {

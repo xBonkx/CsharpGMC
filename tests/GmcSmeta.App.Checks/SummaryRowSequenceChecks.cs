@@ -119,6 +119,7 @@ internal static class SummaryRowSequenceChecks
     {
         CheckPendingOrder();
         CheckRawLeafLabels();
+        GmcSmeta.App.Checks.SummarySingleWorkDisplayChecks.Run();
         CheckAggregateLabelPublication();
         var original = Enumerable.Range(1, 25000).Select(i => new Row
         {

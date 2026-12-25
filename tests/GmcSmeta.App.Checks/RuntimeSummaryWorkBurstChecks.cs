@@ -60,6 +60,7 @@ internal static class RuntimeSummaryWorkBurstChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(RuntimeSummarySystemTransferChecks.Enabled)return RuntimeSummarySystemTransferChecks.Run(page,connection,nonce,document);
         bool company=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1";
         bool ordinary30=RuntimeOrdinarySummaryWorkBurst30Checks.Enabled;
         bool large=RuntimeLargeSummaryWorkInputChecks.Enabled;
@@ -532,6 +533,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         Need(opIds.Count==edits.Length*4&&JournalCount()==opIds.Count&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==edits.Length,"exact individual journal receipts and restore required");
         ReportInputs();
         RuntimeLargeSummaryWorkInputChecks.ReportDiagnostics();
+        Need(RuntimeLargeSummaryWorkInputChecks.SharedDisplayVerified(),"one canonical single-work display consumed twice without remapping");
         if(ordinaryPercent)Console.WriteLine($"SUMMARY_WORK_PERCENT_PARENT phase=restored exact={ExactPercentParent()} materials={openingParentTotals.Materials} canonical_smr={openingParentTotals.Smr} percent=7.5");
         double maxEnter=times.Max(t=>t.Enter),maxNext=times.Skip(1).Max(t=>t.Next);
         double warmEnter=times.Skip(1).Max(t=>t.Enter);bool immediate=times.All(t=>t.RowPaint);
@@ -584,7 +586,7 @@ internal static class RuntimeSummaryWorkBurstChecks
             void End(object? _,DataGridCellEditEndingEventArgs args)
             {if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,col)&&args.EditAction==DataGridEditAction.Commit){commits++;canceled|=args.Cancel;}}
             grid.CellEditEnding+=End;var enterClock=Stopwatch.StartNew();
-            try{using(probe?.Phase("enter_route"))ScopedEnterHarness.Enter(grid);}finally{grid.CellEditEnding-=End;}
+            try{using(probe?.Phase("enter_route"))ScopedEnterHarness.Enter(grid,probe is null?null:probe.RecordPhase);}finally{grid.CellEditEnding-=End;}
             var elapsed=enterClock.Elapsed.TotalMilliseconds;nextClock.Restart();
             bool instant;
             using(probe?.Phase("immediate_oracle"))

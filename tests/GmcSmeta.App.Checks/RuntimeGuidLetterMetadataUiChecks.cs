@@ -32,12 +32,15 @@ internal static class RuntimeGuidLetterMetadataUiChecks
     }
     private static string Env(string name)=>Environment.GetEnvironmentVariable(name)
         ??throw new InvalidOperationException("Missing "+name);
-    private static string ExactConnection()
+    private static string ExactConnection(bool review,out string deployment,out Guid epoch)
     {
-        Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES" && Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId &&
-            Env("GMC_COST_DEPLOYMENT")==Deployment && Guid.Parse(Env("GMC_COST_EPOCH"))==Epoch,"exact installed disposable fixture required");
+        string database=review?RuntimeGuidLetterOpenReadOnlyChecks.ReviewDatabase:Database;
+        Guid databaseId=review?RuntimeGuidLetterOpenReadOnlyChecks.ReviewDatabaseId:DatabaseId;
+        deployment=Env("GMC_COST_DEPLOYMENT");epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
+        Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES" && Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==databaseId &&
+            (review?Guid.TryParseExact(deployment,"N",out _)&&epoch!=Guid.Empty:deployment==Deployment&&epoch==Epoch),"exact installed disposable fixture required");
         string cs=Env("GMC_SMETA_SQL_CONNECTION");
-        var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+        var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
         using var conn=new SqlConnection(target.ConnectionString);conn.Open();target.RequireIdentity(conn);
         return cs;
     }
@@ -126,9 +129,12 @@ internal static class RuntimeGuidLetterMetadataUiChecks
         bool open=false,closed=false;
         try
         {
-            string cs=ExactConnection();
+            bool review=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentReview;
+            int startRevision=review?1:StartRevision,startOperations=review?0:StartOperations;
+            string cs=ExactConnection(review,out var deployment,out var epoch);
+            if(review)RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
             using var lease=AwaitResult(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
-                cs,Deployment,Epoch,default,SqlRuntimeSecurity.GuidContractVersion),"actual gen2 runtime startup");
+                cs,deployment,epoch,default,SqlRuntimeSecurity.GuidContractVersion),"actual gen2 runtime startup");
             Need(SqlRuntimeAdmission.GuidReaderReady &&
                 lease.Objects.Any(o=>o.Id==Owner&&!o.Archived) &&
                 lease.Documents.Any(d=>d.Id==Document&&d.ObjectId==Owner&&d.Kind=="main"&&!d.IsStage&&!d.StageRest),
@@ -146,10 +152,14 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             var basis=ReadCard(lease.Cursor);
             var seed=basis.Document();string original=basis.Raw;
             var known=JournalIds(cs,lease.Nonce);
-            Need(basis.Key.Revision==StartRevision&&basis.History.Count==StartRevision&&known.Count==StartOperations&&
+            Need(basis.Key.Revision==startRevision&&basis.History.Count==startRevision&&known.Count==startOperations&&
                 seed.Files.Select(f=>f.Id).SequenceEqual(Files)&&seed.Files[0].Title=="  A  "&&
                 seed.Files[0].Included&&!seed.Files[1].Included&&seed.Files[2].Included,
-                "requires the exact restored revision17/history17 native-check fixture; do not replay");
+                "requires the exact reviewed native fixture starting image; do not replay");
+            if(review)Need(seed.Number=="S01-GUID-OPEN-25122026"&&seed.Subject=="S01 synthetic open only"&&seed.Sent is null&&seed.Releases.Count==0&&
+                seed.Files.Select(f=>f.Sha256).SequenceEqual(RuntimeGuidLetterOpenReadOnlyChecks.ExpectedHashes)&&
+                seed.Files.Select(f=>f.Title).SequenceEqual(["  A  ","B","C"])&&seed.Files.Select(f=>f.Pages).SequenceEqual([1,2,3])&&
+                seed.Files.All(LettersArchive.IsCanonicalOpenAttachment),"review requires the pristine existing-only synthetic archive");
             open=true;
             window=LetterEditorWindow.EditScopedDraft(basis,LettersPdf.SnapshotBodyText(seed.Body),cs,new OrderedWriteGate(),
                 ()=>open&&!closed&&SqlRuntimeAdmission.GuidReaderReady);
@@ -168,14 +178,15 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             var up=ButtonNamed("FileUpButton");var down=ButtonNamed("FileDownButton");
             var undo=actions.Children.OfType<Button>().Single(b=>Equals(b.Content,"Отменить сохранение"));
             var redo=actions.Children.OfType<Button>().Single(b=>Equals(b.Content,"Повторить сохранение"));
-            Need(ButtonNamed("FileAddButton").Visibility==Visibility.Collapsed&&ButtonNamed("FileOpenButton").Visibility==Visibility.Collapsed,
-                "storage command unexpectedly enabled");
+            Need(ButtonNamed("FileAddButton").Visibility==Visibility.Collapsed&&
+                (review||ButtonNamed("FileOpenButton").Visibility==Visibility.Collapsed),"storage command unexpectedly enabled");
             bool Idle()=>!closed&&tabs.IsEnabled&&actions.IsEnabled;
             void Select(Guid id)
             {
                 Need(Idle(),"editor not ready for next independent command");
                 grid.SelectedItem=grid.Items.OfType<LetterAttachment>().Single(f=>f.Id==id);
                 Need(grid.SelectedItem is LetterAttachment chosen&&chosen.Id==id,"selected native file GUID mismatch");
+                if(review)grid.UpdateLayout();
             }
             void VisibleExact(SqlServerLetters.DraftBasis current)
             {
@@ -187,7 +198,9 @@ internal static class RuntimeGuidLetterMetadataUiChecks
 
             // Real prompt with unchanged padded title: not even a root
             // history append or journal operation may occur.
-            Select(Files[0]);RenameDialog(editor,rename,"  A  ",null);
+            Select(Files[0]);
+            if(review)Need(ButtonNamed("FileOpenButton").IsVisible&&ButtonNamed("FileOpenButton").IsEnabled,"actual existing A Open not offered before metadata edits");
+            RenameDialog(editor,rename,"  A  ",null);
             Program.PumpUntil(Idle,"unchanged rename finished");
             Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&!undo.IsEnabled&&!redo.IsEnabled,
                 "unchanged padded dialog performed a write");
@@ -244,15 +257,18 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 Console.WriteLine($"GUID_LETTER_METADATA_UI operation={label} native_rows={expectedFiles.Count} receipt=exact history={history}");
             }
 
-            foreach(var (label,file,edit,click) in new (string,Guid,Action<LetterDocument>,Action)[]
+            var gestures=new (string,Guid,Action<LetterDocument>,Action)[]
             {
                 ("rename",Files[0],d=>d.Files[0].Title="S01 UI renamed",()=>RenameDialog(editor,rename,"  A  "," S01 UI renamed ")),
                 ("include",Files[1],d=>d.Files[1].Included=!d.Files[1].Included,()=>Click(include)),
                 ("down",Files[0],d=>(d.Files[0],d.Files[1])=(d.Files[1],d.Files[0]),()=>Click(down)),
                 ("up",Files[2],d=>(d.Files[1],d.Files[2])=(d.Files[2],d.Files[1]),()=>Click(up))
-            })
+            };
+            string? reviewRenamedRaw=null;
+            foreach(var (label,file,edit,click) in gestures.Take(review?1:gestures.Length))
             {
                 string before=basis.Raw;var desired=basis.Document();edit(desired);string after=Json(desired);
+                if(review)reviewRenamedRaw=after;
                 Select(file);
                 ActionCheck(label,click,after,false);
                 ActionCheck(label+"_own_undo",()=>Click(undo),before,true);
@@ -260,12 +276,32 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 ActionCheck(label+"_restore",()=>Click(undo),before,true);
                 Need(basis.Raw==original,label+" did not restore exact initial payload");
             }
-            Need(operations==16&&basis.History.Count==StartRevision+operations&&basis.Raw==original,
+            Need(operations==(review?4:16)&&basis.History.Count==startRevision+operations&&basis.Raw==original,
                 "unexpected final native history sequence");
+            if(review)
+            {
+                Need(reviewRenamedRaw is not null,"missing exact synthetic rename history oracle");
+                void Unchanged(string phase)
+                {
+                    Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&
+                        Json(editor.DraftInput())==basis.Raw,"read-only restored review changed original metadata/journal: "+phase);
+                    RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
+                }
+                Unchanged("restored attachment ready");
+                RuntimeGuidLetterOpenReadOnlyChecks.VerifyRestoredReviewOpen(editor,basis,ReadCard,value=>open=value,Unchanged);
+                RuntimeGuidLetterHistoryUiChecks.VerifyRestoredReviewHistory(editor,cs,lease.Nonce,basis,original,reviewRenamedRaw!,value=>open=value);
+                Unchanged("actual restored History modal");open=true;
+                VisibleExact(basis);
+            }
             editor.Close();Program.PumpUntil(()=>closed,"normal unchanged editor close");
             Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor)),
                 "closing restored editor performed another write");
-            Console.WriteLine($"GUID_LETTER_METADATA_UI_RESULT operations={operations} exact_native=True restored=True routed_wpf_buttons=True physical_os_input=False");
+            if(review)
+            {
+                RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
+                Console.WriteLine("GUID_LETTER_ATTACHMENT_REVIEW_RESULT rename_undo_redo_restore=true operations=4 history=5 exact_native=true restored_open_hash_path=true history_versions=5 read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false");
+            }
+            else Console.WriteLine($"GUID_LETTER_METADATA_UI_RESULT operations={operations} exact_native=True restored=True routed_wpf_buttons=True physical_os_input=False");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

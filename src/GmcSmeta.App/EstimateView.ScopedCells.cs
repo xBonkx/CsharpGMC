@@ -118,6 +118,7 @@ public partial class EstimateView
         internal string Nonce { get; } = nonce;
         internal string Connection { get; } = connection;
         internal List<ScopedCellInput> Accepted { get; } = new();
+        internal PendingIndependentRootProof? PendingRootProof {get;set;}
         internal HashSet<long>? CompanyRows;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
@@ -1540,6 +1541,7 @@ public partial class EstimateView
             burst.CostTabReadOwner=null;
         }
         burst.Accepted.Add(accepted);
+        RetainAcceptedIndependentRoot(burst,accepted,_visibleEstimateMode);
         if(retainedPlan is not null && _acceptedCellTab is {} planOwner && ReferenceEquals(planOwner.Burst,burst))
         {
             planOwner.InputPrefix=retainedPlan;
@@ -2521,6 +2523,7 @@ public partial class EstimateView
     private static SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
         ScopedCells originals, string nonce, Guid session, string? groupKey = null, bool formulaCreationFromEstimateEditor = false)
     {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_prepare_scoped_numeric");
         if (inputs.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)
             throw new SqlWriteDependencyException("Недоступен точный атомарный пакет S-01.");
         var rows = inputs.Keys.Select(id => originals.Numbers[(id, field)]).ToArray();
@@ -2530,6 +2533,7 @@ public partial class EstimateView
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, session,
                 inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey),
                 requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
+        using var executorTiming=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_executor_prepare_number");
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 

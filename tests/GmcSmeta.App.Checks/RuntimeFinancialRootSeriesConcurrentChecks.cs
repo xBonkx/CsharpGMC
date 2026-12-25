@@ -31,6 +31,8 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             var document=int.Parse(Env("GMC_COST_DOCUMENT"),CultureInfo.InvariantCulture);
+            if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_ORDINARY")=="1")
+                return RunOrdinary(cs,target,deployment,epoch,document);
             var workMode=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WORK")=="1";
             var absenceMode=workMode||Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_ABSENT")=="1";
             if(workMode&&(builder.InitialCatalog!="GmcSmetaPilot_Test_Dot_WorkCompanyPeer_20261225"||
@@ -166,62 +168,11 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             }
 
             (SqlWriteExecutionResult A,SqlWriteExecutionResult B) Concurrent(Captured original,
-                SqlFinancialGraphCommand a,SqlFinancialGraphCommand b)
-            {
-                if(a.PrepareScope(a.Intent).ConflictsWith(b.PrepareScope(b.Intent)))
-                    throw new InvalidOperationException("Independent rows have overlapping logical write scope");
-                var ap=SqlWriteExecutor.Prepare(a.Intent,a);var bp=SqlWriteExecutor.Prepare(b.Intent,b);
-                using var holder=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
-                using var hold=holder.BeginTransaction(IsolationLevel.ReadCommitted);
-                SqlFinancialGraphCommand.RequireIndependentCompanyRow(holder,hold,original.Original.Identity,aId,
-                    retainedRootPlan:original.Roots.Operands[aId].ProcurementId);
-
-                Task<(SqlWriteExecutionResult Result,double Ms)> Dispatch(SqlWritePreparedCommand prepared)=>Task.Run(()=>
-                {
-                    var clock=Stopwatch.StartNew();
-                    return (SqlWriteExecutor.ExecutePrepared(cs,prepared),clock.Elapsed.TotalMilliseconds);
-                });
-                var at=Dispatch(ap);
-                Task<(SqlWriteExecutionResult Result,double Ms)>? bt=null;
-                bool blocked=false,bFinishedWhileHeld=false,aStillWaiting=false;
-                Exception? observationFailure=null;
-                try
-                {
-                    // Observe the real writer waiting for the actual native
-                    // row. No simulated adapter, sleeps in the writer, nor DML
-                    // to seed a lock. Bound the deliberate test hold.
-                    using var inspect=new SqlCommand("""
-                        SELECT COUNT(*) FROM sys.dm_exec_requests
-                        WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID();
-                        """,holder,hold){CommandTimeout=2};
-                    var clock=Stopwatch.StartNew();
-                    while(!at.IsCompleted && clock.Elapsed<TimeSpan.FromSeconds(5))
-                    {
-                        if(Convert.ToInt32(inspect.ExecuteScalar(),CultureInfo.InvariantCulture)>0)
-                        {blocked=true;break;}
-                        Thread.Sleep(20);
-                    }
-                    if(blocked)
-                    {
-                        bt=Dispatch(bp);
-                        bFinishedWhileHeld=bt.Wait(TimeSpan.FromSeconds(5)) &&
-                            SqlWriteReceipt.IsConfirmed(sessionB,b.Intent,bt.Result.Result);
-                        aStillWaiting=!at.IsCompleted;
-                    }
-                }
-                catch(Exception ex){observationFailure=ex;}
-                finally{hold.Rollback();}
-                if(!at.Wait(TimeSpan.FromSeconds(60)) || bt is not null && !bt.Wait(TimeSpan.FromSeconds(60)))
-                    throw new TimeoutException("Concurrent writer did not terminate after the read-only hold; no re-execution");
-                var ra=Confirm(a,at.Result.Result,sessionA,"held A");
-                if(bt is null)throw new InvalidOperationException($"Did not observe actual A lock wait; A operation {a.Intent.OperationId} confirmed; no concurrency PASS",observationFailure);
-                var rb=Confirm(b,bt.Result.Result,sessionB,"independent B");
-                if(observationFailure is not null)throw new InvalidOperationException("Two native operations confirmed, but concurrency observation failed",observationFailure);
-                if(!blocked || !bFinishedWhileHeld || !aStillWaiting)
-                    throw new InvalidOperationException("B did not commit while A was actually waiting; no concurrency PASS");
-                Console.WriteLine($"PASS actual two-client hold independent B committed while A blocked; scope={a.PrepareScope(a.Intent).Requests.Count}/{b.PrepareScope(b.Intent).Requests.Count} ms={at.Result.Ms:F1}/{bt.Result.Ms:F1}");
-                return (ra,rb);
-            }
+                SqlFinancialGraphCommand a,SqlFinancialGraphCommand b) =>
+                ConcurrentHeld(cs,lease.Nonce,SqlWriteExecutor.Prepare(a.Intent,a),SqlWriteExecutor.Prepare(b.Intent,b),
+                    (holder,hold)=>SqlFinancialGraphCommand.RequireIndependentCompanyRow(holder,hold,original.Original.Identity,aId,
+                        retainedRootPlan:original.Roots.Operands[aId].ProcurementId),
+                    r=>Confirm(a,r,sessionA,"held A"),r=>Confirm(b,r,sessionB,"independent B"));
 
             void MixedFeed(Captured displayed,SqlLinkedFinancialGraph.Snapshot expected,
                 IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> own,
@@ -424,4 +375,229 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             return 1;
         }
     }
+    // Actual typed ordinary KP writers, two independent application SQL sessions.
+    // This is not a two-window WPF acceptance test.
+    private static int RunOrdinary(string cs,SqlRuntimeInstallTarget target,string deployment,Guid epoch,int document)
+    {
+        const long aId=71128,bId=71130;
+        if(target.Database!="GmcSmetaPilot_Test_Dot_PosPairPeerOrdinary_20261226" ||
+            target.DatabaseGuid!=Guid.Parse("de8cfa22-4e96-4b95-b40e-91d4a16782b2") ||
+            deployment!="db5475cc36a9478e9d79c0937e4e42df" ||
+            epoch!=Guid.Parse("66b8a794-649a-4118-91a1-fcf7768ba767") || document!=30072 ||
+            Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")!="71128,71130")
+            throw new InvalidOperationException("Exact fresh ordinary peer fixture only");
+        using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
+        if(!lease.Documents.Any(d=>d.Id==document&&d.Kind=="kp"&&!d.IsStage&&!d.StageRest))
+            throw new InvalidOperationException("Exact ordinary standalone KP required");
+        var sa=Guid.NewGuid();var sb=Guid.NewGuid();
+        (SqlLinkedFinancialGraph.Snapshot Graph,IReadOnlyDictionary<(long,string),SqlScopedNumericCell> Numbers,
+            SqlWriteFeedCursor Cursor) Read()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
+            var graph=SqlLinkedFinancialGraph.Read(conn,tx,document);
+            (long ContractId,long PositionId)[] targets=[(document,aId),(document,bId)];
+            var cells=SqlScopedNumericCell.FromProjection(
+                SqlPurchasePriceOriginal.ReadCurrentSchema32(conn,tx,targets,SqlPositionNumericField.Quantity,requireInEstimate:true)
+                    .Concat(SqlPurchasePriceOriginal.ReadCurrentSchema32(conn,tx,targets,SqlPositionNumericField.SalePrice,requireInEstimate:true)).ToArray(),default)
+                .ToDictionary(c=>(c.PositionId,SqlPositionNumericPolicy.Column(c.Field)));
+            if(cursor.ProtocolEpoch!=epoch || graph.HasOtherContract || cells.Count!=4 ||
+                cells.Values.Any(c=>c.ContractId!=document || c.Identity.ProtocolEpoch!=epoch ||
+                    c.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
+                    c.FormulaEvidence.Value is not null || c.Value.Value is not double) ||
+                cells.Values.Any(c=>!graph.Cells.TryGetValue(new(SqlWriteEntity.Position,c.PositionId,SqlPositionNumericPolicy.Column(c.Field)),out var native)
+                    || !native.Equals(c.Value)))
+                throw new InvalidOperationException("Exact ordinary native selected originals missing");
+            tx.Commit();return (graph,cells,cursor);
+        }
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce))
+        using(var preflight=new SqlCommand("""
+            SELECT CASE WHEN
+                (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)=0
+                AND EXISTS(SELECT 1 FROM dbo.contracts WHERE id=30072 AND company_id IS NULL AND locked=0
+                    AND stage_of IS NULL AND kind=N'kp')
+                AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                     WHERE s.contract_id=30072)=47
+                AND (SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                     WHERE s.contract_id=30072 AND p.id IN (71128,71130) AND p.parent_id IS NULL
+                     AND p.stage_src IS NULL AND p.out_of_kp=0 AND p.purchase_price=3 AND p.work_price=2
+                     AND p.area_manual IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
+                     AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id))=2
+                THEN 1 ELSE 0 END;
+            """,conn))
+            if(Convert.ToInt32(preflight.ExecuteScalar())!=1)
+                throw new InvalidOperationException("Ordinary peer fixture is not fresh/exact; no replay");
+        var original=Read();
+        if(!original.Numbers[(aId,"qty")].Value.MatchesNative(1d) ||
+            !original.Numbers[(aId,"price")].Value.MatchesNative(1183d) ||
+            !original.Numbers[(bId,"qty")].Value.MatchesNative(2d) ||
+            !original.Numbers[(bId,"price")].Value.MatchesNative(1d))
+            throw new InvalidOperationException("Wrong initial literal values");
+
+        SqlPurchasePriceKeyCommand Make(long id,string field,string input,Guid session)
+        {
+            // Same factory and parameters as PrepareScopedNumeric -> CreateDirectScopedRootNumber.
+            var command=SqlPurchasePriceKeyCommand.CreateOwnedLogical(lease.Nonce,original.Numbers[(id,field)],
+                Guid.NewGuid(),session,input,requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+            if(!command.IsOrdinaryInputLiteral || command.OrdinarySaleLiteral() is null || command.Intent.Changes.Count!=2 ||
+                !command.PositionIds.SequenceEqual([id]) ||
+                !command.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,field)
+                    && c.Expected.Equals(original.Numbers[(id,field)].Value)
+                    && c.Desired.MatchesNative(double.Parse(input,CultureInfo.InvariantCulture))) ||
+                command.Intent.Changes.Count(c=>c.Expected.Value is null && c.Desired.Value is null)!=1)
+                throw new InvalidOperationException("Ordinary KP editor did not prepare the exact typed literal/formula-key writer");
+            return command;
+        }
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand command,SqlWriteExecutionResult result,string step)
+        {
+            if(result.State==SqlWriteExecutionState.Unconfirmed)
+            {
+                result=SqlWriteExecutor.ReconcileOwnedSchema32(cs,lease.Nonce,command.Intent);
+                Console.WriteLine($"RECONCILE {step}: {result.State}, no replay");
+            }
+            if(!SqlWriteReceipt.IsConfirmed(command.Intent.ClientSessionId,command.Intent,result))
+                throw new InvalidOperationException($"{step}: {result.State}/{result.ErrorType}/{result.SqlErrorNumber}; no replay or inverse");
+            _=command.AdvanceOwnedLogical(command.Intent.ClientSessionId,result);
+            return result;
+        }
+        SqlWriteExecutionResult Execute(SqlPurchasePriceKeyCommand command,string step)=>
+            Confirm(command,SqlWriteExecutor.ExecutePrepared(cs,SqlWriteExecutor.Prepare(command.Intent,command)),step);
+        static SqlLinkedFinancialGraph.Snapshot Project(SqlLinkedFinancialGraph.Snapshot prior,SqlPurchasePriceKeyCommand write) =>
+            prior.ProjectCell(write.Intent.Changes.Single(c=>c.Target.Field==SqlPositionNumericPolicy.Column(write.Field)));
+        void Same(SqlLinkedFinancialGraph.Snapshot expected,string step,
+            params (SqlPurchasePriceKeyCommand Command,SqlWriteExecutionResult Result)[] terminal)
+        {
+            var actual=Read();
+            if(!SqlLinkedFinancialGraph.Same(expected,actual.Graph) ||
+                terminal.Any(t=>!t.Command.MatchesOwnedReadback(t.Result.Receipt!,actual.Numbers)))
+                throw new InvalidOperationException(step+": exact complete native graph or selected receipts differ");
+        }
+        static void Denied(Action operation,string description)
+        {
+            try{operation();}catch(InvalidOperationException){return;}
+            throw new InvalidOperationException(description+" unexpectedly accepted");
+        }
+
+        var a=Make(aId,"qty","2",sa);var b=Make(bId,"price","4",sb);
+        var stale=Make(aId,"qty","3",sb);
+        if(!a.PrepareScope(a.Intent).ConflictsWith(stale.PrepareScope(stale.Intent)))
+            throw new InvalidOperationException("Stale same-target write must share the exact field scope");
+        var both=ConcurrentHeld(cs,lease.Nonce,SqlWriteExecutor.Prepare(a.Intent,a),SqlWriteExecutor.Prepare(b.Intent,b),
+            (holder,hold)=>
+            {
+                using var row=new SqlCommand("""
+                    SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK)
+                    JOIN dbo.systems s ON s.id=p.system_id
+                    WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL;
+                    """,holder,hold){CommandTimeout=5};
+                row.Parameters.Add("@id",SqlDbType.BigInt).Value=aId;
+                row.Parameters.Add("@doc",SqlDbType.BigInt).Value=document;
+                if(Convert.ToInt64(row.ExecuteScalar())!=aId)throw new InvalidOperationException("Cannot hold exact physical A root");
+            },r=>Confirm(a,r,"ordinary held A"),r=>Confirm(b,r,"ordinary independent B"));
+        var combined=Project(Project(original.Graph,a),b);
+        Same(combined,"Both independent ordinary KP values", (a,both.A),(b,both.B));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var page=SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,original.Cursor);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default,original.Cursor);
+            if(page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(original.Cursor) ||
+                cursor.Version!=page.Cursor.Version || !cursor.IsCompletedContinuationOf(page.Cursor) ||
+                page.Notifications.Count!=2 || page.Notifications.Any(n=>!page.ContainsNotificationAfter(original.Cursor,n)) ||
+                !new[]{both.A.Receipt!,both.B.Receipt!}.All(r=>page.Notifications.Any(n=>n.OperationId==r.OperationId &&
+                    n.ClientSessionId==r.ClientSessionId && n.RequestFingerprint==r.RequestFingerprint)))
+                throw new InvalidOperationException("Actual mixed own/peer journal did not retain both exact receipts");
+            tx.Commit();
+        }
+        var refused=SqlWriteExecutor.ExecutePrepared(cs,SqlWriteExecutor.Prepare(stale.Intent,stale));
+        bool uncertain=refused.State==SqlWriteExecutionState.Unconfirmed;
+        if(uncertain)refused=SqlWriteExecutor.ReconcileOwnedSchema32(cs,lease.Nonce,stale.Intent);
+        if(!SqlWriteReceipt.IsConfirmedNonApplication(sb,stale.Intent,refused,journalOnly:uncertain))
+            throw new InvalidOperationException($"Stale ordinary A not definitively refused: {refused.State}; no replay");
+        Same(combined,"Stale overlap refused",(a,both.A),(b,both.B));
+        Denied(()=>{_=a.CreateInverse(sb,both.A,Guid.NewGuid());},"Foreign own Undo");
+        Denied(()=>{_=a.CreateInverse(sa,new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid());},"Unknown own Undo");
+        // Discard the ACK and recover only its exact durable fingerprint, never replay the mutation.
+        var recovered=Confirm(a,SqlWriteExecutor.ReconcileOwnedSchema32(cs,lease.Nonce,a.Intent),"ordinary lost ACK recovery");
+        if(!recovered.Receipt!.Changes.SequenceEqual(both.A.Receipt!.Changes))
+            throw new InvalidOperationException("Recovered ordinary fingerprint changed native receipt");
+        var inverseA=a.CreateInverse(sa,recovered,Guid.NewGuid());
+        var undoneA=Execute(inverseA,"ordinary own A inverse");
+        Same(Project(original.Graph,b),"A own inverse preserved peer B",(inverseA,undoneA),(b,both.B));
+        var inverseB=b.CreateInverse(sb,both.B,Guid.NewGuid());
+        var undoneB=Execute(inverseB,"ordinary peer B own inverse");
+        Same(original.Graph,"Both owners exact native restore",(inverseA,undoneA),(inverseB,undoneB));
+        var missing=Make(aId,"qty","5",sa);
+        var fence=SqlWriteExecutor.ReconcileOwnedSchema32(cs,lease.Nonce,missing.Intent);
+        if(fence.State!=SqlWriteExecutionState.ConfirmedFenced ||
+            !SqlWriteReceipt.IsConfirmedNonApplication(sa,missing.Intent,fence,journalOnly:true))
+            throw new InvalidOperationException($"Never-submitted ordinary intent not fenced: {fence.State}; no replay");
+        Same(original.Graph,"Unknown never-submitted fingerprint fenced without DML",(inverseA,undoneA),(inverseB,undoneB));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce))
+        using(var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE outcome=1",conn))
+            if(Convert.ToInt64(count.ExecuteScalar())!=4)throw new InvalidOperationException("Exactly four applied native own receipts required");
+        Console.WriteLine("PASS ORDINARY two independent application SQL sessions: native qty/price held, four actual own receipts, stale overlap, peer retained, unknown recovered/fenced without replay; exact graph restored (not two WPF clients)");
+        return 0;
+    }
+
+    private static (SqlWriteExecutionResult A,SqlWriteExecutionResult B) ConcurrentHeld(
+        string cs,string nonce,SqlWritePreparedCommand ap,SqlWritePreparedCommand bp,
+        Action<SqlConnection,SqlTransaction> holdFirst,
+        Func<SqlWriteExecutionResult,SqlWriteExecutionResult> confirmA,
+        Func<SqlWriteExecutionResult,SqlWriteExecutionResult> confirmB)
+    {
+        if(ap.Intent.ClientSessionId==bp.Intent.ClientSessionId || ap.DomainScope.ConflictsWith(bp.DomainScope))
+            throw new InvalidOperationException("Independent rows must have distinct sessions and nonoverlapping logical write scopes");
+        using var holder=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var hold=holder.BeginTransaction(IsolationLevel.ReadCommitted);
+        holdFirst(holder,hold);
+
+        Task<(SqlWriteExecutionResult Result,double Ms)> Dispatch(SqlWritePreparedCommand prepared)=>Task.Run(()=>
+        {
+            var clock=Stopwatch.StartNew();
+            return (SqlWriteExecutor.ExecutePrepared(cs,prepared),clock.Elapsed.TotalMilliseconds);
+        });
+        var at=Dispatch(ap);
+        Task<(SqlWriteExecutionResult Result,double Ms)>? bt=null;
+        bool blocked=false,bFinishedWhileHeld=false,aStillWaiting=false;
+        Exception? observationFailure=null;
+        try
+        {
+            // Observe the real writer waiting for the actual native
+            // row. No simulated adapter, sleeps in the writer, nor DML
+            // to seed a lock. Bound the deliberate test hold.
+            using var inspect=new SqlCommand("""
+                SELECT COUNT(*) FROM sys.dm_exec_requests
+                WHERE blocking_session_id=@@SPID AND session_id<>@@SPID AND database_id=DB_ID();
+                """,holder,hold){CommandTimeout=2};
+            var clock=Stopwatch.StartNew();
+            while(!at.IsCompleted && clock.Elapsed<TimeSpan.FromSeconds(5))
+            {
+                if(Convert.ToInt32(inspect.ExecuteScalar(),CultureInfo.InvariantCulture)>0)
+                {blocked=true;break;}
+                Thread.Sleep(20);
+            }
+            if(blocked)
+            {
+                bt=Dispatch(bp);
+                bFinishedWhileHeld=bt.Wait(TimeSpan.FromSeconds(5)) &&
+                    SqlWriteReceipt.IsConfirmed(bp.Intent.ClientSessionId,bp.Intent,bt.Result.Result);
+                aStillWaiting=!at.IsCompleted;
+            }
+        }
+        catch(Exception ex){observationFailure=ex;}
+        finally{hold.Rollback();}
+        if(!at.Wait(TimeSpan.FromSeconds(60)) || bt is not null && !bt.Wait(TimeSpan.FromSeconds(60)))
+            throw new TimeoutException("Concurrent writer did not terminate after the read-only hold; no re-execution");
+        var ra=confirmA(at.Result.Result);
+        if(bt is null)throw new InvalidOperationException($"Did not observe actual A lock wait; A operation {ap.Intent.OperationId} confirmed; no concurrency PASS",observationFailure);
+        var rb=confirmB(bt.Result.Result);
+        if(observationFailure is not null)throw new InvalidOperationException("Two native operations confirmed, but concurrency observation failed",observationFailure);
+        if(!blocked || !bFinishedWhileHeld || !aStillWaiting)
+            throw new InvalidOperationException("B did not commit while A was actually waiting; no concurrency PASS");
+        Console.WriteLine($"PASS actual two-client hold independent B committed while A blocked; scope={ap.DomainScope.Requests.Count}/{bp.DomainScope.Requests.Count} ms={at.Result.Ms:F1}/{bt.Result.Ms:F1}");
+        return (ra,rb);
+    }
+
 }

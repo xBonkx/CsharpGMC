@@ -48,8 +48,8 @@ internal static class RuntimeGuidLetterMetadataChecks
             // IDs as an installer prerequisite; never change its schema or
             // bypass an installed runtime guard. Verify in the SAME tx.
             Need(!open||!header,"one reviewed fixture only");
-            string database=header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabase:open?RuntimeGuidLetterOpenReadOnlyChecks.Database:Database;
-            Guid databaseId=header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabaseId:open?RuntimeGuidLetterOpenReadOnlyChecks.DatabaseId:DatabaseId;
+            string database=header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabase:open?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabase:Database;
+            Guid databaseId=header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabaseId:open?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabaseId:DatabaseId;
             string cs=ExactConnection(database,databaseId);
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
             using var conn=new SqlConnection(target.ConnectionString);conn.Open();

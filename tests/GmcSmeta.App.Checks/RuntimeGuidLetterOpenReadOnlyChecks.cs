@@ -22,6 +22,12 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
     internal const string Database="GmcSmetaPilot_Test_Dot_LetterGuidOpen_20261225";
     internal static readonly Guid DatabaseId=Guid.Parse("bbf24f09-929d-4b69-9d43-c8cc0386e933");
     private const string ArchiveRoot=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidOpen-archive";
+    internal const string ReviewDatabase="GmcSmetaPilot_Test_Dot_LetterGuidAttachmentReview_20261226";
+    internal static readonly Guid ReviewDatabaseId=Guid.Parse("767aae8a-c736-430c-ad96-31bf9ef0fad0");
+    private const string ReviewArchiveRoot=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidAttachmentReview-archive";
+    internal static bool AttachmentReview=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_ATTACHMENT_REVIEW")=="1";
+    internal static string SelectedSeedDatabase=>AttachmentReview?ReviewDatabase:Database;
+    internal static Guid SelectedSeedDatabaseId=>AttachmentReview?ReviewDatabaseId:DatabaseId;
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -123,40 +129,11 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
                 return file;
             }
 
-            // Real card and exact selected WPF row, shared validated hash,
-            // then a second actual native card while keeping the same lease.
-            // Stop before Process.Start, since no success shell seam exists.
             var selectedA=Select(Files[0],true);
-            var original=LetterEditorWindow.ConfirmScopedOpenFile(basis,basis,selectedA);
-            using(var verified=LettersArchive.OpenExistingVerifiedAttachment(root,original))
-            {
-                var fresh=ReadCard(basis.Cursor);
-                var exact=LetterEditorWindow.ConfirmScopedOpenFile(basis,fresh,selectedA);
-                Need(verified.RequireCurrent(root,exact)==aPath&&ReferenceEquals(grid.SelectedItem,selectedA)&&open.IsEnabled,
-                    "actual current native file/selected WPF row/held verified path mismatch");
-                // No bytes are ever written. A competing write handle must
-                // be refused for this reviewed synthetic fixture only.
-                Refuse<IOException>(()=>{using var denied=File.Open(aPath,FileMode.Open,FileAccess.Write,FileShare.ReadWrite);},
-                    "the live verified attachment lease allowed a competing write handle");
-                var stale=new LetterAttachment{Id=selectedA.Id,Title=selectedA.Title,Kind=selectedA.Kind,Path=selectedA.Path,
-                    Pages=selectedA.Pages,Sha256=ExpectedHashes[1],Included=selectedA.Included};
-                Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,fresh,stale),
-                    "stale selected native attachment digest was accepted");
-            }
-            Need(File.ReadAllBytes(aPath).SequenceEqual(ABytes),"valid read lease changed original bytes");
+            VerifyHeldOpen(grid,open,basis,selectedA,root,aPath,ReadCard);
             Unchanged("valid native card + accepted read seam, no shell");
             Console.WriteLine("GUID_LETTER_OPEN_VALID actual_card=true actual_selection=true held_hash_lease=true stale_file_snapshot_refused=true external_shell_launched=false");
-
-            // Actual button invocation while its parent owner has retired,
-            // before a new selection can update the stale displayed button.
-            // The route must stop before any file or shell dispatch.
-            long beforeAttempt=Attempt(editor);routeCurrent=false;
-            Need(open.IsEnabled,"expected stale displayed Open button");
-            open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Program.PumpUntil(()=>!Busy(editor),"retired parent owner read-only click");
-            Need(Attempt(editor)==beforeAttempt+1,"actual stale-owner Open handler did not run exactly once");
-            Unchanged("retired owner click");routeCurrent=true;
-            Console.WriteLine("GUID_LETTER_OPEN_STALE_OWNER routed_click=true refused=true journal_delta=0");
+            VerifyRetiredOwner(editor,open,value=>routeCurrent=value,Unchanged);
 
             // Existing canonical B is deliberately known to have the wrong
             // bytes; the actual routed Open must show the exact hash rejection.
@@ -210,6 +187,75 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
                 if(!Busy(editor))editor.Close();
             }
         }
+    }
+
+    // Shared actual selected native card/path/hash lease, stopping before
+    // shell dispatch. Both fixtures use the same validated synthetic bytes.
+    private static void VerifyHeldOpen(DataGrid grid,Button open,SqlServerLetters.DraftBasis basis,LetterAttachment selectedA,
+        string root,string aPath,Func<SqlWriteFeedCursor,SqlServerLetters.DraftBasis> readCard)
+    {
+        var original=LetterEditorWindow.ConfirmScopedOpenFile(basis,basis,selectedA);
+        using(var verified=LettersArchive.OpenExistingVerifiedAttachment(root,original))
+        {
+            var fresh=readCard(basis.Cursor);
+            var exact=LetterEditorWindow.ConfirmScopedOpenFile(basis,fresh,selectedA);
+            Need(verified.RequireCurrent(root,exact)==aPath&&ReferenceEquals(grid.SelectedItem,selectedA)&&open.IsEnabled,
+                "actual current native file/selected WPF row/held verified path mismatch");
+            // No bytes are written; competing write handle must be refused.
+            Refuse<IOException>(()=>{using var denied=File.Open(aPath,FileMode.Open,FileAccess.Write,FileShare.ReadWrite);},
+                "the live verified attachment lease allowed a competing write handle");
+            var stale=new LetterAttachment{Id=selectedA.Id,Title=selectedA.Title,Kind=selectedA.Kind,Path=selectedA.Path,
+                Pages=selectedA.Pages,Sha256=ExpectedHashes[1],Included=selectedA.Included};
+            Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,fresh,stale),
+                "stale selected native attachment digest was accepted");
+        }
+        Need(File.ReadAllBytes(aPath).SequenceEqual(ABytes),"valid read lease changed original bytes");
+    }
+
+    private static void VerifyRetiredOwner(LetterEditorWindow editor,Button open,Action<bool> routeCurrent,Action<string> unchanged)
+    {
+        // Actual stale enabled button must stop before any file/shell dispatch.
+        long beforeAttempt=Attempt(editor);routeCurrent(false);
+        Need(open.IsEnabled,"expected stale displayed Open button");
+        open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Program.PumpUntil(()=>!Busy(editor),"retired parent owner read-only click");
+        Need(Attempt(editor)==beforeAttempt+1,"actual stale-owner Open handler did not run exactly once");
+        unchanged("retired owner click");routeCurrent(true);
+        Console.WriteLine("GUID_LETTER_OPEN_STALE_OWNER routed_click=true refused=true journal_delta=0");
+    }
+
+    // Only the separately pinned review copy and newly created private QA
+    // root. No production path, no directory creation or external launch.
+    internal static string RequireReviewArchive()
+    {
+        Need(AttachmentReview&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==ReviewDatabaseId&&
+            Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT")==ReviewArchiveRoot,"exact attachment review fixture required");
+        string root=LettersArchive.RequireExistingOpenRoot(ReviewArchiveRoot);
+        Need(root==ReviewArchiveRoot&&LettersWindow.ExistingArchiveRoot()==root&&!Directory.Exists(Path.Combine(root,"exports")),
+            "exact canonical review archive required");
+        string PathFor(Guid id)=>Path.Combine(root,"files",id.ToString("N")+".pdf");
+        var a=PathFor(Files[0]);var b=PathFor(Files[1]);
+        Need(GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,a)==a&&
+            GmcSmeta.Core.Demo.DemoMode.RequireUnredirectedProfilePath(root,b)==b&&
+            Hash(ABytes)==ExpectedHashes[0]&&Hash(BChangedBytes)!=ExpectedHashes[1]&&
+            File.ReadAllBytes(a).SequenceEqual(ABytes)&&File.ReadAllBytes(b).SequenceEqual(BChangedBytes)&&!File.Exists(PathFor(Files[2])),
+            "review synthetic A/B/C archive changed");
+        return root;
+    }
+    internal static void VerifyRestoredReviewOpen(LetterEditorWindow editor,SqlServerLetters.DraftBasis basis,
+        Func<SqlWriteFeedCursor,SqlServerLetters.DraftBasis> readCard,Action<bool> ownerCurrent,Action<string> unchanged)
+    {
+        var root=RequireReviewArchive();var grid=(DataGrid)editor.FindName("FilesGrid");var open=(Button)editor.FindName("FileOpenButton");
+        var selected=grid.Items.OfType<LetterAttachment>().Single(f=>f.Id==Files[0]);
+        grid.SelectedItem=selected;grid.UpdateLayout();
+        Need(basis.Key.LetterId==LetterId&&basis.Key.Revision==5&&basis.History.Count==5&&
+            selected.Title=="  A  "&&selected.Sha256==ExpectedHashes[0]&&ReferenceEquals(grid.SelectedItem,selected)&&open.IsVisible&&open.IsEnabled,
+            "actual restored native A selection/Open capability missing");
+        VerifyHeldOpen(grid,open,basis,selected,root,Path.Combine(root,"files",Files[0].ToString("N")+".pdf"),readCard);
+        unchanged("restored valid native Open seam, no shell");
+        VerifyRetiredOwner(editor,open,ownerCurrent,unchanged);
+        RequireReviewArchive();
+        Console.WriteLine("GUID_LETTER_ATTACHMENT_REVIEW_OPEN restored_title=true exact_card=true held_hash_path=true stale_owner_routed_refused=true external_shell_launched=false journal_delta=0");
     }
 
     private static IEnumerable<T> Visuals<T>(DependencyObject root) where T:DependencyObject

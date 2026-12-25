@@ -1398,3 +1398,9 @@
 - 09.7.4 exact reverse cold Summary retained note token/return Materials before ACK, own4 restore. - [A1700](S1_ACCEPT_A1000.md#s01-accept-a1700)
 - 11.4.3 exact ordinary percent-mode work6/24 and canonical client totals untouched. - [A1701](S1_ACCEPT_A1000.md#s01-accept-a1701)
 - 07.3 exact Subject/manual Date/Body own12/history13. - [A1703](S1_ACCEPT_A1000.md#s01-accept-a1703)
+
+- 01.3/01.4 common immutable independent pending root prefix. - [A1705](S1_ACCEPT_A1000.md#s01-accept-a1705)
+- 01.3/11.3.3 common single Summary work row display. - [A1706](S1_ACCEPT_A1000.md#s01-accept-a1706)
+- 01.6 ordinary independent peer and lost ACK. - [A1707](S1_ACCEPT_A1000.md#s01-accept-a1707)
+- 11.4.3/11.5.2 actual systems SMR transfer. - [A1708](S1_ACCEPT_A1000.md#s01-accept-a1708)
+- 07.5 bound attachment rename/restore then Open and History. - [A1709](S1_ACCEPT_A1000.md#s01-accept-a1709)

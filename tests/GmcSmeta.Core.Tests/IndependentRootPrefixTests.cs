@@ -1,0 +1,72 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using GmcSmeta.Core.Db;
+using Input=GmcSmeta.Core.Db.SqlEstimateIdentityCommand.IndependentRootInput;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class IndependentRootPrefixTests
+{
+    [Fact]
+    public void LiteralPrefixRetainsOnlyExactImmutableSourceAndDistinctScopeEvidence()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var owner=new SqlSectionIdentity(12,13,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
+        SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,14,null,null,false,V("A"),V("m"),V(null),V(8d),V(null),V("{}"),V("{}"));
+        var source=new SqlEstimateIdentityOriginal(nonce,owner,Enumerable.Range(1,32).Select(i=>Row(i))){EstimateCells=true};
+        var foreignSource=new SqlEstimateIdentityOriginal(nonce,owner,source.Rows.Values){EstimateCells=true};
+        SqlScopedNumericCell Native(long id,SqlPositionNumericField field=SqlPositionNumericField.Quantity)
+        {
+            var native=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+            void Set(string key,object? value)=>typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(native,value);
+            Set(nameof(native.Schema32Fixture),true);Set(nameof(native.ProtocolEpoch),epoch);Set(nameof(native.ContractId),12L);
+            Set(nameof(native.ObjectId),13L);Set(nameof(native.SystemId),14L);Set(nameof(native.PositionId),id);
+            Set(nameof(native.Name),V("A"));Set(nameof(native.Unit),V("m"));Set(nameof(native.CatalogId),V(null));
+            Set(nameof(native.Field),"note");Set(nameof(native.Form),V(""));Set(nameof(native.OriginalNote),V("old"));
+            return new(native,field,V(8d),V(null));
+        }
+        SqlWritePreparedCommand Prepare(SqlScopedNumericCell cell,Guid? actor=null,Guid? operation=null,string text="9")
+        {
+            var writer=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation??Guid.NewGuid(),actor??session,text,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+            return SqlWriteExecutor.Prepare(writer.Intent,writer);
+        }
+        Input Capture(SqlScopedNumericCell cell,SqlWritePreparedCommand command,SqlEstimateIdentityOriginal? tree=null)=>
+            Assert.IsType<Input>(Input.Capture(tree??source,command,cell.PositionId,cell));
+        var prefix=Input.Prefix.Empty;
+        var all=new List<Input>();
+        for(int i=1;i<=30;i++)
+        {
+            var cell=Native(i,i%2==0?SqlPositionNumericField.SalePrice:SqlPositionNumericField.Quantity);
+            var command=Prepare(cell);var input=Capture(cell,command);
+            Assert.True(input.MatchesPendingLiteral(source,command,i,cell));
+            Assert.False(input.MatchesPendingLiteral(source,command,i,Native(i,cell.Field))); // equal values are not same original
+            Assert.False(input.MatchesPendingLiteral(foreignSource,command,i,cell));
+            Assert.False(input.MatchesPendingLiteral(source,Prepare(cell),i,cell));
+            Assert.False(input.MatchesPendingLiteral(source,command,i+1,cell));
+            var prior=prefix;all.Add(input);prefix=Assert.IsType<Input.Prefix>(prefix.Append(input));
+            Assert.Equal(i-1,prior.Inputs.Count);Assert.Equal(all,prefix.Inputs);
+            Assert.True(Input.FormsIndependentSeries(prefix.Inputs));
+            Assert.Null(prefix.Append(input)); // even exact repeated command/root is not independent
+            Assert.False(input.Confirmed(new(SqlWriteExecutionState.Unconfirmed),session));
+        }
+        var next=Native(31);var nextCommand=Prepare(next);var tail=Capture(next,nextCommand);
+        Assert.Null(prefix.Append(Capture(next,Prepare(next,Guid.NewGuid()))));
+        Assert.Null(prefix.Append(Capture(next,Prepare(next,operation:all[0].Command.Intent.OperationId))));
+        Assert.Null(prefix.Append(Capture(next,nextCommand,foreignSource)));
+        var conflict=all[0].Command.DomainScope.Requests.First(r=>r.Mode==SqlWriteLockMode.Exclusive);
+        var conflicting=new SqlWritePreparedCommand(nextCommand.Intent,nextCommand.Adapter,
+            new SqlWriteScopePlan(nextCommand.DomainScope.Requests.Append(conflict)),nextCommand.ExecutionScope,nextCommand.FixtureNonce);
+        Assert.Null(prefix.Append(Capture(next,conflicting)));
+        var membership=new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,owner.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive);
+        var fenced=new SqlWritePreparedCommand(nextCommand.Intent,nextCommand.Adapter,
+            new SqlWriteScopePlan(nextCommand.DomainScope.Requests.Append(membership)),nextCommand.ExecutionScope,nextCommand.FixtureNonce);
+        Assert.Null(prefix.Append(Capture(next,fenced)));
+        var formula=Native(32);var formulaCommand=Prepare(formula,text:"=4+5");
+        Assert.False(Capture(formula,formulaCommand).MatchesPendingLiteral(source,formulaCommand,32,formula));
+        Assert.Equal(30,prefix.Inputs.Count); // discarded offered tails never mutate accepted proof
+        Assert.Equal(31,Assert.IsType<Input.Prefix>(prefix.Append(tail)).Inputs.Count);
+        Assert.Equal(all,prefix.Inputs);
+    }
+}

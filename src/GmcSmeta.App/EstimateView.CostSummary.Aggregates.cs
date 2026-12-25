@@ -176,8 +176,67 @@ public partial class EstimateView
         return chain.All(token=>drafts.Count(d=>ReferenceEquals(token,d.RootReservation))==1)?last:null;
     }
 
+    // One-use display loan, never a native original or a stored draft. Both
+    // consumers must still own the same exact accepted row, data and command.
+    internal sealed record SummarySingleWorkDisplay(SummaryRow Owner,CostSummaryData Data,
+        IReadOnlyDictionary<long,CostSummaryRow> Rows,CostSummaryRow Post,SqlWritePreparedCommand Writer,
+        SummaryRow Display,Func<bool> Current)
+    {
+        internal SummaryRow? Reuse(SummaryRow owner,CostSummaryData data,
+            IReadOnlyDictionary<long,CostSummaryRow> rows,CostSummaryRow post,SqlWritePreparedCommand? writer) =>
+            ReferenceEquals(Owner,owner)&&ReferenceEquals(Data,data)&&ReferenceEquals(Rows,rows)&&
+            ReferenceEquals(Post,post)&&ReferenceEquals(Writer,writer)&&Current()&&
+            ReferenceEquals(owner.OwnMoney,Display)?Display:null;
+    }
+
+    internal static SummaryRow FullSummaryMoneyLabel(SummaryRow owner,CostSummaryRow native,
+        HashSet<string> marked,decimal? rawCents)
+    {
+        var display=ToRec(native);
+        display.OrdinarySaleCents=rawCents;
+        return SummaryRowFromRec(display,marked,owner.IsOdd,owner.IsIndented);
+    }
+
+    private SummarySingleWorkDisplay? PrepareSingleSummaryWorkDisplay(ScopedCellBurst burst,ScopedSummaryInlineEdit edit,
+        SqlWritePreparedCommand prepared,IReadOnlyDictionary<long,CostSummaryRow> rows,
+        IReadOnlyList<SqlWritePreparedCommand> series)
+    {
+        var row=edit.Row;
+        if(!SummarySupplierSelectionDocument || !OrdinaryEstimateMoneyOwner ||
+            _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered || _summaryMissingOn ||
+            burst is not {CostTabOwner:not null,Arrival:null,SupersededOwnRead:null,CrossNotesJoined:false} ||
+            edit.Data is not {} data || _summaryAggregateBaseline is not {} baseline ||
+            !ReferenceEquals(baseline.AmountSnapshot.Data,data) ||
+            row is not {Kind:"pos",IsTransport:false,IsFact:false,HasKids:false,SupplierGroupKey:null,MemberIds:[var id]} ||
+            row.PositionId!=id || edit.MemberIds is not [var member] || member!=id ||
+            ScopedSummaryNumericField(edit.Field) is not ("work_cost" or "work_sell") ||
+            prepared.Adapter is not SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true,IsIndependentLiteralPrice:true} ||
+            !IsDirectCostBurstScalarCommand(prepared,id,ScopedSummaryNumericField(edit.Field)!) ||
+            series is not [var only] || !ReferenceEquals(only,prepared) ||
+            rows.Count!=1 || !rows.TryGetValue(id,out var post) || post.Id!=id ||
+            !post.ProcurementIdentityKnown || post.NativeProcurementId is not null || post.Fact || post.Kids || post.FactPrice is not null ||
+            _summaryMoneyDrafts.Values.Any(d=>ReferenceEquals(d.PriceOwner,row)))return null;
+        var grid=SummaryGrid;
+        var source=grid.ItemsSource;
+        var marks=SummaryMissingSelected().ToHashSet(StringComparer.Ordinal);
+        bool Current()=>source is not null&&ReferenceEquals(grid,SummaryGrid)&&ReferenceEquals(source,grid.ItemsSource)&&
+            ReferenceEquals(burst,_scopedCellBurst)&&ReferenceEquals(burst.Document,_estimate)&&
+            ReferenceEquals(burst.Cursor,_scopedCursor)&&ReferenceEquals(data,_costSummaryData)&&
+            ReferenceEquals(baseline,_summaryAggregateBaseline)&&ScopedSummaryInlineAdmissionCurrent(edit)&&
+            SummarySupplierSelectionDocument&&OrdinaryEstimateMoneyOwner&&
+            !_summaryMissingOn&&_summaryMode=="kp"&&_summarySort=="kp"&&ScopedSummaryUnfiltered&&
+            marks.SetEquals(SummaryMissingSelected())&&burst.Accepted.Count(a=>a.Id==id)==1&&
+            burst.Accepted.Any(a=>a.Id==id&&ReferenceEquals(a.Command,prepared));
+        if(!Current())return null;
+        var raw=SummaryDisplayRawCents(data,id,post,series,out var required);
+        if(required&&raw is null)return null;
+        using var mapped=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_single_work_map");
+        var display=FullSummaryMoneyLabel(row,post,marks,raw);
+        return new(row,data,rows,post,prepared,display,Current);
+    }
+
     private void UpdateSummaryCombinedPrice(SummaryRow owner, CostSummaryData data,
-        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null)
+        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,SummarySingleWorkDisplay? sharedDisplay=null)
     {
         var drafts = _summaryMoneyDrafts.Values.Where(d => ReferenceEquals(owner, d.PriceOwner)).ToArray();
         var id = owner.PositionId;
@@ -213,16 +272,24 @@ public partial class EstimateView
         // Do not fall through to the first scalar’s money as if it represented an
         // invalid/incomplete multi-price series. Native business fields on owner are untouched.
         if(native is null){owner.SetBurstPriceMoney(drafts.Length>0?owner:null);return;}
-        var display=ToRec(native);
+        if(sharedDisplay is not null && drafts is [{Complete:true,FixedDocument:true,Text:false,RootReservation:null,TextBase:null} sharedDraft] &&
+            ReferenceEquals(sharedDraft.Inputs,sharedDisplay.Writer.Intent.Changes) &&
+            sharedDisplay.Reuse(owner,data,sharedDraft.Rows,native,sharedDraft.DisplayWriter) is {} display)
+        {
+            using var reused=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_single_work_reuse");
+            owner.SetBurstPriceMoney(display);
+            return;
+        }
         var writers=drafts.Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>().ToArray();
-        display.OrdinarySaleCents=SummaryDisplayRawCents(data,id,native,writers,out var required);
-        if(required && display.OrdinarySaleCents is null){owner.SetBurstPriceMoney(owner);return;}
-        owner.SetBurstPriceMoney(SummaryRowFromRec(display,SummaryMissingSelected(),owner.IsOdd,owner.IsIndented));
+        var raw=SummaryDisplayRawCents(data,id,native,writers,out var required);
+        if(required && raw is null){owner.SetBurstPriceMoney(owner);return;}
+        using var mapped=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_combined_money_map");
+        owner.SetBurstPriceMoney(FullSummaryMoneyLabel(owner,native,SummaryMissingSelected(),raw));
     }
 
     private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
         SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows, SummaryRow? priceOwner = null,
-        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false)
+        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false,SummarySingleWorkDisplay? sharedDisplay=null)
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
         var linked=prepared.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(prepared.Intent,graph.Intent)
@@ -245,7 +312,7 @@ public partial class EstimateView
             draft=draft with {TextBase=label,TextRows=token=>SqlServerCostSummary.PreparedSummaryTextRows(
                 numericImage,text.Command.Intent.Changes,identity,token:token)};
         }
-        return WithSummaryDraft(cell,prepared,draft,preparedPaint,deferRefresh);
+        return WithSummaryDraft(cell,prepared,draft,preparedPaint,deferRefresh,sharedDisplay);
     }
 
     private SummaryMoneyDraft? ConfirmedSummaryTextDraft(ScopedCellInput input) =>
@@ -297,8 +364,10 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? WithSummaryDraft(Action<PendingCellOutcome>? cell,
-        SqlWritePreparedCommand prepared, SummaryMoneyDraft draft, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false)
+        SqlWritePreparedCommand prepared, SummaryMoneyDraft draft, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false,
+        SummarySingleWorkDisplay? sharedDisplay=null)
     {
+        using var timing=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_draft_publish");
         if (_summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data, _costSummaryData)) return cell;
         var id = prepared.Intent.OperationId;
         // This draft is produced by displayAccepted, immediately before the
@@ -307,7 +376,7 @@ public partial class EstimateView
         var awaitingStandalone=cell is not null && _scopedCellBurst is null && _scopedWritePending &&
             _visibleEstimateMode=="summary" && StandaloneSummaryGroupWriter(prepared);
         if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone,DisplayWriter=prepared })) return cell;
-        if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data, preparedPaint);
+        if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data, preparedPaint,sharedDisplay);
         if(!deferRefresh && !awaitingStandalone) RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
         {

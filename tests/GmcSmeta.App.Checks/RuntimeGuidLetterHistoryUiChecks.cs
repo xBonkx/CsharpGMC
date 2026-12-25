@@ -68,7 +68,7 @@ internal static class RuntimeGuidLetterHistoryUiChecks
     }
 
     private sealed record ExpectedVersion(SqlServerLetters.DraftHistory Witness,LetterDocument Snapshot);
-    private static ExpectedVersion ReadExpected(string cs,string nonce,SqlServerLetters.DraftBasis basis,long revision)
+    private static ExpectedVersion ReadExpected(string cs,string nonce,SqlServerLetters.DraftBasis basis,long revision,string? expectedRaw=null)
     {
         var witness=basis.History.Single(h=>h.Revision==revision);
         // Independent, precise native lookup used only as test evidence.
@@ -98,17 +98,21 @@ internal static class RuntimeGuidLetterHistoryUiChecks
         LettersRules.Validate(historical);
         // Reconstruct independent expected edits made by the already
         // verified WPF metadata run, including old raw padded title.
-        var expected=basis.Document();
-        switch(revision)
+        if(expectedRaw is null)
         {
-            case Revision:break;
-            case 18:expected.Files[0].Title="S01 UI renamed";break;
-            case 22:expected.Files[1].Included=true;break;
-            case 26:(expected.Files[0],expected.Files[1])=(expected.Files[1],expected.Files[0]);break;
-            case 30:(expected.Files[1],expected.Files[2])=(expected.Files[2],expected.Files[1]);break;
-            default:throw new InvalidOperationException("Unexpected acceptance revision");
+            var expected=basis.Document();
+            switch(revision)
+            {
+                case Revision:break;
+                case 18:expected.Files[0].Title="S01 UI renamed";break;
+                case 22:expected.Files[1].Included=true;break;
+                case 26:(expected.Files[0],expected.Files[1])=(expected.Files[1],expected.Files[0]);break;
+                case 30:(expected.Files[1],expected.Files[2])=(expected.Files[2],expected.Files[1]);break;
+                default:throw new InvalidOperationException("Unexpected acceptance revision");
+            }
+            expectedRaw=Json(expected);
         }
-        Need(raw==Json(expected),"independent synthetic history expectation mismatch at "+revision);
+        Need(raw==expectedRaw,"independent synthetic history expectation mismatch at "+revision);
         return new(witness,historical);
     }
 
@@ -134,7 +138,9 @@ internal static class RuntimeGuidLetterHistoryUiChecks
         IReadOnlyList<ExpectedVersion> expected,Action<bool> setOwnerCurrent)
     {
         var witnesses=basis.History.OrderByDescending(h=>h.Revision).ThenByDescending(h=>h.Id).ToArray();
-        Need(witnesses.Select(h=>h.Revision).SequenceEqual(Enumerable.Range(1,Revision).Reverse().Select(i=>(long)i)),
+        int currentRevision=checked((int)basis.Key.Revision);
+        Need(expected.Count>=4&&expected[0].Witness.Revision==currentRevision&&expected.Select(x=>x.Witness.Revision).Distinct().Count()==expected.Count&&
+            witnesses.Select(h=>h.Revision).SequenceEqual(Enumerable.Range(1,currentRevision).Reverse().Select(i=>(long)i)),
             "fixture historical revision sequence changed");
         var historyButton=(Button)editor.FindName("HistoryButton");
         Need(historyButton.IsEnabled&&historyButton.IsVisible,"actual History button unavailable");
@@ -161,7 +167,7 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                 {
                     list=Visuals<ListBox>(dialog).Single();
                     details=Visuals<TextBox>(dialog).Single();
-                    Need(details.IsReadOnly&&list.Items.Count==Revision&&list.SelectedIndex==0,"history dialog initial selection/read-only shape");
+                    Need(details.IsReadOnly&&list.Items.Count==currentRevision&&list.SelectedIndex==0,"history dialog initial selection/read-only shape");
                     for(int i=0;i<witnesses.Length;i++)
                     {
                         var witness=witnesses[i];
@@ -183,8 +189,8 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                         // Start two older read requests and then return to
                         // the current item in the SAME dispatcher callback.
                         // No artificial delay; any late selection must lose.
-                        list.SelectedIndex=Index(18);
-                        list.SelectedIndex=Index(22);
+                        list.SelectedIndex=Index(expected[1].Witness.Revision);
+                        list.SelectedIndex=Index(expected[2].Witness.Revision);
                         list.SelectedIndex=0;
                     }
                     return;
@@ -198,12 +204,12 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                     // Simulate the parent selection invalidating this exact
                     // card owner while the history window remains open.
                     setOwnerCurrent(false);
-                    list.SelectedIndex=Index(26);
+                    list.SelectedIndex=Index(expected[3].Witness.Revision);
                     Need(details.Text.Length==0,"obsolete owner published historical content");
                     step++;
                     return;
                 }
-                Need(list.SelectedIndex==Index(26)&&details!.Text.Length==0,"stale-owner history selection published content");
+                Need(list.SelectedIndex==Index(expected[3].Witness.Revision)&&details!.Text.Length==0,"stale-owner history selection published content");
                 if(++staleStable<3)return;
                 passed=true;timer.Stop();dialog.Close();
             }
@@ -218,6 +224,20 @@ internal static class RuntimeGuidLetterHistoryUiChecks
         finally { timer.Stop(); }
         if(modalError is not null)throw new InvalidOperationException("Owned history dialog failed",modalError);
         Need(passed,"actual History modal did not complete");
+    }
+
+    internal static void VerifyRestoredReviewHistory(LetterEditorWindow editor,string cs,string nonce,SqlServerLetters.DraftBasis basis,
+        string originalRaw,string renamedRaw,Action<bool> setOwnerCurrent)
+    {
+        Need(RuntimeGuidLetterOpenReadOnlyChecks.AttachmentReview&&basis.Key.LetterId==LetterId&&basis.Key.Revision==5&&
+            basis.History.Count==5&&basis.Raw==originalRaw,"exact restored attachment review history required");
+        // Current, rename, first undo, redo, original. All five are read by
+        // the actual history dialog; exact payload is also independently
+        // verified by native history ID, revision, digest and raw JSON.
+        var expected=new[]{(5,originalRaw),(2,renamedRaw),(3,originalRaw),(4,renamedRaw),(1,originalRaw)}
+            .Select(x=>ReadExpected(cs,nonce,basis,x.Item1,x.Item2)).ToArray();
+        ViewHistory(editor,basis,expected,setOwnerCurrent);
+        Console.WriteLine("GUID_LETTER_ATTACHMENT_REVIEW_HISTORY versions=5 restored_current=true old_title_include_order=true exact_native_path_hash=true stale_owner_refused=true external_shell_launched=false");
     }
 
     internal static int Run()

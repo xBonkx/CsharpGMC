@@ -3063,3 +3063,27 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1704"></a>
 
 - [ ] **A1704 - Combined checks and deferred actual Excel Apply.** Fresh isolated PosPairExcel official installed, exact synthetic one root71136 source_row3/provenance qty1 etc pre-runtime seeded only, no other native changes, journal0; actual existing qty-only Apply and own inverse planned next, no claim of actual UI write in this pass. Shared final test-only build Release0 errors16 warnings after corrected pure test initializer and diagnostic Prepare buffer (first held read rollback/journal0, exact retry safe). Core976/976 0 skipped, WPF6/6 plus pure formatter24 frames. Live diagnostic/clean ordinary, reverse cold pair, percent, large Summary, three-step letter all as above. Prod+139/-55 tests+337/-85, 41 open/13 parent queue unchanged. No version/release/work DB.
+
+<a id="s01-accept-a1705"></a>
+
+- [x] **A1705 - 01.3/01.4 common immutable independent pending root prefix.** The same domain Prefix folds exact typed root membership, distinct position/operation and scope footprint for both the general verifier and retained ordinary literal qty/price queue. Retention advances only after actual Accepted.Add; same source/parent/local native cells/cursor/command ref and ordered live pending state revalidated, any changed/complete/unknown/cross/mixed source falls back to original full proof. Fresh exact LargeInput5 diagnostic, roots2547, 30 actual accepted before held SQL; native_exact_prefix30/30, ordered true, captures30, single capture frames30/30; exact sparse row/group30 and 60 own native receipts/Undo restore, XE dropped0. idx3/20/30 prepare0.25/0.28/0.27ms, prefix0.07/0.34/0.52ms, submit1.06/1.02/1.16ms; first Enter103.4ms, commit88.41, submit84.20/prepare27.57/direct23.19; warm fold improved but strict50 false next p95/max67.0/125.9. No SQL change or speed acceptance claim; first cold prep/residual and WPF layout/scroll still open.
+
+<a id="s01-accept-a1706"></a>
+
+- [x] **A1706 - 01.3/11.3.3 common single Summary work row display.** Exact singleton ordinary work_cost/work_sell uses same detached full SummaryRowFromRec projection for scalar Lazy and combined draft, same native Data/row/accepted post/baseline/source/owner/writer/marks; no loan reuse on mixed/reject/unknown/foreign paths. Fresh exact LargeSummaryWork3 with2547 roots, 30 actual gestures, maps30 exact scalar ref reuse30 fallback0; old source had two mapping opportunities (not a measured 60 calls). Held actual FIFO30, immediate exact rows/groups/six tiles, 120 native receipts incl own Undo/Redo/restore, pass. Diagnostic Enter p95/max48.1/96.0, warm38.5/48.1, next p95/max51.5/136.3; strict false, no clean speed claim.
+
+<a id="s01-accept-a1707"></a>
+
+- [x] **A1707 - 01.6 ordinary independent peer and lost ACK.** Fresh isolated native ordinary owner30072, positions71128/71130, two separate actual application SQL sessions. Held A qty1->2, independent B price1->4 committed while A DMV blocked, scope32/32 and elapsed542.8/221.9ms. Exact four own receipts, own inverses preserve peer, stale same-target overlap refused, unknown committed fingerprint recovered once and unsent unknown fenced, no replay, entire native graph restored. This is two SQL clients, not two WPF instances; signed/linked/other families and joint UI acceptance remain.
+
+<a id="s01-accept-a1708"></a>
+
+- [x] **A1708 - 11.4.3/11.5.2 actual systems SMR transfer.** Fresh exact isolated systems-mode clone, ordinary document30072, 47 positions unchanged, 19 untouched system headers NULL, sole eligible system42951 transfer4247443.20. Actual existing toolbar and styled confirmation; exact native target and mode, parent KP mounted note, canonical parent totals and Summary display; own transfer/Undo/Redo/Undo four journal receipts restore complete native image. No production edit/adapter weakening; linked/staged/mixed other paths remain.
+
+<a id="s01-accept-a1709"></a>
+
+- [x] **A1709 - 07.5 bound attachment rename/restore then Open and History.** Actual unchanged padded title first no-op/journal0, native existing file A rename/own Undo/Redo/restore4 receipts, versions5. Original native title/GUID/path/hash/order/inclusion and physical file exact; actual protected Open held verified card/hash/path to boundary and stale owner routed rejection, no external shell; real History modal versions5/2/3/4/1 and restored title/path/include/order, read-only journal delta0. No production writer changes; Add/delete/archive atomic publication still blocked separately.
+
+<a id="s01-accept-a1710"></a>
+
+- [ ] **A1710 - 04.5.2 actual Excel Apply blocked; combined checks.** Exact isolated PosPairExcel baseline pre-runtime synthetic source row3/root71136 qty1; actual menu entry test timed out stage0 before file selection, no proven Compare or Apply. Post read exact GUID journal0 qty1 source_row3. No DML, no replay, no production change; picker harness saved outside staged sources and removed from final commit. Next actual owned chooser recognition or existing dialog file seam + fresh exact test, not a bypass of protected writer. Combined Release0 errors/540 warnings, final incremental0/16, Core977/977 and WPF6/6 plus pure final labels24. Prod+271/-52 tests+805/-131. 41 open steps/13 parents unchanged; narrow scenarios above Code Done/verified; no version, release or working DB.

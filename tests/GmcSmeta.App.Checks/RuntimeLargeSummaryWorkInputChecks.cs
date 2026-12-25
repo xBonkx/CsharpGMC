@@ -12,10 +12,15 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeLargeSummaryWorkInputChecks
 {
     internal static bool Diagnostic=>Enabled&&Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_LARGE_NATIVE_PHASES")=="1";
-    internal static string Database=>Diagnostic?"GmcSmetaPilot_Test_Dot_LargeSummaryWork2_20261226":"GmcSmetaPilot_Test_Dot_LargeSummaryWork_20261226";
-    internal static Guid DatabaseGuid=>Guid.Parse(Diagnostic?"c4ad5257-1a4a-4c93-a6bc-1df3612a3101":"f43c8472-98a1-45c2-b0ad-5f35eb2510de");
-    internal static Guid Epoch=>Guid.Parse(Diagnostic?"fadd885f-7e7e-452d-9d71-8c395aa17278":"9a1de9ea-318c-426a-a78f-4242c4ca55e9");
-    internal static string Deployment=>Diagnostic?"5af15f138cdd4400ad311145947fe6b9":"e1c9b9a529564a32a09e9d22a1ece9f4";
+    internal static bool SharedDisplayExpected=>Diagnostic&&Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_LARGE_SHARED_DISPLAY")=="1";
+    internal static string Database=>SharedDisplayExpected?"GmcSmetaPilot_Test_Dot_LargeSummaryWork3_20261226":
+        Diagnostic?"GmcSmetaPilot_Test_Dot_LargeSummaryWork2_20261226":"GmcSmetaPilot_Test_Dot_LargeSummaryWork_20261226";
+    internal static Guid DatabaseGuid=>Guid.Parse(SharedDisplayExpected?"78e8b168-dd31-4a64-a5d8-808d49e3f587":
+        Diagnostic?"c4ad5257-1a4a-4c93-a6bc-1df3612a3101":"f43c8472-98a1-45c2-b0ad-5f35eb2510de");
+    internal static Guid Epoch=>Guid.Parse(SharedDisplayExpected?"8707591f-f910-476a-b6e4-d70c2516a0b5":
+        Diagnostic?"fadd885f-7e7e-452d-9d71-8c395aa17278":"9a1de9ea-318c-426a-a78f-4242c4ca55e9");
+    internal static string Deployment=>SharedDisplayExpected?"bbcc3c789b994578af8d6a390a747f71":
+        Diagnostic?"5af15f138cdd4400ad311145947fe6b9":"e1c9b9a529564a32a09e9d22a1ece9f4";
     internal const int Document=30072,NativeRootCount=2547;
     internal const string SmrMode="pos";
     internal static readonly long[] Ids=RuntimeOrdinarySummaryWorkBurst30Checks.Ids;
@@ -38,7 +43,10 @@ internal static class RuntimeLargeSummaryWorkInputChecks
         foreach(var probe in probes)
             Console.WriteLine($"LARGE_SUMMARY_WORK_PHASE i={probe.Index+1} row={probe.Id} field={probe.Field} target_realized={probe.InitiallyVisible} "+
                 string.Join(" ",probe.Timings.OrderBy(p=>p.Key).Select(p=>$"{p.Key}_ms={p.Value.ToString("F2",CultureInfo.InvariantCulture)}")));
+        if(SharedDisplayExpected)Console.WriteLine($"LARGE_SUMMARY_SINGLE_WORK_DISPLAY gestures={probes.Count} maps={probes.Sum(p=>p.Count("summary_single_work_map"))} exact_scalar_ref_reused={probes.Sum(p=>p.Count("summary_single_work_reuse"))} fallback_maps={probes.Sum(p=>p.Count("summary_combined_money_map"))} pass={SharedDisplayVerified()}");
     }
+    internal static bool SharedDisplayVerified()=>!SharedDisplayExpected||probes.Count==30&&probes.All(p=>
+        p.Count("summary_single_work_map")==1&&p.Count("summary_single_work_reuse")==1&&p.Count("summary_combined_money_map")==0);
     internal sealed class GestureProbe:IDisposable
     {
         private readonly IDisposable observer;
@@ -47,12 +55,19 @@ internal static class RuntimeLargeSummaryWorkInputChecks
         internal readonly string Field;
         internal bool InitiallyVisible;
         internal readonly Dictionary<string,double> Timings=new(StringComparer.Ordinal);
+        private readonly Dictionary<string,int> counts=new(StringComparer.Ordinal);
+        internal int Count(string name)=>counts.GetValueOrDefault(name);
         internal GestureProbe(DataGrid grid,long id,string field,int index)
         {
             Id=id;Field=field;Index=index;
             observer=GridEditInteraction.ObserveInputPhases(grid,Record);
         }
-        private void Record(string phase,double milliseconds)=>Timings[phase]=Timings.GetValueOrDefault(phase)+milliseconds;
+        private void Record(string phase,double milliseconds)
+        {
+            Timings[phase]=Timings.GetValueOrDefault(phase)+milliseconds;
+            counts[phase]=counts.GetValueOrDefault(phase)+1;
+        }
+        internal void RecordPhase(string phase,double milliseconds)=>Record(phase,milliseconds);
         internal void TargetVisible(bool visible)=>InitiallyVisible=visible;
         internal IDisposable Phase(string name)=>new Timing(this,name);
         public void Dispose()=>observer.Dispose();

@@ -1,4 +1,5 @@
 using System.Windows;
+using RootInput = GmcSmeta.Core.Db.SqlEstimateIdentityCommand.IndependentRootInput;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -288,19 +289,95 @@ public partial class EstimateView
             (mode=="estimate" || MixedRootNumber(mode,id,"price") is {} sale && SqlPlainPositionRead.SameIdentity(note,sale.Identity))?note:null;
     }
 
-    private SqlEstimateIdentityCommand.IndependentRootInput? IndependentRootInput(SqlEstimateIdentityOriginal source,
-        string mode,SqlWritePreparedCommand command,long id,string? field) =>
-        SqlEstimateIdentityCommand.IndependentRootInput.Capture(source,command,id,
-            MixedRootNumber(mode,id,field),field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null);
+    private RootInput? IndependentRootInput(SqlEstimateIdentityOriginal source,
+        string mode,SqlWritePreparedCommand command,long id,string? field,SqlScopedNumericCell? currentNumber=null)
+    {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_capture");
+        return RootInput.Capture(source,command,id,currentNumber??MixedRootNumber(mode,id,field),
+            field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null);
+    }
+
+    // Private to its original FIFO; staged native proof is never an accepted
+    // edit. The immutable prefix advances only after actual Accepted.Add.
+    private sealed record PendingIndependentRootProof(SqlEstimateIdentityOriginal Source,string Mode,
+        ScopedCells Parent,ScopedCells Local,RootInput.Prefix Prefix)
+    {
+        internal RootInput.Prefix? Offered {get;set;}
+    }
+
+    private PendingIndependentRootProof? PendingRootProofOwner(ScopedCellBurst burst,SqlEstimateIdentityOriginal source,string mode)
+    {
+        return burst.PendingRootProof is {} proof && burst.CrossNoteSeries is null && burst.SupersededOwnRead is null &&
+            ReferenceEquals(proof.Source,source) && proof.Mode==mode && ReferenceEquals(proof.Parent,_scopedCells) &&
+            ReferenceEquals(proof.Local,PendingRootLocal(mode)) && OrdinaryMixedRootLane(burst,source,mode)?proof:null;
+    }
+
+    private ScopedCells? PendingRootLocal(string mode)=>mode switch
+    {
+        "estimate"=>_scopedCells,"materials"=>_scopedMaterialsCells,"summary"=>_scopedSummaryNumbers,_=>null
+    };
+
+    private bool IndependentRootCurrent(ScopedCellBurst burst,ScopedCellInput item,RootInput? input,int index,bool confirmed)
+    {
+        if(!ScopedQueueIntentCurrent(item.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
+            !PendingOrConfirmedPrice(item) || input is null || !ReferenceEquals(input.Command,item.Command) || input.Position!=item.Id)return false;
+        if(item.Completion.IsCompleted || confirmed || index<(burst.SupersededOwnRead?.Count??0))
+            return OwnCellReceipt(burst,item) && input.Confirmed(item.Completion.Result.ScopedResult,_scopedSession);
+        return item.ConfirmedReceipt is null;
+    }
+
+    private RootInput.Prefix? CurrentPendingRootProof(ScopedCellBurst burst,SqlEstimateIdentityOriginal source,string mode)
+    {
+        if(PendingRootProofOwner(burst,source,mode) is not {} proof || proof.Prefix.Inputs.Count!=burst.Accepted.Count)return null;
+        var index=0;
+        foreach(var input in proof.Prefix.Inputs)
+        {
+            var item=burst.Accepted[index];
+            // Live state is not memoized: completion, foreign session, stale
+            // receipt or replacement/reordering returns to the full proof.
+            if(item.Completion.IsCompleted || item.ConfirmedReceipt is not null ||
+                !input.MatchesPendingLiteral(source,item.Command,item.Id,MixedRootNumber(mode,item.Id,item.Field)) ||
+                !IndependentRootCurrent(burst,item,input,index++,false))return null;
+        }
+        return proof.Prefix;
+    }
+
+    private void RetainAcceptedIndependentRoot(ScopedCellBurst burst,ScopedCellInput item,string mode)
+    {
+        // Only ordinary native distinct literal qty/price, never a loan,
+        // linked/company/group input or any superseded/confirmed read lease.
+        if(_scopedEstimateIdentity is not {} source || !OrdinaryMixedRootLane(burst,source,mode) ||
+            burst.CrossNoteSeries is not null || burst.SupersededOwnRead is not null ||
+            item.Field is not ("qty" or "price") || item.Command.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} ||
+            item.Completion.IsCompleted || item.ConfirmedReceipt is not null || _scopedCells is not {} parent ||
+            PendingRootLocal(mode) is not {} local || MixedRootNumber(mode,item.Id,item.Field) is not {} original)
+        { burst.PendingRootProof=null;return; }
+        RootInput.Prefix? next=null;
+        if(burst.Accepted.Count==1)
+        {
+            // The very first command already owns its real FIFO slot. Capture
+            // the same native evidence used by the full prefix, exactly once.
+            if(IndependentRootInput(source,mode,item.Command,item.Id,item.Field,original) is {} first &&
+                first.MatchesPendingLiteral(source,item.Command,item.Id,original) &&
+                IndependentRootCurrent(burst,item,first,0,false))next=RootInput.Prefix.Empty.Append(first);
+        }
+        else if(PendingRootProofOwner(burst,source,mode) is {} previous && previous.Prefix.Inputs.Count+1==burst.Accepted.Count &&
+            previous.Offered is {} offered && offered.Inputs.Count==burst.Accepted.Count &&
+            offered.Inputs[^1].MatchesPendingLiteral(source,item.Command,item.Id,original) &&
+            IndependentRootCurrent(burst,item,offered.Inputs[^1],burst.Accepted.Count-1,false))next=offered;
+        burst.PendingRootProof=next is null?null:new(source,mode,parent,local,next);
+    }
 
     // Capture only the current common FIFO's actual commands and originals.
     // Pending distinct roots do not depend on a prior ACK; the executing FIFO
     // still serializes every membership fence and stops at an uncertain result.
-    private SqlEstimateIdentityCommand.IndependentRootInput[]? IndependentRootPrefix(ScopedCellBurst burst,string mode,bool confirmed=false)
+    private RootInput.Prefix? IndependentRootSeries(ScopedCellBurst burst,string mode,bool confirmed=false)
     {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_prefix");
         if(_scopedEstimateIdentity is not {} source || !OrdinaryMixedRootLane(burst,source,mode) ||
             burst.SupersededOwnRead is {} lease && (!InputVisitCurrent(lease) || lease.Count<1 || lease.Count>burst.Accepted.Count))return null;
-        var inputs=new List<SqlEstimateIdentityCommand.IndependentRootInput>(burst.Accepted.Count);
+        if(!confirmed && CurrentPendingRootProof(burst,source,mode) is {} retained)return retained;
+        var inputs=new List<RootInput>(burst.Accepted.Count);
         foreach(var item in burst.Accepted)
         {
             // The common prefix is source-bound, not destination-bound. A
@@ -311,29 +388,41 @@ public partial class EstimateView
                         ReferenceEquals(cross.Target.Command,item.Command) ? cross.Target : null
                     : null
                 : IndependentRootInput(source,mode,item.Command,item.Id,item.Field);
-            if(!ScopedQueueIntentCurrent(item.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
-                !PendingOrConfirmedPrice(item) || input is null || !ReferenceEquals(input.Command,item.Command) || input.Position!=item.Id)return null;
-            if(item.Completion.IsCompleted || confirmed || inputs.Count<(burst.SupersededOwnRead?.Count??0))
-            {
-                if(!OwnCellReceipt(burst,item) || !input.Confirmed(item.Completion.Result.ScopedResult,_scopedSession))return null;
-            }
-            else if(item.ConfirmedReceipt is not null)return null;
-            inputs.Add(input);
+            if(!IndependentRootCurrent(burst,item,input,inputs.Count,confirmed))return null;
+            inputs.Add(input!);
         }
-        return SqlEstimateIdentityCommand.IndependentRootInput.FormsIndependentSeries(inputs)?inputs.ToArray():null;
+        return RootInput.Prefix.Capture(inputs);
     }
 
-    private bool IndependentRootCandidate(ScopedCellBurst burst,long id,string? field,string mode,bool confirmed=false) =>
-        burst.Accepted.Count<SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a=>a.Id==id) &&
-        _scopedEstimateIdentity is {} source && IndependentRootPrefix(burst,mode,confirmed) is not null &&
-        (field is "name" or "unit" ? SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) :
-            field==OrdinaryRootNoteField(mode) ? MixedRootNote(mode,id) is not null :
-            MixedRootNumber(mode,id,field) is {} target && SqlEstimateIdentityCommand.SupportsIndependentRootNumber(source,target));
+    private RootInput[]? IndependentRootPrefix(ScopedCellBurst burst,string mode,bool confirmed=false)=>
+        IndependentRootSeries(burst,mode,confirmed)?.Inputs.ToArray();
 
-    private bool CanAppendIndependentRootInput(ScopedCellBurst burst,SqlWritePreparedCommand next,string mode) =>
-        _scopedEstimateIdentity is {} source && next.Intent.Changes.LastOrDefault()?.Target is {Entity:SqlWriteEntity.Position} target &&
-        IndependentRootPrefix(burst,mode) is {} prior && IndependentRootInput(source,mode,next,target.Id,target.Field) is {} input &&
-        SqlEstimateIdentityCommand.IndependentRootInput.FormsIndependentSeries([..prior,input]);
+    private bool IndependentRootCandidate(ScopedCellBurst burst,long id,string? field,string mode,bool confirmed=false)
+    {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_candidate");
+        return burst.Accepted.Count<SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a=>a.Id==id) &&
+            _scopedEstimateIdentity is {} source && IndependentRootSeries(burst,mode,confirmed) is not null &&
+            (field is "name" or "unit" ? SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) :
+                field==OrdinaryRootNoteField(mode) ? MixedRootNote(mode,id) is not null :
+                MixedRootNumber(mode,id,field) is {} target && SqlEstimateIdentityCommand.SupportsIndependentRootNumber(source,target));
+    }
+
+    private bool CanAppendIndependentRootInput(ScopedCellBurst burst,SqlWritePreparedCommand next,string mode)
+    {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_can_append");
+        if(_scopedEstimateIdentity is not {} source || next.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} target ||
+            IndependentRootSeries(burst,mode) is not {} prior)return false;
+        var retained=PendingRootProofOwner(burst,source,mode);
+        var owner=ReferenceEquals(retained?.Prefix,prior)?retained:null;
+        var original=MixedRootNumber(mode,target.Id,target.Field);
+        if(owner?.Offered is {} offered && offered.Inputs.Count==prior.Inputs.Count+1 &&
+            offered.Inputs[^1].MatchesPendingLiteral(source,next,target.Id,original))return true;
+        if(IndependentRootInput(source,mode,next,target.Id,target.Field,original) is not {} input || prior.Append(input) is not {} appended)return false;
+        // Only immutable speculative native proof. The actual slot and current
+        // status are rechecked when it is accepted (or discarded on mismatch).
+        if(owner is not null)owner.Offered=input.MatchesPendingLiteral(source,next,target.Id,original)?appended:null;
+        return true;
+    }
 
     // Only the exact acknowledged predecessor may release its old read lease.
     // The following editor still has to prepare its actual native command,
@@ -411,10 +500,13 @@ public partial class EstimateView
     // The existing cost-root price/quantity and estimate formula flags remain
     // distinct; neither the text receipt nor its preview changes those guards.
     private static SqlPurchasePriceKeyCommand CreateDirectScopedRootNumber(string nonce,SqlScopedNumericCell cell,Guid operation,
-        Guid session,string input,bool directCostPrice=false,bool estimateFormula=false,bool protectCostQuantity=false,bool clearPrice=false) =>
-        directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input):
+        Guid session,string input,bool directCostPrice=false,bool estimateFormula=false,bool protectCostQuantity=false,bool clearPrice=false)
+    {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_create_direct_number");
+        return directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input):
             SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation,session,input,requireInEstimate:true,
                 clearMaterialsPrice:clearPrice,formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity);
+    }
 
     private SqlWritePreparedCommand? PrepareConfirmedMixedNumber(string mode,long id,string? field,string input)
     {

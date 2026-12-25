@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
@@ -84,30 +86,63 @@ internal sealed partial class SqlEstimateIdentityCommand
                     (request.Mode==SqlWriteLockMode.Exclusive || other.Mode==SqlWriteLockMode.Exclusive)));
         }
 
-        internal static bool FormsIndependentSeries(IReadOnlyList<IndependentRootInput> inputs)
+        // A retained input still belongs to the exact same immutable native
+        // numeric original, not just an equal displayed value. Only ordinary
+        // literal sale/quantity is eligible for the pending-prefix fast path.
+        internal bool MatchesPendingLiteral(SqlEstimateIdentityOriginal current,SqlWritePreparedCommand command,
+            long id,SqlScopedNumericCell? original) => ReferenceEquals(source,current) && ReferenceEquals(Command,command) &&
+            Position==id && ReferenceEquals(number,original) && number?.Field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) &&
+            Command.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true};
+
+        // Immutable evidence of the native disjoint-scope fold. App still
+        // observes every actual queue slot and its live completion separately.
+        internal sealed class Prefix
         {
-            if(inputs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands)return false;
-            var first=inputs[0];var positions=new HashSet<long>();var operations=new HashSet<Guid>();
-            var footprint=new Dictionary<SqlWriteScopeKey,SqlWriteLockMode>();
-            var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,first.source.Owner.ContractId,SqlWriteScopeRole.Membership);
-            foreach(var input in inputs)
+            private readonly ImmutableHashSet<long> positions;
+            private readonly ImmutableHashSet<Guid> operations;
+            private readonly ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode> footprint;
+            internal ImmutableList<IndependentRootInput> Inputs {get;}
+            private Prefix(ImmutableList<IndependentRootInput> inputs,ImmutableHashSet<long> positions,
+                ImmutableHashSet<Guid> operations,ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode> footprint) =>
+                (Inputs,this.positions,this.operations,this.footprint)=(inputs,positions,operations,footprint);
+            internal static Prefix Empty {get;}=new(ImmutableList<IndependentRootInput>.Empty,ImmutableHashSet<long>.Empty,
+                ImmutableHashSet<Guid>.Empty,ImmutableDictionary<SqlWriteScopeKey,SqlWriteLockMode>.Empty);
+
+            internal Prefix? Append(IndependentRootInput input)
             {
-                if(!ReferenceEquals(first.source,input.source) || first.Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId ||
-                    !positions.Add(input.Position) || !operations.Add(input.Command.Intent.OperationId))return false;
+                if(Inputs.Count>=SqlWriteQueueMode.MaxPendingCommands || positions.Contains(input.Position) ||
+                    operations.Contains(input.Command.Intent.OperationId) || Inputs.Count!=0 &&
+                    (!ReferenceEquals(Inputs[0].source,input.source) || Inputs[0].Command.Intent.ClientSessionId!=input.Command.Intent.ClientSessionId))return null;
+                var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,input.source.Owner.ContractId,SqlWriteScopeRole.Membership);
+                var next=footprint;
                 foreach(var request in input.Command.DomainScope.Requests)
                 {
                     // Exactly the common contract membership fence is serialized
                     // by the FIFO. Both actual SQL commands still acquire it.
                     if(request.Key==membership)
                     {
-                        if(request.Mode==SqlWriteLockMode.Exclusive && !input.IsIdentity)return false;
+                        if(request.Mode==SqlWriteLockMode.Exclusive && !input.IsIdentity)return null;
                         continue;
                     }
-                    if(!footprint.TryAdd(request.Key,request.Mode) && (request.Mode==SqlWriteLockMode.Exclusive ||
-                        footprint[request.Key]==SqlWriteLockMode.Exclusive))return false;
+                    if(next.TryGetValue(request.Key,out var prior))
+                    {
+                        if(request.Mode==SqlWriteLockMode.Exclusive || prior==SqlWriteLockMode.Exclusive)return null;
+                    }
+                    else next=next.Add(request.Key,request.Mode);
                 }
+                return new(Inputs.Add(input),positions.Add(input.Position),operations.Add(input.Command.Intent.OperationId),next);
             }
-            return true;
+
+            internal static Prefix? Capture(IReadOnlyList<IndependentRootInput> inputs)
+            {
+                if(inputs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands)return null;
+                Prefix? result=Empty;
+                foreach(var input in inputs)
+                    if((result=result.Append(input)) is null)return null;
+                return result;
+            }
         }
+
+        internal static bool FormsIndependentSeries(IReadOnlyList<IndependentRootInput> inputs)=>Prefix.Capture(inputs) is not null;
     }
 }
