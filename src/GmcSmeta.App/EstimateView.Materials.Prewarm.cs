@@ -131,7 +131,7 @@ public partial class EstimateView
     internal bool TryRetireHiddenMaterialsPrewarmForDocumentDeparture(string connection,string nonce)
     {
         if(CanTransferDocument || !_isKp || _detached || !IsLoaded || !IsVisible ||
-            _doc is not {Kind:"kp",StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null} ||
+            _doc is not {Kind:"kp",StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null or >0} ||
             _estimate is not {Locked:false} document || _inlineStagesOn || _visibleEstimateMode!="estimate" ||
             !EstimateTablePanel.IsVisible || MaterialsPanel.IsVisible || !_materialsLoading || !_materialsLoadingAsPrewarm ||
             !_materialsLoadRequest.IsPending || _materialsExcelCancellation is not null || _materialsSupplierPublication is not null ||
@@ -149,9 +149,24 @@ public partial class EstimateView
             prewarm.Nonce!=nonce || _scopedReadNonce!=nonce || prewarm.Connection!=connection || _sqlConnectionString!=connection ||
             _scopedFeedKinds is not {} kinds || !prewarm.Kinds.SetEquals(kinds) ||
             Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(_contractId,_objectId,this))return false;
+        // A company-bearing estimate already owns its native financial and
+        // identity proof at this exact publication. Reuse the canonical link/
+        // act witness (no graph traversal, new SQL or company-option inference).
+        if(_doc.CompanyId is long company &&
+            (document.MoneyFromStages || _doc.LegalIdentity is not {AgreementId:null,AnnexNumber:""} ||
+            !main.IsCurrentUnlinkedEmptyKpSource(_contractId,_objectId,company,this) ||
+            _scopedEstimateIdentity is not {EstimateCells:true,Owner:{Schema32Fixture:true,Kind:"kp",Locked:false,StageOf:null,
+                AgreementId:null,BaseContractId:null,AnnexNumber:"",Form:"" or "kp"} nativeOwner} native ||
+            !ReferenceEquals(_scopedIdentityCursor,owner) || native.Nonce!=nonce || nativeOwner.CompanyId!=company ||
+            nativeOwner.ContractId!=_contractId || nativeOwner.ObjectId!=_objectId || nativeOwner.ProtocolEpoch!=owner.ProtocolEpoch ||
+            nativeOwner.Form!=document.Form || _scopedEstimateFinancial is not {} financial || !FinancialBasisCurrent(financial,owner) ||
+            financial.Original.Identity!=nativeOwner || financial.Original.FixtureNonce!=nonce || financial.Original.SummaryLink is not null ||
+            financial.Original.Graph is not {HasCompleteNativeSnapshot:true,HasOtherContract:false,HasLinkedWarmTerms:false}))return false;
+        var previousCompany=_doc.CompanyId;
         CancelMaterialsRead(); // existing request/version fence; never cancel a foreground or accepted writer
         bool settled=CanTransferDocument && ReferenceEquals(document,_estimate) && ReferenceEquals(owner,_scopedCursor) &&
-            _scopedReadNonce==nonce && _sqlConnectionString==connection && main.IsCurrentEstimatePage(_contractId,_objectId,this);
+            _scopedReadNonce==nonce && _sqlConnectionString==connection && main.IsCurrentEstimatePage(_contractId,_objectId,this) &&
+            _doc.CompanyId==previousCompany && (previousCompany is null || main.IsCurrentUnlinkedEmptyKpSource(_contractId,_objectId,previousCompany,this));
         if(settled)StartupTrace.Mark("empty_kp_hidden_materials_prewarm_retired");
         return settled;
     }

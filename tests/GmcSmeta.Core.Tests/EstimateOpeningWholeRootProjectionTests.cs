@@ -124,8 +124,9 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Contains("c.locked=0",sql);Assert.Contains("ISNULL(p.out_of_kp,0)=0",sql);Assert.Contains("o.archived=0",sql);
         Assert.Contains("gmc_kp_archived:",sql);Assert.Contains("agreement_migration_links",sql);
         Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",sql);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)",sql);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",sql);
+        AssertExactSplit(sql);
+        AssertExactSplit(SqlPlainPositionRead.SummaryRootProofSql);
+        AssertExactSplit(SqlPlainPositionRead.MaterialsRootProofSql);
         foreach(var table in new[]{"dbo.procurement pr","dbo.act_lines al","dbo.shipment_lines sl","dbo.movements m"})
             Assert.Contains("NOT EXISTS(SELECT 1 FROM "+table,sql);
         Assert.Contains("p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form),p.id",sql);
@@ -147,5 +148,38 @@ public sealed class EstimateOpeningWholeRootProjectionTests
         Assert.Contains("notes.Clear();numbers.Clear();additionalText.Clear();",app);
         Assert.Contains("if(!wholeEstimateOpening)",app);
         Assert.Contains("CopyRootProjection(projection,projection.ProjectedRows)",app);
+        var plain=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlPlainPositionRead.cs"));
+        Assert.Contains("WholeOwnerRootProof(string template) => SplitIndependentIncomingEdges(WithSchema32Eligibility(template))",plain);
+        Assert.Contains("if(splitIncoming) predicate=SplitIndependentIncomingEdges(predicate)",plain);
+        Assert.Contains("template=SplitIndependentIncomingEdges(template)",plain);
+    }
+
+    private const string CombinedContractEdges="NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)";
+    private const string SplitContractEdges="NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)";
+    private const string CombinedPositionEdges="NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)";
+    private const string SplitPositionEdges="NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)";
+
+    private static void AssertExactSplit(string sql)
+    {
+        Assert.Contains(SplitContractEdges,sql);Assert.Contains(SplitPositionEdges,sql);
+        Assert.DoesNotContain(CombinedContractEdges,sql);Assert.DoesNotContain(CombinedPositionEdges,sql);
+    }
+
+    [Fact]
+    public void WholeOwnerIncomingEdgesReuseExistingReadOnlySplitWithoutChangingWriterProof()
+    {
+        string existing=SqlPlainPositionRead.IndependentRootWithoutProcurement(lockAbsence:false);
+        string split=SqlPlainPositionRead.IndependentRootWithoutProcurement(lockAbsence:false,splitIncoming:true);
+        AssertExactSplit(split);
+        Assert.Equal(existing,split.Replace(SplitContractEdges,CombinedContractEdges,StringComparison.Ordinal)
+            .Replace(SplitPositionEdges,CombinedPositionEdges,StringComparison.Ordinal));
+        // The default write route still has its exact original HOLDLOCK predicates.
+        string writer=SqlPlainPositionRead.IndependentRootWithoutProcurement(lockAbsence:true);
+        Assert.Contains(CombinedContractEdges.Replace("dbo.contracts d WHERE","dbo.contracts d WITH(HOLDLOCK) WHERE",StringComparison.Ordinal),writer);
+        Assert.Contains(CombinedPositionEdges.Replace("dbo.positions ch WHERE","dbo.positions ch WITH(HOLDLOCK) WHERE",StringComparison.Ordinal),writer);
+        Assert.Contains(CombinedContractEdges,SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
+        Assert.Contains(CombinedPositionEdges,SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
+        // Component-specific cost text still has the exact legitimate child exception.
+        Assert.Contains("ch.stage_src=p.id OR",SqlPlainPositionRead.PlainComponentFamilyReceiptEligibility);
     }
 }

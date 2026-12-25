@@ -175,23 +175,29 @@ public static class SqlServerSmrMode
     // One provider command for the exact identity and all three evidence
     // result sets. Same SQL statements and locks, same transaction, no gap
     // between a separately dispatched identity read and the evidence read.
-    internal static (SqlTotalsArticleOriginal Identity, ModeEvidence Evidence) ReadScopedEvidence(
+    internal static (SqlTotalsArticleOriginal Identity, ModeEvidence Evidence,bool ReusedOwner) ReadScopedEvidence(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool schema32Fixture = false,
-        bool captureCollateral = false, SqlSmrModeOriginal? terminalRootSource = null)
+        bool captureCollateral = false, SqlSmrModeOriginal? terminalRootSource = null,
+        SqlSystemSmrTransferOriginal? snapshotTransferOwner=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
         if (terminalRootSource is not null && (!schema32Fixture || !captureCollateral ||
             terminalRootSource.ContractId!=contractId || !terminalRootSource.CanReuseTerminalRoots(tx)))
             throw new SqlWriteDependencyException("Exact owned terminal SMR root calculation required.");
+        // Only a transfer read in THIS active Snapshot may supply the shared
+        // owner. Its source SHA, and the mode-specific terms/root/legacy sum
+        // below, remain independent; do not borrow a write preimage.
+        var knownOwner=schema32Fixture && !captureCollateral && terminalRootSource is null
+            ? snapshotTransferOwner?.ModeOwnerIn(conn,tx,contractId) : null;
         var result = ReadEvidenceCore(conn, tx, contractId, null, token, proveCanonical: true, schema32Fixture: schema32Fixture,
-            captureCollateral: captureCollateral, terminalRootSource: terminalRootSource);
-        return (result.Identity ?? throw new InvalidDataException("Missing scoped SMR identity."), result.Evidence);
+            captureCollateral: captureCollateral, terminalRootSource: terminalRootSource,knownOwner:knownOwner);
+        return (result.Identity ?? throw new InvalidDataException("Missing scoped SMR identity."), result.Evidence,knownOwner is not null);
     }
 
     private static (SqlTotalsArticleOriginal? Identity, ModeEvidence Evidence) ReadEvidenceCore(
         SqlConnection conn, SqlTransaction tx, long contractId, string? revision,
         CancellationToken token, bool proveCanonical, bool schema32Fixture = false, bool captureCollateral = false,
-        SqlSmrModeOriginal? terminalRootSource = null)
+        SqlSmrModeOriginal? terminalRootSource = null,SqlTotalsArticleOriginal? knownOwner=null)
     {
         token.ThrowIfCancellationRequested();
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -205,7 +211,7 @@ public static class SqlServerSmrMode
         var identitySql = schema32Fixture ? SqlTotalsArticleOriginal.SmrOwnerSql(captureCollateral)
             : SqlTotalsArticleOriginal.ReadSql(false, includeTransportNote: captureCollateral);
         using var cmd = new SqlCommand(
-            (proveCanonical ? identitySql + "\n" : "") +
+            (proveCanonical && knownOwner is null ? identitySql + "\n" : "") +
             "SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id," +
             "CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts d" + hold +
             " WHERE d.stage_of=@id AND d.stage_sum IS NOT NULL AND ISNULL(d.stage_rest,0)=0) THEN 1 ELSE 0 END," +
@@ -247,15 +253,15 @@ public static class SqlServerSmrMode
             cmd.Parameters.Add("@systemLimit", SqlDbType.Int).Value = MaxCollateralSystems + 1;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-        SqlTotalsArticleOriginal? identity = null;
+        SqlTotalsArticleOriginal? identity = knownOwner;
         if (proveCanonical)
         {
-            identity = SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token, schema32Fixture,
+            identity ??= SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token, schema32Fixture,
                 includeTransportNote: captureCollateral, stageGroup: schema32Fixture);
             if (terminalRootSource is not null && !terminalRootSource.Identity.SameIdentity(identity))
                 throw new SqlWriteDependencyException("Terminal SMR root owner changed.");
             revision = identity.ProtocolEpoch.ToString("N");
-            Next();
+            if(knownOwner is null)Next();
         }
         if (!r.Read()) throw new ArgumentException("Документ не найден.", nameof(contractId));
         var rawMode = SqlWriteValue.From(r.IsDBNull(0) ? null : r.GetString(0));

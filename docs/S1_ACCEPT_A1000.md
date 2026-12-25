@@ -2951,3 +2951,31 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1676"></a>
 
 - [ ] **A1676 - Combined verification and rejected experiments.** Actual WorkSummarySlot 30 preACK inputs 120 native receipts/restored, insertion reuse91, area-slot0 because fixture32_area_by_system optional adapter missing. No duplicate probe in active runtime; experiment removed. Actual K exact native A and own original KP Undo restored, B never written; offer/mirror/first key false, journal2, production and variant removed; possible pre-binding gate not live-proven. Final shared Release0 errors354 warnings after test-only raw quoted formula expectation fix, addressed Core748/748 (0 skip), WPF6/6. Native metadata rollback and index8622 LocalDB pass. Prod+294/-80 tests+449/-4; 41 open/13 parent queue unchanged. No version/release/work DB.
+
+<a id="s01-accept-a1677"></a>
+
+- [x] **A1677 - Shared incoming-edge Snapshot projection and actual performance.** One equivalent split helper for existing legal independent route and shared whole-owner Estimate/Materials/Summary and keyed read projections; original mutation/HOLDLOCK, component and receipt guards unchanged. Exact one Snapshot same ordinary2547 roots, 25 raw SQL columns=63675 values, 12735 numeric and7641 text originals exact old/new and keyed, same raw formula strings/bitwise values/NULL and budget, no DML. Actual raw SQL old7873.3->new99.1ms, actual whole90.7 keyed445.5ms. Actual WPF same fixture OPEN9001.1->1171.6ms full ready, native cells7970.3->173.856ms, actual whole128.775 and marker2547/2547, first prefix same 17 intersecting/21 mounted, render324ms from SQL start. Exact XE same query elapsed7920.266->124.569ms, CPU7891->78ms, logical reads5286856->58942 (98.89% reduction), physical40->59, no lost events. No schema/index change, separate rights/links/signed/receipts preserved. Other first-view shapes and clean strict Enter timing remain.
+
+<a id="s01-accept-a1678"></a>
+
+- [x] **A1678 - Company-bound New KP exact passive departure.** Actual isolated company source37/object12/company2 VAT22, exact native graph complete/unlinked/owner same, exact ordinary folder36/37/38 ordered. Primary button -> real picker -> passive-only hidden exact reader retired, original strict form ready, actual held immutable typed intent no ACK, release, generated new empty KP40075 and audit117194, exact native receipt and actual new estimate open, journal1, no DDL. Existing company-null route preserved, only positive-company branch adds exact legal/financial graph/current nav proof. No unsupported creation Undo or actual DEMO changes.
+
+<a id="s01-accept-a1679"></a>
+
+- [x] **A1679 - Natural deferred mounted target search.** Actual large ordinary doc30072 target71170 not in first21, but present in exact complete detached prepared projection. Preserved current read-only first-screen source/selection and no early editor/write, final actual authoritative same row reference/source and exact visible selection; focus1.2ms diagnostic. Existing semantic fallback for hidden, filtered, unknown or invalidated owner remains. No extra SQL or artificial delay, zero XE lost.
+
+<a id="s01-accept-a1680"></a>
+
+- [x] **A1680 - Ordinary Summary selected SMR owner packet reuse.** Both official typed mode/transfer enabled. Reuse only fresh exact same Snapshot transaction/connection/identity owner from selected work_sell transfer, strip only unrequested transport note, independent canonical mode/stored/root/legacy FLOAT/act/receipt checks remain. Actual 1 forward+15 each Undo/Redo/restore=46 redundant owner SELECT/resultsets removed; previous insertion reuse91 preserved. Actual held30 exact preACK row/group/six tiles; 120 exact native receipts/own restore. Diagnostic warm max45.1ms next28.6 first102.1, strict cold50 not claimed. No RPC reduction attributed to resultset omission.
+
+<a id="s01-accept-a1681"></a>
+
+- [x] **A1681 - Physical Excel source-preview block isolation.** Repeated worksheet headers and second independent KP no longer inherit first document component/root caption; missing-price source warning assigned to its own block, exact source rows and existing child rules, totals, no writer/SQL changes. 3 synthetic parser cases missing first/second/both, exact captions and source rows. Hidden stale numeric or empty formula cache in legacy XLS remains indistinguishable by public ExcelDataReader3.7.0 API; no unsupported parser/reflection or silent fabrication.
+
+<a id="s01-accept-a1682"></a>
+
+- [ ] **A1682 - Rejected identity bridge and cold optional third-tab blocker.** Actual L fixed prebinding phase accepted immutable native pair (`warm_identity_unit_arm_prebind` and `arm_native_pair`), no lease/mirror/B editor. A exact native and own original KP Undo restored, journal2, B never written, no replay. Source common ArmCrossTabNotes unconditionally reads SummaryGrid.ItemsSource before optional third-tab eligibility; actual L never opened lazy Summary (no estimate_lazy_summary marker), generic catch can swallow null dereference. Later exception not directly logged; fix/test independent existing note route next, not another speculative identity activation. Experimental three files removed exactly.
+
+<a id="s01-accept-a1683"></a>
+
+- [ ] **A1683 - Combined verification.** Initial shared Release0/539, after L experiment removed0/170, final test-only build0/354. Addressed Core857/857 0 skipped incl real rollback-only LocalDB folder/index and exact hidden FK visibility; two synthetic private constructor calls now explicit null Snapshot proof after added optional parameter, 50 test reflection assertion failures resolved, no weakened test. WPF6/6 after final production. Actual P0 raw/WPF, company creation, deferred search, SMR owner pass, Excel preview3 pure pass. Prod+156/-37 tests+354/-40, 41 open/13 parent queue unchanged. No version/release/work DB.

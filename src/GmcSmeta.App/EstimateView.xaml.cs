@@ -1360,15 +1360,16 @@ public partial class EstimateView : UserControl
 
     internal void FocusPositionFromSearch(int positionId)
     {
-        if (TryFocusMountedSearchPosition(positionId)) return;
+        if (TryFocusOpeningSearchPosition(positionId)) return;
         ClearInitialEstimateViewport();
         _positionFromSearch = positionId;
         SelectPositionFromSearch();
     }
 
     // Global search may return to the same KP while its native owner is still
-    // loading. A mounted original is already safe for navigation, never editing.
-    private bool TryFocusMountedSearchPosition(int positionId)
+    // loading. Mounted originals are safe for navigation, never editing. The
+    // complete detached projection can also prove an unmounted visible target.
+    private bool TryFocusOpeningSearchPosition(int positionId)
     {
         if (_initialEstimateOpening is not { ViewChanged: false } opening ||
             opening.Cursor is not { IsPartial: false } || opening.Document.ContractId != _contractId ||
@@ -1377,16 +1378,46 @@ public partial class EstimateView : UserControl
         bool Current() => ColdEstimateOpeningCurrent(opening) && !opening.ViewChanged &&
             CanPrepareInitialEstimateProjection() && EstimateSearch.Text.Length == 0 && _positionFromSearch is null;
         if (!Current()) return false;
-        var matches = mounted.Where(row => row.Id == positionId && !row.IsSystem && !row.IsVirtual).Take(2).ToArray();
-        if (matches is not [var row] || row.IsSub || row.IsAreaSummary || !EstimateGrid.Items.Contains(row) || !Current())
-            return false;
-        FocusSearchRow(row, Current);
+        bool Physical(EditableEstimateRow row) => row.Id == positionId && !row.IsSystem && !row.IsVirtual;
+        var matches = mounted.Where(Physical).Take(2).ToArray();
+        if (matches is [var row])
+        {
+            if (row.IsSub || row.IsAreaSummary || !EstimateGrid.Items.Contains(row) || !Current()) return false;
+            opening.DeferredSearchPosition = null;
+            FocusSearchRow(row, Current);
+            return true;
+        }
+        if (matches.Length != 0 || opening.Visible is not { } visible) return false;
+        // Not a hidden/folded or unknown position. Use the already prepared
+        // document-order projection, not a second filter or an incomplete editor.
+        if (visible.Where(Physical).Take(2).ToArray() is not [var future] || future.IsSub || future.IsAreaSummary ||
+            EstimateGrid.Items.Contains(future) || !Current()) return false;
+        opening.DeferredSearchPosition = future;
         return true;
     }
 
     private void SelectPositionFromSearch()
     {
-        if (_estimate is null || _positionFromSearch is not int id) return;
+        if (_estimate is null) return;
+        if (_initialEstimateOpening is { DeferredSearchPosition: { } deferred } opening)
+        {
+            opening.DeferredSearchPosition = null;
+            if (_positionFromSearch is null)
+            {
+                bool Current() => !_detached && !_serverConflict && _reloadGate.IsLatest(opening.Request) &&
+                    opening.Visit == _scopedEstimateVisit && ReferenceEquals(opening.Document, _estimate) &&
+                    ReferenceEquals(opening.Cursor, _scopedCursor) && MeetsScopedEstimateReadFloor(opening.Cursor) &&
+                    ReferenceEquals(opening.Source, EstimateGrid.ItemsSource) && !opening.ViewChanged && CanPrepareInitialEstimateProjection() && EstimateSearch.Text.Length == 0 &&
+                    ReferenceEquals(RowViewIndex.ByPositionId.GetValueOrDefault(deferred.Id), deferred);
+                if (Current() && EstimateGrid.Items.Contains(deferred))
+                {
+                    FocusSearchRow(deferred, Current);
+                    return;
+                }
+                _positionFromSearch = deferred.Id; // authoritative semantic fallback
+            }
+        }
+        if (_positionFromSearch is not int id) return;
         _positionFromSearch = null;
         var row = RowViewIndex.ByPositionId.GetValueOrDefault(id);
         if (row is null)
@@ -1454,6 +1485,7 @@ public partial class EstimateView : UserControl
         internal readonly Func<bool> OwnerCurrent = ownerCurrent;
         internal readonly Stack<Action> Undo = new();
         internal IReadOnlyList<EditableEstimateRow>? Visible;
+        internal EditableEstimateRow? DeferredSearchPosition;
         internal object? Source;
         internal bool Retain, Closing, ViewChanged;
 
@@ -1526,6 +1558,11 @@ public partial class EstimateView : UserControl
     {
         if (_initialEstimateOpening is not { Closing: false } opening || request is not null && request != opening.Request) return;
         opening.Closing = true;
+        // An obsolete opening may not select its detached row. Preserve only
+        // the search ID for the existing authoritative same-document fallback.
+        if (_positionFromSearch is null && opening.DeferredSearchPosition is { } deferred)
+            _positionFromSearch = deferred.Id;
+        opening.DeferredSearchPosition = null;
         try { while (opening.Undo.TryPop(out var release)) release(); }
         finally { _initialEstimateOpening = null; }
     }

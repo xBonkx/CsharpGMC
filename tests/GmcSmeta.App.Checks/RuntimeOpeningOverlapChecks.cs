@@ -42,7 +42,8 @@ internal static class RuntimeOpeningOverlapChecks
         var firstNode=documentNodes[first.Id];var secondNode=documentNodes[second.Id];
         var release=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         EstimateView? held=null;
-        bool searchFocus=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_SEARCH_FOCUS")=="1";
+        bool deferredFocus=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_SEARCH_DEFERRED")=="1";
+        bool searchFocus=deferredFocus || Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_SEARCH_FOCUS")=="1";
         // Search focus uses the natural native opening interval; the existing delayed
         // retention seam remains restricted to an explicitly isolated Windows account.
         using var pause=searchFocus?null:EstimateView.InstallDelayedReadCheck(connection,view=>
@@ -61,20 +62,33 @@ internal static class RuntimeOpeningOverlapChecks
             {
                 static bool Physical(EditableEstimateRow row) =>
                     !row.IsSystem && !row.IsVirtual && !row.IsSub && !row.IsAreaSummary;
+                EditableEstimateRow? Target(EstimateView v,DataGrid g)
+                {
+                    if(!GridViewportOffsets.VisibleItems(g).OfType<EditableEstimateRow>().Any(Physical))return null;
+                    if(!deferredFocus)return GridViewportOffsets.VisibleItems(g).OfType<EditableEstimateRow>().First(Physical);
+                    // Read the actual completed detached plan only to choose a real search result
+                    // outside the mounted prefix. No artificial row, readiness or writer state.
+                    var opening=typeof(EstimateView).GetField("_initialEstimateOpening",privateFields)!.GetValue(v);
+                    if(opening?.GetType().GetField("Visible",privateFields)!.GetValue(opening) is not IReadOnlyList<EditableEstimateRow> visible ||
+                        g.ItemsSource is not IReadOnlyList<EditableEstimateRow> mounted || visible.Count<=mounted.Count)return null;
+                    for(var i=visible.Count-1;i>=mounted.Count;i--)
+                        if(Physical(visible[i]) && !g.Items.Contains(visible[i]))return visible[i];
+                    return null;
+                }
                 Program.PumpUntil(()=>host.Content is EstimateView v && v.MatchesDocumentIdentity(first) &&
-                    (v.CanLeaveCleanOpening && v.FindName("EstimateGrid") is DataGrid g && g.IsReadOnly &&
-                    GridViewportOffsets.VisibleItems(g).OfType<EditableEstimateRow>().Any(Physical) ||
+                    (v.CanLeaveCleanOpening && v.FindName("EstimateGrid") is DataGrid g && g.IsReadOnly && Target(v,g) is not null ||
                     !v.CacheReadOrWriteInProgress && !string.IsNullOrEmpty(v.ServerRevision)),
                     "natural first native-backed read-only viewport or completed publication");
                 var searchView=(EstimateView)host.Content;
                 var grid=(DataGrid)searchView.FindName("EstimateGrid");
-                if(!searchView.CanLeaveCleanOpening || !grid.IsReadOnly)
+                if(!searchView.CanLeaveCleanOpening || !grid.IsReadOnly || Target(searchView,grid) is not { } target)
                 {
-                    Console.WriteLine("OPENING_SEARCH_FOCUS_NOT_EXERCISED native opening completed before observable prefix");
+                    Console.WriteLine($"OPENING_SEARCH_FOCUS_NOT_EXERCISED deferred={deferredFocus} native opening completed before observable target");
                     return 2;
                 }
-                var target=GridViewportOffsets.VisibleItems(grid).OfType<EditableEstimateRow>().First(Physical);
                 var source=grid.ItemsSource;
+                var oldSelected=grid.SelectedItem;
+                var oldCell=grid.CurrentCell;
                 var initialCount=grid.Items.Count;
                 var timer=Stopwatch.StartNew();
                 // This is the exact delegated global-search navigation method, not an edit admission call.
@@ -84,14 +98,18 @@ internal static class RuntimeOpeningOverlapChecks
                 bool Selected()=>ReferenceEquals(grid.ItemsSource,source) &&
                     ReferenceEquals(grid.SelectedItem,target) && ReferenceEquals(grid.CurrentCell.Item,target) &&
                     ReferenceEquals(grid.CurrentCell.Column,nameColumn);
-                if(!Selected() || !grid.IsReadOnly || grid.BeginEdit() || searchView.HasUnsettledCacheWrites)
-                    throw new InvalidOperationException("Mounted search focus reset the opening or admitted an incomplete editor.");
+                bool RetainedPrefix()=>ReferenceEquals(grid.ItemsSource,source) && !grid.Items.Contains(target) &&
+                    ReferenceEquals(grid.SelectedItem,oldSelected) && grid.CurrentCell.Equals(oldCell);
+                if(!(deferredFocus?RetainedPrefix():Selected()) || !grid.IsReadOnly || grid.BeginEdit() || searchView.HasUnsettledCacheWrites)
+                    throw new InvalidOperationException("Opening search focus reset the viewport or admitted an incomplete editor.");
                 Program.PumpUntil(()=>!searchView.CacheReadOrWriteInProgress && !searchView.HasUnsettledCacheWrites,
                     "same KP authoritative publication");
                 if(!ReferenceEquals(host.Content,searchView) || !ReferenceEquals(tree.SelectedItem,firstNode) ||
                     !Selected() || !searchView.MatchesDocumentIdentity(first) || string.IsNullOrEmpty(searchView.ServerRevision))
                     throw new InvalidOperationException("Authoritative publication did not preserve the exact mounted search row.");
-                Console.WriteLine($"OPENING_SEARCH_FOCUS doc={first.Id} position={target.Id} first_rows={initialCount} same_source=True exact_selection=True readonly_before_publication=True natural_opening=True clean=True focus_ms={focusElapsed:F1}");
+                if(deferredFocus)Program.PumpUntil(()=>Selected() &&
+                    GridViewportOffsets.VisibleItems(grid).Any(item=>ReferenceEquals(item,target)),"realized deferred search target");
+                Console.WriteLine($"OPENING_SEARCH_FOCUS doc={first.Id} position={target.Id} first_rows={initialCount} deferred={deferredFocus} same_source=True exact_selection=True readonly_before_publication=True natural_opening=True clean=True focus_ms={focusElapsed:F1}");
                 return 0;
             }
             Program.PumpUntil(()=>held is not null,"first real KP snapshot held");

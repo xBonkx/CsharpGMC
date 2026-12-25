@@ -1375,3 +1375,9 @@
 - 09.6.1 natural mounted search preserves exact source/selection and read-only state. - [A1673](S1_ACCEPT_A1000.md#s01-accept-a1673)
 - New KP actual passive prewarm blocker fixed; generated exact new empty KP. - [A1674](S1_ACCEPT_A1000.md#s01-accept-a1674)
 - 01.6 optional trash shared incoming FK metadata visibility actual rollback-only proof. - [A1675](S1_ACCEPT_A1000.md#s01-accept-a1675)
+
+- 01.4/09.6.1 actual exact native raw equality and big KP readiness9.0->1.17s. - [A1677](S1_ACCEPT_A1000.md#s01-accept-a1677)
+- New KP actual company source passive retirement/strict generated receipt. - [A1678](S1_ACCEPT_A1000.md#s01-accept-a1678)
+- 09.6.1 natural unmounted target search retains exact first prefix. - [A1679](S1_ACCEPT_A1000.md#s01-accept-a1679)
+- 11.4.3/11.5.2 actual selected SMR owner SQL result reuse46. - [A1680](S1_ACCEPT_A1000.md#s01-accept-a1680)
+- 04.5.2 physical XLS preview repeated block source captions/price warnings exact. - [A1681](S1_ACCEPT_A1000.md#s01-accept-a1681)

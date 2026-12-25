@@ -366,6 +366,45 @@ public sealed class SmrModeSwitchPlanTests
     }
 
     [Fact]
+    public void ConfirmedOrdinaryWorkSellSharesOnlyFreshSnapshotSmrOwnerAndNotModeTerms()
+    {
+        var root=AppResourceSource.AppDirectory();
+        string Core(string name)=>File.ReadAllText(Path.Combine(root,"..","GmcSmeta.Core","Db",name));
+        var transfer=Core("SqlSystemSmrTransferCommand.cs");
+        Assert.Contains("captureModeOwner && schema32Fixture && directSystemId is null && !legalDirect && !captureUntargetedAmounts && verifiedAggregate is null",transfer);
+        Assert.Contains("snapshotRead.TryGetTarget(out var read) && ReferenceEquals(read,tx)",transfer);
+        Assert.Contains("ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==System.Data.IsolationLevel.Snapshot",transfer);
+        Assert.Contains("ContractId==contractId && DirectSystemId is null && SourceProof is not null",transfer);
+        Assert.Contains("StageGroup:false,StageGroupAllocated:false,StageHasTarget:false,LegalHasActs:false",transfer);
+        Assert.Contains("Identity.WithoutTransportNoteForMode() : null",transfer);
+        var owner=Core("SqlTotalsArticleCommand.cs");
+        Assert.Contains("WithoutTransportNoteForMode() => TransportNote is null ? this :",owner);
+        Assert.Contains("new(ContractId,ObjectId,ProtocolEpoch,Form,values,Locked,SmrMode,Schema32Fixture,",owner);
+        var mode=Core("SqlServerSmrMode.cs");
+        Assert.Contains("schema32Fixture && !captureCollateral && terminalRootSource is null",mode);
+        Assert.Contains("snapshotTransferOwner?.ModeOwnerIn(conn,tx,contractId) : null",mode);
+        Assert.Contains("proveCanonical && knownOwner is null ? identitySql",mode);
+        Assert.Contains("SqlTotalsArticleOriginal.ReadCurrentResult(r, contractId, token, schema32Fixture,",mode);
+        Assert.Contains("Terminal SMR root owner changed.",mode);
+        Assert.Contains("SELECT c.smr_mode,c.locked,c.stage_of,c.smr_amount,c.object_id,",mode);
+        Assert.Contains("a.signed=1 OR EXISTS(SELECT 1 FROM dbo.act_lines",mode);
+        Assert.Contains("WriteNativeRootProof(witness, position",mode);
+        Assert.Contains("sum += qty * work;",mode);
+        var command=Core("SqlSmrModeCommand.cs");
+        Assert.Contains("!evidence.RawStored.Equals(identity.Value(SqlTotalsArticle.SmrAmount))",command);
+        Assert.Contains("!identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked))",command);
+        Assert.Contains("if(reusedOwner)StartupTrace.Mark(\"estimate_scoped_summary_work_smr_owner_reused\");",command);
+        var ack=AppResourceSource.ReadSource("EstimateView.ScopedSummaryAckReadback.cs");
+        Assert.Contains("captureModeOwner:requireNoProcurement",ack);
+        var app=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("!ReferenceEquals(freshTransfer,ordinary.Summary?.Original.Transfer)",app);
+        Assert.Contains("ReferenceEquals(selected.Summary.Parent,selected.Parent.Financial) && ReferenceEquals(selected.Parent.Financial.Cursor,cursor)",app);
+        Assert.Contains("freshTransfer.Identity.LegalOwner==selected.Parent.Identity?.Owner && freshTransfer.ProtocolEpoch==cursor.ProtocolEpoch",app);
+        Assert.Contains("ordinary.Readback.Writes.Any(w=>w.Receipt.Changes.Any(c=>c.Target.Field==\"work_sell\"))",app);
+        Assert.Contains("snapshotTransferOwner:selectedWorkTransferOwner",app);
+    }
+
+    [Fact]
     public async Task CancelledScopedModePreviewDoesNotConnect()
     {
         using var cts = new CancellationTokenSource();

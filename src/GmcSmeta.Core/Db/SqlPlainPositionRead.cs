@@ -48,16 +48,22 @@ internal static class SqlPlainPositionRead
         """ + " " + NoProcurement;
     private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
 
+    // NOT EXISTS(A OR B) is the same as both exact absence predicates,
+    // including SQL NULLs. On large Snapshot projections this permits the
+    // existing separate incoming-edge indexes instead of a correlated full
+    // scan. Keep the original write/receipt predicates and lock hints intact.
+    private static string SplitIndependentIncomingEdges(string predicate) => predicate
+        .Replace("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)",
+            "NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",StringComparison.Ordinal)
+        .Replace("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
+            "NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",StringComparison.Ordinal);
+
     // The legal plan workbook has its own exact owner and proves the
     // procurement row (or absence) separately in the same XML statement.
     internal static string IndependentRootWithoutProcurement(bool lockAbsence,bool splitIncoming=false)
     {
         var predicate=PlainPositionEligibility.Replace(NoProcurement,"",StringComparison.Ordinal);
-        if(splitIncoming)
-            predicate=predicate.Replace("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)",
-                "NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",StringComparison.Ordinal)
-                .Replace("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
-                "NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",StringComparison.Ordinal);
+        if(splitIncoming) predicate=SplitIndependentIncomingEdges(predicate);
         if (!lockAbsence) return predicate;
         foreach(var alias in new[]{"dbo.contracts d","dbo.positions ch","dbo.act_lines al",
             "dbo.shipment_lines sl","dbo.movements m"})
@@ -1119,7 +1125,7 @@ internal static class SqlPlainPositionRead
     // Summary already read the five FLOAT columns in the opening Snapshot. Only
     // fetch identity, formulas and proof. Every eligible row is an in-KP root
     // with no procurement and no children; the caller checks each returned ID.
-    private static string WholeOwnerRootProof(string template) => WithSchema32Eligibility(template)
+    private static string WholeOwnerRootProof(string template) => SplitIndependentIncomingEdges(WithSchema32Eligibility(template))
         .Replace(KeyedPositions, "FROM dbo.positions p", StringComparison.Ordinal)
         .Replace("requested.contract_id", "@contract", StringComparison.Ordinal)
         .Replace("requested.ordinal", "p.id", StringComparison.Ordinal)
@@ -1264,6 +1270,9 @@ internal static class SqlPlainPositionRead
                 (includeEstimateFields || includeManualArea || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" :
                     schema32Fixture ? " AND ((requested.mask & 1)=0 OR ISNULL(p.out_of_kp,0)=0)" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
+        // The keyed projection is the same Snapshot proof as the whole-owner
+        // projection, not a second source of incoming-edge eligibility.
+        template=SplitIndependentIncomingEdges(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, allowIneligible ? ProjectOwnedRoot : project, targets.Select(t => (int)t.Fields |
                 (manualAreaIds?.Contains(t.PositionId) == true ? ManualAreaProjectionMask : 0)).ToArray(), token,

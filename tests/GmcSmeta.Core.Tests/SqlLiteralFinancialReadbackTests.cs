@@ -76,7 +76,7 @@ public sealed class SqlLiteralFinancialReadbackTests
             (SqlSystemSmrTransferOriginal)typeof(SqlSystemSmrTransferOriginal).GetConstructors(
                 System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
                 [article,new SqlSystemSmrTransfer.Entry[]{new(section,direct?0m:12m,V(amount),direct?V("Раздел"):null)},
-                    direct?(long?)section:null,null,direct || drift=="unsupported"?null:changedSource?"changed-source":"exact-source"]);
+                    direct?(long?)section:null,null,direct || drift=="unsupported"?null:changedSource?"changed-source":"exact-source",null]);
         var original=Native(Article(owner,stageGroup:!company,mode:originalMode),10d);
         var write=direct ? SqlSystemSmrTransferCommand.CreateOwnedDirect(nonce,original,Guid.NewGuid(),session,12m) :
             SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid());

@@ -19,14 +19,16 @@ public sealed class SqlSystemSmrTransferOriginal
     public int Systems => Entries.Count;
     public decimal Total => decimal.Round(Entries.Sum(e => e.Amount), 2);
 
+    private readonly WeakReference<SqlTransaction>? snapshotRead;
     private SqlSystemSmrTransferOriginal(SqlTotalsArticleOriginal identity, IReadOnlyList<SqlSystemSmrTransfer.Entry> entries,
-        long? directSystemId, string? untargetedAmountProof, string? sourceProof)
+        long? directSystemId, string? untargetedAmountProof, string? sourceProof,SqlTransaction? snapshotRead=null)
     {
         Identity = identity;
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Id).ToArray());
         DirectSystemId = directSystemId;
         UntargetedAmountProof = untargetedAmountProof;
         SourceProof = sourceProof;
+        if(snapshotRead is not null)this.snapshotRead=new(snapshotRead);
         if (directSystemId is not null && (Entries.Count != 1 || Entries[0].Id != directSystemId ||
             Entries[0].DirectName is null))
             throw new ArgumentException("Exact direct system original required.");
@@ -35,12 +37,26 @@ public sealed class SqlSystemSmrTransferOriginal
     internal static SqlSystemSmrTransferOriginal Read(SqlConnection conn, SqlTransaction tx,
         long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
         long? directSystemId = null, bool legalDirect = false, bool captureUntargetedAmounts = false,
-        SqlSystemSmrTransferOriginal? verifiedAggregate = null)
+        SqlSystemSmrTransferOriginal? verifiedAggregate = null,bool captureModeOwner=false)
     {
         var (identity, entries, proof, source) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
             includeTransportNote, directSystemId, legalDirect, captureUntargetedAmounts, verifiedAggregate);
-        return new(identity, entries, directSystemId, proof, source);
+        return new(identity, entries, directSystemId, proof, source,
+            captureModeOwner && schema32Fixture && directSystemId is null && !legalDirect && !captureUntargetedAmounts && verifiedAggregate is null &&
+            tx.IsolationLevel==System.Data.IsolationLevel.Snapshot ? tx : null);
     }
+
+    // Both ordinary read-only SMR roles use SmrOwnerSql and the same native
+    // decoder. A displayed transfer from another cut, any direct system or
+    // write/terminal original cannot supply the mode reader's owner.
+    internal SqlTotalsArticleOriginal? ModeOwnerIn(SqlConnection conn,SqlTransaction tx,long contractId) =>
+        snapshotRead is not null && snapshotRead.TryGetTarget(out var read) && ReferenceEquals(read,tx) &&
+        ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==System.Data.IsolationLevel.Snapshot &&
+        ContractId==contractId && DirectSystemId is null && SourceProof is not null &&
+        Identity is {Schema32Fixture:true,LegalOwner:{Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,
+            StageOf:null,AnnexNumber:"",Locked:false},Locked.Value:false,SmrMode.Value:"sum" or "pos",
+            StageGroup:false,StageGroupAllocated:false,StageHasTarget:false,LegalHasActs:false}
+        ? Identity.WithoutTransportNoteForMode() : null;
 
     public static SqlSystemSmrTransferOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default)

@@ -170,6 +170,14 @@ public sealed partial class SqlTotalsArticleOriginal
         StageGroupAllocated = stageGroupAllocated; StageHasTarget = stageHasTarget;
     }
 
+    // A transfer may also have captured the bounded transport note. The
+    // ordinary mode reader has not requested that separate article role;
+    // retain every native owner/value bit and keep its original note shape.
+    internal SqlTotalsArticleOriginal WithoutTransportNoteForMode() => TransportNote is null ? this :
+        new(ContractId,ObjectId,ProtocolEpoch,Form,values,Locked,SmrMode,Schema32Fixture,
+            legalOwner:LegalOwner,legalHasActs:LegalHasActs,stageGroup:StageGroup,
+            stageGroupAllocated:StageGroupAllocated,stageHasTarget:StageHasTarget);
+
     public SqlWriteValue Value(SqlTotalsArticle article)
     {
         _ = SqlTotalsArticlePolicy.Column(article);

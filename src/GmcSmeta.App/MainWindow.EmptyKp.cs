@@ -18,6 +18,16 @@ public partial class MainWindow
         mode == NavigationMode.Kp && !obj.Archived && ScopedShellNonce is not null &&
         ScopedShellCursor is { IsPartial: false };
 
+    // The existing navigation projection also carries incoming legal/base
+    // links outside the financial stage graph. Never retire a reader on a
+    // known linked or protected source just because its company is editable.
+    internal bool IsCurrentUnlinkedEmptyKpSource(int contract,int owner,long? company,EstimateView page) =>
+        IsCurrentEstimatePage(contract,owner,page) &&
+        _docs.SingleOrDefault(d=>d.Id==contract) is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,
+            BaseContractId:null,LegalIdentity:{AgreementId:null,AnnexNumber:""}} current &&
+        current.ObjectId==owner && current.CompanyId==company && _objects.Any(o=>o.Id==owner&&!o.Archived) &&
+        !_docs.Any(d=>d.BaseContractId==contract || d.StageOf==contract);
+
     private async Task RunOwnedPrimaryEmptyKpAsync(string nonce)
     {
         if (_emptyKpBusy || _startupClosed || nonce != ScopedShellNonce || CurrentMode != NavigationMode.Kp) return;

@@ -24,6 +24,12 @@ internal static class RuntimeEmptyKpCreationUIChecks
     private static readonly Guid Epoch=Guid.Parse("1810dd67-1391-4541-b89a-e124445f9fe4");
     private const int SourceDocument=30072,Owner=1;
     private static readonly SqlEmptyKpCreateCommand.Member[] OriginalFolder=[new(1,1,2),new(24,2,2),new(30072,3,null)];
+    private const string CompanyDatabase="GmcSmetaPilot_Test_Dot_KpCompanyCreate_20261226";
+    private static readonly Guid CompanyDatabaseId=Guid.Parse("34ccfbb4-29e2-400b-8d9d-4c45ccdb36dd");
+    private const string CompanyDeployment="0df6bffa3dc54183b18cdb172ff372e3";
+    private static readonly Guid CompanyEpoch=Guid.Parse("b972a486-f450-4627-bb75-202f2434e47f");
+    private const int CompanySourceDocument=37,CompanyOwner=12;
+    private static readonly SqlEmptyKpCreateCommand.Member[] CompanyOriginalFolder=[new(36,1,2),new(37,2,2),new(38,3,2)];
     private const long Company=2;
     private const double Vat=22d;
     private const string Number="S01-QA-EMPTY-KP-25122026",Date="25.12.2026",Name="S01 QA exact empty KP";
@@ -66,6 +72,8 @@ internal static class RuntimeEmptyKpCreationUIChecks
         bool hidden=Equals(S("_visibleEstimateMode"),"estimate")&&Named<FrameworkElement>(page,"EstimateTablePanel").IsVisible&&
             !Named<FrameworkElement>(page,"MaterialsPanel").IsVisible;
         bool passive=!strict&&relaxed&&!page.HasCellRecovery&&loading&&prewarmLoading&&request&&exact&&hidden;
+        var identity=Member(S("_scopedEstimateIdentity"),"Owner");var financial=Member(S("_scopedEstimateFinancial"),"Original");
+        var graph=Member(financial,"Graph");
         Console.WriteLine($"EMPTY_KP_UI_ACTIVITY phase={phase} contract={S("_contractId")} strict={strict} relaxed_hidden={relaxed} " +
             $"cache_rw={page.CacheReadOrWriteInProgress} unsettled={page.HasUnsettledCacheWrites} recovery={page.HasCellRecovery} " +
             $"nested={page.HasNestedCacheActivity} nested_async={page.NestedCacheAsyncInProgress} estimate_edit={InvokeBool("HasActiveEstimateEdit")} " +
@@ -76,7 +84,10 @@ internal static class RuntimeEmptyKpCreationUIChecks
             $"material_order={S("_materialsPendingOrder") is not null} material_export={S("_materialsExcelCancellation") is not null} " +
             $"material_view_pending={Member(S("_materialsViewProjection"),"IsPending")} summary_loading={S("_summaryLoading")} totals_loading={S("_totalsLoading")} " +
             $"inline_loading={S("_inlineStagesLoading")} refreshing={S("_refreshing")} scoped_write={S("_scopedWritePending")} " +
-            $"unresolved={S("_scopedUnresolved") is not null} confirmed_readback={S("_scopedConfirmedReadback") is not null} conflict={S("_serverConflict")}");
+            $"unresolved={S("_scopedUnresolved") is not null} confirmed_readback={S("_scopedConfirmedReadback") is not null} conflict={S("_serverConflict")} " +
+            $"native_company={Member(identity,"CompanyId")} native_identity_current={ReferenceEquals(S("_scopedIdentityCursor"),S("_scopedCursor"))} " +
+            $"native_financial_same_owner={Equals(Member(financial,"Identity"),identity)} native_graph_complete={Member(graph,"HasCompleteNativeSnapshot")} " +
+            $"native_graph_linked={Member(graph,"HasOtherContract")} native_graph_linked_terms={Member(graph,"HasLinkedWarmTerms")}");
         Console.Out.Flush();return new(version,strict,relaxed,loading,prewarmLoading,request,exact,passive);
     }
     private sealed record Counts(long Contracts,long Objects,long Systems,long Positions,long Acts,long Agreements,long Audit,long Indexes,long Journal);
@@ -164,15 +175,23 @@ internal static class RuntimeEmptyKpCreationUIChecks
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         try
         {
-            Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId&&
-                Env("GMC_COST_DEPLOYMENT")==Deployment&&Guid.Parse(Env("GMC_COST_EPOCH"))==Epoch,"only the exact installed synthetic KP fixture");
-            string cs=Env("GMC_SMETA_SQL_CONNECTION");var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+            bool companySource=Environment.GetEnvironmentVariable("GMC_INPUT_EMPTY_KP_COMPANY_SOURCE")=="1";
+            string database=companySource?CompanyDatabase:Database,deployment=companySource?CompanyDeployment:Deployment;
+            Guid databaseId=companySource?CompanyDatabaseId:DatabaseId,epoch=companySource?CompanyEpoch:Epoch;
+            int sourceDocument=companySource?CompanySourceDocument:SourceDocument,sourceOwner=companySource?CompanyOwner:Owner;
+            long? sourceCompany=companySource?Company:null;
+            var originalFolder=companySource?CompanyOriginalFolder:OriginalFolder;
+            Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==databaseId&&
+                Env("GMC_COST_DEPLOYMENT")==deployment&&Guid.Parse(Env("GMC_COST_EPOCH"))==epoch,"only the exact installed synthetic KP fixture");
+            string cs=Env("GMC_SMETA_SQL_CONNECTION");var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
-            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,Deployment,Epoch,default).GetAwaiter().GetResult();
-            var source=lease.Documents.Single(d=>d.Id==SourceDocument);
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
+            var source=lease.Documents.Single(d=>d.Id==sourceDocument);
             var obj=lease.Objects.Single(o=>o.Id==source.ObjectId&&!o.Archived);
-            Need(source is {ObjectId:Owner,Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null}&&obj.Id==Owner&&
-                source.LegalIdentity?.AgreementId is null&&lease.Cursor.ProtocolEpoch==Epoch&&NativeFolderReady(cs,lease.Nonce),
+            Need(source is {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null}&&
+                source.ObjectId==sourceOwner&&obj.Id==sourceOwner&&source.CompanyId==sourceCompany&&source.LegalIdentity?.AgreementId is null&&
+                (!companySource||!lease.Documents.Any(d=>d.BaseContractId==sourceDocument||d.StageOf==sourceDocument))&&
+                lease.Cursor.ProtocolEpoch==epoch&&NativeFolderReady(cs,lease.Nonce),
                 "exact active ordinary source or administrative folder index/typed kind missing (never prepare from button)");
             var nativeCounts=ReadCounts(cs,lease.Nonce);Need(nativeCounts.Journal==0,"fixture already used; no replay");
             app=Program.CreateApplication();GridEditInteraction.Install();
@@ -180,11 +199,11 @@ internal static class RuntimeEmptyKpCreationUIChecks
                 Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
             window.InitializeWorkspaceNavigation();window.Show();
             Need(Wait(window.InitializeWorkspaceAsync(offerRetry:false),"actual runtime workspace"),"workspace startup failed");
-            window.RetentionOpen(SourceDocument);var host=Named<ContentControl>(window,"PageHost");
+            window.RetentionOpen(sourceDocument);var host=Named<ContentControl>(window,"PageHost");
             Program.PumpUntil(()=>host.Content is EstimateView page&&page.IsLoaded&&page.CanTransferDocument&&
-                Member(page,"_estimate") is EstimateDocument {ContractId:SourceDocument},"actual existing KP on selected folder");
+                Member(page,"_estimate") is EstimateDocument openedSource&&openedSource.ContractId==sourceDocument,"actual existing KP on selected folder");
             Need(Member(window,"CurrentMode") is NavigationMode.Kp&&Member(window,"ScopedShellNonce") is string nonce&&nonce==lease.Nonce&&
-                Member(window,"ScopedShellCursor") is SqlWriteFeedCursor sealedCursor&&!sealedCursor.IsPartial&&sealedCursor.ProtocolEpoch==Epoch&&
+                Member(window,"ScopedShellCursor") is SqlWriteFeedCursor sealedCursor&&!sealedCursor.IsPartial&&sealedCursor.ProtocolEpoch==epoch&&
                 Member(window,"_emptyKpPending") is null&&Member(window,"_emptyKpBusy") is false,"actual current scoped KP shell required");
             var sourcePage=(EstimateView)host.Content;
             PageActivity? passiveBeforePicker=null;bool passiveRetired=false;
@@ -199,7 +218,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
             Observe("source_open");
             var floor=(SqlWriteFeedCursor)Member(window,"ScopedShellCursor")!;
             var basis=Wait(SqlEmptyKpCreateCommand.CaptureAsync(cs,lease.Nonce,obj.Id,floor),"read-only exact native folder basis");
-            Need(basis.ObjectId==Owner&&basis.Name==obj.Name&&basis.Form==""&&basis.Members.SequenceEqual(OriginalFolder)&&
+            Need(basis.ObjectId==sourceOwner&&basis.Name==obj.Name&&basis.Form==""&&basis.Members.SequenceEqual(originalFolder)&&
                 basis.NativeCompanies.Single(c=>c.Display.Id==Company).VatBits==BitConverter.DoubleToInt64Bits(Vat)&&
                 basis.Cursor.IsCompletedContinuationOf(floor),"native selected folder/company mismatch");
             var button=Named<Button>(window,"NewObjectButton");Need(Equals(button.Content,"Новое КП"),"actual sidebar KP caption not current");
@@ -316,16 +335,16 @@ internal static class RuntimeEmptyKpCreationUIChecks
                     var intent=actual.Intent;Phase("actual_pending_intent operation="+intent.OperationId);
                     Observe("after_native_admission");
                     var expected=new SqlEmptyKpCreateCommand(lease.Nonce,basis,input,intent.OperationId,ownSession).Intent;
-                    Need(intent.ClientSessionId==ownSession&&intent.Kind==SqlEmptyKpCreateCommand.FixtureKind&&intent.ProtocolEpoch==Epoch&&
+                    Need(intent.ClientSessionId==ownSession&&intent.Kind==SqlEmptyKpCreateCommand.FixtureKind&&intent.ProtocolEpoch==epoch&&
                         intent.RequestFingerprint==expected.RequestFingerprint&&intent.Changes is [var change]&&
                         change.Target==new SqlWriteTarget(SqlWriteEntity.Object,obj.Id,"empty_kp_create")&&change.Expected.MatchesNative(null)&&
                         change.Desired.MatchesNative(intent.OperationId.ToString("N"))&&Member(Member(window,"_emptyKpPending"),"Confirmed") is null&&
                         ReadCounts(cs,lease.Nonce)==nativeCounts,"wrong actual immutable command or native ACK escaped before release");
-                    Console.WriteLine($"EMPTY_KP_UI submitted owner={obj.Id} source={SourceDocument} operation={intent.OperationId} picker={picked} no_ack=true exact_intent=true");
+                    Console.WriteLine($"EMPTY_KP_UI submitted owner={obj.Id} source={sourceDocument} source_company={sourceCompany} operation={intent.OperationId} picker={picked} no_ack=true exact_intent=true");
                 }
                 finally{ReleaseHold();Phase("writer_hold_released");}
                 Program.PumpUntil(()=>Member(window,"_emptyKpBusy") is false&&Member(window,"_emptyKpPending") is null&&
-                    Member(window,"_openDocumentId") is int opened&&opened!=SourceDocument&&host.Content is EstimateView page&&page.IsLoaded&&page.CanTransferDocument&&
+                    Member(window,"_openDocumentId") is int opened&&opened!=sourceDocument&&host.Content is EstimateView page&&page.IsLoaded&&page.CanTransferDocument&&
                     Member(page,"_estimate") is EstimateDocument doc&&doc.ContractId==opened,"native creation and actual new estimate open");
             }
             finally{timer.Stop();Interlocked.Exchange(ref stopped,1);}
@@ -347,7 +366,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
                 "new document must not pretend its empty row history supports deleting creation");
             window.Close();window=null;
             Need(ReadCounts(cs,lease.Nonce)==expectedCounts,"normal close repeated or changed native creation");
-            Console.WriteLine($"EMPTY_KP_UI_RESULT owner={obj.Id} source={SourceDocument} created={generated} audit={audit} actual_sidebar=true exact_native_receipt=true exact_generated_id=true folder_index_ready=true exact_empty_open=true journal=1 creation_undo_supported=false no_ddl=true passive_block_observed={passiveBeforePicker is not null} exact_reader_retired={passiveRetired}");
+            Console.WriteLine($"EMPTY_KP_UI_RESULT owner={obj.Id} source={sourceDocument} source_company={sourceCompany} created={generated} audit={audit} actual_sidebar=true exact_native_receipt=true exact_generated_id=true folder_index_ready=true exact_empty_open=true journal=1 creation_undo_supported=false no_ddl=true passive_block_observed={passiveBeforePicker is not null} exact_reader_retired={passiveRetired}");
             return 0;
         }
         catch(Exception ex)

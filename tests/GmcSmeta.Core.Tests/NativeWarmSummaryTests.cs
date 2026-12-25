@@ -345,7 +345,7 @@ public sealed class NativeWarmSummaryTests
             return (SqlSystemSmrTransferOriginal)typeof(SqlSystemSmrTransferOriginal).GetConstructors(
                 System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
                 [article,new SqlSystemSmrTransfer.Entry[]{new(5,direct?0m:12m,V(currentAmount),direct?V("Раздел"):null)},
-                    direct?(long?)5:null,null,direct?null:staleSource?"different-source":"native-source"]);
+                    direct?(long?)5:null,null,direct?null:staleSource?"different-source":"native-source",null]);
         }
         var start=Native(mode,3d);
         var command=direct?SqlSystemSmrTransferCommand.CreateOwnedDirect(original.FixtureNonce,start,Guid.NewGuid(),session,12m):

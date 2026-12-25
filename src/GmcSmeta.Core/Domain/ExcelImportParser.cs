@@ -215,7 +215,7 @@ public static partial class ExcelImportParser
         var rootSystem = "";
         var componentCaption = "";
         var skipRow = -1;
-        var missingPrices = new List<int>();
+        var missingPrices = new Dictionary<ExcelImportBlock,List<int>>();
         var subtotals = new Dictionary<ExcelImportBlock, List<(int Row, string Kind, decimal Value, string Label, ExcelImportSection? Section)>>();
 
         ExcelImportBlock NewBlock(int row)
@@ -231,6 +231,10 @@ public static partial class ExcelImportParser
             block = b;
             system = null;
             lastTop = null;
+            // Source captions belong to this physical document, never to
+            // the next independently parsed document on the same worksheet.
+            rootSystem = "";
+            componentCaption = "";
             title = "";
             return b;
         }
@@ -432,7 +436,12 @@ public static partial class ExcelImportParser
                 block!.Warnings.Add($"Стр. {rowNumber}: цена рассчитана из суммы / количества ({name}).");
             }
             position.Price = price ?? 0m;
-            if (price is null) missingPrices.Add(rowNumber);
+            if (price is null)
+            {
+                if (!missingPrices.TryGetValue(block!, out var missing))
+                    missingPrices[block!] = missing = new();
+                missing.Add(rowNumber);
+            }
             if (rowSum is decimal declared && Math.Abs(qty * position.Price - declared) > 1m)
             {
                 var warning = $"Стр. {rowNumber}: количество × цена не совпадает с суммой ({name}).";
@@ -553,8 +562,8 @@ public static partial class ExcelImportParser
                 if(grand is not null) ReadVatRate(grand,b);
             }
         if (columns is null) notes.Add("Не найдена шапка таблицы с наименованием и количеством.");
-        if (missingPrices.Count > 0)
-            (blocks.LastOrDefault()?.Warnings ?? notes).Add($"Нет цен у {missingPrices.Count} строк: {string.Join(", ", missingPrices.Take(10))}.");
+        foreach (var (owner, rowsWithoutPrice) in missingPrices)
+            owner.Warnings.Add($"Нет цен у {rowsWithoutPrice.Count} строк: {string.Join(", ", rowsWithoutPrice.Take(10))}.");
         blocks.RemoveAll(b => b.PositionCount == 0);
         foreach (var b in blocks) ValidateTotals(b);
         return (blocks, notes);

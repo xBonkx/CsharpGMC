@@ -28,8 +28,24 @@ public sealed class EmptyKpHiddenPrewarmDepartureSourceTests
         Assert.Contains("main.IsCurrentEstimatePage(_contractId,_objectId,this)",before);
         Assert.Contains("bool settled=CanTransferDocument && ReferenceEquals(document,_estimate) && ReferenceEquals(owner,_scopedCursor)",retirement[cancel..]);
         Assert.Contains("return settled;",retirement[cancel..]);
+        var companyBoundary=retirement[guard..cancel];
+        Assert.Contains("CompanyId:null or >0",before);
+        Assert.DoesNotContain("_scopedEstimateIdentity is not",before); // prior company-null route unchanged
+        Assert.Contains("_doc.CompanyId is long company",companyBoundary);
+        Assert.Contains("!main.IsCurrentUnlinkedEmptyKpSource(_contractId,_objectId,company,this)",companyBoundary);
+        Assert.Contains("previousCompany is null || main.IsCurrentUnlinkedEmptyKpSource",retirement[cancel..]);
+        Assert.Contains("AgreementId:null,BaseContractId:null,AnnexNumber:\"\",Form:\"\" or \"kp\"",companyBoundary);
+        Assert.Contains("!ReferenceEquals(_scopedIdentityCursor,owner) || native.Nonce!=nonce || nativeOwner.CompanyId!=company",companyBoundary);
+        Assert.Contains("nativeOwner.ContractId!=_contractId || nativeOwner.ObjectId!=_objectId || nativeOwner.ProtocolEpoch!=owner.ProtocolEpoch",companyBoundary);
+        Assert.Contains("!FinancialBasisCurrent(financial,owner)",companyBoundary);
+        Assert.Contains("financial.Original.Identity!=nativeOwner || financial.Original.FixtureNonce!=nonce || financial.Original.SummaryLink is not null",companyBoundary);
+        Assert.Contains("HasCompleteNativeSnapshot:true,HasOtherContract:false,HasLinkedWarmTerms:false",companyBoundary);
         Assert.DoesNotContain("SqlWriteExecutor",retirement);
         var shell=AppResourceSource.ReadSource("MainWindow.EmptyKp.cs");
+        var sourceGuard=shell.Split("internal bool IsCurrentUnlinkedEmptyKpSource",2)[1].Split("private async Task RunOwnedPrimaryEmptyKpAsync",2)[0];
+        Assert.Contains("IsCurrentEstimatePage(contract,owner,page)",sourceGuard);
+        Assert.Contains("current.ObjectId==owner && current.CompanyId==company",sourceGuard);
+        Assert.Contains("!_docs.Any(d=>d.BaseContractId==contract || d.StageOf==contract)",sourceGuard);
         var entry=shell.Split("if (closeRecovery) return;",2)[1].Split("var visit = _emptyKpPageVisit;",2)[0];
         Assert.Contains("CanOfferEmptyKp(obj, CurrentMode) && _objects.Any(o => ReferenceEquals(o, obj))",entry);
         var retire=entry.IndexOf("TryRetireHiddenMaterialsPrewarmForDocumentDeparture",StringComparison.Ordinal);

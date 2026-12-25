@@ -37,15 +37,16 @@ public sealed class SqlSmrModeOriginal
 
     internal static SqlSmrModeOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default, bool schema32Fixture = false, bool captureCollateral = false,
-        SqlSmrModeOriginal? terminalRootSource = null)
+        SqlSmrModeOriginal? terminalRootSource = null,SqlSystemSmrTransferOriginal? snapshotTransferOwner=null)
     {
-        var (identity, evidence) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token, schema32Fixture,
-            captureCollateral: captureCollateral, terminalRootSource: terminalRootSource);
+        var (identity, evidence, reusedOwner) = SqlServerSmrMode.ReadScopedEvidence(conn, tx, contractId, token, schema32Fixture,
+            captureCollateral: captureCollateral, terminalRootSource: terminalRootSource,snapshotTransferOwner:snapshotTransferOwner);
         if (evidence.ObjectId != identity.ObjectId || !evidence.RawMode.Equals(identity.SmrMode) ||
             !evidence.RawStored.Equals(identity.Value(SqlTotalsArticle.SmrAmount)) ||
             !identity.Locked.Equals(SqlWriteValue.From(evidence.Snapshot.Locked)) ||
             evidence.RawMode.Value is not string)
             throw new SqlWriteDependencyException("Exact SMR identity or raw mode unavailable.");
+        if(reusedOwner)StartupTrace.Mark("estimate_scoped_summary_work_smr_owner_reused");
         return new(identity, evidence, schema32Fixture && captureCollateral && tx.IsolationLevel==IsolationLevel.ReadCommitted ? tx : null);
     }
 

@@ -282,7 +282,7 @@ public partial class EstimateView
         if(fields.Values.Any(mask=>(mask & SqlPositionFeedFields.WorkSell)!=0) && kinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
         {
             transfer=SqlSystemSmrTransferOriginal.Read(conn,tx,owner.ContractId,token,schema32Fixture:true,
-                includeTransportNote:kinds.Contains(SqlTotalsArticleCommand.FixtureKind));
+                includeTransportNote:kinds.Contains(SqlTotalsArticleCommand.FixtureKind),captureModeOwner:requireNoProcurement);
             if(transfer.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch || transfer.Identity.LegalOwner!=owner)return null;
             if(kinds.Contains(SqlTotalsArticleCommand.FixtureKind))articles=transfer.Identity;
         }
