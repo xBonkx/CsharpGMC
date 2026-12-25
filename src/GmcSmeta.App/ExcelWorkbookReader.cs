@@ -50,21 +50,71 @@ internal static class ExcelWorkbookReader
         internal void Unverified(string sheet)=>unverified.Add(sheet);
         private readonly Dictionary<string,SortedSet<int>> review=new(StringComparer.Ordinal);
 
-        internal void Check(string sheet,int row,int column,string formula,bool invalid,
-            IReadOnlyList<IReadOnlyList<object?>> rows)
+        private enum CacheState : byte { Checked, Review, Invalid }
+
+        // Check the whole sheet before assigning issues to import blocks. A selected
+        // quantity can reference a stale helper cache outside the displayed rows.
+        internal void CheckSheet(string sheet,IReadOnlyList<ExcelLegacyFormulas.Cell> formulas,
+            IReadOnlyList<IReadOnlyList<object?>> rows,CancellationToken token)
         {
+            if(formulas.Count==0)return;
             object? At(int r,int c)=>r>=0 && r<rows.Count && c>=0 && c<rows[r].Count ? rows[r][c] : null;
-            var cached=At(row,column);
-            if(invalid || cached is null || cached is string text && string.IsNullOrWhiteSpace(text))
-            { Record(sheet,row+1); return; }
-            if(cached is double number && ExcelLegacyFormulas.TryCheck(formula,At,out double computed))
+            var index=new Dictionary<(int Row,int Column),int>(formulas.Count);
+            for(int i=0;i<formulas.Count;i++)
             {
-                if(!double.IsFinite(computed) || Math.Abs(computed-number)>1e-12*Math.Max(1,Math.Abs(number)))
-                    Record(sheet,row+1);
-                return;
+                token.ThrowIfCancellationRequested();
+                if(!index.TryAdd((formulas[i].Row,formulas[i].Column),i))
+                    throw new InvalidDataException("Повторный адрес формулы Excel.");
             }
-            if(!review.TryGetValue(sheet,out var pending))review[sheet]=pending=new();
-            pending.Add(row+1);
+            var uses=new List<int>?[formulas.Count];
+            var remaining=new int[formulas.Count];
+            var state=new CacheState[formulas.Count];
+            var ready=new Queue<int>();
+            for(int i=0;i<formulas.Count;i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var f=formulas[i];
+                object? Operand(int row,int column)
+                {
+                    if(index.TryGetValue((row,column),out int input))
+                    {
+                        (uses[input]??=[]).Add(i);
+                        remaining[i]++;
+                    }
+                    return At(row,column);
+                }
+                var cached=At(f.Row,f.Column);
+                if(f.Invalid || cached is null || cached is string text && string.IsNullOrWhiteSpace(text))
+                    state[i]=CacheState.Invalid;
+                else if(cached is double number && ExcelLegacyFormulas.TryCheck(f.Expression,Operand,out double computed))
+                    state[i]=!double.IsFinite(number) || !double.IsFinite(computed) ||
+                        Math.Abs(computed-number)>1e-12*Math.Max(1,Math.Abs(number)) ? CacheState.Invalid : CacheState.Checked;
+                else state[i]=CacheState.Review;
+                if(remaining[i]==0)ready.Enqueue(i);
+            }
+            while(ready.TryDequeue(out var input))
+            {
+                token.ThrowIfCancellationRequested();
+                if(uses[input] is not {} consumers)continue;
+                foreach(var consumer in consumers)
+                {
+                    if(state[input]>state[consumer])state[consumer]=state[input];
+                    if(--remaining[consumer]==0)ready.Enqueue(consumer);
+                }
+            }
+            for(int i=0;i<formulas.Count;i++)
+            {
+                token.ThrowIfCancellationRequested();
+                int row=formulas[i].Row+1;
+                // Unresolved nodes are cycles or depend on one. Equal saved
+                // values are not proof for D3=D4, D4=D3.
+                if(remaining[i]!=0 || state[i]==CacheState.Invalid)Record(sheet,row);
+                else if(state[i]==CacheState.Review)
+                {
+                    if(!review.TryGetValue(sheet,out var pending))review[sheet]=pending=new();
+                    pending.Add(row);
+                }
+            }
         }
         private readonly Dictionary<string,HashSet<int>> invalidFormulaRows=new(StringComparer.Ordinal);
 
@@ -145,11 +195,7 @@ internal static class ExcelWorkbookReader
                     }
                     rows.Add(values);
                 }
-                foreach(var f in formulas)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    issues.Check(sheet.Name,f.Row,f.Column,f.Expression,f.Invalid,rows);
-                }
+                issues.CheckSheet(sheet.Name,formulas,rows,ct);
                 yield return (sheet.Name, rows);
             }
         }
@@ -187,12 +233,7 @@ internal static class ExcelWorkbookReader
                 }
                 if(formulas is null || !formulas.TryGetValue(reader.Name,out var cells))
                     issues.Unverified(reader.Name);
-                else
-                    foreach(var f in cells)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        issues.Check(reader.Name,f.Row,f.Column,f.Expression,f.Invalid,rows);
-                    }
+                else issues.CheckSheet(reader.Name,cells,rows,ct);
                 yield return (reader.Name, rows);
             } while (reader.NextResult());
         }

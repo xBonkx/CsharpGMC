@@ -421,6 +421,13 @@ public sealed class SqlExcelNewSectionTests
         Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"Оборудование",null)]));
         var both=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,
             [new(14,null,"Оборудование",null)],includeQuantity:true));
+        Assert.True(SqlServerExcelExistingUpdate.MayPrepareSpecificationQuantities(plan.Differences,both));
+        // With the exact same source, preliminary rejection of its append (or
+        // an unavailable append adapter) must not enable an independent write.
+        Assert.False(SqlServerExcelExistingUpdate.MayPrepareSpecificationQuantities(plan.Differences,null));
+        var skipped=plan.Differences.Select(d=>d.Existing is not null ? d : new ExcelExistingDifference
+            {Kind=d.Kind,Existing=null,Source=d.Source,Explanation=d.Explanation,ExplicitlySkipped=true}).ToArray();
+        Assert.True(SqlServerExcelExistingUpdate.MayPrepareSpecificationQuantities(skipped,null));
         Assert.Equal(new[]{1},both.ChangedOrdinals);
         Assert.Equal(new[]{14L},both.ExistingSections);
         Assert.Empty(both.Kept);

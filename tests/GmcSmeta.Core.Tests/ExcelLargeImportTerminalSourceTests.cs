@@ -173,11 +173,12 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Contains("!match.RetainsOrdinaryValues && !MatchesKeptBasis",spec);
         var preview=Source("SqlServerExcelExistingUpdate.ScopedPreview.cs");
         Assert.Contains("combined ? apply : null",preview);
-        var fallback=preview.IndexOf("if(combined && section is null && (choices is not null || selection!.Kept.Any(row=>row.RetainsOrdinaryValues) ||",StringComparison.Ordinal);
+        var fallback=preview.IndexOf("if(combined && section is null)",StringComparison.Ordinal);
         Assert.True(fallback>=0);
         var publication=preview.IndexOf("if (apply is not null)",fallback,StringComparison.Ordinal);
         Assert.True(publication>fallback);
-        Assert.Contains("!plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference)",preview[fallback..publication]);
+        Assert.Contains("if (!MayPrepareSpecificationQuantities(plan.Differences,appendSelection))",preview);
+        Assert.DoesNotContain("ScopedExcelQuantityBatchEvidence.SupportsDifference",preview[fallback..publication]);
         Assert.Contains("apply=null;",preview[fallback..publication]);
         Assert.Contains("sameSnapshot.Origin.Projection.Rows.Count+selection.Added.PositionCount+newSections",spec);
     }

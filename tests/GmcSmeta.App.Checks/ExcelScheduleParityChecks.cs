@@ -149,7 +149,10 @@ internal static class ExcelScheduleParityChecks
                 for(int c=0;c<headers.Length;c++)sheet.Cell(1,c+1).Value=headers[c];
                 sheet.Cell(2,2).Value="П1";
                 sheet.Cell(3,1).Value=1;sheet.Cell(3,2).Value="Труба";sheet.Cell(3,3).Value="м";
-                sheet.Cell(3,4).FormulaA1="D4*2"; // existing source depends on the new source row
+                // Helpers in the header are outside the selected block. Its quantity
+                // still depends on both caches and ultimately on the new source row.
+                sheet.Cell(1,8).FormulaA1="D4";sheet.Cell(1,9).FormulaA1="H1";
+                sheet.Cell(3,4).FormulaA1="I1*2";
                 sheet.Cell(3,5).Value=10;sheet.Cell(3,6).FormulaA1="D3*E3";
                 sheet.Cell(4,1).Value=2;sheet.Cell(4,2).Value="Отвод";sheet.Cell(4,3).Value="м";
                 sheet.Cell(4,4).Value=3;sheet.Cell(4,5).Value=4;sheet.Cell(4,6).FormulaA1="D4*E4";
@@ -162,7 +165,7 @@ internal static class ExcelScheduleParityChecks
             CheckCachedReferenceAppend(block);
             Check(block.FormulaReview.Contains("5"),"Unverified aggregate formula must remain visible for manual review");
             var pristine=File.ReadAllBytes(path);
-            foreach(string issue in new[]{"reference","stale","error"})
+            foreach(string issue in new[]{"reference","stale","error","upstream","cycle","manual","unrelated"})
             {
                 File.WriteAllBytes(path,pristine);
                 // Simulate a real saved XLSX error and a broken reference whose
@@ -174,9 +177,17 @@ internal static class ExcelScheduleParityChecks
                     System.Xml.Linq.XDocument xml;
                     using(var input=entry.Open())xml=System.Xml.Linq.XDocument.Load(input);
                     var ns=xml.Root!.Name.Namespace;
-                    var cell=xml.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")=="D3");
+                    System.Xml.Linq.XElement Cell(string address)=>xml.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")==address);
+                    var cell=Cell("D3");
                     if(issue=="stale")cell.Element(ns+"v")!.Value="9";
                     else if(issue=="reference")cell.Element(ns+"f")!.Value="#REF!*2";
+                    else if(issue is "upstream" or "unrelated")
+                    {
+                        Cell("H1").Element(ns+"f")!.Value="99"; // cached as 3, not 99
+                        if(issue=="unrelated")cell.Element(ns+"f")!.Value="D4*2";
+                    }
+                    else if(issue=="cycle")Cell("H1").Element(ns+"f")!.Value="I1"; // H1 and I1 both have a cache of 3
+                    else if(issue=="manual")Cell("H1").Element(ns+"f")!.Value="SUM(D4:D4)";
                     else
                     {
                         cell.SetAttributeValue("t","e");
@@ -188,6 +199,14 @@ internal static class ExcelScheduleParityChecks
                 }
                 var broken=ExcelWorkbookReader.Read(path,CancellationToken.None);
                 var invalid=broken.Blocks.Single();
+                Check(invalid.FirstRow>1,"Header helper unexpectedly belongs to the selected block");
+                if(issue is "manual" or "unrelated")
+                {
+                    Check(!invalid.HasUnusableFormulaCache && (issue!="manual" ||
+                        System.Text.RegularExpressions.Regex.IsMatch(invalid.FormulaReview,@"\b3\b")),
+                        "Manual verification did not follow only the referenced helpers: "+issue);
+                    continue;
+                }
                 Check(invalid.HasUnusableFormulaCache && broken.Notes.Any(n=>n.Contains("ошибкой расчёта или ссылки")) &&
                     invalid.Checks.Any(c=>!c.Passed && c.Description.Contains("ошибкой расчёта или ссылки")),
                     "Invalid XLSX formula result was not detected: "+issue);
@@ -261,6 +280,13 @@ internal static class ExcelScheduleParityChecks
             byte[] pattern=Convert.FromHexString("06001F00020003000F000000000000001840");
             var index=bytes.AsSpan().IndexOf(pattern);
             Check(index>=0,"Missing BIFF8 D3 fixture");
+            var refError=bytes.ToArray();
+            int firstToken=index+26; // BIFF record header + fixed FORMULA fields
+            Check((refError[firstToken]&0x1F)==4,"Missing BIFF8 D4 operand");
+            refError[firstToken]+=6; // ptgRef -> ptgRefErr, keep numeric cache 6 unchanged
+            File.WriteAllBytes(path,refError);
+            Check(ExcelWorkbookReader.Read(path,CancellationToken.None).Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache,
+                "Deleted BIFF8 reference with a numeric cache was offered for writing");
             foreach(string value in new[]{"0000000000002240","030000000000FFFF"})
             {
                 Convert.FromHexString(value).CopyTo(bytes,index+10);
@@ -347,7 +373,7 @@ internal static class ExcelScheduleParityChecks
             Check(noCache.Notes.Any(n => n.Contains("без сохранённого результата")), "Missing formula cache was not detected");
             Check(noCache.Blocks.Single().Checks.Any(c => !c.Passed && c.Description.Contains("формулы")),
                 "Missing formula cache is only informational");
-            Preview(noCache, "формулы без сохранённого результата", false);
+            Preview(noCache, "без сохранённого результата", false);
             Console.WriteLine("PASS Equipment totals XLSX and actual WPF warnings: valid direct acceptance, totals/row/cache mismatches, sheet and reason, default No, No keeps preview, explicit Yes accepts");
         }
         finally { owner.Close(); File.Delete(path); }

@@ -232,11 +232,20 @@ public static partial class SqlServerExcelExistingUpdate
         }, token);
     }
 
+    // A selected block is one operation. Only an explicit skip may remove an
+    // unmatched input from it; a missing append adapter/proof is not a skip.
+    internal static bool MayPrepareSpecificationQuantities(IReadOnlyList<ExcelExistingDifference> differences,
+        SqlExcelAppendCommand.SectionSelection? selection) =>
+        selection?.ChangedOrdinals is {Length:>0} ||
+        !differences.Any(row=>row is {Source:not null,Existing:null,ExplicitlySkipped:false});
+
     private static (ScopedExcelQuantityBatchEvidence? Evidence, string Reason) PrepareSpecificationPreviewApply(
         SqlConnection conn, SqlTransaction tx, string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
         ExcelExistingUpdatePlan plan, ScopedSpecificationCapabilities capabilities, ComparisonSnapshot sameSnapshot, CancellationToken token,
         SqlExcelAppendCommand.SectionSelection? appendSelection=null)
     {
+        if (!MayPrepareSpecificationQuantities(plan.Differences,appendSelection))
+            return (null, "Не подтверждено добавление всех новых строк. Отдельно записать объёмы этого блока нельзя.");
         if (appendSelection is null && !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
             return (null, "Запись недоступна: в Excel есть спорные или связанные строки. Подготовьте блок с точными соответствиями.");
         var candidates = appendSelection?.ChangedOrdinals ?? plan.Differences.Where(row => row is { Kind: ExcelExistingChangeKind.Changed, SafeForBulk: true, CanConfirmLegacySource: false, Source: not null })

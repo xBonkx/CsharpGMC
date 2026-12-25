@@ -100,6 +100,11 @@ internal static partial class ExcelLegacyFormulas
                     {
                         if(stream.Position>=stop)return null;
                         byte t=reader.ReadByte();
+                        // An old numeric cache sometimes survives a deleted
+                        // reference. BIFF8 error literals and reference-error
+                        // operands are never evidence, regardless of that cache.
+                        if(t==0x1C || (t>=0x20 && (t&0x1F) is 0x0A or 0x0B or 0x1C or 0x1D))
+                        { invalid=true; return null; }
                         if(t==0x1E && stop-stream.Position>=2)return reader.ReadUInt16().ToString(System.Globalization.CultureInfo.InvariantCulture);
                         if(t==0x1F && stop-stream.Position>=8)return reader.ReadDouble().ToString("R",System.Globalization.CultureInfo.InvariantCulture);
                         if(t is 0x24 or 0x44 or 0x64 && stop-stream.Position>=4)
