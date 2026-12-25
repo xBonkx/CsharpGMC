@@ -1239,7 +1239,8 @@ public partial class EstimateView
     private static ScopedCells? ReadScopedMaterialsCells(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
         string nonce, int contract, SqlMaterialsSnapshotRead.Result common, SqlWriteFeedCursor cursor, CancellationToken token,
-        bool materialNoteFallback, out SqlServerCostSummary.MaterialPlanLeaf? planLeaf)
+        bool materialNoteFallback, out SqlServerCostSummary.MaterialPlanLeaf? planLeaf,
+        Action? materialRootBudgetExceeded=null)
     {
         var data=common.Data;
         // Keep all non-leaf IDs until the native originals have been read. The existing
@@ -1260,7 +1261,7 @@ public partial class EstimateView
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id),
             materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null, materialRootReview: rootReview,
-            materialOpening:common.NativeRoots);
+            materialOpening:common.NativeRoots,materialRootBudgetExceeded:materialRootBudgetExceeded);
         planLeaf = !cursor.IsPartial && !data.Locked && cells is not null && roots.Count > 0
             ? SqlServerCostSummary.FindMaterialPlanLeaf(data, roots, parents, cells.Numbers, contract, cursor.ProtocolEpoch, token) : null;
         return cells;
@@ -1425,6 +1426,7 @@ public partial class EstimateView
                     {
                         if(source is not null)OfferSource(reused.Data);
                         StartupTrace.Mark("materials_clean_prewarm_native_reused");
+                        if(reused.CellsRootBudgetExceeded)StartupTrace.Mark("materials_clean_prewarm_budget_reused");
                         return reused;
                     }
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,

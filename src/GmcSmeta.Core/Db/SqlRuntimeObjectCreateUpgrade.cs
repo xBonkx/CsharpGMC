@@ -181,6 +181,17 @@ internal static class SqlRuntimeObjectCreateUpgrade
         return added;
     }
 
+    internal static bool PrepareSystemUndoRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,Action readOriginalValues)
+    {
+        RequireUpgrade(conn,tx,target,deployment,epoch);
+        // Fingerprint under the exact exclusive protocol barrier, before DDL.
+        readOriginalValues();
+        var added=SqlGeneratedSystemRanges.Ensure(conn,tx);
+        RequireExactInstallation(conn,tx,deployment,epoch);
+        return added;
+    }
+
     internal static bool PrepareEmptyKpFolder(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch)
     {

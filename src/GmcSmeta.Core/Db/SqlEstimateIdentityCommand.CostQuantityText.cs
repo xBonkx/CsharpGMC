@@ -23,7 +23,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static bool PlainTextNumberBasis(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,SqlScopedNumericCell basis,
-        SqlEstimateIdentityOriginal.Row? terminal=null,bool allowProtectedFormula=false)
+        SqlEstimateIdentityOriginal.Row? terminal=null,bool allowProtectedFormula=false,Func<string,IDisposable?>? phase=null)
     {
         var row=terminal??source.Rows.GetValueOrDefault(basis.PositionId);
         if(row is null || !PlainNumberIdentity(source,basis,row) || prepared.Adapter is not SqlPurchasePriceKeyCommand q || !(allowProtectedFormula?q.IsOrdinaryProtectedNumber:q.IsOrdinaryInputLiteral) ||
@@ -34,10 +34,12 @@ internal sealed partial class SqlEstimateIdentityCommand
         try
         {
             if(formula.Target!=Target(row.Id,"formula_"+column) || !formula.Expected.Equals(basis.FormulaEvidence) ||
-                !allowProtectedFormula && formula.Desired.Value is not null || !SqlFormulaKeyEvidence.Read(row.Formulas,column).Equals(formula.Expected))return false;
-            // Use the writer's exact native logical key and canonical patch,
-            // never regenerate a JSON map from the typed expression.
-            _=SqlFormulaKeyEvidence.Patch(row.Formulas,column,formula.Expected,formula.Desired);
+                !allowProtectedFormula && formula.Desired.Value is not null)return false;
+            // Patch parses the exact native map, verifies the expected logical
+            // key (including missing vs JSON null), then checks the desired key.
+            // A second Read of the same original is redundant, even on a no-op.
+            using(phase?.Invoke("independent_root_formula_patch"))
+                _=SqlFormulaKeyEvidence.Patch(row.Formulas,column,formula.Expected,formula.Desired);
             return value.Target==Target(row.Id,column) && value.Expected.Equals(basis.Value) && value.Desired.Value is (null or double) &&
                 (!value.Expected.Equals(value.Desired) || !formula.Expected.Equals(formula.Desired)) &&
                 (q.Field!=SqlPositionNumericField.Quantity || value.Desired.Value is double) &&

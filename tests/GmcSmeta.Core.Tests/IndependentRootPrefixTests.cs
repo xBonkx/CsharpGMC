@@ -69,4 +69,67 @@ public sealed class IndependentRootPrefixTests
         Assert.Equal(31,Assert.IsType<Input.Prefix>(prefix.Append(tail)).Inputs.Count);
         Assert.Equal(all,prefix.Inputs);
     }
+
+    private sealed class PatchScope(Action end):IDisposable
+    {
+        public void Dispose()=>end();
+    }
+
+    [Theory]
+    [InlineData(null,null,true)]
+    [InlineData("{}",null,true)]
+    [InlineData("{\"price\":\"=2*4\"}",null,true)]
+    [InlineData("{\"qty\":null}",null,false)]
+    [InlineData("{\"qty\":null}","null",true)]
+    [InlineData("{}","null",false)]
+    [InlineData("{\"qty\":\"=2*4\"}","\"=2*4\"",true)]
+    [InlineData("{\"qty\":\"=2*4\"}","\"=1+7\"",false)]
+    [InlineData("{\"qty\":\"=2*4\"}","\"\\u003d2*4\"",false)]
+    [InlineData("{\"qty\":null,\"QTY\":null}","null",false)]
+    [InlineData("{\"qty\":{}}",null,false)]
+    [InlineData("{\"qty\":",null,false)]
+    public void OneNativePatchRetainsTheOldExactFormulaPreimageAndRefusals(string? map,string? expectedFormula,bool allowed)
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var owner=new SqlSectionIdentity(12,13,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        var source=new SqlEstimateIdentityOriginal(nonce,owner,[new SqlEstimateIdentityOriginal.Row(1,14,null,null,false,
+            V("A"),V("m"),V(null),V(8d),V(null),V("{}"),V(map))]){EstimateCells=true};
+        var native=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string key,object? value)=>typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(native,value);
+        Set(nameof(native.Schema32Fixture),true);Set(nameof(native.ProtocolEpoch),epoch);Set(nameof(native.ContractId),12L);
+        Set(nameof(native.ObjectId),13L);Set(nameof(native.SystemId),14L);Set(nameof(native.PositionId),1L);
+        Set(nameof(native.Name),V("A"));Set(nameof(native.Unit),V("m"));Set(nameof(native.CatalogId),V(null));
+        Set(nameof(native.Field),"note");Set(nameof(native.Form),V(""));Set(nameof(native.OriginalNote),V("old"));
+        var cell=new SqlScopedNumericCell(native,SqlPositionNumericField.Quantity,V(8d),V(expectedFormula));
+        var command=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,"9",requireInEstimate:true,
+            formulaCreationFromEstimateEditor:true);
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        // Independent legacy oracle: former Read + Patch against the exact same
+        // immutable map. The actual admitted command must agree, treating absent,
+        // SQL NULL, JSON null, malformed and noncanonical expected tokens precisely.
+        bool oldAllowed;
+        try
+        {
+            var formula=command.Intent.Changes[0];
+            oldAllowed=SqlFormulaKeyEvidence.Read(V(map),"qty").Equals(formula.Expected);
+            if(oldAllowed)_=SqlFormulaKeyEvidence.Patch(V(map),"qty",formula.Expected,formula.Desired);
+        }
+        catch(Exception ex) when(ex is System.IO.InvalidDataException or InvalidOperationException or System.Text.Json.JsonException){oldAllowed=false;}
+        Assert.Equal(allowed,oldAllowed);
+        int started=0,ended=0;
+        var actual=Input.Capture(source,prepared,1,cell,phase:name=>{
+            Assert.Equal("independent_root_formula_patch",name);started++;return new PatchScope(()=>ended++);
+        });
+        Assert.Equal(1,started);Assert.Equal(1,ended);Assert.Equal(allowed,actual is not null);
+        if(actual is not null)
+        {
+            Assert.False(actual.Confirmed(new(SqlWriteExecutionState.Unconfirmed),session));
+            var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+                new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+            Assert.True(actual.Confirmed(ack,session));Assert.False(actual.Confirmed(ack,Guid.NewGuid()));
+            Assert.Equal(V(expectedFormula),command.CreateInverse(session,ack,Guid.NewGuid()).Intent.Changes[0].Desired);
+        }
+    }
+
 }

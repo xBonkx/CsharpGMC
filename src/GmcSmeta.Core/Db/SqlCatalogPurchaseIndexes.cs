@@ -38,6 +38,10 @@ internal static class SqlCatalogPurchaseIndexes
     internal static string CreateCompanyReferenceSql(bool contracts)=>
         CreateRangeSql(contracts?"contracts":"agreements","company_id");
 
+    // Generated-system deletion uses the same fixed native range DDL.
+    internal static string CreateSystemUndoRangeSql(bool stageSource)=>
+        CreateRangeSql("systems",stageSource?"stage_sys_src":"parent_id");
+
     private static string CreateRangeSql(string table,string key)
     {
         var name = $"IX_gmc_catalog_{table}_{key}";

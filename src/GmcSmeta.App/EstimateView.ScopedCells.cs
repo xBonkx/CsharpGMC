@@ -1498,6 +1498,7 @@ public partial class EstimateView
         }
         queueInputTiming?.Dispose();
         using var acceptedTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_accepted_capture");
+        using var transferTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_accepted_transfer_capture");
         var composedInput = composedValue?.ToString(System.Globalization.CultureInfo.InvariantCulture);
         // Replace the immutable readback witness only after the independent FIFO slot is owned.
         if (composed is not null) burst.PurchasePair = composed;
@@ -1544,7 +1545,9 @@ public partial class EstimateView
             burst.CostTabOwner=noteTargetOwner;
             burst.CostTabReadOwner=null;
         }
-        burst.Accepted.Add(accepted);
+        transferTiming?.Dispose();
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_accepted_fifo_append"))
+            burst.Accepted.Add(accepted);
         RetainAcceptedIndependentRoot(burst,accepted,_visibleEstimateMode);
         if(retainedPlan is not null && _acceptedCellTab is {} planOwner && ReferenceEquals(planOwner.Burst,burst))
         {
@@ -2053,7 +2056,8 @@ public partial class EstimateView
         IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null,
         List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null,
         bool combineEstimateRoots = false, SqlMaterialsSnapshotRead.PlainRoots? materialOpening = null,
-        IReadOnlyDictionary<long,SqlPositionFeedFields>? literalMasks = null,bool literalFinancial=false)
+        IReadOnlyDictionary<long,SqlPositionFeedFields>? literalMasks = null,bool literalFinancial=false,
+        Action? materialRootBudgetExceeded=null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -2092,7 +2096,11 @@ public partial class EstimateView
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
-        if (ids.Length > maxRows || componentIds.Count > maxRows || areaIds.Length > maxRows) return null;
+        if (ids.Length > maxRows || componentIds.Count > maxRows || areaIds.Length > maxRows)
+        {
+            if(ids.Length>maxRows) materialRootBudgetExceeded?.Invoke();
+            return null;
+        }
         var primaryAdmitted = ids.Length != 0 &&
             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token);
         var noteAdmitted = noteIds.Length > 0 && noteIds.Length <= maxRows &&

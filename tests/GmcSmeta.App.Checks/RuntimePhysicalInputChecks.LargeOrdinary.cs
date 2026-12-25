@@ -17,10 +17,10 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     private sealed record LargeOrdinaryFixture(string Database,Guid Guid,string Deployment,Guid Epoch);
-    private static readonly LargeOrdinaryFixture LargeDiagnostic=new("GmcSmetaPilot_Test_Dot_LargeInput8_20261226",
-        Guid.Parse("f74636ea-45b7-47e6-9395-41714174b381"),"be5202d2c19444058dcda986aba02284",Guid.Parse("ac93b346-26e5-469f-b75b-3cd6ff61bf7e"));
-    private static readonly LargeOrdinaryFixture LargeClean=new("GmcSmetaPilot_Test_Dot_LargeInput9_20261226",
-        Guid.Parse("2e95e4a2-87ea-4d12-bad8-a1c7b6a90c5e"),"1b050dd56a7d46b7abcaad3f26193ec1",Guid.Parse("db3676c2-14df-44a7-a22a-3e905b76ce40"));
+    private static readonly LargeOrdinaryFixture LargeDiagnostic=new("GmcSmetaPilot_Test_Dot_LargeInput10_20261226",
+        Guid.Parse("0187e619-a349-48ec-96a6-b83a788be05a"),"8fa3adbc0c144c989da9aeef9dcfe1d8",Guid.Parse("3c94dda9-05f4-4438-86f8-94de55bfdb1a"));
+    private static readonly LargeOrdinaryFixture LargeClean=new("GmcSmetaPilot_Test_Dot_LargeInput11_20261226",
+        Guid.Parse("2c22056b-90d8-4bf6-954a-1d8c0dede188"),"534d5a4ea69d43de83267348813f34f3",Guid.Parse("876327cd-937e-43cb-a7a4-982d4f72a46d"));
     private const int LargeOrdinaryDocument=30072,LargeOrdinaryRoots=2547;
     private static bool LargeDiagnosticRun=>Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1" ||
         Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
@@ -254,13 +254,15 @@ internal static partial class RuntimePhysicalInputChecks
         foreach(var sample in samples)Log("Estimate",sample);
         int NativeCaptures(Sample sample)=>sample.EditorPhases?.GetValueOrDefault("independent_root_capture").Count??0;
         int captures=diagnostic?samples.Sum(NativeCaptures):0;
+        int NativePatches(Sample sample)=>sample.EditorPhases?.GetValueOrDefault("independent_root_formula_patch").Count??0;
+        int patches=diagnostic?samples.Sum(NativePatches):0;
         int BeforeCaptures(Sample sample)=>sample.EditorPhases?.GetValueOrDefault("estimate_native_before_capture").Count??0;
         int BeforeMatches(Sample sample)=>sample.EditorPhases?.GetValueOrDefault("ordinary_root_before_match").Count??0;
         int beforeCaptures=diagnostic?samples.Sum(BeforeCaptures):0,beforeMatches=diagnostic?samples.Sum(BeforeMatches):0;
         if(diagnostic)
         {
             foreach(var sample in samples)DispatcherWaitPhases.Log("Estimate",sample);
-            Console.WriteLine($"LARGE_ORDINARY_DIAGNOSTIC sparse_exact_same_owner_prefix={exactSparse}/{samples.Count} caption_changes={labelDeltas.Sum(x=>x.Caption)} compact_changes={labelDeltas.Sum(x=>x.Compact)} source_changes={labelDeltas.Sum(x=>x.SourceCheck)} max_caption={labelDeltas.Select(x=>x.Caption).DefaultIfEmpty().Max()} max_compact={labelDeltas.Select(x=>x.Compact).DefaultIfEmpty().Max()} max_source={labelDeltas.Select(x=>x.SourceCheck).DefaultIfEmpty().Max()} single_final_label_frames={labelDeltas.Count(x=>x.Single)}/{samples.Count} native_exact_prefix={exactNativePrefix}/{samples.Count} native_exact_ordered_prefix={exactNativePrefixAll} native_captures={captures} native_single_capture_frames={samples.Count(x=>NativeCaptures(x)==1)}/{samples.Count} native_before_exact_proof={exactBeforeProof}/{samples.Count} native_before_capture={beforeCaptures} native_before_sparse_match={beforeMatches}");
+            Console.WriteLine($"LARGE_ORDINARY_DIAGNOSTIC sparse_exact_same_owner_prefix={exactSparse}/{samples.Count} caption_changes={labelDeltas.Sum(x=>x.Caption)} compact_changes={labelDeltas.Sum(x=>x.Compact)} source_changes={labelDeltas.Sum(x=>x.SourceCheck)} max_caption={labelDeltas.Select(x=>x.Caption).DefaultIfEmpty().Max()} max_compact={labelDeltas.Select(x=>x.Compact).DefaultIfEmpty().Max()} max_source={labelDeltas.Select(x=>x.SourceCheck).DefaultIfEmpty().Max()} single_final_label_frames={labelDeltas.Count(x=>x.Single)}/{samples.Count} native_exact_prefix={exactNativePrefix}/{samples.Count} native_exact_ordered_prefix={exactNativePrefixAll} native_captures={captures} native_single_capture_frames={samples.Count(x=>NativeCaptures(x)==1)}/{samples.Count} native_before_exact_proof={exactBeforeProof}/{samples.Count} native_before_capture={beforeCaptures} native_before_sparse_match={beforeMatches} native_single_formula_patch={patches} native_single_patch_frames={samples.Count(x=>NativePatches(x)==1)}/{samples.Count}");
         }
         if(!lane||admitted.Count!=NumericQuota)return Fail($"only {admitted.Count}/{NumericQuota} exact pre-ACK FIFO, no replay");
         Program.PumpUntil(()=>Idle()||Unsafe(),"large ordinary terminal readback");
@@ -297,7 +299,7 @@ internal static partial class RuntimePhysicalInputChecks
             (!diagnostic||exactSparse==NumericQuota&&labelDeltas.Count==NumericQuota&&labelDeltas.All(x=>x.Single)&&
                 exactNativePrefix==NumericQuota&&exactNativePrefixAll&&captures==NumericQuota&&samples.All(x=>NativeCaptures(x)==1)&&
                 exactBeforeProof==NumericQuota&&beforeCaptures==NumericQuota&&beforeMatches==NumericQuota&&
-                samples.All(x=>BeforeCaptures(x)==1&&BeforeMatches(x)==1))?0:1;
+                samples.All(x=>BeforeCaptures(x)==1&&BeforeMatches(x)==1)&&patches==NumericQuota&&samples.All(x=>NativePatches(x)==1))?0:1;
 
         Dictionary<Guid,(Guid Session,byte Outcome)> Journal()
         {

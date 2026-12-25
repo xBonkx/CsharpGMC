@@ -44,11 +44,15 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
     // the hidden dispatcher formatter has published. No SQL hold, edit or DML.
     private static int RunClean(EstimateView page,string connection,string nonce,int document)
     {
-        // The 2,547-root fixture intentionally exceeds the existing 2,500
-        // Materials cells budget. This separate exact 47-root source has the
-        // complete native originals; the production cap is not relaxed.
-        const string database="GmcSmetaPilot_Test_Dot_MaterialsCleanPrewarmB_20261226",deploy="dc482f37ce6d4a52beb12053808608e0";
-        Guid guid=Guid.Parse("baa3ffc8-2e65-4b37-8edc-211c410dd145"),epoch=Guid.Parse("de0be2c1-f8e7-4994-ace9-014129ce5193");
+        // Two separate exact fixtures: 47 complete native cell originals,
+        // or 2,547 native roots with the actual 2,500-root budget refusal.
+        // The latter preserves that refusal; it does not invent a cell role.
+        bool large=Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_CLEAN_PREWARM_LARGE")=="1";
+        string database=large?"GmcSmetaPilot_Test_Dot_MaterialsCleanPrewarmLarge2_20261226":"GmcSmetaPilot_Test_Dot_MaterialsCleanPrewarmB_20261226";
+        string deploy=large?"a1b5af3ec8d148459073e7dc5e59c0d0":"dc482f37ce6d4a52beb12053808608e0";
+        Guid guid=Guid.Parse(large?"492331ae-e77b-4d6e-8c59-ba92ab8bc5c1":"baa3ffc8-2e65-4b37-8edc-211c410dd145");
+        Guid epoch=Guid.Parse(large?"03829da3-1e6c-44fe-a5e1-1e923c0b8942":"de0be2c1-f8e7-4994-ace9-014129ce5193");
+        int roots=large?2547:47;
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM_PENDING")!="1" &&
@@ -70,7 +74,7 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
         var doc=State("_estimate") as EstimateDocument;
         var revision=page.ServerRevision;
         Need(Journal()==0 && floor is {IsPartial:false} && floor.ProtocolEpoch==epoch &&
-            doc is {Locked:false,MoneyFromStages:false} && doc.PositionsInOrder.Count==47 && !Unsafe(),"exact fresh native owner");
+            doc is {Locked:false,MoneyFromStages:false} && doc.PositionsInOrder.Count==roots && !Unsafe(),"exact fresh native owner");
         var baseline=ReadNative(connection,nonce);
         Need(Same(baseline[(A,"qty")],2d)&&Same(baseline[(A,"price")],11d)&&Same(baseline[(B,"qty")],2d)&&Same(baseline[(B,"price")],0d),"exact native baseline changed");
         bool Current()=>!Unsafe() && ReferenceEquals(floor,State("_scopedCursor")) &&
@@ -94,11 +98,15 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                 var cursor=Member(packet,"Cursor") as SqlWriteFeedCursor;
                 var cells=Member(packet,"Cells");
                 var financial=Member(packet,"Financial");
+                var markup=Member(packet,"Markup");var suppliers=Member(packet,"Suppliers");
+                var planLeaf=Member(packet,"PlanLeaf");
+                bool budget=Member(packet,"CellsRootBudgetExceeded") is true;
                 var checkpoint=(Member(prewarm,"Checkpoint") as Func<SqlFeedSnapshot.OwnedProjectionCheckpoint?>)?.Invoke();
-                Need(data is not null && data.Positions.Count==47 && cells is not null && financial is not null &&
+                Need(data is not null && data.Positions.Count==roots && financial is not null &&
+                    (large ? cells is null && budget && planLeaf is null : cells is not null && !budget) &&
                     checkpoint is not null && ReferenceEquals(cursor,checkpoint.Cursor) &&
                     checkpoint.MatchesDisplayFloor(floor!,State("_scopedFeedKinds") as IReadOnlySet<string>),
-                    $"complete exact Materials native packet missing: rows={data?.Positions.Count} cells={cells is not null} financial={financial is not null} checkpoint={checkpoint is not null} cursor_ref={ReferenceEquals(cursor,checkpoint?.Cursor)} floor={checkpoint?.MatchesDisplayFloor(floor!,State("_scopedFeedKinds") as IReadOnlySet<string>)}");
+                    $"complete exact Materials native packet missing: rows={data?.Positions.Count} cells={cells is not null} financial={financial is not null} checkpoint={checkpoint is not null} cursor_ref={ReferenceEquals(cursor,checkpoint?.Cursor)} floor={checkpoint?.MatchesDisplayFloor(floor!,State("_scopedFeedKinds") as IReadOnlySet<string>)} root_budget={budget} plan_leaf={planLeaf is not null}");
                 var a=data!.Positions.Single(p=>p.Id==A);var b=data.Positions.Single(p=>p.Id==B);
                 Need(a.Qty==2m&&a.Price==11m&&b.Qty==2m&&b.Price==0m &&
                     a.NativeReadValues?.SalePair is {} rawA && b.NativeReadValues?.SalePair is {} rawB &&
@@ -123,7 +131,9 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                 Need(Current() && State("_materialsCleanPrewarm") is null &&
                     ReferenceEquals(data,State("_materialsData")) && ReferenceEquals(cursor,State("_scopedMaterialsCursor")) &&
                     ReferenceEquals(cells,State("_scopedMaterialsCells")) && ReferenceEquals(financial,State("_scopedMaterialsFinancial")) &&
-                    (int)State("_materialsLoadVersion")==unchecked(oldLoad+2),"native data/cursor/originals were replaced rather than retained");
+                    ReferenceEquals(markup,State("_scopedMaterialsMarkup")) && ReferenceEquals(suppliers,State("_scopedMaterialsSupplier")) &&
+                    ReferenceEquals(planLeaf,State("_materialsPlanLeaf")) &&
+                    (int)State("_materialsLoadVersion")==unchecked(oldLoad+2),"native data/cursor/originals or absent cell role were replaced rather than retained");
                 var view=panel()!;var grid=view.MaterialsGrid;
                 var rows=GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.MaterialsRow>()
                     .Where(r=>r.Source is not null&&!r.IsSub).ToArray();
@@ -147,11 +157,12 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                     .SelectMany(System.IO.File.ReadLines).ToArray();
                 int Count(string key)=>traces.Count(s=>s.Contains(","+key+",",StringComparison.Ordinal));
                 int full=Count("materials_scoped_native_full_read"),reused=Count("materials_clean_prewarm_native_reused"),retained=Count("materials_clean_prewarm_retained");
+                int budgetReused=Count("materials_clean_prewarm_budget_reused");
                 var nativeEnd=ReadNative(connection,nonce);
-                Need(full==1 && retained==1 && reused==1 && Journal()==0 &&
+                Need(full==1 && retained==1 && reused==1 && budgetReused==(large?1:0) && Journal()==0 &&
                     baseline.All(p=>nativeEnd.TryGetValue(p.Key,out var value)&&Same(p.Value,value)),
                     "expected one full native read, one guarded reuse, no writes");
-                Console.WriteLine($"CLEAN_PREWARM_RESULT full_reads={full} retained={retained} guarded_reuse={reused} native_ref=True cursor_ref=True originals_ref=True visible={rows.Length} exact_tiles=True journal=0 ready_ms={ms:F1} pass=True");
+                Console.WriteLine($"CLEAN_PREWARM_RESULT rows={roots} full_reads={full} retained={retained} guarded_reuse={reused} root_budget_reused={budgetReused} cells_absent={cells is null} native_ref=True cursor_ref=True originals_ref=True visible={rows.Length} exact_tiles=True journal=0 ready_ms={ms:F1} pass=True");
             }
             catch(Exception ex){failure=ex;}
             finally{done=true;}

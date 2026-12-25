@@ -293,8 +293,9 @@ public partial class EstimateView
         string mode,SqlWritePreparedCommand command,long id,string? field,SqlScopedNumericCell? currentNumber=null)
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_capture");
+        Func<string,IDisposable?>? phase=timing is null?null:GridEditInteraction.MeasureEstimateRowInputPhase;
         return RootInput.Capture(source,command,id,currentNumber??MixedRootNumber(mode,id,field),
-            field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null);
+            field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null,phase:phase);
     }
 
     // Private to its original FIFO; staged native proof is never an accepted
@@ -344,6 +345,8 @@ public partial class EstimateView
 
     private void RetainAcceptedIndependentRoot(ScopedCellBurst burst,ScopedCellInput item,string mode)
     {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_retain");
+        using var ownerTiming=GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_retain_owner");
         // Only ordinary native distinct literal qty/price, never a loan,
         // linked/company/group input or any superseded/confirmed read lease.
         if(_scopedEstimateIdentity is not {} source || !OrdinaryMixedRootLane(burst,source,mode) ||
@@ -352,6 +355,7 @@ public partial class EstimateView
             item.Completion.IsCompleted || item.ConfirmedReceipt is not null || _scopedCells is not {} parent ||
             PendingRootLocal(mode) is not {} local || MixedRootNumber(mode,item.Id,item.Field) is not {} original)
         { burst.PendingRootProof=null;return; }
+        ownerTiming?.Dispose();
         RootInput.Prefix? next=null;
         if(burst.Accepted.Count==1)
         {
@@ -359,7 +363,9 @@ public partial class EstimateView
             // the same native evidence used by the full prefix, exactly once.
             if(IndependentRootInput(source,mode,item.Command,item.Id,item.Field,original) is {} first &&
                 first.MatchesPendingLiteral(source,item.Command,item.Id,original) &&
-                IndependentRootCurrent(burst,item,first,0,false))next=RootInput.Prefix.Empty.Append(first);
+                IndependentRootCurrent(burst,item,first,0,false))
+                using(GridEditInteraction.MeasureEstimateRowInputPhase("independent_root_first_scope_fold"))
+                    next=RootInput.Prefix.Empty.Append(first);
         }
         else if(PendingRootProofOwner(burst,source,mode) is {} previous && previous.Prefix.Inputs.Count+1==burst.Accepted.Count &&
             previous.Offered is {} offered && offered.Inputs.Count==burst.Accepted.Count &&

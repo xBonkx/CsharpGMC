@@ -29,6 +29,9 @@ public partial class EstimateView
         internal OrdinarySalePublication<CostMaterialsPosition>? OrdinarySales { get; init; }
         internal MaterialsPalette? Palette { get; init; }
         internal SqlServerCostSummary.MaterialPlanLeaf? PlanLeaf { get; init; }
+        // Only the actual native root selection's deterministic budget exit.
+        // Missing/unsupported/failed cell role reads must never acquire this proof.
+        internal bool CellsRootBudgetExceeded { get; init; }
     }
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
@@ -54,12 +57,15 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
         var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
             MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
-        var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, common, cursor, token, materialNoteFallback, out var planLeaf);
+        bool rootBudgetExceeded=false;
+        var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, common, cursor, token, materialNoteFallback, out var planLeaf,
+            materialRootBudgetExceeded:()=>rootBudgetExceeded=true);
         var snapshot = new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
         {
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             PlanLeaf = planLeaf,
+            CellsRootBudgetExceeded = cells is null && rootBudgetExceeded,
             Palette = ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)

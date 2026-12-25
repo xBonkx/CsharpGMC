@@ -92,6 +92,7 @@ internal static class SqlRuntimeInstaller
         }
         SqlWriteSchemaReview.RequireRuntimeInstallShape(review, runtimeOptionsReady: true);
         SqlCatalogPurchaseIndexes.Ensure(conn, tx);
+        SqlGeneratedSystemRanges.Ensure(conn,tx);
         var catalogRenameReady=SqlCatalogRenameCommand.EnsureRequiredRanges(conn,tx);
         var catalogMergeReady=catalogRenameReady && SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx);
         var catalogHistoryMergeReady=catalogMergeReady && SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx);

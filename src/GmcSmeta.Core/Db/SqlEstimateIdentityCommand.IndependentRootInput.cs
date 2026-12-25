@@ -26,7 +26,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlScopedNumericCell? number,SqlNoteWriteBaseline? note) => (this.source,Command,Position,this.number,this.note)=(source,command,id,number,note);
 
         internal static IndependentRootInput? Capture(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand command,
-            long id,SqlScopedNumericCell? number=null,SqlNoteWriteBaseline? note=null)
+            long id,SqlScopedNumericCell? number=null,SqlNoteWriteBaseline? note=null,Func<string,IDisposable?>? phase=null)
         {
             if(!PlainTextNumberOwner(source) || command.FixtureNonce!=source.Nonce || command.Intent.ProtocolEpoch!=source.Owner.ProtocolEpoch ||
                 command.Intent.AtomicGroupId is not null || !source.Rows.TryGetValue(id,out var row) || source.HasChildren(id))return null;
@@ -36,7 +36,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             else if(command.Adapter is SqlPurchasePriceKeyCommand)
             {
-                if(number is null || number.PositionId!=id || !PlainTextNumberBasis(source,command,number,allowProtectedFormula:true))return null;
+                if(number is null || number.PositionId!=id || !PlainTextNumberBasis(source,command,number,allowProtectedFormula:true,phase:phase))return null;
             }
             else if(command.Adapter is SqlSchema32NoteCommand)
             {

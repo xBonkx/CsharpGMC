@@ -84,7 +84,11 @@ public partial class EstimateView
         if(!held.Read.IsCompletedSuccessfully || !current.MatchesDisplayFloor(held.Owner,held.Kinds))return null;
         var packet=held.Read.Result;
         if(MatchAcceptedPrewarmPacket(held,packet,held.Owner,held.Kinds) is not {} saved ||
-            !current.MatchesDisplayFloor(saved.Cursor,packet.EnabledKinds) || packet.Cells is null ||
+            !current.MatchesDisplayFloor(saved.Cursor,packet.EnabledKinds) ||
+            // A large display may retain its actual absent cell role only when
+            // the original capped selection took the root-budget exit. No
+            // new originals, role admission or cursor are inferred from Data.
+            (packet.Cells is null ? !packet.CellsRootBudgetExceeded || packet.PlanLeaf is not null : packet.CellsRootBudgetExceeded) ||
             packet.Financial is not {Original:var native} finance || !ReferenceEquals(finance.Cursor,packet.Cursor) ||
             native.FixtureNonce!=held.Nonce || native.Identity is not {Schema32Fixture:true,Kind:"kp",CompanyId:null,
                 AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,AnnexNumber:"",Form:"" or "kp"} identity ||

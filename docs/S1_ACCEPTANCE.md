@@ -1417,3 +1417,7 @@
 - 01.6 actual same-target stale WPF conflict and recovery. - [A1720](S1_ACCEPT_A1000.md#s01-accept-a1720)
 - 13.4.4.1 company systems confirmed aggregate reuse. - [A1721](S1_ACCEPT_A1000.md#s01-accept-a1721)
 - 07.3/07.5 mixed existing letter Subject/file/manual Date history. - [A1722](S1_ACCEPT_A1000.md#s01-accept-a1722)
+
+- 01.3/01.7 shared existing native JSON formula preimage patch. - [A1725](S1_ACCEPT_A1000.md#s01-accept-a1725)
+- 13.2/09.6.1 actual large completed Materials display packet reuse. - [A1726](S1_ACCEPT_A1000.md#s01-accept-a1726)
+- 04.5.2 shared generated system undo range installer and explicit repair. - [A1727](S1_ACCEPT_A1000.md#s01-accept-a1727)
