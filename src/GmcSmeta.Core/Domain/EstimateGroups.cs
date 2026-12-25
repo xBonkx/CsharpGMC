@@ -159,7 +159,8 @@ public static class EstimateGroups
                 if (!byId.Remove(row.Id, out var change) || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
                     change.Expected.Value is not double old || change.Desired.Value is not double next ||
                     !double.IsFinite(old) || !double.IsFinite(next) || next < 0 ||
-                    Money.FromDouble(old) != row.Price || row.Amount != Money.Amount(row.Qty, row.Price))
+                    Money.FromDouble(old) != row.Price || row.Amount != Money.Amount(row.Qty, row.Price) ||
+                    row.NativeReadValues is {} native && !native.MatchesSaleBefore("price",change.Expected))
                     return null;
                 before += row.Amount;
                 after += Money.Amount(row.Qty, Money.FromDouble(next));

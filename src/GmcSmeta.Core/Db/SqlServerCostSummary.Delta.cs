@@ -37,6 +37,11 @@ public static partial class SqlServerCostSummary
         var currentNative=observed.NativeSaleValues;
         if(priorNative is {} old ? currentNative is not {} current || !old.UnchangedOutside(current,fields) :
             currentNative.HasValue)return false;
+        // Component membership/order and all native cost operands are
+        // outside every supported root field mask, not just their subtotal.
+        var priorComponents=previous.NativeComponents;
+        var currentComponents=observed.NativeComponents;
+        if(priorComponents!=currentComponents || priorComponents is { Complete:false }) return false;
         var priorCosts=previous.NativeCostValues;
         var currentCosts=observed.NativeCostValues;
         if(priorCosts is {} oldCosts ? currentCosts is not {} newCosts || !oldCosts.UnchangedOutside(newCosts,fields) :
@@ -212,7 +217,8 @@ public static partial class SqlServerCostSummary
             procurementsByRow is null ? SummaryPositionsSelectSql : FinancialPositionsSelectSql;
         cmd.CommandText = rootSql +
             " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
-            SummaryComponentsSelectSql + " AND p.parent_id IN " + selection + SummaryComponentsOrderSql + ";";
+            (procurementsByRow is null ? SummaryComponentsSelectSql : NativeSummaryComponentsSelectSql) +
+            " AND p.parent_id IN " + selection + SummaryComponentsOrderSql + ";";
         var rows = new Dictionary<long, CostSummaryRow>(ids.Length);
         var expected = ids.ToHashSet();
         using var registration = SqlReadCancellation.Register(cmd, token);
@@ -251,24 +257,25 @@ public static partial class SqlServerCostSummary
         }
         if (rows.Count != ids.Length || !reader.NextResult()) return null;
         var components = 0;
-        var componentCosts = new SummaryComponentCosts();
+        var componentCosts = new SummaryComponentCosts(procurementsByRow is not null);
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (++components > 100_000) return null;
+            if (++components > SummaryComponentCosts.MaxNativeComponents || reader.IsDBNull(0)) return null;
+            var parentId = SqlInteger.ReadInt64(reader, 0);
+            if (!rows.ContainsKey(parentId)) return null;
+            componentCosts.ObserveNative(reader,parentId);
             if (!reader.IsDBNull(5) && Convert.ToBoolean(reader.GetValue(5), CultureInfo.InvariantCulture))
                 continue; // global outside-estimate extra does not belong to this root
             var cost = CostOf(reader, 6, 4);
             if (cost is null) continue;
-            if (reader.IsDBNull(0)) return null;
-            var parentId = SqlInteger.ReadInt64(reader, 0);
-            if (!rows.ContainsKey(parentId)) return null;
             var qty = reader.IsDBNull(2) ? 0m :
                 Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture));
             componentCosts.Add(parentId, qty, cost.Value);
         }
         if (reader.NextResult()) return null;
         token.ThrowIfCancellationRequested();
-        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id], componentCosts.For(id), roundClientRows)).ToArray());
+        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id], componentCosts.For(id), roundClientRows)
+            .CaptureNativeComponents(componentCosts.NativeFor(id,token))).ToArray());
     }
 }

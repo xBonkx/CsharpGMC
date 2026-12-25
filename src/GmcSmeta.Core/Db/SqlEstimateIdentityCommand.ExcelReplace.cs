@@ -202,6 +202,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         return result;
     }
 
+    internal static string ReadUnlinkedSaleWorkbookChildren(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        IReadOnlyList<Row> children,CancellationToken ct,bool pin) =>
+        ReadExcelReplacementFamily(conn,tx,owner,children,ct,pin,unlinked:true);
+
     private static string ReadExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
         IReadOnlyList<Row> children,CancellationToken ct,bool pin,bool unlinked=false,IReadOnlyDictionary<long,long>? retainedPlans=null,
         IReadOnlySet<long>? retainedFacts=null,decimal? retainedRootFact=null)

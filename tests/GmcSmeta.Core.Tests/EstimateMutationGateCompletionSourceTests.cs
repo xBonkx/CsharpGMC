@@ -29,7 +29,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null)) return new(document, cells, latest);",
             "if (burst.CostTabOwner is not null");
         AssertOrdered(cells, "burst.HasCrossTabSale |= afterMaterialPurchase;",
-            "TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input);",
+            "TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input,directEdit);",
             "else accepted.PricePreview = beginPreview();",
             "private void InvalidateScopedBurstMoney", "(burst.CostTabOwner is null || burst.HasCrossTabSale)",
             "(_visibleEstimateMode == \"estimate\" || burst.HasCrossTabSale)", "InvalidateCellMoneyPreview();",

@@ -509,21 +509,22 @@ internal static partial class SqlLinkedFinancialGraph
     internal static bool LiteralTermsCurrent(SqlConnection conn, SqlTransaction tx, Snapshot graph, CancellationToken token) =>
         ReadLiteralTerms(conn,tx,graph,token,includeSystems:false);
 
-    internal static bool LiteralSystemTermsCurrent(SqlConnection conn, SqlTransaction tx, Snapshot graph, CancellationToken token) =>
-        ReadLiteralTerms(conn,tx,graph,token,includeSystems:true);
+    internal static bool LiteralSystemTermsCurrent(SqlConnection conn, SqlTransaction tx, Snapshot graph, CancellationToken token,
+        bool allowOtherModes=false) => ReadLiteralTerms(conn,tx,graph,token,includeSystems:true,allowOtherModes:allowOtherModes);
 
-    private static bool ReadLiteralTerms(SqlConnection conn,SqlTransaction tx,Snapshot graph,CancellationToken token,bool includeSystems)
+    private static bool ReadLiteralTerms(SqlConnection conn,SqlTransaction tx,Snapshot graph,CancellationToken token,bool includeSystems,
+        bool allowOtherModes=false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         using var cmd = new SqlCommand(includeSystems ? SystemLiteralTermsSql : LiteralTermsSql, conn, tx);
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = graph.OwnerId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        return DecodeLiteralTermsCurrent(r,graph,token,includeSystems);
+        return DecodeLiteralTermsCurrent(r,graph,token,includeSystems,allowOtherModes);
     }
 
     internal static bool DecodeLiteralTermsCurrent(System.Data.Common.DbDataReader r,Snapshot graph,CancellationToken token,
-        bool includeSystems=false)
+        bool includeSystems=false,bool allowOtherModes=false)
     {
         bool MatchesRow(SqlWriteEntity entity,long id) =>
             r.Read() && SqlInteger.ReadInt64(r,0)==id && MatchesTermCells(r,graph,entity,id) && !r.Read();
@@ -533,7 +534,8 @@ internal static partial class SqlLinkedFinancialGraph
             !graph.Cells.TryGetValue(new(SqlWriteEntity.Contract, graph.OwnerId, "material_tag_id"), out var tag) ||
             !(tag.Value is null ? !r.Read() : tag.Value is long id && MatchesRow(SqlWriteEntity.Tag,id))) return false;
         if(!includeSystems) return !r.NextResult();
-        if (!IsGraphValue(graph,SqlWriteEntity.Contract,graph.OwnerId,"smr_mode","systems") ||
+        if (!(IsGraphValue(graph,SqlWriteEntity.Contract,graph.OwnerId,"smr_mode","systems") || allowOtherModes &&
+            graph.Cells.GetValueOrDefault(new(SqlWriteEntity.Contract,graph.OwnerId,"smr_mode"))?.Value is ("sum" or "pos" or "percent")) ||
             !r.NextResult() || r.FieldCount!=5 ||
             !Enumerable.Range(0,5).Select(r.GetName).SequenceEqual(new[]{"id","name","contract_id","stage_sys_src","smr_amount"}))
             return false;

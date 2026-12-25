@@ -370,7 +370,9 @@ public partial class EstimateView
             CostSummaryRow? ConfirmSummary(CostSummaryRow original,CostSummaryRow next)
             {
                 var raw=SalePairs(original.Id);
-                return next.ConfirmSaleReadback(original,raw.Before,raw.After);
+                // Only the independent financial-root range proof confirms
+                // actual child absence; the linked purchase route may have children.
+                return next.ConfirmSaleReadback(original,raw.Before,raw.After,confirmedEmptyComponents:financialPlanSeries);
             }
 
             // Every changed native plan operand (including optional bulk markup)

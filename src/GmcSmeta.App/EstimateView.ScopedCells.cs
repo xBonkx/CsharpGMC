@@ -1249,7 +1249,8 @@ public partial class EstimateView
             !member.IsVirtual && !member.IsSystem && !member.IsSub && !member.IsAreaSummary && !member.OutOfKp &&
             (field != "price" || n.Value.Value is double && cells.Numbers.TryGetValue((id,"qty"), out var qty) &&
                 qty.FormulaEvidence.Value is null && qty.Value.Value is double q && double.IsFinite(q) &&
-                q >= 0 && GmcSmeta.Core.Money.FromDouble(q) == member.Source.Qty));
+                q >= 0 && GmcSmeta.Core.Money.FromDouble(q) == member.Source.Qty &&
+                (member.Source.NativeReadValues is not {} raw || raw.MatchesSaleBefore("qty",qty.Value))));
 
     private bool AcceptEstimatePurchasePair(EditableEstimateRow row, string field, string input,
         long[] ids, ScopedCells cells, string nonce, Func<bool>? ownerBeforeAdmission)
@@ -1495,6 +1496,12 @@ public partial class EstimateView
                 ownPlan.Input.PricePreview+=BeginScopedPricePreview(ownPlan.Source,"purchase_price",ownPlan.Input.Recovery.Input);
                 if(_acceptedCellTab?.ReverseMaterials is { } ownReturn && ReferenceEquals(ownReturn.Prefix,ownPlan))_bulkMoneyBasis=ownPlan.Image;
             }
+            var directEdit=estimateRow is not null && prepared.Adapter is SqlPurchasePriceKeyCommand nativeNumber
+                ? nativeNumber.PreparedEstimatePreviewEdit(estimateRow.Id,field,input) : null;
+            bool directNativeCovered=directEdit is not null;
+            var priorNative=predecessor is not null && predecessor.Field==field && predecessor.Command.Adapter is SqlPurchasePriceKeyCommand priorNumber
+                ? priorNumber.PreparedEstimatePreviewEdit(predecessor.Id,field,predecessor.Recovery.Input)?.PreparedNumber : null;
+            if(directEdit?.PreparedNumber is {} native && !native.MatchesBefore(burst.Document,estimateRow!.Source,priorNative))directEdit=null;
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
             if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true &&
@@ -1505,9 +1512,9 @@ public partial class EstimateView
                         { IsGroup: false, IsVirtual: false, IsSub: false, IsAreaSummary: false, OutOfKp: false } &&
                      prepared.Adapter is SqlPurchasePriceKeyCommand && field is ("qty" or "price" or "work_price"));
                 if (burst.CanProjectEstimateMoney && groupPrice && pair!.Projection is { } sale)
-                    TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),sale.Prepared?.MoneyPreview,sale.Prepared?.IsBulk == true);
-                else if (burst.CanProjectEstimateMoney)
-                    TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input);
+                    TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),sale.Prepared?.MoneyPreview,sale.Prepared?.IsBulk == true,sale.Command);
+                else if (burst.CanProjectEstimateMoney && (!directNativeCovered || directEdit is not null))
+                    TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input,directEdit);
                 else InvalidateScopedBurstMoney(burst);
             }
             if (composedInput is not null && estimateRow is not null)
@@ -1517,8 +1524,13 @@ public partial class EstimateView
                 if (ScopedCellBurstCurrent(burst) && !_cellMoneyUnknown && _scopedGroupPricePreview is { } header &&
                     composed!.Holds(header) && EstimateGrid.ItemContainerGenerator.ContainerFromItem(header) is DataGridRow)
                     header.SetEditAmountPreview(false,composed.Projection!.Amount);
-                accepted.PricePreview = BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue);
+                accepted.PricePreview = directEdit?.PreparedNumber is {} composedNative ?
+                    BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue,nativeChange:composedNative.Change) :
+                    directNativeCovered ? null : BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue);
             }
+            else if(estimateRow is not null && directNativeCovered)
+                accepted.PricePreview=directEdit?.PreparedNumber is {} directNative ?
+                    BeginScopedPricePreview(estimateRow,field,input,nativeChange:directNative.Change):null;
             else accepted.PricePreview = beginPreview();
             if (_acceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst)) ArmAcceptedPairReturn(tab);
             afterPreview?.Invoke();

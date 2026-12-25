@@ -783,7 +783,7 @@ public partial class EstimateView
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=systemFloor.Version &&
                 systemReadbackKinds is not null && enabled.SetEquals(systemReadbackKinds) &&
                 enabled.Contains(systemWrite.Kind) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-                document.SmrMode=="systems")
+                document.SmrMode is ("systems" or "sum" or "pos" or "percent"))
             {
                 try
                 {
@@ -791,7 +791,8 @@ public partial class EstimateView
                     if(window.Cursor.IsSameCompletedCheckpoint(cursor) &&
                         systemWrite.AdvanceOwnSystemReadback(nonce,systemBefore.Original,systemReadbackOwner,systemFloor,window,
                             systemAck.Receipt,literalSession,structural,document,
-                            graph=>SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct),systemTerminal,
+                            graph=>document.SmrMode=="systems" ? SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct) :
+                                SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct,allowOtherModes:true),systemTerminal,
                             ()=>SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,systemReadbackOwner,token:ct)) is {} updatedSystem)
                     {
                         retainedSystemFinancial=new(cursor,updatedSystem);

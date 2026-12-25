@@ -179,7 +179,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     !command.MatchesAmountDependency(i,own,cells,command.Changes(i).Price.Expected) ||
                     !cells.TryGetValue((id,"qty"),out var q) || !command.MatchesSaleQuantity(i,q,cells) ||
                     q.Value.Value is not double quantity || quantity > (double)NumberText.MaxNumber ||
-                    !root.Quantity.Equals(q.Value) || row.Qty != Money.FromDouble(quantity)) return null;
+                    !root.Quantity.Equals(q.Value) || row.Qty != Money.FromDouble(quantity) ||
+                    row.NativeReadValues is {} native && !native.MatchesSaleBefore("qty",q.Value)) return null;
                 try
                 {
                     string[] keys = work ? ["qty","price","work_price"] : ["qty","price"];
@@ -191,6 +192,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     if (row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
                         !cells.TryGetValue((id,"price"),out var sale) || sale.Field != SqlPositionNumericField.SalePrice ||
                         !command.MatchesAmountDependency(i,sale,cells) || !Displays(sale.Value,row.Price) ||
+                        row.NativeReadValues is {} rawSale && !rawSale.MatchesSaleBefore("price",sale.Value) ||
                         !Displays(command.Changes(i).Price.Expected,row.WorkPrice) || row.Amount != Money.Amount(row.Qty,row.Price)) return null;
                     prices[i] = sale;
                 }
@@ -201,8 +203,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             decimal? projected = work ? members.Sum(r => r.Amount) == displayed ? displayed : null :
                 EstimateGroups.PreviewPreparedPriceAmount(members,ids,displayed,command.Intent.Changes);
             if (projected is not decimal amount) return null;
-            var literal = price.ToString(CultureInfo.InvariantCulture);
-            var money = EstimateEditPreview.TryCreate(document,ids.Select(id => new EstimateEditPreview.Edit(checked((int)id),column,literal)).ToArray());
+            var edits=command.PreparedEstimatePreviewEdits(column,price.ToString(CultureInfo.InvariantCulture));
+            var money=edits is null ? null : EstimateEditPreview.TryCreate(document,edits);
             if (money is null || money.PositionsInOrder.Where(r => wanted.Contains(r.Id)).Sum(r => r.Amount) != amount) return null;
             // Bind the existing terminal journal writer only to this proven
             // literal group. No normal edit, clipboard or formula route changes.
@@ -510,6 +512,32 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     : confirmed.Value.Equals(prior.LiteralOpposingPostimage()) && confirmed.FormulaEvidence.Value is null);
         }
         catch (InvalidOperationException) { return false; }
+    }
+
+    // Display-only native inputs of this already prepared estimate command.
+    // Never use this projection to admit a writer, advance a cursor or create Undo.
+    internal EstimateEditPreview.Edit? PreparedEstimatePreviewEdit(long id,string field,string input)
+    {
+        var i=MemberIndex(id);
+        if(FixtureNonce is null || !RequiresInEstimate || markup || materialsPriceClear || clipboardTargets is not null ||
+            HasMaterialFactMarkupDependency || MaterialPlan is not null || field is not ("qty" or "price" or "work_price" or "purchase_price") ||
+            field!=SqlPositionNumericPolicy.Column(Field) || id is <=0 or >int.MaxValue || i<0 ||
+            originals[i].Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} identity ||
+            (displayGroup is null ? originals.Length!=1 || Intent.AtomicGroupId is not null : displayGroup.Mode!=SqlCostGroupMode.EstimateSame) ||
+            Changes(i) is not {Formula:{} formula,Price:{} scalar} ||
+            scalar.Expected.Value is not (null or double) || scalar.Desired.Value is not (null or double)) return null;
+        return new(checked((int)id),field,input){PreparedNumber=new(identity,scalar,formula)};
+    }
+
+    internal EstimateEditPreview.Edit[]? PreparedEstimatePreviewEdits(string field,string input)
+    {
+        var edits=new EstimateEditPreview.Edit[originals.Length];
+        for(int i=0;i<edits.Length;i++)
+        {
+            if(PreparedEstimatePreviewEdit(originals[i].Identity.PositionId,field,input) is not {} edit)return null;
+            edits[i]=edit;
+        }
+        return edits;
     }
 
     private bool FindMember(long id) => MemberIndex(id) >= 0;

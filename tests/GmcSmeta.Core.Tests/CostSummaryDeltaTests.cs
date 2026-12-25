@@ -363,4 +363,165 @@ public sealed class CostSummaryDeltaTests
         Assert.Equal(next.Amounts,Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(CostSummaryAmounts.PrepareSnapshot(data),next)).Amounts);
     }
 
+    private static object?[][] Children() =>
+    [
+        [1L,2L,1d,101L,2d,false,null,null,null],
+        [1L,2L,2d,102L,1d,false,2d,501L,10L],
+        [1L,2L,0d,103L,null,false,null,502L,null], // unpriced child
+        [1L,2L,1d,104L,3d,true,null,null,null] // outside KP child
+    ];
+
+    private static CostSummaryRow NativeChildrenRow(object?[][] children,SqlPositionFeedFields change=0,
+        bool capture=true,long id=1)
+    {
+        using var table=new DataTable();
+        for(int i=0;i<9;i++) table.Columns.Add("c"+i,typeof(object));
+        foreach(var child in children) table.Rows.Add(child.Select(v=>v??DBNull.Value).ToArray());
+        var costs=new SqlServerCostSummary.SummaryComponentCosts(capture);
+        using var reader=table.CreateDataReader();
+        while(reader.Read())
+        {
+            costs.ObserveNative(reader,id);
+            var cost=reader.IsDBNull(6)?reader.GetValue(4):reader.GetValue(6);
+            if(!Equals(cost,DBNull.Value) && (reader.IsDBNull(5)||!Convert.ToBoolean(reader.GetValue(5))))
+                costs.Add(id,Convert.ToDecimal(reader.GetValue(2)),Convert.ToDecimal(cost));
+        }
+        var supplier=(change & SqlPositionFeedFields.Supplier)!=0;
+        var roots=new List<CostSummaryRow> { SqlServerCostSummary.MapNativeSummaryPosition(id,2,"QA","m",
+            (change & SqlPositionFeedFields.Quantity)!=0?3d:2d,(change & SqlPositionFeedFields.SalePrice)!=0?11d:10d,
+            (change & SqlPositionFeedFields.PurchasePrice)!=0?7d:5d,(change & SqlPositionFeedFields.WorkCost)!=0?4d:3d,
+            (change & SqlPositionFeedFields.WorkSell)!=0?6d:4d,(change & SqlPositionFeedFields.FactCost)!=0?0d:6d,
+            supplier?"B":"A","","",true,54+id,true,supplier?20:10) };
+        SqlServerCostSummary.FinalizePrivateSummaryRows(roots,default,costs);
+        return roots.Single();
+    }
+
+    [Theory]
+    [InlineData(SqlPositionFeedFields.PurchasePrice)]
+    [InlineData(SqlPositionFeedFields.WorkCost)]
+    [InlineData(SqlPositionFeedFields.WorkSell)]
+    [InlineData(SqlPositionFeedFields.FactCost)]
+    [InlineData(SqlPositionFeedFields.Supplier)]
+    [InlineData(SqlPositionFeedFields.Quantity)]
+    [InlineData(SqlPositionFeedFields.SalePrice)]
+    [InlineData(SqlPositionFeedFields.WorkPrice)]
+    [InlineData(SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost|SqlPositionFeedFields.PurchasePrice|SqlPositionFeedFields.WorkCost)]
+    public void EveryAddressedRootFieldRequiresTheSameCompleteOrderedNativeChildren(SqlPositionFeedFields fields)
+    {
+        var before=NativeChildrenRow(Children());
+        var exact=NativeChildrenRow(Children(),fields);
+        Assert.Equal(4,before.NativeComponents!.Value.Count);
+        Assert.Equal(6m,before.ComponentCost);
+        Assert.Equal(before.NativeComponents,exact.NativeComponents);
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before,exact,fields));
+        var drift=Children();drift[1][4]=Math.BitIncrement(1d); // plan under unchanged fact
+        var changed=NativeChildrenRow(drift,fields);
+        Assert.Equal(exact,changed); // displayed row and subtotal identical
+        Assert.False(exact.SameNativeInputs(changed));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,changed,fields));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(new([], [before], [], [], 0m),new Dictionary<long,SqlPositionFeedFields>{{1,fields}},
+            [changed],out _));
+        Assert.Null((exact with {}).NativeComponents);
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,exact with {},fields));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,NativeChildrenRow(Children(),fields,capture:false),fields));
+        var untouched=Row() with { Id=2 };
+        var data=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([before,untouched],default),[],[],0m);
+        var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,
+            new Dictionary<long,SqlPositionFeedFields>{{1,fields}},[exact],out _));
+        Assert.Same(untouched,next.Rows[1]);Assert.Equal(exact,next.Rows[0]);
+        Assert.Equal(next.Amounts,Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(
+            CostSummaryAmounts.PrepareSnapshot(data),next)).Amounts);
+    }
+
+    [Fact]
+    public void NativeChildReorderMembershipSupplierNullableAndHiddenOperandDriftCannotHideInEqualGroupTotals()
+    {
+        var before=NativeChildrenRow(Children());
+        var candidates=new List<object?[][]>();
+        void Drift(int child,int field,object? value)
+        { var rows=Children();rows[child][field]=value;candidates.Add(rows); }
+        Drift(0,3,111L); // same cost, different child
+        Drift(0,1,20L); // changed section
+        Drift(1,7,999L); // changed procurement
+        Drift(1,8,20L); // changed supplier ID
+        Drift(0,2,Math.BitIncrement(1d));
+        Drift(1,6,Math.BitIncrement(2d));
+        Drift(2,5,null); // native NULL vs false on unpriced child
+        Drift(2,4,0d); // zero-quantity child, NULL vs actual zero
+        Drift(3,4,4d); // outside KP excluded from root subtotal
+        Drift(2,2,-0d); // same displayed zero
+        var order=Children();(order[0],order[1])=(order[1],order[0]);candidates.Add(order);
+        candidates.Add(Children().Where((_,i)=>i!=2).ToArray()); // unpriced child removed
+        candidates.Add([..Children(),[1L,2L,1d,105L,null,false,null,null,null]]);
+        foreach(var rows in candidates)
+        {
+            var changed=NativeChildrenRow(rows);
+            Assert.Equal(before,changed);
+            Assert.False(before.SameNativeInputs(changed));
+            Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,changed,SqlPositionFeedFields.Supplier));
+        }
+        var absent=NativeChildrenRow([]);
+        var unpriced=NativeChildrenRow([[1L,2L,1d,105L,null,false,null,null,null]]);
+        Assert.False(absent.Kids); Assert.False(unpriced.Kids);
+        Assert.Equal(NativeSummaryComponents.Empty,absent.NativeComponents);
+        Assert.Equal(absent,unpriced);
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(absent,unpriced,SqlPositionFeedFields.PurchasePrice));
+        var repeated=Children();repeated[1][3]=101L;
+        var ambiguous=NativeChildrenRow(repeated);
+        Assert.Equal(NativeSummaryComponents.Unavailable,ambiguous.NativeComponents);
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(ambiguous,ambiguous,SqlPositionFeedFields.Supplier));
+        var legacy=NativeChildrenRow(Children(),capture:false);
+        Assert.Null(legacy.NativeComponents);
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(legacy,legacy,SqlPositionFeedFields.Supplier));
+    }
+
+    [Fact]
+    public void ExactComponentWitnessSurvivesAffectedSupplierFactRegroupAndPreservesUnchangedRoots()
+    {
+        var a=NativeChildrenRow([]);
+        var b=NativeChildrenRow(Children(),id:1);
+        // Keep a distinct untouched source row with its own native proof.
+        var untouched=NativeChildrenRow([],id:2);
+        var current=NativeChildrenRow(Children(),SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost);
+        var data=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([b,untouched],default),[],[],0m);
+        var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,
+            new Dictionary<long,SqlPositionFeedFields>{{1,SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost}},
+            [current],out _));
+        Assert.Same(current,next.Rows[0]);Assert.Same(untouched,next.Rows[1]);
+        var groups=CostSummaryGrouping.Build(next,"sup","kp").ToDictionary(g=>g.Label);
+        Assert.Equal(new[]{2L},groups["A"].PositionIds.ToArray());
+        Assert.Equal(new[]{1L},groups["B"].PositionIds.ToArray());
+        Assert.Equal(12m,groups["A"].MaterialPurchase);
+        Assert.Equal(6m,groups["B"].MaterialPurchase); // retained component subtotal + zero fact
+        Assert.Equal(18m,next.Amounts.MaterialCost);
+        Assert.Equal(NativeSummaryComponents.Empty,a.NativeComponents);
+    }
+
+    [Fact]
+    public void FullAndSelectedNativeComponentEvidenceSharesActualOrderedResultAndStrictEmptyReadback()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var full=File.ReadAllText(Path.Combine(db,"SqlServerCostSummary.Read.cs"));
+        var selected=File.ReadAllText(Path.Combine(db,"SqlServerCostSummary.Delta.cs"));
+        Assert.Contains("NativeSummaryComponentsSelectSql + SummaryComponentsOrderSql",full);
+        Assert.Contains("pr.cost_price, pr.id, pr.supplier_id ",full);
+        Assert.Contains("ORDER BY p.[order], p.id",full);
+        Assert.Contains("components.ObserveNative(r,parent)",full);
+        Assert.Contains("CaptureNativeComponents(components?.NativeFor(row.Id,token))",full);
+        Assert.Contains("(procurementsByRow is null ? SummaryComponentsSelectSql : NativeSummaryComponentsSelectSql)",selected);
+        Assert.Contains("componentCosts.ObserveNative(reader,parentId)",selected);
+        Assert.Contains("CaptureNativeComponents(componentCosts.NativeFor(id,token))",selected);
+        Assert.Contains("if(priorComponents!=currentComponents || priorComponents is { Complete:false }) return false",selected);
+        var strict=File.ReadAllText(Path.Combine(db,"SqlPlainPositionRead.cs"));
+        Assert.Contains("ownedRoots != OwnedRootProjection.Strict",strict);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",strict);
+        var literal=File.ReadAllText(Path.Combine(db,"..","Domain","EstimateReader.Sparse.cs"));
+        Assert.Contains("summary=financial.CaptureNativeComponents(NativeSummaryComponents.Empty)",literal);
+        var series=File.ReadAllText(Path.Combine(db,"SqlFinancialGraphCommand.FinancialRootSeries.Readback.cs"));
+        Assert.Contains("RequireCurrentFinancialRootRanges(conn,tx,displayed,currentOperands,roots,token)",series);
+        var cost=File.ReadAllText(Path.Combine(app,"EstimateView.AddressedPurchaseCostReadback.cs"));
+        Assert.Contains("confirmedEmptyComponents:financialPlanSeries",cost);
+    }
+
 }

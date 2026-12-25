@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -21,6 +22,16 @@ public sealed class SqlLiteralFinancialReadbackTests
     [InlineData(true,"structural",false)]
     [InlineData(true,"ok",true)]
     [InlineData(false,"unsupported",true)]
+    [InlineData(false,"ok",true)]
+    [InlineData(false,"company-source",true)]
+    [InlineData(false,"company-membership",true)]
+    [InlineData(false,"company-native",true)]
+    [InlineData(false,"sum",false)]
+    [InlineData(false,"percent",false)]
+    [InlineData(false,"pos",false)]
+    [InlineData(false,"sum",true)]
+    [InlineData(false,"percent",true)]
+    [InlineData(false,"pos",true)]
     [InlineData(true,"company-membership",true)]
     [InlineData(true,"company-authority",true)]
     [InlineData(true,"company-act",true)]
@@ -41,16 +52,18 @@ public sealed class SqlLiteralFinancialReadbackTests
         var form=company?"kp":"qa";
         var owner=new SqlSectionIdentity(id,objectId,epoch,form,"kp",company?8L:null,null,null,"",null,null,null,false,true);
         var articleValues=Enum.GetValues<SqlTotalsArticle>().Select(_=>V(null)).ToArray();
-        SqlTotalsArticleOriginal Article(SqlSectionIdentity nativeOwner,bool hasAct=false,bool stageGroup=false)=>
+        articleValues[(int)SqlTotalsArticle.SmrAmount]=V(20d);articleValues[(int)SqlTotalsArticle.SmrPercent]=V(10d);
+        var originalMode=drift is ("sum" or "pos" or "percent")?drift:"systems";
+        SqlTotalsArticleOriginal Article(SqlSectionIdentity nativeOwner,bool hasAct=false,bool stageGroup=false,string mode="systems")=>
             (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(
                 System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
-                [id,objectId,epoch,V(form),articleValues,V(false),V("systems"),true,null,nativeOwner,hasAct,stageGroup,false,false]);
-        SqlSystemSmrTransferOriginal Native(SqlTotalsArticleOriginal article,double amount)=>
+                [id,objectId,epoch,V(form),articleValues,V(false),V(mode),true,null,nativeOwner,hasAct,stageGroup,false,false]);
+        SqlSystemSmrTransferOriginal Native(SqlTotalsArticleOriginal article,double amount,bool changedSource=false)=>
             (SqlSystemSmrTransferOriginal)typeof(SqlSystemSmrTransferOriginal).GetConstructors(
                 System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
                 [article,new SqlSystemSmrTransfer.Entry[]{new(section,direct?0m:12m,V(amount),direct?V("Раздел"):null)},
-                    direct?(long?)section:null,null,null]);
-        var original=Native(Article(owner,stageGroup:!company),10d);
+                    direct?(long?)section:null,null,direct || drift=="unsupported"?null:changedSource?"changed-source":"exact-source"]);
+        var original=Native(Article(owner,stageGroup:!company,mode:originalMode),10d);
         var write=direct ? SqlSystemSmrTransferCommand.CreateOwnedDirect(nonce,original,Guid.NewGuid(),session,12m) :
             SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid());
         var target=new SqlWriteTarget(SqlWriteEntity.System,section,"smr_amount");
@@ -58,7 +71,12 @@ public sealed class SqlLiteralFinancialReadbackTests
         var basis=new Dictionary<SqlWriteTarget,SqlWriteValue>
         {
             [new(SqlWriteEntity.Contract,id,"object_id")]=V(objectId),
-            [new(SqlWriteEntity.Contract,id,"smr_mode")]=V("systems"),
+            [new(SqlWriteEntity.Contract,id,"smr_mode")]=V(originalMode),
+            [new(SqlWriteEntity.Contract,id,"form")]=V(form),
+            [new(SqlWriteEntity.Contract,id,"smr_amount")]=V(20d),
+            [new(SqlWriteEntity.Contract,id,"smr_percent")]=V(10d),
+            [new(SqlWriteEntity.Contract,id,"transport_amount")]=V(null),
+            [new(SqlWriteEntity.Contract,id,"pnr_amount")]=V(null),
             [new(SqlWriteEntity.Contract,id,"material_tag_id")]=V(20L),
             [new(SqlWriteEntity.Tag,20,"key")]=V(form),[new(SqlWriteEntity.Tag,20,"rules")]=V("{}"),
             [new(SqlWriteEntity.Object,objectId,"archived")]=V(false),
@@ -70,7 +88,12 @@ public sealed class SqlLiteralFinancialReadbackTests
             [new(SqlWriteEntity.System,other,"contract_id")]=V(id),
             [new(SqlWriteEntity.System,other,"stage_sys_src")]=V(drift=="linked"?99L:null),
             [new(SqlWriteEntity.System,other,"smr_amount")]=V(rawPeer),
-            [new(SqlWriteEntity.Position,4,"qty")]=V(1.005d),
+            [new(SqlWriteEntity.Position,4,"qty")]=V(1d),
+            [new(SqlWriteEntity.Position,4,"price")]=V(10d),
+            [new(SqlWriteEntity.Position,4,"work_price")]=V(3d),
+            [new(SqlWriteEntity.Position,4,"system_id")]=V(section),
+            [new(SqlWriteEntity.Position,4,"parent_id")]=V(null),
+            [new(SqlWriteEntity.Position,4,"out_of_kp")]=V(false),
             [new(SqlWriteEntity.Position,4,"stage_src")]=V(null)
         };
         if(drift=="signed")basis[new(SqlWriteEntity.Act,8,"signed")]=V(true);
@@ -87,28 +110,36 @@ public sealed class SqlLiteralFinancialReadbackTests
                 receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())],silentJournalEntries:mismatch=="silent");
             var terminal=receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
             if(mismatch=="structural")terminal[target]=V(Math.BitIncrement(expected));
-            var totals=new GmcSmeta.Core.Domain.ContractTotals((int)id,"kp",form,0m,0m,(decimal)expected+100m,
-                (decimal)expected+100m,(decimal)expected+100m,0m,0);
-            var document=new GmcSmeta.Core.Domain.EstimateDocument((int)id,"","","","",form,0m,false,false,"",2,0,[],[],totals)
-                {SmrMode="systems"};
+            var terminalMode=command.Intent.Changes.SingleOrDefault(c=>c.Target.Entity==SqlWriteEntity.Contract)?.Desired.Value as string??"systems";
+            var totals=Totals.CalculateOne(new TagRules(),new((int)id,"kp",form,0m,terminalMode,20m,10m,0m,0m),
+                [new((int)section,(decimal)expected),new((int)other,100m)],[new((int)section,1m,10m,3m,false,false)],1);
+            var row=new EstimateRow(RowKind.Position,1,1,4,false,"1","Позиция","шт",1m,10m,10m,null,false,"")
+                {SystemId=(int)section,WorkPrice=3m};
+            row.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d,10d,null));
+            Totals.NativeClientValues.Bits(mismatch=="inverse-native"?Math.BitIncrement(3d):3d,out var workBits);
+            row.CaptureNativeWorkBits(workBits);
+            Assert.Null((row with {}).NativeWorkBits);
+            var document=new EstimateDocument((int)id,"","","","",form,0m,false,false,"",2,1,[row],[row],totals)
+                {SmrMode=terminalMode,RoundRows=false,RowRounding=TagRules.ParseRoundRows("{}"),FormRuleEvidence=new(true,"{}"),
+                    NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[4]=((int)section,null,null,null,false)}};
             object?[][] rows=mismatch=="missing" ? [[section,"Раздел",id,null,expected]] :
                 [[section,"Раздел",id,null,expected],[other,"Другой",id,null,mismatch=="peer"?100d:rawPeer]];
             if(mismatch=="extra")rows=[..rows,[9L,"Новый",id,null,0d]];
             var current=Native(Article(mismatch=="company-owner"?owner with {CompanyId=9L}:owner,
-                mismatch=="company-act",stageGroup:!company || mismatch=="company-stage"),
-                mismatch=="company-native"?Math.BitIncrement(expected):expected);
+                mismatch=="company-act",stageGroup:!company || mismatch=="company-stage",mode:terminalMode),
+                mismatch=="company-native"?Math.BitIncrement(expected):expected,changedSource:mismatch=="company-source");
             return command.AdvanceOwnSystemReadback(nonce,source,owner,floor,page,receipt,session,terminal,document,projected=>
             {
                 using var r=ScriptedReader.Of(
-                    (["id","object_id","smr_mode","material_tag_id"],[[id,objectId,"systems",20L]]),
+                    (["id","object_id","smr_mode","material_tag_id"],[[id,objectId,terminalMode,20L]]),
                     (["id","key","rules"],[[20L,form,"{}"]]),
                     (["id","name","contract_id","stage_sys_src","smr_amount"],rows));
-                return SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(r,projected,default,includeSystems:true);
+                return SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(r,projected,default,includeSystems:true,allowOtherModes:terminalMode!="systems");
             },current,()=>mismatch=="company-authority"?null:
                 new HashSet<long>{mismatch=="company-membership"?9L:4L});
         }
         var result=Advance(write,retained,10,12d,drift);
-        if(drift!="ok"){Assert.Null(result);return;}
+        if(drift!="ok" && originalMode=="systems"){Assert.Null(result);return;}
         var after=Assert.IsType<SqlFinancialGraphOriginal>(result);
         Assert.Equal(V(12d),after.Graph.Cells[target]);
         Assert.Equal(V(10d),retained.Graph.Cells[target]);
@@ -117,8 +148,10 @@ public sealed class SqlLiteralFinancialReadbackTests
             Assert.NotSame(retained.IndependentCompanyQuantities,after.IndependentCompanyQuantities);
             Assert.True(after.IndependentCompanyQuantities!.SetEquals([4L]));
         }
-        Assert.All(basis.Where(p=>p.Key!=target),p=>Assert.Equal(p.Value,after.Graph.Cells[p.Key]));
+        Assert.All(basis.Where(p=>p.Key!=target && p.Key.Field!="smr_mode"),p=>Assert.Equal(p.Value,after.Graph.Cells[p.Key]));
+        Assert.Equal(V("systems"),after.Graph.Cells[new(SqlWriteEntity.Contract,id,"smr_mode")]);
         var inverse=write.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(write)),Guid.NewGuid());
+        if(originalMode!="systems")Assert.Null(Advance(inverse,after,11,10d,"inverse-native"));
         var restored=Assert.IsType<SqlFinancialGraphOriginal>(Advance(inverse,after,11,10d,"ok"));
         Assert.True(SqlLinkedFinancialGraph.Same(retained.Graph,restored.Graph));
     }

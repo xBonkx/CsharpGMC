@@ -2382,3 +2382,21 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1542 — №14.1.3.1 — native KP quantity and price transport — CODE READY (узкий набор).** Actual full/sparse physical pair retained for components/work/outside without ordinary sale admission; verified own purchase/note readback rebinds unchanged native operands (reject even same decimal display but different raw native), exact native reservation chain shared between incremental and fallback projection. Canonical existing typed receipt and own inverse preserved. Ordinary direct/group text-only pending token handoff still remains; active cent arithmetic and display policy remain under separate 14.1.5.1; no change to signed eligibility.
 
 Общая проверка A1538–A1542: финальная App.Checks Release (cross-target) 0 ошибок; Core.Tests 414/419, пять точных прежних source failures воспроизведены на прежнем main (имена совпали). Устранена обнаруженная регрессия обычного XLSX mapping и обновлена адресная source-проверка общего cold binder; все новые runtime проверки прошли. Working DB untouched, WPF/SQL отдельно. №13.5.1/2 остаются с конкретными блокерами существующего FIFO, без обхода исходных/native guards.
+
+<a id="s01-accept-a1543"></a>
+
+- [ ] **A1543 — №14.1.3.1 — prepared native ordinary KP input/group token — CODE READY (узкий набор).** Actual admitted typed scalar/group carries native before/desired formula/number to existing preview and FIFO, exact known native mismatch suppresses forecast, ordinary unrelated paths retain old preview. No new writer or row-rounding policy. Full fallback follows raw same-row chain and retains existing independent plain paths. Financial graph group PreparedRates and active cents remain.
+
+<a id="s01-accept-a1544"></a>
+
+- [ ] **A1544 — №05.5 — direct company component + independent leaf sale workbook — CODE READY (узкий набор).** Native all selected roots and complete exact direct child families with shared bounded owner absence query, existing unlinked family digest and protected receipt/inverse. One linked price typed writer for both, no child DML. Inherited copies, unreviewed stage/legal/dependent scopes remain.
+
+<a id="s01-accept-a1545"></a>
+
+- [ ] **A1545 — №11.3.3/4 — ordered native component witness — CODE READY (узкий набор).** Shared Summary full/selected reader captures ordered child IDs/parent/system, raw qty/plan/fact/NULL, procurement and supplier, outside/unpriced, no extra SQL query/result set. Same immutable group/sum projection; strict no-child native proof binds exact empty, missing/drift falls back, legacy both absent unchanged. Actual remaining supplier/fact/work/create/delete complete eligibility and original maps stay protected.
+
+<a id="s01-accept-a1546"></a>
+
+- [ ] **A1546 — №14.4.4.1 — independent company aggregate system transfer and reverse modes — CODE READY (узкий набор).** Existing native terminal structural receipt and complete source digest/system values, actual independent company quantity guard retained. Undo to sum/percent/pos verifies native roots/qty/price/work NULL bits from same reader and exact owner/form/rule/rounding, uses canonical ClientBasis; no extra SQL or new arithmetic. Complex linked/legal base and act scope still full fallback.
+
+Общая проверка A1543–A1546: финальная App.Checks Release (cross-target) 0 ошибок; Core.Tests 408/421, все 13 прежних source failures воспроизведены по точным именам на прежнем main (новые runtime тесты прошли). Working DB untouched, WPF/SQL отдельно. По решению владельца новые функции вынесены в [S1_FUTURE_FEATURES](S1_FUTURE_FEATURES.md), это изменение объёма, а не Code Done новых задач. 60→57: шесть доказанно новых остатков вынесены, три старых сценария обнаружены/сохранены. 14 родительских.

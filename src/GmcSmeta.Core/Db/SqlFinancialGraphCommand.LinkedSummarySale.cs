@@ -14,9 +14,14 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlServerKsContractScope.Scope? Legal,IReadOnlyList<SaleSection> Sections,string Native,
         IReadOnlyDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)> AllocatedCharges)
     {
-        internal string Digest=>SqlActSignatureCommand.Digest(new {LegalOwner,Legal,Sections,Native,Charges=AllocatedCharges.OrderBy(p=>p.Key).Select(p=>new {Act=p.Key,p.Value.Smr,p.Value.Transport})});
+        internal CompanyFamilySaleBasis? CompanyFamily {get;init;}
+        private string LegalDigest=>SqlActSignatureCommand.Digest(new {LegalOwner,Legal,Sections,Native,Charges=AllocatedCharges.OrderBy(p=>p.Key).Select(p=>new {Act=p.Key,p.Value.Smr,p.Value.Transport})});
+        internal string Digest=>CompanyFamily is null ? LegalDigest :
+            SqlActSignatureCommand.Digest(new {LegalDigest,CompanyFamily.Owner,CompanyFamily.Roots,CompanyFamily.Digest});
         internal bool Same(LinkedSaleBasis other)=>LegalOwner==other.LegalOwner && Native==other.Native &&
-            Sections.SequenceEqual(other.Sections) && SameCharges(other) && SameLegal(Legal,other.Legal);
+            Sections.SequenceEqual(other.Sections) && SameCharges(other) && SameLegal(Legal,other.Legal) &&
+            (CompanyFamily is null ? other.CompanyFamily is null : other.CompanyFamily is {} family &&
+                CompanyFamily.Owner==family.Owner && CompanyFamily.Digest==family.Digest && CompanyFamily.Roots.SequenceEqual(family.Roots));
         internal bool SameCharges(LinkedSaleBasis other)=>AllocatedCharges.Count==other.AllocatedCharges.Count &&
             AllocatedCharges.All(p=>other.AllocatedCharges.TryGetValue(p.Key,out var value) && p.Value.Equals(value));
     }
@@ -26,13 +31,13 @@ internal sealed partial class SqlFinancialGraphCommand
         internal string Digest=>SqlActSignatureCommand.Digest(new {Original=Before.Digest,After});
         internal void RequireBefore(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original)
         {
-            if(!Before.Same(ReadLinkedSaleBasis(conn,tx,original,default)))
+            if(!Before.Same(ReadLinkedSaleBasis(conn,tx,original,default,retainedCompanyFamily:Before.CompanyFamily)))
                 throw new SqlWriteDependencyException("Изменились связанные КС, разделы или финансовые реквизиты книги.");
         }
         internal void RequireAfter(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
             SqlLinkedFinancialGraph.Snapshot expected)
         {
-            var actual=ReadLinkedSaleBasis(conn,tx,original with {Graph=expected},default);
+            var actual=ReadLinkedSaleBasis(conn,tx,original with {Graph=expected},default,retainedCompanyFamily:Before.CompanyFamily);
             if(Before.LegalOwner!=actual.LegalOwner || Before.Native!=actual.Native ||
                 !Before.Sections.SequenceEqual(actual.Sections) || !Before.SameCharges(actual) || !SameLegal(After,actual.Legal))
                 throw new SqlWriteDependencyException("Не подтверждён юридический финансовый результат книги после журнала.");
@@ -45,9 +50,21 @@ internal sealed partial class SqlFinancialGraphCommand
             SqlServerKsContractScope.MatchesGroupWrite(a,b);
 
     internal static LinkedSaleBasis ReadLinkedSaleBasis(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
-        CancellationToken token)
+        CancellationToken token,IReadOnlyList<long>? companyFamilyRoots=null,CompanyFamilySaleBasis? retainedCompanyFamily=null)
     {
         var owner=original.Identity;
+        // A company-backed standalone component book needs the same
+        // protected native family/range proof on export, before and after
+        // DML, and its own inverse. Never substitute a later chosen cohort.
+        var company=retainedCompanyFamily;
+        if(companyFamilyRoots is not null)
+        {
+            if(company is not null)throw InvalidSaleExchange();
+            company=CaptureCompanyFamilySaleBasis(conn,tx,original,companyFamilyRoots,token);
+        }
+        else company?.RequireCurrent(conn,tx,owner,token);
+        if(SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(original) && company is null)
+            throw InvalidSaleExchange();
         // Exact current source/link reader, not the broad price editor.
         if(original.SummaryLink is { } link)
         {
@@ -76,7 +93,8 @@ internal sealed partial class SqlFinancialGraphCommand
         var native=SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.StageOf??owner.ContractId,
             legalOwner,[],token,saleGraph:original.Graph,saleCharges:charges.Count==0?null:charges);
         return new(original,legalOwner,scope,sections,native,
-            new System.Collections.ObjectModel.ReadOnlyDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>(charges));
+            new System.Collections.ObjectModel.ReadOnlyDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>(charges))
+            {CompanyFamily=company};
     }
 
     private static IReadOnlyList<SaleSection> ReadLinkedSaleSections(SqlConnection conn,SqlTransaction tx,

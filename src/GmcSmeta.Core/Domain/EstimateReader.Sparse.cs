@@ -185,7 +185,9 @@ public static partial class EstimateReader
             if (!ReferenceEquals(capture,tx) || tx.Connection is null || contract!=contractId || objectId!=objectOwner ||
                 row.Id!=positionId || row.OutOfKp || row.ParentId is not null || row.AreaManual.HasValue || Area.IsSummary(row.ExtraJson) ||
                 mask!=fields || native is null || financial is null) return false;
-            summary=financial;
+            // The same strict literal SQL candidate rejects incoming child
+            // and stage rows. This native empty set is not a displayed Kids flag.
+            summary=financial.CaptureNativeComponents(NativeSummaryComponents.Empty);
             client=new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m) { Native=native };
             return true;
         }

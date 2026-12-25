@@ -156,7 +156,7 @@ public partial class EstimateView
         }
     }
 
-    private void TrackCellMoneyEdit(int rowId, string field, string input)
+    private void TrackCellMoneyEdit(int rowId, string field, string input, EstimateEditPreview.Edit? prepared=null)
     {
         if (_estimate is not {} snapshot || !EstimateEditPreview.AffectsMoney(field)) return;
         try
@@ -169,7 +169,7 @@ public partial class EstimateView
                 _rootSaleBurst=_scopedCellBurst;
             }
             if (_cellMoneyEdits.Count < 10_000)
-                _cellMoneyEdits.Add(rootEdit??new(rowId, field, input));
+                _cellMoneyEdits.Add(rootEdit??prepared??new(rowId, field, input));
             else
                 _cellMoneyUnknown = true;
 
@@ -207,7 +207,7 @@ public partial class EstimateView
         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         !_serverConflict && _saveError is null && !_detached;
 
-    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false)
+    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false, SqlPurchasePriceKeyCommand? command=null)
     {
         if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
@@ -215,7 +215,14 @@ public partial class EstimateView
             AbandonRootSaleMoney();
             if (bulk && preparedMoney is not null && _cellMoneyEdits.Count == 0) _bulkMoneyBasis = preparedMoney;
             else if (ids.Count <= 10_000 - _cellMoneyEdits.Count)
-                _cellMoneyEdits.AddRange(ids.Select(id => new EstimateEditPreview.Edit(checked((int)id), field, input)));
+            {
+                if(command?.PreparedEstimatePreviewEdits(field,input) is {} edits)
+                {
+                    if(edits.Select(e=>(long)e.PositionId).Order().SequenceEqual(ids.Order()))_cellMoneyEdits.AddRange(edits);
+                    else _cellMoneyUnknown=true;
+                }
+                else _cellMoneyEdits.AddRange(ids.Select(id => new EstimateEditPreview.Edit(checked((int)id), field, input)));
+            }
             else
                 _cellMoneyUnknown = true;
             _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn || _deletePreview is not null || _moveReadbackPending;

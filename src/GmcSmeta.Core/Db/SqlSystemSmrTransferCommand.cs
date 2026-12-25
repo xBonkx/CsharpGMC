@@ -366,17 +366,19 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     {
         var owner=retained.Identity;var graph=retained.Graph;
         bool company=owner.CompanyId is >0;
-        // A company scalar is already admitted through the same writer. Reuse
-        // its *current* native group/act owner from the structural readback;
-        // independent procurement/quantity authorization stays a separate read.
-        if(company && (DirectSystemId is not long companySystem || currentSystem is null ||
-            !original.SameSource(currentSystem) || currentSystem.Identity.LegalOwner!=owner ||
-            currentSystem.Entries is not [var nativeEntry] || nativeEntry.Id!=companySystem ||
-            !structural.TryGetValue(new(SqlWriteEntity.System,companySystem,"smr_amount"),out var nativeAmount) ||
-            !nativeEntry.Original.Equals(nativeAmount) ||
+        // The same native terminal adapter readback covers the company direct
+        // and aggregate writers. Aggregate additionally owns the entire exact
+        // calculated transfer source digest and every selected system amount.
+        // Company quantity/plan authorization remains a fresh independent read.
+        if(company && (currentSystem is null || !original.SameSource(currentSystem) || currentSystem.Identity.LegalOwner!=owner ||
             !SqlTotalsArticleCommand.CompanyClientReadback(original.Identity) ||
             !SqlTotalsArticleCommand.CompanyClientReadback(currentSystem.Identity) ||
-            retained.IndependentCompanyQuantities is null || companyQuantitiesCurrent is null)) return null;
+            retained.IndependentCompanyQuantities is null || companyQuantitiesCurrent is null ||
+            (DirectSystemId is long companySystem ? currentSystem.Entries is not [var nativeEntry] || nativeEntry.Id!=companySystem :
+                original.SourceProof is null || currentSystem.SourceProof!=original.SourceProof ||
+                currentSystem.Entries.Count+1!=structural.Count) ||
+            currentSystem.Entries.Any(e=>!structural.TryGetValue(new(SqlWriteEntity.System,e.Id,"smr_amount"),out var value) ||
+                !e.Original.Equals(value))))return null;
         if(FixtureNonce!=nonce || retained.FixtureNonce!=nonce || !retained.EstimateCells ||
             retained.SummaryLink is not null || retained.HistoricalSale is not null || retained.AddressedPurchases is not null ||
             (!company && retained.IndependentCompanyQuantities is not null) || owner!=currentOwner ||
@@ -388,7 +390,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
                 (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null) ||
             fresh.ContractId!=owner.ContractId || fresh.Form!=owner.Form || fresh.Locked ||
-            fresh.MoneyFromStages || fresh.SmrMode!="systems" || session==Guid.Empty ||
+            fresh.MoneyFromStages || fresh.SmrMode is not ("systems" or "sum" or "pos" or "percent") || session==Guid.Empty ||
             Intent.ClientSessionId!=session || own.ClientSessionId!=session ||
             own.OperationId!=Intent.OperationId || own.RequestFingerprint!=Intent.RequestFingerprint ||
             own.GeneratedIdentity is not null || structural.Count!=own.Changes.Count ||
@@ -410,24 +412,81 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
                     delta.Before.Value is not (null or double) || delta.After.Value is not (null or double))return null;
             }
             else if(DirectSystemId is not null || delta.Target!=new SqlWriteTarget(SqlWriteEntity.Contract,owner.ContractId,"smr_mode") ||
-                !delta.After.MatchesNative("systems"))return null;
+                !delta.After.MatchesNative(fresh.SmrMode) ||
+                fresh.SmrMode!="systems" && !delta.Before.MatchesNative("systems"))return null;
             if(!delta.Before.Equals(delta.After))changes.Add(new(delta.Target,delta.Before,delta.After));
         }
         if(changes.Count==0 || !changes.Select(c=>c.Target).SequenceEqual(notification.Targets))return null;
         var projected=changes.Count<=2 ? graph.ProjectCells(changes) :
             SqlLinkedFinancialGraph.Project(graph,changes,false,false,[]);
         if(!projected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner.ContractId,"smr_mode"),out var mode) ||
-            !mode.MatchesNative("systems"))return null;
+            !mode.MatchesNative(fresh.SmrMode))return null;
         var systems=projected.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"smr_amount"}).ToArray();
         if(systems.Length!=fresh.Systems || systems.Any(p=>p.Value.Value is not (null or double)))return null;
         var sum=systems.Sum(p=>p.Value.Value is double amount ? Money.FromDouble(amount) : 0m);
-        if(fresh.Totals.Smr!=Totals.SmrForMode("systems",fresh.Totals.Materials,0m,sum,0m,0m) || !termsCurrent(projected))
-            return null;
+        if(fresh.SmrMode=="systems" ? fresh.Totals.Smr!=Totals.SmrForMode("systems",fresh.Totals.Materials,0m,sum,0m,0m) :
+            DirectSystemId is not null || currentSystem is null || original.SourceProof is null || !original.SameSource(currentSystem) ||
+            !currentSystem.Identity.SmrMode.MatchesNative(fresh.SmrMode) ||
+            !MatchesInverseClientTotals(projected,currentSystem.Identity,fresh,sum))return null;
+        if(!termsCurrent(projected))return null;
         if(!company) return retained with {Graph=projected};
         var freshQuantities=companyQuantitiesCurrent!();
         // The native graph alone cannot authorize company quantity/plan writes.
         // Match the exact same independent membership using its existing reader.
         return freshQuantities is not null && retained.IndependentCompanyQuantities!.SetEquals(freshQuantities)
             ? retained with {Graph=projected,IndependentCompanyQuantities=freshQuantities} : null;
+    }
+
+    // Undo of an aggregate transfer can restore a non-system SMR mode. The
+    // already authoritative KP read supplies the actual native roots; compare
+    // those raw operands to the retained graph and use the canonical ClientBasis
+    // accumulator, including positional work and exact row-rounding proof.
+    private static bool MatchesInverseClientTotals(SqlLinkedFinancialGraph.Snapshot graph,SqlTotalsArticleOriginal article,
+        EstimateDocument fresh,decimal systemSum)
+    {
+        if(fresh.RoundRows is not bool round || graph.RowRounding(fresh.Form) is not {} rounding ||
+            rounding.Rule==TagRules.RoundRowsRule.Malformed || rounding.Effective!=round || fresh.RowRounding!=rounding ||
+            fresh.FormRuleEvidence is not {} evidence || fresh.Totals.Id!=graph.OwnerId || fresh.Totals.Kind!="kp" ||
+            fresh.Totals.Form!=fresh.Form || fresh.Totals.Positions!=fresh.PositionsInOrder.Count ||
+            fresh.NativePositionOrders is not {} nativeOwners || nativeOwners.Count!=fresh.PositionsInOrder.Count ||
+            !graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,graph.OwnerId,"material_tag_id"),out var tag))return false;
+        // The exact tag JSON from both authoritative native packets, not only
+        // equal effective rounding. NULL tag is distinct from a missing row.
+        if(tag.Value is null ? evidence.Present || evidence.Raw is not null :
+            !evidence.Present || tag.Value is not long tagId ||
+            graph.Cells.GetValueOrDefault(new(SqlWriteEntity.Tag,tagId,"rules"))?.MatchesNative(evidence.Raw)!=true)return false;
+        var enabled=new HashSet<string>(StringComparer.Ordinal);
+        if(TagRules.ParseRoundRows(evidence.Raw,enabled)!=rounding || enabled.Contains("vat_top")!=fresh.VatTop)return false;
+        decimal? Term(SqlTotalsArticle kind)
+        {
+            var value=article.Value(kind);
+            return graph.Cells.TryGetValue(article.Target(kind),out var raw) && raw.Equals(value) && value.Value is (null or double)
+                ? value.Value is double n?Money.FromDouble(n):0m : null;
+        }
+        if(Term(SqlTotalsArticle.SmrAmount) is not decimal smr || Term(SqlTotalsArticle.SmrPercent) is not decimal percent ||
+            Term(SqlTotalsArticle.TransportAmount) is not decimal transport || Term(SqlTotalsArticle.PnrAmount) is not decimal pnr)return false;
+        var ids=graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Position && k.Field=="system_id").Select(k=>k.Id).ToHashSet();
+        if(ids.Count!=fresh.PositionsInOrder.Count)return false;
+        var rows=new List<Totals.ClientRow>();
+        foreach(var row in fresh.PositionsInOrder)
+        {
+            SqlWriteValue? Raw(string field)=>graph.Cells.GetValueOrDefault(new(SqlWriteEntity.Position,row.Id,field));
+            bool NativeId(string field,long? expected)=>Raw(field) is {} cell && (expected is null ? cell.Value is null :
+                cell.Value is (byte or short or int or long) && SqlInteger.RequireInt64(cell.Value)==expected.Value);
+            if(!ids.Remove(row.Id) || !nativeOwners.TryGetValue(row.Id,out var own) || own.SystemId!=row.SystemId ||
+                own.ParentId!=row.ParentPositionId || own.StageSource is not null || !NativeId("system_id",own.SystemId) ||
+                !NativeId("parent_id",own.ParentId) || Raw("out_of_kp")?.MatchesNative(own.Outside)!=true ||
+                (own.Outside??false)!=row.OutOfKp || row.IsSub!=(own.ParentId is not null) ||
+                Raw("stage_src")?.MatchesNative(null)!=true ||
+                !graph.Cells.TryGetValue(new(SqlWriteEntity.System,row.SystemId,"contract_id"),out var sectionOwner) ||
+                !sectionOwner.MatchesNative(graph.OwnerId) || Raw("qty") is not {} qty || Raw("price") is not {} price || Raw("work_price") is not {} work ||
+                Totals.NativeClientValues.Read(qty.Value,price.Value,work.Value) is not {} native || row.NativeReadValues is not {} pair ||
+                pair.QtyBits!=native.QtyBits || pair.PriceBits!=native.PriceBits || row.NativeWorkBits!=native.WorkBits)return false;
+            if(row.ParentPositionId is not null || row.OutOfKp)continue;
+            if(!native.MatchesSaleDisplay(row.Qty,row.Price) || (work.Value is double w?Money.FromDouble(w):0m)!=(row.WorkPrice??0m))return false;
+            rows.Add(new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice??0m){Native=native});
+        }
+        var terms=new TotalsContract(fresh.ContractId,"kp",fresh.Form,fresh.VatRate,fresh.SmrMode,smr,percent,transport,pnr,fresh.Totals.DiscountPercent);
+        return ids.Count==0 && Totals.ClientBasis.TryCreate(terms,round,fresh.VatTop,systemSum,fresh.Totals.Positions,rows,fresh.Totals) is not null;
     }
 }

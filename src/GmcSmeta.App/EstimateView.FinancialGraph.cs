@@ -202,9 +202,10 @@ public partial class EstimateView
                     if (!groupWork || !displayedMembers.SequenceEqual(ids)) return command;
                     groupRates = EstimateGroups.PreparedRates(ids, field, command.Intent.Changes, financialGraph: command.Adapter is SqlFinancialGraphCommand);
                     if (groupRates is null || !canProjectGroupMoney || document is null || field is not ("price" or "work_price")) return command;
-                    var edits = groupRates.Rates.Select(rate => new EstimateEditPreview.Edit(checked((int)rate.Key), field,
-                        (rate.Value ?? 0m).ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
-                    if (EstimateEditPreview.TryCreate(document, edits) is { } image &&
+                    var edits = (command.Adapter as SqlPurchasePriceKeyCommand)?.PreparedEstimatePreviewEdits(field,input) ??
+                        groupRates.Rates.Select(rate => new EstimateEditPreview.Edit(checked((int)rate.Key), field,
+                            (rate.Value ?? 0m).ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+                    if (edits is not null && EstimateEditPreview.TryCreate(document, edits) is { } image &&
                         AcceptedMoneyImage.Create(document, image, [command.Intent.Changes], CancellationToken.None) is { } verified)
                         groupMoney = verified;
                     return command;

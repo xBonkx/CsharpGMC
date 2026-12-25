@@ -90,6 +90,79 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.Null(SqlSummaryPriceExchange.Capture(original with {Graph=new(1,changed)},data,cursor,"server","db"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompanyComponentAndLeafWorkbookUsesExactProtectedFamiliesAndOneOwnInverse(bool secondFamily)
+    {
+        var (baseOriginal,baseData,cursor)=Sample();
+        var cells=baseOriginal.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
+        void P(long id,string field,object? value)=>cells[new(SqlWriteEntity.Position,id,field)]=SqlWriteValue.From(value);
+        P(14,"parent_id",10L);
+        if(secondFamily)
+        {
+            foreach(var pair in cells.Where(pair=>pair.Key.Entity==SqlWriteEntity.Position && pair.Key.Id==14).ToArray())
+                cells[new(SqlWriteEntity.Position,15,pair.Key.Field)]=pair.Value;
+            P(15,"parent_id",12L);
+        }
+        var original=baseOriginal with {Graph=new(1,cells),
+            IndependentCompanyQuantities=new HashSet<long>(secondFamily?new[]{11L,13L}:new[]{11L,12L,13L})};
+        var rows=baseData.Rows.Where(row=>row.Id!=14).Select(row=>row.Id==10 || secondFamily&&row.Id==12?
+            row with {Kids=true,ComponentCost=5m}:row).ToArray();
+        var components=new List<CostSummaryData.Component>{new(14,10,2,null,false)};
+        if(secondFamily)components.Add(new(15,12,2,null,false));
+        var data=baseData with {Rows=rows,PlanComponents=components};
+        var roots=SqlSummaryPriceExchange.CompanyFamilySaleRoots(original,data);
+        Assert.Equal(new[]{10L,11L,12L},roots);
+        var childIds=SqlFinancialGraphCommand.CompanyFamilySaleChildren(original,roots!);
+        Assert.Equal(secondFamily?new[]{14L,15L}:new[]{14L},childIds);
+        var native=childIds!.Select(id=>new SqlEstimateIdentityOriginal.Row(id,2,id==14?10:12,null,false,
+            cells[new(SqlWriteEntity.Position,id,"name")],cells[new(SqlWriteEntity.Position,id,"unit")],SqlWriteValue.From(null),
+            SqlWriteValue.From(2d),SqlWriteValue.From(null),SqlWriteValue.From(null),SqlWriteValue.From(null))).ToArray();
+        var family=new SqlFinancialGraphCommand.CompanyFamilySaleBasis(original.Identity,roots!,native,"complete-native-child-rows");
+        var basis=new SqlFinancialGraphCommand.LinkedSaleBasis(original,original.Identity,null,[new(2,1,null,0)],"native-peers",
+            new Dictionary<long,(SqlWriteValue,SqlWriteValue)>()){CompanyFamily=family};
+        Assert.True(SqlSummaryPriceExchange.SupportsLinkedSaleWorkbook(original,data));
+        Assert.Null(SqlSummaryPriceExchange.CaptureLinkedSale(basis with{CompanyFamily=null},data,cursor,"server","db"));
+        var source=Assert.IsType<SqlSummaryPriceExchange.Source>(SqlSummaryPriceExchange.CaptureLinkedSale(basis,data,cursor,"server","db"));
+        Assert.Equal(roots,source.Rows.Select(row=>row.Id));
+        var session=Guid.NewGuid();
+        SqlFinancialGraphCommand Prepare(SqlSummaryPriceExchange.Source s)=>SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(s,
+            new Dictionary<long,string>{{10,"31.5"},{11,"0"},{12,"40"}},Guid.NewGuid(),session);
+        var command=Prepare(source);
+        Assert.All(command.Intent.Changes,c=>Assert.True(c.Target.Entity==SqlWriteEntity.Position &&
+            c.Target.Id is 10 or 11 or 12 && c.Target.Field is "price" or "formulas"));
+        Assert.All(native,row=>Assert.Equal(original.Graph.Cells[new(SqlWriteEntity.Position,row.Id,"price")],
+            command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,row.Id,"price")]));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="linked_sale_legal");
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var inverse=command.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,inverse.ExpectedGraph));
+        var reversed=new SqlWriteReceipt(inverse.Intent,inverse.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph,inverse.CreateInverse(session,
+            new(SqlWriteExecutionState.ConfirmedApplied,reversed),Guid.NewGuid()).ExpectedGraph));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(source with{LinkedSale=basis with{CompanyFamily=family with{Owner=original.Identity with{CompanyId=99}}}}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(source with{LinkedSale=basis with{CompanyFamily=family with{Children=[]}}}));
+        Assert.Null(SqlSummaryPriceExchange.CaptureLinkedSale(basis,data with{PlanComponents=[]},cursor,"server","db"));
+        Assert.Null(SqlSummaryPriceExchange.CaptureLinkedSale(basis,data with{PlanComponents=components.Select(c=>c with{Fact=true,Procurement=20}).ToArray()},cursor,"server","db"));
+        P(14,"formulas","{\"qty\":\"=2+2\"}");
+        Assert.Null(SqlFinancialGraphCommand.CompanyFamilySaleChildren(original with{Graph=new(1,cells)},roots!));
+        P(14,"formulas",null);P(14,"stage_src",10L);
+        Assert.Null(SqlFinancialGraphCommand.CompanyFamilySaleChildren(original with{Graph=new(1,cells)},roots!));
+
+        // Old independent multi-root admission has no family exclusion; the
+        // new opt-in still pins both indexed incoming ranges and raw root area.
+        var sql=SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,lockedPositionsCount:3,knownChildrenCount:2,companyFamilyWorkbook:true);
+        Assert.Contains("child.parent_id=p.id AND child.id NOT IN (@child0,@child1)",sql);
+        Assert.Contains("child.stage_src=p.id",sql);
+        Assert.Contains("AND p.area_manual IS NULL",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.procurement",sql);
+        Assert.Contains("c.company_id=@company",sql);
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,lockedPositionsCount:3,knownChildrenCount:2));
+    }
+
     [Fact]
     public void MultiRootWriteProofReusesEveryNativeAbsenceAndRefusesIncompleteOrAreaRows()
     {

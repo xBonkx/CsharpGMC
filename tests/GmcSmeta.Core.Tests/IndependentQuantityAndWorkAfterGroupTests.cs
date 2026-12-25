@@ -121,6 +121,48 @@ public sealed class IndependentQuantityAndWorkAfterGroupTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void PreparedNativeCommandsDriveTheGroupAndDirectMoneyWithoutReparsing(bool roundRows)
+    {
+        var section=new EstimateRow(RowKind.System,0,0,0,false,"1","Раздел","",0m,0m,0m,null,false,""){SystemId=3};
+        EstimateRow Row(int id,decimal q,decimal price,double nativePrice)=>
+            new EstimateRow(RowKind.Position,1,id,id,false,"",id<=2?"Группа":"Позиция "+id,"шт",q,price,Money.Amount(q,price),null,false,"")
+                {SystemId=3}.CaptureNativeSaleInputs(Totals.NativeClientValues.Read((double)q,nativePrice,null));
+        EstimateDocument Source(double lastPrice=3.002,double groupPrice=2d)
+        {
+            EstimateRow[] rows=[Row(1,0.5m,2m,groupPrice),Row(2,0.5m,2m,2d),Row(10,0.5m,3.002m,lastPrice)];
+            var doc=new EstimateDocument(5,"","","","","",0m,false,false,"",1,3,[section,..rows],rows,
+                new ContractTotals(5,"kp","",0m,0m,0m,0m,0m,0m,3)){RoundRows=roundRows,SmrMode="pos"};
+            return EstimateDeletePreview.Calculate(doc,doc.Rows,roundRows);
+        }
+        var source=Source(); var group=Group();
+        var qty=Edit(Cell(10,Qty,0.5),"4.000000499");
+        var first=Assert.IsType<EstimateEditPreview.Edit>(qty.PreparedEstimatePreviewEdit(10,"qty","NOT A NUMBER"));
+        var native=Assert.IsType<double>(first.PreparedNumber!.Change.Desired.Value);
+        var secondCommand=Edit(Cell(10,Qty,native),"4.000000501");
+        var second=Assert.IsType<EstimateEditPreview.Edit>(secondCommand.PreparedEstimatePreviewEdit(10,"qty","NOT A NUMBER"));
+        var sale=Edit(Cell(10,Sale,3.002),"100000");
+        var price=Assert.IsType<EstimateEditPreview.Edit>(sale.PreparedEstimatePreviewEdit(10,"price","NOT A NUMBER"));
+        var groupEdits=Assert.IsType<EstimateEditPreview.Edit[]>(group.PreparedEstimatePreviewEdits("price","NOT A NUMBER"));
+        var projected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,[..groupEdits,first,price,second]));
+        var row=projected.PositionsInOrder.Single(r=>r.Id==10);
+        Assert.Equal(4.000001m,row.Qty); Assert.Equal(400000.10m,row.Amount);
+        Assert.Null(row.NativeReadValues); // projection cannot become a SQL original
+        Assert.Equal(2.02m,projected.PositionsInOrder.Where(r=>r.Id<=2).Sum(r=>r.Amount));
+        Assert.Null(EstimateEditPreview.TryCreate(source,[second]));
+        Assert.Null(EstimateEditPreview.TryCreate(Source(Math.BitIncrement(3.002)),[first,price]));
+        Assert.Null(EstimateEditPreview.TryCreate(Source(groupPrice:Math.BitIncrement(2d)),groupEdits));
+        var stale=Edit(Cell(10,Qty,Math.BitIncrement(native)),"5");
+        Assert.Null(EstimateEditPreview.TryCreate(source,[first,stale.PreparedEstimatePreviewEdit(10,"qty","5")!]));
+        var receipt=Confirm(qty.Intent);
+        var undo=qty.CreateInverse(session,receipt,Guid.NewGuid());
+        Assert.Equal(0.5d,undo.Intent.Changes.Single(c=>c.Target.Field=="qty").Desired.Value);
+        Assert.Equal(first.PreparedNumber.Change.Desired,undo.Intent.Changes.Single(c=>c.Target.Field=="qty").Expected);
+        Assert.Throws<InvalidOperationException>(()=>qty.CreateInverse(session,Confirm(sale.Intent),Guid.NewGuid()));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void SameOutsideRootUsesAllAndOnlyItsDistinctLiteralPostimages(bool quantityFirst)
     {
         var group = Group();

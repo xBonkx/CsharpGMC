@@ -1245,3 +1245,7 @@
 - 09.7.2 reverse direct company cold Totals from native Summary · [№A1540](S1_ACCEPT_A1000.md#s01-accept-a1540)
 - 06.3 reversible ordinary nonneutral empty DS · [№A1541](S1_ACCEPT_A1000.md#s01-accept-a1541)
 - 14.1.3.1 exact native KP operands full/sparse and own terminal/replayed preview · [№A1542](S1_ACCEPT_A1000.md#s01-accept-a1542)
+- 14.1.3.1 prepared native ordinary/group input token · [№A1543](S1_ACCEPT_A1000.md#s01-accept-a1543)
+- 05.5 exact company component parent and ordinary leaf XLSX · [№A1544](S1_ACCEPT_A1000.md#s01-accept-a1544)
+- 11.3.3/4 ordered native component witness and same group mapper · [№A1545](S1_ACCEPT_A1000.md#s01-accept-a1545)
+- 14.4.4.1 independent company aggregate system readback and reverse modes · [№A1546](S1_ACCEPT_A1000.md#s01-accept-a1546)

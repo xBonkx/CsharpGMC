@@ -25,6 +25,13 @@ public sealed class SummaryOpeningSingleSourceTests
         if (columns > 16) Assert.Equal("pr.id", root[16].Trim());
         if (suppliers) Assert.Contains("c.locked=0 AND p.stage_src IS NULL", root[22]);
         Assert.StartsWith("SELECT p.parent_id, p.system_id, p.qty, p.id,", sets[2]);
+        var children=sets[2][..sets[2].IndexOf("FROM dbo.positions",StringComparison.Ordinal)].Split(',');
+        Assert.Equal(suppliers||procurement?9:7,children.Length);
+        if(suppliers||procurement)
+        {
+            Assert.Equal("pr.id",children[7].Trim());
+            Assert.Equal("pr.supplier_id",children[8].Trim());
+        }
         Assert.Contains("p.parent_id IS NOT NULL OR ISNULL(p.out_of_kp,0)=1", sets[2]);
         Assert.EndsWith("ORDER BY p.[order], p.id", sets[2]);
         Assert.StartsWith("SELECT transport_amount, transport_cost, pnr_cost, pnr_amount, consumables_cost, other_cost, reserve_cost, ",sets[4]);

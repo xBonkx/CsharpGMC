@@ -46,6 +46,10 @@ public static partial class SqlServerCostSummary
         "WHERE sy.contract_id=@id " +
         "AND (p.parent_id IS NOT NULL OR ISNULL(p.out_of_kp,0)=1)";
     private const string SummaryComponentsSelectSql = SummaryComponentPrefix + "p.price" + SummaryComponentTail;
+    // Already joined procurement, same physical row order and projection
+    // batch. Native readback also needs child IDs and supplier/procurement identity.
+    private static readonly string NativeSummaryComponentsSelectSql = SummaryComponentPrefix + "p.id" +
+        SummaryComponentTail.Replace("pr.cost_price ", "pr.cost_price, pr.id, pr.supplier_id ",StringComparison.Ordinal);
     private const string SummaryComponentsOrderSql = " ORDER BY p.[order], p.id";
     private const string SummaryComponentsSql = SummaryComponentsSelectSql + SummaryComponentsOrderSql;
 
@@ -71,13 +75,13 @@ public static partial class SqlServerCostSummary
         SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
         SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
 
-    private const string FinancialSummaryReadBatchSql =
+    private static readonly string FinancialSummaryReadBatchSql =
         SummarySystemsSql + ";" + FinancialPositionsSelectSql + SummaryPositionsOrderSql + ";" +
-        SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
+        NativeSummaryComponentsSelectSql + SummaryComponentsOrderSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
 
-    private const string SupplierSummaryReadBatchSql =
+    private static readonly string SupplierSummaryReadBatchSql =
         SummarySystemsSql + ";" + SupplierPositionsSelectSql + SummaryPositionsOrderSql + ";" +
-        SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
+        NativeSummaryComponentsSelectSql + SummaryComponentsOrderSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
 
     // Two unused display slots carry the original work price and physical component ID.
     // Supplier ordinals (including the plain shape's ABSENCE of procurement identity)
@@ -90,9 +94,8 @@ public static partial class SqlServerCostSummary
             "DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=DATALENGTH(N'{}') AND p.extra_json COLLATE Latin1_General_100_BIN2=N'{}')) " +
             "THEN 1 ELSE 0 END AS bit) AS literal_sale_no_area" : "") +
         SummaryPositionFromSql + SummaryPositionsOrderSql + ";" +
-        SummaryComponentPrefix + "p.id" + (procurement || suppliers
-            ? SummaryComponentTail.Replace("pr.cost_price ", "pr.cost_price, pr.id ", StringComparison.Ordinal)
-            : SummaryComponentTail) + SummaryComponentsOrderSql + ";" +
+        (procurement || suppliers ? NativeSummaryComponentsSelectSql : SummaryComponentPrefix + "p.id" + SummaryComponentTail) +
+        SummaryComponentsOrderSql + ";" +
         SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.OpeningMetadataAndTermsSql : OpeningArticlesAndTermsSql) +
         ";" + Totals.OwnedTagsSql;
 
@@ -414,14 +417,73 @@ public static partial class SqlServerCostSummary
 
     // Reader-private totals: no row clone per component and no entry for roots without
     // a priced component. A zero subtotal is present (Kids=true), unlike a missing one.
-    internal sealed class SummaryComponentCosts
+    internal sealed class SummaryComponentCosts(bool captureNative=false)
     {
+        // Same practical component budget as the existing selected native
+        // readback. Larger/ambiguous native sets keep display calculation but
+        // cannot be accepted as a targeted financial refresh.
+        internal const int MaxNativeComponents=100_000;
+        private readonly record struct NativeComponent(long Id,long Parent,long System,long? Procurement,long? Supplier,
+            long Qty,long Plan,long Fact,SqlWriteValue Outside);
         private Dictionary<long, decimal>? _costs;
+        private Dictionary<long,List<NativeComponent>>? _native;
+        private HashSet<long>? _seen;
+        private bool _complete=true;
 
         internal void Add(long parent, decimal qty, decimal cost)
         {
             _costs ??= new();
             _costs[parent] = decimal.Round(_costs.GetValueOrDefault(parent) + qty * cost, 2);
+        }
+
+        // Observe every actual child of a displayed root in SQL order, even
+        // when outside KP or unpriced and therefore absent from its subtotal.
+        internal void ObserveNative(IDataRecord r,long parent)
+        {
+            if(!captureNative || !_complete) return;
+            try
+            {
+                if(r.FieldCount!=9 || parent<=0 || SqlInteger.ReadInt64(r,0)!=parent ||
+                    !Totals.NativeClientValues.Bits(r.GetValue(2),out var qty) ||
+                    !Totals.NativeClientValues.Bits(r.GetValue(4),out var plan) ||
+                    !Totals.NativeClientValues.Bits(r.GetValue(6),out var fact)) { Invalidate();return; }
+                var id=SqlInteger.ReadInt64(r,3);
+                var system=SqlInteger.ReadInt64(r,1);
+                long? procurement=r.IsDBNull(7)?null:SqlInteger.ReadInt64(r,7);
+                long? supplier=r.IsDBNull(8)?null:SqlInteger.ReadInt64(r,8);
+                _seen??=new();
+                if(id<=0 || system<=0 || procurement is <=0 || supplier is <=0 ||
+                    procurement is null && (supplier is not null || !r.IsDBNull(6)) ||
+                    _seen.Count==MaxNativeComponents || !_seen.Add(id)) { Invalidate();return; }
+                _native??=new();
+                if(!_native.TryGetValue(parent,out var children)) _native.Add(parent,children=[]);
+                children.Add(new(id,parent,system,procurement,supplier,qty,plan,fact,
+                    SqlWriteValue.From(r.IsDBNull(5)?null:r.GetValue(5))));
+            }
+            catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException or InvalidCastException)
+            { Invalidate(); }
+        }
+
+        private void Invalidate() { _complete=false;_native=null;_seen=null; }
+
+        internal NativeSummaryComponents? NativeFor(long root,CancellationToken token=default)
+        {
+            if(!captureNative) return null;
+            if(!_complete) return NativeSummaryComponents.Unavailable;
+            if(_native is null || !_native.TryGetValue(root,out var children)) return NativeSummaryComponents.Empty;
+            return new NativeSummaryComponents(true,children.Count,SqlWriteFingerprint.ComputeEvidence(writer=>
+            {
+                writer.Write(children.Count);
+                foreach(var child in children)
+                {
+                    token.ThrowIfCancellationRequested();
+                    writer.Write(child.Id);writer.Write(child.Parent);writer.Write(child.System);
+                    writer.Write(child.Procurement.HasValue);if(child.Procurement is long procurement) writer.Write(procurement);
+                    writer.Write(child.Supplier.HasValue);if(child.Supplier is long supplier) writer.Write(supplier);
+                    writer.Write(child.Qty);writer.Write(child.Plan);writer.Write(child.Fact);
+                    SqlWriteBinaryCodec.Scalar(writer,child.Outside);
+                }
+            }));
         }
 
         internal decimal? For(long id) =>
@@ -461,7 +523,8 @@ public static partial class SqlServerCostSummary
         {
             token.ThrowIfCancellationRequested();
             var row = rows[i];
-            rows[i] = FinalizeRow(row, components?.For(row.Id), roundClientRows);
+            rows[i] = FinalizeRow(row, components?.For(row.Id), roundClientRows)
+                .CaptureNativeComponents(components?.NativeFor(row.Id,token));
             if (bounds is not null && (i + 1 == rows.Count || rows[i + 1].SystemId != row.SystemId))
             {
                 if (!bounds.TryAdd(row.SystemId, (start, i - start + 1))) bounds = null;
@@ -584,7 +647,7 @@ public static partial class SqlServerCostSummary
         // Комплектующие: их закуп прибавляется к своей строке; вне КП — в «Куплено вне КП».
         // The root lookup avoids a second full pass and O(positions × components) scans.
         decimal outCost = 0m;
-        var components = new SummaryComponentCosts();
+        var components = new SummaryComponentCosts(financialProcurements is not null || includeProcurementIdentity || supplierWitnesses is not null);
         var planComponents = new List<CostSummaryData.Component>();
         Next();
         {
@@ -593,6 +656,11 @@ public static partial class SqlServerCostSummary
                 token.ThrowIfCancellationRequested();
                 client?.Component(r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3));
                 var isOutOfKp = !r.IsDBNull(5) && Convert.ToBoolean(r.GetValue(5), CultureInfo.InvariantCulture);
+                if (!r.IsDBNull(0))
+                {
+                    var parent=SqlInteger.ReadInt64(r,0);
+                    if(rootIds.Contains(parent)) components.ObserveNative(r,parent);
+                }
                 if (openingSummary && r.FieldCount > 7 && !isOutOfKp && !r.IsDBNull(0))
                     planComponents.Add(new(SqlInteger.ReadInt64(r, 3), SqlInteger.ReadInt64(r, 0),
                         SqlInteger.ReadInt64(r, 1), r.IsDBNull(7) ? null : SqlInteger.ReadInt64(r, 7), !r.IsDBNull(6)));

@@ -65,22 +65,30 @@ public partial class EstimateView
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
-        decimal? preparedPrice = null, decimal? groupAmount = null)
+        decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null)
     {
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") ||
             row.IsVirtual && !row.IsGroup || row.IsGroup && !IsScopedGroupPreviewPrice(field) || row.IsSystem || row.IsSub ||
-            _detached || !EstimateTablePanel.IsVisible || !RowCurrent() ||
-            SqlServerDatabase.ValidateCellInput(field, input, out _, out _, out var value) is not null)
-            return null;
+            _detached || !EstimateTablePanel.IsVisible || !RowCurrent())return null;
+        decimal? value;
+        if(nativeChange is not null)
+        {
+            if(nativeChange.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field) ||
+                nativeChange.Desired.Value is not (null or double))return null;
+            value=nativeChange.Desired.Value is double desired ? Money.FromDouble(desired) : null;
+        }
+        else if(preparedPrice.HasValue)value=preparedPrice;
+        else if(SqlServerDatabase.ValidateCellInput(field,input,out _,out _,out value) is not null)return null;
 
         var visit = _scopedEstimateVisit;
         var document = _estimate;
         if (row.IsGroup) _scopedGroupPricePreview = row;
         // The SQL writer uses FLOAT; project the same native round trip as
         // the reader only for an ordinary root with independent quantities.
-        decimal? native = !row.IsGroup && !row.IsAreaSummary && value.HasValue
-            ? Money.FromDouble((double)value.Value) : null;
+        decimal? native = !row.IsGroup && !row.IsAreaSummary
+            ? nativeChange is not null ? value ?? 0m : preparedPrice ?? (value.HasValue ? Money.FromDouble((double)value.Value) : null)
+            : null;
         var text = field == "qty" ? EstimateVisualPolicy.Quantity(preparedPrice ?? value ?? 0m) :
             preparedPrice is decimal common ? EstimateVisualPolicy.Money(common)
             : value is > 0m ? EstimateVisualPolicy.Money(value) : "—";

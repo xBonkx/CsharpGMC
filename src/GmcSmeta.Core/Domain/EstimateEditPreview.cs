@@ -15,10 +15,35 @@ public static class EstimateEditPreview
         // The linked FIFO supplies the actual already validated native literal,
         // only for its sealed addressed-only (no stage/copy effects) capability.
         internal LinkedPriceMoney? LinkedPrice { get; init; }
+        internal PreparedNumberMoney? PreparedNumber { get; init; }
     }
 
     internal sealed record LinkedPriceMoney(SqlFinancialGraphOriginal Original,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries Series,EstimateRow Row,string Input,SqlWriteChange Change);
+
+    // Immutable admitted native change; expected bits are compared against the
+    // original physical row or the preceding own native change, never its label.
+    internal sealed record PreparedNumberMoney(SqlNoteWriteBaseline Identity,SqlWriteChange Change,SqlWriteChange Formula)
+    {
+        internal bool MatchesBefore(EstimateDocument source,EstimateRow row,PreparedNumberMoney? previous=null)
+        {
+            var field=Change.Target.Field;
+            if(source.ContractId!=Identity.ContractId || row.Id!=Identity.PositionId || row.SystemId!=Identity.SystemId ||
+                row.IsSystem || row.IsSub || row.ParentPositionId is not null || row.OutOfKp || row.IsAreaSummary ||
+                row.Name!=(Identity.Name.Value as string) || row.Unit!=(Identity.Unit.Value as string) ||
+                Change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field) ||
+                Formula.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"formula_"+field) ||
+                !ReaderNumber(Change.Expected,out var old) || !ReaderNumber(Change.Desired,out _)) return false;
+            if(previous is not null)return previous.Change.Target==Change.Target &&
+                SqlPlainPositionRead.SameIdentity(previous.Identity,Identity) && previous.Change.Desired.Equals(Change.Expected) &&
+                previous.Formula.Desired.Equals(Formula.Expected);
+            decimal? shown=field switch {"qty"=>row.Qty,"price"=>row.Price,"work_price"=>row.WorkPrice,"purchase_price"=>row.PurchasePrice,_=>null};
+            if(shown!=(Change.Expected.Value is null && field is ("work_price" or "purchase_price") ? null : old) ||
+                row.NativeReadValues is {} raw && !raw.MatchesSaleBefore(field,Change.Expected))return false;
+            try { return SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas),field).Equals(Formula.Expected); }
+            catch(InvalidDataException) { return false; }
+        }
+    }
 
     public static bool AffectsMoney(string field) =>
         field is not ("note" or "basis" or "purchase_price");
@@ -155,6 +180,10 @@ public static class EstimateEditPreview
         var nativeLatest=edits.Any(e=>e.FinancialReservation is not null)
             ? new Dictionary<int,SqlFinancialGraphCommand.FinancialRootSeries.Reservation>() : null;
         if(nativeLatest is not null && (drafts.Count!=0 || deletedDraftIds?.Count>0 || componentParents is not null || smrDiscount))return null;
+        var preparedLatest=edits.Any(e=>e.PreparedNumber is not null)
+            ? new Dictionary<(int,string),PreparedNumberMoney>() : null;
+        if(preparedLatest is not null && (nativeLatest is not null || componentParents is not null || smrDiscount))return null;
+        var preparedIds=preparedLatest is null ? null : edits.Where(e=>e.PreparedNumber is not null).Select(e=>e.PositionId).ToHashSet();
         var positions = new List<EstimateRow>();
         var systems = new List<EstimateRow>();
         foreach (var row in source.Rows)
@@ -183,6 +212,7 @@ public static class EstimateEditPreview
             if (row.Id <= 0 || !systemIds.Contains(row.SystemId) || !byId.TryAdd(row.Id, row)) return null;
         }
 
+        var originals=preparedLatest is null ? null : new Dictionary<int,EstimateRow>(byId);
         try
         {
             // Validate confirmed money independently of all local drafts.
@@ -218,8 +248,26 @@ public static class EstimateEditPreview
             foreach (var edit in edits)
             {
                 token.ThrowIfCancellationRequested();
-                if (!byId.TryGetValue(edit.PositionId, out var row) ||
-                    SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
+                if (!byId.TryGetValue(edit.PositionId, out var row))return null;
+                if(preparedLatest is not null && preparedIds!.Contains(edit.PositionId))
+                {
+                    if(!AffectsMoney(edit.Field))continue;
+                    if(edit.PreparedNumber is not {} native || edit.Field!=native.Change.Target.Field ||
+                        !native.MatchesBefore(source,originals![row.Id],preparedLatest.GetValueOrDefault((row.Id,edit.Field))) ||
+                        !ReaderNumber(native.Change.Desired,out var number))return null;
+                    // The displayed new operand is decoded by the real reader;
+                    // retain the actual raw pair separately for the next own edit.
+                    row=edit.Field switch
+                    {
+                        "qty"=>row with {Qty=number},"price"=>row with {Price=number},
+                        "work_price"=>row with {WorkPrice=native.Change.Desired.Value is null ? null : number},_=>row
+                    };
+                    if(edit.Field is not ("qty" or "price" or "work_price"))return null;
+                    preparedLatest[(row.Id,edit.Field)]=native;
+                    byId[row.Id]=row with {Amount=Money.Amount(row.Qty,row.Price)};
+                    continue;
+                }
+                if (SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
                         out _, out var trimmed, out var value) is not null) return null;
                 if (!AffectsMoney(edit.Field)) continue;
                 if(nativeLatest is not null)

@@ -95,7 +95,8 @@ public partial class EstimateView
                         var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:observed);
                         if(!checkpoint.MatchesDisplayFloor(observed,kinds))
                             throw new SqlWriteDependencyException("Изменился исходный снимок связанных цен.");
-                        var proof=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,linkedBasis!.Original,ct);
+                        var proof=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,linkedBasis!.Original,ct,
+                            companyFamilyRoots:SqlSummaryPriceExchange.CompanyFamilySaleRoots(linkedBasis.Original,data));
                         return SqlSummaryPriceExchange.CaptureLinkedSale(proof,data,cursor,settings.DataSource,settings.InitialCatalog);
                     },default);
                     if(!Ready()) return;

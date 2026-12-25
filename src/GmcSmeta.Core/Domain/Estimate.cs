@@ -39,6 +39,14 @@ public sealed record EstimateRow(
     public string CostColor { get; init; } = "";
 
     private NativeSaleOperands<EstimateRow> _native;
+    // Separate actual nullable work FLOAT from the sale-only pair. The
+    // existing source-reference carrier prevents a draft clone inheriting it.
+    private NativeRowOperands<EstimateRow,long> _nativeWork;
+    internal long? NativeWorkBits=>_nativeWork.For(this);
+    internal void CaptureNativeWorkBits(long? bits)
+    {
+        if(!_nativeWork.Captured && bits is long raw && !IsSystem && Id>0)_nativeWork=new(this,raw);
+    }
     internal Totals.NativeClientValues? NativeReadValues=>_native.For(this);
     // Physical children/work/area/outside values are exact readback evidence,
     // never an ordinary independent sale permission.
@@ -210,6 +218,7 @@ public static partial class EstimateReader
         public long? StageSource;
         public bool ClipboardExact;
         public Totals.NativeClientValues? Sale;
+        public long? NativeWorkBits;
         public decimal? WorkPrice;
         public double? AreaManual;
         public string Basis = "";
@@ -603,6 +612,7 @@ public static partial class EstimateReader
             Basis = basis, Formulas = p.Formulas, CostColor = p.CostColor
         };
         row.CaptureNativeSaleInputs(p.Sale);
+        row.CaptureNativeWorkBits(p.NativeWorkBits);
         if (saleRead is not null && p.Sale?.SalePair is { } native) saleRead.Observe(row,native.Qty,native.Price);
         return row;
     }
@@ -715,6 +725,7 @@ public static partial class EstimateReader
             ParentId = r.IsDBNull(c.Parent) ? null : SqlInteger.ReadInt32(r,c.Parent),
             Num = Str(r,c.Number), Name = Str(r,c.Name), Unit = Str(r,c.Unit),
             Sale = Totals.NativeClientValues.Read(qty,price,null),
+            NativeWorkBits = Totals.NativeClientValues.Bits(work,out var workBits)?workBits:null,
             Qty = Dec(qty), Price = Dec(price), PurchasePrice = purchase is null or DBNull ? null : Dec(purchase),
             OutOfKp = !r.IsDBNull(c.Outside) && Convert.ToBoolean(r.GetValue(c.Outside)), OutOfKpWasNull = r.IsDBNull(c.Outside),
             Note = Str(r,c.Note), Order = r.IsDBNull(c.Order) ? 0 : SqlInteger.ReadInt32(r,c.Order), OrderWasNull = r.IsDBNull(c.Order),

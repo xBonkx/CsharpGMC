@@ -26,6 +26,7 @@
 | Перенос, выпуск, SQL | [Python parity](PYTHON_0664_TO_0679_PARITY.md), [SQL release](SQL_MIGRATION_RELEASE_TODO.md), [миграция](MIGRATION.md), [Pilot E2E](SQL_PILOT_E2E.md), [Remote setup](REMOTE_SQL_SETUP.md) |
 | Экспорт | [КС](KS_EXPORT_PARITY.md), [Golden КС](KS_FORMS_GOLDEN_ACCEPTANCE.md), [Golden документы](DOCUMENTS_GOLDEN_ACCEPTANCE.md), [DOCX](DOCX_PARITY_ACCEPTANCE.md), [договоры](CONTRACT_EXPORT_ACCEPTANCE_20261121.md) |
 | Будущие улучшения | [контрагенты](COUNTERPARTIES_TODO_20261127.md) — отложено, не блокирует релиз |
+| Новые возможности после S‑01 | [S1_FUTURE_FEATURES](S1_FUTURE_FEATURES.md) — не блокируют S‑01, не Code Done |
 | КС-2/КС-3 2.0 | [Единое рабочее пространство](KS_WORKSPACE_V2_TODO.md) — активная реализация по указанию пользователя, без отдельного реестра; [UX TODO v1.19](KS_WORKSPACE_UX_TODO_20261130.md) |
 | ГРАНД-Смета → КС-2/КС-3 | [GRAND-KS-01](GRAND_KS_IMPORT_TODO_20261202.md) — P1, read-only XML reader в работе; [финансовый аудит](GRAND_KS_FINANCIAL_AUDIT_20261202.md) |
 | Выпуски и подтверждённая приёмка | [CHANGELOG](CHANGELOG.md) |

@@ -22,6 +22,14 @@ internal readonly record struct NativeCostInputs(long Plan,long WorkCost,long Wo
         SupplierKnown==after.SupplierKnown && (!SupplierKnown || (fields & SqlPositionFeedFields.Supplier)!=0 || SupplierId==after.SupplierId);
 }
 
+// Reader-owned ordered child membership and native cost operands. An
+// explicitly empty native set is distinct from a legacy/unavailable projection.
+internal readonly record struct NativeSummaryComponents(bool Complete,int Count,string Digest)
+{
+    internal static readonly NativeSummaryComponents Empty=new(true,0,"");
+    internal static readonly NativeSummaryComponents Unavailable=new(false,0,"");
+}
+
 /// <summary>Строка «Сводной» себестоимости — одна верхняя строка КП
 /// (cost_summary_view.row_rec): закуп компонентов сложен в свою строку.</summary>
 public sealed record CostSummaryRow(
@@ -32,6 +40,14 @@ public sealed record CostSummaryRow(
     bool Fact, decimal? Plan, bool Kids, bool Work, string CostColor = "", string CostNote = "",
     decimal? FactPrice = null)
 {
+    private NativeRowOperands<CostSummaryRow,NativeSummaryComponents> _nativeComponents;
+    internal NativeSummaryComponents? NativeComponents=>_nativeComponents.For(this);
+    internal CostSummaryRow CaptureNativeComponents(NativeSummaryComponents? proof)
+    {
+        if(!_nativeComponents.Captured && proof is {} native) _nativeComponents=new(this,native);
+        return this;
+    }
+
     private NativeRowOperands<CostSummaryRow,NativeCostInputs> _nativeCosts;
     internal NativeCostInputs? NativeCostValues=>_nativeCosts.For(this);
     internal CostSummaryRow CaptureNativeCostInputs(object? plan,object? cost,object? sell,object? fact,bool supplierKnown,long? supplierId)
@@ -43,18 +59,23 @@ public sealed record CostSummaryRow(
     private NativeSaleOperands<CostSummaryRow> _native;
     internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
     internal bool SameNativeSaleInputs(CostSummaryRow other)=>NativeSaleValues==other.NativeSaleValues;
-    internal bool SameNativeInputs(CostSummaryRow other)=>SameNativeSaleInputs(other) && NativeCostValues==other.NativeCostValues;
+    internal bool SameNativeInputs(CostSummaryRow other)=>SameNativeSaleInputs(other) && NativeCostValues==other.NativeCostValues &&
+        NativeComponents==other.NativeComponents;
     internal CostSummaryRow CaptureNativeSaleInputs(object? qty,object? price)
     {
         if(!_native.Captured && !Work)_native=NativeSaleOperands<CostSummaryRow>.Capture(this,qty,price);
         return this;
     }
     internal CostSummaryRow? ConfirmSaleReadback(CostSummaryRow original,
-        Totals.NativeClientValues before,Totals.NativeClientValues after)
+        Totals.NativeClientValues before,Totals.NativeClientValues after,bool confirmedEmptyComponents=false)
     {
         if(Id!=original.Id || SystemId!=original.SystemId || Work || original.Work || Kids || original.Kids || NativeSaleValues is not null ||
+            original.NativeComponents is { Complete:false } or { Count:>0 } ||
             original._native.AfterConfirmed(original,this,before,after,Qty,UPrice) is not {} native) return null;
         _native=native;
+        // Only a separate strict native root read proves current child absence.
+        // The addressed purchase route itself can also contain unpriced children.
+        if(confirmedEmptyComponents) CaptureNativeComponents(NativeSummaryComponents.Empty);
         return this;
     }
     internal CostSummaryRow RetainNativeSaleInputs(CostSummaryRow original)
@@ -63,6 +84,8 @@ public sealed record CostSummaryRow(
         // these actual native operands. A detached 'with' row cannot attest.
         if(Id==original.Id && SystemId==original.SystemId && Qty==original.Qty && UPrice==original.UPrice && Work==original.Work)
             _native=original._native.Rebind(original,this);
+        if(Id==original.Id && SystemId==original.SystemId && Kids==original.Kids && ComponentCost==original.ComponentCost)
+            _nativeComponents=original._nativeComponents.Rebind(original,this);
         if(Id==original.Id && SystemId==original.SystemId && Work==original.Work && Plan==original.Plan &&
             FactPrice==original.FactPrice && UWcost==original.UWcost && UWsell==original.UWsell && Supplier==original.Supplier &&
             NativeProcurementId==original.NativeProcurementId && ProcurementIdentityKnown==original.ProcurementIdentityKnown)
