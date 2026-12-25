@@ -587,13 +587,13 @@ internal static class RuntimeWarmPlanPairChecks
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_COLD_SUMMARY_NOTE_PAIR_REVERSE")=="1";
         string noteText=reverse?"S01 cold optional third-tab cost note":"S01 cold optional third-tab note";
         string noteField=reverse?"cost_note":"note",firstTab=reverse?"Materials":"Estimate",secondTab=reverse?"Estimate":"Materials";
-        string expectedDb=reverse?"GmcSmetaPilot_Test_Dot_PosPairN_20261226":"GmcSmetaPilot_Test_Dot_PosPairM_20261226";
-        var expectedGuid=Guid.Parse(reverse?"617ffb37-8c69-4836-86cc-785e3d0c92f2":"64f6d674-781d-4a24-b7b1-6d84d81c12cc");
+        string expectedDb=reverse?"GmcSmetaPilot_Test_Dot_PosPairO_20261226":"GmcSmetaPilot_Test_Dot_PosPairM_20261226";
+        var expectedGuid=Guid.Parse(reverse?"5ff68f97-d9fe-45b7-a086-241ec818c65e":"64f6d674-781d-4a24-b7b1-6d84d81c12cc");
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" && document==30072 &&
             new SqlConnectionStringBuilder(connection).InitialCatalog==expectedDb &&
             Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var actualGuid) && actualGuid==expectedGuid &&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==(reverse?"77df934dbf2c4a6987679d9d77f73c65":"567991c4846141adab3cb0742f15e3f0") &&
-            Environment.GetEnvironmentVariable("GMC_COST_EPOCH")==(reverse?"43d17293-90a5-47b1-bc2f-1c98b7dd71db":"0b880f18-4ee2-4b17-a44b-4983e6961b39"),"exact fresh cold-third disposable fixture required");
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==(reverse?"ea8f8258e9e54dcb9af392ee73a122b0":"567991c4846141adab3cb0742f15e3f0") &&
+            Environment.GetEnvironmentVariable("GMC_COST_EPOCH")==(reverse?"06e10897-43c0-45d3-82c3-e6e3a1043477":"0b880f18-4ee2-4b17-a44b-4983e6961b39"),"exact fresh cold-third disposable fixture required");
         object? State(string name)=>Member(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
@@ -641,10 +641,35 @@ internal static class RuntimeWarmPlanPairChecks
         var data=(CostMaterialsData)State("_materialsData")!;
         var positions=data.Positions.Select(p=>p.Id==bId?p with{Qty=3m}:p).ToArray();
         var tiles=MaterialsTileTotals.IncludeTransport(MaterialsTileTotals.Count(positions),data.TransportAmount,data.TransportCost);
-        bool ExactMaterials()=>materials.IsVisible&&(!reverse||Mat(aId).PendingNoteText==noteText)&&Mat(bId).PreviewQtyText==GmcSmeta.Core.NumberText.QtyText(3m)&&
-            Mat(bId).PendingAmountText==Money.Format(3m)&&Mat(bId).PendingPurchaseAmount==Money.Format(9m)&&
-            panel.MatTileRevValue.Text==Money.Format(tiles.Rev)&&panel.MatTileCostValue.Text==Money.Format(tiles.Cost)&&
-            panel.MatContractPreview.Visibility==Visibility.Visible&&panel.MatContractPreview.Text.Contains(Money.Format(post.Totals.Total),StringComparison.Ordinal);
+        var systemCounts=MaterialsTileTotals.CountBySystem(positions).BySystem;
+        var systemId=positions.Single(p=>p.Id==bId).SystemId;
+        var group=systemCounts[systemId];
+        (bool Visible,bool Note,bool Qty,bool Sale,bool Cost,bool GroupSale,bool GroupCost,bool GroupMargin,
+            bool TileRev,bool TileCost,bool TileMargin,bool HintVisible,bool HintTotal) MaterialDetail()
+        {
+            var row=Mat(bId);var header=row.Parent;
+            return (materials.IsVisible,!reverse||Mat(aId).PendingNoteText==noteText,
+                row.PreviewQtyText==GmcSmeta.Core.NumberText.QtyText(3m),row.PendingAmountText==Money.Format(3m),row.PendingPurchaseAmount==Money.Format(9m),
+                header is {IsSystemHeader:true} && header.SystemId==systemId && header.PendingAmountText==Money.Format(group.Rev),
+                header is {IsSystemHeader:true} && header.SystemId==systemId && header.PendingPurchaseAmount==(group.Cost==0m?"":Money.Format(Money.Round2(group.Cost))),
+                header is {IsSystemHeader:true} && header.SystemId==systemId && header.PendingMarginText==(group.Cost==0m?"":Money.Format(Money.Round2(group.Cov-group.Cost))),
+                panel.MatTileRevValue.Text==Money.Format(tiles.Rev),panel.MatTileCostValue.Text==Money.Format(tiles.Cost),
+                tiles.Cov==0m?panel.MatTileMarginValue.Text=="-":
+                    panel.MatTileMarginValue.Text.Contains(Money.Format(tiles.Cov-tiles.Cost),StringComparison.Ordinal)&&
+                    panel.MatTileMarginValue.Text.Contains(((tiles.Cov-tiles.Cost)/tiles.Cov*100m).ToString("0.0",Ru)+"%",StringComparison.Ordinal),
+                panel.MatContractPreview.Visibility==Visibility.Visible,panel.MatContractPreview.Text.Contains(Money.Format(post.Totals.Total),StringComparison.Ordinal));
+        }
+        bool ExactMaterials()
+        {
+            var d=MaterialDetail();
+            return d.Visible&&d.Note&&d.Qty&&d.Sale&&d.Cost&&d.TileRev&&d.TileCost&&d.HintVisible&&d.HintTotal&&
+                (!reverse||d.GroupSale&&d.GroupCost&&d.GroupMargin&&d.TileMargin);
+        }
+        void LogMaterialDetail()
+        {
+            var d=MaterialDetail();var accepted=State("_acceptedCellTab");
+            Console.WriteLine($"COLD_SUMMARY_NOTE_MATERIAL_DETAIL reverse={reverse} visible={d.Visible} note={d.Note} qty={d.Qty} row_sale={d.Sale} row_cost={d.Cost} group_sale={d.GroupSale} group_cost={d.GroupCost} group_margin={d.GroupMargin} tile_rev={d.TileRev} tile_cost={d.TileCost} tile_margin={d.TileMargin} hint_visible={d.HintVisible} hint_total={d.HintTotal} accepted_image={Member(accepted,"Image") is not null} return_lease={Member(accepted,"MaterialsOriginReturn") is not null} note_slots={Member(State("_materialsSalePreviews"),"Count")}");
+        }
         bool ExactKp()=>kp.IsVisible&&Kp(aId).Note==(reverse?"":noteText)&&Kp(bId).PreviewQtyText==EstimateVisualPolicy.Quantity(3m)&&
             ((TextBlock)page.FindName("TotalText")).Text==post.Totals.Total.ToString("N2",Ru);
         bool AVisible()=>reverse?Mat(aId).PendingNoteText==noteText:Kp(aId).Note==noteText;
@@ -734,6 +759,7 @@ internal static class RuntimeWarmPlanPairChecks
                                 Bounded("cold third original return",()=>(reverse?ExactMaterials():ExactKp())||!Pending(2));
                                 if(reverse)mathMaterials=Pending(2)&&ExactMaterials();else mathKp=Pending(2)&&ExactKp();
                                 coldHeld &= Cold();
+                                if(reverse)LogMaterialDetail();
                             }
                             Console.WriteLine($"COLD_SUMMARY_NOTE_PENDING reverse={reverse} kp_sums={mathKp} material_sums={mathMaterials} cold={Cold()} held={Pending(2)}");
                         }

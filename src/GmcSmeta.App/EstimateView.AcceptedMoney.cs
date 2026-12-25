@@ -1518,7 +1518,8 @@ public partial class EstimateView
                 else if(painted && rootPrefix is not null) OfferMixedRootContinuation(tab,delta,Owns);
             }
             else if (mode == "materials" && _materialsData is { } materials &&
-                (_materialsSalePreviews.Count==0 || tab.ReverseMaterials is not null && tab.WarmPairReturn?.Owner()==true || MixedDiscountFacts(tab)) &&
+                (_materialsSalePreviews.Count==0 || tab.ReverseMaterials is not null && tab.WarmPairReturn?.Owner()==true ||
+                 MixedDiscountFacts(tab) || WarmMaterialNoteReturnCurrent(tab)) &&
                 MaterialsGrid is { } grid && !HasGridEdit(grid))
             {
                 var built = _materialsBuilt;
@@ -1531,7 +1532,8 @@ public partial class EstimateView
                     ReferenceEquals(materials, _materialsData) && ReferenceEquals(built, _materialsBuilt) && order == _materialsOrderVersion &&
                     grouping == _materialsMode && ReferenceEquals(_scopedMaterialsCursor, _materialsFeedBasis) &&
                     SameKinds(_materialsFeedKinds) && Same(_scopedMaterialsCursor) && Same(_materialsFeedObserved);
-                bool Owns() => Current() && MaterialBasis();
+                var noteReturn=WarmMaterialNoteReturnCurrent(tab);
+                bool Owns() => Current() && MaterialBasis() && (!noteReturn || WarmMaterialNoteReturnCurrent(tab));
                 if (!Owns() || baseline is null) return;
                 if (delta.HasArticles)
                 {
@@ -1615,10 +1617,10 @@ public partial class EstimateView
                     var retained=returning?.Source()==true ? returning : null;
                     MaterialsFillTiles(retained?.First?.Tiles ?? baseline.Value);
                     if(retained is not null) PaintMaterialsContractPreview(retained.Prefix.Image.Totals,retained.Prefix.Image);
-                    else if(returning is not null || thirdPair || delta.HasDiscountFacts) HideMaterialsContractPreview();
+                    else if(returning is not null || thirdPair || delta.HasDiscountFacts || noteReturn) HideMaterialsContractPreview();
                 });
                 MaterialsFillTiles(patch.Tiles);
-                if(returning is not null || thirdPair || delta.HasDiscountFacts) PaintMaterialsContractPreview(image.Totals,image);
+                if(returning is not null || thirdPair || delta.HasDiscountFacts || noteReturn) PaintMaterialsContractPreview(image.Totals,image);
                 painted = Owns();
                 if (painted && grouping=="kp" && RootSource(allowSale:true,allowWork:true) is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
                     patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==warm.Input.Id)

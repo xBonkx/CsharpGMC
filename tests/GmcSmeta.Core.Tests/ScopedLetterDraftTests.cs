@@ -446,14 +446,18 @@ public sealed class ScopedLetterDraftTests
         Assert.Equal(initial.History.Count+8,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
     }
 
-    [Fact]
-    public void HeaderAndOneBoundedBodyLiteralRetainOnlyExactOwnNativeHistory()
+    [Theory]
+    [InlineData(false)] // existing Subject -> Body chain
+    [InlineData(true)] // Subject -> manual cross-year Date -> Body
+    public void HeaderAndOneBoundedBodyLiteralRetainOnlyExactOwnNativeHistory(bool dateStep)
     {
         var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();
         var history=new SqlServerLetters.DraftCommand.OwnHistory(session);long id=8;
         void Apply(SqlServerLetters.DraftCommand command,string raw,int direction)
         {
-            Assert.False(command.RequiresNumberAllocation);Assert.Equal(new[]{2026},command.NumberingYears);
+            var expected=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
+            Assert.False(command.RequiresNumberAllocation);Assert.False(expected.NumberAuto);
+            Assert.Equal(new[]{LettersRules.ParseDate(current.Document().Date).Year,LettersRules.ParseDate(expected.Date).Year}.Distinct().Order(),command.NumberingYears);
             Assert.Equal(2,command.Intent.Changes.Count);
             Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest" && c.Expected.MatchesNative(current.Digest) && c.Desired.MatchesNative(Hash(raw)));
             Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="history_digest" && e.Expected.MatchesNative(current.HistoryDigest));
@@ -461,7 +465,7 @@ public sealed class ScopedLetterDraftTests
             history.Accept(current,observed,direction);
             Assert.Same(observed,history.LastAccepted);Assert.Equal(current.History,observed.Basis.History.Take(current.History.Count));
             current=observed.Basis;
-            Assert.Equal(initial.Header.Number,current.Header.Number);Assert.Equal(initial.Header.Date,current.Header.Date);
+            Assert.Equal(initial.Header.Number,current.Header.Number);Assert.Equal(expected.Date,current.Header.Date);
             Assert.Equal(initial.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Title,f.Included)),
                 current.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Title,f.Included)));
         }
@@ -472,14 +476,17 @@ public sealed class ScopedLetterDraftTests
         }
         void Move(bool undo,string raw)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1);
         string a=Save(d=>d.Subject="body subject");
+        string numbered=dateStep?Save(d=>d.Date="02.01.2027"):a;
         string b=Save(d=>d.Body="single literal Body: \"quoted\" \n {literal}");
         Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
-        Move(true,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(true,numbered);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        if(dateStep){Move(true,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);}
         Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
-        Move(false,a);Move(false,b);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
-        Move(true,a);Move(true,initial.Raw);
-        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+8,current.Key.Revision);
-        Assert.Equal(initial.History.Count+8,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a);if(dateStep)Move(false,numbered);Move(false,b);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,numbered);if(dateStep)Move(true,a);Move(true,initial.Raw);
+        int operations=dateStep?12:8;
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+operations,current.Key.Revision);
+        Assert.Equal(initial.History.Count+operations,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
     }
 
     [Theory]

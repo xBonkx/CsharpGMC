@@ -67,6 +67,7 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
         decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null)
     {
+        using var overlayTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_row_overlay");
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") ||
             row.IsVirtual && !row.IsGroup || row.IsGroup && !IsScopedGroupPreviewPrice(field) || row.IsSystem ||

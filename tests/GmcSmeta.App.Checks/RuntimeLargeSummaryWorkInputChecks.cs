@@ -1,3 +1,7 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Windows.Controls;
+using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App.Checks;
@@ -7,14 +11,62 @@ namespace GmcSmeta.App.Checks;
 // differ from the previously verified 47-root ordinary work seed.
 internal static class RuntimeLargeSummaryWorkInputChecks
 {
-    internal const string Database="GmcSmetaPilot_Test_Dot_LargeSummaryWork_20261226";
-    internal static readonly Guid DatabaseGuid=Guid.Parse("f43c8472-98a1-45c2-b0ad-5f35eb2510de");
-    internal static readonly Guid Epoch=Guid.Parse("9a1de9ea-318c-426a-a78f-4242c4ca55e9");
-    internal const string Deployment="e1c9b9a529564a32a09e9d22a1ece9f4";
+    internal static bool Diagnostic=>Enabled&&Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_LARGE_NATIVE_PHASES")=="1";
+    internal static string Database=>Diagnostic?"GmcSmetaPilot_Test_Dot_LargeSummaryWork2_20261226":"GmcSmetaPilot_Test_Dot_LargeSummaryWork_20261226";
+    internal static Guid DatabaseGuid=>Guid.Parse(Diagnostic?"c4ad5257-1a4a-4c93-a6bc-1df3612a3101":"f43c8472-98a1-45c2-b0ad-5f35eb2510de");
+    internal static Guid Epoch=>Guid.Parse(Diagnostic?"fadd885f-7e7e-452d-9d71-8c395aa17278":"9a1de9ea-318c-426a-a78f-4242c4ca55e9");
+    internal static string Deployment=>Diagnostic?"5af15f138cdd4400ad311145947fe6b9":"e1c9b9a529564a32a09e9d22a1ece9f4";
     internal const int Document=30072,NativeRootCount=2547;
     internal const string SmrMode="pos";
     internal static readonly long[] Ids=RuntimeOrdinarySummaryWorkBurst30Checks.Ids;
     internal static bool Enabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_LARGE")=="1";
+
+    // Buffer the exact routed input stages in the existing observer; no CSV or
+    // console output, artificial waits, forced layout or fake editor readiness.
+    private static readonly List<GestureProbe> probes=[];
+    internal static GestureProbe? BeginGesture(DataGrid grid,long id,string field,int index)
+    {
+        if(!Diagnostic)return null;
+        var probe=new GestureProbe(grid,id,field,index);
+        probes.Add(probe);return probe;
+    }
+    internal static IDisposable? MeasureCheck(int index)=>Diagnostic&&probes.Count>index
+        ?probes[index].Phase("held_validation"):null;
+    internal static void ReportDiagnostics()
+    {
+        if(!Diagnostic)return;
+        foreach(var probe in probes)
+            Console.WriteLine($"LARGE_SUMMARY_WORK_PHASE i={probe.Index+1} row={probe.Id} field={probe.Field} target_realized={probe.InitiallyVisible} "+
+                string.Join(" ",probe.Timings.OrderBy(p=>p.Key).Select(p=>$"{p.Key}_ms={p.Value.ToString("F2",CultureInfo.InvariantCulture)}")));
+    }
+    internal sealed class GestureProbe:IDisposable
+    {
+        private readonly IDisposable observer;
+        internal readonly int Index;
+        internal readonly long Id;
+        internal readonly string Field;
+        internal bool InitiallyVisible;
+        internal readonly Dictionary<string,double> Timings=new(StringComparer.Ordinal);
+        internal GestureProbe(DataGrid grid,long id,string field,int index)
+        {
+            Id=id;Field=field;Index=index;
+            observer=GridEditInteraction.ObserveInputPhases(grid,Record);
+        }
+        private void Record(string phase,double milliseconds)=>Timings[phase]=Timings.GetValueOrDefault(phase)+milliseconds;
+        internal void TargetVisible(bool visible)=>InitiallyVisible=visible;
+        internal IDisposable Phase(string name)=>new Timing(this,name);
+        public void Dispose()=>observer.Dispose();
+        private sealed class Timing(GestureProbe owner,string name):IDisposable
+        {
+            private readonly long started=Stopwatch.GetTimestamp();
+            private bool disposed;
+            public void Dispose()
+            {
+                if(disposed)return;disposed=true;
+                owner.Record(name,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+        }
+    }
 
     internal static bool MatchesSeed(IReadOnlyDictionary<(long,string),SqlWriteValue> original)
     {

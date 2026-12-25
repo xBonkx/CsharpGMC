@@ -1468,6 +1468,7 @@ public partial class EstimateView
                 return false;
             }
         }
+        using var queueInputTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_queue_reserve");
         var recovery = preparedRecovery ?? (groupPrice ? _cellRecovery.Begin(pair!.Members, field, input, name) : prepared.Adapter is SqlTotalsArticleCommand
             ? _cellRecovery.BeginContract(_contractId, field, input, name) : _cellRecovery.Begin([id], field, input, name));
         var queue = GetOrCreateScopedQueue(burst.Connection, burst.Cursor.ProtocolEpoch);
@@ -1490,6 +1491,8 @@ public partial class EstimateView
             completion = Task.FromResult(ContractCellSaveQueue.Receipt.Reject(ex.Message, unknownCommit: true)
                 with { ScopedIntent = prepared.Intent });
         }
+        queueInputTiming?.Dispose();
+        using var acceptedTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_accepted_capture");
         var composedInput = composedValue?.ToString(System.Globalization.CultureInfo.InvariantCulture);
         // Replace the immutable readback witness only after the independent FIFO slot is owned.
         if (composed is not null) burst.PurchasePair = composed;
@@ -1547,6 +1550,7 @@ public partial class EstimateView
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
         if (!burst.Running) StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
+        acceptedTiming?.Dispose();
         try
         {
             if(reverse is WarmEstimateArticle article)

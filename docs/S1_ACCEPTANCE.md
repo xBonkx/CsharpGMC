@@ -1393,3 +1393,8 @@
 - 11.4.3 exact ordinary sum-mode work6/24. - [A1693](S1_ACCEPT_A1000.md#s01-accept-a1693)
 - 07.3 exact bounded Body+Subject own8/history9. - [A1695](S1_ACCEPT_A1000.md#s01-accept-a1695)
 - 04.5.2 actual root/nested explicit review confirmation and no-write. - [A1696](S1_ACCEPT_A1000.md#s01-accept-a1696)
+
+- 01.3/01.7 one final provisional money label, actual sparse prefix30/30 and single WPF frames30/30. - [A1698](S1_ACCEPT_A1000.md#s01-accept-a1698)
+- 09.7.4 exact reverse cold Summary retained note token/return Materials before ACK, own4 restore. - [A1700](S1_ACCEPT_A1000.md#s01-accept-a1700)
+- 11.4.3 exact ordinary percent-mode work6/24 and canonical client totals untouched. - [A1701](S1_ACCEPT_A1000.md#s01-accept-a1701)
+- 07.3 exact Subject/manual Date/Body own12/history13. - [A1703](S1_ACCEPT_A1000.md#s01-accept-a1703)

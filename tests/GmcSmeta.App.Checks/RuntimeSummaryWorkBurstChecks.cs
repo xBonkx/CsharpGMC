@@ -74,7 +74,10 @@ internal static class RuntimeSummaryWorkBurstChecks
         bool insertReuse=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_INSERT_REUSE")=="1";
         bool smrOwnerReuse=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_SMR_OWNER_REUSE")=="1";
         bool ordinarySum=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_SUM_MODE")=="1";
-        Need(!large||!company&&!ordinary30&&!ordinaryCold&&!ordinaryHistory&&!sameRootPair&&!insertReuse&&!smrOwnerReuse&&!ordinarySum&&
+        bool ordinaryPercent=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PERCENT_MODE")=="1";
+        bool alternateMode=ordinarySum||ordinaryPercent;
+        Need(!ordinaryPercent||ordinaryHistory&&!ordinarySum&&!insertReuse&&!smrOwnerReuse,"percent mode is its own exact ordinary history fixture");
+        Need(!large||!company&&!ordinary30&&!ordinaryCold&&!ordinaryHistory&&!sameRootPair&&!insertReuse&&!smrOwnerReuse&&!alternateMode&&
             !companyCold&&!companyTrace&&!companyHistory&&!StartupTrace.Enabled,"large work mode is a separate clean untouched fixture");
         Need(!ordinarySum||ordinaryHistory&&!insertReuse&&!smrOwnerReuse,"sum mode is its own exact ordinary history fixture");
         Need(!(insertReuse||smrOwnerReuse)||ordinaryHistory,"exact reuse fixture requires ordinary history trace");
@@ -88,21 +91,21 @@ internal static class RuntimeSummaryWorkBurstChecks
         Need(!traceMode||StartupTrace.Enabled,"work trace requires opt-in GMC_SMETA_STARTUP_TRACE_DIR before process start");
         Need(!(companyCold||ordinaryCold)||!StartupTrace.Enabled,"clean cold timing must have StartupTrace disabled");
         bool coldOracle=companyCold||traceMode||ordinaryCold||sameRootPair||large;
-        string mode=large?"ordinary_large_work":ordinarySum?"ordinary_sum_mode":smrOwnerReuse?"ordinary_history_smr_owner_reuse":insertReuse?"ordinary_history_insert_reuse":sameRootPair?(company?"company_pair":"ordinary_pair"):ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
+        string mode=large?"ordinary_large_work":ordinaryPercent?"ordinary_percent_mode":ordinarySum?"ordinary_sum_mode":smrOwnerReuse?"ordinary_history_smr_owner_reuse":insertReuse?"ordinary_history_insert_reuse":sameRootPair?(company?"company_pair":"ordinary_pair"):ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
         string database=large?RuntimeLargeSummaryWorkInputChecks.Database:sameRootPair?(company?"GmcSmetaPilot_Test_Dot_WorkCompanyPair_20261225":"GmcSmetaPilot_Test_Dot_WorkSummaryPair_20261225"):companyHistory?"GmcSmetaPilot_Test_Dot_WorkCompanyHistory_20261225":companyTrace?CompanyTraceDatabase:companyCold?CompanyColdDatabase:company?CompanyDatabase:
-            ordinarySum?"GmcSmetaPilot_Test_Dot_WorkSummarySum_20261226":smrOwnerReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryOwner_20261226":insertReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryInsert_20261225":ordinaryHistory?"GmcSmetaPilot_Test_Dot_WorkSummaryF_20261225":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
+            ordinaryPercent?"GmcSmetaPilot_Test_Dot_WorkSummaryPercent_20261226":ordinarySum?"GmcSmetaPilot_Test_Dot_WorkSummarySum_20261226":smrOwnerReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryOwner_20261226":insertReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryInsert_20261225":ordinaryHistory?"GmcSmetaPilot_Test_Dot_WorkSummaryF_20261225":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
         Guid databaseGuid=large?RuntimeLargeSummaryWorkInputChecks.DatabaseGuid:sameRootPair?Guid.Parse(company?"ee06bfc8-90e8-4136-90ef-7878eba216e1":"e3d6c3a3-ea5d-4f04-8dc1-29872f141466"):companyHistory?Guid.Parse("821aa2b7-34ec-47bf-a3ef-1e59ea3d5119"):companyTrace?CompanyTraceDatabaseGuid:companyCold?CompanyColdDatabaseGuid:company?CompanyDatabaseGuid:
-            ordinarySum?Guid.Parse("e5734038-646e-496f-9682-287e9882b978"):smrOwnerReuse?Guid.Parse("3dc46942-7166-4be1-8f1b-4b03e9d9a937"):insertReuse?Guid.Parse("dad6d1ab-7814-4cf5-8e0b-067cf2da3ec4"):ordinaryHistory?Guid.Parse("89ca387f-2d4d-4b71-be05-dae1621cf69d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
+            ordinaryPercent?Guid.Parse("43ed1ab6-a5d0-4862-ac7c-5bb547067757"):ordinarySum?Guid.Parse("e5734038-646e-496f-9682-287e9882b978"):smrOwnerReuse?Guid.Parse("3dc46942-7166-4be1-8f1b-4b03e9d9a937"):insertReuse?Guid.Parse("dad6d1ab-7814-4cf5-8e0b-067cf2da3ec4"):ordinaryHistory?Guid.Parse("89ca387f-2d4d-4b71-be05-dae1621cf69d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
         Guid epoch=large?RuntimeLargeSummaryWorkInputChecks.Epoch:sameRootPair?Guid.Parse(company?"6684e7ec-3db2-4092-a4ae-284818ce0f99":"79564d5b-79f6-42e9-9b22-e4a59e52563f"):companyHistory?Guid.Parse("f286b425-5729-4c4b-9442-df0259b88931"):companyTrace?CompanyTraceEpoch:companyCold?CompanyColdEpoch:company?CompanyEpoch:
-            ordinarySum?Guid.Parse("d437d6e0-c34e-4cfb-9ae9-1676e9bfefc7"):smrOwnerReuse?Guid.Parse("6904de7b-6874-4c91-be62-84536e1a125f"):insertReuse?Guid.Parse("b3d9134d-d516-4760-9c4c-a74dd50ceae3"):ordinaryHistory?Guid.Parse("67d309d9-e18a-4db6-bb16-8b89e08c225d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
+            ordinaryPercent?Guid.Parse("14bb21d4-2de3-48a9-9a2e-b3fa1958ae44"):ordinarySum?Guid.Parse("d437d6e0-c34e-4cfb-9ae9-1676e9bfefc7"):smrOwnerReuse?Guid.Parse("6904de7b-6874-4c91-be62-84536e1a125f"):insertReuse?Guid.Parse("b3d9134d-d516-4760-9c4c-a74dd50ceae3"):ordinaryHistory?Guid.Parse("67d309d9-e18a-4db6-bb16-8b89e08c225d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
         string deployment=large?RuntimeLargeSummaryWorkInputChecks.Deployment:sameRootPair?(company?"89859f9af3984e8e831bd9c0fec1e8da":"cb2e6c3b2fc04adbb72cbcb50063c276"):companyHistory?"24ce56cd725246fb8150b073c20a70ad":companyTrace?CompanyTraceDeployment:companyCold?CompanyColdDeployment:company?CompanyDeployment:
-            ordinarySum?"fc3ecf13524b4af59611f4c320821801":smrOwnerReuse?"eaf0ae74a4234ae6999edcd491044152":insertReuse?"7d42ea772aad4766a8c033a5c823468b":ordinaryHistory?"fd34ca94b07940afbab3f20db75de139":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
+            ordinaryPercent?"7a7997a44b11485db669b3d09e7721b4":ordinarySum?"fc3ecf13524b4af59611f4c320821801":smrOwnerReuse?"eaf0ae74a4234ae6999edcd491044152":insertReuse?"7d42ea772aad4766a8c033a5c823468b":ordinaryHistory?"fd34ca94b07940afbab3f20db75de139":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
         int expectedDocument=large?RuntimeLargeSummaryWorkInputChecks.Document:company?CompanyDocument:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
         int expectedNativeRoots=large?RuntimeLargeSummaryWorkInputChecks.NativeRootCount:company?616:47;
-        string expectedSmrMode=large?RuntimeLargeSummaryWorkInputChecks.SmrMode:company||ordinarySum?"sum":"pos";
+        string expectedSmrMode=large?RuntimeLargeSummaryWorkInputChecks.SmrMode:ordinaryPercent?"percent":company||ordinarySum?"sum":"pos";
         long[] ids=large?RuntimeLargeSummaryWorkInputChecks.Ids:company?CompanyIds:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
         if(sameRootPair)ids=ids.Take(3).ToArray();
-        if(ordinarySum)ids=ids.Take(6).ToArray();
+        if(alternateMode)ids=ids.Take(6).ToArray();
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1" &&
             new SqlConnectionStringBuilder(connection).InitialCatalog==database && document==expectedDocument &&
@@ -126,6 +129,14 @@ internal static class RuntimeSummaryWorkBurstChecks
         var panel=(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child;
         var grid=(DataGrid)panel.FindName("SummaryGrid");
         var warm=(CostSummaryData)State("_costSummaryData")!;
+        var openingParent=(EstimateDocument)State("_estimate")!;
+        var openingParentTotals=openingParent.Totals;
+        bool ExactPercentParent()=>!ordinaryPercent||State("_estimate") is EstimateDocument currentParent&&
+            currentParent.ContractId==expectedDocument&&currentParent.SmrMode=="percent"&&currentParent.SmrPercent==7.5m&&
+            currentParent.Totals==openingParentTotals&&currentParent.Totals.Materials>0m&&
+            currentParent.Totals.Smr==Totals.PercentSmr(currentParent.Totals.Materials,7.5m)&&
+            State("_costSummaryData") is CostSummaryData currentSummary&&currentSummary.DocumentTotals==openingParentTotals;
+        if(ordinaryPercent)Need(ExactPercentParent(),"canonical nonzero percent parent does not match opening Summary");
         grid.UpdateLayout();
         EstimateView.SummaryRow Row(long id)=>grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsPositionRow&&r.PositionId==id);
         Dictionary<string,SqlWriteValue>? nativeOwner=null;
@@ -147,6 +158,9 @@ internal static class RuntimeSummaryWorkBurstChecks
         if(ordinarySum)Need(nativeOwner!["smr_mode"].MatchesNative("sum")&&
             nativeOwner["smr_amount"].MatchesNative(BitConverter.Int64BitsToDouble(0x4061466666666666L))&&nativeOwner["smr_percent"].MatchesNative(0d),
             "exact synthetic sum-mode terms not retained");
+        if(ordinaryPercent)Need(nativeOwner!["smr_mode"].MatchesNative("percent")&&
+            nativeOwner["smr_amount"].MatchesNative(BitConverter.Int64BitsToDouble(0x4061466666666666L))&&
+            nativeOwner["smr_percent"].MatchesNative(7.5d),"exact synthetic nonzero percent terms not retained");
         if(company)Need(ids.All(id=>original[(id,"qty")].MatchesNative(1d)&&original[(id,"system_id")].MatchesNative(1640L))&&
             Enumerable.Range(15866,616).All(key=>
             original.TryGetValue((key,"qty"),out var qty)&&qty.Value is double q&&q>0&&original[(key,"price")].MatchesNative(0d)&&
@@ -231,6 +245,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         }
         bool ExactPaint(int count,bool pending=false)
         {
+            if(!ExactPercentParent())return false;
             var expected=frames[count];var amounts=CostSummaryAmounts.Calculate(expected);
             foreach(var id in ids)
             {
@@ -255,6 +270,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         void ReportPaint(int count,string phase)
         {
             var expected=frames[count];var amounts=CostSummaryAmounts.Calculate(expected);
+            if(ordinaryPercent)Console.WriteLine($"SUMMARY_WORK_PERCENT_PARENT phase={phase} exact={ExactPercentParent()} materials={openingParentTotals.Materials} canonical_smr={openingParentTotals.Smr} percent=7.5");
             foreach(var id in ids)
             {
                 var row=Row(id);var native=expected.Rows.Single(r=>r.Id==id);
@@ -335,11 +351,13 @@ internal static class RuntimeSummaryWorkBurstChecks
             if(phase=="held")immediateTraceCount=immediateMarks;
             if((companyHistory||ordinaryHistory) && phase is ("undo" or "redo" or "restore"))historyOptimized &= historySparse==edits.Length && historyFull==0 && summarySparse==edits.Length && refusals.Sum(Delta)==0;
             if(phase=="forward_terminal")forwardSparse=sparse>0&&exact>0&&summarySparse>0&&full==0&&fallback==0&&refusals.Length==0;
-            if((insertReuse||smrOwnerReuse||ordinarySum) && phase is ("undo" or "redo" or "restore"))insertOptimized &= insertReused==edits.Length;
-            if(smrOwnerReuse||ordinarySum)
+            if((insertReuse||smrOwnerReuse||alternateMode) && phase is ("undo" or "redo" or "restore"))insertOptimized &= insertReused==edits.Length;
+            if(smrOwnerReuse||alternateMode)
             {
                 bool history=phase is ("undo" or "redo" or "restore");
-                int expectedOwner=phase=="forward_terminal"?1:history?edits.Count(e=>e.Field=="work_sell"):0;
+                // Percent has no mode-switch reader; there is no duplicate
+                // mode owner query to omit in this separate admitted route.
+                int expectedOwner=ordinaryPercent?0:phase=="forward_terminal"?1:history?edits.Count(e=>e.Field=="work_sell"):0;
                 int expectedInsert=phase=="forward_terminal"?1:history?edits.Length:0;
                 smrOwnerOptimized &= smrOwnerReused==expectedOwner;
                 insertOptimized &= insertReused==expectedInsert;
@@ -455,7 +473,7 @@ internal static class RuntimeSummaryWorkBurstChecks
                 {
                     Gesture(edits[i],i);
                     if(i==0){burst=State("_scopedCellBurst");queue=State("_scopedQueue");}
-                    held=HeldCommands(i+1);
+                    using(RuntimeLargeSummaryWorkInputChecks.MeasureCheck(i))held=HeldCommands(i+1);
                 }
                 var paintClock=Stopwatch.StartNew();
                 Program.PumpUntil(()=>Unsafe()||ExactPaint(edits.Length,pending:true)&&CompanyHeadPending()||paintClock.Elapsed>TimeSpan.FromSeconds(3),"combined visible native work sums before SQL release");
@@ -478,6 +496,7 @@ internal static class RuntimeSummaryWorkBurstChecks
             catch
             {
                 ReportInputs();
+                RuntimeLargeSummaryWorkInputChecks.ReportDiagnostics();
                 ReportTrace("partial_held");
                 Console.WriteLine($"SUMMARY_WORK_BURST_PARTIAL committed_gestures={times.Count} reserved_company={(Member(burst,"FinancialReservations") as ICollection)?.Count} pending_commands={(Member(burst,"Accepted") as ICollection)?.Count} queue_pending={(queue as ContractCellSaveQueue)?.PendingCount} unsafe={Unsafe()} no_retry=true");
                 throw;
@@ -512,19 +531,21 @@ internal static class RuntimeSummaryWorkBurstChecks
         Confirm(original);
         Need(opIds.Count==edits.Length*4&&JournalCount()==opIds.Count&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==edits.Length,"exact individual journal receipts and restore required");
         ReportInputs();
+        RuntimeLargeSummaryWorkInputChecks.ReportDiagnostics();
+        if(ordinaryPercent)Console.WriteLine($"SUMMARY_WORK_PERCENT_PARENT phase=restored exact={ExactPercentParent()} materials={openingParentTotals.Materials} canonical_smr={openingParentTotals.Smr} percent=7.5");
         double maxEnter=times.Max(t=>t.Enter),maxNext=times.Skip(1).Max(t=>t.Next);
         double warmEnter=times.Skip(1).Max(t=>t.Enter);bool immediate=times.All(t=>t.RowPaint);
         static double P95(IEnumerable<double> values)
         {
             var sorted=values.Order().ToArray();return sorted[(int)Math.Ceiling(sorted.Length*0.95)-1];
         }
-        if(large)Console.WriteLine($"SUMMARY_WORK_LARGE_LATENCY roots={expectedNativeRoots} edits={edits.Length} enter_p95_ms={P95(times.Select(t=>t.Enter)):F1} enter_max_ms={maxEnter:F1} warm_enter_p95_ms={P95(times.Skip(1).Select(t=>t.Enter)):F1} warm_enter_max_ms={warmEnter:F1} next_p95_ms={P95(times.Skip(1).Select(t=>t.Next)):F1} next_max_ms={maxNext:F1} timing_kind=clean");
+        if(large)Console.WriteLine($"SUMMARY_WORK_LARGE_LATENCY roots={expectedNativeRoots} edits={edits.Length} enter_p95_ms={P95(times.Select(t=>t.Enter)):F1} enter_max_ms={maxEnter:F1} warm_enter_p95_ms={P95(times.Skip(1).Select(t=>t.Enter)):F1} warm_enter_max_ms={warmEnter:F1} next_p95_ms={P95(times.Skip(1).Select(t=>t.Next)):F1} next_max_ms={maxNext:F1} timing_kind={(RuntimeLargeSummaryWorkInputChecks.Diagnostic?"buffered_native_phases":"clean")}");
         bool cleanTiming=maxEnter<500&&maxNext<500;
-        bool allSmrOwners=smrOwnerOptimized&&smrOwnerCount==(ordinarySum?10:46)&&insertCount==(ordinarySum?19:91);
+        bool allSmrOwners=smrOwnerOptimized&&smrOwnerCount==(ordinaryPercent?0:ordinarySum?10:46)&&insertCount==(alternateMode?19:91);
         bool pass=immediate&&(traceMode?traceReadable:cleanTiming)&&(!(companyHistory||ordinaryHistory)||historyOptimized)&&(!insertReuse||insertOptimized)&&
-            (!(smrOwnerReuse||ordinarySum)||smrOwnerForward&&insertOptimized&&allSmrOwners&&opIds.Count==(ordinarySum?24:120));
+            (!(smrOwnerReuse||alternateMode)||smrOwnerForward&&insertOptimized&&allSmrOwners&&opIds.Count==(alternateMode?24:120))&&ExactPercentParent();
         if(traceMode)Console.WriteLine($"SUMMARY_WORK_TRACE_RESULT actual_markers_readable={traceReadable} immediate_count={immediateTraceCount} immediate_all_markers={immediateTraceCount>=edits.Length} forward_sparse_exact={forwardSparse} history_sparse_all={historyOptimized} insert_reuse_all={insertOptimized} smr_owner_selected_forward={smrOwnerForward} smr_owner_reuse_all={allSmrOwners} smr_owner_count={smrOwnerCount} insert_reuse_count={insertCount} timing_kind=diagnostic_io_not_benchmark");
-        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} client_smr_mode={expectedSmrMode} edits={edits.Length} company={company} physical_roots={ids.Length} same_root_pair={sameRootPair} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
+        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} client_smr_mode={expectedSmrMode} edits={edits.Length} company={company} physical_roots={ids.Length} same_root_pair={sameRootPair} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(RuntimeLargeSummaryWorkInputChecks.Diagnostic?"buffered_native_phases":StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
         return pass?0:1;
 
         void ReportInputs()
@@ -533,29 +554,49 @@ internal static class RuntimeSummaryWorkBurstChecks
         }
         void Gesture(Edit e,int index)
         {
-            var row=Row(e.Id);var col=Column(e.Column);grid.ScrollIntoView(row,col);grid.UpdateLayout();
-            var cell=ScopedEnterHarness.VisibleCell(grid,row,col)??throw new InvalidOperationException("Missing real cell "+e.Id);
+            using var probe=RuntimeLargeSummaryWorkInputChecks.BeginGesture(grid,e.Id,e.Field,index);
+            EstimateView.SummaryRow row;DataGridColumn col;
+            using(probe?.Phase("row_lookup")){row=Row(e.Id);col=Column(e.Column);}
+            if(probe is not null)probe.TargetVisible(ScopedEnterHarness.VisibleCell(grid,row,col) is not null);
+            using(probe?.Phase("scroll_into_view"))grid.ScrollIntoView(row,col);
+            using(probe?.Phase("update_layout"))grid.UpdateLayout();
+            DataGridCell cell;
+            using(probe?.Phase("cell_lookup"))cell=ScopedEnterHarness.VisibleCell(grid,row,col)??throw new InvalidOperationException("Missing real cell "+e.Id);
             var input=e.After.ToString("R",CultureInfo.InvariantCulture);
-            GridEditingChecks.Click(cell,1);
-            Need(cell.IsKeyboardFocusWithin&&!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col),"single click missed "+e.Id);
-            var typed=GridEditingChecks.TypeAtCell(cell,input[..1]);var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
-            Need(typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==input[..1],"first key refused "+e.Id+" "+e.Field);
+            using(probe?.Phase("click"))
+            {
+                GridEditingChecks.Click(cell,1);
+                Need(cell.IsKeyboardFocusWithin&&!cell.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col),"single click missed "+e.Id);
+            }
+            TextBox? editor;
+            using(probe?.Phase("first_symbol"))
+            {
+                var typed=GridEditingChecks.TypeAtCell(cell,input[..1]);editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+                Need(typed.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==input[..1],"first key refused "+e.Id+" "+e.Field);
+            }
             var ready=nextClock.Elapsed.TotalMilliseconds;
-            if(input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,input[1..]));
-            Need(editor!.Text==input&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col),"editor lost input "+e.Id);
+            using(probe?.Phase("composition"))
+            {
+                if(input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,input[1..]));
+                Need(editor!.Text==input&&ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col),"editor lost input "+e.Id);
+            }
             int commits=0;bool canceled=false;
             void End(object? _,DataGridCellEditEndingEventArgs args)
             {if(ReferenceEquals(args.Row.Item,row)&&ReferenceEquals(args.Column,col)&&args.EditAction==DataGridEditAction.Commit){commits++;canceled|=args.Cancel;}}
             grid.CellEditEnding+=End;var enterClock=Stopwatch.StartNew();
-            try{ScopedEnterHarness.Enter(grid);}finally{grid.CellEditEnding-=End;}
+            try{using(probe?.Phase("enter_route"))ScopedEnterHarness.Enter(grid);}finally{grid.CellEditEnding-=End;}
             var elapsed=enterClock.Elapsed.TotalMilliseconds;nextClock.Restart();
-            Need(commits==1&&!canceled&&!cell.IsEditing,"Enter did not commit exactly once "+e.Id);
-            var native=frames[index+1].Rows.Single(r=>r.Id==e.Id);
-            bool instant=Paint(row).SequenceEqual(Values(native.MCost,native.MSell,native.WCost,native.WSell));
-            if(sameRootPair)
+            bool instant;
+            using(probe?.Phase("immediate_oracle"))
             {
-                var units=Units(native,heldRow:true);
-                instant&=row.PreviewWorkCostText==units.Cost&&row.PreviewWorkSellText==units.Sell;
+                Need(commits==1&&!canceled&&!cell.IsEditing,"Enter did not commit exactly once "+e.Id);
+                var native=frames[index+1].Rows.Single(r=>r.Id==e.Id);
+                instant=Paint(row).SequenceEqual(Values(native.MCost,native.MSell,native.WCost,native.WSell));
+                if(sameRootPair)
+                {
+                    var units=Units(native,heldRow:true);
+                    instant&=row.PreviewWorkCostText==units.Cost&&row.PreviewWorkSellText==units.Sell;
+                }
             }
             times.Add((ready,elapsed,instant));
         }

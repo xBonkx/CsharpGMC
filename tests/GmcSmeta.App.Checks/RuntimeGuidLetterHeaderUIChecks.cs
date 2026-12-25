@@ -31,17 +31,21 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private static readonly Guid MixedDatabaseId=Guid.Parse("682c7607-ca88-4fe4-b4f2-e596dae4f19a");
     private const string BodyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidBody_20261226";
     private static readonly Guid BodyDatabaseId=Guid.Parse("692fbb0b-e41f-4454-93f3-9092569e2426");
+    private const string ThreeDatabase="GmcSmetaPilot_Test_Dot_LetterGuidThree_20261226";
+    private static readonly Guid ThreeDatabaseId=Guid.Parse("4b87a973-6bf6-4316-85ec-ee548ffe8392");
+    internal static bool ThreeHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_THREE_HISTORY")=="1";
     internal static bool BodyHistory=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_BODY_HISTORY")=="1";
     internal static bool MixedNumbering=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_MIXED_NUMBERING")=="1";
     internal static bool HistoryChain=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_CHAIN")=="1";
     internal static bool CompanyPicker=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_COMPANY_PICKER")=="1";
-    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker,MixedNumbering,BodyHistory) switch
+    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker,MixedNumbering,BodyHistory,ThreeHistory) switch
     {
-        (true,false,false,false)=>(HistoryDatabase,HistoryDatabaseId),
-        (false,true,false,false)=>(CompanyDatabase,CompanyDatabaseId),
-        (false,false,true,false)=>(MixedDatabase,MixedDatabaseId),
-        (false,false,false,true)=>(BodyDatabase,BodyDatabaseId),
-        (false,false,false,false)=>(Database,DatabaseId),
+        (true,false,false,false,false)=>(HistoryDatabase,HistoryDatabaseId),
+        (false,true,false,false,false)=>(CompanyDatabase,CompanyDatabaseId),
+        (false,false,true,false,false)=>(MixedDatabase,MixedDatabaseId),
+        (false,false,false,true,false)=>(BodyDatabase,BodyDatabaseId),
+        (false,false,false,false,true)=>(ThreeDatabase,ThreeDatabaseId),
+        (false,false,false,false,false)=>(Database,DatabaseId),
         _=>throw new InvalidOperationException("Select precisely one exact GUID letter fixture.")
     };
     internal static string SelectedDatabase=>SelectedFixture.Name;
@@ -51,6 +55,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     private const string CompanyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidCompany-noarchive";
     private const string MixedAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidMixed-noarchive";
     private const string BodyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidBody-noarchive";
+    private const string ThreeAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidThree-noarchive";
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -213,8 +218,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
         var originalRoot=Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
         try
         {
-            bool chainMode=HistoryChain,companyMode=CompanyPicker,mixedMode=MixedNumbering,bodyMode=BodyHistory;
-            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:mixedMode?MixedAbsentArchive:bodyMode?BodyAbsentArchive:AbsentArchive;
+            bool chainMode=HistoryChain,companyMode=CompanyPicker,mixedMode=MixedNumbering,bodyMode=BodyHistory,threeMode=ThreeHistory;
+            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:mixedMode?MixedAbsentArchive:bodyMode?BodyAbsentArchive:threeMode?ThreeAbsentArchive:AbsentArchive;
             Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedDatabaseId&&
                 !Directory.Exists(absentArchive),"only the exact empty synthetic header fixture and absent private archive");
             Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",absentArchive);
@@ -387,7 +392,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 Console.WriteLine("GUID_LETTER_COMPANY_PICKER_RESULT actual_owned_picker=true picker_Journal_delta=0 operations=4 history=5 own_sessions=1 exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
                 return 0;
             }
-            if(bodyMode)
+            if(bodyMode||threeMode)
             {
                 var company=ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false);
                 void CheckOwner()=>Need(ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company,
@@ -396,12 +401,21 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 string bodyRawA=Json(bodySubject);TextInput(Named<TextBox>(editor,"SubjectBox"),bodySubject.Subject);
                 Need(Json(editor.DraftInput())==bodyRawA,"subject input altered the existing Body");
                 ActionCheck(editor,"body_history_subject_save",Named<Button>(editor,"SaveButton"),bodyRawA,false,false,true,false);CheckOwner();
+                string bodyBaseRaw=bodyRawA;
+                if(threeMode)
+                {
+                    var bodyDate=FromRaw(bodyRawA);bodyDate.Date="02.01.2027";
+                    bodyBaseRaw=Json(bodyDate);TextInput(Named<TextBox>(editor,"DateBox"),bodyDate.Date);
+                    Need(!bodyDate.NumberAuto&&bodyDate.Number==seed.Number&&Json(editor.DraftInput())==bodyBaseRaw,
+                        "actual manual cross-year date proposal altered another literal");
+                    ActionCheck(editor,"body_history_date_save",Named<Button>(editor,"SaveButton"),bodyBaseRaw,false,false,true,false);CheckOwner();
+                }
                 Named<TabControl>(editor,"LetterTabs").SelectedIndex=1;
                 var actualBody=Named<RichTextBox>(editor,"BodyBox");Program.PumpUntil(()=>actualBody.IsVisible,"actual Body tab");
                 Need(!actualBody.IsReadOnly&&!BoldText(actualBody.Document),"original literal Body was not editable/unformatted");
                 var originalText=RichText(actualBody.Document);actualBody.Focus();actualBody.Selection.Select(actualBody.Document.ContentStart,actualBody.Document.ContentEnd);
                 var boldButton=Named<Panel>(editor,"FormattingBar").Children.OfType<Button>().Single(button=>Equals(button.Content,"Жирный"));Click(boldButton);
-                var bodyFormatted=FromRaw(bodyRawA);bodyFormatted.Body=LettersPdf.SaveBody(actualBody.Document);
+                var bodyFormatted=FromRaw(bodyBaseRaw);bodyFormatted.Body=LettersPdf.SaveBody(actualBody.Document);
                 string bodyRawB=Json(bodyFormatted);
                 Need(bodyFormatted.Body!=seed.Body&&JsonSerializer.Serialize(seed.Body,LettersRules.Json).Length+
                     JsonSerializer.Serialize(bodyFormatted.Body,LettersRules.Json).Length<=16*1024&&
@@ -419,18 +433,23 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 CheckBody(richReopen,true);Need(Json(richReopen.DraftInput())==bodyRawB,"actual reopened Body normalized the saved raw literal");
                 InvokeAndWait(()=>Click(Named<Button>(richReopen,"SaveButton")),()=>!Busy(richReopen),"actual reopened Body no-op Save");
                 NoWrite(richReopen,"reopened Body unchanged");CloseEditor(richReopen,"reopened Body unchanged");
-                ActionCheck(editor,"body_history_undo_format",Undo(editor),bodyRawA,true,false,true,true);CheckBody(editor,false);
+                ActionCheck(editor,"body_history_undo_format",Undo(editor),bodyBaseRaw,true,false,true,true);CheckBody(editor,false);
+                if(threeMode){ActionCheck(editor,"body_history_undo_date",Undo(editor),bodyRawA,true,false,true,true);CheckBody(editor,false);}
                 ActionCheck(editor,"body_history_undo_subject",Undo(editor),initialRaw,true,false,false,true);CheckBody(editor,false);
                 ActionCheck(editor,"body_history_redo_subject",Redo(editor),bodyRawA,false,false,true,true);CheckBody(editor,false);
+                if(threeMode){ActionCheck(editor,"body_history_redo_date",Redo(editor),bodyBaseRaw,false,false,true,true);CheckBody(editor,false);}
                 ActionCheck(editor,"body_history_redo_format",Redo(editor),bodyRawB,false,false,true,false);CheckBody(editor,true);
-                ActionCheck(editor,"body_history_restore_format",Undo(editor),bodyRawA,true,false,true,true);CheckBody(editor,false);
+                ActionCheck(editor,"body_history_restore_format",Undo(editor),bodyBaseRaw,true,false,true,true);CheckBody(editor,false);
+                if(threeMode){ActionCheck(editor,"body_history_restore_date",Undo(editor),bodyRawA,true,false,true,true);CheckBody(editor,false);}
                 ActionCheck(editor,"body_history_restore_subject",Undo(editor),initialRaw,true,false,false,true);CheckBody(editor,false);
                 CloseEditor(editor,"exact Body history restore");
-                Need(operations==8&&known.Count==8&&basis.Key.Revision==9&&basis.History.Count==9&&
+                int expectedOperations=threeMode?12:8;
+                Need(operations==expectedOperations&&known.Count==expectedOperations&&basis.Key.Revision==expectedOperations+1&&basis.History.Count==expectedOperations+1&&
                     basis.Raw==initialRaw&&sessions.Count==1&&known.SetEquals(JournalIds(cs,lease.Nonce))&&
                     basis.SameImage(ReadCard(basis.Cursor))&&ReadCompanyImage(cs,lease.Nonce,requireSyntheticPicker:false)==company&&
-                    !Directory.Exists(absentArchive),"exact 8 Body receipts/9 history/current raw/unchanged company-owner-archive required");
-                Console.WriteLine("GUID_LETTER_BODY_HISTORY_RESULT subject_format_only=true safe_reopened=true operations=8 history=9 own_sessions=1 exact_native_key=true exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
+                    !Directory.Exists(absentArchive),"exact mixed Body receipts/history/current raw/unchanged company-owner-archive required");
+                if(threeMode)Console.WriteLine("GUID_LETTER_THREE_HISTORY_RESULT subject_manual_date_cross_year_format_only=true safe_reopened=true operations=12 history=13 own_sessions=1 exact_native_key=true exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
+                else Console.WriteLine("GUID_LETTER_BODY_HISTORY_RESULT subject_format_only=true safe_reopened=true operations=8 history=9 own_sessions=1 exact_native_key=true exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
                 return 0;
             }
             if(mixedMode)

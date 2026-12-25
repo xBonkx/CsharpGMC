@@ -6,7 +6,8 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private sealed record CrossNoteOffer(AcceptedCellTab Tab,ScopedCellInput First,
-        SqlEstimateIdentityOriginal Identity,SqlEstimateIdentityCommand.IndependentRootInput Native,Func<bool> Owner,Func<bool> FirstCurrent);
+        SqlEstimateIdentityOriginal Identity,SqlEstimateIdentityCommand.IndependentRootInput Native,Func<bool> Owner,Func<bool> FirstCurrent,
+        Func<bool>? MaterialNoteReturn=null);
     private sealed record CrossNoteAdmission(CrossNoteOffer Offer,long Position,string Field,SqlNoteWriteBaseline? Note,
         SqlScopedNumericCell? Number,Func<bool> Current);
     private sealed record CrossNoteSeries(CrossNoteOffer Origin,SqlEstimateIdentityCommand.IndependentRootInput Target);
@@ -17,7 +18,8 @@ public partial class EstimateView
     private void ArmCrossTabNotes(AcceptedCellTab tab)
     {
         var burst=tab.Burst;
-        if(tab.CrossNote is not null || burst.CrossNotesJoined || !ReferenceEquals(tab,NavigableCellTab) ||
+        if(burst.CrossNotesJoined){ArmWarmMaterialNoteReturn(tab);return;}
+        if(tab.CrossNote is not null || !ReferenceEquals(tab,NavigableCellTab) ||
             tab.Mode is not ("estimate" or "materials" or "summary") || burst.Accepted is not [var first] ||
             !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || !SharedSaleLayout ||
             _materialsMode!="kp" || _materialsKpContract!=_contractId || _materialsData is not {Locked:false} data ||
@@ -67,7 +69,7 @@ public partial class EstimateView
         bool QuantityPaint(object row,string text)=>QuantityPreviews.TryGetValue(row,out var slot) &&
             _costTabPreviews.GetValueOrDefault(slot) is {} token && ReferenceEquals(token.Row,row) &&
             ReferenceEquals(slot.Current,token.Edit) && token.Edit.Text==text && (slot.OwnsPaint(token.Edit,false)||slot.OwnsPaint(token.Edit,true));
-        Func<bool> origin;Func<bool> paint;
+        Func<bool> origin;Func<bool> paint;Func<bool>? retainedMaterialNote=null;
         if(tab.Mode=="estimate")
         {
             if(tab.Row is not EditableEstimateRow row || row.Id!=first.Id || !ReferenceEquals(index.MountedPosition(row.Id),row) ||
@@ -97,7 +99,22 @@ public partial class EstimateView
                     _=>false
                 });
             }
-            else paint=()=>row.OwnsLiteralNoteToken(token.Token,token.SettledAfter!=long.MaxValue) && string.Equals(row.PendingNoteText,desired,StringComparison.Ordinal);
+            else
+            {
+                paint=()=>row.OwnsLiteralNoteToken(token.Token,token.SettledAfter!=long.MaxValue) && string.Equals(row.PendingNoteText,desired,StringComparison.Ordinal);
+                // A sole nonfinancial note owns no amount. Retain its exact
+                // source/token for the independent numeric destination's
+                // eventual return, not as permission for another writer.
+                var filter=ExportFilter();var built=_materialsBuilt;var sort=_materialsSort;
+                if(first.Field=="cost_note" && first.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} &&
+                    token is {Financial:false,Uncertain:false,SupersededFinancial:false} && ReferenceEquals(token.Snapshot,data) &&
+                    token.Visit==_materialsFeedVisit && sort=="kp" &&
+                    filter is {NoCost:false,NoPrice:false,SystemId:null} && string.IsNullOrWhiteSpace(filter.Query) &&
+                    MaterialsView?.MatContractPreview.Visibility==System.Windows.Visibility.Collapsed)
+                    retainedMaterialNote=()=>ReferenceEquals(built,_materialsBuilt) && sort==_materialsSort && filter==ExportFilter() &&
+                        ReferenceEquals(token.Snapshot,data) && !token.Financial && !token.Uncertain && !token.SupersededFinancial &&
+                        origin() && paint();
+            }
         }
         else
         {
@@ -139,9 +156,8 @@ public partial class EstimateView
                     ReferenceEquals(edit,row.DisplayedPrice(sale)) && (row.OwnsSalePaint(edit,false)||row.OwnsSalePaint(edit,true));
             }
         }
-        bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && (burst.Accepted is [var current] && ReferenceEquals(current,first) || OwnNoteTail()) &&
-            PendingOrConfirmedPrice(first) && session==_scopedSession && OrdinaryEstimateMoneyOwner && SharedSaleLayout && EstimateMoneyCurrent() &&
-            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(materials,_scopedMaterialsCells) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+        bool OwnerCurrent()=>session==_scopedSession && OrdinaryEstimateMoneyOwner && SharedSaleLayout;
+        bool FrozenSource()=>ReferenceEquals(kp,_scopedCells) && ReferenceEquals(materials,_scopedMaterialsCells) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
             ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(data,_materialsData) && ReferenceEquals(data,_materialsKpPublished) &&
             ReferenceEquals(materialIndex,_materialsById) && ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
             ReferenceEquals(estimateRows,EstimateGrid.ItemsSource) && ReferenceEquals(materialRows,MaterialsGrid.ItemsSource) &&
@@ -150,7 +166,9 @@ public partial class EstimateView
             ReferenceEquals(kinds,_scopedFeedKinds) && ReferenceEquals(costKinds,_materialsFeedKinds) && _materialsMode=="kp" &&
             load==_materialsLoadVersion && order==_materialsOrderVersion && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsFilterDeferred && !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
-            _materialsRevision==_serverRevision && _publishedEstimateRevision==_serverRevision &&
+            _materialsRevision==_serverRevision && _publishedEstimateRevision==_serverRevision;
+        bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && (burst.Accepted is [var current] && ReferenceEquals(current,first) || OwnNoteTail()) &&
+            PendingOrConfirmedPrice(first) && OwnerCurrent() && EstimateMoneyCurrent() && FrozenSource() &&
             (Numeric()?ReferenceEquals(number,MixedRootNumber(tab.Mode,first.Id,first.Field)):ReferenceEquals(baseline,MixedRootNote(tab.Mode,first.Id))) && origin();
         var summaryNumbers=_scopedSummaryNumbers;var seenSummaryCursor=_scopedSummaryCursor;var seenSummaryKinds=_summaryFeedKinds;
         WarmThirdCost? third=null;
@@ -173,10 +191,48 @@ public partial class EstimateView
         if(owner is null)return;
         if(Numeric() && tab.Mode=="materials")tab.MaterialsOriginReturn=owner;
         if(Numeric() && tab.Mode=="summary")tab.SummaryOriginReturn=owner;
-        bool FirstCurrent()=>owner() && Stable() && paint() && (!first.Completion.IsCompleted ? first.ConfirmedReceipt is null :
-            OwnCellReceipt(burst,first) && native.Confirmed(first.Completion.Result.ScopedResult,_scopedSession));
-        tab.CrossNote=new(tab,first,identity,native,owner,FirstCurrent);
+        bool FirstReceiptCurrent()=>!first.Completion.IsCompleted ? first.ConfirmedReceipt is null :
+            OwnCellReceipt(burst,first) && native.Confirmed(first.Completion.Result.ScopedResult,_scopedSession);
+        bool FirstCurrent()=>owner() && Stable() && paint() && FirstReceiptCurrent();
+        bool MaterialNoteReturn()=>retainedMaterialNote is not null && OwnerCurrent() && _doc.CompanyId is null && FrozenSource() &&
+            ReferenceEquals(baseline,MixedRootNote("materials",first.Id)) && PendingOrConfirmedPrice(first) &&
+            FirstReceiptCurrent() && retainedMaterialNote();
+        tab.CrossNote=new(tab,first,identity,native,owner,FirstCurrent,retainedMaterialNote is null?null:MaterialNoteReturn);
     }
+
+    // Only the actual already admitted two-ticket native pair can acquire a
+    // return display visit. A's old tab/admission is retired; B owns the
+    // actual canonical estimate result through the existing common visit.
+    private void ArmWarmMaterialNoteReturn(AcceptedCellTab tab)
+    {
+        var burst=tab.Burst;
+        if(tab.Mode!="estimate" || tab.PreviousMode!="materials" || !tab.Navigated ||
+            !ReferenceEquals(tab,NavigableCellTab) || tab.BeginOwnMove is not null ||
+            burst.CrossNoteSeries is not {Origin:{Tab.Mode:"materials",MaterialNoteReturn:{} source}} pair ||
+            burst.Accepted is not [var first,var last] || !ReferenceEquals(pair.Origin.First,first) ||
+            first.Field!="cost_note" || first.Command.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} ||
+            last.Field!="qty" || last.Id==first.Id ||
+            last.Command.Adapter is not SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true} ||
+            !ReferenceEquals(ExactCrossNoteMoneyTail(burst),last.Command) || last.PricePreview is null ||
+            last.Command.Intent.Changes.SingleOrDefault(c=>c.Target.Id==last.Id && c.Target.Field=="qty")?.Desired.Value is not double raw ||
+            raw<0 || raw>(double)GmcSmeta.Core.NumberText.MaxNumber ||
+            tab.Row is not EditableEstimateRow row || row.Id!=last.Id || _rowViewIndex is not {} index ||
+            !ReferenceEquals(index.MountedPosition(row.Id),row) || _materialsById.GetValueOrDefault(row.Id) is not {} material ||
+            !SameWarmMaterialPlanNative(burst,row.Source,material))return;
+        var before=row.Source;var generation=_cellMoneyGeneration;var amount=GmcSmeta.Core.Money.FromDouble(raw);
+        bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(pair,burst.CrossNoteSeries) &&
+            ReferenceEquals(ExactCrossNoteMoneyTail(burst),last.Command) && source() && generation==_cellMoneyGeneration &&
+            !_cellMoneyUnknown && !_estimateProjectionPublishing && ReferenceEquals(index,_rowViewIndex) &&
+            ReferenceEquals(index.MountedPosition(row.Id),row) && ReferenceEquals(before,row.Source) &&
+            row.OwnsRootNumberPreview("qty",amount);
+        // Existing shared owner, not a bespoke visit counter or new image.
+        tab.MaterialsOriginReturn=ArmAcceptedCostVisits(tab,"materials",Stable);
+    }
+
+    private bool WarmMaterialNoteReturnCurrent(AcceptedCellTab tab) =>
+        tab.Mode=="estimate" && tab.PreviousMode=="materials" && _visibleEstimateMode=="materials" &&
+        ReferenceEquals(tab,NavigableCellTab) && tab.Burst.CrossNoteSeries is {Origin:{Tab.Mode:"materials",MaterialNoteReturn:not null}} &&
+        tab.MaterialsOriginReturn?.Invoke()==true;
 
     private CrossNoteAdmission? CrossTabNoteEditor(ScopedCellBurst burst,object row,long id,string? field,string mode)
     {

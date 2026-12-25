@@ -55,7 +55,9 @@ public sealed class EstimateMoneyCardSourceTests
         Assert.Equal("ИТОГО с НДС", (string?)Named("TotalCaption").Attribute("Text"));
         var code = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));
         Assert.Contains("hasDiscount ? \"ИТОГО со скидкой\" : \"ИТОГО с НДС\"", code);
-        Assert.Contains("if (hasDiscount)\n            TotalsSummary.Text +=", code.Replace("\r\n", "\n"));
+        Assert.Contains("if(hasDiscount)compact +=", code);
+        Assert.Contains("TotalsSummary.Text=labels.Compact", code);
+        Assert.DoesNotContain("TotalsSummary.Text +=",code);
         Assert.Contains("MaterialsText.ClearValue(ToolTipProperty)", code);
         var header = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
         Assert.Contains("est.Statistics.Materials != 0 && est.Statistics.Smr != 0", header);

@@ -3035,3 +3035,31 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1697"></a>
 
 - [ ] **A1697 - Combined verification.** Shared Release0 errors539 warnings, Core971/971 zero skip incl rollback-only SQL tests, WPF6/6. Actual large immediate sums and native restore, large Summary, sum mode, Body and Excel UI passes; reverse Materials visual mismatch open. User strict50 not met. Prod+179/-37 tests+602/-69, 41 open/13 parent queue unchanged. No version/release/work DB.
+
+<a id="s01-accept-a1698"></a>
+
+- [x] **A1698 - Shared final estimate money labels and exact active sparse witness.** Normal and provisional captions/compact/header source-check visibility formed once by common formatter, existing values/strings/editor/layout preserved, no base→append Text DP mutation. Pure24 exact normal/provisional/no-source frames. Actual fresh diagnostic large2547 roots,30 held: exact same sparse owned prefix30/30, no repeated full fold, label DP changes caption1/compact30/source0 across30 frames, maximum1/1/0 each frame, single final labels30/30. Immediate row/group30 exact, native30 receipts+30 own Undo restore journal60. Diagnostic first85.6, Enter p95 41.5, next max106.4/p95 73.6 strict false diagnostic. Separate clean fresh large30 all immediate exact and journal60 restored, first/max81.5 vs93.1 prior, next max106.5 vs146.5, p95 67.9 vs65.6, strict50 still false. No meaningful latency acceptance or SQL changes.
+
+<a id="s01-accept-a1699"></a>
+
+- [ ] **A1699 - Concrete next ordinary WPF phase evidence.** Buffered actual first Enter85.57ms, app cell commit69.29, submit64.98; nested formula3.34/admission0.60, queue reserve2.96, accepted capture4.48, sparse append3.37, section paint2.28, final header labels0.36, footer0.56, row overlay0.99ms on first. Residual submit work unclassified; do not infer CPU/JIT cause without additional exact stages. Preserve current exact formatter and owner proof; diagnostic instrumentation does not change order/priority. Strict physical user timing separate.
+
+<a id="s01-accept-a1700"></a>
+
+- [x] **A1700 - Reverse cold Summary note→KP qty, exact Materials return.** Retain only actual exact own nonfinancial Materials cost_note token and actual same current CrossNoteSeries distinct B native literal, new accepted tab/current generation/common observed return, no general Count bypass. Use existing canonical B delta for visible row/group/three tiles and contract hint, retain actual note token/settlement separately, no forced Summary mount/new SQL/FIFO. Fresh O actual A held, switch20.3ms, B first key42.4ms, B Enter91.8; initial returning conjunction false, same actual preACK later local frame all separate details true (note/qty/row sale/cost/group sale/cost/margin/tiles/hint, accepted image/return lease true, note slots1), both owner views exact while writer held, Summary cold. Exact two native own receipts and two own inverse, journal4 restore. No unsupported unit route or immediate-before-return claim.
+
+<a id="s01-accept-a1701"></a>
+
+- [x] **A1701 - Existing ordinary percent-mode Summary native acceptance.** Fixture only before runtime exact native mode pos→percent and raw7.5% with stored SMR unchanged, other fields exact. Actual held six independent work rates, exact row/group/six tiles; parent full client ContractTotals and canonical percent terms untouched, materials259823.9 and SMR19486.79 (7.5%); 24 own receipts/restore. Existing selected history18 and insertion19, owner reuse0 because mode reader excludes percent intentionally. Diagnostic first136.7ms/warm32 next20.5, strict cold false. Startup first typo epoch refused before DML; exact correct epoch retry passed, no DDL/repair.
+
+<a id="s01-accept-a1702"></a>
+
+- [ ] **A1702 - Actual large Summary buffered diagnostic.** Fresh 2547-root ordinary source, 30 independent work rates accepted before ACK exact row/group/six tiles,120 native receipts/own restore. Enter p95/max38.3/101.1ms, warm p95/max34.4/38.3, next p95/max38.6/106.5, buffered diagnostic not clean. First Enter101.1 includes app CellEditEnding82.39ms; warm app p95 2.78/max6.70. Largest next row71138 nonrealized after 2500-row section jump: ScrollIntoView99.51ms of106.5, not SQL or proven aggregation. Next p95 target71152 scroll33.08ms. No production virtualization change or artificial warm, no causal claim about duplicate aggregate labels.
+
+<a id="s01-accept-a1703"></a>
+
+- [x] **A1703 - Actual longer existing bound GUID literal history.** Subject→manual cross-year Date→single safe Bold Body, same compact exact literal mechanism with existing typed writer, actual safe rich reopen/no-op journal0 and Undo3/Redo3/restore3, 12 exact native receipts/history13 one own session, exact raw and native date/year/unique key restored, unchanged file/owner/company/contract/agreement. No external send, new draft, combined literal, auto numbering or lifecycle activation. Test-only no production changes.
+
+<a id="s01-accept-a1704"></a>
+
+- [ ] **A1704 - Combined checks and deferred actual Excel Apply.** Fresh isolated PosPairExcel official installed, exact synthetic one root71136 source_row3/provenance qty1 etc pre-runtime seeded only, no other native changes, journal0; actual existing qty-only Apply and own inverse planned next, no claim of actual UI write in this pass. Shared final test-only build Release0 errors16 warnings after corrected pure test initializer and diagnostic Prepare buffer (first held read rollback/journal0, exact retry safe). Core976/976 0 skipped, WPF6/6 plus pure formatter24 frames. Live diagnostic/clean ordinary, reverse cold pair, percent, large Summary, three-step letter all as above. Prod+139/-55 tests+337/-85, 41 open/13 parent queue unchanged. No version/release/work DB.

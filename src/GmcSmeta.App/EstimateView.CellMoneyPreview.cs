@@ -125,26 +125,30 @@ public partial class EstimateView
     {
         if(!RootSaleOwner(projection.Source)||_rootSalePublished>projection.Applied||
             CurrentMoneyRowIndex is not {} index)return false;
-        var updates=new List<(EditableEstimateRow Row,decimal Amount)>();
-        foreach(var id in projection.AffectedSections(_rootSalePublished).Distinct())
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"root_sale_section_paint"))
         {
-            if(!projection.TrySection(id,out var original,out var next)||
-                index.FindSection(id) is not {} row||!ReferenceEquals(row.Source,original)) return false;
-            updates.Add((row,next.Amount));
-        }
-        _rootSaleMoney=projection;
-        foreach(var (row,amount) in updates)
-        {
+            var updates=new List<(EditableEstimateRow Row,decimal Amount)>();
+            foreach(var id in projection.AffectedSections(_rootSalePublished).Distinct())
+            {
+                if(!projection.TrySection(id,out var original,out var next)||
+                    index.FindSection(id) is not {} row||!ReferenceEquals(row.Source,original)) return false;
+                updates.Add((row,next.Amount));
+            }
+            _rootSaleMoney=projection;
+            foreach(var (row,amount) in updates)
+            {
+                if(generation!=_cellMoneyGeneration)return true;
+                if(!RootSaleOwner(projection.Source))return false;
+                row.SetEditAmountPreview(false,amount);
+            }
             if(generation!=_cellMoneyGeneration)return true;
             if(!RootSaleOwner(projection.Source))return false;
-            row.SetEditAmountPreview(false,amount);
         }
-        if(generation!=_cellMoneyGeneration)return true;
-        if(!RootSaleOwner(projection.Source))return false;
         // The canonical display result is not a new editable baseline. The
         // ordinary typed lane retains the existing accepted-tab handoff only
         // after the actual row preview token is installed on this UI turn.
-        PublishCellMoneyTotals(projection.Document,preserveEditor:true,preserveLayout:_ordinaryRootSaleBasis is not null);
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"root_sale_footer_paint"))
+            PublishCellMoneyTotals(projection.Document,preserveEditor:true,preserveLayout:_ordinaryRootSaleBasis is not null);
         if(generation==_cellMoneyGeneration&&RootSaleOwner(projection.Source))
             _rootSalePublished=projection.Applied;
         else if(_cellMoneyPreviewActive)
@@ -218,7 +222,9 @@ public partial class EstimateView
             _rootSaleMoney?.Applied==_cellMoneyEdits.Count && _rootSalePublished==_cellMoneyEdits.Count ? _rootSaleMoney:null;
         // Both prior and the suffix are exact; a repeated/mixed/unsupported
         // edit returns null and continues through the existing full path.
-        if(prior?.Append(edit) is not {} projected)return false;
+        EstimateDeletePreview.RootSaleProjection? projected;
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"ordinary_root_sparse_append")) projected=prior?.Append(edit);
+        if(projected is null)return false;
         _rootSaleMode=true;_rootSaleBurst=burst;_ordinaryRootSaleBasis=basis;
         _cellMoneyEdits.Add(edit);
         ++_cellMoneyGeneration;var generation=_cellMoneyGeneration;
@@ -629,14 +635,13 @@ public partial class EstimateView
     private void PublishCellMoneyTotals(EstimateDocument result, bool preserveEditor = false,bool preserveLayout=false)
     {
         if(!preserveEditor)RetainAcceptedCellMoney(result);
-        PublishEstimateMoney(result, preserveEditor,preserveLayout);
-        SourceCheckChip.Visibility = Visibility.Collapsed;
+        PublishEstimateMoney(result,preserveEditor,preserveLayout,provisional:true);
         SmrHintText.Text = result.MoneyFromStages ? "сумма СМР этапов и остатка · предварительно" : result.SmrMode == "percent"
             ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
             : "Предварительно · ожидается сверка";
         SmrHintText.Visibility = Visibility.Visible;
-        TotalCaption.Text += " (предварительно)";
-        TotalsSummary.Text += " · Сверка с SQL Server…";
+        // Caption/compact footer/source check already received their final
+        // provisional value from the common formatter above.
         _cellMoneyWaiting = false;
         if(!preserveEditor)FinishAcceptedCellMoney(result);
     }

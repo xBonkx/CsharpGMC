@@ -1,4 +1,5 @@
 using System.Collections;
+using System.ComponentModel;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
@@ -15,22 +16,58 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimePhysicalInputChecks
 {
-    private const string LargeOrdinaryDatabase="GmcSmetaPilot_Test_Dot_LargeInput2_20261226";
-    private static readonly Guid LargeOrdinaryGuid=Guid.Parse("e4a0fe8f-bb95-4c77-bdae-193b31e5ae9e"),
-        LargeOrdinaryEpoch=Guid.Parse("60b330ab-e462-489b-b2ed-5fb81f11ebbb");
-    private const string LargeOrdinaryDeployment="7f7bdc58d1494890a9b39b648e928544";
+    private sealed record LargeOrdinaryFixture(string Database,Guid Guid,string Deployment,Guid Epoch);
+    private static readonly LargeOrdinaryFixture LargeDiagnostic=new("GmcSmetaPilot_Test_Dot_LargeInput3_20261226",
+        Guid.Parse("fc6d9133-4332-4702-a552-857eba4a34a0"),"3e18c110b14241c9979ac5d800371646",Guid.Parse("5338da25-1f0e-4916-8da6-7d9a6dbab020"));
+    private static readonly LargeOrdinaryFixture LargeClean=new("GmcSmetaPilot_Test_Dot_LargeInput4_20261226",
+        Guid.Parse("f283ecf4-afcc-4717-97a7-08d988f4880c"),"c0207230bfd34cdeb23225cec4d57e6f",Guid.Parse("5f55d4e6-e295-4945-83fd-b066d50d64f4"));
     private const int LargeOrdinaryDocument=30072,LargeOrdinaryRoots=2547;
+    private static bool LargeDiagnosticRun=>Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1" ||
+        Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
 
-    internal static void RequireLargeOrdinaryFixture(string cs,int document,string deployment,Guid epoch)=>
+    internal static void RequireLargeOrdinaryFixture(string cs,int document,string deployment,Guid epoch)
+    {
+        var fixture=LargeDiagnosticRun?LargeDiagnostic:LargeClean;
         LargeNeed(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_LARGE_ORDINARY_BURST")=="1" &&
-            new SqlConnectionStringBuilder(cs).InitialCatalog==LargeOrdinaryDatabase &&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==LargeOrdinaryGuid &&
-            document==LargeOrdinaryDocument && deployment==LargeOrdinaryDeployment && epoch==LargeOrdinaryEpoch,
-            "Exact new large ordinary input fixture required; never replay a used fixture.");
+            new SqlConnectionStringBuilder(cs).InitialCatalog==fixture.Database &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==fixture.Guid &&
+            document==LargeOrdinaryDocument && deployment==fixture.Deployment && epoch==fixture.Epoch,
+            "Exact new large ordinary input fixture/mode required; never replay a used fixture.");
+    }
 
     private sealed record LargeMoneyFrame(string Row,Dictionary<int,string> Sections,string Materials,string Total,string Compact,
         bool CardsVisible,bool CompactVisible);
+
+    private readonly record struct LabelDelta(int Caption,int Compact,int SourceCheck)
+    {
+        internal bool Single=>Caption<=1&&Compact<=1&&SourceCheck<=1;
+        internal LabelDelta Since(LabelDelta prior)=>new(Caption-prior.Caption,Compact-prior.Compact,SourceCheck-prior.SourceCheck);
+    }
+    private sealed class LargeLabelObservation:IDisposable
+    {
+        private readonly TextBlock caption,compact;
+        private readonly UIElement sourceCheck;
+        private readonly DependencyPropertyDescriptor textDescriptor,visibilityDescriptor;
+        private int captionCount,compactCount,sourceCount;
+        internal LargeLabelObservation(TextBlock caption,TextBlock compact,UIElement sourceCheck)
+        {
+            this.caption=caption;this.compact=compact;this.sourceCheck=sourceCheck;
+            textDescriptor=DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock))!;
+            visibilityDescriptor=DependencyPropertyDescriptor.FromProperty(UIElement.VisibilityProperty,sourceCheck.GetType())!;
+            textDescriptor.AddValueChanged(caption,CaptionChanged);textDescriptor.AddValueChanged(compact,CompactChanged);
+            visibilityDescriptor.AddValueChanged(sourceCheck,SourceChanged);
+        }
+        private void CaptionChanged(object? _,EventArgs __)=>captionCount++;
+        private void CompactChanged(object? _,EventArgs __)=>compactCount++;
+        private void SourceChanged(object? _,EventArgs __)=>sourceCount++;
+        internal LabelDelta Counts()=>new(captionCount,compactCount,sourceCount);
+        public void Dispose()
+        {
+            textDescriptor.RemoveValueChanged(caption,CaptionChanged);textDescriptor.RemoveValueChanged(compact,CompactChanged);
+            visibilityDescriptor.RemoveValueChanged(sourceCheck,SourceChanged);
+        }
+    }
 
     // Fresh ordinary KP with 2547 roots. Reuse actual routed click/composition/
     // Enter, existing prepared scalar FIFO and native journal; hold one SQL
@@ -39,8 +76,7 @@ internal static partial class RuntimePhysicalInputChecks
     {
         RequireLargeOrdinaryFixture(connection,document,Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!,
             Guid.Parse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!));
-        bool diagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1" ||
-            Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
+        bool diagnostic=LargeDiagnosticRun;var fixture=diagnostic?LargeDiagnostic:LargeClean;
         object? State(string n)=>Member(page,n);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null||State("_saveError") is not null||State("_serverConflict") is true;
@@ -50,7 +86,7 @@ internal static partial class RuntimePhysicalInputChecks
         var owner=State("_estimate") as EstimateDocument;var cursor=State("_scopedCursor") as SqlWriteFeedCursor;
         var identity=State("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal;
         if(!Idle()||Unsafe()||owner is not {Locked:false,MoneyFromStages:false}||owner.ContractId!=document||
-            cursor is not {IsPartial:false}||cursor.ProtocolEpoch!=LargeOrdinaryEpoch ||
+            cursor is not {IsPartial:false}||cursor.ProtocolEpoch!=fixture.Epoch ||
             identity?.Owner is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,CompanyId:null} ||
             identity.Owner.ContractId!=document||identity.Nonce!=nonce||State("_scopedSession") is not Guid session||
             History("_scopedUndo").Length!=0||History("_scopedRedo").Length!=0||Journal().Count!=0)return Fail("fresh exact owner/history");
@@ -86,6 +122,7 @@ internal static partial class RuntimePhysicalInputChecks
             return new Sample(slot){Input=InputFor(slot,before[(slot.Id,slot.Field)],"large"),NativeBefore=before[(slot.Id,slot.Field)]};
         }).ToList();
         var immediate=new List<LargeMoneyFrame>();var beforeNext=new List<LargeMoneyFrame>();
+        var labelDeltas=new List<LabelDelta>();int exactSparse=0;
         var admitted=new List<SqlWritePreparedCommand>();object? burst=null,queue=null;long previousEnter=0;
         bool lane=true,heldMoney=false;int exactRows=0,exactImmediateGroups=0,exactNextGroups=0;
         double localMoneyMs=double.NaN;
@@ -138,9 +175,10 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 // No forced warm calculation, no retry and no per-gesture console I/O.
                 using var phases=diagnostic?new DispatcherWaitPhases(grid.Dispatcher,Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1"):null;
+                using var labelObserver=diagnostic?new LargeLabelObservation((TextBlock)page.FindName("TotalCaption"),compact,(UIElement)page.FindName("SourceCheckChip")):null;
                 for(int i=0;i<samples.Count;i++)
                 {
-                    var sample=samples[i];var row=rows[i];long requested=Stopwatch.GetTimestamp();
+                    var sample=samples[i];var row=rows[i];phases?.Prepare(sample);long requested=Stopwatch.GetTimestamp();LabelDelta priorLabels=default;
                     phases?.Begin(sample,requested);
                     grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
                     {
@@ -152,11 +190,24 @@ internal static partial class RuntimePhysicalInputChecks
                             sample.ClickClean=sample.VisibleAtInput=true;sample.InputMs=Stopwatch.GetElapsedTime(input).TotalMilliseconds;
                             sample.NextMs=previousEnter==0?double.NaN:Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
                             if(i>0)beforeNext.Add(Capture(rows[i-1]));
-                        },enterStarting:()=>{sample.CommitAttempted=true;sample.CommitUtc=DateTime.UtcNow;previousEnter=Stopwatch.GetTimestamp();});
-                        if(committed){sample.Immediate=true;immediate.Add(Capture(row));}
+                        },enterStarting:()=>{sample.CommitAttempted=true;sample.CommitUtc=DateTime.UtcNow;previousEnter=Stopwatch.GetTimestamp();
+                            if(labelObserver is not null)priorLabels=labelObserver.Counts();});
+                        if(committed)
+                        {
+                            sample.Immediate=true;immediate.Add(Capture(row));
+                            if(labelObserver is not null)labelDeltas.Add(labelObserver.Counts().Since(priorLabels));
+                        }
                     }));
                     if(!sample.Committed||Pending(i+1,sample) is not {} command){lane=false;break;}
                     admitted.Add(command);
+                    // Diagnostic only, after the exact held admission. Never
+                    // call a private gate or calculate an aggregate to prove it.
+                    if(diagnostic && State("_ordinaryRootSaleBasis") is {} basis &&
+                        Member(basis,"Projection") is EstimateDeletePreview.RootSaleProjection opening && opening.Applied==0 && ReferenceEquals(opening.Source,owner) &&
+                        ReferenceEquals(Member(basis,"Cursor"),cursor)&&ReferenceEquals(Member(basis,"Cells"),cells)&&ReferenceEquals(Member(basis,"Identity"),identity)&&
+                        State("_rootSaleMoney") is EstimateDeletePreview.RootSaleProjection projection && ReferenceEquals(projection.Source,owner)&&projection.Applied==i+1&&
+                        Equals(State("_rootSalePublished"),i+1)&&ReferenceEquals(State("_rootSaleBurst"),burst)&&State("_rootSaleMode") is true&&State("_cellMoneyWorkerRunning") is false)
+                        exactSparse++;
                 }
                 phases?.Dispose();
                 // Oracle calculation is intentionally AFTER the last timed
@@ -184,6 +235,11 @@ internal static partial class RuntimePhysicalInputChecks
             finally {tx.Rollback();}
         }
         foreach(var sample in samples)Log("Estimate",sample);
+        if(diagnostic)
+        {
+            foreach(var sample in samples)DispatcherWaitPhases.Log("Estimate",sample);
+            Console.WriteLine($"LARGE_ORDINARY_DIAGNOSTIC sparse_exact_same_owner_prefix={exactSparse}/{samples.Count} caption_changes={labelDeltas.Sum(x=>x.Caption)} compact_changes={labelDeltas.Sum(x=>x.Compact)} source_changes={labelDeltas.Sum(x=>x.SourceCheck)} max_caption={labelDeltas.Select(x=>x.Caption).DefaultIfEmpty().Max()} max_compact={labelDeltas.Select(x=>x.Compact).DefaultIfEmpty().Max()} max_source={labelDeltas.Select(x=>x.SourceCheck).DefaultIfEmpty().Max()} single_final_label_frames={labelDeltas.Count(x=>x.Single)}/{samples.Count}");
+        }
         if(!lane||admitted.Count!=NumericQuota)return Fail($"only {admitted.Count}/{NumericQuota} exact pre-ACK FIFO, no replay");
         Program.PumpUntil(()=>Idle()||Unsafe(),"large ordinary terminal readback");
         var history=History("_scopedUndo");var journal=Journal();
@@ -215,7 +271,8 @@ internal static partial class RuntimePhysicalInputChecks
         static double P95(double[] a)=>a.Length==0?double.NaN:a[(int)Math.Ceiling(a.Length*.95)-1];
         bool strict=samples.All(s=>s.Fast)&&visible.Length>0;
         Console.WriteLine($"LARGE_ORDINARY_RESULT diagnostic={diagnostic} roots={LargeOrdinaryRoots} input={samples.Count} held_native=True exact_fifo={admitted.Count} own_receipts={own} row_amount_immediate={exactRows} group_total_immediate={exactImmediateGroups} group_total_before_next={exactNextGroups} final_group_total_pre_ack={heldMoney} local_money_after_timed_ms={localMoneyMs:F1} undo_restored={restored} journal={inverseJournal.Count} first_visible={samples[0].InitiallyVisible} first_enter_ms={samples[0].EnterMs:F1} enter_max_ms={enters[^1]:F1} enter_p95_ms={P95(enters):F1} all_next_max_ms={next[^1]:F1} all_next_p95_ms={P95(next):F1} visible_next_count={visible.Length} visible_next_max_ms={(visible.Length==0?double.NaN:visible[^1]):F1} visible_next_p95_ms={P95(visible):F1} scroll_count={samples.Count(s=>s.ScrollMs>0)} strict={strict} budget_ms={Budget}");
-        return strict&&exactRows==NumericQuota&&heldMoney&&restored&&samples[0].InitiallyVisible?0:1;
+        return strict&&exactRows==NumericQuota&&heldMoney&&restored&&samples[0].InitiallyVisible&&
+            (!diagnostic||exactSparse==NumericQuota&&labelDeltas.Count==NumericQuota&&labelDeltas.All(x=>x.Single))?0:1;
 
         Dictionary<Guid,(Guid Session,byte Outcome)> Journal()
         {

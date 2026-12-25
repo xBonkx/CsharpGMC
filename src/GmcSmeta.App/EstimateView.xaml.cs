@@ -477,13 +477,41 @@ public partial class EstimateView : UserControl
     }
 
 
-    private void PublishEstimateMoney(EstimateDocument est, bool preserveEditor = false,bool preserveLayout=false)
+    internal sealed record EstimateMoneyLabels(string Materials,string Total,string Vat,string Caption,string Compact,
+        string Discount,bool HasDiscount,bool SourceCheckVisible,string? SourceCheckToolTip);
+
+    // Both confirmed and provisional frames use the final same formatter.
+    // Never paint a confirmed caption first just to append a pending suffix.
+    internal static EstimateMoneyLabels FormatEstimateMoneyLabels(EstimateDocument est,bool provisional)
+    {
+        string materials=N2(est.VatTop?est.Totals.Materials:est.Statistics.Materials);
+        string total=N2(est.Totals.Total),vatAmount=N2(est.Totals.Vat),rate=Rate(est.VatRate);
+        var hasDiscount=est.Totals.DiscountPercent!=0m;
+        string caption=hasDiscount ? "ИТОГО со скидкой" : "ИТОГО с НДС";
+        string discount=hasDiscount?$"Скидка {est.Totals.DiscountPercent:0.#########}%: −{N2(est.Totals.DiscountAmount)} ₽":"";
+        string vat=est.VatTop?$"НДС {rate} сверху: {vatAmount} ₽":$"В том числе НДС {rate}: {vatAmount} ₽";
+        string compact=est.VatTop
+            ? $"ИТОГО без НДС {N2(est.Totals.Net)}   ·   НДС {rate} {vatAmount}   ·   ИТОГО с НДС {total} ₽"
+            : $"Материалы {materials}   ·   СМР {N2(est.Statistics.Smr)}" +
+              (est.Statistics.WorkRows!=0 ? $" (в т.ч. монтаж строками {N2(est.Statistics.WorkRows)})" : "") +
+              (est.Totals.Pnr!=0 ? $"   ·   ПНР {N2(est.Totals.Pnr)}" : "") +
+              $"   ·   ИТОГО с НДС {total} ₽";
+        if(hasDiscount)compact += $"   ·   {discount}";
+        if(provisional){caption += " (предварительно)";compact += " · Сверка с SQL Server…";}
+        var sourceCheck=est.SourceCheck;
+        return new(materials,total,vat,caption,compact,discount,hasDiscount,!provisional&&sourceCheck.Matches==false,
+            sourceCheck.Details.Length>0?sourceCheck.Details:null);
+    }
+
+    private void PublishEstimateMoney(EstimateDocument est, bool preserveEditor = false,bool preserveLayout=false,bool provisional=false)
     {
         using var totalsTiming = StartupTrace.Measure("estimate_ui_header_totals");
+        using var inputTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_header_final_labels");
+        var labels=FormatEstimateMoneyLabels(est,provisional);
         bool keepLayout=preserveLayout && SmrCard.Visibility==(est.VatTop?Visibility.Collapsed:Visibility.Visible) &&
             TransportCard.Visibility==Visibility.Visible &&
             PnrCard.Visibility==(est.SmrMode=="pos"||est.Totals.Pnr!=0m?Visibility.Visible:Visibility.Collapsed);
-        MaterialsText.Text = N2(est.VatTop ? est.Totals.Materials : est.Statistics.Materials);
+        MaterialsText.Text = labels.Materials;
         MaterialsCaption.Text = est.VatTop ? "Строки сметы (без НДС)" : "Материалы";
         SmrCard.Visibility = est.VatTop ? Visibility.Collapsed : Visibility.Visible;
         if(!keepLayout)LayoutTotalsCards();
@@ -509,26 +537,14 @@ public partial class EstimateView : UserControl
             : N2(string.IsNullOrWhiteSpace(est.SmrMode) || est.SmrMode == "sum"
                 ? est.Statistics.Smr : est.Totals.Smr);
 
-        var sourceCheck=est.SourceCheck;
-        SourceCheckChip.Visibility=sourceCheck.Matches==false?Visibility.Visible:Visibility.Collapsed;
-        SourceCheckChip.ToolTip=sourceCheck.Details.Length>0?sourceCheck.Details:null;
-        var hasDiscount = est.Totals.DiscountPercent != 0m;
-        TotalCaption.Text = hasDiscount ? "ИТОГО со скидкой" : "ИТОГО с НДС";
-        DiscountTotalText.Visibility = hasDiscount ? Visibility.Visible : Visibility.Collapsed;
-        DiscountTotalText.Text = hasDiscount
-            ? $"Скидка {est.Totals.DiscountPercent:0.#########}%: −{N2(est.Totals.DiscountAmount)} ₽" : "";
-        TotalText.Text = N2(est.Totals.Total);
-        VatText.Text = est.VatTop
-            ? $"НДС {Rate(est.VatRate)} сверху: {N2(est.Totals.Vat)} ₽"
-            : $"В том числе НДС {Rate(est.VatRate)}: {N2(est.Totals.Vat)} ₽";
-        TotalsSummary.Text = est.VatTop
-            ? $"ИТОГО без НДС {N2(est.Totals.Net)}   ·   НДС {Rate(est.VatRate)} {N2(est.Totals.Vat)}   ·   ИТОГО с НДС {N2(est.Totals.Total)} ₽"
-            : $"Материалы {N2(est.Statistics.Materials)}   ·   СМР {N2(est.Statistics.Smr)}" +
-              (est.Statistics.WorkRows != 0 ? $" (в т.ч. монтаж строками {N2(est.Statistics.WorkRows)})" : "") +
-              (est.Totals.Pnr != 0 ? $"   ·   ПНР {N2(est.Totals.Pnr)}" : "") +
-              $"   ·   ИТОГО с НДС {N2(est.Totals.Total)} ₽";
-        if (hasDiscount)
-            TotalsSummary.Text += $"   ·   {DiscountTotalText.Text}";
+        SourceCheckChip.Visibility=labels.SourceCheckVisible?Visibility.Visible:Visibility.Collapsed;
+        SourceCheckChip.ToolTip=labels.SourceCheckToolTip;
+        TotalCaption.Text=labels.Caption;
+        DiscountTotalText.Visibility=labels.HasDiscount?Visibility.Visible:Visibility.Collapsed;
+        DiscountTotalText.Text=labels.Discount;
+        TotalText.Text=labels.Total;
+        VatText.Text=labels.Vat;
+        TotalsSummary.Text=labels.Compact;
     }
 
     private void ToggleSection_Click(object sender, RoutedEventArgs e)

@@ -25,6 +25,7 @@ internal static class Program
             return 2;
         }
 #endif
+        if (args is ["--estimate-money-labels-check"]) return EstimateMoneyLabelsChecks.Run();
         if (args is ["--excel-explicit-review-ui-check"])
         {
             var app=CreateApplication();

@@ -1154,8 +1154,10 @@ internal static partial class RuntimePhysicalInputChecks
         }
         grid.CellEditEnding+=Observe;
         bool timed=observe||enterStarting is not null;
+        using var nativeEnter=observe?new NativeEnterObservation(grid,sample):null;
+        Action<string,double>? enterPhase=observe?sample.EnterPhase:null;
         long enterStarted=timed?Stopwatch.GetTimestamp():0;
-        try{enterStarting?.Invoke();ScopedEnterHarness.Enter(grid);}
+        try{enterStarting?.Invoke();ScopedEnterHarness.Enter(grid,enterPhase);}
         finally{grid.CellEditEnding-=Observe;if(timed)sample.EnterMs=Stopwatch.GetElapsedTime(enterStarted).TotalMilliseconds;}
         sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
             GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),
