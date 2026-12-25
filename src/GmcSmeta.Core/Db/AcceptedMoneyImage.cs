@@ -279,10 +279,12 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
 
     // Fold the FIFO in native order. Repeated articles must consume the exact prior desired value.
     internal static AcceptedMoneyImage? FromArticles(EstimateDocument basis, SqlTotalsArticleOriginal original,
-        IEnumerable<SqlWriteChange> changes, EstimateDocument? preparedHeader = null)
+        IEnumerable<SqlWriteChange> changes, EstimateDocument? preparedHeader = null,SqlServerCostTotals.OwnedTotals? companyRead=null,string? nonce=null)
     {
         if (basis.Locked || basis.MoneyFromStages || original.ContractId != basis.ContractId || original.Locked.Value is not false ||
-            !original.Schema32Fixture || original.StageGroup || original.LegalOwner is not null ||
+            !original.Schema32Fixture || original.StageGroup ||
+            original.LegalOwner is not null && (!SqlTotalsArticleCommand.CompanyClientReadback(original) || preparedHeader is not null ||
+                companyRead?.HasOwnHeaderBasis(nonce)!=true || !ReferenceEquals(companyRead.Original,original) || companyRead.Document!=basis.Totals) ||
             !original.Form.MatchesNative(basis.Form) || original.SmrMode.Value as string != basis.SmrMode) return null;
         var native = SqlTotalsArticlePolicy.Articles.Select(original.Value).ToArray();
         var values = new decimal?[native.Length];
@@ -297,7 +299,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
         foreach (var c in inputs)
         {
             if (!SqlTotalsArticlePolicy.TryFind(c.Target.Field, out var a) || c.Target != original.Target(a) ||
-                !native[(int)a].Equals(c.Expected) || a == SqlTotalsArticle.SmrPercent && preparedHeader is null ||
+                !native[(int)a].Equals(c.Expected) || original.LegalOwner is not null && !SqlTotalsArticleCommand.CompanyArticle(original,a) || a == SqlTotalsArticle.SmrPercent && preparedHeader is null ||
                 a == SqlTotalsArticle.SmrAmount && (basis.SmrMode != "sum" || V(a) != smr) ||
                 !Decode(c.Desired, out values[(int)a])) return null;
             native[(int)a] = c.Desired;
@@ -306,10 +308,14 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
         var totals = preparedHeader?.Totals ?? Totals.WithClientArticles(before with { Smr = smr }, basis.VatTop,
             V(SqlTotalsArticle.TransportAmount), V(SqlTotalsArticle.PnrAmount));
         if (totals.Id != basis.ContractId || totals.Transport != V(SqlTotalsArticle.TransportAmount) ||
-            totals.Pnr != V(SqlTotalsArticle.PnrAmount) || totals.Materials != before.Materials) return null;
+            totals.Pnr != V(SqlTotalsArticle.PnrAmount) || totals.Materials != before.Materials ||
+            original.LegalOwner is not null && companyRead?.HeaderBasis?.MatchesCompanyArticleDisplay(totals,totals.Transport,totals.Pnr)!=true) return null;
         var doc = preparedHeader ?? basis with { Totals = totals, Statistics = EstimateReader.Statistics(totals) };
-        return new(basis, doc, new Dictionary<long, (EstimateRow, EstimateRow)>(), [], inputs) { ArticleValues = values, ArticleSource = original };
+        return new(basis, doc, new Dictionary<long, (EstimateRow, EstimateRow)>(), [], inputs) { ArticleValues = values, ArticleSource = original,CompanyArticleHeader=original.LegalOwner is null?null:companyRead!.HeaderBasis };
     }
+
+    private SqlFinancialArticleSnapshot? CompanyArticleHeader { get; init; }
+    internal bool HasCompanyArticles=>CompanyArticleHeader is not null;
 
     internal CostTotalsData TotalsView(CostTotalsData source, CostSummaryAmounts.Snapshot amounts) =>
         FinishTotals(SqlServerCostTotals.ApplyFinancialAmounts(source, amounts.Amounts, Document.Totals, amounts.NoCost));
@@ -544,6 +550,8 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
                 !MatchesSections(source.Systems,s=>(s.Id,s.Label,s.IsSub,source.SystemParents.TryGetValue(s.Id,out var p) ? p : null),token)))) return null;
         if (ArticleValues is { } values)
         {
+            if(CompanyArticleHeader is {} company && !ReferenceEquals(company.Summary,source) &&
+                SqlServerCostSummary.TryReuseEqualReadback(company.Summary,source,token) is null)return null;
             var extras = source.Extra.Where(e => e.Kind is "works" or "mat").ToList();
             var notes = source.Notes.Where(n => n != CostArticleProjection.MissingTransportNote).ToList();
             CostArticleProjection.Append(extras, notes, values[(int)SqlTotalsArticle.PnrCost], Document.Totals.Pnr,

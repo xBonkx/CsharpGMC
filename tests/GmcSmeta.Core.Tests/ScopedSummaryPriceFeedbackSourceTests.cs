@@ -17,6 +17,26 @@ public sealed class ScopedSummaryPriceFeedbackSourceTests
     }
 
     [Fact]
+    public void GroupRetailRatesAndMarkupPaintOnlyTheirPreparedNativeValuesAfterAdmission()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var route = source[source.IndexOf("private async Task SubmitScopedSummarySinglePriceAsync", StringComparison.Ordinal)..
+            source.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
+        Assert.Contains("if (!edit.IsComplexGroup) pricePreview = BeginScopedSummarySalePreview(edit, input);", route);
+        Assert.Contains("EstimateGroups.PreparedRates(ids, field, command.Intent.Changes)", route);
+        var group = route[route.IndexOf("if (edit.IsComplexGroup)", StringComparison.Ordinal)..];
+        var admitted = group.IndexOf("displayAccepted: () =>", StringComparison.Ordinal);
+        Assert.True(admitted >= 0 && group.IndexOf("WithSummaryAggregate(BeginAdmittedSummaryGroupRate(edit, rates, money)", StringComparison.Ordinal) > admitted);
+        var labels = Source("EstimateView.CostSummary.SalePreview.cs");
+        Assert.Contains("SummaryGroupRateText(rates.Uniform)", labels);
+        Assert.Contains("SummaryMoneyDisplay.Unit(rates.Uniform, !rates.IsUniform, false)", labels);
+        var markup=Source("EstimateView.CostSummary.Markup.cs");
+        Assert.Contains("displayAccepted: () =>", markup);
+        Assert.Contains("SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes)", markup);
+        Assert.Contains("PreparedSummaryMarkupLabel(row, prices)", markup);
+    }
+
+    [Fact]
     public void EqualWatermarkCanAdvanceObserverInstanceButQuietIsNotNoRecovery()
     {
         var source = Source("EstimateView.CostSummary.cs");

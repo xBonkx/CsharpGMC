@@ -999,7 +999,7 @@ public partial class ActsEditorView
                     qty<=0.000001d ? "" : PreviewLineAmount(qty,Money.FromDouble(BitConverter.Int64BitsToDouble(native.Price))));
             }
             var displayedGraph=_scopedInputs?.FormulaGraph;
-            var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 ||
+            var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 || RequiresPayableDeletion ||
                 displayedGraph is {HasManualFinancialSettings:true} or {AllowExtraFinancialMetadata:true} or {AllowChildStage:true};
             // A linked input (or any existing linked extra) needs the same
             // complete graph as an ordinary source edit. Capture only the
@@ -1108,7 +1108,8 @@ public partial class ActsEditorView
         if(rows.Count==1 && CanDeleteSavedEmptyExtra(rows.First())) return true;
         var active=SelectedPositionStates(rows).Where(row=>row.LineQty!=0m).ToArray();
         if(active.Length==0) return false;
-        if(active.Length==1 && active[0].OutOfKp) return !RequiresPayableDeletion && ScopedExtraDeleteCanSubmit;
+        if(active.Length==1 && active[0].OutOfKp) return ScopedExtraDeleteCanSubmit &&
+            (!RequiresPayableDeletion || _scopedInputs!.FormulaGraph is not null);
         return active.All(row=>row.OutOfKp ? ScopedExtraDeleteCanSubmit && _scopedInputs!.FormulaGraph is not null :
             _scopedInputs!.Quantities.ContainsKey(row.PositionId));
     }
@@ -1697,7 +1698,8 @@ public partial class ActsEditorView
                     // The native graph can contain thousands of lines. Let the receipt win
                     // without waiting for a draft, and never repaint a newer or detached editor.
                     var payable=pending.Command.Adapter as SqlActExtraCommand;
-                    var preset=payable?.MatchesPayableBasis(displayedAct)==true ? payable.PayableAfter : null;
+                    var preset=payable?.MatchesPayableBasis(displayedAct)==true ? payable.PayableAfter :
+                        (pending.Command.Adapter as SqlActQuantityCommand)?.FinancialDeletionPreview(displayedAct);
                     var projection=preset is not null ? Task.FromResult<KsFinancialPolicy.Amounts?>(preset) :
                         pending.Command.Adapter is SqlActQuantityCommand or SqlActExtraCommand
                         ? Task.Run(Project) : Task.FromResult(Project());
@@ -1978,6 +1980,8 @@ public partial class ActsEditorView
             // an inverse whose actual targets are no longer the own postimage.
             if(matches==true && pending.Command.Adapter is SqlActExtraCommand { PayableAfter:not null } payable &&
                 (!payable.MatchesPayableAfter(Current) || pending.Removal?.Matches(_sheet,_details)!=true)) matches=false;
+            if(matches==true && pending.Command.Adapter is SqlActQuantityCommand quantity &&
+                !quantity.MatchesFinancialDeletionAfter(Current,_sheet)) matches=false;
             if(applied && matches==false)
             {
                 _scopedUndo.Clear(); _scopedRedo.Clear();

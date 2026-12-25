@@ -57,6 +57,63 @@ public sealed class SqlFinancialArticleSnapshot
         return new(fresh,View,floor,amounts,totals,basis,fixtureNonce);
     }
 
+    // Display-only company Summary handoff. Its typed graph already owns the
+    // raw maps and exact reservations; Totals independently checks its native
+    // client operands and the same complete canonical cost publication. No
+    // graph/receipt is changed and no new writer original is returned.
+    internal bool MatchesCompanySummaryRootMoney(SqlFinancialGraphOriginal graph,
+        CostSummaryAmounts.Snapshot source,IReadOnlyList<IReadOnlyList<SqlWriteChange>> roots,
+        ContractTotals expected,CancellationToken token)
+    {
+        if(clientBasis is not {} basis || !SqlTotalsArticleCommand.CompanyClientReadback(Original) ||
+            graph.Identity!=Original.LegalOwner || graph.FixtureNonce!=fixtureNonce ||
+            !source.Exact || source.Amounts!=Amounts.Amounts || source.NoCost!=Amounts.NoCost ||
+            source.Data.DocumentTotals!=basis.Document || roots.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            (!ReferenceEquals(source.Data,Summary) && SqlServerCostSummary.TryReuseEqualReadback(source.Data,Summary,token) is null))return false;
+        var masks=new Dictionary<long,SqlPositionFeedFields>();
+        var observed=new Dictionary<long,DomainTotals.ClientRow>();
+        var ids=new HashSet<long>();
+        foreach(var root in roots)
+        {
+            token.ThrowIfCancellationRequested();
+            if(root.Count==0 || !ids.Add(root[0].Target.Id) ||
+                !CostRowPreview.TryGetUniqueById(source.Data.Rows,root[0].Target.Id,SqlServerCostSummary.PreviewRowId,out var row) ||
+                row is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false})return false;
+            var id=row.Id;
+            SqlWriteValue? Raw(string field)=>graph.Graph.Cells.GetValueOrDefault(new(SqlWriteEntity.Position,id,field));
+            if(Raw("system_id")?.MatchesNative(row.SystemId)!=true || Raw("qty") is not {} qty || Raw("price") is not {} price ||
+                Raw("work_price") is not {} work || Raw("purchase_price") is not {} purchase ||
+                DomainTotals.NativeClientValues.Read(qty.Value,price.Value,work.Value) is not {} native ||
+                (qty.Value is double q?Money.FromDouble(q):0m)!=row.Qty ||
+                (price.Value is double sale?Money.FromDouble(sale):0m)!=row.UPrice ||
+                purchase.Value is not (null or double) || (purchase.Value is double p ? Money.FromDouble(p) : (decimal?)null)!=row.Plan)return false;
+            var before=new DomainTotals.ClientRow(id,checked((int)row.SystemId),row.Qty,row.UPrice,
+                work.Value is double w?Money.FromDouble(w):0m){Native=native};
+            if(!basis.MatchesRow(before))return false;
+            var after=before; var mask=(SqlPositionFeedFields)0;var fields=new HashSet<string>();
+            foreach(var change in root)
+            {
+                if(change.Target.Entity!=SqlWriteEntity.Position || change.Target.Id!=id || !fields.Add(change.Target.Field) ||
+                    Raw(change.Target.Field)?.Equals(change.Expected)!=true || change.Desired.Value is not double amount || !double.IsFinite(amount))return false;
+                switch(change.Target.Field)
+                {
+                    case "qty": after=after with {Qty=Money.FromDouble(amount)};mask|=SqlPositionFeedFields.Quantity;break;
+                    case "price": after=after with {Price=Money.FromDouble(amount)};mask|=SqlPositionFeedFields.SalePrice;break;
+                    case "purchase_price": continue;
+                    default:return false;
+                }
+                if(native.Apply(change,after) is not {} next)return false;
+                native=next;
+            }
+            if(mask!=0){masks.Add(id,mask);observed.Add(id,after with {Native=native});}
+        }
+        return (masks.Count==0?basis:basis.TryAdvance(masks,observed,token))?.Document==expected;
+    }
+
+    internal bool MatchesCompanyArticleDisplay(ContractTotals expected,decimal transport,decimal pnr) =>
+        SqlTotalsArticleCommand.CompanyClientReadback(Original) && clientBasis is {} basis &&
+        basis.TryReprice(Mode(Original),pnr,transport,Amount(Original,SqlTotalsArticle.SmrAmount),Amount(Original,SqlTotalsArticle.SmrPercent))?.Document==expected;
+
     internal bool MatchesMixedRoot(EstimateRow row) =>
         !row.IsSystem && !row.IsSub && row.ParentPositionId is null && !row.OutOfKp && !row.IsAreaSummary &&
         View.FinancialRows?.Contains(row.Id) == true && View.FinancialProcurementsByRow is { } purchased &&

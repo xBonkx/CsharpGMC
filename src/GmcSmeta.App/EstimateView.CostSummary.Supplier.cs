@@ -11,13 +11,13 @@ public partial class EstimateView
     private IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? _scopedSummarySuppliers;
     private bool _summarySupplierReadPending;
 
-    private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row)
+    private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row,bool allowExistingFact=false)
     {
         if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true ||
             _scopedSummarySuppliers is not { } originals || !originals.TryGetValue(row.PositionId, out var witness) ||
             witness.IsProcurementAbsent && _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) != true ||
-            !SummarySupplierLeafMode(_summaryMode, SummarySupplierSelectionDocument, row, witness))
+            !SummarySupplierLeafMode(_summaryMode, SummarySupplierSelectionDocument, row, witness,allowExistingFact))
             return null;
         return witness;
     }
@@ -25,14 +25,18 @@ public partial class EstimateView
     // A supplier branch is a view, not a selection or write scope. In that view
     // only explicitly selected independent positions may move between branches.
     internal static bool SummarySupplierLeafMode(string mode, bool plainDocument, SummaryRow row,
-        SqlServerCostSummary.SummarySupplierWitness witness) => MatchesScopedSummarySupplierRow(row, witness) &&
+        SqlServerCostSummary.SummarySupplierWitness witness,bool allowExistingFact=false) => MatchesScopedSummarySupplierRow(row, witness) &&
+        row.IsFact == witness.NativeInvoiceFact.HasValue &&
+        (witness.NativeInvoiceFact is null || allowExistingFact && double.IsFinite(witness.NativeInvoiceFact.Value)) &&
+        (!witness.IsProcurementAbsent || VacantSummarySupplier(witness) && witness.Source.Length == 0) &&
         (mode == "kp" || mode == "sup" && plainDocument && row is
-            { IsIndented: true, IsFact: false, IsTransport: false, SupplierGroupKey: null } &&
-            IndependentSummarySupplier(witness));
+            { IsIndented: true, IsTransport: false, SupplierGroupKey: null } &&
+            IndependentSummarySupplier(witness,allowExistingFact));
 
-    private static bool IndependentSummarySupplier(SqlServerCostSummary.SummarySupplierWitness witness) =>
+    private static bool IndependentSummarySupplier(SqlServerCostSummary.SummarySupplierWitness witness,bool allowExistingFact=false) =>
         witness.IsProcurementAbsent ? VacantSummarySupplier(witness) && witness.Source.Length == 0 :
-        witness is { ProcurementId: > 0, NativeInvoiceFact: null, Form: "" or "kp", Source.Length: > 0 };
+        witness is { ProcurementId: > 0, Form: "" or "kp", Source.Length: > 0 } &&
+        (witness.NativeInvoiceFact is null || allowExistingFact && double.IsFinite(witness.NativeInvoiceFact.Value));
 
     private static bool VacantSummarySupplier(SqlServerCostSummary.SummarySupplierWitness witness) => witness is
         { IsProcurementAbsent: true, SupplierId: null, SupplierName: null, NativeInvoiceFact: null, Form: "" or "kp" };
@@ -335,10 +339,10 @@ public partial class EstimateView
         { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false,
           BaseContractId: null, CompanyId: null, LegalIdentity: { AgreementId: null, CompanyId: null } };
 
-    internal static bool SameFirstSupplierMember(SummaryRow group, SqlServerCostSummary.SummarySupplierWitness member) =>
-        group is { Kind: "pos", PositionId: 0, IsMerged: true, IsWork: false, HasKids: false, IsFact: false,
-            IsTransport: false, SupplierGroupKey: null } &&
-        IndependentSummarySupplier(member) && (group.SupplierMixed || group.SupplierRaw == (member.SupplierName ?? "")) &&
+    internal static bool SameFirstSupplierMember(SummaryRow group, SqlServerCostSummary.SummarySupplierWitness member,bool allowExistingFact=false) =>
+        group is { Kind: "pos", PositionId: 0, IsMerged: true, IsWork: false, HasKids: false,
+            IsTransport: false, SupplierGroupKey: null } && (!group.IsFact || allowExistingFact) &&
+        IndependentSummarySupplier(member,allowExistingFact) && (group.SupplierMixed || group.SupplierRaw == (member.SupplierName ?? "")) &&
         member is { SystemId: > 0, ObjectId: > 0, PositionName: not null, Unit: not null } &&
         MaterialsMerge.IdentityKey(group.Name, group.Unit) == MaterialsMerge.IdentityKey(member.PositionName, member.Unit);
 
@@ -354,12 +358,16 @@ public partial class EstimateView
         {
             if (group.MemberIds.Length < 2 || group.MemberIds.Length > max - members.Count ||
                 !keys.Add(MaterialsMerge.IdentityKey(group.Name, group.Unit))) return null;
+            bool hasFact=false;
             foreach (var id in group.MemberIds)
             {
                 if (id <= 0 || !ids.Add(id) || !native.TryGetValue(id, out var member) ||
-                    !SameFirstSupplierMember(group, member)) return null;
+                    !SameFirstSupplierMember(group, member,allowExistingFact:true)) return null;
+                hasFact|=member.NativeInvoiceFact.HasValue;
                 members.Add(new(id, group, member));
             }
+            // Merge uses OR across the native member facts, including real zero.
+            if(group.IsFact!=hasFact) return null;
         }
         return FitsSummarySupplierSelection(members) ? members.ToArray() : null;
     }
@@ -367,7 +375,10 @@ public partial class EstimateView
     private static bool FitsSummarySupplierSelection(IReadOnlyCollection<SummarySupplierTarget> targets)
     {
         var missing = targets.Count(t => t.SelectedOriginal.IsProcurementAbsent);
-        return missing == 0 || SqlMaterialSupplierCreateCommand.FitsCreationScope(targets.Count - missing, missing);
+        var hasFacts=targets.Any(t=>t.SelectedOriginal.NativeInvoiceFact.HasValue);
+        // The fact-aware route creates only missing rows. All-existing fact
+        // reassignment is a separate command, not a way to create a duplicate.
+        return missing == 0 ? !hasFacts : SqlMaterialSupplierCreateCommand.FitsCreationScope(targets.Count - missing, missing,hasFacts);
     }
 
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
@@ -389,7 +400,7 @@ public partial class EstimateView
         for (var i = 0; i < selection.Length; i++)
         {
             var row = selection[i];
-            if (ScopedSummarySupplierOriginal(row) is not { Form: "" or "kp" } original ||
+            if (ScopedSummarySupplierOriginal(row,allowExistingFact:true) is not { Form: "" or "kp" } original ||
                 !seen.Add(row.PositionId)) return null; // never silently skip any selected row
             result[i] = new(row.PositionId, row, original);
         }
@@ -413,13 +424,16 @@ public partial class EstimateView
         var rows = batch.Select(t => t.Row).Distinct<SummaryRow>(ReferenceEqualityComparer.Instance).ToArray();
         var groups = same ? batch.GroupBy<SummarySupplierTarget,SummaryRow>(t=>t.Row,ReferenceEqualityComparer.Instance)
             .Select(g=>(Row:g.Key, Key:MaterialsMerge.IdentityKey(g.First().SelectedOriginal.PositionName,g.First().SelectedOriginal.Unit),
-                Ids:g.Select(t=>t.Id).ToArray())).ToArray() : [];
+                Ids:g.Select(t=>t.Id).ToArray(),Fact:g.Any(t=>t.SelectedOriginal.NativeInvoiceFact.HasValue))).ToArray() : [];
         if (same && !groups.Any(g => ReferenceEquals(g.Row,hit))) return;
         var witnesses = batch.Select(row => (row.Id, row.SelectedOriginal)).ToArray();
         var ids = witnesses.Select(row => row.Id).ToArray();
         var missing = witnesses.Where(target => target.SelectedOriginal.IsProcurementAbsent).ToArray();
         var existing = witnesses.Where(target => !target.SelectedOriginal.IsProcurementAbsent).ToArray();
         var firstAssignment = missing.Length == batch.Length;
+        var hasFacts=existing.Any(target=>target.SelectedOriginal.NativeInvoiceFact.HasValue);
+        var exactFacts=hasFacts ? existing.Select(t=>new SqlProcurementFieldCommand.SummaryFactWitness(t.Id,
+            t.SelectedOriginal.ProcurementId,t.SelectedOriginal.NativeInvoiceFact)).ToArray() : null;
         var mode = _summaryMode;
         var groupedSelection = mode == "sup" || same;
         if (mode is not ("kp" or "sup" or "same") || !FitsSummarySupplierSelection(batch))
@@ -445,10 +459,10 @@ public partial class EstimateView
             (!requiresCreation || _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true) &&
             menuOwnerCurrent() && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, rows, hit) &&
             (!same || groups.All(g => g.Row.MemberIds.AsSpan().SequenceEqual(g.Ids) &&
-                g.Key == MaterialsMerge.IdentityKey(g.Row.Name,g.Row.Unit))) &&
+                g.Key == MaterialsMerge.IdentityKey(g.Row.Name,g.Row.Unit) && g.Row.IsFact==g.Fact)) &&
             batch.All(target => ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
-                (same ? SameFirstSupplierMember(target.Row, target.SelectedOriginal)
-                      : target.Row.PositionId == target.Id && SummarySupplierLeafMode(mode, true, target.Row, target.SelectedOriginal)));
+                (same ? SameFirstSupplierMember(target.Row, target.SelectedOriginal,hasFacts)
+                      : target.Row.PositionId == target.Id && SummarySupplierLeafMode(mode, true, target.Row, target.SelectedOriginal,hasFacts)));
         bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && !HasGridEdit(SummaryGrid) && OwnerCurrent();
         if (!Ready()) return;
 
@@ -515,11 +529,12 @@ public partial class EstimateView
                         var creationTargets = missing.Select(target => (absences[target.Id], target.SelectedOriginal.CatalogId)).ToArray();
                         var create = mixedAssignment
                             ? SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, ReadExisting().ToArray(),
-                                creationTargets, exact, input, Guid.NewGuid(), session, wideMaterials: true, sameGroups: groupKeys)
+                                creationTargets, exact, input, Guid.NewGuid(), session, wideMaterials: true, sameGroups: groupKeys,exactFacts:exactFacts)
                             : SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, creationTargets,
                                 exact, input, Guid.NewGuid(), session, exactFirstName: exact is null && (groupedSelection || batch.Length > SqlProcurementFieldCommand.MaxPositions),
                                 sameGroups: groupKeys);
                         if (same && firstAssignment) create.RequireFirstSummaryGroup(conn, tx);
+                        if(hasFacts) create.RequireMixedSummaryFactSnapshot(conn,tx,token);
                         return SqlWriteExecutor.Prepare(create.Intent, create);
                     }
                     var native = ReadExisting();

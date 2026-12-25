@@ -49,6 +49,63 @@ public sealed class PreparedEstimateSaleGroupTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StandaloneAdmittedGroupWorkUsesNativeRatesAndCanonicalContractMoney(bool roundRows)
+    {
+        var cells = new[] { Cell(1, Work, 4), Cell(2, Work, 4) };
+        var ids = cells.Select(c => c.PositionId).ToArray();
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, cells, Guid.NewGuid(), session,
+            ids.ToDictionary(id => id, id => id == 1 ? "3.01" : "0"), Guid.NewGuid(),
+            SqlCostGroupOriginal.FromOwnedEstimate(cells, key), requireInEstimate: true, formulaCreationFromEstimateEditor: true);
+        var rates = Assert.IsType<EstimateGroups.PreparedRateFrame>(EstimateGroups.PreparedRates(ids, "work_price", command.Intent.Changes));
+        Assert.False(rates.IsUniform);
+        Assert.Null(rates.Uniform);
+        Assert.Equal(3.01m, rates.Rates[1]);
+        Assert.Equal(0m, rates.Rates[2]);
+        var doc = Document(2, roundRows);
+        var edits = rates.Rates.Select(rate => new EstimateEditPreview.Edit((int)rate.Key, "work_price",
+            (rate.Value ?? 0m).ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+        var projected = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc, edits));
+        var image = Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc, projected, [command.Intent.Changes], default));
+        Assert.Equal(doc.Totals.Materials, image.Document.Totals.Materials);
+        Assert.Equal(2, image.Positions.Count);
+        Assert.Equal(3.01m, image.Positions[1].After.WorkPrice);
+        Assert.Equal(0m, image.Positions[2].After.WorkPrice);
+        Assert.Equal(doc.PositionsInOrder.Last(), image.Document.PositionsInOrder.Last());
+        Assert.Equal(3.51m, image.Document.Totals.Smr);
+        Assert.Null(EstimateGroups.PreparedRates([1L], "work_price", command.Intent.Changes));
+        Assert.Null(EstimateGroups.PreparedRates(ids, "work_price", command.Intent.Changes.Where(c => c.Target.Id == 1).ToArray()));
+        Assert.Null(EstimateGroups.PreparedRates(ids, "work_cost", command.Intent.Changes));
+    }
+
+    [Theory]
+    [InlineData("work_price")]
+    [InlineData("work_cost")]
+    [InlineData("work_sell")]
+    public void ExactRateFrameDoesNotConflateNativeNullWithZero(string field)
+    {
+        SqlWriteChange Change(long id, double? value) => new(new(SqlWriteEntity.Position, id, field), V(2d), V(value));
+        var changes = new[] { Change(1, null), Change(2, 0) };
+        var frame = Assert.IsType<EstimateGroups.PreparedRateFrame>(EstimateGroups.PreparedRates([1L, 2L], field, changes));
+        Assert.False(frame.IsUniform);
+        Assert.Null(frame.Rates[1]);
+        Assert.Equal(0m, frame.Rates[2]);
+        var zero = Assert.IsType<EstimateGroups.PreparedRateFrame>(EstimateGroups.PreparedRates([1L, 2L], field, [Change(1, 0), Change(2, 0)]));
+        Assert.True(zero.IsUniform);
+        Assert.Equal(0m, zero.Uniform);
+        Assert.Null(EstimateGroups.PreparedRates([1L, 2L], field, [Change(1, 0), Change(1, 0)]));
+        Assert.Null(EstimateGroups.PreparedRates([1L, 2L], field, [Change(1, 0), Change(2, 0), Change(3, 0)]));
+        var graph = Assert.IsType<EstimateGroups.PreparedRateFrame>(EstimateGroups.PreparedRates([1L, 2L], field,
+            [Change(1, null), Change(2, 0), Change(3, 9)], financialGraph: true));
+        Assert.Equal(2, graph.Rates.Count);
+        Assert.Null(graph.Rates[1]);
+        var negative = EstimateGroups.PreparedRates([1L, 2L], field, [Change(1, -3), Change(2, -3)]);
+        if (field == "work_price") Assert.Null(negative);
+        else Assert.Equal(-3m, negative?.Uniform);
+    }
+
+    [Theory]
     [InlineData(9,true,Qty)]
     [InlineData(17,false,Sale)]
     [InlineData(SqlPurchasePriceWriteCommand.MaxPositions,false,Work)]

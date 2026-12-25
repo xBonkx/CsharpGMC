@@ -223,6 +223,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)) &&
                 (original.LinkedDeletionTarget!=positionId || action!=Action.Delete)))
             throw new SqlWriteDependencyException("Особая форма доппозиции требует точного оригинала операции.");
+        if(recalculateDeletion && (original.Header.Identity.ManualTotalCents>=0 || original.Header.Identity.SmrBySystem ||
+            original.Header.Identity.SectionJson.Length!=0))
+            throw new SqlWriteDependencyException("Нулевой ввод в финансовой форме требует полного графа КС-2.");
         if(original.PayableAct is not null)
         {
             if(action!=Action.Delete || recalculateDeletion ||
@@ -731,7 +734,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         });
     }
 
-    private static string ReadNativeDeletionHierarchy(DbDataReader reader,IReadOnlySet<long> selected,CancellationToken token,HashSet<long>? capture=null)
+    private static string ReadNativeDeletionHierarchy(DbDataReader reader,IReadOnlySet<long> selected,CancellationToken token,HashSet<long>? capture=null,List<DeletionSection>? sectionRows=null)
     {
         if(!reader.NextResult()) throw new SqlWriteDependencyException("Нет состава разделов удаления КС-2.");
         var rows=new List<DeletionSection>();
@@ -744,6 +747,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         var digest=NativeDeletionHierarchyEvidence(rows,selected);
         capture?.UnionWith(rows.Select(s=>s.Id));
+        sectionRows?.AddRange(rows);
         return digest;
     }
 
@@ -1190,7 +1194,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static ProtectedDeletionEvidence ReadProtectedDeletion(DbDataReader reader,
         IReadOnlyDictionary<long,long> systems,long objectId,CancellationToken token,IReadOnlyList<Position> positions,
         bool validateChildHierarchy=true,bool readHierarchy=true,string? capturedHierarchy=null,
-        IReadOnlySet<long>? deletionIds=null,HashSet<long>? allocationSystems=null)
+        IReadOnlySet<long>? deletionIds=null,HashSet<long>? allocationSystems=null,List<DeletionSection>? sectionRows=null)
     {
         var rootOrders=validateChildHierarchy ? positions.Where(p=>p.Root && p.Extra)
             .ToDictionary(p=>p.Id,p=>p.Order) : null;
@@ -1242,7 +1246,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             }
         });
         if(validateChildHierarchy) RequireNoIncomingExtraReferences(reader,deletionIds??systems.Keys.ToHashSet(),token);
-        return new(count,digest,readHierarchy ? ReadNativeDeletionHierarchy(reader,systems.Values.ToHashSet(),token,allocationSystems) : capturedHierarchy);
+        return new(count,digest,readHierarchy ? ReadNativeDeletionHierarchy(reader,systems.Values.ToHashSet(),token,allocationSystems,sectionRows) : capturedHierarchy);
     }
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,

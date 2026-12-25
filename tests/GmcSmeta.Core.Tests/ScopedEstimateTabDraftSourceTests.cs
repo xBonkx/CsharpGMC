@@ -648,7 +648,11 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion)", cells[..cells.IndexOf("burst.Accepted.Add(accepted);")]);
         Assert.Contains("burst.Accepted.Add(accepted);\n        CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber);", enqueue.Replace("\r\n", "\n"));
         var src = Read("EstimateView.xaml.cs");
-        var proof = src.Split("private AcceptedCellTab? NavigableCellTab =>")[1].Split("private void RetireAcceptedCellTab")[0];
+        var proof = src.Split("private AcceptedCellTab? CurrentAcceptedCellTab =>")[1].Split("private AcceptedCellTab? NavigableCellTab =>")[0];
+        Assert.Contains("NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}}", src);
+        var company = src.Split("private AcceptedCellTab? CompanySummaryDisplayFor(string? mode) =>")[1].Split("private string? CompanySummaryMode")[0];
+        Assert.Contains("mode is (\"summary\" or \"totals\")", company);
+        Assert.Contains("CurrentAcceptedCellTab is {CompanySummaryTotals:{} proof} tab && proof.Current()", company);
         foreach (var fence in new[] { "ReferenceEquals(burst, _scopedCellBurst)", "ReferenceEquals(burst.Document, _estimate)",
             "ReferenceEquals(burst.Cursor, _scopedCursor)", "burst.Nonce == _scopedReadNonce", "burst.Connection == _sqlConnectionString",
             "_scopedStageReadbacks.Count == 0", "_scopedConfirmedReadback is null", "_scopedUnresolved is null", "!_serverConflict",

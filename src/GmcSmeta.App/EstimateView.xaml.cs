@@ -762,6 +762,7 @@ public partial class EstimateView : UserControl
         internal MaterialAggregate? MaterialsPrepared;
         internal Func<bool>? MaterialsOriginReturn;
         internal Func<bool>? SummaryOriginReturn;
+        internal CompanySummaryTotalsPreview? CompanySummaryTotals;
         internal Action? RestoreSummaryAggregate;
         internal PreparedSummaryProjection? SummaryPrepared;
         internal WarmCostReturn? ReverseCost;
@@ -795,7 +796,8 @@ public partial class EstimateView : UserControl
 
     private void CaptureAcceptedCellTab(ScopedCellBurst burst,WarmEstimateNumber? opposing=null)
     {
-        if(burst.LinkedPriceSeries is not null || burst.FinancialRootBasis is not null)return; // full stage-money evidence remains local to this owner
+        if(burst.LinkedPriceSeries is not null || burst.FinancialRootBasis is not null &&
+            !CompanySummaryDisplayCandidate(burst))return; // other graph/stage owners remain local
         var grid = _visibleEstimateMode switch
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
         if (grid is null) return;
@@ -807,7 +809,7 @@ public partial class EstimateView : UserControl
                 ReverseCost=returning };
     }
 
-    private AcceptedCellTab? NavigableCellTab => _acceptedCellTab is { Burst: var burst } tab && burst.LinkedPriceSeries is null && burst.FinancialRootBasis is null &&
+    private AcceptedCellTab? CurrentAcceptedCellTab => _acceptedCellTab is { Burst: var burst } tab &&
         (ReferenceEquals(burst, _scopedCellBurst) || _scopedCellBurst is null && tab.StandaloneCurrent?.Invoke() == true) &&
         ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
@@ -816,6 +818,13 @@ public partial class EstimateView : UserControl
         !_estimateReadbackPublicationPending && !_serverConflict && _saveError is null && _scopedQueue is { Blocked: false } &&
         _costTabSavingMode is null && (burst.Running || _saveAwaitingReadback) && _scopedWritePending == burst.Running &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0) ? tab : null;
+
+    // Keep writer/admission callers on the original ordinary lane. A company
+    // graph can lend only its completed Summary money display to warm Totals.
+    private AcceptedCellTab? NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}} tab ? tab : null;
+    private AcceptedCellTab? CompanySummaryDisplayFor(string? mode) => mode is ("summary" or "totals") &&
+        _visibleEstimateMode is ("summary" or "totals") && CurrentAcceptedCellTab is {CompanySummaryTotals:{} proof} tab && proof.Current() ? tab : null;
+    private string? CompanySummaryMode(RadioButton target)=>!_isKp?null:target==SummaryModeTab?"summary":target==TotalsModeTab?"totals":null;
 
     // Release retained overlays only at a real publication or failure, never on a sibling click.
     private void RetireAcceptedCellTab()
@@ -889,11 +898,13 @@ public partial class EstimateView : UserControl
             if (mode == "estimate" && !DiscardHeaderTabDraft(Owner) ||
                 mode == "acts" && actEditor is not null && !actEditor.DiscardActChargeTabDraft(Owner)) return source;
             // WPF can retain a harmless idle row after a successfully submitted cell.
-            if (grid is not null && GridEditInteraction.HasPendingEdit(grid) && NavigableCellTab is { } accepted)
+            if (grid is not null && GridEditInteraction.HasPendingEdit(grid) && (NavigableCellTab ?? CompanySummaryDisplayFor(CompanySummaryMode(target))) is { } accepted)
             {
-                bool SameAcceptedRow() => Owner() && ReferenceEquals(accepted, NavigableCellTab) && ReferenceEquals(grid, accepted.Grid) &&
+                bool SameAcceptedRow() => Owner() && ReferenceEquals(accepted, NavigableCellTab ?? CompanySummaryDisplayFor(CompanySummaryMode(target))) && ReferenceEquals(grid, accepted.Grid) &&
                     ReferenceEquals(grid.ItemsSource, accepted.Rows) && grid.Items is System.ComponentModel.IEditableCollectionView items &&
-                    (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem, accepted.Row));
+                    (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem, accepted.Row) || accepted.CompanySummaryTotals is not null &&
+                        items.CurrentEditItem is SummaryRow row && accepted.Burst.CompanyRows?.Contains(row.PositionId)==true &&
+                        _summaryMoneyDrafts.Values.Any(d=>ReferenceEquals(d.PriceOwner,row)));
                 if (!SameAcceptedRow() || !GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)) return source;
             }
             else if(grid is not null && GridEditInteraction.HasPendingEdit(grid) &&
@@ -918,8 +929,8 @@ public partial class EstimateView : UserControl
 
     private bool HasPendingTabWrite(RadioButton target) =>
         HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null &&
-            !CanNavigateFinancialRootPassive(PassiveFinancialMode(target))) ||
-        _visibleEstimateMode == "acts" && target != ContractActsTab && ContractActsControl?.HasDetachedActTabWrite == true ||
+            CompanySummaryDisplayFor(CompanySummaryMode(target)) is null && !CanNavigateFinancialRootPassive(PassiveFinancialMode(target))) ||
+        CompanyTotalsSummaryBlocked(CompanySummaryMode(target)) || _visibleEstimateMode == "acts" && target != ContractActsTab && ContractActsControl?.HasDetachedActTabWrite == true ||
         _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group,
             target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" :
             target == TotalsModeTab ? "totals" : "") || _summarySupplierReadPending &&
@@ -1024,7 +1035,7 @@ public partial class EstimateView : UserControl
         bool passive=mode!=_visibleEstimateMode && CanNavigateFinancialRootPassive(mode);
         if(mode!=_visibleEstimateMode && !passive && _financialRootPassive is not null && !HasScopedCloseBarrier)
             ClearFinancialRootPassive();
-        var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
+        var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab ?? CompanySummaryDisplayFor(mode) : null;
         var arrivingFromCost=mode=="estimate" && accepted?.Mode==_visibleEstimateMode && _visibleEstimateMode is ("materials" or "summary");
         if (mode != _visibleEstimateMode)
         {

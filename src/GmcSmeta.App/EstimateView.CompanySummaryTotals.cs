@@ -1,0 +1,101 @@
+using System.Windows.Controls;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private sealed record CompanySummaryTotalsPreview(SqlServerCostTotals.OwnedTotals Read,CostTotalsData Paint,Func<bool> Current);
+
+    private bool CompanySummaryDisplayCandidate(ScopedCellBurst burst) => _visibleEstimateMode=="summary" &&
+        _doc.CompanyId is >0 && _financialRootPassive is null && OrdinaryEstimateMoneyOwner &&
+        burst is {FinancialRootBasis:not null,CostTabOwner:not null,LinkedPriceSeries:null,Arrival:null,AddressedPurchaseLane:false,MixedArticleRead:null} &&
+        !HasFinancialRootNotes(burst);
+
+    // The opposite company source is an already admitted direct PNR/transport
+    // FIFO. Do not expose a stale/cold Summary as if that loan were complete.
+    private bool CompanyTotalsSummaryBlocked(string? mode) => mode=="summary" && _visibleEstimateMode=="totals" &&
+        CurrentAcceptedCellTab is {Mode:"totals",Burst:{TotalsBasis:{Original:{LegalOwner:not null}} read} burst} &&
+        (!read.HasOwnHeaderBasis(burst.Nonce) || !ReferenceEquals(read,_totalsPublishedRead) ||
+            !ReferenceEquals(read.Original,_scopedTotalsGridOriginal) || _costSummaryData is not {} data ||
+            !ReferenceEquals(data,read.HeaderBasis?.Summary) && !ReferenceEquals(data,read.Opening?.Data) ||
+            !SummaryDisplayOwnerCurrent || _summaryReadOnlyShape || _summaryDeferredRows is not null ||
+            _summaryMoneyDrafts.Count!=0 || _summarySalePreviewOwner is not null || HasGridEdit(SummaryGrid) ||
+            _summaryPublishedAmounts is not {} sums || !ReferenceEquals(sums.Data,data) ||
+            !ReferenceEquals(_scopedSummaryOwner,burst.Cursor) || _scopedSummaryCursor?.Version!=burst.Cursor.Version ||
+            _summaryFeedObserved?.Version!=burst.Cursor.Version || !_summaryFeedObserved.IsCompletedContinuationOf(burst.Cursor));
+
+    // Called only after the actual source frame has been painted by the
+    // existing Summary calculator (including its immediate purchase delta).
+    // The target loans labels only, not a financial graph or a writer visit.
+    private async void CaptureCompanySummaryTotals(SummaryProjection baseline,CostSummaryAmounts amounts,int noCost,ContractTotals contract)
+    {
+        if(CurrentAcceptedCellTab is not {Mode:"summary",CompanySummaryTotals:null} tab || !CompanySummaryDisplayCandidate(tab.Burst) ||
+            !ReferenceEquals(tab.Grid,SummaryGrid) || !ReferenceEquals(tab.Rows,SummaryGrid.ItemsSource) ||
+            tab.Burst is not {FinancialRootBasis:{} basis,FinancialReservations:{} reservations,CompanyRows:{} roots} burst ||
+            burst.Accepted.Count!=reservations.Count || FinancialRootLiteralContractInputs(burst) is not {} folded ||
+            _totalsPublishedRead is not {Original:{} target,HeaderBasis:{} financial,HistoryLost:false} read ||
+            !SqlTotalsArticleCommand.CompanyClientReadback(target) || !read.HasOwnHeaderBasis(burst.Nonce) ||
+            TotalsGrid is not {ItemsSource:{} totalsRows} totals || _costSummaryData is not {} data ||
+            !ReferenceEquals(data,baseline.AmountSnapshot.Data) || !ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) ||
+            !baseline.AmountSnapshot.Exact || baseline.Filtered || _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            target.LegalOwner!=basis.Original.Identity || read.Document!=burst.Document.Totals ||
+            amounts.DocumentMaterialSell!=contract.Materials || amounts.DocumentWorkSell!=contract.Smr ||
+            _summaryMoneyDrafts.Count!=burst.Accepted.Count)return;
+        var generation=_summaryDraftGeneration;var filter=_summaryTransportFilterVersion;var options=CaptureSummaryProjectionOptions();
+        var session=_scopedSession;var sourceCursor=_scopedSummaryCursor;var sourceSeen=_summaryFeedObserved;
+        var targetSeen=_totalsFeedObserved;var kinds=_scopedFeedKinds;var supplier=_scopedSummarySuppliers;var plans=_scopedSummaryPlans;
+        var sourceNumbers=_scopedSummaryNumbers;var preparation=burst.Preparation;
+        var tickets=burst.Accepted.ToArray();var heldReservations=reservations.ToArray();
+        var drafts=tickets.Select(a=>_summaryMoneyDrafts.GetValueOrDefault(a.Command.Intent.OperationId)).ToArray();
+        if(drafts.Any(d=>d is not {Complete:true,RootReservation:not null,PriceOwner:not null}) ||
+            drafts.Where(d=>d is not null).Select(d=>d!.RootReservation).SequenceEqual(heldReservations)==false)return;
+        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Stable()=>ReferenceEquals(tab,CurrentAcceptedCellTab) && ReferenceEquals(burst.Preparation,preparation) && preparation.IsCompletedSuccessfully &&
+            OrdinaryEstimateMoneyOwner && _publishedEstimateRevision==_serverRevision && session==_scopedSession && FinancialRootBasisCurrent(basis,"summary") &&
+            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) && ReferenceEquals(burst.Cursor,_scopedSummaryOwner) &&
+            ReferenceEquals(sourceCursor,_scopedSummaryCursor) && ReferenceEquals(sourceCursor,_summaryFeedBasis) && Same(sourceCursor) &&
+            ReferenceEquals(sourceSeen,_summaryFeedObserved) && Same(sourceSeen) && Same(_scopedFeedCursor??burst.Cursor) &&
+            ReferenceEquals(kinds,_scopedFeedKinds) && kinds is not null && read.EnabledKinds.SetEquals(kinds) &&
+            ReferenceEquals(supplier,_scopedSummarySuppliers) && ReferenceEquals(plans,_scopedSummaryPlans) && ReferenceEquals(sourceNumbers,_scopedSummaryNumbers) &&
+            generation==_summaryDraftGeneration && filter==_summaryTransportFilterVersion && SummaryOptionsStillCurrent(options) &&
+            SummaryDisplayOwnerCurrent && !_summaryReadOnlyShape && _summaryDeferredRows is null && !_summarySupplierDialogOpen &&
+            !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && ReferenceEquals(tab.Grid,SummaryGrid) &&
+            ReferenceEquals(tab.Rows,SummaryGrid.ItemsSource) && ReferenceEquals(data,_costSummaryData) &&
+            ReferenceEquals(baseline,_summaryAggregateBaseline) && ReferenceEquals(baseline.AmountSnapshot,_summaryPublishedAmounts) &&
+            burst.Accepted.SequenceEqual(tickets,ReferenceEqualityComparer.Instance) && reservations.SequenceEqual(heldReservations,ReferenceEqualityComparer.Instance) &&
+            roots.SetEquals(tickets.Select(a=>a.Id)) && _summaryMoneyDrafts.Count==drafts.Length && tickets.Select((a,i)=>PendingOrConfirmedPrice(a) &&
+                ReferenceEquals(drafts[i],_summaryMoneyDrafts.GetValueOrDefault(a.Command.Intent.OperationId)) &&
+                ReferenceEquals(drafts[i]!.Inputs,a.Command.Intent.Changes)).All(x=>x) &&
+            roots.All(id=>burst.LastFinancialReservation?.GetValueOrDefault(id) is {} latest &&
+                drafts.LastOrDefault(d=>d!.RootReservation!.Position==id)?.PriceOwner is {} row &&
+                GridSelectionScope.IsCurrentRow(SummaryGrid,row) && SummaryFinancialRootPaintCurrent(row,latest)) &&
+            SummaryTileSellValue.Text==Money.Format(amounts.DocumentSell) && SummaryTileCostValue.Text==Money.Format(amounts.TotalCost) &&
+            ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(target,_scopedTotalsGridOriginal) &&
+            ReferenceEquals(read.Cursor,_totalsPublishedCursor) && Same(read.Cursor) &&
+            ReferenceEquals(targetSeen,_totalsFeedObserved) && Same(targetSeen) && ReferenceEquals(burst.Cursor,_totalsFeedOwner) &&
+            ReferenceEquals(read.Totals,_costTotalsData) && ReferenceEquals(totals,TotalsGrid) && ReferenceEquals(totalsRows,totals.ItemsSource) &&
+            _totalsRevision==_serverRevision && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
+            _totalsPendingDisplay is null && !HasGridEdit(totals);
+        try
+        {
+            // Prepare invokes the actual paint callback before its own task
+            // returns. No SQL ACK is awaited; the original FIFO is unchanged.
+            await preparation;
+            if(!Stable() || _visibleEstimateMode!="summary" || tab.CompanySummaryTotals is not null)return;
+            using var timing=StartupTrace.Measure("company_summary_totals_display_proof");
+            var paint=await Task.Run(()=>financial.MatchesCompanySummaryRootMoney(basis.Original,baseline.AmountSnapshot,folded,contract,default)
+                ? SqlServerCostTotals.ApplyFinancialAmounts(read.Totals,amounts,contract,noCost):null);
+            if(paint is null || !Stable() || _visibleEstimateMode!="summary" || tab.BeginOwnMove is not null)return;
+            var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
+                page=>page switch {"estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,"summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible},()=>_totalsFeedVisit);
+            bool Owns()=>visits.Current && Stable();
+            tab.BeginOwnMove=(from,to)=>from is ("summary" or "totals") && to is ("summary" or "totals")
+                ? visits.Begin(from,to,Stable):null;
+            tab.CompanySummaryTotals=new(read,paint,Owns);
+        }
+        catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);} // incomplete proof leaves the protected original route
+    }
+}

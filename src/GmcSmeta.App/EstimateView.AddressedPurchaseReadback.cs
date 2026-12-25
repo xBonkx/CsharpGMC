@@ -78,8 +78,9 @@ public partial class EstimateView
         SqlWriteFeedCursor cursor,CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis? prior,
         Guid session,CancellationToken token,bool history=false,bool allowSummaryAreaPurchase=false)
     {
-        if (!sparse.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedPurchase:true}) ||
-            prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
+        bool noteOnly=SqlFinancialGraphCommand.IsSingleAddressedNoteReadback(sparse.Writes);
+        if ((!sparse.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedPurchase:true}) && !noteOnly) ||
+            noteOnly && !sparse.Document.MoneyFromStages || prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
             !cursor.IsCompletedContinuationOf(floor) || prior.Original.FixtureNonce!=nonce ||
             prior.Original.Identity.ContractId!=contract || identity is not {EstimateCells:true} ||
             identity.Nonce!=nonce || identity.Owner!=prior.Original.Identity ||

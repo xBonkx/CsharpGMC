@@ -126,18 +126,6 @@
 
 ## КС, договоры и справочники
 
-### 06 · Удаление доппозиций
-
-[A1429](S1_ACCEPT_A1000.md#s01-accept-a1429): private unsigned MAIN, positive manual total, sum-SMR/zero-discount, exact @ graph and explicit/automatic distribution; other modes/discounts/linked acts remain in 06.3/4.
-
-[В приёмке](S1_ACCEPTANCE.md#steps-2412-05)
-
-- [ ] 06.3 Проверить ручные итоги остальных строк при связанном @-графе и распределении: private native linked draft legal payable case all SMR modes ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471); explicit shared/procurement-retained exact financial deletion now ready [A1489](S1_ACCEPT_A1000.md#s01-accept-a1489), remaining stale zero-input @cascade needs full changed surviving formula lines and allocated financial postimage; независимые точные формулы выбранной и остальных приватных строк готовы [№A1316](S1_ACCEPT_A1000.md#s01-accept-a1316)
-- [ ] 06.4 Сверить распределённые начисления: private extra delete distribution with/without manual total, all supported SMR modes, discount and legal peer proof ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471). Shared/procurement-retained exact explicit deletion ready [A1489](S1_ACCEPT_A1000.md#s01-accept-a1489); stale zero-input @cascade with changed surviving allocation remains as 06.3.
-
-**Условия и подтверждения**
-
-- [ ] **№06.** Довести удаление доппозиции с ручным итогом вне доказанной приватной нулевой строки, распределёнными начислениями и нулевых строк с зависимостями (другие акты, закупка, @-формулы). Нужна полная сверка строк, сумм и реквизитов; не переписывать общую позицию. [№849](S1_ACCEPT_662.md#s01-accept-849). Единственная оплачиваемая приватная доппозиция при ненулевом ручном итоге и доказанном обычном основании готова; остаются несколько допстрок/перенумерация, общий или формульный граф, разбивка, связанные/подписанные документы. [№881](S1_ACCEPT_662.md#s01-accept-881). Выбор одной из нескольких приватных оплачиваемых допстрок одного плоского раздела с точной перенумерацией готов; остальные графы и разбивка открыты. [№973](S1_ACCEPT_662.md#s01-accept-973). Чистые приватные оплачиваемые группы в нескольких плоских разделах до native 10000 готовы, нет порога 256; общий/вложенный/связанный/распределённый граф остаётся. [№979](S1_ACCEPT_662.md#s01-accept-979). Смешанные нулевые и оплачиваемые приватные допстроки нескольких плоских разделов при ненулевом ручном итоге готовы; сохранились формулы/общие/подписанные/распределённые цели и последний одиночный акт без свидетеля. [№985](S1_ACCEPT_662.md#s01-accept-985). Единственная последняя native +0 приватная строка при положительном ручном итоге и нулевых материалах готова с exact empty membership после записи; остальные связанные/общие/распределённые/подписанные графы открыты. [№987](S1_ACCEPT_662.md#s01-accept-987). Delete физически удаляет act_lines.id и positions.id; собственный inverse не восстановит identity, старая квитанция только existence. Add с новыми ID не Undo; без typed durable preimage не открывать. Штатное удаление собственной доппозиции с положительным объемом и точной ценой +0 при подтверждённой оплачиваемой основе/полном приватном плоском пакете с ручным итогом готово; legacy не предусматривал Undo, подтверждение необратимости сохраняется [№A1139](S1_ACCEPT_A1000.md#s01-accept-a1139). Последняя одиночная, связанные, распределённые/подписанные и shared остаются. Последняя единственная private доппозиция с положительным qty и exact +0 ценой в неподписанной КС с ручным итогом и нулём материалов допускается через whole-act witness, подтверждение необратимости сохранено [№A1144](S1_ACCEPT_A1000.md#s01-accept-a1144). Nested/shared/allocation/formula остаются. В неподписанной КС с ручным итогом допустимо удаление одной/нескольких полностью private доппозиций одного прямого подраздела при сохраняющейся строке в подразделе, full native two-level tree/financial proof [№A1149](S1_ACCEPT_A1000.md#s01-accept-a1149). Остаток междочерние и более глубокие, последняя child-строка, shared/formula/allocations. Одиночное удаление private extra доступно среди нескольких прямых подразделов, если выбранный подраздел сохраняет другой native extra/ordinary root, full native tree proof [№A1155](S1_ACCEPT_A1000.md#s01-accept-a1155). Последняя private child-строка с исчезающим пустым заголовком и единственная zero-material строка при manual total готовы [№A1161](S1_ACCEPT_A1000.md#s01-accept-a1161). Mixed root+direct child private extra single-delete готов [№A1167](S1_ACCEPT_A1000.md#s01-accept-a1167). Root-only с unrelated child и полный parent-before-child deeper tree ready [№A1173](S1_ACCEPT_A1000.md#s01-accept-a1173). Last paid private extra с manual total и точным native VAT-top/KS3 proof готов [№A1179](S1_ACCEPT_A1000.md#s01-accept-a1179). Tiny positive native price с round-zero/cent boundary готова [№A1185](S1_ACCEPT_A1000.md#s01-accept-a1185). Защита invalid/out-of-order tree завершена A1340; formula/shared/allocations/linked delete remain blocked. [№A1310](S1_ACCEPT_A1000.md#s01-accept-a1310). [№A1316](S1_ACCEPT_A1000.md#s01-accept-a1316). [№A1340](S1_ACCEPT_A1000.md#s01-accept-a1340). [№A1351](S1_ACCEPT_A1000.md#s01-accept-a1351).
 ### 07 · Архив и копирование КП
 
 07.2 передан [A1435](S1_ACCEPT_A1000.md#s01-accept-a1435): owned full active-stage family, indexed nesting/signed checks before/after archive/restore; already active markers unchanged. 07.4 multi-root trash still lacks typed deletion envelope.
@@ -201,7 +189,7 @@
 - [ ] 10.6.2 Обновить зависимые видимые суммы до завершения записи: exact same source cold/warm loan + reproject filters/sort [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476); complex linked, warm cohort-altering filters, mixed discount/fact and unsupported inverse remain.
 10.6.3 передан [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476): authoritative SetDocument retires pending display loan, exact new owner/cursor and semantic viewport; same prior frame reproject only display options, not changed source.
 - [ ] 10.7.1 Материалы purchase_price A→КП независимая клиентская цена/СМР B и обратный combined owner с exact plan token witness; остальные точные warm ordinary series готовы [№A1360](S1_ACCEPT_A1000.md#s01-accept-a1360)
-- [ ] 10.7.2 Проверить возврат между Сводной и Итогами во время подтверждения: exact ordinary return [A1474](S1_ACCEPT_A1000.md#s01-accept-a1474); company FinancialRoot Summary pinned (PassiveFinancialMode excludes Totals), standalone complex groups/linked Totals lack canonical owner/graph/receipt cross-tab witness.
+- [ ] 10.7.2 Проверить возврат между Сводной и Итогами во время подтверждения: exact ordinary plus company accepted prepared numeric and direct PNR/transport warm return [A1492](S1_ACCEPT_A1000.md#s01-accept-a1492), same read-only display lease not writer admission. Remaining cold/unproved, complex standalone groups/linked/stage, unprepared active next.
 10.7.3 передан [A1483](S1_ACCEPT_A1000.md#s01-accept-a1483): actual ContractActsWorkspace radio embedded editable KS→KP→KS, advanced compatible parent cursor exact same pending owner and read floor; no rebind/replay. Detached linked view intentionally read-only, defensive unexpected write still pinned. WPF live separately.
 - [ ] 10.7.4 Проверить следующий независимый ввод при остальных переходах между вкладками, включая text/identity outside same native owner
 
@@ -212,7 +200,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-10)
 
-- [ ] 11.5 Создавать закупку при наличии факта или незаписанных правок
+- [ ] 11.5 Создавать закупку при наличии факта или незаписанных правок: exact actual existing fact/NULL/ID protected in mixed create, only missing rows inserted [A1496](S1_ACCEPT_A1000.md#s01-accept-a1496); independent known first→first pending ready, arbitrary pending still defer until exact fresh publication (no replay).
 - [ ] 11.6 Сохранять активное редактирование сложных групп; stale complex group commit keeps exact user text via recovery ledger [A1466](S1_ACCEPT_A1000.md#s01-accept-a1466). Full group name typed writer/membership and concurrent receipt still absent; ordinary singleton only.
 - [ ] 11.7 Проверить связанные акты, этапы, м² и границы выделения
 
@@ -304,10 +292,10 @@
 - [ ] 16.1.3.2 Передать точные исходные числа и правило в расчёт Материалов: same shared raw pair and actual preview/receipt source guard [A1487](S1_ACCEPT_A1000.md#s01-accept-a1487); active native row policy across all modes remains.
 - [ ] 16.1.3.3 Сохранить точные числа и правило в расчёте Сводной до/после подтверждения: shared exact same raw pair native mapper and readback reuse [A1487](S1_ACCEPT_A1000.md#s01-accept-a1487); active native row policy before/after/Undo remains.
 - [ ] 16.1.5.1 Сверить общую фактическую сумму строки 1 × 2,675 при false/absent во всех трёх вкладках и Итогах, включая границы 2,67499951/2,67500049; исходные native числа различаются in all three actual readers/preview [A1487](S1_ACCEPT_A1000.md#s01-accept-a1487); native row 2.67 and contract sum 2.68 must stay distinct, full coherent active row policy/first-frame evidence remains
-- [ ] 16.1.6.1 Проверить неизменность сумм подписанных документов
-- [ ] 16.1.6.2 Сверить сложные строки без пересчёта истории
-- [ ] 16.1.6.3 Сверить округление скидок без изменения прежних сумм
-- [ ] 16.1.6.4 Сверить НДС без изменения прежних сумм
+16.1.6.1 передан [A1493](S1_ACCEPT_A1000.md#s01-accept-a1493): actual current native signed act/line values preserved on admitted sale/work and own inverse; existing signed header/tag guards.
+16.1.6.2 передан [A1493](S1_ACCEPT_A1000.md#s01-accept-a1493): current locked KP complex m²/component/formula/excluded/nested/correction and existing linked-stage fixed peer policy before/after; no history recalc or new row policy.
+16.1.6.3 передан [A1493](S1_ACCEPT_A1000.md#s01-accept-a1493): fixed current golden discount/contract and exact native receipt reversal, signed rows_exact/manual and old calculation unchanged.
+16.1.6.4 передан [A1493](S1_ACCEPT_A1000.md#s01-accept-a1493): fixed current VAT top/included across all four SMR modes and true/false/absent row rule, signed native guards.
 
 **Условия и подтверждения**
 
@@ -325,8 +313,8 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-15-3)
 
-- [ ] 16.3.2 Показывать групповую СМР после допуска записи
-- [ ] 16.3.3.1 Показать зависимые суммы после допуска записи вне общей очереди
+16.3.2 передан [A1494](S1_ACCEPT_A1000.md#s01-accept-a1494): actual admitted group rate in KP viewport and Summary same shared native frame after admission; canonical standalone footer only with exact accepted image, ordinary scalar unaffected.
+- [ ] 16.3.3.1 Показать зависимые суммы после допуска записи вне общей очереди: standalone KP group exact canonical footer ready [A1494](S1_ACCEPT_A1000.md#s01-accept-a1494); nonordinary linked/stage/KS and other standalone articles missing exact image.
 16.3.3.2 передан [A1488](S1_ACCEPT_A1000.md#s01-accept-a1488): own rejected/unknown group row/tile/aggregate optimistic forecast withdrawn before journal/drain; exact old authoritative values and recovery ledger.
 - [ ] 16.3.4 На новой вкладке показывать результат после сверки версии
 
@@ -341,7 +329,7 @@
 16.4.3.1 передан [A1485](S1_ACCEPT_A1000.md#s01-accept-a1485): same exact first native Snapshot fixture slot and empty insertion original; nonempty −1 SELECT, empty −5 SELECT/−1 command, independent structural owner/state/financial headers and all write/terminal checks retained.
 - [ ] 16.4.3.2 Сверять смешанные пакеты по подтверждённым изменениям; ordinary company qty 1–128 с общим native row и пакетной квитанцией (384→2 commands receipt review) готова [№A1319](S1_ACCEPT_A1000.md#s01-accept-a1319)
 - [ ] 16.4.4.1 Сверить изменения в системном КП: exact native unchanged entire system-mode standalone literal qty/price/note via existing terms + system set, avoids full position/act scan [A1491](S1_ACCEPT_A1000.md#s01-accept-a1491); direct system transfer/SMR and company/linked graphs remain.
-- [ ] 16.4.4.2 Сверить изменения в связанном КП
+- [ ] 16.4.4.2 Сверить изменения в связанном КП: single exact native linked note own forward/inverse shares addressed purchase readback and native complete terms, no full graph [A1497](S1_ACCEPT_A1000.md#s01-accept-a1497); changed linked stage/act/copy financial graph and other shapes remain.
 16.4.5.1 передан [A1452](S1_ACCEPT_A1000.md#s01-accept-a1452): exact same-owner, same-terms, own-only ordinary markup reuses graph for ACK and history preparation; linked/acts/changed journal safe full fallback.
 
 **Условия и подтверждения**

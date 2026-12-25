@@ -571,20 +571,49 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token, summaryLeaves);
     }
 
+    internal readonly record struct SummaryFactWitness(long PositionId,long ProcurementId,double? Value);
+
     internal static void RequireSummaryLeafSelection(SqlConnection connection, SqlTransaction transaction,
-        IReadOnlyList<long> positions, CancellationToken token, bool requireLeaves = true)
+        IReadOnlyList<long> positions, CancellationToken token, bool requireLeaves = true,
+        IReadOnlyList<SummaryFactWitness>? exactFacts=null)
     {
+        if(exactFacts is not null && (exactFacts.Count!=positions.Count ||
+            !exactFacts.Select(f=>f.PositionId).Order().SequenceEqual(positions.Order()) ||
+            exactFacts.Any(f=>f.ProcurementId<=0 || f.Value is double value && !double.IsFinite(value)) ||
+            exactFacts.Select(f=>f.ProcurementId).Distinct().Count()!=exactFacts.Count))
+            throw new SqlWriteDependencyException("Не подтверждены исходные строки факта по счёту.");
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
-        BindSummaryLeafProbe(command, positions, requireLeaves);
+        BindSummaryLeafProbe(command, positions, requireLeaves,readExactFacts:exactFacts is not null);
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var reader = SqlReadCancellation.ExecuteReader(command, token);
+        if(exactFacts is not null)
+        {
+            RequireSummaryLeafFactRows(reader,exactFacts,token);
+            return;
+        }
         if (reader.Read())
             throw new SqlWriteDependencyException(requireLeaves
                 ? "Назначение отменено. У позиции есть комплектующие, связанный этап или фактическая цена."
                 : "Назначение отменено. У позиции есть связанный этап или фактическая цена.");
     }
 
-    internal static void BindSummaryLeafProbe(SqlCommand command, IReadOnlyList<long> positions, bool requireLeaves = true)
+    internal static void RequireSummaryLeafFactRows(System.Data.Common.DbDataReader reader,
+        IReadOnlyList<SummaryFactWitness> exactFacts,CancellationToken token)
+    {
+        if(reader.FieldCount!=4) throw new InvalidDataException("Нет точного исходного состава фактических закупок.");
+        foreach(var fact in exactFacts.OrderBy(f=>f.PositionId))
+        {
+            token.ThrowIfCancellationRequested();
+            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=fact.PositionId || reader.IsDBNull(1) ||
+                SqlInteger.ReadInt64(reader,1)!=fact.ProcurementId ||
+                !SqlWriteValue.From(fact.Value).MatchesNative(reader.IsDBNull(2)?null:reader.GetDouble(2)) || SqlFlag.Read(reader,3))
+                throw new SqlWriteDependencyException("Закупка, факт по счёту или связи позиции изменились.");
+        }
+        if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Закупка позиции неоднозначна.");
+    }
+
+    internal static void BindSummaryLeafProbe(SqlCommand command, IReadOnlyList<long> positions, bool requireLeaves = true,
+        bool readExactFacts=false)
     {
         if (positions.Count is < 1 or > MaxOwnedPositions ||
             positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
@@ -597,11 +626,20 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             EXISTS (SELECT 1 FROM dbo.positions AS child{hint}
                 WHERE child.parent_id=selected.n.value('(@id)[1]','bigint')) OR
             """ : "";
-        command.CommandText = $"""
+        var links=$"""
+            {children} EXISTS (SELECT 1 FROM dbo.positions AS linked{hint}
+                WHERE linked.stage_src=selected.n.value('(@id)[1]','bigint'))
+            """;
+        command.CommandText = readExactFacts ? $"""
+            SELECT selected.n.value('(@id)[1]','bigint') AS position_id,pr.id,pr.cost_price,
+                CONVERT(bit,CASE WHEN {links} THEN 1 ELSE 0 END)
+            FROM @positions.nodes('/ids/i') AS selected(n)
+            LEFT JOIN dbo.procurement AS pr{hint} ON pr.position_id=selected.n.value('(@id)[1]','bigint')
+            ORDER BY position_id,pr.id;
+            """ : $"""
             SELECT TOP (1) 1
             FROM @positions.nodes('/ids/i') AS selected(n)
-            WHERE {children} EXISTS (SELECT 1 FROM dbo.positions AS linked{hint}
-                WHERE linked.stage_src=selected.n.value('(@id)[1]','bigint'))
+            WHERE {links}
                OR EXISTS (SELECT 1 FROM dbo.procurement AS pr{hint}
                 WHERE pr.position_id=selected.n.value('(@id)[1]','bigint') AND pr.cost_price IS NOT NULL);
             """;

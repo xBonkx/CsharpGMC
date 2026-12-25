@@ -34,7 +34,7 @@ public sealed class ScopedSummarySupplierSelectionTests
     {
         var route = AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
         Assert.Contains("targets.Count(t => t.SelectedOriginal.IsProcurementAbsent)", route);
-        Assert.Contains("FitsCreationScope(targets.Count - missing, missing)", route);
+        Assert.Contains("FitsCreationScope(targets.Count - missing, missing,hasFacts)", route);
         Assert.Contains("if ((firstAssignment || mixedAssignment) && input.Length == 0) return;", route);
         Assert.Contains("!target.SelectedOriginal.MatchesAbsence(row, cursor.ProtocolEpoch, contract, target.Id)", route);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,", route);
@@ -99,6 +99,95 @@ public sealed class ScopedSummarySupplierSelectionTests
         var different = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing,
             absent.Select(row => (row.Original, row.CatalogId is null ? 88L : (long?)null)).ToArray(), choice, "Новый", operation, owner);
         Assert.Throws<InvalidDataException>(() => undo.DecodeBatchProof(payload, new(different.Intent)));
+    }
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(17.25d)]
+    public void MixedCreationPinsExistingNativeInvoiceFactInOwnReceiptAndInverse(double fact)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid(); var owner = Guid.NewGuid();
+        var rows = new[] { Original(epoch, 2, null, "shop"), Original(epoch, 3, 13, "buy") };
+        var absent = new SqlMaterialSupplierAbsence(1, 4, epoch, 11, 9, null, "Фланец", "шт",
+            false, null, null) { OrdinaryRootForm = "kp" };
+        var facts = new SqlProcurementFieldCommand.SummaryFactWitness[]
+        {
+            new(2, rows[0].ProcurementId, fact), new(3, rows[1].ProcurementId, null)
+        };
+        SqlMaterialSupplierCreateCommand Make(SqlProcurementFieldCommand.SummaryFactWitness[] witness) =>
+            SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, rows, [(absent, 77L)],
+                new(55, "Новый", epoch), "Новый", Guid.NewGuid(), owner, exactFacts: witness);
+        var command = Make(facts.Reverse().ToArray());
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Equal(3, command.Intent.Changes.Count);
+        Assert.All(command.Intent.Changes, change => Assert.Contains(change.Target.Field,
+            new[] { "material_supplier_reassignment", "material_supplier_creation" }));
+        foreach (var witness in facts)
+        {
+            var target = new SqlWriteTarget(SqlWriteEntity.Procurement, witness.ProcurementId, "cost_price");
+            Assert.Contains(command.Intent.Expectations, x => x.Target == target && x.Expected.MatchesNative(witness.Value));
+            Assert.Contains(SqlPlainPositionRead.FieldScope(target, SqlWriteLockMode.Shared), prepared.DomainScope.Requests);
+        }
+        var proof = new SqlMaterialSupplierCreateCommand.CreatedProof(101, new DateTime(123456), "operator", new(55, "Новый"));
+        var payload = command.EncodeBatchProof([proof]);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(x =>
+            new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))) { GeneratedIdentity = payload };
+        var undo = command.CreateInverse(owner, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        _ = SqlWriteExecutor.Prepare(undo.Intent, undo);
+        Assert.Equal(command.Intent.Expectations.Where(x => x.Target.Field == "cost_price"),
+            undo.Intent.Expectations.Where(x => x.Target.Field == "cost_price"));
+        Assert.Equal(proof, Assert.Single(undo.DecodeBatchProof(payload, new(command.Intent))));
+        var deleted = Assert.Single(undo.Intent.Changes.Where(x => x.Target.Field == "material_supplier_creation"));
+        Assert.Equal(absent.PositionId, deleted.Target.Id);
+        Assert.Null(deleted.Desired.Value);
+        Assert.Throws<SqlWriteDependencyException>(() => Make([facts[0]]));
+        Assert.Throws<SqlWriteDependencyException>(() => Make([facts[0] with { ProcurementId = 99 }, facts[1]]));
+        Assert.Throws<SqlWriteDependencyException>(() => Make([facts[0] with { PositionId = 4 }, facts[1]]));
+        Assert.Throws<SqlWriteDependencyException>(() => Make([facts[0] with { Value = null }, facts[1]]));
+        Assert.Throws<SqlWriteDependencyException>(() => Make([facts[0] with { Value = double.NaN }, facts[1]]));
+    }
+
+    [Fact]
+    public void ExactInvoiceFactProbeDoesNotTreatZeroAsAbsenceOrIgnoreNativeLinks()
+    {
+        var facts = new SqlProcurementFieldCommand.SummaryFactWitness[] { new(2, 22, 0d), new(3, 23, null) };
+        using var data = new DataTable();
+        data.Columns.Add("position", typeof(long)); data.Columns.Add("procurement", typeof(long));
+        data.Columns.Add("fact", typeof(double)); data.Columns.Add("blocked", typeof(bool));
+        data.Rows.Add(2L, 22L, 0d, false); data.Rows.Add(3L, 23L, DBNull.Value, false);
+        void Verify()
+        {
+            using var reader = data.CreateDataReader();
+            SqlProcurementFieldCommand.RequireSummaryLeafFactRows(reader, facts, default);
+        }
+        Verify();
+        foreach (var wrong in new object[] { DBNull.Value, double.Epsilon })
+        {
+            data.Rows[0][2] = wrong;
+            Assert.Throws<SqlWriteDependencyException>(Verify);
+        }
+        data.Rows[0][2] = 0d; data.Rows[1][1] = 99L;
+        Assert.Throws<SqlWriteDependencyException>(Verify);
+        data.Rows[1][1] = 23L; data.Rows[1][3] = true;
+        Assert.Throws<SqlWriteDependencyException>(Verify);
+        data.Rows[1][3] = false; data.Rows.Add(3L, 23L, DBNull.Value, false);
+        Assert.Throws<SqlWriteDependencyException>(Verify);
+        data.Rows.RemoveAt(2); data.Rows.RemoveAt(1);
+        Assert.Throws<SqlWriteDependencyException>(Verify);
+        using var command = new SqlCommand();
+        SqlProcurementFieldCommand.BindSummaryLeafProbe(command, [2, 3], readExactFacts: true);
+        Assert.Contains("pr.id,pr.cost_price", command.CommandText);
+        Assert.Contains("child.parent_id", command.CommandText);
+        Assert.Contains("linked.stage_src", command.CommandText);
+        Assert.Contains("LEFT JOIN dbo.procurement AS pr WITH (HOLDLOCK)", command.CommandText);
+        var ui = AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("exactFacts:exactFacts", ui);
+        Assert.Contains("create.RequireMixedSummaryFactSnapshot(conn,tx,token)", ui);
+        var core = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.SummaryMixed.cs");
+        Assert.Contains("RequireSummaryLeaf(conn, tx, default)", core);
+        Assert.Contains("RequireSummaryLeaf(conn, tx, token)", core);
+        Assert.Contains("untouched.SequenceEqual(ReadReassignmentNative(conn, tx))", core);
     }
 
     [Theory]

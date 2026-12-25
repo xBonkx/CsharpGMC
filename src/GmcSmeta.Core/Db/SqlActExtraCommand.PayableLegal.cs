@@ -19,36 +19,48 @@ internal sealed partial class SqlActExtraCommand
         private SqlActChargeCommand.LinkedInitialNativeGraph NativePeers=>peers;
         private SqlServerKsContractScope.Scope Scope=>scope;
 
-        internal bool MatchesBasis(SqlServerActs.ActInfo act) => act== (Selected with
-        { SourceName="",ExplicitKs3Group=null,ExplicitKs3Date=null,Ks3OrderGroup=null,Ks3OrderIndex=null });
+        internal SqlServerActs.ActInfo Basis => Selected with
+        { SourceName="",ExplicitKs3Group=null,ExplicitKs3Date=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
+        internal bool MatchesBasis(SqlServerActs.ActInfo act) => act==Basis;
 
-        private SqlServerKsContractScope.Scope Project(KsFinancialPolicy.Amounts amounts) => scope with
+        internal static SqlServerActs.ActInfo FinancialPostimage(SqlServerActs.ActInfo act,int count,
+            KsFinancialPolicy.Amounts amounts) => act with
+        { Lines=count,Materials=amounts.Materials,Smr=amounts.Smr,Vat=amounts.Vat,Ks3Net=amounts.Ks3Net,Total=amounts.Gross };
+
+        private SqlServerKsContractScope.Scope Project(SqlServerActs.ActInfo projected) => scope with
         {
             Acts=scope.Acts.Select(a=>a.Id!=actId ? a : a with
-            { Lines=a.Lines-1,Materials=amounts.Materials,Vat=amounts.Vat,Ks3Net=amounts.Ks3Net,Total=amounts.Gross }).ToArray()
+            { Lines=projected.Lines,Materials=projected.Materials,Smr=projected.Smr,Vat=projected.Vat,
+                Ks3Net=projected.Ks3Net,Total=projected.Total }).ToArray()
         };
 
-        internal bool CanProject(SqlServerActs.ActInfo act,long removedPosition,KsFinancialPolicy.Amounts amounts)
+        internal bool CanProject(SqlServerActs.ActInfo act,long removedPosition,KsFinancialPolicy.Amounts amounts) =>
+            removedPosition>0 && CanProject(act,FinancialPostimage(act,act.Lines-1,amounts));
+
+        internal bool CanProject(SqlServerActs.ActInfo act,SqlServerActs.ActInfo projected)
         {
-            if(!MatchesBasis(act) || act.Signed || act.Lines<1 || removedPosition<=0) return false;
+            if(!MatchesBasis(act) || act.Signed || act.Lines<1 || projected.Lines<0 || projected.Id!=act.Id) return false;
             if(!scope.Acts.Any(a=>a.Signed)) return true;
             // Never mutate a partly signed KS-3 group. Prior signed groups
             // retain the established cumulative amounts/order and native acts.
             if(KsWorkspaceProjection.Build(scope.Acts).Single(g=>g.Acts.Any(a=>a.Id==actId)).Acts.Any(a=>a.Signed)) return false;
             try
             {
-                KsExplicitGroups.RequireSignedHistoryUnchanged(scope,Project(amounts));
+                KsExplicitGroups.RequireSignedHistoryUnchanged(scope,Project(projected));
                 return true;
             }
             catch(InvalidOperationException) { return false; }
         }
 
         internal bool MatchesAfter(PayableLegalProof? current,SqlServerActs.ActInfo act,KsFinancialPolicy.Amounts amounts) =>
+            MatchesAfter(current,act,FinancialPostimage(act,act.Lines-1,amounts));
+
+        internal bool MatchesAfter(PayableLegalProof? current,SqlServerActs.ActInfo act,SqlServerActs.ActInfo projected) =>
             current is not null && MatchesBasis(act) && peers==current.NativePeers &&
-            SqlServerKsContractScope.MatchesGroupWrite(Project(amounts),current.Scope);
+            SqlServerKsContractScope.MatchesGroupWrite(Project(projected),current.Scope);
     }
 
-    private static PayableLegalProof ReadPayableLegal(SqlConnection conn,SqlTransaction tx,
+    internal static PayableLegalProof ReadPayableLegal(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal header,CancellationToken token,SqlKsReadModel? readModel)
     {
         var identity=header.Identity;

@@ -9,7 +9,7 @@ public sealed class CompanyTotalsClientReadbackTests
     private delegate SqlTotalsArticleOriginal NativeCapture(SqlWriteValue[] values,SqlSectionIdentity? owner=null,bool acts=false,bool stage=false,bool locked=false,bool stageTarget=false);
     private static (OwnTotalsBothClientReadbackTests.Publication Full,string Nonce,SqlSectionIdentity Identity,NativeCapture Capture,
         EstimateDocument Parent,SqlServerCostTotals.OwnedTotals Published,CostSummaryAmounts.Snapshot Amounts,Totals.ClientBasis Client)
-        Fixture(string mode,bool vatTop,bool company)
+        Fixture(string mode,bool vatTop,bool company,bool planned=false)
     {
         var f=OwnTotalsBothClientReadbackTests.Publish(vatTop,mode,1);
         var example=f.Write(SqlTotalsArticle.PnrAmount,37m);
@@ -36,12 +36,14 @@ public sealed class CompanyTotalsClientReadbackTests
         var extras=new List<(string,decimal,decimal,string)>{("Куплено вне КП",12.005m,0m,"mat"),("Прочие работы",4.337m,0m,"works")};
         var notes=new List<string>();CostArticleProjection.Append(extras,notes,V(SqlTotalsArticle.PnrCost),before.Pnr,V(SqlTotalsArticle.TransportCost),
             before.Transport,V(SqlTotalsArticle.ConsumablesCost),V(SqlTotalsArticle.OtherCost),V(SqlTotalsArticle.ReserveCost));
-        var summary=new CostSummaryData([(5L,"П1",false)],parent.PositionsInOrder.Select(r=>new CostSummaryRow(r.Id,r.SystemId,r.Name,r.Unit,r.Qty,"",0m,
-            r.Amount,0m,0m,true,false,true,true,null,r.Price,null,null,false,null,false,false){ProcurementIdentityKnown=true}).ToArray(),extras,notes,before.Smr)
+        var summary=new CostSummaryData([(5L,"П1",false)],parent.PositionsInOrder.Select(r=>new CostSummaryRow(r.Id,r.SystemId,r.Name,r.Unit,r.Qty,"",planned?r.Qty*5m:0m,
+            r.Amount,0m,0m,!planned,false,true,true,planned?5m:null,r.Price,null,null,false,planned?5m:null,false,false)
+            {ProcurementIdentityKnown=true,NativeProcurementId=planned?r.Id+500L:null}).ToArray(),extras,notes,before.Smr)
             {DocumentTotals=before,RoundClientRows=vatTop};
         var amounts=CostSummaryAmounts.PrepareSnapshot(summary with {Rows=SqlServerCostSummary.OwnFinancialRows(summary.Rows,default)});
         var opening=new SqlServerCostTotals.SummaryOpening(nonce,summary,new TagRules(),null);
-        var published=new SqlServerCostTotals.OwnedTotals(f.Grid,native,originalFloor,example.Kinds,false){Document=before,Opening=opening};
+        var grid=planned?SqlServerCostTotals.ApplyFinancialAmounts(f.Grid,amounts.Amounts,before,amounts.NoCost):f.Grid;
+        var published=new SqlServerCostTotals.OwnedTotals(grid,native,originalFloor,example.Kinds,false){Document=before,Opening=opening};
         if(company)Assert.Null(SqlFinancialArticleSnapshot.FromOpening(published,amounts,client,nonce,default)); // no mixed/writer promotion
         var header=Assert.IsType<SqlFinancialArticleSnapshot>(SqlFinancialArticleSnapshot.FromOpening(published,amounts,client,nonce,default,headerOnly:true));
         Assert.False(header.OwnsOpening(opening));
@@ -219,6 +221,81 @@ public sealed class CompanyTotalsClientReadbackTests
             Assert.Equal(f.Full(after).Document,terminal.Document);Assert.True(terminal.HasOwnHeaderBasis(nonce));values=after;
         }
         Assert.Equal(f.Before,values);Assert.Equal(published.Document,terminal.Document);
+    }
+
+    [Theory]
+    [InlineData("sum",true)]
+    [InlineData("percent",false)]
+    [InlineData("pos",true)]
+    [InlineData("systems",false)]
+    public void CompanyTotalsArticleDisplayBorrowsOnlyItsExactWarmSummary(string mode,bool vatTop)
+    {
+        var (f,nonce,identity,Capture,parent,published,amounts,client)=Fixture(mode,vatTop,true);
+        var native=published.Original!;
+        var p=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,native,Guid.NewGuid(),f.Session,new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.PnrAmount]=43m});
+        var t=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,native,Guid.NewGuid(),f.Session,new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.TransportAmount]=17m});
+        var changes=p.Intent.Changes.Concat(t.Intent.Changes).ToArray();
+        Assert.Null(AcceptedMoneyImage.FromArticles(parent,native,changes));
+        Assert.Null(AcceptedMoneyImage.FromArticles(parent,native,changes,companyRead:published,nonce:"foreign"));
+        Assert.Null(AcceptedMoneyImage.FromArticles(parent,native,changes,companyRead:published with {RetainedHeader=null},nonce:nonce));
+        var image=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(parent,native,changes,companyRead:published,nonce:nonce));
+        Assert.True(image.HasCompanyArticles);
+        var after=f.Before.ToArray();after[(int)SqlTotalsArticle.PnrAmount]=p.Intent.Changes[0].Desired;after[(int)SqlTotalsArticle.TransportAmount]=t.Intent.Changes[0].Desired;
+        Assert.Equal(f.Full(after).Document,image.Document.Totals);Assert.Same(parent.Rows,image.Document.Rows);
+        var summary=Assert.IsType<CostSummaryData>(image.Summary(amounts.Data,default));
+        Assert.Equal(image.Document.Totals,summary.DocumentTotals);
+        Assert.Null(image.Summary(amounts.Data with {Extra=[]},default));
+        Assert.Null(image.Summary(amounts.Data with {Rows=amounts.Data.Rows.Select(r=>r with {Name=r.Name+" peer"}).ToArray()},default));
+        Assert.Equal(published.Document,parent.Totals);Assert.Equal(amounts.Data.DocumentTotals,parent.Totals);
+    }
+
+    [Fact]
+    public void CompanySummaryDisplayRetainsOnlyPreparedFinancialRootsAndNeverRebasesWriterGuard()
+    {
+        var display=AppResourceSource.ReadSource("EstimateView.CompanySummaryTotals.cs");
+        foreach(var guard in new[]{"FinancialRootLiteralContractInputs(burst)","burst.Accepted.Count!=reservations.Count",
+            "ReferenceEquals(drafts[i]!.Inputs,a.Command.Intent.Changes)","PendingOrConfirmedPrice(a)","SummaryFinancialRootPaintCurrent(row,latest)",
+            "MatchesCompanySummaryRootMoney", "CompanyClientReadback(target)","read.HasOwnHeaderBasis(burst.Nonce)","visits.Begin(from,to,Stable)"})
+            Assert.Contains(guard,display);
+        Assert.DoesNotContain("EnqueueScoped",display);
+        var nav=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        Assert.Contains("NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}}",nav);
+        Assert.Contains("CompanySummaryDisplayFor(mode)",nav);
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        Assert.Contains("FinancialRootWriterBasisCurrent(burst,readback:true)",roots);
+        Assert.Contains("!FinancialRootWriterBasisCurrent(burst)",roots);
+        var paint=AppResourceSource.ReadSource("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("PaintAcceptedWarmTotals(proof.Read.Totals,proof.Paint",paint);
+        Assert.Contains("row.ClearPendingFigures(figures)",paint);
+    }
+
+    [Fact]
+    public void CompanySummaryNumericReturnChecksRawClientOperandsAndCanonicalTerminalHeader()
+    {
+        var (f,nonce,identity,Capture,parent,published,amounts,client)=Fixture("sum",false,true,planned:true);
+        var native=published.HeaderBasis!;var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        SqlWriteTarget P(long id,string field)=>new(SqlWriteEntity.Position,id,field);
+        void Put(long id,string field,object value)=>cells[P(id,field)]=SqlWriteValue.From(value);
+        foreach(var row in parent.PositionsInOrder)
+        {
+            Put(row.Id,"system_id",(long)row.SystemId);Put(row.Id,"qty",(double)row.Qty);Put(row.Id,"price",(double)row.Price);
+            Put(row.Id,"work_price",(double)row.WorkPrice!.Value);Put(row.Id,"purchase_price",5d);
+        }
+        var graph=new SqlFinancialGraphOriginal(nonce,identity,new(10,cells));
+        SqlWriteChange Change(long id,string field,double amount)=>new(P(id,field),cells[P(id,field)],SqlWriteValue.From(amount));
+        IReadOnlyList<SqlWriteChange>[] folded=[[Change(42,"qty",4d),Change(42,"price",31.25d)],[Change(43,"purchase_price",8d)]];
+        decimal V(SqlTotalsArticle a)=>Money.FromDouble((double)f.Before[(int)a].Value!);
+        var terms=new TotalsContract(10,"kp","kp",parent.VatRate,"sum",V(SqlTotalsArticle.SmrAmount),V(SqlTotalsArticle.SmrPercent),
+            parent.Totals.Transport,parent.Totals.Pnr,parent.Totals.DiscountPercent);
+        var expected=Totals.CalculateOne(new TagRules(),terms,[new(5,23.385m)],
+            [new(5,4m,31.25m,1.53m,false,false),new(5,2.5m,15.125m,2.337m,false,false)],2);
+        Assert.True(native.MatchesCompanySummaryRootMoney(graph,amounts,folded,expected,default));
+        Assert.False(native.MatchesCompanySummaryRootMoney(graph,amounts,folded,parent.Totals,default));
+        Assert.False(native.MatchesCompanySummaryRootMoney(graph with {Identity=identity with {CompanyId=812}},amounts,folded,expected,default));
+        var drift=cells.ToDictionary(p=>p.Key,p=>p.Value);drift[P(42,"work_price")]=SqlWriteValue.From(Math.BitIncrement((double)drift[P(42,"work_price")].Value!));
+        Assert.False(native.MatchesCompanySummaryRootMoney(graph with {Graph=new(10,drift)},amounts,folded,expected,default));
+        Assert.True(native.MatchesCompanySummaryRootMoney(graph,amounts,[[Change(43,"purchase_price",8d)]],parent.Totals,default));
+        Assert.False(native.MatchesCompanySummaryRootMoney(graph,amounts,[[Change(43,"purchase_price",8d)]],expected,default));
     }
 
 }

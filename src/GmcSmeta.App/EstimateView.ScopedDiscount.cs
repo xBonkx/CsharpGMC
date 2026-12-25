@@ -367,18 +367,22 @@ public partial class EstimateView
             }
             bool addressedHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedPurchase:true} historyAdapter} priorHistory &&
                 sparse?.Writes is [(var historyWrite,var historyReceipt)] && ReferenceEquals(historyWrite,historyAdapter) && ReferenceEquals(historyReceipt,priorHistory.Receipt);
+            bool addressedNoteOnly=sparse is {} noteInput && SqlFinancialGraphCommand.IsSingleAddressedNoteReadback(noteInput.Writes);
+            bool addressedNoteHistory=addressedNoteOnly && pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSchema32NoteCommand noteHistory} ownNoteHistory &&
+                sparse?.Writes is [(var noteWrite,var addressedNoteReceipt)] && ReferenceEquals(noteWrite,noteHistory) && ReferenceEquals(addressedNoteReceipt,ownNoteHistory.Receipt);
             if(capturedCost is not null)StartupTrace.Mark($"addressed_cost_worker_{document is null}_{checkCells}_{pending is null}_{!checkpoint.HistoryLost}_{probeKinds is not null && enabled.SetEquals(probeKinds)}_{checkpoint.Window is not null}");
-            if (document is null && checkCells && (pending is null || addressedHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead && requiredDisplayed is {} floor &&
+            if (document is null && checkCells && (pending is null || addressedHistory || addressedNoteHistory) && sparse is {LinkedPriceSeries:null,FinancialRootOriginal:null} addressedRead && requiredDisplayed is {} floor &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 (!addressedRead.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand) || enabled.Contains(SqlSchema32NoteCommand.CommandKind)) &&
                 checkpoint.Window is {} ap && TryReadOwnAddressedPurchaseSparse(conn,tx,nonce,_contractId,floor,ap,cursor,addressedRead,
-                    displayedIdentity,displayedFinancial,literalSession,ct,history:addressedHistory,
+                    displayedIdentity,displayedFinancial,literalSession,ct,history:addressedHistory || addressedNoteHistory,
                     allowSummaryAreaPurchase:capturedCost?.Summary is not null) is {} addressed)
             {
                 companySparse=addressed.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=addressed.Cells;
-                if(!addressedHistory)addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct);
+                if(!addressedHistory && !addressedNoteOnly)addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct);
                 if(capturedCost is not null)StartupTrace.Mark(addressedCost is not null?"addressed_cost_prepared_exact":"addressed_cost_prepared_refused");
-                StartupTrace.Mark(addressedHistory?"estimate_scoped_addressed_purchase_history_sparse":
+                StartupTrace.Mark(addressedNoteOnly?"estimate_scoped_addressed_linked_note_sparse":
+                    addressedHistory?"estimate_scoped_addressed_purchase_history_sparse":
                     addressedRead.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand)?"estimate_scoped_addressed_mixed_sparse":"estimate_scoped_addressed_purchase_sparse");
             }
             bool companySingle=pendingReadback is { HistoryOwnerCurrent:true } acceptedCompany &&

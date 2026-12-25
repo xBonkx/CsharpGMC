@@ -40,9 +40,16 @@ internal sealed partial class SqlActExtraCommand
     {
         if(!positional && (!act.SmrBySystem || act.SectionAmountsJson.Length!=0) ||
             positional && !act.SmrBySystem && act.SectionAmountsJson.Length==0) return owners is null;
+        return ResolvePayableShares(lines,owners,systems,act,removed,positional) is not null;
+    }
+
+    internal static KsActAllocation.SectionAmounts? ResolvePayableShares(IReadOnlyList<Line> lines,
+        IReadOnlyList<AllocationOwner>? owners,IReadOnlySet<long>? systems,SqlServerActs.ActInfo act,
+        long? removed,bool positional)
+    {
         if(owners is null || systems is not {Count:>0} || owners.Count!=lines.Count ||
             !owners.Select(o=>o.PositionId).SequenceEqual(lines.Select(l=>l.PositionId)) ||
-            owners.Any(o=>!systems.Contains(o.SystemId))) return false;
+            owners.Any(o=>!systems.Contains(o.SystemId))) return null;
         try
         {
             var active=lines.Zip(owners).Where(p=>p.First.PositionId!=removed).ToArray();
@@ -57,9 +64,9 @@ internal sealed partial class SqlActExtraCommand
                 printed.Smr.Count==editor.Smr.Count && printed.Smr.All(p=>
                     editor.Smr.TryGetValue(p.Key,out var value) && value==p.Value) &&
                 printed.Transport.Count==editor.Transport.Count && printed.Transport.All(p=>
-                    editor.Transport.TryGetValue(p.Key,out var value) && value==p.Value);
+                    editor.Transport.TryGetValue(p.Key,out var value) && value==p.Value) ? printed : null;
         }
         catch(Exception ex) when(ex is OverflowException or FormatException or ArgumentOutOfRangeException)
-        { return false; }
+        { return null; }
     }
 }

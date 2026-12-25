@@ -176,7 +176,7 @@ public sealed class SqlActWholeDeleteNativeProofTests
         Assert.Contains("IncomingExtraReferencesQuery(keys)",graph);
         Assert.Contains("ActQuantityFormulas.ReferencesAnyStoredId(formula,ids)",graph);
         Assert.Contains("after.ProtectedDeletion!=current.ProtectedDeletion",extra);
-        Assert.Contains("ReadNativeDeletionHierarchy(reader,systems.Values.ToHashSet(),token,allocationSystems)",extra);
+        Assert.Contains("ReadNativeDeletionHierarchy(reader,systems.Values.ToHashSet(),token,allocationSystems,sectionRows)",extra);
         Assert.Contains("!NativeParentBeforeChild(SqlInteger.ReadInt64(reader,parentId)",extra);
         Assert.Contains("SqlInteger.ReadInt64(r,1)!=contractId",extra); // foreign act rows
         Assert.Contains("nested.parent_id=child.id",graph);

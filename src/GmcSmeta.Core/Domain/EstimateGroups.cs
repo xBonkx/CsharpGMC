@@ -101,6 +101,38 @@ public static class EstimateGroups
 
     // Only the ordinary group's complete prepared price vector can predict its
     // displayed amount. The old reader sums rounded member amounts, not qty*common price.
+    // A group label derives from the admitted native postimage, not the editor
+    // string. Preserve SQL NULL as distinct from zero and require every member,
+    // even no-ops; formula metadata does not supply a monetary value.
+    internal sealed record PreparedRateFrame(IReadOnlyDictionary<long, decimal?> Rates, decimal? Uniform, bool IsUniform);
+
+    internal static PreparedRateFrame? PreparedRates(IReadOnlyCollection<long> members,
+        string field, IReadOnlyList<SqlWriteChange> changes, bool financialGraph = false)
+    {
+        if (field is not ("price" or "purchase_price" or "work_price" or "work_cost" or "work_sell")) return null;
+        var ids = members.ToHashSet();
+        if (ids.Count == 0 || ids.Count != members.Count || ids.Any(id => id <= 0)) return null;
+        var values = new Dictionary<long, decimal?>(ids.Count);
+        var uniform = new SummaryGroupAccumulator.UniformPrice();
+        foreach (var change in changes)
+        {
+            // A linked financial graph can include related positions, acts and
+            // articles. Only its submitted group rate may be painted here; the
+            // separate complete-image verifier owns all dependent sums.
+            if (change.Target.Entity != SqlWriteEntity.Position || !ids.Contains(change.Target.Id))
+            { if (financialGraph) continue; return null; }
+            if (change.Target.Field == "formula_" + field) continue;
+            if (change.Target.Field != field) { if (financialGraph) continue; return null; }
+            if (change.Desired.Value is not (null or double)) return null;
+            var value = change.Desired.Value is double native ? native : (double?)null;
+            if (value is double amount && (!double.IsFinite(amount) || (field is not ("work_cost" or "work_sell") && amount < 0) || Math.Abs(amount) > (double)NumberText.MaxNumber)) return null;
+            decimal? shown = value is double number ? Money.FromDouble(number) : null;
+            if (!values.TryAdd(change.Target.Id, shown)) return null;
+            uniform.Add(shown, false);
+        }
+        return values.Count == ids.Count ? new(values, uniform.Value, uniform.IsUniform) : null;
+    }
+
     internal static decimal? PreviewPreparedPriceAmount(EstimateDocument document,
         IReadOnlyList<long> members, decimal displayed, IReadOnlyList<SqlWriteChange> changes)
         => document.Locked || document.MoneyFromStages ? null :

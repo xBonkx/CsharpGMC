@@ -2160,3 +2160,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1491 — №16.4.4.1 — addressed standalone system-SMR KP readback — CODE READY (узкий набор).** Exact own literal qty/price/known note receipt, native leaf postimage, same complete terms and entire unchanged native systems set including raw SMR bits, owner/name/stage_src. Full graph seven result sets → narrower three (plus identity unchanged), canonical totals/fallback retained. Direct system transfer and company/linked graphs remain. 08.2/3 compatible durable GUID rollout/draft history indexes and own inverse not available; no unsafe activation.
 
 Общая проверка A1486–A1491: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 902/910, все 8 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Исправлена реальная потеря native witness: общий CostRowPreview не удерживает прежний raw при равном нормализованном значении pending-проекции; все новые проверки прошли. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1492"></a>
+
+- [ ] **A1492 — №10.7.2 — exact company warm Summary↔Totals confirming return — CODE READY (узкий набор).** Canonical prepared company qty/price/purchase FIFO frame with exact owner/raw same HeaderBasis and actual accepted amounts, separate read-only display lease uses existing visits/PaintAcceptedWarmTotals and does not permit new input. Company direct PNR/transport reverse exact warm Summary; original writer/collector owner and receipt remain. Cold/unprepared/linked/complex group remain.
+
+<a id="s01-accept-a1493"></a>
+
+- [ ] **A1493 — №16.1.6.1/2/3/4 — existing historical money checks — CODE READY.** Tests only: exact native signed line/act fields unchanged through admitted direct sale/work and own inverse, signed header/VAT/form/tag guards unchanged. Fixed golden actual Totals SQL batch/reprice 4 SMR × true/false/absent × top/included VAT; exact KS rows_exact/discount/manual stored cents, locked complex m²/component/formula/excluded/nested/correction and existing linked-stage fixed peer policy. No arithmetic change, no global native row policy activation; 16.1.3.x/5.1 separate. Live signed SQL acceptance remains.
+
+<a id="s01-accept-a1494"></a>
+
+- [ ] **A1494 — №16.3.2 and 16.3.3.1 partial — admitted group work/SMR display — CODE READY.** One shared exact native rate frame for prepared and standalone KP viewport expanded/recycled real group members; Summary merged/system retail groups paint only at actual admission, existing markup/ordinary scalar preserved. Exact standalone canonical AcceptedMoneyImage footer, no guessed linked totals; nonordinary/other standalone dependent sums still 16.3.3.1, broader version handoff 16.3.4.
+
+<a id="s01-accept-a1495"></a>
+
+- [ ] **A1495 — №06.3/4 and parent №06 — financial zero-input extra formula cascade — CODE READY.** Actual shared complete quantity graph and same native legal financial policy, exact stable protected section order and full old/post surviving quantities/rates/SMR/materials; print/editor distribution agrees, legal Aggregate and peer/signed before/post journal. No narrow financial zero fallback, no structural ID Undo; full-rest retains existing reviewed separate operation. Earlier private extra [A1471](#s01-accept-a1471), shared/retained [A1489](#s01-accept-a1489), signed/physical exact proof and complete old criteria in [pre-close S1_START](https://github.com/xBonkx/CsharpGMC/blob/85cb7373b012ef32238cad07bd8e5bda2ca96413/docs/S1_START.md). №06 all enumerated supported code checks now in acceptance; native SQL/WPF and financial acceptance pending, not a release claim. Unsupported/foreign new IDs and external references remain fail-closed, not a deletion permission.
+
+<a id="s01-accept-a1496"></a>
+
+- [ ] **A1496 — №11.5 — mixed Summary procurement creation preserves actual fact — CODE READY (узкий набор).** Exact existing native procurement IDs and nullable FLOAT fact incl zero in same Snapshot and native before/after journal, shared scope/untouched fields, supplier-only DML creates only absent rows and own receipt/inverse. Existing independent first→first pending route remains; arbitrary pending edit waits exact fresh publication, no stale replay/duplicate.
+
+<a id="s01-accept-a1497"></a>
+
+- [ ] **A1497 — №16.4.4.2 — singleton linked exact note addressed readback — CODE READY (узкий набор).** Reuse existing mixed addressed purchase+note native root/absence, complete linked terms and same exact own forward/Undo/Redo journal, no acts/unlocked same legal owner. Project own note without financial change, skip full seven-result graph/all-root scan and separate duplicate decoder. Other changed linked stage/act/copy graphs remain.
+
+Общая проверка A1492–A1497: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 756/763, все 7 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Историческая isolated fixture использует точный discount_percent и все фиксированные golden checks прошли; нулевой cascade и все новые проверки прошли. Живой WPF/SQL отдельно.

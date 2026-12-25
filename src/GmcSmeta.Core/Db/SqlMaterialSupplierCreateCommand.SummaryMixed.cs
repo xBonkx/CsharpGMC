@@ -9,16 +9,25 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     internal static SqlMaterialSupplierCreateCommand AssignSummaryMixed(string nonce,
         SqlProcurementFieldOriginal[] current, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] absent,
         SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session, bool wideMaterials = false, (string Name, string Unit)? groupKey = null,
-        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null,
+        IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? exactFacts=null)
     {
         proposedName = RequireName(proposedName);
-        if (current.Length < 1 || groupKey.HasValue && (!wideMaterials || sameGroups is not null) || !FitsCreationScope(current.Length, absent.Length) ||
+        if (current.Length < 1 || groupKey.HasValue && (!wideMaterials || sameGroups is not null) || !FitsCreationScope(current.Length, absent.Length,exactFacts is not null) ||
             !CanReassign(current, wideMaterials) || current.Any(row => row.Identity.ParentId is not null ||
                 row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
             current.Select(row => row.PositionId).Concat(absent.Select(row => row.Original.PositionId)).Distinct().Count()
                 != current.Length + absent.Length)
             throw new SqlWriteDependencyException("Недоступен полный состав закупок выделенных строк.");
         var existing = current.OrderBy(row => row.PositionId).ToArray();
+        // Only a mixed assignment has both a new row and an existing fact.
+        // Every existing physical procurement (including NULL and real zero)
+        // must be named by the same frozen published Summary witness.
+        var facts=exactFacts?.OrderBy(f=>f.PositionId).ToArray();
+        if(facts is not null && (facts.Length!=existing.Length || !facts.Any(f=>f.Value.HasValue) ||
+            facts.Where((f,i)=>f.PositionId!=existing[i].PositionId || f.ProcurementId!=existing[i].ProcurementId ||
+                f.Value is double value && !double.IsFinite(value)).Any()))
+            throw new SqlWriteDependencyException("Не подтверждён точный исходный факт всех существующих закупок.");
         var first = existing[0];
         var identity = first.Identity;
         var owner = new SqlMaterialSupplierAbsence(first.ContractId, first.PositionId, first.ProtocolEpoch,
@@ -40,7 +49,15 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         return new(nonce, owner, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name),
             choice is null ? proposedName : null, operation, session, null, false,
             targets: existing, creation: missing, summaryLeaves: true, summaryFirstName: proposedName,
-            summaryBatchCatalogIds: absent.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), materialGroup: group);
+            summaryBatchCatalogIds: absent.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), materialGroup: group,summaryFacts:facts);
+    }
+
+    internal void RequireMixedSummaryFactSnapshot(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        if(summaryFacts is null) return;
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        materialGroup?.RequireCurrent(conn,tx);
+        RequireSummaryLeaf(conn,tx,token);
     }
 
     private SqlWriteReceipt ApplySummaryMixed(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)

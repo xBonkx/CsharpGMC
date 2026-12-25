@@ -96,6 +96,19 @@ internal static class SummarySelectedFirstSupplierChecks
             !EstimateView.SummarySupplierLeafMode("sup", true, original.Rows.Single(r => r.PositionId == 3), assigned) ||
             EstimateView.SummarySupplierLeafMode("sup", true, original.Rows.Single(r => r.PositionId == 3), assigned with { NativeInvoiceFact = 0 }))
             throw new Exception("Mixed roots and the existing supplier leaf require a clean native purchase.");
+        var factNative = new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>(mixedNative)
+            { [1] = assigned with { NativeInvoiceFact = 0d } };
+        var factRows = mixedRows.Select(r => r.MemberIds.Contains(1L) ? r with { IsFact = true } : r).ToArray();
+        var leaf = original.Rows.Single(r => r.PositionId == 3);
+        if (EstimateView.CaptureFirstSummaryGroups(factRows, factNative) is not { Length: 4 } ||
+            EstimateView.CaptureFirstSummaryGroups(mixedRows, factNative) is not null ||
+            EstimateView.CaptureFirstSummaryGroups(factRows, mixedNative) is not null ||
+            !EstimateView.SummarySupplierLeafMode("sup", true, leaf with { IsFact = true }, factNative[1], allowExistingFact: true) ||
+            EstimateView.SummarySupplierLeafMode("sup", true, leaf, factNative[1], allowExistingFact: true) ||
+            EstimateView.SummarySupplierLeafMode("sup", true, leaf with { IsFact = true }, factNative[1]) ||
+            EstimateView.SummarySupplierLeafMode("kp", true, original.Rows.Single(r => r.PositionId == 1) with { IsFact = true },
+                wa with { NativeInvoiceFact = 0d }, allowExistingFact: true))
+            throw new Exception("A mixed supplier creation lost the existing fact or treated a missing purchase as a fact.");
         var fourCmd=SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,[(d,null),(c,7L),(mergedB,null),(a,7L)],
             supplier,supplier.Name,Guid.NewGuid(),session,sameGroups:visible.Select(g=>(g.Name,g.Unit)).ToArray());
         var fourLabels=EstimateView.SummaryFirstSupplierPreview(four,SqlWriteExecutor.Prepare(fourCmd.Intent,fourCmd),

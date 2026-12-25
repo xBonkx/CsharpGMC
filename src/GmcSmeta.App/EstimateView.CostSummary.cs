@@ -1917,8 +1917,8 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             Interlocked.Increment(ref _pendingWrites);
-            pricePreview = BeginScopedSummarySalePreview(edit, input);
-            var (prepared, money) = await Task.Run(() =>
+            if (!edit.IsComplexGroup) pricePreview = BeginScopedSummarySalePreview(edit, input);
+            var (prepared, money, rates) = await Task.Run(() =>
             {
                 SqlWritePreparedCommand Prepare()
                 {
@@ -1934,16 +1934,31 @@ public partial class EstimateView
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
-                return (command, SqlServerCostSummary.PreparedMoneyRows(edit.Data!, ids, command.Intent.Changes));
+                return (command, SqlServerCostSummary.PreparedMoneyRows(edit.Data!, ids, command.Intent.Changes),
+                    edit.IsComplexGroup ? EstimateGroups.PreparedRates(ids, field, command.Intent.Changes) : null);
             });
             _scopedWritePending = false;
             Interlocked.Decrement(ref _pendingWrites);
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Сводная изменилась во время подготовки цены.");
-            if (money.Count != 0) pricePreview = BeginScopedSummarySalePreview(edit, input, money) ?? pricePreview;
-            pricePreview = WithSummaryAggregate(pricePreview, prepared, money);
-            await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
-                cellOutcome: pricePreview);
+            if (edit.IsComplexGroup)
+            {
+                // The native group and canonical dependent rows stay detached
+                // until this actual command is admitted, not merely prepared.
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
+                    cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
+                    {
+                        if (!Current()) return;
+                        pricePreview = WithSummaryAggregate(BeginAdmittedSummaryGroupRate(edit, rates, money), prepared, money);
+                    });
+            }
+            else
+            {
+                if (money.Count != 0) pricePreview = BeginScopedSummarySalePreview(edit, input, money) ?? pricePreview;
+                pricePreview = WithSummaryAggregate(pricePreview, prepared, money);
+                await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
+                    cellOutcome: pricePreview);
+            }
         }
         catch (Exception ex)
         {

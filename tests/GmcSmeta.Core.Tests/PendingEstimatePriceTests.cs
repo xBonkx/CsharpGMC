@@ -194,7 +194,7 @@ public sealed class PendingEstimatePriceTests
 
         var cells = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCells.cs"));
         var graph = File.ReadAllText(Path.Combine(app, "EstimateView.FinancialGraph.cs"));
-        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount)", graph);
+        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney)", graph);
         Assert.Contains("AcceptPreparedGroupPrice(row,members,field,input,nonce!", graph);
         Assert.Contains("displayAccepted: displayAccepted", cells);
         var row = File.ReadAllText(Path.Combine(app, "EditableEstimateRow.cs"));
@@ -224,7 +224,7 @@ public sealed class PendingEstimatePriceTests
             .Split("private async Task SubmitFinancialSummaryMarkupInputAsync(", StringSplitOptions.None)[0];
         Assert.Contains("row.IsGroup && field == \"work_price\"", price);
         Assert.Contains("if (!groupWork)", price);
-        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount);", price);
+        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney);", price);
         var queue = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
         var admitted = queue.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal);
         var show = queue.IndexOf("displayAccepted?.Invoke();", admitted + 1, StringComparison.Ordinal);

@@ -290,9 +290,9 @@ public partial class EstimateView
         return headers;
     }
 
-    private bool TryPaintAddressedSummaryDrafts(SummaryProjection baseline)
+    private bool TryPaintAddressedSummaryDrafts(SummaryProjection baseline,Action<CostSummaryAmounts>? complete=null)
     {
-        try { return TryPaintAddressedSummaryDraftsCore(baseline); }
+        try { return TryPaintAddressedSummaryDraftsCore(baseline,complete); }
         catch(Exception ex) when (ex is OverflowException or ArgumentException or InvalidOperationException)
         {
             // An unpaintable/reentered display is not a failed SQL command.
@@ -301,7 +301,7 @@ public partial class EstimateView
         }
     }
 
-    private bool TryPaintAddressedSummaryDraftsCore(SummaryProjection baseline)
+    private bool TryPaintAddressedSummaryDraftsCore(SummaryProjection baseline,Action<CostSummaryAmounts>? complete)
     {
         if (_summaryMoneyRequest.IsPending || _summaryRetryFrame is not null || _summaryConfirmedOrder is not null ||
             _summaryReadOnlyShape || _summaryDeferredRows is not null || _summarySearchDirty || _summaryLoading || _summaryBusy ||
@@ -397,9 +397,11 @@ public partial class EstimateView
         }
         if(!Current())return false;
         _summaryDisplayMissing=_summaryMissingIndex; // flags are proven unchanged
-        return SummaryFillTiles(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,
+        var painted=SummaryFillTiles(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,
             data,amounts,false,_summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
             baseline.Shown,data.Rows.Count,publicationCurrent:Current);
+        if(painted && Current())complete?.Invoke(amounts);
+        return painted;
     }
 
     private CostPurchaseEdit? CaptureSummaryPurchase(DataGridBeginningEditEventArgs e)
@@ -478,6 +480,7 @@ public partial class EstimateView
         SummaryMoneyDraft? early=null;
         Guid displayKey=Guid.Empty;
         bool paintedEarly=false;
+        CostSummaryAmounts? earlyAmounts=null;
         bool OwnDraft()=>early is not null && _summaryMoneyDrafts.TryGetValue(displayKey,out var own) && ReferenceEquals(own,early);
         void RetireDependentQuantity()
         {
@@ -563,7 +566,7 @@ public partial class EstimateView
                         StartupTrace.Mark("cross_financial_summary_joint_exact");
                         return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
                     }
-                    if(field=="purchase_price" && reservation.Previous is null && TryPaintAddressedSummaryDrafts(baseline))
+                    if(field=="purchase_price" && reservation.Previous is null && TryPaintAddressedSummaryDrafts(baseline,amounts=>earlyAmounts=amounts))
                     {
                         paintedEarly=true;
                         StartupTrace.Mark("summary_addressed_group_immediate");
@@ -602,6 +605,8 @@ public partial class EstimateView
                 _summaryMoneyDrafts.Remove(displayKey);displayKey=key;early=admitted;
                 if(joint is null && (!paintedEarly || _summaryMoneyDrafts.Values.Any(d=>!d.FixedDocument || !d.Complete)))
                     RefreshSummaryMoneyDrafts(aggregate);
+                else if(joint is null && earlyAmounts is {} exactAmounts && data.DocumentTotals is {} contract)
+                    CaptureCompanySummaryTotals(aggregate,exactAmounts,aggregate.AmountSnapshot.NoCost,contract);
                 return null;
             }
             if(OwnDraft() && aggregate is not null && ReferenceEquals(aggregate,_summaryAggregateBaseline) &&

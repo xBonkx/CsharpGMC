@@ -1415,7 +1415,7 @@ public partial class ActsEditorView : UserControl
             var scopedEdits=KsBatchQuantities.Clear(scopedStates);
             var extraIds=scopedStates.Where(row=>row.OutOfKp && row.LineQty!=0m).Select(row=>row.PositionId).ToHashSet();
             if(!CanClearScopedSelection(scopedSelection)) return;
-            if(scopedEdits.Count==1 && extraIds.Contains(scopedEdits[0].PositionId) &&
+            if(!RequiresPayableDeletion && scopedEdits.Count==1 && extraIds.Contains(scopedEdits[0].PositionId) &&
                 _rows?.FirstOrDefault(r=>!r.IsSection && r.PositionId==scopedEdits[0].PositionId)
                 is { OutOfKp:true,InAct:true } extra && _sheet is { } scopedSheet)
             {

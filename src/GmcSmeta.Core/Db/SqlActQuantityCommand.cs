@@ -217,6 +217,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         internal SpecialWorkWitness? SpecialWork { get; init; }
         internal IReadOnlyList<FixedExtra> FixedExtras=>ExtraLines??Array.Empty<FixedExtra>();
         // These are already exact header dependencies, not quantity outputs.
+        internal SqlActExtraCommand.PayableLegalProof? StructuralLegal {get;init;}
         internal bool HasManualFinancialSettings=>Header.Identity.SectionJson.Length!=0 ||
             Header.Identity.SmrBySystem || Header.Identity.ManualTotalCents!=-1;
         // Opt-in is a route capability, not a financial storage CAS operand.
@@ -299,6 +300,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
     internal long ReceiptGrossAdjustmentCents=>original.Header.Identity.GrossAdjustmentCents;
     private readonly FullRestOriginal? fullRest;
     private readonly SqlActExtraCommand.FormulaDeletionPlan? extraPlan;
+    private readonly FinancialDeletion? financialDeletion;
     private readonly SqlWriteScopePlan scope;
     private readonly bool wholeContractScope;
     private readonly decimal? approvedOverrun;
@@ -437,7 +439,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
     internal bool IsStructural=>extraPlan?.Edits.Any(edit=>edit.AfterLine is null)==true;
 
     private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null,
-        IssuedSource? issued=null,decimal? approvedOverrun=null)
+        IssuedSource? issued=null,decimal? approvedOverrun=null,bool preparingFullRest=false)
     {
         FixtureNonce = nonce; this.original = original; Intent = intent; this.fullRest=fullRest; this.issued=issued;
         this.approvedOverrun=approvedOverrun;
@@ -478,6 +480,12 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             }
         }
 
+        if(IsStructural && original.HasManualFinancialSettings && fullRest is null && !preparingFullRest)
+        {
+            if(!intent.Expectations.Contains(StructuralLegalExpectation(original)))
+                throw new SqlWriteDependencyException("Нет неизменного финансового оригинала удаления КС-2.");
+            financialDeletion=PrepareFinancialDeletion(original,extraPlan!,intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired));
+        }
         // Unsafe also includes retained, non-stage native links. ReadFormulaEvidence
         // proves those links; RetainOnDelete is false for stage_src/unknown references.
         // The same protected-link witness is required for structural clears.
@@ -504,6 +512,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             var contract=original.Header.Identity.ContractId;
             var act=original.Header.ActId;
             scope=new(SqlActChargeCommand.SharedScopeRequests(original.Header)
+                .Concat(FinancialDeletionScope())
                 .Concat(new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
                     .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,contract,role),SqlWriteLockMode.Exclusive)))
                 .Append(new(new(SqlWriteEntity.Act,act,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
@@ -541,6 +550,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             }
         var changedExtraIds=extraPlan?.Edits.Select(edit=>edit.Position.Id).ToHashSet();
         scope = new(SqlActChargeCommand.SharedScopeRequests(original.Header)
+            .Concat(FinancialDeletionScope())
             .Append(new(new(SqlWriteEntity.Act,original.Header.ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),
                 original.FullFormulaScope ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
             // Closing the entire remainder depends on the whole contract,
@@ -597,6 +607,9 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         // The executor adds the reserved operation and protocol locks.
         if(scope.Requests.Count+2>SqlWriteScopeLocks.MaxRequests)
             throw new SqlWriteDependencyException("Exact KS batch exceeds the transaction scope budget.");
+
+        IEnumerable<SqlWriteScopeRequest> FinancialDeletionScope() => financialDeletion is null ? [] :
+            [new(new(SqlWriteEntity.Agreement,original.Header.Identity.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)];
     }
 
     private static long[] Selection(IEnumerable<long> ids,bool fullFormulaScope=false)
@@ -643,8 +656,9 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             // selected extras belong to it. Otherwise extend that evidence
             // on this same Snapshot without reading the whole graph again.
             var witnessed=current.EvidenceExtras.Select(l=>l.PositionId).ToHashSet();
-            return extraTargets.All(witnessed.Contains) ? current :
+            var selected=extraTargets.All(witnessed.Contains) ? current :
                 CaptureExtraEvidence(conn,tx,current,ids,ct,extraTargets:extraTargets);
+            return CaptureStructuralLegal(conn,tx,selected,ct);
         },token);
 
     internal static void RequireDisplayedGraph(Original displayed,Original current)
@@ -656,6 +670,9 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             !SameNativeRows(displayed.Rows,current.Rows) ||
             !displayed.OtherLines.SequenceEqual(current.OtherLines) ||
             !displayed.FixedExtras.SequenceEqual(current.FixedExtras) ||
+            displayed.HasManualFinancialSettings && (!displayed.Header.Value.Equals(current.Header.Value) ||
+                !displayed.Header.UnselectedAmounts.SequenceEqual(current.Header.UnselectedAmounts) ||
+                displayed.StructuralLegal is { } legal && !legal.Matches(current.StructuralLegal)) ||
             !Equals(displayed.PositionalSmr,current.PositionalSmr) ||
             !SqlActExtraCommand.SameFormulaEvidence(displayed.LinkedExtraEvidence,current.LinkedExtraEvidence))
             throw new SqlWriteDependencyException("Исходные значения графа КС изменились. Обновите КС перед правкой.");
@@ -746,7 +763,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         if((allowExtraFinancialMetadata || tryExtraFinancialMetadata || allowChildStage) && !fullFormulaScope)
             throw new SqlWriteDependencyException("Extra financial metadata or child stage requires a complete quantity graph.");
         SqlActChargeOriginal ReadHeader(bool includeMetadata,bool childStage)=>SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,
-            [SqlActChargeField.Pnr],token,requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges,
+            [SqlActChargeField.Pnr],token,requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges||fullFormulaScope,
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,allowExtraFinancialMetadata:includeMetadata,readModel:readModel).Single();
         SqlActChargeOriginal header;
@@ -787,7 +804,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             (!fullFormulaScope || header.Identity.SpecialForm is null))
             throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
         var graph=ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
-        return graph with { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage };
+        return CaptureStructuralLegal(conn,tx,graph with
+            { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage },token,readModel);
     }
 
     private static SqlActChargeOriginal ReadOrdinaryInitialOnlyHeader(SqlConnection conn,SqlTransaction tx,
@@ -1382,8 +1400,11 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             changes.Add(new(original.SmrTarget,original.PositionalSmr,
                 CalculatedSmr(original.Rows.Select(row=>(row,DesiredQuantity(row))),ExpectedExtras(original,plannedExtras))));
         }
+        var dependencies=Dependencies(original);
+        if(!allowEmpty && original.HasManualFinancialSettings && plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
+            dependencies=dependencies.Append(StructuralLegalExpectation(original));
         return new(nonce,original,new(operation,session,FixtureKind,changes,
-            Dependencies(original),group,original.Header.Identity.Epoch));
+            dependencies,group,original.Header.Identity.Epoch),preparingFullRest:allowEmpty);
     }
 
     private static FixedExtra[] ExpectedExtras(Original basis,SqlActExtraCommand.FormulaDeletionPlan? plan)
@@ -1503,7 +1524,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
             throw new SqlWriteDependencyException("Act legal identity, positional SMR or other-act remaining quantity changed.");
-        var financialPeers=original.AllowExtraFinancialMetadata &&
+        financialDeletion?.RequireBefore(current,original);
+        var financialPeers=financialDeletion is null && original.AllowExtraFinancialMetadata &&
             (header.Identity.SpecialForm is not null || current.Header.ExtraFinancialStorageDigest is not null)
             ? SqlActChargeOriginal.ReadFinancialPeers(conn,tx,current.Header.Identity,header.ActId) : null;
         // The common executor already holds the shared protocol lock.
@@ -1663,6 +1685,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             extraPlan.RequireAfter(after.LinkedExtraEvidence??throw new InvalidDataException("Missing dependent extra readback."));
         else if(!SqlActExtraCommand.SameFormulaEvidence(after.LinkedExtraEvidence,current.LinkedExtraEvidence))
             throw new InvalidDataException("Quantity batch changed linked extra evidence.");
+        if(financialDeletion is not null)
+            financialDeletion.RequireAfter(after,SqlActExtraCommand.ReadPayableLegal(conn,tx,after.Header,default,readModel:null));
         return Receipt(intent,current,after,chargeChanges);
     }
 

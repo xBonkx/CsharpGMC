@@ -24,7 +24,13 @@ internal sealed partial class SqlActExtraCommand
     }
 
     internal sealed record FormulaDeletionEvidence(IReadOnlyList<Position> Positions,IReadOnlyList<PeerLine> Peers,
-        IReadOnlyList<long> ExistingLineIds,ProtectedDeletionEvidence? ProtectedLinks);
+        IReadOnlyList<long> ExistingLineIds,ProtectedDeletionEvidence? ProtectedLinks)
+    {
+        // Already covered by the native protected hierarchy digest. Keep
+        // raw ranks for the common financial projection, not a second journal field.
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyList<DeletionSection>? SectionRows {get;init;}
+    }
 
     internal static bool SameFormulaEvidence(FormulaDeletionEvidence? left,FormulaDeletionEvidence? right) =>
         left is null ? right is null : right is not null &&
@@ -227,11 +233,12 @@ internal sealed partial class SqlActExtraCommand
             throw new SqlWriteDependencyException("Позиции формул изменили принадлежность.");
         var existingLines=new List<long>();
         while(reader.Read()) existingLines.Add(SqlInteger.ReadInt64(reader,0));
+        var sectionRows=new List<DeletionSection>();
         var protectedLinks=extraKeys.Length==0?null:ReadProtectedDeletion(reader,
             extraSystems??positions.Where(p=>p.Extra).ToDictionary(p=>p.Id,p=>p.SystemId),header.Identity.ObjectId,token,positions,
-            deletionIds:extraIds);
+            deletionIds:extraIds,sectionRows:sectionRows);
         if(reader.NextResult()) throw new InvalidDataException("Неоднозначный состав формул.");
-        return new(positions,peers,existingLines.AsReadOnly(),protectedLinks);
+        return new(positions,peers,existingLines.AsReadOnly(),protectedLinks) {SectionRows=sectionRows.AsReadOnly()};
     }
 
     private static FormulaDeletionPlan CaptureFormulaDeletion(SqlConnection conn,SqlTransaction tx,SqlActChargeOriginal header,

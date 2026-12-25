@@ -443,7 +443,16 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var legal=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlActExtraCommand.PayableLegal.cs");
         Assert.Contains("requireOverview:true,readModel:readModel",legal);
         Assert.Contains("ReadLegalNativeGraph(conn,tx,legal,header.ActId,token)",legal);
-        Assert.Contains("KsExplicitGroups.RequireSignedHistoryUnchanged(scope,Project(amounts))",legal);
+        Assert.Contains("KsExplicitGroups.RequireSignedHistoryUnchanged(scope,Project(projected))",legal);
         Assert.Contains("foreach(var (row,_) in previous) row.Amount=next[row.SystemId]",scoped);
+        var quantity=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        var financial=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlActQuantityCommand.FinancialDeletion.cs");
+        Assert.Contains("CaptureStructuralLegal(conn,tx,selected,ct)",quantity);
+        Assert.Contains("financialDeletion?.RequireBefore(current,original)",quantity);
+        Assert.True(quantity.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent",StringComparison.Ordinal) <
+            quantity.IndexOf("financialDeletion.RequireAfter(after",StringComparison.Ordinal));
+        Assert.Contains("KsQuantityPreview.ReplaceMaterials(act,before.Materials,after.Materials,true)",financial);
+        Assert.Contains("SqlActExtraCommand.ResolvePayableShares",financial);
+        Assert.Contains("quantity.MatchesFinancialDeletionAfter(Current,_sheet)",scoped);
     }
 }

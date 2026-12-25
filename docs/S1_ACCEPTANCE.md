@@ -1186,3 +1186,10 @@
 - 06.3/4 retained/shared extra financial deletion · [№A1489](S1_ACCEPT_A1000.md#s01-accept-a1489)
 - 07.5 native populated company stage forget · [№A1490](S1_ACCEPT_A1000.md#s01-accept-a1490)
 - 16.4.4.1 system-SMR narrow readback · [№A1491](S1_ACCEPT_A1000.md#s01-accept-a1491)
+
+- 10.7.2 exact company confirming warm return · [№A1492](S1_ACCEPT_A1000.md#s01-accept-a1492)
+- 16.1.6.1/2/3/4 historical money checks · [№A1493](S1_ACCEPT_A1000.md#s01-accept-a1493)
+- 16.3.2 admitted group SMR · [№A1494](S1_ACCEPT_A1000.md#s01-accept-a1494)
+- **№06 parent**, 06.3/4 complete financial extra zero cascade · [№A1495](S1_ACCEPT_A1000.md#s01-accept-a1495), live acceptance separately.
+- 11.5 exact mixed procurement fact · [№A1496](S1_ACCEPT_A1000.md#s01-accept-a1496)
+- 16.4.4.2 linked singleton note · [№A1497](S1_ACCEPT_A1000.md#s01-accept-a1497)

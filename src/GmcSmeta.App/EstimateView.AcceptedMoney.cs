@@ -948,11 +948,52 @@ public partial class EstimateView
         return null;
     }
 
+    // The warm seven-line display is shared by ordinary, mixed-root and
+    // exact company Summary loans. Never replace the confirmed bound rows.
+    private bool PaintAcceptedWarmTotals(CostTotalsData original,CostTotalsData next,Func<bool> current,Stack<Action> undo)
+    {
+        if(TotalsView is not {} view || HasGridEdit(view.TotalsGrid) || view.TotalsGrid.ItemsSource is not IEnumerable<TotalsRow> bound)return false;
+        bool SameDisplay()=>ReferenceEquals(original,_costTotalsData) && ReferenceEquals(view,TotalsView) &&
+            ReferenceEquals(bound,view.TotalsGrid.ItemsSource);
+        bool Owns()=>current() && SameDisplay();
+        var (cost,sell)=next.ArticleSubtotals();
+        var rows=BuildTotalsRows(next,cost,sell);
+        if(!rows.Select(r=>r.Key).SequenceEqual(bound.Select(r=>r.Key)))return false;
+        foreach(var (row,figures) in bound.Zip(rows).ToArray())
+        {
+            if(!Owns())return false;
+            undo.Push(()=>row.ClearPendingFigures(figures));
+            row.SetPendingFigures(figures);
+        }
+        if(!Owns())return false;
+        var (oldCost,oldSell)=original.ArticleSubtotals();
+        undo.Push(()=>RenderTotalsTiles(original,view,oldCost,oldSell,SameDisplay));
+        return RenderTotalsTiles(next,view,cost,sell,Owns);
+    }
+
+    private void PaintCompanySummaryTotals(AcceptedCellTab tab,CompanySummaryTotalsPreview proof)
+    {
+        if(_visibleEstimateMode!="totals" || !ReferenceEquals(tab,CompanySummaryDisplayFor("totals")) || tab.SharedPrice is not null)return;
+        var undo=new Stack<Action>();
+        void Clear(){while(undo.TryPop(out var restore))try{restore();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}}
+        tab.SharedPrice=Clear;
+        if(!PaintAcceptedWarmTotals(proof.Read.Totals,proof.Paint,()=>_visibleEstimateMode=="totals" &&
+            ReferenceEquals(tab,CompanySummaryDisplayFor("totals")),undo))tab.RetireSharedPrice();
+    }
+
     private async Task ShowAcceptedMoneyAsync(AcceptedCellTab tab)
     {
         var mode = _visibleEstimateMode;
         var burst = tab.Burst;
-        if (burst.MixedArticleRead is not null && mode is not ("estimate" or "totals")) return;
+        if(tab.CompanySummaryTotals is {} company)
+        {
+            // Return uses the already mounted source frame. No numeric
+            // editor or readback lease is transferred to the destination.
+            if(mode=="totals")PaintCompanySummaryTotals(tab,company);
+            return;
+        }
+        if (burst.MixedArticleRead is not null && mode is not ("estimate" or "totals") ||
+            tab.Delta is {IsCompletedSuccessfully:true} previous && previous.Result?.HasCompanyArticles==true && mode is not ("summary" or "totals")) return;
         if(mode==tab.Mode)
         {
             if(mode=="materials") RestoreOwnMaterialsAggregate(tab);
@@ -983,7 +1024,8 @@ public partial class EstimateView
         {
             var header = burst.HeaderPreview;
             var articles = AcceptedMoneyImage.FromArticles(burst.Document, articleBasis,
-                burst.Accepted.SelectMany(a => a.Command.Intent.Changes), header);
+                burst.Accepted.SelectMany(a => a.Command.Intent.Changes), header,
+                companyRead:tab.Mode=="totals" && mode=="summary"?burst.TotalsBasis:null,nonce:burst.Nonce);
             if (articles is null) return;
             tab.Image = articles.Document;
             tab.Delta = Task.FromResult<AcceptedMoneyImage?>(articles);
@@ -1268,9 +1310,9 @@ public partial class EstimateView
                     if (!Owns()) return;
                     undo.Push(() => row.LinkMoney(null));
                     row.LinkMoney(next);
-                    if (returning is not null && row.AggregateMoney is {} previous)
+                    if (returning is not null && row.AggregateMoney is {} priorAggregate)
                     {
-                        undo.Push(()=>row.ShowAggregateMoney(returning.Source()?previous:null));
+                        undo.Push(()=>row.ShowAggregateMoney(returning.Source()?priorAggregate:null));
                         row.ShowAggregateMoney(next);
                     }
                 }
@@ -1308,26 +1350,8 @@ public partial class EstimateView
             }
             else if (mode is "summary" or "totals")
             {
-                bool PaintWarmTotals(CostTotalsData original,CostTotalsData next,Func<bool> sourceCurrent)
-                {
-                    if (TotalsView is not {} view || HasGridEdit(view.TotalsGrid) || view.TotalsGrid.ItemsSource is not IEnumerable<TotalsRow> bound)
-                        return false;
-                    bool Owns() => Current() && TotalsCurrent() && sourceCurrent() && ReferenceEquals(original, _costTotalsData) &&
-                        ReferenceEquals(bound, view.TotalsGrid.ItemsSource);
-                    var (cost, sell) = next.ArticleSubtotals();
-                    var rows = BuildTotalsRows(next, cost, sell);
-                    if (!rows.Select(r => r.Key).SequenceEqual(bound.Select(r => r.Key))) return false;
-                    foreach (var (row, figures) in bound.Zip(rows).ToArray())
-                    {
-                        if (!Owns()) return false;
-                        undo.Push(() => row.ClearPendingFigures(figures));
-                        row.SetPendingFigures(figures);
-                    }
-                    if (!Owns()) return false;
-                    var (oldCost, oldSell) = original.ArticleSubtotals();
-                    undo.Push(() => RenderTotalsTiles(original, view, oldCost, oldSell, () => ReferenceEquals(original, _costTotalsData)));
-                    return RenderTotalsTiles(next, view, cost, sell, Owns);
-                }
+                bool PaintWarmTotals(CostTotalsData original,CostTotalsData next,Func<bool> sourceCurrent) =>
+                    PaintAcceptedWarmTotals(original,next,()=>Current() && TotalsCurrent() && sourceCurrent(),undo);
                 if (mode=="totals" && (burst.ArticlePrefix?.Read ?? burst.FooterMixed?.Read) is {} mixedRead)
                 {
                     // Same frozen financial rows, same native client-article publication. Neither another

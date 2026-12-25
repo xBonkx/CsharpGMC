@@ -408,9 +408,10 @@ public partial class EstimateView
     }
     private PassiveFinancialRoot? _financialRootPassive;
 
-    private bool FinancialRootWriterBasisCurrent(ScopedCellBurst burst) =>
+    private bool FinancialRootWriterBasisCurrent(ScopedCellBurst burst,bool readback=false) =>
         burst.FinancialRootBasis is {} basis &&
-        (_financialRootPassive is {} passive && ReferenceEquals(passive.Burst,burst)
+        (readback && CompanySummaryDisplayFor(_visibleEstimateMode) is {} display && ReferenceEquals(display.Burst,burst)
+            ? FinancialRootBasisCurrent(basis,"summary") : _financialRootPassive is {} passive && ReferenceEquals(passive.Burst,burst)
             ? passive.Current && FinancialRootBasisCurrent(basis,"estimate")
             : FinancialRootBasisCurrent(basis,_visibleEstimateMode));
 
@@ -734,7 +735,7 @@ public partial class EstimateView
     private bool ExactFinancialRootPrefix(ScopedCellBurst burst)
     {
         if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
-            !FinancialRootWriterBasisCurrent(burst) || burst.Arrival is not null ||
+            !FinancialRootWriterBasisCurrent(burst,readback:true) || burst.Arrival is not null ||
             !burst.Preparation.IsCompletedSuccessfully || burst.CompanyRows is not {} ids || burst.Pending.Count!=0 ||
             burst.FinancialReservations is not {} reservations || burst.LastFinancialReservation is not {} latest ||
             FinancialRootSlotCount(burst) is <1 or >SqlWriteQueueMode.MaxPendingCommands || FinancialRootSlotCount(burst)!=burst.Accepted.Count ||

@@ -84,14 +84,36 @@ internal sealed partial class SqlFinancialGraphCommand
                 field:"note",estimateScalarOnly:true));
     }
 
+    // Shape only: the same typed note, exact original and receipt are proved
+    // below. Do not treat other text fields or an arbitrary note series as a
+    // financial readback capability.
+    internal static bool IsSingleAddressedNoteReadback(IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> writes) =>
+        writes is [(SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} note,_)] &&
+        note.Intent.Changes[0].Target.Field=="note";
+
+    private static bool UnsignedLinkedNoteBasis(SqlFinancialGraphOriginal basis)
+    {
+        var graph=basis.Graph;
+        bool Is(SqlWriteEntity entity,long id,string field,object? value)=>
+            graph.Cells.TryGetValue(new(entity,id,field),out var actual) && actual.MatchesNative(value);
+        if(graph.OwnerId!=basis.Identity.ContractId || !Is(SqlWriteEntity.Object,basis.Identity.ObjectId,"archived",false) ||
+            graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine))return false;
+        var contracts=graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Contract).Select(k=>k.Id).ToHashSet();
+        return contracts.Count>1 && contracts.Contains(graph.OwnerId) && contracts.All(id=>
+            Is(SqlWriteEntity.Contract,id,"object_id",basis.Identity.ObjectId) &&
+            Is(SqlWriteEntity.Contract,id,"kind","kp") && Is(SqlWriteEntity.Contract,id,"locked",false) &&
+            Is(SqlWriteEntity.Contract,id,"stage_of",id==graph.OwnerId?null:graph.OwnerId));
+    }
+
     internal static AddressedPurchaseSeries? AfterOwnAddressedPurchases(SqlFinancialGraphOriginal basis,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> writes,
         Guid session,Func<IReadOnlyDictionary<long,AddressedPurchase>,bool> confirmTerminal,bool history=false,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes=null,
         Func<IReadOnlyCollection<long>,IReadOnlyList<SqlNoteWriteBaseline>>? readNotes=null)
     {
+        bool noteOnly=IsSingleAddressedNoteReadback(writes);
         if ((history && writes.Count!=1) || !basis.EstimateCells || basis.SummaryLink is not null || basis.AddressedPurchases is not {} prior ||
-            !basis.Graph.HasOtherContract || basis.Identity.ProtocolEpoch!=floor.ProtocolEpoch ||
+            !basis.Graph.HasOtherContract || basis.Identity.ProtocolEpoch!=floor.ProtocolEpoch || noteOnly && !UnsignedLinkedNoteBasis(basis) ||
             writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
             !page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true)) return null;
         var values=new Dictionary<long,SqlWriteAppliedChange>(writes.Count);
@@ -107,15 +129,21 @@ internal sealed partial class SqlFinancialGraphCommand
                 values.Add(value.Target.Id,value);
                 expected.Add(value.Target.Id,command.addressedPurchase!.Advance(command.expected));
             }
-            else if (!history && adapter is SqlSchema32NoteCommand note && OwnAddressedNote(basis,note,receipt,session,notes) is {} text &&
+            else if ((!history || noteOnly) && adapter is SqlSchema32NoteCommand note && OwnAddressedNote(basis,note,receipt,session,notes) is {} text &&
                 ids.Add(text.Target.Id))
                 noteWrites.Add(text.Target.Id,(note,receipt));
             else return null;
         }
-        // A note-only or mixed history operation keeps its old path. For this mixed
-        // forward route neither subset of the FIFO may independently publish the cursor.
-        // Keep the full estimate-cell owner, archive, group and foreign act-line admission.
-        if (values.Count==0 || noteWrites.Count!=0 && readNotes is null || !confirmTerminal(expected)) return null;
+        // For a singleton note (including own Undo/Redo), reread its existing
+        // native root/absence proof AND the complete linked header/tag set.
+        // The separate note postimage must agree before the unchanged graph
+        // can advance its cursor; mixed history and note-only series stay out.
+        if (noteOnly && noteWrites.Count==1)
+        {
+            var id=noteWrites.Keys.Single();
+            expected.Add(id,prior[id]);
+        }
+        if (values.Count==0 && !noteOnly || noteWrites.Count!=0 && readNotes is null || !confirmTerminal(expected)) return null;
         Dictionary<long,SqlNoteWriteBaseline>? freshNotes=null;
         if(noteWrites.Count!=0)
         {
@@ -128,6 +156,9 @@ internal sealed partial class SqlFinancialGraphCommand
         }
         // Only after BOTH native readers prove the original, complete guarded window
         // may its worker advance the displayed graph or any note original. No replay.
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? verifiedNotes=freshNotes is null?null:new ReadOnlyDictionary<long,SqlNoteWriteBaseline>(freshNotes);
+        var operations=writes.Select(w=>w.Receipt.OperationId).ToHashSet();
+        if(noteOnly)return new(basis,values,operations,verifiedNotes);
         var graph=basis.Graph;
         var proofs=new Dictionary<long,AddressedPurchase>(prior);
         foreach(var (id,value) in values)
@@ -136,8 +167,7 @@ internal sealed partial class SqlFinancialGraphCommand
             proofs[id]=expected[id];
         }
         return new(basis with {Graph=graph,AddressedPurchases=new ReadOnlyDictionary<long,AddressedPurchase>(proofs)},
-            values,writes.Select(w=>w.Receipt.OperationId).ToHashSet(),
-            freshNotes is null?null:new ReadOnlyDictionary<long,SqlNoteWriteBaseline>(freshNotes));
+            values,operations,verifiedNotes);
     }
 
     internal sealed partial class AddressedPurchase

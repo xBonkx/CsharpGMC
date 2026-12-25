@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -21,6 +22,16 @@ public partial class EstimateView
             return null;
 
         return BeginSummaryDisplay(edit, edit.Field, value is decimal rate ? Money.Format(rate) : "", money);
+    }
+
+    private Action<PendingCellOutcome>? BeginAdmittedSummaryGroupRate(ScopedSummaryInlineEdit edit,
+        EstimateGroups.PreparedRateFrame? rates, IReadOnlyDictionary<long, CostSummaryRow> money)
+    {
+        if (!edit.IsComplexGroup || rates is null || rates.Rates.Count != edit.MemberIds.Length ||
+            !ScopedSummaryInlineAdmissionCurrent(edit)) return null;
+        var text = edit.Row.Kind == "system" ? SummaryGroupRateText(rates.Uniform) :
+            SummaryMoneyDisplay.Unit(rates.Uniform, !rates.IsUniform, false).Text;
+        return BeginSummaryDisplay(edit, edit.Field, text, money);
     }
 
     private Action<PendingCellOutcome>? BeginSummaryTransportDisplay(ScopedSummaryInlineEdit edit,

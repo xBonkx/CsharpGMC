@@ -255,6 +255,114 @@ public sealed class SqlAddressedPurchaseReadbackTests
         Assert.Equal(V(7d),basis.Graph.Cells[Target(10)]);
     }
 
+    [Theory]
+    [InlineData("exact",1,1)]
+    [InlineData("clear",1,1)]
+    [InlineData("foreign",0,0)]
+    [InlineData("silent",0,0)]
+    [InlineData("partial",0,0)]
+    [InlineData("session",0,0)]
+    [InlineData("epoch",0,0)]
+    [InlineData("stale-note",0,0)]
+    [InlineData("missing-root",0,0)]
+    [InlineData("signed-act",0,0)]
+    [InlineData("unsigned-act",0,0)]
+    [InlineData("locked-stage",0,0)]
+    [InlineData("foreign-stage",0,0)]
+    [InlineData("missing-state",0,0)]
+    [InlineData("archive",0,0)]
+    [InlineData("native-terms",1,0)]
+    [InlineData("native-note",1,1)]
+    [InlineData("missing-note",1,1)]
+    public void SingleLinkedNoteReusesTheExactGraphAndOwnHistoryOnlyWithWholeNativeProof(string mode,int expectedRootReads,int expectedNoteReads)
+    {
+        var (basis,proofs,epoch,session)=CreateBasis();
+        var cells=basis.Graph.Cells.ToDictionary();
+        SqlWriteTarget C(long id,string field)=>new(SqlWriteEntity.Contract,id,field);
+        foreach(long id in new[]{1L,4L})
+        {
+            cells[C(id,"object_id")]=V(id==4L && mode=="foreign-stage"?99L:2L);
+            cells[C(id,"locked")]=V(id==4L && mode=="locked-stage");
+            cells[C(id,"kind")]=V("kp");
+        }
+        cells[C(1,"stage_of")]=V(null);
+        cells[new(SqlWriteEntity.Object,2,"archived")]=V(mode=="archive");
+        if(mode=="missing-state")cells.Remove(C(4,"locked"));
+        if(mode is "signed-act" or "unsigned-act")cells[new(SqlWriteEntity.Act,9,"signed")]=V(mode=="signed-act");
+        basis=basis with {Graph=new(1,cells),AddressedPurchases=mode=="missing-root"?new Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase>():proofs};
+        var before=NativeNote(10L,basis.Identity,"before");
+        var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce,before,Guid.NewGuid(),session,mode=="clear"?"":"after");
+        SqlWriteReceipt ReceiptOf(SqlSchema32NoteCommand cmd)=>new(cmd.Intent,cmd.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+        var receipt=ReceiptOf(note);
+        var after=before.WithConfirmedValue(receipt.Changes.Single().After);
+        Guid readEpoch=mode=="epoch"?Guid.NewGuid():epoch;
+        SqlWriteFeedCursor Cursor(long version)=>new(readEpoch,version,1,7);
+        SqlWriteFeedPage Page(long from,SqlWriteReceipt own)=>new(Cursor(from+1),
+            [new(mode=="foreign"?Guid.NewGuid():own.OperationId,session,Cursor(from).ProtocolEpoch,own.RequestFingerprint,from+1,[own.Changes.Single().Target])],
+            more:mode=="partial",silentJournalEntries:mode=="silent");
+        int roots=0,notes=0;
+        var verified=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(basis,Cursor(10),Page(10,receipt),[(note,receipt)],
+            mode=="session"?Guid.NewGuid():session,expected=>
+            {
+                roots++;
+                Assert.Same(proofs[10],Assert.Single(expected).Value);
+                return mode!="native-terms";
+            },notes:new Dictionary<long,SqlNoteWriteBaseline>{{10L,mode=="stale-note"?before.WithConfirmedValue(V("peer")):before}},readNotes:ids=>
+            {
+                notes++;
+                Assert.Equal(10L,Assert.Single(ids));
+                return mode=="missing-note"?[]:[mode=="native-note"?after.WithConfirmedValue(V("peer")):after];
+            });
+        Assert.Equal(expectedRootReads,roots);
+        Assert.Equal(expectedNoteReads,notes);
+        if(mode is not ("exact" or "clear")){Assert.Null(verified);return;}
+        Assert.NotNull(verified);
+        Assert.Same(basis,verified.Original);
+        Assert.Same(basis.Graph,verified.Original.Graph);
+        Assert.Empty(verified.Values);
+        Assert.Same(after,verified.Notes![10]);
+        Assert.True(verified.Operations.SetEquals([receipt.OperationId]));
+        Assert.Equal(V("before"),before.OriginalNote);
+
+        var inverse=note.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var undo=ReceiptOf(inverse);
+        var restored=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(verified.Original,Cursor(11),Page(11,undo),[(inverse,undo)],session,
+            expected=>ReferenceEquals(expected[10],proofs[10]),history:true,notes:verified.Notes,readNotes:_=>[before]);
+        Assert.NotNull(restored);
+        Assert.Same(basis,restored.Original);
+        Assert.Same(before,restored.Notes![10]);
+        var redo=inverse.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,undo),Guid.NewGuid());
+        var reapplied=ReceiptOf(redo);
+        var redone=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(restored.Original,Cursor(12),Page(12,reapplied),[(redo,reapplied)],session,
+            expected=>ReferenceEquals(expected[10],proofs[10]),history:true,notes:restored.Notes,readNotes:_=>[after]);
+        Assert.NotNull(redone);
+        Assert.Same(basis,redone.Original);
+        Assert.Same(after,redone.Notes![10]);
+    }
+
+    [Fact]
+    public void LinkedSingleNoteUsesTheExistingSparsePurchaseProjectionBeforeFullRead()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App")))root=root.Parent;
+        Assert.NotNull(root);
+        string App(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App",file));
+        var load=App("EstimateView.ScopedDiscount.cs");
+        var branch=load.Split("bool addressedNoteOnly=")[1].Split("bool companySingle=")[0];
+        Assert.Contains("HistoryOwnerCurrent:true",branch);
+        Assert.Contains("ReferenceEquals(addressedNoteReceipt,ownNoteHistory.Receipt)",branch);
+        Assert.Contains("!checkpoint.HistoryLost && enabled.SetEquals(probeKinds!)",branch);
+        Assert.Contains("history:addressedHistory || addressedNoteHistory",branch);
+        Assert.Contains("!addressedHistory && !addressedNoteOnly",branch);
+        Assert.Contains("companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication",load);
+        var projection=App("EstimateView.AddressedPurchaseReadback.cs");
+        Assert.Contains("noteOnly && !sparse.Document.MoneyFromStages",projection);
+        Assert.Contains("SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries",projection);
+        Assert.Contains("ProjectOwnPurchaseReadback(sparse,identity,prior",projection);
+        Assert.Contains("old.Note!=(original.OriginalNote.Value as string",projection);
+        Assert.Contains("rows[i]=positions[p]=old with {Note=note.OriginalNote.Value as string",projection);
+    }
+
     private static SqlNoteWriteBaseline NativeNote(long id,SqlSectionIdentity owner,string? text)
     {
         using var rows=new DataTable();

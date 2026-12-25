@@ -159,6 +159,9 @@ public partial class EstimateView
         SqlPurchasePriceKeyCommand.PreparedEstimateGroup? groupProof = null;
         var groupDisplayedAmount = row.Source.Amount;
         decimal? groupAmount = null;
+        EstimateGroups.PreparedRateFrame? groupRates = null;
+        AcceptedMoneyImage? groupMoney = null;
+        var canProjectGroupMoney = PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner;
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
@@ -193,6 +196,18 @@ public partial class EstimateView
             else SyncTotalsEditAvailability();
             var prepared = await Task.Run(() =>
             {
+                SqlWritePreparedCommand StandaloneGroup(SqlWritePreparedCommand command)
+                {
+                    if (!groupWork || !displayedMembers.SequenceEqual(ids)) return command;
+                    groupRates = EstimateGroups.PreparedRates(ids, field, command.Intent.Changes, financialGraph: command.Adapter is SqlFinancialGraphCommand);
+                    if (groupRates is null || !canProjectGroupMoney || document is null || field is not ("price" or "work_price")) return command;
+                    var edits = groupRates.Rates.Select(rate => new EstimateEditPreview.Edit(checked((int)rate.Key), field,
+                        (rate.Value ?? 0m).ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+                    if (EstimateEditPreview.TryCreate(document, edits) is { } image &&
+                        AcceptedMoneyImage.Create(document, image, [command.Intent.Changes], CancellationToken.None) is { } verified)
+                        groupMoney = verified;
+                    return command;
+                }
                 var inputs = ids.ToDictionary(id => id, _ => input);
                 if (ordinaryGroup)
                 {
@@ -207,14 +222,14 @@ public partial class EstimateView
                         return SqlWriteExecutor.Prepare(groupProof.Command.Intent,groupProof.Command);
                     if (field == "price" && groupProof is null && document is not null)
                         groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
-                    return groupedCommand;
+                    return groupProof is null ? StandaloneGroup(groupedCommand) : groupedCommand;
                 }
                 var command = basis!.Original.HistoricalSale is {} historical
                     ? historical.Prepare(basis.Original,ids.Single(),input,Guid.NewGuid(),session)
                     : field == "qty"
                     ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis!.Original, ids.Single(), input, Guid.NewGuid(), session)
                     : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session);
-                return SqlWriteExecutor.Prepare(command.Intent, command);
+                return StandaloneGroup(SqlWriteExecutor.Prepare(command.Intent, command));
             });
             _scopedWritePending = false;
             preparing = false;
@@ -227,7 +242,7 @@ public partial class EstimateView
                 return;
             }
             if (groupWork)
-                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount);
+                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney);
             else
                 await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview);
         }

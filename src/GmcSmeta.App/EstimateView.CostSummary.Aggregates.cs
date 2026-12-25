@@ -564,6 +564,9 @@ public partial class EstimateView
                     ReferenceEquals(data, _costSummaryData), viewForTabs.Result.AmountSnapshot);
             }
             Apply(afterIdle: false);
+            if(Current() && exactFinancialOrder && computed.SameMembers && computed.View is {Result.AmountSnapshot:{Exact:true} complete} &&
+                (stableDocument ? estimate?.Totals : computed.Contract) is {} companyContract && seriesCurrent())
+                CaptureCompanySummaryTotals(baseline,complete.Amounts,complete.NoCost,companyContract);
             void Apply(bool afterIdle)
             {
                 if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
