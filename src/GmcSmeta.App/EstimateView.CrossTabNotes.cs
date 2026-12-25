@@ -7,10 +7,71 @@ public partial class EstimateView
 {
     private sealed record CrossNoteOffer(AcceptedCellTab Tab,ScopedCellInput First,
         SqlEstimateIdentityOriginal Identity,SqlEstimateIdentityCommand.IndependentRootInput Native,Func<bool> Owner,Func<bool> FirstCurrent,
-        Func<bool>? MaterialNoteReturn=null);
+        Func<bool>? MaterialNoteReturn=null, KpUnitOrigin? UnitOrigin=null);
+    private sealed record KpUnitOrigin(SqlEstimateIdentityCommand.IndependentRootInput Native,EditableEstimateRow Row,
+        MaterialsRow Peer,string Before,string After,Func<bool> Current)
+    {
+        internal Func<bool>? MirrorCurrent {get;set;}
+        internal bool PaintCurrent()=>Current() && Row.Unit==After && MirrorCurrent?.Invoke()==true;
+    }
     private sealed record CrossNoteAdmission(CrossNoteOffer Offer,long Position,string Field,SqlNoteWriteBaseline? Note,
         SqlScopedNumericCell? Number,Func<bool> Current);
     private sealed record CrossNoteSeries(CrossNoteOffer Origin,SqlEstimateIdentityCommand.IndependentRootInput Target);
+
+    // An actual unit command may have no monetary operand. Prove only the
+    // exact ordinary KP -> warm Materials root, with unchanged kind/area and
+    // the same native source on both tabs. Catalog assignment remains the
+    // actual native identity writer's responsibility; never invent its new ID.
+    private KpUnitOrigin? CaptureKpUnitOrigin(AcceptedCellTab tab,ScopedCellInput first,SqlEstimateIdentityOriginal identity,ScopedCells kp)
+    {
+        var burst=tab.Burst;
+        if(tab.Mode!="estimate" || _visibleEstimateMode!="estimate" || first.Field!="unit" || burst.CostTabOwner is not null ||
+            !PreparedGroupMoneyReady || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || !SharedSaleLayout ||
+            _materialsMode!="kp" || _materialsSort!="kp" || ExportFilter() is not {NoCost:false,NoPrice:false,SystemId:null} filter ||
+            !string.IsNullOrWhiteSpace(filter.Query) || _costTabPreviews.Count!=0 || _materialsSalePreviews.Count!=0 ||
+            first.Command.Adapter is not SqlEstimateIdentityCommand {IsCostTabRootText:false} writer ||
+            !writer.MatchesOrdinaryTextQueueOriginal(identity,first.Id,"unit") ||
+            first.Command.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"unit",Id:var id},Expected.Value:string before,Desired.Value:string after}] ||
+            id!=first.Id || id is <=0 or >int.MaxValue || string.IsNullOrWhiteSpace(after) || before==after ||
+            identity.Rows.GetValueOrDefault(id) is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} original ||
+            !original.Unit.Equals(SqlWriteValue.From(before)) || original.Manual.Value is not null ||
+            SqlEstimateIdentityCommand.IndependentRootInput.Capture(identity,first.Command,id) is not {} native || !native.IsIdentity ||
+            tab.Row is not EditableEstimateRow row || row.Id!=id || row.IsVirtual || row.IsGroup || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
+            row.Source is not {} source || row.Name!=source.Name || source.Unit!=before || row.Unit!=before&&row.Unit!=after ||
+            EstimateStatistics.IsWorkName(source.Name) || source.NativeReadValues is null ||
+            Area.AutoArea(source.Name,before).Value is not null || Area.AutoArea(source.Name,after).Value is not null ||
+            !HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce) || !CanProjectIndependentLeaf(source,"qty",kp) ||
+            _rowViewIndex is not {} index || !ReferenceEquals(index.MountedPosition(row.Id),row) ||
+            _materialsById.GetValueOrDefault(id) is not {} material || material.NativeReadValues is null ||
+            !SameWarmMaterialPlanNative(burst,source,material) || MaterialsGrid is not {ItemsSource:{} items} grid)return null;
+        var built=_materialsBuilt;
+        if(_materialsKpRowIndex?.Matches(built)!=true)_materialsKpRowIndex=new MaterialsKpRowIndex(built);
+        var costIndex=_materialsKpRowIndex;
+        if(costIndex.Position(id) is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false} peer ||
+            !ReferenceEquals(peer.Source,material) || peer.Unit!=before || !grid.Items.Contains(peer))return null;
+        bool Current()=>ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+            OrdinaryEstimateMoneyOwner && SharedSaleLayout && _doc.CompanyId is null && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+            _materialsMode=="kp" && _materialsSort=="kp" && filter==ExportFilter() && ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            ReferenceEquals(index.MountedPosition(row.Id),row) && ReferenceEquals(row.Source,source) && row.Name==source.Name && (row.Unit==before||row.Unit==after) &&
+            ReferenceEquals(material,_materialsById.GetValueOrDefault(id)) && ReferenceEquals(peer.Source,material) && ReferenceEquals(built,_materialsBuilt) &&
+            ReferenceEquals(costIndex,_materialsKpRowIndex) && ReferenceEquals(costIndex.Position(id),peer) && ReferenceEquals(items,grid.ItemsSource) &&
+            SameWarmMaterialPlanNative(burst,source,material);
+        return new(native,row,peer,before,after,Current);
+    }
+
+    private Action<PendingCellOutcome>? BeginCrossUnitMirror(KpUnitOrigin unit)
+    {
+        if(!unit.Current() || IdentityUnitPreviews.TryGetValue(unit.Peer,out var prior) && _costTabPreviews.ContainsKey(prior))return null;
+        var settle=BeginCostTabIdentityPreview(unit.Peer,"unit",unit.After);
+        if(!IdentityUnitPreviews.TryGetValue(unit.Peer,out var slot) || _costTabPreviews.GetValueOrDefault(slot) is not {} token ||
+            !ReferenceEquals(token.Row,unit.Peer) || token.Edit.Text!=unit.After)
+        { settle(PendingCellOutcome.Rejected);return null; }
+        unit.MirrorCurrent=()=>ReferenceEquals(_costTabPreviews.GetValueOrDefault(slot),token) &&
+            (slot.OwnsPaint(token.Edit,false)||slot.OwnsPaint(token.Edit,true)) && unit.Peer.PreviewIdentityUnit==unit.After;
+        // Unknown A is never presented as a verified new unit on a sibling.
+        return outcome=>settle(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
+    }
 
     // One exact native ordinary root may lend a distinct-root editor on a
     // warm page. A note owns no contractual operand; numeric+numeric retains
@@ -31,13 +92,14 @@ public partial class EstimateView
             !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || identity.Owner.CompanyId is not null ||
             _scopedFeedKinds is not {} kinds || _materialsFeedKinds is not {} costKinds || !costKinds.SetEquals(kinds) ||
             !kinds.Contains(SqlSchema32NoteCommand.CommandKind) || _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows))return;
+        var unit=first.Field=="unit"?CaptureKpUnitOrigin(tab,first,identity,kp):null;
         var baseline=first.Field==OrdinaryRootNoteField(tab.Mode)?MixedRootNote(tab.Mode,first.Id):null;
         var number=first.Field is ("qty" or "price" or "purchase_price" or "work_price")?MixedRootNumber(tab.Mode,first.Id,first.Field):null;
-        if(baseline is not null && (first.Command.Adapter is not SqlSchema32NoteCommand note ||
+        if(unit is null && (baseline is not null && (first.Command.Adapter is not SqlSchema32NoteCommand note ||
             !(tab.Mode=="estimate"?note.IsDirectEstimateTextReadback:note.IsSingleMaterialNote)) ||
             baseline is null && (number is not {FormulaEvidence.Value:null} || first.PricePreview is null || !DirectInput(first.Command) ||
-                first.Command.Adapter is not SqlPurchasePriceKeyCommand || first.Field=="work_price" && tab.Mode!="estimate"))return;
-        if(SqlEstimateIdentityCommand.IndependentRootInput.Capture(identity,first.Command,first.Id,number,baseline) is not {} native)return;
+                first.Command.Adapter is not SqlPurchasePriceKeyCommand || first.Field=="work_price" && tab.Mode!="estimate")))return;
+        if((unit?.Native??SqlEstimateIdentityCommand.IndependentRootInput.Capture(identity,first.Command,first.Id,number,baseline)) is not {} native)return;
         bool Numeric()=>number is not null;
         bool EstimateMoneyCurrent()=>Numeric() && tab.Mode=="estimate" ? burst.CanProjectEstimateMoney && HasMixedRootDraft(first,allowWaiting:true) : PreparedGroupMoneyReady;
         if(!EstimateMoneyCurrent())return;
@@ -75,8 +137,9 @@ public partial class EstimateView
             if(tab.Row is not EditableEstimateRow row || row.Id!=first.Id || !ReferenceEquals(index.MountedPosition(row.Id),row) ||
                 row.IsVirtual || row.IsGroup || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || !MaterialTargetNoteOnly())return;
             var source=row.Source;
-            origin=()=>ReferenceEquals(index.MountedPosition(row.Id),row) && ReferenceEquals(row.Source,source) && MaterialTargetNoteOnly();
-            paint=()=>Numeric()?row.OwnsRootNumberPreview(first.Field,amount):string.Equals(row.Note,desired,StringComparison.Ordinal);
+            origin=()=>ReferenceEquals(index.MountedPosition(row.Id),row) && ReferenceEquals(row.Source,source) && MaterialTargetNoteOnly() &&
+                (unit is null || unit.Current());
+            paint=()=>unit is not null?unit.PaintCurrent():Numeric()?row.OwnsRootNumberPreview(first.Field,amount):string.Equals(row.Note,desired,StringComparison.Ordinal);
         }
         else if(tab.Mode=="materials")
         {
@@ -167,12 +230,16 @@ public partial class EstimateView
             load==_materialsLoadVersion && order==_materialsOrderVersion && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsFilterDeferred && !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
             _materialsRevision==_serverRevision && _publishedEstimateRevision==_serverRevision;
+        // An identity mirror is installed only after the actual FIFO slot and
+        // visit owner exist. No editor offer is published during that setup.
+        bool armingUnit=unit is not null;
         bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && (burst.Accepted is [var current] && ReferenceEquals(current,first) || OwnNoteTail()) &&
             PendingOrConfirmedPrice(first) && OwnerCurrent() && EstimateMoneyCurrent() && FrozenSource() &&
-            (Numeric()?ReferenceEquals(number,MixedRootNumber(tab.Mode,first.Id,first.Field)):ReferenceEquals(baseline,MixedRootNote(tab.Mode,first.Id))) && origin();
+            (unit is not null?unit.Current()&&(armingUnit||unit.MirrorCurrent?.Invoke()==true):
+             Numeric()?ReferenceEquals(number,MixedRootNumber(tab.Mode,first.Id,first.Field)):ReferenceEquals(baseline,MixedRootNote(tab.Mode,first.Id))) && origin();
         var summaryNumbers=_scopedSummaryNumbers;var seenSummaryCursor=_scopedSummaryCursor;var seenSummaryKinds=_summaryFeedKinds;
         WarmThirdCost? third=null;
-        if(!Numeric() && summaryNumbers is not null && seenSummaryCursor?.IsSameCompletedCheckpoint(burst.Cursor)==true &&
+        if(unit is null && !Numeric() && summaryNumbers is not null && seenSummaryCursor?.IsSameCompletedCheckpoint(burst.Cursor)==true &&
             _summaryFeedObserved?.IsSameCompletedCheckpoint(burst.Cursor)==true && seenSummaryKinds?.SetEquals(kinds)==true &&
             first.Id is >0 and <=int.MaxValue && index.MountedPosition((int)first.Id) is {} parentForSummary &&
             SummaryView is { } summaryView)
@@ -189,6 +256,19 @@ public partial class EstimateView
         }
         var owner=existingOwner??ArmAcceptedCostVisits(tab,tab.Mode=="summary"?"summary":"materials",Stable,third,allCostPages:tab.Mode=="summary");
         if(owner is null)return;
+        if(unit is not null)
+        {
+            var settle=BeginCrossUnitMirror(unit);
+            armingUnit=false;
+            if(settle is null || !owner())
+            {
+                settle?.Invoke(PendingCellOutcome.Rejected);
+                tab.BeginOwnMove=null;return;
+            }
+            // Mirror is part of the actual first slot's outcome, not a second
+            // edit. Keep the original estimate rollback as well.
+            first.PricePreview+=settle;
+        }
         if(Numeric() && tab.Mode=="materials")tab.MaterialsOriginReturn=owner;
         if(Numeric() && tab.Mode=="summary")tab.SummaryOriginReturn=owner;
         bool FirstReceiptCurrent()=>!first.Completion.IsCompleted ? first.ConfirmedReceipt is null :
@@ -197,7 +277,7 @@ public partial class EstimateView
         bool MaterialNoteReturn()=>retainedMaterialNote is not null && OwnerCurrent() && _doc.CompanyId is null && FrozenSource() &&
             ReferenceEquals(baseline,MixedRootNote("materials",first.Id)) && PendingOrConfirmedPrice(first) &&
             FirstReceiptCurrent() && retainedMaterialNote();
-        tab.CrossNote=new(tab,first,identity,native,owner,FirstCurrent,retainedMaterialNote is null?null:MaterialNoteReturn);
+        tab.CrossNote=new(tab,first,identity,native,owner,FirstCurrent,retainedMaterialNote is null?null:MaterialNoteReturn,unit);
     }
 
     // Only the actual already admitted two-ticket native pair can acquire a
@@ -243,6 +323,7 @@ public partial class EstimateView
         var note=field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null;
         var number=field is ("qty" or "price" or "purchase_price")?MixedRootNumber(mode,id,field):null;
         if(offer.Native.Command.Adapter is SqlPurchasePriceKeyCommand && note is null)return null;
+        if(offer.UnitOrigin is not null && (mode!="materials" || field!="qty" || number?.Field!=SqlPositionNumericField.Quantity))return null;
         if(note is not null)
         {
             if(!SqlEstimateIdentityCommand.MatchesPlainRootNote(offer.Identity,note))return null;
@@ -293,6 +374,8 @@ public partial class EstimateView
     {
         if(!admission.Current() || !ReferenceEquals(admission.Offer.Tab.Burst,burst) ||
             !ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
+            admission.Offer.UnitOrigin is not null && (_visibleEstimateMode!="materials" || admission.Field!="qty" ||
+                admission.Number?.Field!=SqlPositionNumericField.Quantity || next.Adapter is not SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true}) ||
             (admission.Note is {} original ? next.Adapter is not SqlSchema32NoteCommand note ||
                 !(original.Field=="note"?note.IsDirectEstimateTextReadback:note.IsSingleMaterialNote) :
                 admission.Number is null || !DirectInput(next) || next.Adapter is not SqlPurchasePriceKeyCommand) ||
@@ -312,7 +395,10 @@ public partial class EstimateView
             !ReferenceEquals(pair.Origin.Identity,_scopedEstimateIdentity) || !ReferenceEquals(pair.Origin.First,first) ||
             !ReferenceEquals(pair.Target.Command,last.Command) ||
             !(first.Command.Adapter is SqlSchema32NoteCommand && last.Command.Adapter is SqlPurchasePriceKeyCommand ||
-                first.Command.Adapter is SqlPurchasePriceKeyCommand && last.Command.Adapter is SqlSchema32NoteCommand) ||
+                first.Command.Adapter is SqlPurchasePriceKeyCommand && last.Command.Adapter is SqlSchema32NoteCommand ||
+                pair.Origin.UnitOrigin is {} unit && ReferenceEquals(unit.Native,pair.Origin.Native) && unit.PaintCurrent() &&
+                first.Field=="unit" && first.Command.Adapter is SqlEstimateIdentityCommand && first.Id!=last.Id && last.Field=="qty" &&
+                last.Command.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true}) ||
             !ReferenceEquals(burst.Document,_estimate) || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
             !ReferenceEquals(burst.Cursor,_scopedIdentityCursor) || !pair.Origin.Native.CanPrecede(pair.Target))return null;
         bool Current(ScopedCellInput a,SqlEstimateIdentityCommand.IndependentRootInput native)=>
@@ -348,8 +434,9 @@ public partial class EstimateView
 
     private void WithdrawSkippedCrossNote(ScopedCellBurst burst,ScopedCellInput failed)
     {
-        if(burst.CrossNoteSeries is {Origin.First:var first} && ReferenceEquals(first,failed) &&
-            burst.Accepted is [_,var tail] && tail.Command.Adapter is SqlSchema32NoteCommand &&
+        if(burst.CrossNoteSeries is {Origin.First:var first} pair && ReferenceEquals(first,failed) &&
+            burst.Accepted is [_,var tail] && (tail.Command.Adapter is SqlSchema32NoteCommand ||
+                pair.Origin.UnitOrigin is not null && tail.Command.Adapter is SqlPurchasePriceKeyCommand && tail.Id!=first.Id) &&
             (!tail.Completion.IsCompletedSuccessfully || !tail.Completion.Result.Saved))
             NotifyPendingCellOutcome(tail.PricePreview,PendingCellOutcome.Rejected);
     }

@@ -1296,6 +1296,12 @@ public sealed class SqlFinancialRootSeriesTests
         var staleSame=series.Prepare(basis,3,"work_cost","8",Guid.NewGuid(),Guid.NewGuid());
         Assert.True(firstScope.ConflictsWith(staleSame.PrepareScope(staleSame.Intent)));
         Assert.True(firstScope.ConflictsWith(new SqlWriteScopePlan([new(new(SqlWriteEntity.Position,3,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)])));
+        Assert.True(first.AllowsOppositeWorkPeerAcknowledgement(Receipt(first),session,P(3,"work_sell")));
+        Assert.True(second.AllowsOppositeWorkPeerAcknowledgement(Receipt(second),session,P(3,"work_cost")));
+        Assert.False(first.AllowsOppositeWorkPeerAcknowledgement(Receipt(first),session,P(3,"work_cost")));
+        Assert.False(first.AllowsOppositeWorkPeerAcknowledgement(Receipt(first),session,P(3,"qty")));
+        Assert.False(first.AllowsOppositeWorkPeerAcknowledgement(Receipt(first),session,P(4,"work_sell")));
+        Assert.False(first.AllowsOppositeWorkPeerAcknowledgement(Receipt(first),Guid.NewGuid(),P(3,"work_sell")));
 
         var writes=commands.Select(c=>(c,Receipt(c))).ToArray();
         var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,13,1,7);
@@ -1332,6 +1338,12 @@ public sealed class SqlFinancialRootSeriesTests
         // inverse's old graph. Both the later own work_sell and another row
         // remain exact; a peer event not in the displayed floor refuses it.
         var inverseReceipt=Receipt(inverse);
+        Assert.NotNull(inverse.OwnFinancialWorkHistoryValue(inverseReceipt,session));
+        Assert.True(inverse.AllowsOppositeWorkPeerAcknowledgement(inverseReceipt,session,P(3,"work_sell")));
+        Assert.False(inverse.AllowsOppositeWorkPeerAcknowledgement(inverseReceipt,session,P(3,"work_cost")));
+        Assert.False(inverse.AllowsOppositeWorkPeerAcknowledgement(inverseReceipt,session,P(3,"qty")));
+        Assert.False(inverse.AllowsOppositeWorkPeerAcknowledgement(inverseReceipt,session,P(4,"work_sell")));
+        Assert.False(inverse.AllowsOppositeWorkPeerAcknowledgement(inverseReceipt,Guid.NewGuid(),P(3,"work_sell")));
         var historyEnd=new SqlWriteFeedCursor(epoch,14,1,7);
         var historyEvent=SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(inverseReceipt,epoch),
             inverseReceipt.OperationId,session,epoch,inverseReceipt.RequestFingerprint,14);

@@ -208,7 +208,11 @@ public sealed class KsActClosedQuantityReuseTests
         Assert.Contains("ClosedByActs(conn, contractId, actId, transaction, token)", grid);
         var loading = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
         Assert.Contains("positionTotals: positionTotals", loading);
-        Assert.Contains("ActsOfVersion(conn,contractId,tx,32,ct,positionTotals)", loading);
+        Assert.Contains("ActsOfVersion(conn,contractId,tx,32,ct,positionTotals,openingTags:openingTags)", loading);
+        Assert.Contains("new SqlKsReadModel.OpeningTags(conn,tx,contractId)",loading);
+        Assert.Contains("openingTags.TakeForTotals(conn,tx,contractId)",loading);
+        Assert.Contains("transaction:tx,knownSnapshotRules:knownRules",loading);
+        Assert.Contains("Totals.ReadOneWithRules(conn,contractId,ct,tx,32)",loading);
         Assert.Contains("ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32,positionTotals)", loading);
     }
 }

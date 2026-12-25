@@ -137,16 +137,25 @@ public static class SqlServerExcelAppend
         return SqlInteger.RequireInt32(cmd.ExecuteScalar());
     }
 
+    // Capture the real generated change_log ID as payload. SELECT INTO can
+    // inherit the IDENTITY property even with an optimized-away cross join;
+    // the witness must never allocate its own ID or enable IDENTITY_INSERT.
+    // Match the native audit types, including nullable owner IDs and full text.
+    internal const string AppendAuditStagingSql = """
+        CREATE TABLE #excel_append_audit(
+            id bigint NOT NULL, ts datetime2(7) NOT NULL, [user] nvarchar(64) COLLATE DATABASE_DEFAULT NOT NULL,
+            entity nvarchar(32) COLLATE DATABASE_DEFAULT NOT NULL, entity_id bigint NULL,
+            action nvarchar(32) COLLATE DATABASE_DEFAULT NOT NULL, details nvarchar(max) COLLATE DATABASE_DEFAULT NOT NULL,
+            contract_id bigint NULL, object_id bigint NULL);
+        """;
+
     internal static void RecordAudit(SqlConnection conn,SqlTransaction tx,long contractId,long objectId,
         IReadOnlyList<string> keys,CancellationToken cancellationToken,long? retainedAuditId,bool captureAudit)
     {
         if (captureAudit)
         {
             if (keys.Count != 1 || retainedAuditId.HasValue) throw new InvalidOperationException("Expected one new audit witness.");
-            using var staging = new SqlCommand("""
-                SELECT TOP(0) l.id,l.ts,l.[user],l.entity,l.entity_id,l.action,l.details,l.contract_id,l.object_id
-                INTO #excel_append_audit FROM dbo.change_log l CROSS JOIN (SELECT 1 AS n) no_identity;
-                """,conn,tx);
+            using var staging = new SqlCommand(AppendAuditStagingSql,conn,tx);
             staging.ExecuteNonQuery();
         }
         var auditBatches = retainedAuditId.HasValue ? Enumerable.Empty<IReadOnlyList<SqlBatchCommand>>() :
@@ -183,7 +192,7 @@ public static class SqlServerExcelAppend
                     break;
                 var log = new SqlBatchCommand(
                     @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                      " + (captureAudit ? "OUTPUT INSERTED.id,INSERTED.ts,INSERTED.[user],INSERTED.entity,INSERTED.entity_id,INSERTED.action,INSERTED.details,INSERTED.contract_id,INSERTED.object_id INTO #excel_append_audit " : "") +
+                      " + (captureAudit ? "OUTPUT INSERTED.id,INSERTED.ts,INSERTED.[user],INSERTED.entity,INSERTED.entity_id,INSERTED.action,INSERTED.details,INSERTED.contract_id,INSERTED.object_id INTO #excel_append_audit(id,ts,[user],entity,entity_id,action,details,contract_id,object_id) " : "") +
                     "VALUES (SYSDATETIME(),@user,N'contract',@contract,N'excel_append',@details,@contract,@obj)");
                 log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = user;
                 log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;

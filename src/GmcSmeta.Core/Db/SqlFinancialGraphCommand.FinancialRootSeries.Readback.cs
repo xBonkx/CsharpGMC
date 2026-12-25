@@ -519,10 +519,22 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
 
+    // The existing addressed work writer guards qty/sale/plan/map/identity
+    // and procurement absence, but deliberately does not depend on the
+    // opposite work column. No other physical-row overlap is admitted.
+    internal bool AllowsOppositeWorkPeerAcknowledgement(SqlWriteReceipt receipt,Guid session,SqlWriteTarget peerTarget) =>
+        OwnFinancialRootValue(receipt,session) is {} own && receipt.Changes.Count==1 &&
+        own.Target.Entity==SqlWriteEntity.Position && peerTarget.Entity==SqlWriteEntity.Position &&
+        own.Target.Id==peerTarget.Id && own.Target!=peerTarget &&
+        AddressedFinancialRoot.IsWorkField(own.Target.Field) && AddressedFinancialRoot.IsWorkField(peerTarget.Field) &&
+        !Intent.Changes.Any(c=>c.Target==peerTarget) && !Intent.Expectations.Any(e=>e.Target==peerTarget) &&
+        !PrepareScope(Intent).TryGetMode(SqlWriteScopeKey.ForField(peerTarget),out _);
+
     // Full mixed acknowledgement only. Notifications are addresses, not
     // command kinds or our local history. Verify real immutable receipt(s),
-    // exact current raw operands and the complete native Snapshot. The only
-    // extra history case is a distinct peer's two-step net-zero work cycle.
+    // exact current raw operands and the complete native Snapshot. History
+    // may include only a proved two-step net-zero peer cycle or one opposite
+    // work-field edge on the same physical root.
     internal static bool MatchesAddressedFinancialRootAndDistinctPeerWork(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal before,SqlFinancialGraphOriginal current,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
@@ -535,7 +547,14 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
         IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
         IReadOnlyList<SqlWriteNotification> peers,CancellationToken token=default)=>
-        MatchesAddressedFinancialRootWithObservedPeerWork(conn,tx,before,current,operands,latest,session,peers,history:true,token);
+        peers.Count==2 && MatchesAddressedFinancialRootWithObservedPeerWork(conn,tx,before,current,operands,latest,session,peers,history:true,token);
+
+    internal static bool MatchesAddressedFinancialRootAndOppositePeerWorkHistory(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal before,SqlFinancialGraphOriginal current,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
+        SqlWriteNotification peer,CancellationToken token=default)=>
+        MatchesAddressedFinancialRootWithObservedPeerWork(conn,tx,before,current,operands,latest,session,[peer],history:true,token);
 
     private static bool MatchesAddressedFinancialRootWithObservedPeerWork(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal before,SqlFinancialGraphOriginal current,
@@ -544,7 +563,8 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<SqlWriteNotification> peers,bool history,CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
-        if(latest.Count!=1 || session==Guid.Empty || peers.Count!=(history?2:1) ||
+        bool netZeroHistory=history&&peers.Count==2;
+        if(latest.Count!=1 || session==Guid.Empty || peers.Count is not (1 or 2) || !history&&peers.Count!=1 ||
             before.Identity!=current.Identity || before.FixtureNonce!=current.FixtureNonce ||
             !IsIndependentCompanyQuantityOwner(current.Identity) || before.SummaryLink is not null || current.SummaryLink is not null ||
             before.Graph.HasOtherContract || current.Graph.HasOtherContract || before.Graph.OwnerId!=current.Identity.ContractId ||
@@ -553,26 +573,30 @@ internal sealed partial class SqlFinancialGraphCommand
             peers.Any(p=>p.ClientSessionId==Guid.Empty || p.ClientSessionId==session || p.OperationId==Guid.Empty ||
                 p.ProtocolEpoch!=before.Identity.ProtocolEpoch || p.ClientSessionId!=peers[0].ClientSessionId ||
                 p.Targets is not [var t] || t!=target) ||
-            history && (peers[0].OperationId==peers[1].OperationId || peers[0].CommitVersion>=peers[1].CommitVersion) ||
-            latest.ContainsKey(target.Id) || !SupportsSummaryWork(before,target.Id,target.Field) || !SupportsSummaryWork(current,target.Id,target.Field) ||
+            netZeroHistory && (peers[0].OperationId==peers[1].OperationId || peers[0].CommitVersion>=peers[1].CommitVersion) ||
+            !SupportsSummaryWork(before,target.Id,target.Field) || !SupportsSummaryWork(current,target.Id,target.Field) ||
             !operands.TryGetValue(target.Id,out var row) || row.ProcurementId is not null || row.Fact.Value is not null ||
             row.Quantity is null || row.WorkCost is null || row.WorkSell is null ||
             !AddressedFinancialRoot.MatchesGraph(current,row) ||
             !before.Graph.Cells.TryGetValue(target,out var oldValue) || !current.Graph.Cells.TryGetValue(target,out var newValue) ||
-            !WorkScalar(oldValue) || !WorkScalar(newValue) || oldValue.Equals(newValue)!=history)return false;
+            !WorkScalar(oldValue) || !WorkScalar(newValue) || oldValue.Equals(newValue)!=netZeroHistory)return false;
 
         var own=latest.Single().Value;
         var ownDelta=history?own.Command.OwnFinancialWorkHistoryValue(own.Receipt,session):own.Command.OwnFinancialRootValue(own.Receipt,session);
         if(peers.Any(p=>p.OperationId==own.Receipt.OperationId) || own.Command.Original.Identity!=before.Identity ||
             own.Command.FixtureNonce!=before.FixtureNonce || !history&&!ReferenceEquals(own.Command.Original.Graph,before.Graph) ||
             ownDelta is not {} ownChange || !AddressedFinancialRoot.IsWorkField(ownChange.Target.Field) ||
-            ownChange.Target.Id==target.Id || own.Receipt.Changes.Count!=1 ||
+            own.Receipt.Changes.Count!=1 ||
             !before.Graph.Cells.TryGetValue(ownChange.Target,out var ownBefore) || !ownBefore.Equals(ownChange.Before))return false;
-        // Rebase ONLY the peer's one raw field backwards for comparison with
-        // the retained graph. This is native evidence, never a writer or a
-        // publishable source. Unchanged qty/sale/plan/map/opposite rate and
-        // the original independent absence still have to match exactly.
+        bool sameRoot=latest.ContainsKey(target.Id);
+        if(sameRoot!= (ownChange.Target.Id==target.Id) || history&&!netZeroHistory&&!sameRoot ||
+            sameRoot&&!own.Command.AllowsOppositeWorkPeerAcknowledgement(own.Receipt,session,target))return false;
+        // Rebase only the proved raw work edges backwards for comparison with
+        // the retained graph. Never a writer or publishable source. On the
+        // same physical root require BOTH known scalar preimages; all other
+        // native qty/sale/plan/map/identity/absence operands remain exact.
         var oldRow=target.Field=="work_cost"?row with{WorkCost=oldValue}:row with{WorkSell=oldValue};
+        if(sameRoot)oldRow=ownChange.Target.Field=="work_cost"?oldRow with{WorkCost=ownChange.Before}:oldRow with{WorkSell=ownChange.Before};
         if(!AddressedFinancialRoot.MatchesGraph(before,oldRow) ||
             !Equals(AddressedFinancialRoot.Operand(row,target.Field),newValue))return false;
         var peerChange=new SqlWriteAppliedChange(target,oldValue,newValue);
@@ -580,16 +604,18 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             // History may lag a separately refreshed Summary. Compare its
             // actual parent graph and own inverse, NEVER the obsolete command
-            // graph. The narrowly verified peer cycle must be exactly zero-net.
+            // graph. A two-edge cycle must be exactly zero-net; otherwise
+            // compare the actual opposite-field edge on the same native root.
             // These expected edges are a comparison, never publication.
             var expected=history?before.Graph.ProjectCell(new(ownChange.Target,ownChange.Before,ownChange.After)):
-                own.Command.ExpectedGraph.ProjectCell(new(target,oldValue,newValue));
+                own.Command.ExpectedGraph;
+            if(!netZeroHistory)expected=expected.ProjectCell(new(target,oldValue,newValue));
             if(!SqlLinkedFinancialGraph.Same(expected,current.Graph) ||
-                !(history?ReadNetZeroPeerWorkReceipts(conn,tx,peers,oldValue,token):
+                !(netZeroHistory?ReadNetZeroPeerWorkReceipts(conn,tx,peers,oldValue,token):
                     ReadDistinctPeerWorkReceipt(conn,tx,peers[0],peerChange,token)))return false;
             return VerifyAddressedFinancialRootReceipts(current,operands,latest,session,
                 roots=>RequireCurrentFinancialRootRanges(conn,tx,current,operands,
-                    roots.Append((target.Id,(long?)null)).ToArray(),token),token);
+                    sameRoot?roots:roots.Append((target.Id,(long?)null)).ToArray(),token),token);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
         {return false;}

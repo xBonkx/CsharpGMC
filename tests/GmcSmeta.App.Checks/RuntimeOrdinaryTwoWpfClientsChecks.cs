@@ -38,22 +38,23 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
         var role=Environment.GetEnvironmentVariable("GMC_ORDINARY_WPF_ROLE");
         bool stale=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_STALE")=="1";
         bool company=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_COMPANY")=="1";
-        Need(!(stale&&company),"select exactly one reviewed test mode");
-        long aId=company?RuntimeCompanySummaryTwoWpfClientsChecks.A:A,bId=company?RuntimeCompanySummaryTwoWpfClientsChecks.B:B;
+        bool sameRoot=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_COMPANY_SAME_ROOT")=="1";
+        Need(!(stale&&company)&&(!sameRoot||company),"select exactly one reviewed test mode");
+        long aId=company?RuntimeCompanySummaryTwoWpfClientsChecks.A:A,bId=sameRoot?aId:company?RuntimeCompanySummaryTwoWpfClientsChecks.B:B;
         string aField=company?"work_cost":"qty",bField=company?"work_sell":"price";
         decimal? aBefore=company?null:1m,bBefore=company?null:1m;
         decimal aAfter=company?7m:2m,bAfter=company?8m:4m;
-        var expectedDb=company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
-        var expectedGuid=company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
-        var expectedDeployment=company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
-        var expectedEpoch=company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
+        var expectedDb=sameRoot?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfSameB_20261226":company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
+        var expectedGuid=sameRoot?Guid.Parse("06daf583-bb6e-48dc-ae2b-ce628d5f1323"):company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
+        var expectedDeployment=sameRoot?"733b0fba4557461ca0ad2b13865cbc13":company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
+        var expectedEpoch=sameRoot?Guid.Parse("d5f40349-5b73-4579-a231-79dd98a38f37"):company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
         Need(role is "a" or "b" && target.Database==expectedDb && target.DatabaseGuid==expectedGuid &&
             deployment==expectedDeployment && epoch==expectedEpoch &&
-            document==(company?37:30072) && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")== (company?"15866,15867":"71128,71130"),
+            document==(company?37:30072) && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")== (sameRoot?"15866,15866":company?"15866,15867":"71128,71130"),
             "require exact fresh two-process disposable fixture and role");
         bool first=role=="a";string peer=first?"b":"a";
         var barriers=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "GMC_S01_Dot_20261225",(company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
+            "GMC_S01_Dot_20261225",(sameRoot?"workcompanyPeerWpfSameB-barriers-":company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
         Directory.CreateDirectory(barriers);
         string Marker(string owner,string phase)=>Path.Combine(barriers,owner+"-"+phase);
         // Preflight before either role submits. A stale role cannot reuse this
@@ -174,7 +175,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 Need(!Unsafe()&&Idle()&&Equals(State("_summaryMode"),"kp")&&State("_summaryMissingOn") is false&&
                     State("_scopedCursor") is SqlWriteFeedCursor ownerFloor&&State("_scopedSummaryCursor") is SqlWriteFeedCursor costFloor&&
                     ownerFloor.IsSameCompletedCheckpoint(costFloor)&&State("_summaryMissingChecked") is HashSet<string>,"exact company Summary owner/checkpoint");
-                summaryView=new(page,(CostSummaryData)State("_costSummaryData")!,(HashSet<string>)State("_summaryMissingChecked")!);
+                summaryView=new(page,(CostSummaryData)State("_costSummaryData")!,(HashSet<string>)State("_summaryMissingChecked")!,sameRoot);
                 grid=summaryView.Grid;grid.UpdateLayout();
             }
             var opening=(SqlWriteFeedCursor)State("_scopedCursor")!;
@@ -258,7 +259,16 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                         prepared.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} writer&&writer.PositionIds.SequenceEqual([id])&&prepared.Intent.Changes.Count==2)&&
                     prepared.Intent.Changes.Any(c=>c.Target==Target(id,field)&&
                         c.Expected.MatchesNative(company?null:1d)&&c.Desired.MatchesNative(double.Parse(input,CultureInfo.InvariantCulture))),"actual Enter did not create exact common native writer");
-                Console.WriteLine($"WPF_PEER_INPUT role={role} company={company} id={id} field={field} ready_ms={ready:F1} enter_ms={enterMs:F1}");
+                if(sameRoot)
+                {
+                    var mine=Target(id,field);var other=Target(id,field==aField?bField:aField);
+                    Need(prepared!.Intent.Changes is [var change]&&change.Target==mine&&
+                        !prepared.Intent.Expectations.Any(e=>e.Target==other)&&
+                        prepared.DomainScope.TryGetMode(SqlWriteScopeKey.ForField(mine),out var mode)&&mode==SqlWriteLockMode.Exclusive&&
+                        !prepared.DomainScope.TryGetMode(SqlWriteScopeKey.ForField(other),out _),
+                        "same physical root work fields did not keep disjoint logical scopes");
+                }
+                Console.WriteLine($"WPF_PEER_INPUT role={role} company={company} same_root={sameRoot} id={id} field={field} ready_ms={ready:F1} enter_ms={enterMs:F1}");
                 return prepared!;
             }
             bool Pending(SqlWritePreparedCommand command)=>State("_scopedQueue") is ContractCellSaveQueue {PendingCount:>0,Blocked:false} &&
@@ -290,6 +300,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             {
                 WaitFor(()=>Unsafe()||History("_scopedUndo").Length==1,"actual own WPF receipt",cleanup:cleanup);
                 var history=History("_scopedUndo");
+                if(sameRoot&&(Unsafe()||history.Length!=1))Console.WriteLine($"WPF_SAME_ROOT_ACK role={role} serverConflict={State("_serverConflict")} saveError={State("_saveError")} unresolved={State("_scopedUnresolved") is not null} history={history.Length}");
                 Need(!Unsafe()&&history.Length==1&&ReferenceEquals(history[0].Command,prepared)&&
                     SqlWriteReceipt.IsConfirmed(session,prepared.Intent,history[0].Result),"missing exact own confirmed WPF history; no replay");
                 VerifyJournal(prepared.Intent.OperationId,session);
@@ -425,15 +436,37 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 {
                     command=Enter(aId,aField,aAfter.ToString(CultureInfo.InvariantCulture));Held(conn,tx,command,aAfter,bBefore);
                     Mark("held",Tag(session,command.Intent.OperationId));
-                    var peerOp=PeerOperation("applied");
-                    VerifyJournal(peerOp,Guid.ParseExact(peerReady[0],"N"));
-                    Need(Pending(command)&&NativePair(aBefore,bAfter),"B did not commit while A's native root remained held");
-                    Console.WriteLine("WPF_PEER_INDEPENDENT B_actual_receipt_before_A_ACK=True");
+                    if(sameRoot)
+                    {
+                        _=PeerOperation("pending");
+                        Need(Pending(command)&&NativePair(aBefore,bBefore)&&Applied()==0,"both same-row actual work inputs did not remain held before SQL ACK");
+                        Console.WriteLine("WPF_SAME_ROOT_BOTH_PENDING local_exact=True native_baseline=True physical_serialization=True");
+                    }
+                    else
+                    {
+                        var peerOp=PeerOperation("applied");
+                        VerifyJournal(peerOp,Guid.ParseExact(peerReady[0],"N"));
+                        Need(Pending(command)&&NativePair(aBefore,bAfter),"B did not commit while A's native root remained held");
+                        Console.WriteLine("WPF_PEER_INDEPENDENT B_actual_receipt_before_A_ACK=True");
+                    }
                 });
                 Need(command is not null,"A was not submitted");
-                own=Confirm(command!);Observe(aAfter,bAfter,"A combined after ACK");
-                Need(NativePair(aAfter,bAfter)&&Applied()==2,"both distinct-root receipts native exact");
-                Mark("applied",Tag(session,own.Command.Intent.OperationId));
+                own=Confirm(command!);
+                if(sameRoot)
+                {
+                    Mark("applied",Tag(session,own.Command.Intent.OperationId));
+                    var peerOp=PeerOperation("applied");VerifyJournal(peerOp,Guid.ParseExact(peerReady[0],"N"));
+                    // The single physical row lock necessarily serializes the
+                    // two native DML statements; neither ACK order is assumed.
+                    window.Activate();Observe(aAfter,bAfter,"A combined same-root after both ACKs");
+                    Mark("observed",Tag(session,own.Command.Intent.OperationId));
+                }
+                else
+                {
+                    Observe(aAfter,bAfter,"A combined after ACK");
+                    Mark("applied",Tag(session,own.Command.Intent.OperationId));
+                }
+                Need(NativePair(aAfter,bAfter)&&Applied()==2,"both independent native work receipts exact");
                 _=PeerOperation("observed"); // other actual owner saw both values
                 Observe(aAfter,bAfter,"A owns current history before Undo");
                 var inverse=Undo(own,aId,aField,(double)aAfter,(double?)aBefore);
@@ -445,12 +478,23 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             else
             {
                 _=PeerOperation("held");
-                Hold(bId,(conn,tx)=>{command=Enter(bId,bField,bAfter.ToString(CultureInfo.InvariantCulture));Held(conn,tx,command,aBefore,bAfter);});
+                if(sameRoot)
+                {
+                    // A already holds our physical row. Taking a second
+                    // holder here would block the UI rather than test it.
+                    command=Enter(bId,bField,bAfter.ToString(CultureInfo.InvariantCulture));
+                    WaitFor(()=>Pending(command)&&Exact(aBefore,bAfter,pending:true)||!Pending(command),"B opposite work local before A ACK",5);
+                    Need(Pending(command)&&Exact(aBefore,bAfter,pending:true)&&NativePair(aBefore,bBefore)&&Applied()==0,
+                        "B opposite work editor/row/group/tiles not independently visible before physical release");
+                    Mark("pending",Tag(session,command.Intent.OperationId));
+                }
+                else Hold(bId,(conn,tx)=>{command=Enter(bId,bField,bAfter.ToString(CultureInfo.InvariantCulture));Held(conn,tx,command,aBefore,bAfter);});
                 Need(command is not null,"B was not submitted");
                 own=Confirm(command!);
-                Need(NativePair(aBefore,bAfter)&&Applied()==1,"B committed independently while A was held");
+                if(!sameRoot)Need(NativePair(aBefore,bAfter)&&Applied()==1,"B committed independently while A was held");
                 Mark("applied",Tag(session,own.Command.Intent.OperationId));
                 var peerOp=PeerOperation("applied");VerifyJournal(peerOp,Guid.ParseExact(peerReady[0],"N"));
+                if(sameRoot)_=PeerOperation("observed");
                 window.Activate();Observe(aAfter,bAfter,"B sees A actual peer receipt");
                 Mark("observed",Tag(session,own.Command.Intent.OperationId));
                 var peerInverse=PeerOperation("inverse");VerifyJournal(peerInverse,Guid.ParseExact(peerReady[0],"N"));
@@ -461,7 +505,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             }
             Need(NativePair(aBefore,bBefore)&&Applied()==4&&History("_scopedUndo").Length==0,"exact native restore and 4 actual own receipts");
             Mark("restored",Tag(session,own.Command.Intent.OperationId));_=PeerOperation("restored");
-            Console.WriteLine($"PASS WPF_PEER role={role} company_summary={company} session={session:N} local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4");
+            Console.WriteLine($"PASS WPF_PEER role={role} company_summary={company} same_root={sameRoot} session={session:N} local_before_ACK=True peer_observed=True own_inverse=True native_restored=True applied=4");
             return 0;
         }
         catch(Exception ex)

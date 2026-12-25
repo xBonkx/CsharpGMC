@@ -14,12 +14,14 @@ internal sealed class RuntimeCompanySummaryTwoWpfClientsChecks
     internal const long A=15866,B=15867;
     private readonly FrameworkElement panel;
     private readonly CostSummaryData opened;
+    private readonly long sellRoot;
     private readonly IReadOnlyDictionary<(decimal?,decimal?),CostSummaryData> frames;
     private readonly HashSet<string> marks;
     private readonly long[] members;
     internal DataGrid Grid { get; }
-    internal RuntimeCompanySummaryTwoWpfClientsChecks(EstimateView page,CostSummaryData native,HashSet<string> chosen)
+    internal RuntimeCompanySummaryTwoWpfClientsChecks(EstimateView page,CostSummaryData native,HashSet<string> chosen,bool sameRoot=false)
     {
+        sellRoot=sameRoot?A:B;
         panel=(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child;
         Grid=(DataGrid)panel.FindName("SummaryGrid");
         opened=native;marks=chosen.ToHashSet(StringComparer.Ordinal);
@@ -47,9 +49,14 @@ internal sealed class RuntimeCompanySummaryTwoWpfClientsChecks
     {
         // Independent expected values for the reviewed qty=1, NULL rates.
         // SQL NULL remains a missing unit, never a zero saved in a position.
-        return opened with{Rows=opened.Rows.Select(r=>r.Id==A&&a is decimal cost?
-            r with{UWcost=cost,WCost=Money.Amount(r.Qty,cost,MidpointRounding.ToEven),NowCost=false}:
-            r.Id==B&&b is decimal sell?r with{UWsell=sell,WSell=Money.Amount(r.Qty,sell,MidpointRounding.ToEven),NowSell=false}:r).ToArray()};
+        return opened with{Rows=opened.Rows.Select(r=>
+        {
+            if(r.Id==A&&a is decimal cost)
+                r=r with{UWcost=cost,WCost=Money.Amount(r.Qty,cost,MidpointRounding.ToEven),NowCost=false};
+            if(r.Id==sellRoot&&b is decimal sell)
+                r=r with{UWsell=sell,WSell=Money.Amount(r.Qty,sell,MidpointRounding.ToEven),NowSell=false};
+            return r;
+        }).ToArray()};
     }
     private static string Sum(decimal x)=>Math.Abs(x)>=0.005m?Money.Format(x):"";
     private static string[] Values(decimal mc,decimal ms,decimal wc,decimal ws,decimal oc=0,decimal os=0)=>

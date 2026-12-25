@@ -309,9 +309,21 @@ public partial class ActsEditorView
                     ScopedCursor:cursor,EnabledKinds:checkpoint.EnabledKinds,ReusePublished:true,
                     ScopedAgreementId:expectedAgreementId);
             var positionTotals=new Dictionary<long,decimal>();
-            var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct,positionTotals);
+            var openingTags=new SqlKsReadModel.OpeningTags(conn,tx,contractId);
+            var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct,positionTotals,openingTags:openingTags);
             var id=ResolveRequestedAct(acts,requestedId,exactRequested);
-            var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
+            ContractTotals? totals; TagRules rules;
+            if(openingTags.TakeForTotals(conn,tx,contractId) is {} knownRules)
+            {
+                totals=Totals.ReadSqlBatch(conn,new ContractReadScope(new[]{contractId}),out rules,
+                    rehearsalSchema:32,token:ct,transaction:tx,knownSnapshotRules:knownRules).SingleOrDefault();
+                GmcSmeta.Core.StartupTrace.Mark("ks_open_totals_tags_reused");
+            }
+            else
+            {
+                (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
+                GmcSmeta.Core.StartupTrace.Mark("ks_open_totals_tags_fallback");
+            }
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
             var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32,positionTotals);
             if (requireLinkedReportProof && linked?.ExpectedReportLines is { } displayedLines)

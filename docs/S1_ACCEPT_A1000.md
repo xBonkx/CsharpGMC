@@ -3199,3 +3199,30 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1738"></a>
 
 - [x] **A1738 - Combined checks and remaining scope.** Final tested Release0 errors/543 warnings, Core1261/1261 no skips incl index actual rollback, WPF6/6 plus pure final labels24. Earlier experimental auxiliary metadata actual rollback2/2 verified, but production activation+tests excluded pending mixed writer fix. Prod+335/-38 tests+762/-63. Four narrow real verified scenarios incl P0 complete company peer test, strict50 still open, two actual SQL refusal blockers retained. 41 open steps/13 parents unchanged; no version/release/work DB.
+<a id="s01-accept-a1739"></a>
+
+- [x] **A1739 - 01.6 P0 same physical company Summary row, distinct native SMR work fields.** Fresh two real WPF clients same company doc37/616 roots, actual work_cost and work_sell of row15866 with exact held local values and native baseline; physical row SQL serializes, not false concurrent physical commit. Both exact full opposite-peer receipt and one opposite-peer history continuation from retained parent floor/graph with current same native raw fields. Two forward markers and one history marker, exact peer display both, own Undo preserves peer, native SQL NULL restored both, four native applied receipts. A ready35.8/Enter65.0, B37.0/65.4ms. Existing stale same-field, foreign, signed/linked and other mixed guards retained; no additional query on ordinary own-only lane.
+
+<a id="s01-accept-a1740"></a>
+
+- [x] **A1740 - 09.7.4 exact KP unit -> Materials independent quantity, Summary lazy cold.** Same existing typed independent root capture and cross-tab note token widened only for exact unit witness and unchanged native KP/Materials/area/category/context. Actual fresh ordinary47 KP unit A held/native and offer, A Enter71.8, switch19.5, next first key33.9 and B Enter104.5, Materials immediate sum then KP+Materials exact after warm return, Summary never instantiated throughout. Two exact native forwards + two own inverses restore, unknown clears mirror. No generic name/unit/identity or linked support. Strict50 not met; no intermediate KP sum claim.
+
+<a id="s01-accept-a1741"></a>
+
+- [x] **A1741 - 13.2 shared signed KS tags read.** Same native exact dbo.tags object, connection/transaction/document and identity bit lets one physical resultset feed both existing KS raw last-property JSON policy and canonical TagRules duplicate/NULL/empty-key policy. Fallback for incomplete/unresolved/foreign remains. Actual isolated signed doc10 act1 roots949 rows1188; tags2->1 reused1, RPC unchanged, exact native signed/read-only editor guards/rows/refs/total, prefix9 mounted/5 visible, first398.2 ready658.1ms, journal0. No rounding changes.
+
+<a id="s01-accept-a1742"></a>
+
+- [ ] **A1742 - 04.5.2 Excel collation/identity staging fixed; own mixed inverse still blocked.** Native DB Latin1_General_100_BIN2/tempdb Cyrillic_General_CI_AS: exact five temporary staging text columns DATABASE_DEFAULT, no relaxed comparisons. #excel_append_audit explicit nonidentity temp native-typed destination with explicit output list, generated real journal identity preserved. Actual rollback collation6 exact columns duplicate refused2/new key exact2 and audit9 columns bigint5000000001 exact all bytes, no business DML. Fresh real standard menu/file/review/whole packet Apply: qty71136=2, appended row81362 qty3/source_row4 and audit117195, one exact durable applied receipt. Actual own Undo timed out, journal1, XE no errors; exact pre-FIFO source blocker TryRunScopedExcelQuantityHistoryAsync calls recoveryPositions: section is not null ? [] : ... but CellEditRecoveryLedger.Begin rejects empty list. Next route use null for section contract recovery like existing forward, fresh whole native Apply/Undo/Redo/restore; preserve spent actual fixture, no replay. Unverified mixed activation and semantic proof/test held privately, both independently verified staging fixes shipped.
+
+<a id="s01-accept-a1743"></a>
+
+- [ ] **A1743 - 06.5 exact Forget SQL8622 prerequisites.** Actual previous typed StageDelete retained exact journal1/trash54; accepted owned Yes produced known error8622. Protected ShapeSql(forWrite:true,present:false) requires four missing leading contract_id seek ranges: smr_costs, attachments, spec_revisions, price_history. Four independent read-only NOT EXISTS HOLDLOCK,FORCESEEK individually reproduce 8622, no DML or weakening. Next shared installer guarantee + explicit old pinned idle backup/fingerprint repair, fresh exact Forget proof. No source deletion replay or UI DDL.
+
+<a id="s01-accept-a1744"></a>
+
+- [ ] **A1744 - 11.5.2 percent header pending passive Summary before ACK.** Actual isolated UI profile fixes hidden footer test oracle. Real percent A Enter31.48 then tab0.26, 3004.91 no pending HeaderPreview/accepted scope (accepted0), footer and passive Summary not exact before ACK. Later exact A/B after ACK and two own inverses succeeded; four applied same-session receipts, all native restored incl percent7.5/work_sell312312/work_cost321/qty8.6/stored SMR138.2. Specific EnqueuePercentHeader readiness predicate not logged; diagnose existing Header.cs enqueue vs scoped article fallback and exact passive header preview first. Effective RoundRows=false independently excludes current MixedFooterRead true/complete Totals gate; no mixed relaxation. Test WIP saved privately, not staged.
+
+<a id="s01-accept-a1745"></a>
+
+- [x] **A1745 - Final shared checks and remaining scope.** Final checked Release0 errors/544 warnings Core1350/1350 no skips (pin exact rollback metadata GUID), WPF6/6 plus pure final labels24. Prior experimental aux stage2/2 rollback passed, activation not staged. Prod+276/-57 tests+377/-49, no version/release/work DB. 41 open steps/13 parents unchanged, strict50 still open; actual three narrow completed scenarios and two SQL fixes, three precisely bounded remaining scenarios.

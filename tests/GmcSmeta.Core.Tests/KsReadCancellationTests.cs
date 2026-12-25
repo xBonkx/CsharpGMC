@@ -34,6 +34,54 @@ public sealed class KsReadCancellationTests
     }
 
     [Fact]
+    public void OwnedOpeningTagsShareOnlySamePhysicalRowsWithoutMergingDomainRules()
+    {
+        static System.Data.DataTable Tags()
+        {
+            var t=new System.Data.DataTable();
+            t.Columns.Add("key",typeof(string));t.Columns.Add("rules",typeof(string));t.Columns.Add("same_tags",typeof(bool));
+            return t;
+        }
+        var tags=Tags();
+        tags.Rows.Add(DBNull.Value,"ignored",true);
+        tags.Rows.Add("", """{"round_rows":true}""",true);
+        tags.Rows.Add("dup", """{"vat_top":true}""",true);
+        tags.Rows.Add("dup", """{"round_rows":true,"round_rows":false,"vat_top":true,"vat_top":false}""",true);
+        tags.Rows.Add("missingJson",DBNull.Value,true);
+        var headers=new System.Data.DataTable();headers.Columns.Add("id",typeof(long));headers.Rows.Add(42L);
+        var capture=new SqlKsReadModel.OpeningTagRows();
+        using(var reader=new System.Data.DataTableReader([tags,headers]))
+        {
+            var act=SqlServerActs.ReadActRules(reader,default,followedByHeaders:true,openingRows:capture);
+            var canonical=Assert.IsType<GmcSmeta.Core.Domain.TagRules>(capture.VerifiedRules);
+            Assert.True(reader.Read());Assert.Equal(42L,reader.GetInt64(0));
+            Assert.True(GmcSmeta.Core.Domain.KsFinancialPolicy.HasRule(act[""],"round_rows"));
+            Assert.False(canonical.Has("","round_rows")); // the established distinct empty-key rule
+            Assert.False(GmcSmeta.Core.Domain.KsFinancialPolicy.HasRule(act["dup"],"round_rows"));
+            Assert.True(canonical.Has("dup","round_rows")); // duplicate JSON properties: any true, not last
+            Assert.False(GmcSmeta.Core.Domain.KsFinancialPolicy.HasRule(act["dup"],"vat_top"));
+            Assert.True(canonical.Has("dup","vat_top"));
+            Assert.Null(canonical.ExactForm("dup")); // duplicate SQL key loses exact tag evidence
+            Assert.Equal("",act["missingJson"]);
+            Assert.Equal(new GmcSmeta.Core.Domain.TagRules.FormEvidence(true,null),canonical.ExactForm("missingJson")!.Value);
+        }
+        var foreign=Tags();foreign.Rows.Add("dns","{}",false);
+        var refused=new SqlKsReadModel.OpeningTagRows();
+        using(var reader=foreign.CreateDataReader())
+            Assert.Equal("{}",SqlServerActs.ReadActRules(reader,default,openingRows:refused)["dns"]);
+        Assert.Null(refused.VerifiedRules);
+        var empty=new SqlKsReadModel.OpeningTagRows();
+        using(var reader=Tags().CreateDataReader())
+            Assert.Empty(SqlServerActs.ReadActRules(reader,default,openingRows:empty));
+        Assert.Null(empty.VerifiedRules);
+        var incomplete=new SqlKsReadModel.OpeningTagRows();
+        using(var reader=tags.CreateDataReader())
+            Assert.Throws<InvalidOperationException>(()=>SqlServerActs.ReadActRules(reader,default,true,incomplete));
+        Assert.Null(incomplete.VerifiedRules);
+        Assert.Contains("OBJECT_ID(N'tags')=OBJECT_ID(N'dbo.tags')",SqlServerActs.OpeningActRulesQuery);
+    }
+
+    [Fact]
     public void CancelledReportsAndExportDoNotOpenSql()
     {
         using var cancellation = new CancellationTokenSource();

@@ -1426,3 +1426,7 @@
 - 01.3/01.7 common opening native scope retention. - [A1733](S1_ACCEPT_A1000.md#s01-accept-a1733)
 - 13.2/09.6.1 exact Summary metadata to first Totals. - [A1734](S1_ACCEPT_A1000.md#s01-accept-a1734)
 - 13.4.4.2 linked company full authoritative scalar query exclusion. - [A1735](S1_ACCEPT_A1000.md#s01-accept-a1735)
+
+- 01.6 P0 same physical company Summary row, distinct native SMR work fields. - [A1739](S1_ACCEPT_A1000.md#s01-accept-a1739)
+- 09.7.4 exact KP unit -> Materials independent quantity, Summary lazy cold. - [A1740](S1_ACCEPT_A1000.md#s01-accept-a1740)
+- 13.2 shared signed KS tags read. - [A1741](S1_ACCEPT_A1000.md#s01-accept-a1741)

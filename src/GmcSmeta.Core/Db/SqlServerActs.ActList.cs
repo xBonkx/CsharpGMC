@@ -26,9 +26,9 @@ public static partial class SqlServerActs
     // The normal application still uses the existing guarded Open and name policy.
     internal static List<ActInfo> ActsOfVersion(SqlConnection conn,long contractId,
         SqlTransaction? transaction,int schemaVersion, CancellationToken token = default,
-        Dictionary<long, decimal>? positionTotals = null) =>
+        Dictionary<long, decimal>? positionTotals = null,SqlKsReadModel.OpeningTags? openingTags=null) =>
         ReadActsOfVersion(conn, new[] { contractId }, transaction, schemaVersion, token,
-            positionTotals: positionTotals);
+            positionTotals: positionTotals,openingTags:openingTags);
 
     // A selected act is already known when opening the review. Collect only OTHER acts'
     // quantities while reading the financial rows, as the standalone WHERE a.id != @exclude
@@ -78,6 +78,10 @@ public static partial class SqlServerActs
     }
 
     private const string ActRulesQuery = "SELECT [key],rules FROM dbo.tags";
+    // Totals historically resolves unqualified tags. Only the exact same
+    // physical object can lend its actual rows; include the proof in this
+    // existing result set (no control query or additional result set).
+    internal const string OpeningActRulesQuery = "SELECT [key],rules,CONVERT(bit,CASE WHEN OBJECT_ID(N'tags')=OBJECT_ID(N'dbo.tags') AND OBJECT_ID(N'dbo.tags') IS NOT NULL THEN 1 ELSE 0 END) AS same_tags FROM dbo.tags";
 
     private static Dictionary<string, string> ReadActRules(SqlConnection conn, SqlTransaction? transaction,
         CancellationToken token)
@@ -90,15 +94,18 @@ public static partial class SqlServerActs
     }
 
     internal static Dictionary<string, string> ReadActRules(DbDataReader reader, CancellationToken token,
-        bool followedByHeaders = false)
+        bool followedByHeaders = false,SqlKsReadModel.OpeningTagRows? openingRows=null)
     {
         token.ThrowIfCancellationRequested();
         var ruleJson = new Dictionary<string, string>(StringComparer.Ordinal);
+        bool identityShape=openingRows is not null && reader.FieldCount==3 && reader.GetName(2)=="same_tags";
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (!reader.IsDBNull(0))
-                ruleJson[reader.GetString(0)] = reader.IsDBNull(1) ? "" : reader.GetString(1);
+            var key=reader.IsDBNull(0)?null:reader.GetString(0);
+            var raw=key is null && openingRows is null || reader.IsDBNull(1)?null:reader.GetString(1);
+            if(key is not null)ruleJson[key]=raw??"";
+            openingRows?.Observe(key,raw,identityShape && !reader.IsDBNull(2) && reader.GetBoolean(2));
         }
         token.ThrowIfCancellationRequested();
         if (followedByHeaders)
@@ -107,14 +114,17 @@ public static partial class SqlServerActs
             token.ThrowIfCancellationRequested();
             if (!hasHeaders) throw new InvalidOperationException("Не получены заголовки актов КС.");
         }
+        openingRows?.Finish();
         return ruleJson;
     }
 
     private static List<ActInfo> ReadActsOfVersion(SqlConnection conn, IReadOnlyList<long> contractIds,
         SqlTransaction? transaction, int schemaVersion, CancellationToken token,
-        Dictionary<string, string>? ruleJson = null, Dictionary<long, decimal>? positionTotals = null, long? excludeAct = null)
+        Dictionary<string, string>? ruleJson = null, Dictionary<long, decimal>? positionTotals = null, long? excludeAct = null,
+        SqlKsReadModel.OpeningTags? openingTags=null)
     {
         token.ThrowIfCancellationRequested();
+        var openingRows=openingTags?.Begin(conn,transaction,contractIds,schemaVersion);
         if (contractIds.Count is < 1 or > ActDocumentBatchSize)
             throw new ArgumentOutOfRangeException(nameof(contractIds));
         var names = contractIds.Count == 1 ? new[] { "@id" } :
@@ -155,13 +165,17 @@ public static partial class SqlServerActs
         // A single-document Snapshot needs rules, headers and material lines. Multi-document
         // batches already share rules, while legacy readers retain their separate SELECTs.
         var query = batched ? headerQuery + "; " + materialQuery : headerQuery;
-        if (ruleJson is null) query = ActRulesQuery + "; " + query;
+        if (ruleJson is null) query = (openingRows is null?ActRulesQuery:OpeningActRulesQuery) + "; " + query;
         using (var cmd = new SqlCommand(query, conn, transaction))
         {
             Bind(cmd);
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-            ruleJson ??= ReadActRules(r, token, followedByHeaders: true);
+            if(ruleJson is null)
+            {
+                if(openingRows is not null)StartupTrace.Mark("ks_open_native_tag_resultset");
+                ruleJson=ReadActRules(r,token,followedByHeaders:true,openingRows:openingRows);
+            }
             decimal D(int k) => r.IsDBNull(k) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(k), CultureInfo.InvariantCulture));
             while (r.Read())
@@ -270,6 +284,7 @@ public static partial class SqlServerActs
                 a.DsNo, a.DsDate, a.Discount, a.Override, a.ManualTotal, a.SectionJson, a.BySystem) { DsExtra = a.DsExtra });
         }
         token.ThrowIfCancellationRequested();
+        openingTags?.Complete();
         return acts;
     }
 }

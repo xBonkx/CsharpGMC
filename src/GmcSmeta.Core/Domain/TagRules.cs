@@ -99,7 +99,14 @@ public sealed class TagRules
     {
         var key = r.IsDBNull(0) ? "" : r.GetString(0);
         if (key.Length == 0) return;
-        var json = r.IsDBNull(1) ? null : r.GetString(1);
+        CaptureNativeRow(key,r.IsDBNull(1) ? null : r.GetString(1));
+    }
+
+    // Same native row decoder when a sibling read already owns these actual
+    // key/NULL/JSON values. Do not equate its domain rule policy with Has().
+    internal void CaptureNativeRow(string? key,string? json)
+    {
+        if(string.IsNullOrEmpty(key))return;
         _formEvidence[key]=_rules.ContainsKey(key) ? null : new FormEvidence(true,json);
         var set = new HashSet<string>(StringComparer.Ordinal);
         var roundRows=ParseRoundRows(json,set);

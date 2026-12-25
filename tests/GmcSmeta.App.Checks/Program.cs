@@ -104,6 +104,8 @@ internal static class Program
         }
         if (args is ["--tab-sql-readonly-check", var configPath, var exportPath])
             return TabSqlReadChecks.Run(configPath, exportPath);
+        if (args is ["--ks-opening-tags-readonly-check"])
+            return RuntimeKsOpeningTagsChecks.Run();
         if (args is ["--ks-embedded-check"])
         {
             var app = CreateApplication();

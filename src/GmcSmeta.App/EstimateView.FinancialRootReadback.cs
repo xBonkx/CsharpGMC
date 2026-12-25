@@ -133,8 +133,14 @@ public partial class EstimateView
                 }
                 else
                 {
+                    // Physical row overlap is still a conflict except for the
+                    // two proven independent work columns. The exact own
+                    // immutable command must not read or write the opposite.
+                    bool oppositeWork=change.Targets is [var opposite] && writes.Count==1 && values.Count==1 &&
+                        writes[0].Command.AllowsOppositeWorkPeerAcknowledgement(writes[0].Receipt,session,opposite);
                     if(operations.Contains(change.OperationId) || change.ClientSessionId==Guid.Empty || change.Targets.Count==0 ||
-                        change.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position || effects.Last.ContainsKey(t.Id) || noteRoots?.Contains(t.Id)==true))
+                        change.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position ||
+                            effects.Last.ContainsKey(t.Id) && !oppositeWork || noteRoots?.Contains(t.Id)==true))
                         return null;
                     if(change.Targets.Any(t=>t.Field is not ("price" or "purchase_price" or "qty" or "work_price" or "note")))
                     {
@@ -143,7 +149,8 @@ public partial class EstimateView
                         // native distinct-root operands and full authoritative
                         // graph separately, never publish an own-only overlay.
                         bool forward=forwardBasis is not null && retainedWorkHistoryBasis is null && page.Notifications.Count==2 && distinctPeerWork is null;
-                        bool history=forwardBasis is null && retainedWorkHistoryBasis is not null && page.Notifications.Count==3 &&
+                        bool history=forwardBasis is null && retainedWorkHistoryBasis is not null &&
+                            (page.Notifications.Count==3 || page.Notifications.Count==2 && oppositeWork && distinctPeerWork is null) &&
                             own==0 && writes.Count==1 && writes[0].Command.OwnFinancialWorkHistoryValue(writes[0].Receipt,session) is not null &&
                             (distinctPeerWork is null || distinctPeerWork is [var priorPeer] && priorPeer.ClientSessionId==change.ClientSessionId &&
                                 priorPeer.Targets.Count==1 && change.Targets.Count==1 && priorPeer.Targets[0]==change.Targets[0]);
@@ -155,7 +162,7 @@ public partial class EstimateView
                 }
             }
             if(own!=receiptWindow.Count || distinctPeerWork is not null &&
-                distinctPeerWork.Count!=(retainedWorkHistoryBasis is null?1:2))return null;
+                distinctPeerWork.Count!=(retainedWorkHistoryBasis is null?1:page.Notifications.Count-1))return null;
         }
 
         try
@@ -169,7 +176,8 @@ public partial class EstimateView
                 operands?.Values.Any(o=>o.WorkCost is not null || o.WorkSell is not null)==true;
             // The one distinct peer root, when present, belongs to this same
             // selected native packet and range proof, not another full read.
-            IEnumerable<long> nativeIds=distinctPeerWork is null?ids:ids.Append(distinctPeerWork[0].Targets[0].Id);
+            IEnumerable<long> nativeIds=distinctPeerWork is null || ids.Contains(distinctPeerWork[0].Targets[0].Id)?
+                ids:ids.Append(distinctPeerWork[0].Targets[0].Id);
             if(operands is null || nativeIds.Any(id=>!operands.TryGetValue(id,out var operand) ||
                 includeWork && (operand.WorkCost is null || operand.WorkSell is null)))
                 operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,current.Original.Identity.ContractId,nativeIds.ToArray(),
@@ -188,12 +196,21 @@ public partial class EstimateView
             var verified=distinctPeerWork is null?
                 SqlFinancialGraphCommand.MatchesAddressedFinancialRootReceipts(conn,tx,current.Original,operands,effects.Last,session,token):
                 retainedWorkHistoryBasis is {} historyBasis?
-                    SqlFinancialGraphCommand.MatchesAddressedFinancialRootAndNetZeroPeerWorkHistory(conn,tx,historyBasis,current.Original,
-                        operands,effects.Last,session,distinctPeerWork,token):
+                    (distinctPeerWork is [var historyPeer]?
+                        SqlFinancialGraphCommand.MatchesAddressedFinancialRootAndOppositePeerWorkHistory(conn,tx,historyBasis,current.Original,
+                            operands,effects.Last,session,historyPeer,token):
+                        SqlFinancialGraphCommand.MatchesAddressedFinancialRootAndNetZeroPeerWorkHistory(conn,tx,historyBasis,current.Original,
+                            operands,effects.Last,session,distinctPeerWork,token)):
                     SqlFinancialGraphCommand.MatchesAddressedFinancialRootAndDistinctPeerWork(conn,tx,forwardBasis!,current.Original,
                         operands,effects.Last,session,distinctPeerWork.Single(),token);
-            if(verified&&distinctPeerWork is not null)StartupTrace.Mark(retainedWorkHistoryBasis is null?
-                "estimate_scoped_financial_root_distinct_peer_work_full_exact":"estimate_scoped_financial_root_net_zero_peer_history_full_exact");
+            if(verified&&distinctPeerWork is not null)
+            {
+                bool sameRoot=ids.Contains(distinctPeerWork[0].Targets[0].Id);
+                StartupTrace.Mark(retainedWorkHistoryBasis is null?
+                    (sameRoot?"estimate_scoped_financial_root_opposite_peer_work_full_exact":"estimate_scoped_financial_root_distinct_peer_work_full_exact"):
+                    (distinctPeerWork.Count==1?"estimate_scoped_financial_root_opposite_peer_history_full_exact":
+                        sameRoot?"estimate_scoped_financial_root_opposite_net_zero_peer_history_full_exact":"estimate_scoped_financial_root_net_zero_peer_history_full_exact"));
+            }
             return verified?operations:null;
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)

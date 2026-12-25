@@ -15,6 +15,49 @@ internal sealed class SqlKsReadModel
     private readonly Dictionary<long,SqlServerActs.ActInfo[]> documents=new();
     private SqlServerKsContractScope.Scope? legal, membership;
 
+    // A single native tags result set can feed both historical rule policies.
+    // The KS list keeps its raw last-property JSON rule; TagRules retains its
+    // own duplicate/key/NULL treatment. An empty or different source object
+    // never certifies the canonical Totals rules.
+    internal sealed class OpeningTagRows
+    {
+        private readonly TagRules canonical=new();
+        private bool any, sameObject=true, finished;
+        internal void Observe(string? key,string? raw,bool same)
+        {
+            if(finished)throw new InvalidOperationException("Completed tag rows cannot be extended.");
+            any=true; sameObject &= same;
+            canonical.CaptureNativeRow(key,raw);
+        }
+        internal void Finish()=>finished=true;
+        internal TagRules? VerifiedRules=>finished && any && sameObject ? canonical:null;
+    }
+
+    // One use, strictly within the existing native first-opening Snapshot.
+    // No transaction-independent rule cache or writer permission crosses it.
+    internal sealed class OpeningTags(SqlConnection connection,SqlTransaction transaction,long document)
+    {
+        private readonly OpeningTagRows rows=new();
+        private bool begun,completed,consumed;
+        private bool Owns(SqlConnection conn,SqlTransaction? tx,long contract)=>
+            ReferenceEquals(connection,conn) && ReferenceEquals(transaction,tx) &&
+            ReferenceEquals(transaction.Connection,connection) && transaction.IsolationLevel==IsolationLevel.Snapshot &&
+            document>0 && contract==document;
+        internal OpeningTagRows Begin(SqlConnection conn,SqlTransaction? tx,IReadOnlyList<long> contracts,int schema)
+        {
+            if(begun || schema!=32 || contracts.Count!=1 || !Owns(conn,tx,contracts[0]))
+                throw new SqlWriteDependencyException("Native opening tag source owner changed.");
+            begun=true; return rows;
+        }
+        internal void Complete()=>completed=begun;
+        internal TagRules? TakeForTotals(SqlConnection conn,SqlTransaction tx,long contract)
+        {
+            if(!completed || consumed || !Owns(conn,tx,contract))return null;
+            consumed=true;
+            return rows.VerifiedRules;
+        }
+    }
+
     internal SqlKsReadModel(SqlConnection conn,SqlTransaction tx,long contract,
         IReadOnlyList<SqlServerActs.ActInfo> nativeActs)
     {

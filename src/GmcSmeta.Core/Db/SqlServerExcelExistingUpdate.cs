@@ -785,13 +785,16 @@ public static partial class SqlServerExcelExistingUpdate
     }
 
     // Can also be appended to the scoped caller's temp-table setup without another round trip.
+    // Catalog-key and native name/unit equality must use the current database
+    // collation, not the unrelated server/tempdb default. Keep the comparisons
+    // themselves unchanged, including exact-case binary databases.
     internal const string InsertAdditionStagingSql = """
 
         CREATE TABLE #excel_new(
-          idx INT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, min_order INT NOT NULL, [key] NVARCHAR(600) NOT NULL,
+          idx INT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, min_order INT NOT NULL, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL,
           num NVARCHAR(32) NOT NULL, basis NVARCHAR(64) NOT NULL,
-          name NVARCHAR(2000) NOT NULL,
-          unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
+          name NVARCHAR(2000) COLLATE DATABASE_DEFAULT NOT NULL,
+          unit NVARCHAR(32) COLLATE DATABASE_DEFAULT NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
           purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
           source_row INT NOT NULL, extra_json NVARCHAR(MAX) NOT NULL);
         CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,
