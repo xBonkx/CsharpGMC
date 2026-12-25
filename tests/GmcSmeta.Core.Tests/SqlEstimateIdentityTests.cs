@@ -827,6 +827,74 @@ public sealed class SqlEstimateIdentityTests
     }
 
     [Theory]
+    [InlineData("{\"m2\":1}")]
+    [InlineData("{\"m2_sys\":15,\"m2_order\":1}")]
+    [InlineData("{\"m2_order\":1}")]
+    [InlineData("not-json")]
+    public void SummaryGroupCannotTreatCollapsedAreaOrUnprovedMetadataAsAnOrdinaryRoot(string extra)
+    {
+        var owner=Owner() with {Form="kp"}; var original=new SqlEstimateIdentityOriginal(Nonce,owner,[R(1,extra:extra),R(2)]);
+        var a=new CostSummaryRow(1,11,"Воздуховод 200x100","м",5m,"",15m,20m,8m,10m,false,false,true,true,
+            3m,4m,2m,2m,false,3m,false,false){ProcurementIdentityKnown=true};
+        var data=new CostSummaryData([], [a,a with {Id=2}],[],[],0m)
+            {Origin=new((int)owner.ContractId,"server","fixture","fixture",false)};
+        Assert.False(SqlEstimateIdentityCommand.SupportsSummaryGroupText(original,data,[1,2],a.Name,a.Unit,"name"));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateSummaryGroupText(original,data,[1,2],a.Name,a.Unit,
+            "name","Другое изделие",Guid.NewGuid(),Guid.NewGuid()));
+        if(Area.IsSummary(extra)) Assert.False(SqlEstimateIdentityCommand.SupportsCostTabRootText(original,1,"name"));
+        var ordinary=new SqlEstimateIdentityOriginal(Nonce,owner,[R(1,extra:"{\"other\":1}"),R(2)]);
+        Assert.True(SqlEstimateIdentityCommand.SupportsSummaryGroupText(ordinary,data,[1,2],a.Name,a.Unit,"unit"));
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("unit")]
+    public void MergedWorkWithNativePurchaseCannotBypassTheRetainedSingletonProof(string field)
+    {
+        var owner=Owner() with {Form="kp"};var a=new CostSummaryRow(1,11,"Монтаж","м",5m,"Завод",15m,20m,8m,10m,
+            false,false,true,true,3m,4m,2m,2m,false,3m,false,true){ProcurementIdentityKnown=true,NativeProcurementId=25};
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,[R(1,a.Name),R(2,a.Name)]);
+        var data=new CostSummaryData([], [a,a with {Id=2,NativeProcurementId=26}],[],[],0m)
+            {Origin=new((int)owner.ContractId,"server","fixture","fixture",false)};
+        Assert.True(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,1,field));
+        Assert.False(SqlEstimateIdentityCommand.SupportsSummaryGroupText(original,data,[1,2],a.Name,a.Unit,field));
+        Assert.False(SqlEstimateIdentityCommand.SupportsSummaryGroupText(original,data with {Rows=[a with {ProcurementIdentityKnown=false},data.Rows[1]]},
+            [1,2],a.Name,a.Unit,field));
+        var noPurchase=data with {Rows=data.Rows.Select(row=>row with {NativeProcurementId=null,Supplier=""}).ToArray()};
+        Assert.True(SqlEstimateIdentityCommand.SupportsSummaryGroupText(original,noPurchase,[1,2],a.Name,a.Unit,field));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedNativeLeafProofAddressesOnlyEachExactSelectedRootAndAllThreeIncomingRanges(bool writing)
+    {
+        using var command=new Microsoft.Data.SqlClient.SqlCommand();
+        SqlEstimateIdentityCommand.BindCostTabLeafReferenceProbe(command,[4,31],writing);
+        Assert.Contains("parent_id IN (@id0,@id1)",command.CommandText);
+        Assert.Contains("stage_src IN (@id0,@id1)",command.CommandText);
+        Assert.Contains("dbo.act_lines",command.CommandText);
+        Assert.Contains("position_id IN (@id0,@id1)",command.CommandText);
+        Assert.Equal(writing,command.CommandText.Contains("WITH(HOLDLOCK)",StringComparison.Ordinal));
+        Assert.Equal(new long[]{4,31},command.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>().Select(p=>Assert.IsType<long>(p.Value)));
+        Assert.All(command.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>(),p=>Assert.Equal(System.Data.SqlDbType.BigInt,p.SqlDbType));
+        foreach(var invalid in new long[][] {[],[4,4],[0],Enumerable.Range(1,129).Select(id=>(long)id).ToArray()})
+        {
+            using var rejected=new Microsoft.Data.SqlClient.SqlCommand();
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.BindCostTabLeafReferenceProbe(rejected,invalid,writing));
+            Assert.Empty(rejected.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>());
+        }
+        // Existing ordinary numeric projection uses the same documented native
+        // dependency exclusions and keeps unsigned/signed cost admission distinct.
+        var plain=SqlPlainPositionRead.SummaryRootProofSql;
+        Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",plain);
+        Assert.Contains("d.stage_of=c.id OR d.base_contract_id=c.id",plain);
+        Assert.Contains("ch.parent_id=p.id OR ch.stage_src=p.id",plain);
+        Assert.Contains("dbo.act_lines al WHERE al.position_id=p.id",plain);
+        Assert.Contains("(@mask & 93)=0 OR c.locked=0",plain);
+    }
+
+    [Theory]
     [InlineData(null, 72L)]
     [InlineData(71L, 72L)]
     [InlineData(71L, null)]

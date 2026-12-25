@@ -372,6 +372,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             NotifySharedPrice(display);
         };
     }
+    internal bool OwnsBorrowedPurchaseToken(PendingCellDisplay.Edit token) =>
+        Borrowed is {Sale:null,Token:{} owned} && ReferenceEquals(token,owned);
+
     private void NotifySharedPrice(BorrowedPrice display)
     {
         if (display.Sale is null) OnPropertyChanged(nameof(PreviewPurchaseText));

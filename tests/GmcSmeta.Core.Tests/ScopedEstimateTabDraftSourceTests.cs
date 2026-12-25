@@ -273,7 +273,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ReferenceEquals(native?.Numbers.GetValueOrDefault((id,field)),other)",cells);
         Assert.Contains("kp.Value.Equals(cost.Value)",cells);
         Assert.Contains("var quantity=cell is null or MaterialDisplayCell.Quantity",cells);
-        Assert.Contains("Paints.TryAdd((row.PositionId,quantity?\"qty\":\"price\")",cells);
+        Assert.Contains("Paints.TryAdd((row.PositionId,quantity?\"qty\":plan?\"purchase_price\":\"price\")",cells);
         var material=Read("EstimateView.Materials.cs");
         Assert.Contains("ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell)",material);
         Assert.Contains("!nextScalar.FollowsLiteralEstimateField(firstScalar,dependentNative)",material);
@@ -453,7 +453,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var roots=money.Split("private Dictionary<long,WarmLiteralRoot>? CaptureWarmLiteralRoots(")[1]
             .Split("private void CaptureWarmPairReturn(")[0];
         foreach(var guard in new[]{"!fields.Add((entry.Id,entry.Field))","!HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce)",
-            "!CanProjectIndependentLeaf(row.Source,entry.Field,kp)","!SameWarmRootNumbers(kp,native,entry.Id,burst.Cursor.ProtocolEpoch)",
+            "var plan=entry.Field==\"purchase_price\" && ExactWarmPlanTail(burst)",
+            "!CanProjectIndependentLeaf(row.Source,plan?\"price\":entry.Field,kp)","!SameWarmRootNumbers(kp,native,entry.Id,burst.Cursor.ProtocolEpoch)",
+            "plan && (!_materialsById.TryGetValue(entry.Id,out var cost) || !SameWarmMaterialPlanNative(burst,row.Source,cost))",
             "before with {Qty=value}:before with {Price=value}"}) Assert.Contains(guard,roots);
         var capture=money.Split("private void CaptureWarmPairReturn(")[1].Split("private WarmThirdCost? CaptureWarmThird(")[0];
         foreach(var guard in new[]{"!sameRootPair && tab.Mode!=\"materials\"","series.Length==burst.Accepted.Count",
@@ -724,6 +726,25 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);",summary);
         var material=Read("EstimateView.ScopedMaterialsFeed.cs");
         Assert.Contains("PublishScopedMaterialsEvidence(scoped);",material);
+    }
+
+    [Fact]
+    public void WarmMaterialPlanUsesExactNativeTokenAndOnlyTheDisjointSalePair()
+    {
+        var cells=Read("EstimateView.ScopedCells.cs");
+        var proof=cells.Split("private bool ExactPendingMaterialPlan(")[1].Split("// A repeat may start")[0];
+        foreach(var fence in new[]{"!prior.Completion.IsCompleted","IsSameCompletedCheckpoint(burst.Cursor)",
+            "CurrentMaterialMoneyPair(paint,row,prior","MatchesRootPriceSnapshot(prior.Command,before,after)",
+            "row.OwnsLiteralPriceToken(MaterialDisplayCell.Cost,paint.Token,false)","source.OwnsBorrowedPurchaseToken(paint.Token)",
+            "SqlPlainPositionRead.SameIdentity(p.Identity,c.Identity)","p.FormulaEvidence.Value is null && c.FormulaEvidence.Value is null && p.Value.Equals(c.Value)"})
+            Assert.Contains(fence,proof);
+        var materials=Read("EstimateView.Materials.cs");
+        Assert.Contains("field==\"purchase_price\" ? WarmMaterialPlanPeer(series,frozen,source)",materials);
+        Assert.Contains("!purchase.AllowsEstimatePriceAfterMaterialPurchase(estimateSale)",materials);
+        Assert.Contains("prefix.First.Command.DomainScope.ConflictsWith(prepared.DomainScope)",materials);
+        Assert.Contains("ExactWarmPlanTail(burst)",cells);
+        Assert.Contains("!ExactWarmPlanTail(burst) && !prefix.Contains(id)",cells);
+        Assert.Contains("Capture(basis.Image); total=basis.Image.Totals;",Read("EstimateView.Materials.Aggregates.cs"));
     }
 
 }

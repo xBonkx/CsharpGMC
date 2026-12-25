@@ -496,7 +496,11 @@ public sealed class FinancialSnapshotBasisTests
         Assert.Contains("numberedPlan=new(cursor,reusedPlan)",summary);
         Assert.DoesNotContain("financial=new(cursor,reusedPlan)",summary);
         Assert.Contains("if(numberedPlan is null)",summary);
-        Assert.Contains("if (numberedPlan is null && !locked",summary);
+        Assert.Contains("if (numberedPlan is null && !warmPlanRead && !locked",summary);
+        int linked=summary.IndexOf("TryCaptureUnchangedNativeSummary(",StringComparison.Ordinal);
+        Assert.True(linked>paint && warm>linked && cold>linked);
+        Assert.Contains("warmPlanRead=native.PlanRead",summary);
+        Assert.Contains("SupportsWarmNativeSummary(parent.Original)",App("EstimateView.FinancialGraph.cs"));
         Assert.Contains("!force ? CaptureWarmSummarySource(document, displayed) : null",App("EstimateView.CostSummary.cs"));
         Assert.Contains("canPreview ? StartProjection : null, retainedTotals, retainedFinancial",App("EstimateView.CostSummary.cs"));
         var gate=App("EstimateView.FinancialGraph.cs");

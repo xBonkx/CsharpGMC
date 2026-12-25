@@ -372,17 +372,22 @@ public static partial class Totals
         decimal materials, decimal workSum, decimal systemsSmr, int positionCount)
     {
         materials = Money.Round2(materials);
-        var smr = c.SmrMode switch
-        {
-            "percent" => PercentSmr(materials, c.SmrPercent),
-            "systems" => Money.Round2(systemsSmr),
-            "pos" => Money.Round2(workSum),
-            _ => c.SmrAmount,
-        };
+        var smr = SmrForMode(c.SmrMode, materials, workSum, systemsSmr, c.SmrAmount, c.SmrPercent);
 
         return FinishClientArticles(c.Id, c.Kind, c.Form, c.VatRate, materials, smr, c.Transport, c.Pnr,
             positionCount, c.DiscountPercent, vatTop);
     }
+
+    // Stage money verification also uses this exact contract SMR rule. The
+    // independent stage-to-parent contribution policy retains its own rounding.
+    internal static decimal SmrForMode(string mode, decimal materials, decimal workSum,
+        decimal systemsSmr, decimal storedSmr, decimal percent) => mode switch
+    {
+        "percent" => PercentSmr(materials, percent),
+        "systems" => Money.Round2(systemsSmr),
+        "pos" => Money.Round2(workSum),
+        _ => storedSmr,
+    };
 
     internal static decimal PercentSmr(decimal materials, decimal percent) => Money.Round2(materials * percent / 100m);
 

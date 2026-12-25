@@ -1771,11 +1771,20 @@ public partial class EstimateView
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
+    // A native collapsed m² summary can temporarily have no visible children.
+    // Do not mistake its derived quantity or identity for a plain fallback cell.
+    private bool SummaryKnownDerivedArea(SummaryRow row,string column) =>
+        column is ("qty" or "name" or "unit") && _scopedReadNonce is not null &&
+        _scopedCursor is { IsPartial:false } owner && ReferenceEquals(_scopedIdentityCursor,owner) &&
+        _scopedSummaryCursor?.IsCompletedContinuationOf(owner)==true && _scopedEstimateIdentity is { } native &&
+        native.Nonce==_scopedReadNonce && native.Owner.ContractId==_contractId && native.Owner.ProtocolEpoch==owner.ProtocolEpoch &&
+        row.MemberIds.Any(id=>native.Rows.TryGetValue(id,out var source) && SqlEstimateIdentityOriginal.Summary(source));
+
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
         if (_estimate is not { } estimate ||
             SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> current ||
-            !current.Any(candidate => ReferenceEquals(candidate, row))) return false;
+            !current.Any(candidate => ReferenceEquals(candidate, row)) || SummaryKnownDerivedArea(row,column)) return false;
         if (column == "supplier" && (row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))) return false;
         if (!SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
                 row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
@@ -1791,6 +1800,17 @@ public partial class EstimateView
     // A row instance can be patched in place. Bind the editor to the displayed
     // evidence at BeginningEdit, not to whichever originals happen to be current
     // when WPF eventually raises CellEditEnding.
+    // The row key deliberately omits labels and role flags for viewport restore.
+    // These are nevertheless write-selector evidence, not mutable presentation.
+    internal readonly record struct SummaryEditSelector(string Kind, long PositionId, long SystemId,
+        string Name, string Unit, string Supplier, string? SupplierGroup, bool SupplierMixed,
+        bool IsWork, bool IsFact, bool HasKids, bool IsTransport, bool IsIndented)
+    {
+        internal static SummaryEditSelector Capture(SummaryRow row) => new(row.Kind,row.PositionId,row.SystemId,
+            row.Name,row.Unit,row.SupplierRaw,row.SupplierGroupKey,row.SupplierMixed,row.IsWork,row.IsFact,
+            row.HasKids,row.IsTransport,row.IsIndented);
+    }
+
     private sealed record ScopedSummaryInlineEdit(SummaryRow Row, DataGridColumn Column,
         string Identity, long[] MemberIds, string? OriginalText, string Mode,
         SqlWriteFeedCursor Cursor, SqlWriteFeedCursor Owner, SqlWriteFeedCursor Observed,
@@ -1807,6 +1827,7 @@ public partial class EstimateView
         internal string? SingleWorkSupplier { get; init; }
         internal SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier { get; init; }
         internal bool IsComplexGroup { get; init; }
+        internal SummaryEditSelector Selector { get; init; }
         internal string RecoveryLabel { get; init; } = "";
         internal string? RecoveredDraft { get; set; }
     }
@@ -1848,6 +1869,7 @@ public partial class EstimateView
         edit.Field == SummaryColumnKey(column) &&
         edit.Identity == SummaryRowSequence.Identity(row) &&
         edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds) &&
+        edit.Selector == SummaryEditSelector.Capture(row) &&
         edit.OriginalText == SummaryInlineText(row, SummaryColumnKey(column)) &&
         edit.Mode == _summaryMode && edit.Nonce == _scopedReadNonce &&
         edit.Connection == _sqlConnectionString && edit.Contract == _contractId &&
@@ -1867,7 +1889,7 @@ public partial class EstimateView
         !_summarySearchDirty && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
         _summaryDeferredRows is null &&
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
-        SummaryGrid.Items.Contains(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
+        !SummaryKnownDerivedArea(edit.Row,edit.Field) && SummaryGrid.Items.Contains(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
         (edit.ScalarSupplier is null || ReferenceEquals(edit.ScalarSupplier, SummarySupplierScalarLeaf(edit.Row, edit.Field))) &&
         (edit.SingleSaleBasis is null || ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)) &&
@@ -1884,13 +1906,12 @@ public partial class EstimateView
 
     private static SummaryRateInput SummaryRatePlan(ScopedSummaryInlineEdit edit)
     {
-        var row = edit.Row;
         var column = edit.Field;
         if (edit.NumericOriginals is not { } originals || edit.Data is not { } data ||
             ScopedSummaryNumericField(column) is not { } numericField)
             throw new SqlWriteDependencyException("Недоступны исходные значения цены Сводной.");
-        return new SummaryRateInput(column, numericField, edit.Mode, row.Kind, row.SystemId, row.Name, row.Unit,
-            row.SupplierGroupKey, edit.SingleWorkSupplier, edit.MemberIds, data.Rows, originals,
+        return new SummaryRateInput(column, numericField, edit.Mode, edit.Selector.Kind, edit.Selector.SystemId,
+            edit.Selector.Name, edit.Selector.Unit, edit.Selector.SupplierGroup, edit.SingleWorkSupplier, edit.MemberIds, data.Rows, originals,
             edit.SupplierMarkupWitnesses, edit.Unfiltered, edit.Nonce, edit.ScalarSupplier);
     }
 
@@ -2093,6 +2114,7 @@ public partial class EstimateView
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column),
             IsComplexGroup = row.IsMerged || row.IsSystemHeader,
+            Selector = SummaryEditSelector.Capture(row),
             RecoveryLabel = row.Name
         };
     }
@@ -2735,17 +2757,10 @@ public partial class EstimateView
 
     private List<long> SummarySelectedIds()
     {
-        var ids = new List<long>();
-        var seen = new HashSet<long>();
-        foreach (var item in GridSelectionScope.Rows(SummaryGrid))
-        {
-            if (item is not SummaryRow { Kind: "pos" } row ||
-                row.MemberIds.Length == 0 || row.MemberIds.Any(id => id <= 0))
-                return new List<long>();
-            foreach (var id in row.MemberIds)
-                if (seen.Add(id)) ids.Add(id);
-        }
-        return ids;
+        return SummaryCommandPolicy.ExactPositionSelection(GridSelectionScope.Rows(SummaryGrid).Select(item =>
+            item is SummaryRow { IsTransport: false } row
+                ? (row.Kind,row.PositionId,(IReadOnlyList<long>)row.MemberIds)
+                : ("",0L,(IReadOnlyList<long>)Array.Empty<long>()))).ToList();
     }
 
     private bool ScopedSummaryMarkupReady(IReadOnlyList<long> ids, bool allRows)

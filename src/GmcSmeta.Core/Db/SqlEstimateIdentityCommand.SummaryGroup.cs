@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using System.Text.Json;
 
 namespace GmcSmeta.Core.Db;
 
@@ -18,7 +19,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             data?.Origin?.ContractId != original.Owner.ContractId || members.Count is < 2 or > EstimateDragPlan.MaxPositions)
             return false;
         var ids = members.Order().ToArray();
-        if (ids.Distinct().Count() != ids.Length || ids.Any(id => !SupportsCostTabRootText(original,id,field) || original.HasChildren(id)))
+        if (ids.Distinct().Count() != ids.Length || ids.Any(id => !SupportsCostTabRootText(original,id,field) || original.HasChildren(id) ||
+            !OrdinarySummaryGroupMetadata(original.Rows[id].Extra.Value as string)))
             return false;
         var key = MaterialsMerge.IdentityKey(name, unit);
         if (!original.Rows.Values.Where(row => row.Parent is null && row.Outside != true &&
@@ -26,9 +28,25 @@ internal sealed partial class SqlEstimateIdentityCommand
             .Select(row => row.Id).Order().SequenceEqual(ids)) return false;
         var displayed = data!.Rows.Where(row => MaterialsMerge.IdentityKey(row.Name,row.Unit) == key).OrderBy(row => row.Id).ToArray();
         return displayed.Select(row => row.Id).SequenceEqual(ids) && displayed.All(row =>
-            original.Rows[row.Id] is { } native && row is { Kids: false, ComponentCost: 0m, Fact: false, FactPrice: null } &&
+            original.Rows[row.Id] is { } native && row is { Kids: false, ComponentCost: 0m, Fact: false, FactPrice: null, ProcurementIdentityKnown: true } &&
+            !RequiresCostTabFamilyProof(row,field) &&
             row.SystemId == native.System && row.Name == (native.Name.Value as string ?? "") &&
             row.Unit == (native.Unit.Value as string ?? "") && row.Work == EstimateStatistics.IsWorkName(row.Name));
+    }
+
+    // An ordinary root cannot carry collapsed-area origin metadata. A broken
+    // or orphaned service field must not be interpreted as a proven leaf.
+    private static bool OrdinarySummaryGroupMetadata(string? extra)
+    {
+        if (Area.EmptyExtra(extra)) return true;
+        try
+        {
+            using var json=JsonDocument.Parse(extra!);
+            var value=json.RootElement;
+            return value.ValueKind==JsonValueKind.Object &&
+                !value.TryGetProperty("m2",out _) && !value.TryGetProperty("m2_sys",out _) && !value.TryGetProperty("m2_order",out _);
+        }
+        catch(JsonException) { return false; }
     }
 
     internal static SqlEstimateIdentityCommand CreateSummaryGroupText(SqlEstimateIdentityOriginal original,

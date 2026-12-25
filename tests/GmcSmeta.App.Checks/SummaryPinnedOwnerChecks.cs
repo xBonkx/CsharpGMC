@@ -37,5 +37,18 @@ internal static class SummaryPinnedOwnerChecks
         Refuse(original, [b with { }, filtered], [2], true); // same ID is not the same owner
         Refuse(original, [b with { MemberIds = [1, 2] }, filtered], [1], true);
         Refuse(original, [b, filtered, b], [1], true);
+
+        // Viewport identity intentionally stays equal for several in-place
+        // label/role changes; those changes must retire the write selector.
+        var merged = new Row { Kind="pos", PositionId=0, SystemId=5, MemberIds=[1,2], Name="A", Unit="м", SupplierRaw="Завод" };
+        var capture=EstimateView.SummaryEditSelector.Capture(merged);
+        foreach (var changed in new[] {merged with {Name="B"}, merged with {Unit="шт"}, merged with {IsFact=true},
+            merged with {HasKids=true}, merged with {IsWork=true}, merged with {SupplierMixed=true},
+            merged with {SupplierRaw="Другой"}, merged with {IsIndented=true}})
+            if (SummaryRowSequence.Identity(merged)!=SummaryRowSequence.Identity(changed) ||
+                EstimateView.SummaryEditSelector.Capture(changed)==capture)
+                throw new Exception("A display-only row key concealed a changed write selector.");
+        if (EstimateView.SummaryEditSelector.Capture(merged with {IsOdd=true})!=capture)
+            throw new Exception("Presentation-only striping retired an unrelated edit selector.");
     }
 }

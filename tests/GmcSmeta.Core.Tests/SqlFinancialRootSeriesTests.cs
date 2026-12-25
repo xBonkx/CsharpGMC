@@ -834,4 +834,126 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,extra,Guid.NewGuid(),session,predecessor,Confirm(predecessor!)));
     }
 
+    [Theory]
+    [InlineData(3,"exact",1,true)]
+    [InlineData(128,"exact",1,true)]
+    [InlineData(3,"owner",0,false)]
+    [InlineData(3,"session",0,false)]
+    [InlineData(3,"receipt",0,false)]
+    [InlineData(3,"wrong-root",0,false)]
+    [InlineData(3,"missing-operand",0,false)]
+    [InlineData(3,"foreign-qty",0,false)]
+    [InlineData(3,"foreign-formula",0,false)]
+    [InlineData(3,"foreign-catalog",0,false)]
+    [InlineData(3,"foreign-fact",0,false)]
+    [InlineData(3,"foreign-procurement",0,false)]
+    [InlineData(3,"missing-range",1,false)]
+    [InlineData(3,"extra-range",1,false)]
+    [InlineData(3,"duplicate-range",1,false)]
+    [InlineData(3,"wrong-native-fact",1,false)]
+    [InlineData(3,"wrong-native-procurement",1,false)]
+    [InlineData(3,"area",1,false)]
+    public void FullMixedReceiptReviewUsesOneExactNativeRangeForAllTerminalRoots(int count,string mode,int expectedReads,bool accepted)
+    {
+        var (basis,seed)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var cells=basis.Graph.Cells.ToDictionary();
+        var rootFields=cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position && p.Key.Id==3L).ToArray();
+        var originalRoots=Enumerable.Range(10,count).Select(i=>(long)i).ToArray();
+        // A separate physical peer root survives the full canonical refresh.
+        foreach(long id in originalRoots)
+        {
+            foreach(var pair in rootFields)cells[P(id,pair.Key.Field)]=pair.Key.Field=="name"?V("root"+id):pair.Value;
+            seed[id]=Operand(epoch,id) with {Quantity=V(8d)};
+        }
+        basis=basis with {Graph=new(10,cells)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,seed)!;
+        var latest=new Dictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>();
+        SqlFinancialGraphCommand? predecessor=null;
+        for(int i=0;i<originalRoots.Length;i++)
+        {
+            var id=originalRoots[i];var field=(i%3) switch {0=>"qty",1=>"price",_=>"purchase_price"};
+            var command=series.Prepare(basis,id,field,"9",Guid.NewGuid(),session,predecessor,
+                predecessor is null?null:Confirm(predecessor));
+            latest.Add(id,(command,Receipt(command)));
+            predecessor=command;
+        }
+        var currentCells=predecessor!.ExpectedGraph.Cells.ToDictionary();
+        currentCells[P(5,"price")]=V(29d); // unrelated peer value, not rewound
+        var current=basis with {Graph=new(10,currentCells)};
+        var operands=originalRoots.ToDictionary(id=>id,id=>Operand(epoch,id,
+            sale:(double)currentCells[P(id,"price")].Value!,plan:(double)currentCells[P(id,"purchase_price")].Value!,
+            formulas:(string?)currentCells[P(id,"formulas")].Value) with {Quantity=currentCells[P(id,"qty")]});
+        operands[5]=Operand(epoch,5,sale:29);
+        var first=originalRoots[0];var last=originalRoots[^1];var terminal=operands[last];
+        if(mode=="owner")current=current with {Identity=current.Identity with {CompanyId=99L}};
+        if(mode=="receipt")latest[last]=(latest[last].Command,latest[first].Receipt);
+        if(mode=="wrong-root"){latest[5]=latest[last];latest.Remove(last);}
+        if(mode=="missing-operand")operands.Remove(last);
+        if(mode=="foreign-qty")operands[last]=terminal with {Quantity=V(Math.BitIncrement((double)terminal.Quantity!.Value!))};
+        if(mode=="foreign-formula")operands[last]=Operand(epoch,last,sale:(double)terminal.Sale.Price.Value!,
+            plan:(double)terminal.Plan.Price.Value!,formulas:"{}") with {Quantity=terminal.Quantity};
+        if(mode=="foreign-catalog")operands[last]=Operand(epoch,last,catalog:90,sale:(double)terminal.Sale.Price.Value!,
+            plan:(double)terminal.Plan.Price.Value!,formulas:(string?)terminal.Plan.Formulas.Value) with {Quantity=terminal.Quantity};
+        if(mode=="foreign-fact")operands[last]=terminal with {Fact=V(0d)};
+        if(mode=="foreign-procurement")operands[last]=terminal with {ProcurementId=999L};
+        int reads=0;
+        bool verified=SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(current,operands,latest,
+            mode=="session"?Guid.NewGuid():session,roots=>
+            {
+                reads++;
+                Assert.True(roots.SequenceEqual(originalRoots.Select(id=>(id,id+500))));
+                // Actual shared SQL decoder, including exact TOP(2) membership
+                // and NULL fact proof; result order is irrelevant to this set.
+                var targets=roots.ToDictionary(r=>r.Position,r=>new SqlFinancialGraphCommand.SummaryPlanClearTarget(
+                    new(r.Position,22L,"root"+r.Position,"m"),r.Procurement));
+                var native=roots.Reverse().Select(r=>new object?[]{r.Position,"{}",null,r.Procurement,null,null,"manual",null}).ToList();
+                if(mode=="missing-range")native.RemoveAt(0);
+                if(mode=="extra-range")native.Add([5L,"{}",null,505L,null,null,"manual",null]);
+                if(mode=="duplicate-range")native.Add(native[0]);
+                if(mode=="wrong-native-fact")native[0][4]=0d;
+                if(mode=="wrong-native-procurement")native[0][3]=999L;
+                if(mode=="area")native[0][1]="{\"m2\":1}";
+                using var reader=ScriptedReader.Of((["id","extra","catalog","proc","fact","supplier","source","name"],native.ToArray()));
+                return SqlFinancialGraphCommand.DecodeExactIndependentCompanyRows(reader,roots.Select(r=>r.Position).ToArray(),planFacts:targets);
+            });
+        Assert.Equal(expectedReads,reads);
+        Assert.Equal(accepted,verified);
+        Assert.Equal(V(29d),current.Graph.Cells[P(5,"price")]);
+        Assert.Equal(V(12d),basis.Graph.Cells[P(5,"price")]);
+    }
+
+    [Fact]
+    public void FullReceiptRangeUsesTheExactOwnInverseTerminalRow()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        operands[3]=operands[3] with {Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var forward=series.Prepare(basis,3,"qty","9",Guid.NewGuid(),session);
+        var inverse=forward.CreateInverse(session,Confirm(forward),Guid.NewGuid());
+        var latest=new Dictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>{{3L,(inverse,Receipt(inverse))}};
+        var observed=basis with {Graph=new(10,inverse.ExpectedGraph.Cells.ToDictionary())};
+        Assert.True(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,operands,latest,session,
+            roots=>roots.SequenceEqual(new[]{(3L,503L)})));
+        Assert.False(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,operands,latest,session,_=>false));
+    }
+
+    [Fact]
+    public void FullMixedWindowStillValidatesOrderedReceiptsAndNetNativeCellsBeforeOneRangeRead()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App")))root=root.Parent;
+        Assert.NotNull(root);
+        var app=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.FinancialRootReadback.cs"));
+        var full=app.Split("private static IReadOnlySet<Guid>? ConfirmFinancialRootFullRead(")[1]
+            .Split("private sealed record OwnFinancialRootRead(")[0];
+        Assert.Contains("page.HasSilentJournalEntries",full);
+        Assert.Contains("CaptureFinancialRootEffects(writes,session,token)",full);
+        Assert.Contains("page.ProvesCellWrites(floor,receiptWindow,exactFifo:true",full);
+        Assert.Contains("effects.Last.ContainsKey(t.Id)",full);
+        Assert.Contains("values.Values.Concat(effects.FormulaMaps.Values)",full);
+        Assert.Contains("FinancialRootOperand(operand,delta.Target.Field)",full);
+        Assert.Contains("MatchesAddressedFinancialRootReceipts(conn,tx,current.Original,operands,",full);
+        Assert.DoesNotContain("last.Command.MatchesAddressedFinancialRootReceipt(",full);
+    }
+
 }

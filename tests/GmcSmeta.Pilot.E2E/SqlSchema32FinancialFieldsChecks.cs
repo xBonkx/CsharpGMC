@@ -278,6 +278,35 @@ internal static class SqlSchema32FinancialFieldsChecks
             Check(!r.Read(),"Ambiguous linked KS article fixture.");
             return ids;
         },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        // A genuine complete Estimate Snapshot with native own KS lines
+        // can lend the immutable graph only to the same Summary checkpoint.
+        foreach(var doc in new[]{linkedKs.Main,linkedKs.Annex})
+        {
+            var retained=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct);
+                var graph=SqlFinancialGraphOriginal.Capture(conn,tx,doc,nonce,allowNumberedMainPrice:true,estimateCells:true,token:ct);
+                Check(graph.Graph.HasCompleteNativeSnapshot && graph.Graph.HasLinkedWarmTerms &&
+                    graph.Graph.Cells.Keys.Any(k=>k.Entity==SqlWriteEntity.ActLine),
+                    "Linked KS retained graph is not a complete native Snapshot.");
+                return new SqlFinancialGraphOriginal.UnchangedSummarySource(graph,checkpoint.Cursor,checkpoint.EnabledKinds);
+            },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            var reused=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:retained.Cursor);
+                var warm=SqlFinancialGraphOriginal.TryCaptureUnchangedNativeSummary(conn,tx,nonce,doc,checkpoint,
+                    retained,planRequired:true,summaryPlans:null,ct);
+                var cold=SqlFinancialGraphOriginal.Capture(conn,tx,doc,nonce,token:ct);
+                var plan=SqlFinancialGraphCommand.ReadSummaryPlanBasis(conn,tx,nonce,doc,checkpoint.Cursor.ProtocolEpoch,cold,ct);
+                Check(warm?.Financial is { } financial && warm.Plan is { } planned &&
+                    ReferenceEquals(financial.Graph,retained.Original.Graph) && ReferenceEquals(financial.Graph,planned.Graph) &&
+                    financial.Identity==cold.Identity && planned.Identity==plan.Identity && planned.SummaryLink==plan.SummaryLink &&
+                    !financial.EstimateCells && planned.EstimateCells && SqlLinkedFinancialGraph.Same(financial.Graph,cold.Graph),
+                    "Warm legal Summary changed an independently admitted role or native graph.");
+                return warm;
+            },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            Check(reused is not null,"Warm linked KS Summary repeated the cold graph.");
+        }
         var ksBefore=ReadLegalFinance(linkedKs.Main,"main");
         var annexBefore=ReadLegalFinance(linkedKs.Annex,"dop");
         Check(ksBefore.Original.LegalHasActs && annexBefore.Original.LegalHasActs &&

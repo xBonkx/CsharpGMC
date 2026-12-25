@@ -2212,3 +2212,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1503 — №13.3.3/4 — Summary selected native readback — CODE READY (узкий набор).** Reuse native UnchangedOutside; exact raw qty/price, reject unaddressed bits and one-sided lost witness, keep addressed native replacement even if displayed numbers equal; same immutable row index/sums/group. Work/supplier/fact/regroup native maps remain.
 
 Общая проверка A1498–A1503: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 749/752, все 3 исходных source failures воспроизведены на прежнем main (точное совпадение имён). Исправлены две новые тестовые фикстуры без изменения production: настоящая группа одинаковых name/unit и запрет искусственного transport receipt без terminal snapshot. Все новые проверки прошли. Живая WPF/SQL отдельно. Номера карточек отражают прежнюю очередь перед уплотнением 25.12 15:38.
+
+<a id="s01-accept-a1504"></a>
+
+- [ ] **A1504 — №09.7.1 — exact plan token across warm KP↔Materials — CODE READY (узкий набор).** Existing forward purchase→KP price/work exact current cost and borrowed plan token, raw expected native plan with same floor; actual plan scalar retained once second admitted. Reverse KP price→different ordinary no-proc/no-fact plan uses existing WarmInputPrefix/actual distinct native commands + exact plan slot; shared aggregate suffix plan leaves KP header unchanged. Four held WPF code paths not run live. Reverse work/SMR→plan and forward combined Materials return remain.
+
+<a id="s01-accept-a1505"></a>
+
+- [ ] **A1505 — №14.4.3.2 — mixed company KP batch native readback — CODE READY (узкий набор).** Existing exact per-root native/receipt checks for all ordered qty/price/plan/note preserved, then one shared RequireCurrentFinancialRootRanges with exact keys and procurement NULL fact/absence/area/child/stage/act/movement; N→1 SQL range commands (128→1). Full graph fallback and peer publications retained, unrelated roots excluded. Other linked/legal/supplier/fact/group/structural packages remain.
+
+<a id="s01-accept-a1506"></a>
+
+- [ ] **A1506 — №10.7 — native selection and linked family guards — CODE READY.** Exact disjoint position-only markup selection; legitimate supplier header+leaf union unchanged. Capture complete immutable write selector (labels/type/fact/components/supplier role, own IDs/order) for editor and worker; reuse strict native leaf probe before and after journal and own inverse. Existing linked act/stage/known m² and malformed/foreign/group procurement guards tested across supported commands; unsupported identity variants belong to 10.6, actual Windows/native SQL separately.
+
+<a id="s01-accept-a1507"></a>
+
+- [ ] **A1507 — №11.5.2 — exact parent header native retention — CODE READY (узкий набор).** Single/repeated own FIFO header across all four SMR modes, exact native company/ordinary owner, complete old no-other-contract/act identity and graph. Common Advance/Project + LiteralTermsCurrent; omit full native position identity recapture and full graph query, bounded header/tag and exact systems where applicable. Linked/stage/KS, other mixed or foreign windows remain full authoritative path.
+
+<a id="s01-accept-a1508"></a>
+
+- [ ] **A1508 — №13.8.1/2 — direct stage canonical totals terminal proof — CODE READY (узкий набор).** One existing two-owner Totals batch before and after within actual direct stage money/SMR/transport write; canonical stage/parent complete totals, exact native VAT/discount/tag, common WithClientArticles and SmrForMode, own inverse restores actual prior pos-mode SMR. No extra normal editor reads or historical rule changes. Nonfixed linked price graph and signed allocation changing parent contribution remain separate.
+
+<a id="s01-accept-a1509"></a>
+
+- [ ] **A1509 — №14.2.3.1 — native complete warm Summary reuse — CODE READY.** Legal MAIN/ДС incl numbered and act, parent KP and stage, complex ordinary native complete provenance sealed only on canonical reader, exact owner/checkpoint/admission/roles and fresh nonposition member/terms for linked/KS (systems/acts/inbound lines/objects/tags), reuse wide immutable positions. General+plan 2→1 calls, linked/KS 9→8 sets and eliminates wide 10k×14 native position remapping; ordinary 9→4, numbered plan-only 9→7. Projected/incomplete/expired/mismatched sources retain authoritative fallback, no write admission. Native live linked and KS checks separate.
+
+Общая проверка A1504–A1509: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 788/795, все 7 исходных source failures воспроизведены на прежнем main (имена совпали; ParentReadbackRequiresExactProcurementWitnessInTheSameSnapshot: прежняя следующая проверка также отсутствует в baseline). Обновлена одна устаревшая строковая проверка с сохранением прежнего native guard и добавлением exact plan proof. Все новые проверки прошли. Живой WPF/SQL отдельно.

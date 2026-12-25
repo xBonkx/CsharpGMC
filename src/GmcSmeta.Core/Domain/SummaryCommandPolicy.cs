@@ -37,6 +37,25 @@ public static class SummaryCommandPolicy
         return ids.OrderBy(id => id).ToArray();
     }
 
+    // Position-only commands (e.g. markup) cannot overlap two physical
+    // cohorts. Supplier header+leaf union is intentionally a different policy.
+    internal static long[] ExactPositionSelection(IEnumerable<(string Kind, long PositionId, IReadOnlyList<long> Ids)> rows)
+    {
+        var ids = new List<long>();
+        var seen = new HashSet<long>();
+        foreach (var row in rows)
+        {
+            if (row.Kind != "pos" || row.Ids.Count == 0 ||
+                (row.Ids.Count == 1 ? row.PositionId != row.Ids[0] : row.PositionId != 0)) return [];
+            foreach (var id in row.Ids)
+            {
+                if (id <= 0 || !seen.Add(id)) return [];
+                ids.Add(id);
+            }
+        }
+        return ids.ToArray();
+    }
+
     public static bool CanEdit(string kind, string column, bool transport, bool work,
         int memberCount, long positionId, bool locked)
     {

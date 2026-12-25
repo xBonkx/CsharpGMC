@@ -21,6 +21,9 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal static bool RequiresCostTabFamilyProof(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string? field,string? input=null) =>
         original.HasChildren(id) || field is ("name" or "unit") && data is not null &&
         CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row) &&
+        RequiresCostTabFamilyProof(row,field,input);
+
+    private static bool RequiresCostTabFamilyProof(CostSummaryRow? row,string? field,string? input=null) =>
         row is { ProcurementIdentityKnown:true,NativeProcurementId:not null } &&
         (row.Work || field=="name" && (row.Fact || input is not null &&
             EstimateStatistics.IsWorkName(input.Trim())!=row.Work));

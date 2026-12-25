@@ -311,7 +311,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;",parent);
         Assert.Contains("if (companySparse is null && checkCells",parent);
         Assert.Contains("SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity",parent);
-        Assert.Contains("var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication",parent);
+        Assert.Contains("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? ReadScopedFinancialBasisForMarkupPublication",parent);
         Assert.Contains("companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands",parent);
         Assert.Contains("companySparse?.IdentityReceipts is null && companyGraphs.Length > 0",parent);
         Assert.Contains("SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootsCurrent,TermsCurrent)",sparse);

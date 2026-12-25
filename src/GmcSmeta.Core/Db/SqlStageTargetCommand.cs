@@ -32,7 +32,12 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
             ParentPnr.Equals(before.ParentPnr) && ParentPercent.Equals(before.ParentPercent);
     }
     internal sealed record FinancialOriginal(IReadOnlyList<SqlServerStages.StageSystemMoneyOriginal> Systems,
-        SqlServerStages.StageMoneyInfo Display, string MaterialEvidence);
+        SqlServerStages.StageMoneyInfo Display, string MaterialEvidence)
+    {
+        // Transaction-local canonical proof, not another display baseline or
+        // a reason to block unrelated financial inputs before the write.
+        internal ClientMoneyPair? ClientAmounts { get; init; }
+    }
     internal sealed record DialogOriginal(Original Original, SqlWriteFeedCursor Cursor)
     {
         internal SqlServerStages.StageMoneyInfo Money => Original.Finance!.Display;
@@ -62,6 +67,8 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     private readonly SqlTotalsArticleCommand? transportPart;
     private Original? confirmedReadback;
     private SqlTotalsArticleOriginal? confirmedTransport;
+    private ClientMoneyPair? confirmedBeforeClientAmounts;
+    private decimal? restorePosSmr;
 
     private SqlStageTargetCommand(string nonce, Original original, decimal? sum, Guid operation, Guid session,
         (decimal Smr, decimal Transport)? moneyEdit = null, IReadOnlyDictionary<long, decimal>? systemEdit = null)
@@ -182,6 +189,8 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
             !current.Money.Stages.Any(s => !s.Rest && s.Target.Value is not null))
             throw new InvalidOperationException("Нет точного обратимого независимого денежного режима.");
         expectedStage = wanted.Money.Stages.Single(s => s.Id == h.StageId);
+        if (expectedStage.Mode.Value is "pos" && current.Money.Stages.Single(s=>s.Id==h.StageId).Mode.Value is not "pos")
+            restorePosSmr = prior.ClientAmounts?.Stage.Totals.Smr;
         if (expectedStage.Target.Value is not null ||
             expectedStage.Mode.Value is not ("sum" or "pos" or "percent" or "systems") ||
             !finance.Systems.Select(s => (s.Id, s.Name, s.SourceSystemId))
@@ -444,15 +453,18 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         if (captureLifecycleTags)
             witnesses.AddRange(lifecycleRestTags.Where(tag => !signed ||
                 rows.Any(s => s.Id == tag.ContractId && s.Mode.Value is "pos")));
+        // The complete client verification also depends on the parent's
+        // actual VAT/rounding form, even when its SMR comes from signed stages.
         if (parentWitness is not null &&
-            (captureLifecycleTags ? lifecycleHasRestDigest || rows.Any(s => s.Rest) : includeFullMaterials ?? !signed))
+            (includeMoney && fullId is >0 and <=int.MaxValue && stageId is >0 and <=int.MaxValue ||
+             (captureLifecycleTags ? lifecycleHasRestDigest || rows.Any(s => s.Rest) : includeFullMaterials ?? !signed)))
             witnesses.Add(parentWitness);
         return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()), protectedDocuments)
         { ParentPnr = pnr, ParentPercent = percent, MaterialTags = witnesses.AsReadOnly() };
     }
 
     private static FinancialOriginal ReadFinance(SqlConnection conn, SqlTransaction tx,
-        long fullId, long stageId, CancellationToken token)
+        long fullId, long stageId, CancellationToken token, bool captureClientAmounts = false)
     {
         // Use the exact native material basis for both the displayed total and
         // the transaction witness. Equal totals can hide compensating row changes.
@@ -461,12 +473,13 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         if (display.StageId != stageId || display.FullId != fullId)
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
         return new(SqlServerStages.ReadNativeStageSystems(conn, tx, stageId, token, limit: MaxSystems),
-            display, materials.Evidence);
+            display, materials.Evidence)
+        { ClientAmounts = captureClientAmounts ? ReadCanonicalClientAmounts(conn,tx,fullId,stageId,token) : null };
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
         CancellationToken token = default, bool includeMoney = false, bool captureLifecycleTags = false,
-        bool financialArticles = false)
+        bool financialArticles = false, bool captureClientAmounts = false)
     {
         var articleIdentity = financialArticles ? ReadArticleIdentity(conn, tx, fullId, stageId, token) : default;
         var h = financialArticles ? articleIdentity.Identity : SqlStageRenameCommand.Read(conn, tx, fullId, stageId, token);
@@ -477,7 +490,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Сумма подписанного этапа не изменяется.");
         var parts = SqlServerStages.ReadParentMoneyParts(conn, tx, fullId, force: true)
             ?? throw new SqlWriteDependencyException("Нет расчётного состава этапов.");
-        var finance = includeMoney ? ReadFinance(conn, tx, fullId, stageId, token) : null;
+        var finance = includeMoney ? ReadFinance(conn, tx, fullId, stageId, token, captureClientAmounts) : null;
         var proportional = includeMoney && !money.Stages.Any(s => !s.Rest && s.Target.Value is not null)
             ? SqlServerStages.ReadProportionalStageMoney(conn, tx, fullId, stageId) : null;
         token.ThrowIfCancellationRequested();
@@ -634,7 +647,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         if (parentArticlePlan is not null) return parentArticlePlan.Apply(conn, tx, intent, recordTerminal);
         var h = original.Identity;
         var current = Read(conn, tx, h.FullId, h.StageId, includeMoney: restoring || moneyEdit is not null || systemEdit is not null,
-            financialArticles: original.ArticleOwners is not null);
+            financialArticles: original.ArticleOwners is not null, captureClientAmounts: true);
         if (current.Digest != original.Digest || current.Identity != h ||
             !current.Money.Stages.SequenceEqual(original.Money.Stages))
             throw new SqlWriteDependencyException("Состав этапов или суммы изменились после подтверждения.");
@@ -712,15 +725,17 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         FinancialOriginal? confirmed = null;
         if (current.Finance is { } finance)
         {
-            confirmed = ReadFinance(conn, tx, h.FullId, h.StageId, default);
+            confirmed = ReadFinance(conn, tx, h.FullId, h.StageId, default, captureClientAmounts: true);
             var amounts = systemEdit ?? proportional?.Systems;
             var expectedSystems = finance.Systems.Select(s => restoreSystems is not null
                 ? s with { Amount = restoreSystems[s.Id] }
                 : amounts is not null && amounts.TryGetValue(s.Id, out var amount)
-                    ? s with { Amount = SqlWriteValue.From((double)amount) } : s);
+                    ? s with { Amount = SqlWriteValue.From((double)amount) } : s).ToArray();
             if (confirmed.MaterialEvidence != finance.MaterialEvidence ||
                 confirmed.Display.Materials != finance.Display.Materials || !confirmed.Systems.SequenceEqual(expectedSystems))
                 throw new InvalidDataException("Не подтверждены суммы систем или зависимые документы этапа.");
+            RequireCanonicalClientAmounts(finance.ClientAmounts,confirmed.ClientAmounts,savedStage,expectedSystems,
+                refreshParent ? expectedParent : null,restorePosSmr);
             savedSystems = confirmed.Systems.ToDictionary(s => s.Id, s => s.Amount);
         }
         var transportAfter = transportWritten is not null
@@ -748,6 +763,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         {
             confirmedReadback = WithArticleOwners(BuildOriginal(h, after, actualParts, confirmed), current.ArticleOwners);
             confirmedTransport = transportAfter;
+            confirmedBeforeClientAmounts = current.Finance!.ClientAmounts;
         }
         return receipt;
     }
@@ -843,6 +859,10 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         var after = confirmedReadback ?? throw new InvalidOperationException("Нет обратимого подтверждённого снимка денег этапа.");
         var transport = transportPart?.CreateStageTransportInverse(confirmedTransport ??
             throw new InvalidOperationException("Нет подтверждённого исходного транспорта этапа."), inverse);
-        return new(FixtureNonce, after, original, inverse, transport);
+        // Preserve the actual pre-DML canonical amount when undoing a
+        // change from positional SMR to a fixed sum. No later UI draft is authority.
+        var wanted=original.Finance is {} finance ? original with
+            {Finance=finance with {ClientAmounts=confirmedBeforeClientAmounts}} : original;
+        return new(FixtureNonce, after, wanted, inverse, transport);
     }
 }

@@ -55,6 +55,21 @@ public sealed class SummaryCommandPolicyTests
         Assert.Equal(new long[] { 4, 6, 9 }, SummaryCommandPolicy.SupplierTargetIds(rows));
     }
 
+    [Fact]
+    public void PositionOnlySelectionRejectsOverlapAndMismatchedPhysicalRowsButSupplierUnionIsUnchanged()
+    {
+        (string Kind,long PositionId,IReadOnlyList<long> Ids)[] valid = [("pos",0,[9,4]),("pos",2,[2])];
+        Assert.Equal(new long[]{9,4,2},SummaryCommandPolicy.ExactPositionSelection(valid));
+        Assert.Empty(SummaryCommandPolicy.ExactPositionSelection([..valid,("pos",4,[4])]));
+        Assert.Empty(SummaryCommandPolicy.ExactPositionSelection([("pos",0,[4,4])]));
+        Assert.Empty(SummaryCommandPolicy.ExactPositionSelection([..valid,("pos",8,[7])]));
+        Assert.Empty(SummaryCommandPolicy.ExactPositionSelection([("pos",4,[4,5])]));
+        Assert.Empty(SummaryCommandPolicy.ExactPositionSelection([("pos",0,[4])]));
+        Assert.Empty(SummaryCommandPolicy.ExactPositionSelection([..valid,("pos",0,[0,8])]));
+        Assert.Empty(SummaryCommandPolicy.ExactPositionSelection([..valid,("system",0,[5,6])]));
+        Assert.Equal(new long[]{4,9},SummaryCommandPolicy.SupplierTargetIds([("system",new long[]{4,9}),("pos",new long[]{4})]));
+    }
+
     [Theory]
     [InlineData("total", 5)]
     [InlineData("extra", 5)]

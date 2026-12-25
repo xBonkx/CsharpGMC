@@ -89,8 +89,10 @@ public partial class EstimateView
             NotifySalePreview();
         }
 
-        internal bool OwnsLiteralSaleToken(PendingCellDisplay.Edit edit,bool confirmed) =>
-            (_scalarSlots?.GetValueOrDefault(MaterialDisplayCell.Sale).State ?? (_displayCell==MaterialDisplayCell.Sale ? _salePreview : null))
+        internal bool OwnsLiteralSaleToken(PendingCellDisplay.Edit edit,bool confirmed) => OwnsLiteralPriceToken(MaterialDisplayCell.Sale,edit,confirmed);
+        internal bool OwnsLiteralPriceToken(MaterialDisplayCell cell,PendingCellDisplay.Edit edit,bool confirmed) =>
+            (cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) &&
+            (_scalarSlots?.GetValueOrDefault(cell).State ?? (_displayCell==cell ? _salePreview : null))
                 ?.OwnsPaint(edit,confirmed)==true;
 
         internal PendingCellDisplay.Edit BeginSalePreview(string text, MaterialDisplayCell cell, MaterialsRow? markup = null)

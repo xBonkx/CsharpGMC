@@ -4,6 +4,8 @@
 
 **АКТУАЛЬНО 25.12.2026 12:19: максимально быстро закрыть все S-01 пункты через целые открытые подпункты; №01 приоритет, остальные независимые открытые задачи снова назначаются. Push → новая группа без пауз.**
 
+25.12.2026 15:56 — 6 Astra, [A1504–A1509](docs/S1_ACCEPT_A1000.md#s01-accept-a1504): целиком 10.7 и 14.2.3.1, 64→62 открытых подпункта, 14→14 родительских вопросов. 09.7.1/14.4.3.2/11.5.2/13.8.1/2 partial. Production +676/−102, tests +647/−6; App.Checks 0 errors, Core 788/795 (7 reproduced baseline source). WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.
+
 25.12.2026 15:40 — 6 Astra, [A1498–A1503](docs/S1_ACCEPT_A1000.md#s01-accept-a1498): прежние 10.4.2,15.6,16.3.4 целиком; прежний №17 объединён с №01.7 по поручению владельца (не Code Done); 68→64 открытых подпункта, 15→14 родительских вопросов. Очередь уплотнена №01–14, карта в CHANGELOG. 05.5/11.6/13.3.3/4 partial. Production +464/−125, tests +589/−9; App.Checks 0 errors, Core 749/752 (3 reproduced identical baseline source). WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.
 
 25.12.2026 15:25 — 6 Astra, [A1492–A1497](docs/S1_ACCEPT_A1000.md#s01-accept-a1492): целиком 16.1.6.1/2/3/4,16.3.2,06.3/4; 75→68 открытых подпунктов, родительские 16→15 (№06 целиком в live acceptance). 10.7.2/11.5/16.4.4.2 partial. Production +804/−157, tests +705/−10; App.Checks 0 errors, Core 756/763 (7 reproduced identical baseline source). WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.

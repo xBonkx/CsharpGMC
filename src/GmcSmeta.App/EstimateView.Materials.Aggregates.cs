@@ -412,7 +412,8 @@ public partial class EstimateView
                     }
                     if (suffix is not null && prepared is {} basis)
                     {
-                        if(suffix.Length==0) { Capture(basis.Image); total=basis.Image.Totals; }
+                        if(suffix.Length==0 || tab is not null && ExactWarmPlanTail(tab.Burst))
+                        { Capture(basis.Image); total=basis.Image.Totals; }
                         else total=SqlServerCostSummary.PreviewMaterialsContract(basis.Image,suffixMaterials,suffix,request.Token,share:Capture);
                     }
                     else if (componentFamily)

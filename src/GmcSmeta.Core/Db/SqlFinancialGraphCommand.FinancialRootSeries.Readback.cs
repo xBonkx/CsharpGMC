@@ -420,21 +420,57 @@ internal sealed partial class SqlFinancialGraphCommand
         current.Identity==displayed.Identity && current.FixtureNonce==displayed.FixtureNonce &&
         SqlLinkedFinancialGraph.Same(last.ExpectedGraph,current.Graph);
 
-    // One exact native readback for individual forward/inverse history. Caller
-    // must supply the actual current operand from this Snapshot, not display.
-    internal bool MatchesAddressedFinancialRootReceipt(SqlConnection conn,SqlTransaction tx,
-        SqlFinancialGraphOriginal current,SqlMaterialMarkupOriginal operand,SqlWriteReceipt receipt,Guid session,
+    // The full canonical read may include another user's unrelated roots.
+    // Retain every existing terminal receipt/native operand check, then use
+    // the same selected native range as the sparse mixed FIFO. Never reread
+    // an owner or procurement range once per confirmed physical root.
+    internal static bool MatchesAddressedFinancialRootReceipts(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal current,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
         CancellationToken token=default)
     {
-        if(addressedFinancialRoot is not { } proof || OwnFinancialRootValue(receipt,session) is null ||
-            current.Identity!=original.Identity || current.FixtureNonce!=FixtureNonce ||
-            !proof.Advance(expected).MatchesNative(operand) || !AddressedFinancialRoot.MatchesGraph(current,operand))return false;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         try
         {
-            RequireIndependentCompanyRow(conn,tx,current.Identity,proof.Position,token,retainedRootPlan:operand.ProcurementId);
-            return true;
+            return VerifyAddressedFinancialRootReceipts(current,operands,latest,session,
+                roots=>RequireCurrentFinancialRootRanges(conn,tx,current,operands,roots,token),token);
         }
         catch(SqlWriteDependencyException){return false;}
     }
+
+    // Existing individual/concurrent differential check uses the same range
+    // verifier with one physical root, not a second point SQL implementation.
+    internal bool MatchesAddressedFinancialRootReceipt(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal current,SqlMaterialMarkupOriginal operand,SqlWriteReceipt receipt,Guid session,
+        CancellationToken token=default)=>MatchesAddressedFinancialRootReceipts(conn,tx,current,
+            new Dictionary<long,SqlMaterialMarkupOriginal>{{operand.PositionId,operand}},
+            new Dictionary<long,(SqlFinancialGraphCommand,SqlWriteReceipt)>{{operand.PositionId,(this,receipt)}},session,token);
+
+    // Only the actual last receipt of each root is compared to the full
+    // native row. The caller has already checked ALL intermediate receipts,
+    // their ordered journal window and the net terminal values. A retained
+    // full native operand map may have additional unrelated roots; never
+    // include them in this bounded, exact membership request.
+    internal static bool VerifyAddressedFinancialRootReceipts(SqlFinancialGraphOriginal current,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
+        IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
+        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots,CancellationToken token=default)
+    {
+        if(latest.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty)return false;
+        var roots=new List<(long Position,long Procurement)>(latest.Count);
+        var operations=new HashSet<Guid>();
+        foreach(var (id,last) in latest)
+        {
+            token.ThrowIfCancellationRequested();
+            var (command,receipt)=last;
+            if(command.addressedFinancialRoot is not { } proof || proof.Position!=id ||
+                !operations.Add(receipt.OperationId) || command.OwnFinancialRootValue(receipt,session) is null ||
+                current.Identity!=command.original.Identity || current.FixtureNonce!=command.FixtureNonce ||
+                !operands.TryGetValue(id,out var operand) || operand.ProcurementId is not >0 ||
+                !proof.Advance(command.expected).MatchesNative(operand) || !AddressedFinancialRoot.MatchesGraph(current,operand))return false;
+            roots.Add((id,operand.ProcurementId.Value));
+        }
+        return currentRoots(roots);
+    }
+
 }

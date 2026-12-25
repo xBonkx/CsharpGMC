@@ -1200,3 +1200,10 @@
 - 05.5 legal/stage transport · [№A1501](S1_ACCEPT_A1000.md#s01-accept-a1501)
 - 11.6 ordinary complete group names · [№A1502](S1_ACCEPT_A1000.md#s01-accept-a1502)
 - 13.3.3/4 exact native Summary readback · [№A1503](S1_ACCEPT_A1000.md#s01-accept-a1503)
+
+- 09.7.1 exact warm plan token · [№A1504](S1_ACCEPT_A1000.md#s01-accept-a1504)
+- 14.4.3.2 batched mixed native KP receipt · [№A1505](S1_ACCEPT_A1000.md#s01-accept-a1505)
+- 10.7 native selection and linked family guards · [№A1506](S1_ACCEPT_A1000.md#s01-accept-a1506)
+- 11.5.2 exact parent header native retention · [№A1507](S1_ACCEPT_A1000.md#s01-accept-a1507)
+- 13.8.1/2 direct stage canonical terminal proof · [№A1508](S1_ACCEPT_A1000.md#s01-accept-a1508)
+- 14.2.3.1 native complete warm Summary reuse · [№A1509](S1_ACCEPT_A1000.md#s01-accept-a1509)

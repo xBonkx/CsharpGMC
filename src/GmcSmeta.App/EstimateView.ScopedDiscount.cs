@@ -316,6 +316,20 @@ public partial class EstimateView
                     catch (SqlWriteDependencyException) { /* Reload changed ownership through the full snapshot below. */ }
                 }
             }
+            // Only a completely verified header-only parent may retain its
+            // previous native position map/graph. Mixed or fallback documents
+            // still follow their own existing readers.
+            (SqlTotalsArticleOriginal Before,SqlTotalsArticleOriginal Fresh,
+                (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] Writes,bool Percent)? retainedHeader=null;
+            if (sparse is {} headerSource && document is not null &&
+                ReferenceEquals(document.Rows,headerSource.Document.Rows) &&
+                ReferenceEquals(document.PositionsInOrder,headerSource.Document.PositionsInOrder))
+            {
+                if (expenseReadback is {} exactExpense)
+                    retainedHeader=(exactExpense.Evidence.Before,exactExpense.Original,headerSource.ParentFifo ?? headerSource.Writes,false);
+                else if (verifiedHeader is {} exactPercent && headerSource.HeaderOriginal is {} originalHeader && headerSource.ParentFifo is {} exactFifo)
+                    retainedHeader=(originalHeader,exactPercent,exactFifo,true);
+            }
             CompanyScalarSparse? companySparse=null;
             AddressedCostReadback? addressedCost=null;
             OwnFinancialRootRead? financialRootRead=null;
@@ -521,6 +535,29 @@ public partial class EstimateView
             bool IdentitySlotInstalled() => firstInsertionRead
                 ? (openingSlot=SqlRootPositionInsertCommand.OpeningSlotProof.Capture(conn,tx,ct)).Installed
                 : SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct);
+            ScopedFinancialBasis? retainedHeaderFinancial=null;
+            if (retainedHeader is {} ownHeader && requiredDisplayed is {} headerFloor &&
+                displayedFinancial is {} previousHeader && ReferenceEquals(previousHeader.Cursor,headerFloor) &&
+                previousHeader.Original is {EstimateCells:true,SummaryLink:null,HistoricalSale:null} oldHeader &&
+                oldHeader.FixtureNonce==nonce && oldHeader.Identity==structureIdentity && oldHeader.Identity.ContractId==_contractId &&
+                !checkpoint.HistoryLost && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                probeKinds is not null && enabled.SetEquals(probeKinds) && checkpoint.Window is {} headerPage &&
+                ReferenceEquals(headerPage.Cursor,cursor))
+            {
+                try
+                {
+                    var graph=SqlLinkedFinancialGraph.AfterOwnHeader(oldHeader.Graph,oldHeader.Identity,ownHeader.Before,ownHeader.Fresh,
+                        headerFloor,headerPage,ownHeader.Writes,nonce,literalSession,ownHeader.Percent,
+                        projected => document.SmrMode=="systems" ? SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,projected,ct) :
+                            SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,projected,ct));
+                    if (graph is not null)
+                    {
+                        retainedHeaderFinancial=new(cursor,oldHeader with {Graph=graph});
+                        StartupTrace.Mark("estimate_scoped_header_graph_retained");
+                    }
+                }
+                catch (SqlWriteDependencyException) { /* the complete native reader remains authoritative */ }
+            }
             SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity;
             bool retainedLiteralStructure = false;
             if (historicalSparse is null && identityCells is null && !document.Locked && !metadata.StageRest && !cursor.IsPartial &&
@@ -529,9 +566,17 @@ public partial class EstimateView
                 try
                 {
                     var cellOwner = structureIdentity ?? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, _contractId, ct);
-                    if (literalNative is not null && sparse?.Structure is { } held && structureIdentity is not null)
+                    if (retainedHeaderFinancial is not null && displayedIdentity is {EstimateCells:true} unchanged &&
+                        unchanged.Nonce==nonce && unchanged.Owner==cellOwner)
+                    {
+                        identityCells=unchanged;
+                        StartupTrace.Mark("estimate_scoped_header_identity_retained");
+                    }
+                    else if (literalNative is not null && sparse?.Structure is { } held && structureIdentity is not null)
+                    {
                         identityCells = held.Identity.AfterOwnLiteral(nonce, structureIdentity, literalNative, sparse.Writes[0].Receipt);
-                    retainedLiteralStructure = identityCells is not null;
+                        retainedLiteralStructure = identityCells is not null;
+                    }
                     identityCells ??= identityRead?.Complete(conn,tx,document,metadata,cellOwner,cursor,ct) ??
                         SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true);
                 }
@@ -726,7 +771,7 @@ public partial class EstimateView
             Guid? rateTransferReadback = pendingReadback is { Command.Adapter: SqlServerRateTransfer.OwnedCommand rates } confirmedRates &&
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
-            var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
+            var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                 () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
                     pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ||
                     checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :

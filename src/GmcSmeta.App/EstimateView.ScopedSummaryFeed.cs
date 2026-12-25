@@ -167,10 +167,26 @@ public partial class EstimateView
                 planCandidates.Where(row => row.NativeProcurementId.HasValue)
                     .ToDictionary(row => row.Id, row => row.NativeProcurementId!.Value), includeQuantity: true) : null;
         ScopedFinancialBasis? financial=null,numberedPlan=null;
+        var warmPlanRead=false;
         if(!locked && retainedFinancial is not null)
             try
             {
-                if(document.Kind=="kp" && SqlFinancialGraphOriginal.TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token) is { } reused)
+                var warmGraph=retainedFinancial.Original;
+                var planRequired=document.Kind is "main" or "dop" || warmGraph.Identity.StageOf is not null ||
+                    summary.PlanComponents.Count>0 || summary.Rows.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions || warmGraph.Graph.HasOtherContract;
+                if(SqlFinancialGraphOriginal.CanTryWarmNativeSummary(retainedFinancial,nonce,contract,checkpoint,planRequired))
+                {
+                    if(SqlFinancialGraphOriginal.TryCaptureUnchangedNativeSummary(conn,tx,nonce,contract,checkpoint,
+                        retainedFinancial,planRequired,sharedPlans,token) is { } native)
+                    {
+                        financial=native.Financial is { } general ? new(cursor,general) : null;
+                        numberedPlan=native.Plan is { } plan ? new(cursor,plan) : null;
+                        warmPlanRead=native.PlanRead;
+                    }
+                    // A changed/missing native dependency goes straight to
+                    // the original cold reader, never a weaker warm fallback.
+                }
+                else if(document.Kind=="kp" && SqlFinancialGraphOriginal.TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token) is { } reused)
                     financial=new(cursor,reused);
                 else if(document.Kind=="main" && SqlFinancialGraphOriginal.TryCaptureUnchangedNumberedMainSummaryPlan(
                     conn,tx,nonce,contract,checkpoint,retainedFinancial,token) is { } reusedPlan)
@@ -191,7 +207,7 @@ public partial class EstimateView
             financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
         // A private menu basis can extend the legal proof without broadening
         // admission for other financial commands or rereading the same graph.
-        if (numberedPlan is null && !locked && !cursor.IsPartial && !checkpoint.HistoryLost &&
+        if (numberedPlan is null && !warmPlanRead && !locked && !cursor.IsPartial && !checkpoint.HistoryLost &&
             enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             (document.Kind is "main" or "dop" || financial?.Original.Identity.StageOf is not null ||
              financial is null || summary.PlanComponents.Count > 0 ||

@@ -32,16 +32,27 @@ internal static partial class SqlLinkedFinancialGraph
                 !key.MatchesNative(form) || !Cells.TryGetValue(new(SqlWriteEntity.Tag,id,"rules"),out var rules)) return null;
             return rules.Value is null or string ? TagRules.ParseRoundRows(rules.Value as string) : null;
         }
+        // Full canonical SQL Snapshot only. Unlike OrdinarySaleRows, this
+        // does not imply independence or lend a writer any new admission.
+        // Projected/inverse and caller-created maps never inherit this seal.
+        internal bool HasCompleteNativeSnapshot => nativeCellCounts is not null;
+        internal bool HasLinkedWarmTerms { get; }
+        private readonly int[]? nativeCellCounts;
+        internal int NativeCellCount(int index)=>nativeCellCounts?[index]??
+            throw new InvalidOperationException("Не подтверждён полный native снимок.");
         private readonly bool? hasOtherContract;
         internal bool HasOtherContract => hasOtherContract ?? Cells.Keys.Any(k => k.Entity == SqlWriteEntity.Contract && k.Id != OwnerId);
 
         // All caller-supplied maps, including projected and inverse graphs, are defensively copied.
         internal Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells)
             : this(ownerId,new Dictionary<SqlWriteTarget,SqlWriteValue>(cells),null,null) { }
-        private Snapshot(long ownerId, Dictionary<SqlWriteTarget, SqlWriteValue> owned, SqlTransaction? ordinaryReadIn, bool? other)
+        private Snapshot(long ownerId, Dictionary<SqlWriteTarget, SqlWriteValue> owned, SqlTransaction? ordinaryReadIn, bool? other,
+            int[]? completeNativeCounts=null,bool linkedWarmTerms=false)
         {
             OwnerId = ownerId;
             hasOtherContract = other;
+            nativeCellCounts=completeNativeCounts;
+            HasLinkedWarmTerms=completeNativeCounts is not null && linkedWarmTerms;
             if (ordinaryReadIn is not null) ordinaryRead = new(ordinaryReadIn);
             Cells = new ReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>(owned);
         }
@@ -50,8 +61,8 @@ internal static partial class SqlLinkedFinancialGraph
         {
             // The decoder creates this map privately: shared callbacks receive reader rows, never
             // the dictionary. No outside caller can seal an aliased dictionary as a native read.
-            var owned = ReadCells(owner, reader, shared, transaction, out var ordinary, out var other);
-            return owned is null ? null : new(owner,owned,ordinary ? transaction : null,other);
+            var owned = ReadCells(owner, reader, shared, transaction, out var ordinary, out var other,out var completeNativeCounts,out var linkedWarmTerms);
+            return owned is null ? null : new(owner,owned,ordinary ? transaction : null,other,completeNativeCounts,linkedWarmTerms);
         }
     }
 
@@ -93,6 +104,25 @@ internal static partial class SqlLinkedFinancialGraph
         """;
     private static readonly SqlWriteEntity[] Entities = [SqlWriteEntity.Contract, SqlWriteEntity.System, SqlWriteEntity.Position,
         SqlWriteEntity.Act, SqlWriteEntity.ActLine, SqlWriteEntity.Object, SqlWriteEntity.Tag];
+
+    // Canonical result shape also seals an immutable source for a later
+    // equal-checkpoint Summary handoff. Custom/shared partial projections
+    // are not allowed to gain that provenance merely by containing some cells.
+    private static readonly string[][] NativeColumns =
+    [
+        ["id","name","object_id","kind","stage_of","stage_rest","stage_sum","locked","form","smr_mode",
+            "smr_percent","smr_amount","transport_amount","pnr_amount","material_tag_id"],
+        ["id","name","contract_id","stage_sys_src","smr_amount"],
+        ["id","name","unit","system_id","stage_src","parent_id","out_of_kp","qty","price","purchase_price","formulas",
+            "work_price","work_sell","work_cost"],
+        ["id","contract_id","signed","smr_amount"],
+        ["id","act_id","position_id","price","qty","work_price"],
+        ["id","archived"],
+        ["id","key","rules"]
+    ];
+
+    private static bool CanonicalShape(DbDataReader reader,SqlWriteEntity entity) =>
+        Enumerable.Range(0,reader.FieldCount).Select(reader.GetName).SequenceEqual(NativeColumns[Array.IndexOf(Entities,entity)]);
 
     // The graph statements around a caller's positions statement. Every parameter is @owner.
     internal static string BatchSql(string positionsSql, string appended = "", bool materialSystems = false) =>
@@ -143,7 +173,7 @@ internal static partial class SqlLinkedFinancialGraph
         Snapshot.Decode(ownerId,reader,shared,transaction);
 
     private static Dictionary<SqlWriteTarget, SqlWriteValue>? ReadCells(long ownerId, DbDataReader reader,
-        SharedBatch? shared, SqlTransaction? transaction, out bool ordinary, out bool other)
+        SharedBatch? shared, SqlTransaction? transaction, out bool ordinary, out bool other,out int[]? completeNativeCounts,out bool linkedWarmTerms)
     {
         // A shared batch without position ordinals wants only its rows: never return a
         // graph that would silently lack every position cell.
@@ -165,8 +195,12 @@ internal static partial class SqlLinkedFinancialGraph
             cells.Add(target, value);
         }
         ordinary = reader is SqlDataReader && transaction?.Connection is not null && transaction.IsolationLevel == IsolationLevel.Snapshot;
+        completeNativeCounts=ordinary && shared is null ? new int[Entities.Length] : null;
+        linkedWarmTerms=false;
         foreach (var entity in Entities)
         {
+            if(completeNativeCounts is not null && !CanonicalShape(reader,entity)) completeNativeCounts=null;
+            var entityIndex=Array.IndexOf(Entities,entity);
             if (entity == SqlWriteEntity.Object && joinedObjects is not null)
             {
                 // Preserve the plain graph's set order, per-row limit and native byte charge.
@@ -234,6 +268,14 @@ internal static partial class SqlLinkedFinancialGraph
                         }
                         var value = SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i));
                         AddCell(target, value);
+                    }
+                    if(completeNativeCounts is not null)
+                    {
+                        completeNativeCounts[entityIndex]+=count-1;
+                        linkedWarmTerms |= entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
+                            entity==SqlWriteEntity.Contract && (id!=ownerId || !reader.IsDBNull(4)) ||
+                            entity==SqlWriteEntity.System && !reader.IsDBNull(3) ||
+                            entity==SqlWriteEntity.Position && !reader.IsDBNull(4);
                     }
                 }
                 catch (SqlWriteDependencyException) when (shared is not null)
@@ -350,6 +392,55 @@ internal static partial class SqlLinkedFinancialGraph
     internal static bool OwnLeafTermsCurrent(Snapshot graph, SqlSectionIdentity owner, Func<bool> termsCurrent) =>
         HasOwnLeafTermsBasis(graph,owner) && termsCurrent();
 
+    // A checked parent header publication changed no physical position. Reuse
+    // its complete own-only receipt window, native nine-article pre/postimage
+    // and existing terms reader; never turn this into a financial write proof
+    // for a graph containing another contract, act or stage.
+    internal static Snapshot? AfterOwnHeader(Snapshot graph, SqlSectionIdentity owner,
+        SqlTotalsArticleOriginal before, SqlTotalsArticleOriginal fresh, SqlWriteFeedCursor floor,
+        SqlWriteFeedPage page, IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> writes,
+        string nonce, Guid session, bool percentHeader, Func<Snapshot,bool> termsCurrent)
+    {
+        if (!OwnLeafGraphOwner(graph,owner,floor,companyNote:owner.CompanyId is >0) ||
+            !HasOwnLeafTermsBasis(graph,owner) || before.ContractId!=owner.ContractId || before.ObjectId!=owner.ObjectId ||
+            before.ProtocolEpoch!=floor.ProtocolEpoch || !before.Schema32Fixture || before.StageGroup || before.Locked.Value is not false ||
+            !before.Form.MatchesNative(owner.Form) || !before.SameIdentity(fresh) || !before.Locked.Equals(fresh.Locked) ||
+            !before.SmrMode.Equals(fresh.SmrMode) || !before.SameStageEditability(fresh) || before.LegalHasActs || fresh.LegalHasActs ||
+            (owner.CompanyId is null ? before.LegalOwner is not null : before.LegalOwner!=owner ||
+                !SqlTotalsArticleCommand.CompanyClientReadback(before) || !SqlTotalsArticleCommand.CompanyClientReadback(fresh)) ||
+            writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || page.HasSilentJournalEntries ||
+            !IsGraphValue(graph,SqlWriteEntity.Contract,owner.ContractId,"smr_mode",before.SmrMode.Value)) return null;
+        var updated=before;
+        var receipts=new SqlWriteReceipt[writes.Count]; var articles=new SqlTotalsArticle[writes.Count];
+        for (var i=0;i<writes.Count;i++)
+        {
+            var (adapter,receipt)=writes[i];
+            if (adapter is not SqlTotalsArticleCommand article || article.FixtureNonce!=nonce ||
+                article.Intent.ProtocolEpoch!=floor.ProtocolEpoch || article.Intent.ClientSessionId!=session ||
+                receipt.ClientSessionId!=session || article.Intent.OperationId!=receipt.OperationId ||
+                article.Intent.RequestFingerprint!=receipt.RequestFingerprint || receipt.GeneratedIdentity is not null ||
+                receipt.Changes is not [var delta] || !SqlTotalsArticlePolicy.TryFind(delta.Target.Field,out var kind) ||
+                delta.Target!=before.Target(kind) || !article.CanReadOwnArticle(delta.Target.Field) ||
+                !updated.Value(kind).Equals(delta.Before)) return null;
+            // Same native advancement as the existing article writer/inverse.
+            updated=updated.Advance(receipt); receipts[i]=receipt; articles[i]=kind;
+        }
+        if (!page.ProvesCellWrites(floor,receipts,articles:articles,percentHeader:percentHeader,exactFifo:true) ||
+            SqlTotalsArticlePolicy.Articles.Any(kind=>!updated.Value(kind).Equals(fresh.Value(kind)))) return null;
+        SqlTotalsArticle[] graphFields=[SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount,SqlTotalsArticle.SmrAmount,SqlTotalsArticle.SmrPercent];
+        var changes=new List<SqlWriteChange>(graphFields.Length);
+        foreach(var kind in graphFields)
+        {
+            var target=before.Target(kind); var old=before.Value(kind); var after=fresh.Value(kind);
+            if (!graph.Cells.TryGetValue(target,out var previous) || !previous.Equals(old)) return null;
+            if (!old.Equals(after)) changes.Add(new(target,old,after));
+        }
+        // Same immutable graph projector, with only direct header fields and
+        // no linked refresh, money refresh, row edits or act writes.
+        var retained=changes.Count==0 ? graph : Project(graph,changes,false,false,[]);
+        return termsCurrent(retained) ? retained : null;
+    }
+
     // A verified literal text change outside the financial graph cannot alter its
     // native cells. The caller already reread the exact own note/identity in this
     // Snapshot. Recheck the journal and the same terms as the quantity/price path;
@@ -432,19 +523,8 @@ internal static partial class SqlLinkedFinancialGraph
     internal static bool DecodeLiteralTermsCurrent(System.Data.Common.DbDataReader r,Snapshot graph,CancellationToken token,
         bool includeSystems=false)
     {
-        bool MatchesCells(SqlWriteEntity entity,long id)
-        {
-            for (var i = 1; i < r.FieldCount; i++)
-            {
-                if (!graph.Cells.TryGetValue(new(entity, id, r.GetName(i)), out var old)) return false;
-                if (!r.IsDBNull(i) && r.GetFieldType(i) == typeof(string) &&
-                    (old.Value is not string text || r.GetChars(i, 0, null, 0, 0) != text.Length)) return false;
-                if (!old.MatchesNative(r.IsDBNull(i) ? null : r.GetValue(i))) return false;
-            }
-            return true;
-        }
         bool MatchesRow(SqlWriteEntity entity,long id) =>
-            r.Read() && SqlInteger.ReadInt64(r,0)==id && MatchesCells(entity,id) && !r.Read();
+            r.Read() && SqlInteger.ReadInt64(r,0)==id && MatchesTermCells(r,graph,entity,id) && !r.Read();
 
         token.ThrowIfCancellationRequested();
         if (!MatchesRow(SqlWriteEntity.Contract, graph.OwnerId) || !r.NextResult() ||
@@ -466,9 +546,66 @@ internal static partial class SqlLinkedFinancialGraph
             if(system<=0 || !remaining.Remove(system) ||
                 !IsGraphValue(graph,SqlWriteEntity.System,system,"contract_id",graph.OwnerId) ||
                 !IsGraphValue(graph,SqlWriteEntity.System,system,"stage_sys_src",null) ||
-                !MatchesCells(SqlWriteEntity.System,system))return false;
+                !MatchesTermCells(r,graph,SqlWriteEntity.System,system))return false;
         }
         return remaining.Count==0 && !r.NextResult();
+    }
+
+    private static bool MatchesTermCells(DbDataReader r,Snapshot graph,SqlWriteEntity entity,long id)
+    {
+        for(var i=1;i<r.FieldCount;i++)
+        {
+            if(!graph.Cells.TryGetValue(new(entity,id,r.GetName(i)),out var old)) return false;
+            if(!r.IsDBNull(i) && r.GetFieldType(i)==typeof(string) &&
+                (old.Value is not string text || r.GetChars(i,0,null,0,0)!=text.Length)) return false;
+            if(!old.MatchesNative(r.IsDBNull(i)?null:r.GetValue(i))) return false;
+        }
+        return true;
+    }
+
+    // Same native terms and ownership as the complete financial graph,
+    // but no second position SELECT, mapping or allocation of its cells.
+    // The caller must separately prove the original native graph and the
+    // unchanged completed owner checkpoint before invoking this decoder.
+    internal static readonly string WarmLinkedTermsSql=OwnersSql+"\n"+ContractsSql+"\n"+SystemGraphColumns+SystemsFrom+
+        "\n"+ActsSql+"\n"+ActLinesSql+"\n"+ObjectsSql+"\n"+TagsSql;
+
+    internal static bool DecodeWarmLinkedTermsCurrent(DbDataReader reader,Snapshot graph,CancellationToken token)
+    {
+        // A genuine native decoder already counted the exact membership
+        // while reading it; do not rescan all position cells at opening.
+        var counts=new int[Entities.Length];
+        if(graph.HasCompleteNativeSnapshot)
+            for(var i=0;i<Entities.Length;i++) counts[i]=graph.NativeCellCount(i);
+        else
+            foreach(var key in graph.Cells.Keys)
+            {
+                token.ThrowIfCancellationRequested();
+                if(key.Entity!=SqlWriteEntity.Position)
+                {
+                    var index=Array.IndexOf(Entities,key.Entity);
+                    if(index<0) return false;
+                    counts[index]++;
+                }
+            }
+        for(var i=0;i<Entities.Length;i++)
+        {
+            var entity=Entities[i];
+            if(entity==SqlWriteEntity.Position) continue;
+            if(i!=0 && !reader.NextResult() || !CanonicalShape(reader,entity)) return false;
+            var ids=new HashSet<long>();var count=0;
+            while(reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if(reader.IsDBNull(0)) return false;
+                var id=SqlInteger.ReadInt64(reader,0);
+                if(id<=0 || !ids.Add(id) || !MatchesTermCells(reader,graph,entity,id)) return false;
+                count+=reader.FieldCount-1;
+                if(count>counts[i]) return false;
+            }
+            if(count!=counts[i]) return false;
+        }
+        return !reader.NextResult();
     }
 
     // Direct changes include the caller's exact formulas. Single-cell null price

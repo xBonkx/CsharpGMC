@@ -150,12 +150,8 @@ public partial class EstimateView
                     !current.Original.Graph.Cells.TryGetValue(delta.Target,out var native) || !native.Equals(delta.After) ||
                     FinancialRootOperand(operand,delta.Target.Field) is not {} actual || !actual.Equals(delta.After))return null;
             }
-            foreach(var (id,last) in effects.Last)
-            {
-                token.ThrowIfCancellationRequested();
-                if(!last.Command.MatchesAddressedFinancialRootReceipt(conn,tx,current.Original,operands[id],last.Receipt,session,token))return null;
-            }
-            return operations;
+            return SqlFinancialGraphCommand.MatchesAddressedFinancialRootReceipts(conn,tx,current.Original,operands,
+                effects.Last,session,token)?operations:null;
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
         {return null;}

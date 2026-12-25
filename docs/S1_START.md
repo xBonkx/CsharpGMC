@@ -190,7 +190,7 @@
 - [ ] 09.6.1 Показать принятый ввод при первом открытии другой вкладки: exact ordinary graph 4 SMR modes and fact cold Summary/Totals [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476); linked/stage/KS and already in-flight prewarm remain.
 - [ ] 09.6.2 Обновить зависимые видимые суммы до завершения записи: exact same source cold/warm loan + reproject filters/sort [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476); complex linked, warm cohort-altering filters, mixed discount/fact and unsupported inverse remain.
 09.6.3 передан [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476): authoritative SetDocument retires pending display loan, exact new owner/cursor and semantic viewport; same prior frame reproject only display options, not changed source.
-- [ ] 09.7.1 Материалы purchase_price A→КП независимая клиентская цена/СМР B и обратный combined owner с exact plan token witness; остальные точные warm ordinary series готовы [№A1360](S1_ACCEPT_A1000.md#s01-accept-a1360)
+- [ ] 09.7.1 Материалы purchase_price A→КП независимая клиентская цена/СМР B и обратный combined owner с exact plan token witness; остальные точные warm ordinary series готовы [№A1360](S1_ACCEPT_A1000.md#s01-accept-a1360); exact same owner/plan token native check for Materials→KP and reverse independent KP sale→different plan via shared warm pair [A1504](S1_ACCEPT_A1000.md#s01-accept-a1504). Reverse work/SMR→plan and combined forward return remain.
 - [ ] 09.7.2 Проверить возврат между Сводной и Итогами во время подтверждения: exact ordinary plus company accepted prepared numeric and direct PNR/transport warm return [A1492](S1_ACCEPT_A1000.md#s01-accept-a1492), same read-only display lease not writer admission. Remaining cold/unproved, complex standalone groups/linked/stage, unprepared active next.
 09.7.3 передан [A1483](S1_ACCEPT_A1000.md#s01-accept-a1483): actual ContractActsWorkspace radio embedded editable KS→KP→KS, advanced compatible parent cursor exact same pending owner and read floor; no rebind/replay. Detached linked view intentionally read-only, defensive unexpected write still pinned. WPF live separately.
 - [ ] 09.7.4 Проверить следующий независимый ввод при остальных переходах между вкладками, включая text/identity outside same native owner
@@ -204,7 +204,7 @@
 
 - [ ] 10.5 Создавать закупку при наличии факта или незаписанных правок: exact actual existing fact/NULL/ID protected in mixed create, only missing rows inserted [A1496](S1_ACCEPT_A1000.md#s01-accept-a1496); independent known first→first pending ready, arbitrary pending still defer until exact fresh publication (no replay).
 - [ ] 10.6 Сохранять активное редактирование сложных групп; stale complex group commit keeps exact user text via recovery ledger [A1466](S1_ACCEPT_A1000.md#s01-accept-a1466). Standalone ordinary unfiltered same-mode complete group name/unit uses shared typed membership/receipt/Undo [A1502](S1_ACCEPT_A1000.md#s01-accept-a1502); filtered/supplier/linked/company/fact/component-bearing and reclassification remain.
-- [ ] 10.7 Проверить связанные акты, этапы, м² и границы выделения
+10.7 передан [A1506](S1_ACCEPT_A1000.md#s01-accept-a1506): currently admitted exact selection/native child/stage/act/m² guards, immutable selector and shared probe; unsupported complex commands remain 10.6.
 
 **Условия и подтверждения**
 
@@ -225,7 +225,7 @@
 11.4.2 передан [A1486](S1_ACCEPT_A1000.md#s01-accept-a1486): exact complete own repeated/mixed direct articles all four modes and company PNR/transport, canonical same header SELECT; first Totals from Summary raw ClientCapture, no extra SQL positions; missing exact proof full fallback.
 - [ ] 11.4.3 Остальные изменения СМР, multi-article FIFO и non-warm fallback: direct admitted same-header series and cold Summary loan ready [A1486](S1_ACCEPT_A1000.md#s01-accept-a1486); linked/staged/group/SMR mode-transfer or mixed cross-tab percent+internal remains; одиночные ПНР/транспорт/расходы pos/systems готовы
 - [ ] 11.5.1 Подтвердить смешанные пакеты за границами уже проверенных сочетаний
-- [ ] 11.5.2 Проверить загрузку родительского КП при остальных режимах и повторах
+- [ ] 11.5.2 Проверить загрузку родительского КП при остальных режимах и повторах: exact direct header single/repeat in all four ordinary SMR modes, independent company native header and retained complete positions/financial graph [A1507](S1_ACCEPT_A1000.md#s01-accept-a1507); linked/stage/KS and non-header/mixed windows still authoritative fallback.
 11.6.3 передан [A1456](S1_ACCEPT_A1000.md#s01-accept-a1456): exact prior/terminal peer financial witness + current native charge graph for admitted corrections/own inverse; missing authority/witness safe full fallback.
 11.7.1 передан [A1488](S1_ACCEPT_A1000.md#s01-accept-a1488): ordinary, KS and current admitted complex group raw exact captured editor owner before CancelEdit, peer/stale full read with active input recovery.
 11.7.2 передан [A1488](S1_ACCEPT_A1000.md#s01-accept-a1488): current admitted ordinary, KS, complex group unknown immediate forecast withdrawal + existing reconcile-only exact receipt, no replay/false Undo.
@@ -267,8 +267,8 @@
 - [ ] 13.5.2 Проверить обратный порядок изменения цены и количества: exact sequential proof after read [A1481](S1_ACCEPT_A1000.md#s01-accept-a1481); same-group `PurchasePair:null`/independence and preview unchanged cohort prohibit before read.
 - [ ] 13.7.1 Сверить пересчёт по площади в м²: existing KP native area writer/own inverse exact; Materials component qty area parent admission deliberately blocked, requires shared native identity/projection route.
 13.7.2 передан [A1469](S1_ACCEPT_A1000.md#s01-accept-a1469): supported direct family exact full native parent/siblings, ordering, actual plan/fact and common row finalizer; 16 code checks, area-parent and deeper model separate.
-- [ ] 13.8.1 Сверить суммы изменённого этапа: native material/stored attached articles terminal exact, full cross-tab Totals VAT/discount still absent from linked graph.
-- [ ] 13.8.2 Проверить влияние этапа на общий итог договора: exact native canonical parent before/after/late guard and unchanged signed/unaffected contribution [A1475](S1_ACCEPT_A1000.md#s01-accept-a1475); legitimate changing parent contribution needs atomic protected sync.
+- [ ] 13.8.1 Сверить суммы изменённого этапа: native material/stored attached articles terminal exact, full stage+parent canonical money for direct stage article post-journal now proven [A1508](S1_ACCEPT_A1000.md#s01-accept-a1508); active cross-tab VAT/discount for nonfixed linked price graph still absent.
+- [ ] 13.8.2 Проверить влияние этапа на общий итог договора: exact native canonical parent before/after/late guard and unchanged signed/unaffected contribution [A1475](S1_ACCEPT_A1000.md#s01-accept-a1475); direct stage/parent money both exact postjournal [A1508](S1_ACCEPT_A1000.md#s01-accept-a1508); legitimate changing parent contribution in signed allocation still needs atomic protected sync.
 
 **Условия и подтверждения**
 
@@ -305,7 +305,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-15-2)
 
-- [ ] 14.2.3.1 Совпадающие финансовые чтения иных warm/legal/linked сценариев Сводной; обычный numbered/unnumbered MAIN и ordinary ДС unnumbered base без актов и этапов КП→Сводная готовы [№A1334](S1_ACCEPT_A1000.md#s01-accept-a1334)
+14.2.3.1 передан [A1509](S1_ACCEPT_A1000.md#s01-accept-a1509): exact complete native warm legal/linked/KS/stage/noncompany basis, fresh native roles and nonposition terms; full authoritative fallback for mismatch.
 
 **Условия и подтверждения**
 
@@ -327,7 +327,7 @@
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-15-4)
 
 14.4.3.1 передан [A1485](S1_ACCEPT_A1000.md#s01-accept-a1485): same exact first native Snapshot fixture slot and empty insertion original; nonempty −1 SELECT, empty −5 SELECT/−1 command, independent structural owner/state/financial headers and all write/terminal checks retained.
-- [ ] 14.4.3.2 Сверять смешанные пакеты по подтверждённым изменениям; ordinary company qty 1–128 с общим native row и пакетной квитанцией (384→2 commands receipt review) готова [№A1319](S1_ACCEPT_A1000.md#s01-accept-a1319)
+- [ ] 14.4.3.2 Сверять смешанные пакеты по подтверждённым изменениям; ordinary company qty 1–128 с общим native row и пакетной квитанцией (384→2 commands receipt review) готова [№A1319](S1_ACCEPT_A1000.md#s01-accept-a1319); exact ordinary company mixed qty/price/plan/note full readback range 1–128 batched with existing sparse proof, N→1 SQL [A1505](S1_ACCEPT_A1000.md#s01-accept-a1505); broader linked/legal, fact/supplier/group/structural remain.
 - [ ] 14.4.4.1 Сверить изменения в системном КП: exact native unchanged entire system-mode standalone literal qty/price/note via existing terms + system set, avoids full position/act scan [A1491](S1_ACCEPT_A1000.md#s01-accept-a1491); direct system transfer/SMR and company/linked graphs remain.
 - [ ] 14.4.4.2 Сверить изменения в связанном КП: single exact native linked note own forward/inverse shares addressed purchase readback and native complete terms, no full graph [A1497](S1_ACCEPT_A1000.md#s01-accept-a1497); changed linked stage/act/copy financial graph and other shapes remain.
 14.4.5.1 передан [A1452](S1_ACCEPT_A1000.md#s01-accept-a1452): exact same-owner, same-terms, own-only ordinary markup reuses graph for ACK and history preparation; linked/acts/changed journal safe full fallback.

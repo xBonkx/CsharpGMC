@@ -160,26 +160,33 @@ internal sealed partial class SqlEstimateIdentityCommand
     // exact Summary group. Bound each native range, including the inverse.
     private void RequireCostTabLeafReferences(SqlConnection conn, SqlTransaction tx, bool writing, CancellationToken token)
     {
-        var hold = writing ? " WITH(HOLDLOCK)" : "";
         foreach (var chunk in selected.Chunk(128))
         {
             using var references = new SqlCommand { Connection = conn, Transaction = tx };
-            var ids = string.Join(",", chunk.Select((id,i) =>
-            {
-                var parameter = "@id" + i;
-                references.Parameters.Add(parameter, SqlDbType.BigInt).Value = id;
-                return parameter;
-            }));
-            references.CommandText = $"""
-                SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE parent_id IN ({ids}))
-                 OR EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE stage_src IN ({ids}))
-                 OR EXISTS(SELECT 1 FROM dbo.act_lines{hold} WHERE position_id IN ({ids}))
-                 THEN 1 ELSE 0 END;
-                """;
+            BindCostTabLeafReferenceProbe(references,chunk,writing);
             using var cancellation = SqlReadCancellation.Register(references, token);
             if ((int)references.ExecuteScalar()! != 0)
                 throw new SqlWriteDependencyException("Строка КП связана с комплектующей, этапом или актом.");
         }
+    }
+
+    internal static void BindCostTabLeafReferenceProbe(SqlCommand references,IReadOnlyList<long> selected,bool writing)
+    {
+        if (selected.Count is < 1 or > 128 || selected.Any(id=>id<=0) || selected.Distinct().Count()!=selected.Count)
+            throw new SqlWriteDependencyException("Недоступен точный состав строк КП.");
+        var hold = writing ? " WITH(HOLDLOCK)" : "";
+        var ids = string.Join(",", selected.Select((id,i) =>
+        {
+            var parameter = "@id" + i;
+            references.Parameters.Add(parameter, SqlDbType.BigInt).Value = id;
+            return parameter;
+        }));
+        references.CommandText = $"""
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE parent_id IN ({ids}))
+             OR EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE stage_src IN ({ids}))
+             OR EXISTS(SELECT 1 FROM dbo.act_lines{hold} WHERE position_id IN ({ids}))
+             THEN 1 ELSE 0 END;
+            """;
     }
 
     private void RequireGroup(SqlConnection conn, SqlTransaction tx, bool terminal)

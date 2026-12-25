@@ -30,6 +30,12 @@ internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, Sq
         System.Data.Common.DbDataReader reader, long owner)
     {
         if (!reader.Read()) throw new SqlWriteDependencyException("Недоступен документ Сводной.");
+        return DecodeSummaryPlanOwnerRow(reader,owner);
+    }
+
+    private static (SqlSectionIdentity Identity, PlanLink Link) DecodeSummaryPlanOwnerRow(
+        System.Data.Common.DbDataReader reader,long owner)
+    {
         var identity = SqlSectionIdentity.ReadOwnedRow(reader, owner, 0);
         string? Value(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
         var link = new PlanLink(Value(15), Value(16), Value(17));

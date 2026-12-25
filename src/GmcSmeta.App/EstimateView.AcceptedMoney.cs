@@ -333,16 +333,18 @@ public partial class EstimateView
         var fields=new HashSet<(long,string)>();
         foreach(var entry in writes)
         {
-            if(entry.Id is <=0 or >int.MaxValue || entry.Field is not ("qty" or "price") ||
+            var plan=entry.Field=="purchase_price" && ExactWarmPlanTail(burst);
+            if(entry.Id is <=0 or >int.MaxValue || (entry.Field is not ("qty" or "price") && !plan) ||
                 !fields.Add((entry.Id,entry.Field)) || entry.PricePreview is null ||
                 entry.Command.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} ||
                 entry.Command.Intent.Changes.SingleOrDefault(c=>c.Target.Entity==SqlWriteEntity.Position &&
                     c.Target.Id==entry.Id && c.Target.Field==entry.Field)?.Desired.Value is not double desired || !double.IsFinite(desired) ||
                 index.MountedPosition((int)entry.Id) is not {} row || !HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce) ||
-                !CanProjectIndependentLeaf(row.Source,entry.Field,kp) || !SameWarmRootNumbers(kp,native,entry.Id,burst.Cursor.ProtocolEpoch)) return null;
+                !CanProjectIndependentLeaf(row.Source,plan?"price":entry.Field,kp) || !SameWarmRootNumbers(kp,native,entry.Id,burst.Cursor.ProtocolEpoch) ||
+                plan && (!_materialsById.TryGetValue(entry.Id,out var cost) || !SameWarmMaterialPlanNative(burst,row.Source,cost))) return null;
             var before=roots.GetValueOrDefault(entry.Id) ?? new(row,row.Source.Qty,row.Source.Price);
             var value=Money.FromDouble(desired);
-            roots[entry.Id]=entry.Field=="qty"?before with {Qty=value}:before with {Price=value};
+            roots[entry.Id]=plan?before:entry.Field=="qty"?before with {Qty=value}:before with {Price=value};
         }
         return roots;
     }

@@ -1,4 +1,6 @@
 
+25.12.2026 · S-01 [A1504–A1509](S1_ACCEPT_A1000.md#s01-accept-a1504): 10.7,14.2.3.1 целиком; 64→62 open steps, 14 parents. +676/−102 src, +647/−6 tests; App.Checks 0 errors, 788/795 addressed Core (7 reproduced baseline source). Exact plan token, mixed range 128→1, parent header graph, direct stage totals partial. Native warm Summary legal/linked read 2→1 calls, no duplicate wide positions. WPF/SQL not run.
+
 25.12.2026 · S-01 [A1498–A1503](S1_ACCEPT_A1000.md#s01-accept-a1498): прежние 10.4.2,15.6,16.3.4 целиком; 3 Code Done и объединение дубля №17→№01.7 без потери live criteria; 68→64 open steps, 15→14 parents. Уплотнение: №01–05 прежние; №07–11→№06–10, №13–16→№11–14; прежние №06 и №12 в приёмке, №17 объединён с №01.7. Подномера, исторические A/R-ID и архив приёмки сохранены. +464/−125 src, +589/−9 tests; App.Checks 0 errors, 749/752 addressed Core (3 reproduced identical baseline source). WPF/SQL not run.
 
 25.12.2026 · S-01 [A1492–A1497](S1_ACCEPT_A1000.md#s01-accept-a1492): 16.1.6.1/2/3/4,16.3.2,06.3/4 целиком; №06 parent в живую приёмку; 75→68 open steps, 16→15 parents. +804/−157 src, +705/−10 tests; App.Checks 0 errors, 756/763 addressed Core (7 reproduced identical baseline source). Other paths partial. WPF/SQL not run.

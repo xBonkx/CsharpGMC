@@ -321,6 +321,21 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void InlineRateAndIdentityEditorFreezeTheWholeSelectorNotOnlyViewportMemberKey()
+    {
+        var source=SummarySource("EstimateView.CostSummary.cs");
+        Assert.Contains("Selector = SummaryEditSelector.Capture(row)",source);
+        Assert.Contains("edit.Selector == SummaryEditSelector.Capture(row)",source);
+        Assert.Contains("edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds)",source);
+        Assert.Contains("edit.Selector.Name, edit.Selector.Unit, edit.Selector.SupplierGroup",source);
+        Assert.Contains("SqlEstimateIdentityOriginal.Summary(source)",source);
+        Assert.Contains("SummaryKnownDerivedArea(row,column)",source);
+        Assert.Contains("!SummaryKnownDerivedArea(edit.Row,edit.Field)",source);
+        Assert.Contains("SummaryCommandPolicy.ExactPositionSelection(GridSelectionScope.Rows(SummaryGrid)",source);
+        Assert.Contains("SummaryCommandPolicy.SupplierTargetIds(GridSelectionScope.Rows(SummaryGrid)",source);
+    }
+
+    [Fact]
     public void SummaryRefreshDoesNotFreezeSelectionWhileExistingRowsStayVisible()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");

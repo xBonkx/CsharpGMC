@@ -572,7 +572,8 @@ public partial class EstimateView
             !cell.Value.Equals(reference.Value) || !cell.FormulaEvidence.Equals(reference.FormulaEvidence)) return false;
         // A real BeginningEdit can retire an unpublished read only after the
         // typed original and its plain source have passed the ordinary checks.
-        bool WarmMaterialNumber(ScopedCellBurst series,WarmInputPrefix frozen) => field is ("qty" or "price") &&
+        bool WarmMaterialNumber(ScopedCellBurst series,WarmInputPrefix frozen) =>
+            field=="purchase_price" ? WarmMaterialPlanPeer(series,frozen,source) : field is ("qty" or "price") &&
             WarmSalePeer(series,source.Id,cell) is {} other &&
             other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId &&
             (WarmOtherRootNumber(series,frozen,source.Id,field) && CostRowPriceInputReady(series,cell) ||
@@ -590,6 +591,13 @@ public partial class EstimateView
                  WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && WarmMaterialNumber(burst,prefix))
             : ScopedEstimateReady(document);
     }
+
+    private bool WarmMaterialPlanPeer(ScopedCellBurst burst,WarmInputPrefix prefix,CostMaterialsPosition source) =>
+        burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) && first.Field=="price" && first.Id!=source.Id &&
+        first.Command.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} && prefix.Basis() && prefix.Owns() &&
+        source.Id is >0 and <=int.MaxValue && RowViewIndex.MountedPosition((int)source.Id) is {} peer &&
+        !peer.IsVirtual && !peer.IsGroup && !peer.IsSub && !peer.OutOfKp && HasPublishedIndependentLeaf(source.Id,burst.Cursor,burst.Nonce) &&
+        _scopedCells is {} kp && CanProjectIndependentLeaf(peer.Source,"price",kp) && SameWarmMaterialPlanNative(burst,peer.Source,source);
 
     private bool AcceptMaterialsScalar(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared, string input)
     {
@@ -621,17 +629,21 @@ public partial class EstimateView
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
             var field=editor.Field;
-            if (field is not ("price" or "qty") || WarmSiblingInput(burst,"materials") is not WarmInputPrefix prefix ||
+            if (field is not ("price" or "qty" or "purchase_price") || WarmSiblingInput(burst,"materials") is not WarmInputPrefix prefix ||
                 source is null || row.Source is not {} targetNative ||
                 PreparedMaterialMoneyRow(row,editor.Ids,prepared,field) is not {PreparedMoneyBatch:{} incoming} money ||
                 !incoming.After.TryGetValue(id,out var after) ||
-                (field=="price" ? !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after) :
+                (field=="purchase_price" ? !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,targetNative,after) ||
+                    !WarmMaterialPlanPeer(burst,prefix,targetNative) || prepared.Adapter is not SqlPurchasePriceKeyCommand purchase ||
+                    prefix.First.Command.Adapter is not SqlPurchasePriceKeyCommand estimateSale || !purchase.AllowsEstimatePriceAfterMaterialPurchase(estimateSale) ||
+                    prefix.First.Command.DomainScope.ConflictsWith(prepared.DomainScope) :
+                    field=="price" ? !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after) :
                     !MaterialMoneyBatch.MatchesLiteralRootNumber(prepared,targetNative,after,"qty"))) return false;
             var dependent=prefix.First.Id==id;
             SqlScopedNumericCell? sameField=null;
             MaterialsRow? combined=null;
             var firstBatch=prefix.Batch;
-            var incomingCell=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Quantity;
+            var incomingCell=field=="purchase_price"?MaterialDisplayCell.Cost:field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Quantity;
             incoming.Scalar=incomingCell; incoming.NativeWriter=prepared;
             if (dependent)
             {
@@ -643,6 +655,7 @@ public partial class EstimateView
                 combined=row.ComposeScalarPrice(firstBatch,incoming);
                 if (combined is null) return false;
             }
+            else if (field=="purchase_price") firstBatch=prefix.Batch with {Scalar=MaterialDisplayCell.Sale};
             else if (!WarmOtherRootNumber(burst,prefix,id,field)) return false;
             var adopt=burst.AdoptedPrefix is null;
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,()=>
@@ -662,7 +675,7 @@ public partial class EstimateView
                     if(!firstSale) prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
                     prefix.Retain(this,prefix.Row,firstBatch.Scalar);
                 }
-                var settle=BeginMaterialsCellDisplay(editor,field=="price"?money.PriceText:money.MarkupText,incomingCell,money,combined);
+                var settle=BeginMaterialsCellDisplay(editor,field=="purchase_price"?money.CostText:field=="price"?money.PriceText:money.MarkupText,incomingCell,money,combined);
                 if(settle is null) return null;
                 if(field=="qty") settle+=BeginCostTabIdentityPreview(row,"qty",money.QtyText);
                 prefix.Retain(this,row,incomingCell);
