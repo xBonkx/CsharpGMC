@@ -382,12 +382,16 @@ public partial class EstimateView
         if (selected is { IsAreaSummary: true, IsVirtual: false })
         {
             bool AreaRowReady() => document is not null && singleReal && CanExpandOwnScopedArea(document, selected.Id);
-            Add("Развернуть эту строку м² обратно", () =>
+            var expandArea = Add("Развернуть эту строку м² обратно", () =>
             {
                 if (_scopedReadNonce is not null) _ = ExpandOwnScopedAreaAsync(selected.Id, SelectionCurrent);
                 else ExpandArea(selected.Id);
             }, _scopedReadNonce is null ? canWrite && singleReal : AreaRowReady(),
                 glyph: "Undo", writeGuard: _scopedReadNonce is null ? null : AreaRowReady);
+            if (_scopedReadNonce is not null && document is not null)
+                ExplainDisabled(expandArea, () => singleReal && sameAnchor
+                    ? ScopedAreaUnavailableReason(document, undo: true)
+                    : "Выберите одну итоговую строку м² и откройте меню заново.");
         }
         if (document is not null && EstimateColorIds(document, selection) is { Length: > 0 } colorIds)
         {

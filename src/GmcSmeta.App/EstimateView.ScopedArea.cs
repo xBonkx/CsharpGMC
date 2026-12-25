@@ -314,10 +314,14 @@ public partial class EstimateView
 
     private async Task ExpandOwnScopedAreaAsync(long? summaryId = null, Func<bool>? selectionCurrent = null)
     {
-        if (_estimate is not { } snapshot || _scopedPublishedArea is not { } area) return;
+        if (_estimate is not { } snapshot) return;
         var retained=TryGetOwnAreaExpansion(snapshot,summaryId,out var previous);
         var reopened=retained ? null : TryGetReopenedAreaExpansion(snapshot,summaryId);
-        if (!retained && reopened is null) return;
+        if (_scopedPublishedArea is not { } area || (!retained && reopened is null))
+        {
+            SetStatus(ScopedAreaUnavailableReason(snapshot, undo: true), true);
+            return;
+        }
         var owner = CaptureScopedAreaOwner(area, snapshot);
         bool Handoff() => owner() && selectionCurrent?.Invoke() != false &&
             (retained ? OwnAreaExpansionStepCurrent(previous) :

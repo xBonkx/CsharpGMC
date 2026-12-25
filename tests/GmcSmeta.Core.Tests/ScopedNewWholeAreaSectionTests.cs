@@ -476,6 +476,7 @@ public sealed class ScopedNewWholeAreaSectionTests
     [InlineData("  ")]
     [InlineData("{}")]
     [InlineData("{  }")]
+    [InlineData(" { \"custom\": \"м²\" } ")]
     public void ReopenedWholeKeepsPreexistingNamedSectionAndRawMetadata(string? raw)
     {
         const string sid="010500000000000515000000AAAAAAAA";
@@ -487,16 +488,81 @@ public sealed class ScopedNewWholeAreaSectionTests
         var bytes=Ack(collapse,90,91).Receipt!.GeneratedIdentity!;
         var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
         var image=basis.WithMarker(key.ToString()).ProjectCollapsed([90,91]);
-        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,image,sid);
+        const string visitor="010500000000000515000000BBBBBBBB";
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,image,visitor);
         var visit=Guid.NewGuid();
         var source=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
-            SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,key,bytes));
+            SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,observed,visit,(identity,size)=>
+                identity==new SqlWriteGeneratedIds.RequestIdentity(collapse.Intent) && size==bytes.Length ? bytes : null));
         var expand=source.Prepare(Guid.NewGuid(),visit,null);
         var receipt=Ack(expand);
-        Assert.True(expand.MatchesReadback(new(basis.Identity,basis.Image,sid),receipt));
+        Assert.True(expand.MatchesReadback(new(basis.Identity,basis.Image,visitor),receipt));
+        Assert.Equal(visit,expand.PrepareOwnRedo(receipt,Guid.NewGuid(),visit).Intent.ClientSessionId);
+        Assert.Throws<InvalidOperationException>(()=>expand.PrepareOwnRedo(receipt,Guid.NewGuid(),collapse.Intent.ClientSessionId));
         var wrong=Basis(problem:"existing",principal:sid).Image;
         wrong.Snapshot.Rows("positions")[0]["extra_json"]=raw is null ? "" : null;
-        Assert.False(expand.MatchesReadback(new(basis.Identity,wrong,sid),receipt));
+        Assert.False(expand.MatchesReadback(new(basis.Identity,wrong,visitor),receipt));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VisitorCannotRemoveSameNamedReplacementOrPeerSectionAfterPartialExpansion(bool replacement)
+    {
+        const string creator="0105000001", visitor="0105000002";
+        var basis=Basis(principal:creator).WholeVariant!;
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),Guid.NewGuid());
+        var bytes=Ack(collapse,80,90,91).Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
+        var marked=basis.WithMarker(key.ToString());
+        var image=marked.ProjectExpanded([90,91,80],0);
+        var tables=image.Snapshot.TableNames.ToDictionary(t=>t,t=>image.Snapshot.Rows(t)
+            .Select(r=>new Dictionary<string,object?>(r,StringComparer.Ordinal)).ToList());
+        var service=tables["systems"].Single(r=>Equals(r["id"],80L));
+        var peer=new Dictionary<string,object?>(service,StringComparer.Ordinal){["id"]=81L};
+        if(replacement)
+        {
+            tables["systems"].Remove(service);
+            // The remaining summary and its components now reference another
+            // physical section, indistinguishable by name and native order.
+            foreach (var row in tables["positions"].Where(r=>Equals(r["system_id"],80L))) row["system_id"]=81L;
+        }
+        else peer["order"]=(int)service["order"]!+1;
+        tables["systems"].Add(peer);
+        var changed=new CellWriteBaseline(new UndoSnapshot(1,tables),image.Context);
+        var before=changed.DocumentFingerprintV1();
+        int reads=0;
+        var source=SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,new(basis.Identity,changed,visitor),Guid.NewGuid(),
+            (identity,size)=>{
+                reads++;
+                Assert.Equal(new SqlWriteGeneratedIds.RequestIdentity(collapse.Intent),identity);
+                Assert.Equal(bytes.Length,size);
+                return bytes;
+            });
+        Assert.Equal(1,reads);
+        Assert.Null(source);
+        Assert.Equal(before,changed.DocumentFingerprintV1());
+        Assert.Contains(changed.Snapshot.Rows("systems"),r=>Equals(r["id"],81L));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingOrLegacyJournalDoesNotOfferVisitorAnyExpansion(bool legacy)
+    {
+        var basis=Basis(principal:"0105000001").WholeVariant!;
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),Guid.NewGuid());
+        var bytes=Ack(collapse,80,90,91).Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
+        var image=basis.WithMarker(key.ToString()).ProjectCollapsed([90,91,80]);
+        var before=image.DocumentFingerprintV1();
+        bytes[0]=1; // not a V2 native before-image
+        int reads=0;
+        var source=SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,new(basis.Identity,image,"0105000002"),
+            Guid.NewGuid(),(_,_)=>{ reads++; return legacy ? bytes : null; });
+        Assert.Null(source);
+        Assert.Equal(1,reads);
+        Assert.Equal(before,image.DocumentFingerprintV1());
     }
 
     [Fact]

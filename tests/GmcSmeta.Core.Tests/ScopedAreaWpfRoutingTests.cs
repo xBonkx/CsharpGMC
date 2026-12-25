@@ -62,6 +62,11 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.Contains("Current() && CanExpandOwnScopedArea(snapshot)", menu);
         Assert.Contains("ScopedAreaUnavailableReason(snapshot, undo: false)", menu);
         Assert.Contains("ScopedAreaUnavailableReason(snapshot, undo: true)", menu);
+        var rowMenu = ReadApp("EstimateView.TemporaryView.cs");
+        Assert.Contains("ExplainDisabled(expandArea,", rowMenu);
+        Assert.Contains("ScopedAreaUnavailableReason(document, undo: true)", rowMenu);
+        Assert.Contains("writeGuard: _scopedReadNonce is null ? null : AreaRowReady", rowMenu);
+        Assert.Contains("SetStatus(ScopedAreaUnavailableReason(snapshot, undo: true), true)", route);
     }
 
     [Fact]
