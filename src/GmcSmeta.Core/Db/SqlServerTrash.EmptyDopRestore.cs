@@ -118,17 +118,17 @@ public static partial class SqlServerTrash
             // On the discard write path ForgetCore checks external dependencies
             // under the same held locks immediately before DML.
             var family = ReadProtectedFamily(conn, tx, cursor, nonce, evidence, envelope, record.Entry.Id,
-                record.PayloadDigest, forWrite, token, checkExternal: !(forForget && forWrite));
+                record.PayloadDigest, forWrite, token, checkExternal: !(forForget && forWrite), allowRetainedMain: !forForget);
             return new(record.Entry, record.Digest, record.PayloadDigest, cursor, evidence, family, envelope.Clone());
         }
 
         private static EmptyDopFamilyWitness ReadProtectedFamily(SqlConnection conn, SqlTransaction tx,
             SqlWriteFeedCursor cursor, string nonce, EmptyDopEvidence evidence, JsonElement envelope,
-            long trashId, string payloadDigest, bool forWrite, CancellationToken token, bool checkExternal)
+            long trashId, string payloadDigest, bool forWrite, CancellationToken token, bool checkExternal,bool allowRetainedMain)
         {
             SqlEmptyDopTrashCommand.RequireSourceReceipt(conn, tx, cursor.ProtocolEpoch, nonce, evidence,
                 payloadDigest, trashId, token);
-            var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, null, forWrite, token);
+            var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, null, forWrite, token, allowRetainedMain: allowRetainedMain);
             if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);
             SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, evidence, forWrite, present: false, token);
             if (checkExternal) _ = RequireNoExternalDependencies(conn, tx, envelope);
@@ -140,7 +140,7 @@ public static partial class SqlServerTrash
         {
             SqlEmptyDopTrashCommand.RequirePairAvailable(conn, tx, locked: true, token);
             if (ReadProtectedFamily(conn, tx, source.Cursor, nonce, source.Evidence, source.Envelope,
-                source.Entry.Id, source.PayloadDigest, forWrite: true, token, checkExternal: true) != source.Family)
+                source.Entry.Id, source.PayloadDigest, forWrite: true, token, checkExternal: true, allowRetainedMain: false) != source.Family)
                 throw InvalidEmptyDop();
         }
 
@@ -213,7 +213,7 @@ public static partial class SqlServerTrash
             if (ids.ObjectId != ObjectId) throw InvalidEmptyDop();
             var restored = JsonSerializer.SerializeToElement(DumpContracts(conn, tx, [ids.RootId]), JsonOptions);
             RequireRestoredEmptyDopRows(original.Envelope, restored, ids.RootId);
-            if (ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token) != original.Family)
+            if (ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true) != original.Family)
                 throw InvalidEmptyDop();
             // Recheck the new row as well: no trigger may have attached unseen collateral data.
             SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, original.Evidence with { OldId = ids.RootId },

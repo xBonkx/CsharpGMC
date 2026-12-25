@@ -17,7 +17,9 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         SqlActSignatureCommand.Digest(new {positions,prices});
     internal static readonly string EmptyLinksDigest=DigestLinks([],[]);
     internal const string HistoryColumns="id,contract_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),[date],created_at";
-    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false,bool HistoryMergeReady=false,bool LeafMergeReady=false)
+    internal sealed record NativeCard(Row Item,IReadOnlyList<object?[]> Positions,IReadOnlyList<object?[]> History);
+    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false,bool HistoryMergeReady=false,bool LeafMergeReady=false,
+        bool LeafHistoryMergeReady=false)
     {
         // ForSelection counted the complete physical position set, not just priced rows.
         // Without any positions the management page's latest-price OUTER APPLY has no donor.
@@ -155,6 +157,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
             var mergeReady=false;
             var historyReady=false;
             var leafReady=false;
+            var leafHistoryReady=false;
             if(row.Uses==0 && (kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind)||kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind)))
             {
                 // Optional merge evidence must not hide an ordinary rename.
@@ -170,10 +173,15 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 catch(SqlException) when(!ct.IsCancellationRequested) { }
             }
             if(SqlCatalogLeafMergeCommand.Supports(row.Uses) && kinds.Contains(SqlCatalogLeafMergeCommand.FixtureKind))
-                try { leafReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx) &&
-                    SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx); }
+                try
+                {
+                    leafReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx) &&
+                        SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx);
+                    leafHistoryReady=leafReady && kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind) &&
+                        SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx);
+                }
                 catch(SqlException) when(!ct.IsCancellationRequested) { }
-            return new(nonce,cursor,row,mergeReady,historyReady,leafReady);
+            return new(nonce,cursor,row,mergeReady,historyReady,leafReady,leafHistoryReady);
         }
         // The extra proof is optional: missing metadata rights, a changed index or an unavailable
         // witness table must not turn a successfully readable history into an editable one.
@@ -259,8 +267,15 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     }
 
     internal static Row? Read(SqlConnection conn,SqlTransaction tx,long id,bool pin,CancellationToken ct,
-        IReadOnlyDictionary<int,string>? rangeProof=null)
+        IReadOnlyDictionary<int,string>? rangeProof=null)=>
+        ReadNative(conn,tx,id,pin,ct,rangeProof)?.Item;
+
+    // The existing card read also supplies its exact native links to the
+    // mixed merge, without repeating the position/history SQL or decoding.
+    internal static NativeCard? ReadNative(SqlConnection conn,SqlTransaction tx,long id,bool pin,CancellationToken ct,
+        IReadOnlyDictionary<int,string>? rangeProof=null,int historyBudget=MaxHistoryRows)
     {
+        if(historyBudget is <0 or >MaxHistoryRows) throw Changed();
         var head=pin ? "WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "WITH(FORCESEEK)";
         // An unfiltered leading key covers absent child rows as well. Never substitute a
         // table-wide serializable scan for the physical range proof.
@@ -274,7 +289,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 CONVERT(binary(8),purchase_price),CONVERT(binary(8),work_price),
                 HASHBYTES('SHA2_256',CONVERT(varbinary(max),name)),unit
                 FROM dbo.positions {positionsSeek} WHERE catalog_item_id=@id ORDER BY id;
-            SELECT TOP({MaxHistoryRows+1}) {HistoryColumns}
+            SELECT TOP({historyBudget+1}) {HistoryColumns}
                 FROM dbo.price_history {pricesSeek} WHERE item_id=@id ORDER BY id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
@@ -285,9 +300,9 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         if (r.Read() || !r.NextResult()) return null;
         var positions=Rows(r,ct);
         if (positions is null || !r.NextResult()) return null;
-        var prices=Rows(r,ct,MaxHistoryRows);
+        var prices=Rows(r,ct,historyBudget);
         if (prices is null || r.NextResult()) return null;
-        return new(id,key,name,unit,positions.Count,DigestLinks(positions,prices));
+        return new(new(id,key,name,unit,positions.Count,DigestLinks(positions,prices)),positions,prices);
     }
 
     internal static List<object?[]>? Rows(DbDataReader r,CancellationToken ct,int maxRows=MaxLinks)

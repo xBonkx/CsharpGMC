@@ -12,7 +12,18 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
     internal const string FixtureKind="fixture32_catalog_merge_unused";
     internal const string HistoryKind="fixture32_catalog_merge_history";
     internal sealed record HistoryReview(int SourceCount,int TargetCount,string SourceDigest,string TargetDigest,
-        string MergedDigest,string MergedLinks);
+        string MergedDigest,string MergedLinks)
+    {
+        internal bool HasExactBounds=>SourceCount>=0 && TargetCount>=0 &&
+            (long)SourceCount+TargetCount is >=1 and <=SqlCatalogRenameCommand.MaxHistoryRows &&
+            new[]{SourceDigest,TargetDigest,MergedDigest,MergedLinks}.All(d=>d.Length==64);
+        internal string DigestSource(SqlCatalogRenameCommand.Row item)=>
+            SqlActSignatureCommand.Digest(new { Item=item,SourceDigest,SourceCount });
+        internal string DigestTarget(SqlCatalogRenameCommand.Row item)=>
+            SqlActSignatureCommand.Digest(new { Item=item,TargetDigest,TargetCount });
+        internal bool MatchesMerged(IReadOnlyList<object?[]> rows)=>
+            rows.Count==SourceCount+TargetCount && ExactHistoryDigest(rows)==MergedDigest;
+    }
     internal sealed record Review(SqlCatalogRenameCommand.Row Target,SqlWriteFeedCursor Cursor,HistoryReview? History=null);
     internal sealed record NativeHistory(IReadOnlyList<object?[]> Source,IReadOnlyList<object?[]> Target);
     internal sealed record Pair(SqlCatalogRenameCommand.Row? Source,SqlCatalogRenameCommand.Row? Target,bool EmptyLinks,
@@ -35,16 +46,12 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
             a.Uses!=0 || b.Uses!=0 || a.Id==b.Id || b.Key!=destinationKey || a.Key==b.Key ||
             (history is null
                 ? !source.MergeReady || !a.UnusedWithoutHistory || !b.UnusedWithoutHistory
-                : !source.HistoryMergeReady || history.SourceCount<0 || history.TargetCount<0 ||
-                    (long)history.SourceCount+history.TargetCount is <1 or >SqlCatalogRenameCommand.MaxHistoryRows ||
-                    new[]{history.SourceDigest,history.TargetDigest,history.MergedDigest,history.MergedLinks}.Any(d=>d.Length!=64)))
+                : !source.HistoryMergeReady || !history.HasExactBounds))
             throw Changed();
         Original=source;
         Confirmed=confirmed;
-        string SourceDigest()=>history is null?SqlActSignatureCommand.Digest(a):
-            SqlActSignatureCommand.Digest(new { Item=a,history.SourceDigest,history.SourceCount });
-        string TargetDigest()=>history is null?SqlActSignatureCommand.Digest(b):
-            SqlActSignatureCommand.Digest(new { Item=b,history.TargetDigest,history.TargetCount });
+        string SourceDigest()=>history?.DigestSource(a)??SqlActSignatureCommand.Digest(a);
+        string TargetDigest()=>history?.DigestTarget(b)??SqlActSignatureCommand.Digest(b);
         var changes=new List<SqlWriteChange> {
             new(new(SqlWriteEntity.CatalogItem,a.Id,"merge_unused"),SqlWriteValue.From(SourceDigest()),SqlWriteValue.From(null))
         };
@@ -203,8 +210,8 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
                 }
             }
         });
-    private static long HistoryId(object?[] row)=>SqlInteger.RequireInt64(row[0]);
-    internal static HistoryReview ReviewHistory(NativeHistory history)
+    internal static long HistoryId(object?[] row)=>SqlInteger.RequireInt64(row[0]);
+    internal static HistoryReview ReviewHistory(NativeHistory history,IReadOnlyList<object?[]>? mergedPositions=null)
     {
         if((long)history.Source.Count+history.Target.Count is <1 or >SqlCatalogRenameCommand.MaxHistoryRows) throw Changed();
         var rows=history.Source.Concat(history.Target).ToArray();
@@ -213,7 +220,7 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
         if(combined.Any(row=>HistoryId(row)<=0) || combined.Select(HistoryId).Distinct().Count()!=combined.Length)
             throw Changed();
         return new(history.Source.Count,history.Target.Count,ExactHistoryDigest(history.Source),ExactHistoryDigest(history.Target),
-            ExactHistoryDigest(combined),SqlCatalogRenameCommand.DigestLinks([],combined));
+            ExactHistoryDigest(combined),SqlCatalogRenameCommand.DigestLinks(mergedPositions??[],combined));
     }
 
     internal static Task<Review?> PreviewAsync(string connection,SqlCatalogRenameCommand.Basis source,string destinationKey)=>
@@ -252,9 +259,8 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
     internal bool MatchesAfter(Pair pair)=>pair.Source is null &&
         (Confirmed.History is { } history
             ? pair.History is { } rows && rows.Source.Count==0 &&
-                rows.Target.Count==history.SourceCount+history.TargetCount &&
                 pair.Target==(Confirmed.Target with { Links=history.MergedLinks }) &&
-                ExactHistoryDigest(rows.Target)==history.MergedDigest
+                history.MatchesMerged(rows.Target)
             : pair.EmptyLinks && pair.Target==Confirmed.Target);
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {

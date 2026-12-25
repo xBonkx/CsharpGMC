@@ -130,6 +130,30 @@ public sealed class KsQuantityPreview
         return result;
     }
 
+    // The existing writer supplies the exact ordinary receipt rates once,
+    // including preserved historical prices. Never decode a displayed string.
+    internal static IReadOnlyDictionary<long,(double Qty,double Price)> PreparedOrdinaryCells(SqlWritePreparedCommand write,
+        IReadOnlyDictionary<long,SqlActQuantityCommand.Original> originals)
+    {
+        var result=new Dictionary<long,(double Qty,double Price)>();
+        if(write.Adapter is not SqlActQuantityCommand command || !ReferenceEquals(command.Intent,write.Intent))return result;
+        var owners=command.ReceiptPositionOwners.ToDictionary(r=>r.PositionId,r=>r.SystemId);
+        foreach(var rate in command.ReceiptOrdinaryRates())
+        {
+            if(!originals.TryGetValue(rate.PositionId,out var own) || own.Rows is not [var row] || row.PositionId!=rate.PositionId ||
+                own.Header.ActId!=row.ActId || own.Header.Identity.Epoch!=write.Intent.ProtocolEpoch ||
+                !owners.TryGetValue(row.PositionId,out var system) || system!=row.SystemId)continue;
+            var index=SqlWriteReceipt.FindTarget(write.Intent,row.Target);
+            if(index<0)continue;
+            var change=write.Intent.Changes[index];
+            if(!change.Expected.Equals(row.Quantity) || change.Expected.Equals(change.Desired))continue;
+            if(change.Desired.Value is null) { result.Add(row.PositionId,(0d,0d));continue; }
+            if(change.Desired.Value is double qty && rate.Price?.Value is double price && double.IsFinite(qty) && double.IsFinite(price))
+                result.Add(row.PositionId,(qty,price));
+        }
+        return result;
+    }
+
     // Existing saved extra only. A generated line/clone is never keyed by a guessed ID.
     internal static (double Qty,double Price)? PreparedExtraCell(SqlServerActs.ActInfo act,
         SqlServerActs.ActSheetRow row,SqlWritePreparedCommand write)

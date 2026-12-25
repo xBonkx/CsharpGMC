@@ -43,12 +43,13 @@ public static partial class SqlServerTrash
     // direct ordinary DS stay in the same card and are frozen in the witness.
     internal static EmptyDopFamilyWitness ReadEmptyDopFamilyWitness(SqlConnection conn, SqlTransaction tx,
         SqlWriteFeedCursor cursor, EmptyDopEvidence evidence, long? expectedChildId, bool forWrite,
-        CancellationToken token)
+        CancellationToken token, bool allowRetainedMain=false)
     {
         if (evidence.ParentMainId > int.MaxValue ||
             !SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, token, ds: true) ||
             Workspace.ReadDocumentMetadata(conn, checked((int)evidence.ParentMainId), token, tx) is not { } main ||
-            !SqlEmptyDopCreateCommand.SupportsParent(main) || main.ObjectId != evidence.ObjectId ||
+            !(allowRetainedMain ? SqlEmptyDopCreateCommand.SupportsRetainedParent(main) : SqlEmptyDopCreateCommand.SupportsParent(main)) ||
+            main.ObjectId != evidence.ObjectId ||
             main.LegalIdentity!.AgreementId != evidence.AgreementId || main.CompanyId != evidence.CompanyId)
             throw new SqlWriteDependencyException("Изменилось исходное основное приложение.");
         var card = SqlExcelCreateCommand.ReadLegal(conn, tx, evidence.ObjectId, evidence.AgreementId, forWrite, token)
@@ -61,7 +62,8 @@ public static partial class SqlServerTrash
         var retained = members.Where(id => id != evidence.ParentMainId).ToArray();
         var native = SqlExcelCreateCommand.ReadDsBases(conn, tx, evidence.ObjectId, evidence.ParentMainId, expectedChildId,
             token, lockExactParent: forWrite, requireUnlocked: true, retainedDops: retained,
-            retainedSignatureEpoch: cursor.ProtocolEpoch, hasLockedRetained: out var hasLockedRetained);
+            retainedSignatureEpoch: cursor.ProtocolEpoch, hasLockedRetained: out var hasLockedRetained,
+            allowRetainedMain: allowRetainedMain);
         var nativeFamily = EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native);
 
         // Restoring this pair preserves the saved document form, not the folder default.
@@ -70,7 +72,7 @@ public static partial class SqlServerTrash
                 folder.Members.Count(e => e.Id == child && e.Order == evidence.Order && e.CompanyId == evidence.CompanyId) != 1 ||
             folder.Members.Any(e => e.Id != expectedChildId && e.Order == evidence.Order))
             throw new SqlWriteDependencyException("Исходное место ДС в объекте изменилось или уже занято.");
-        var acts = retained.Length == 0 ? null :
+        var acts = retained.Length == 0 && !allowRetainedMain ? null :
             ReadRetainedDopActs(conn, tx, evidence, members, expectedChildId, token, hasLockedRetained);
         return new(nativeFamily, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name, acts);
     }
@@ -234,7 +236,7 @@ public static partial class SqlServerTrash
         private static (Basis Original, Dictionary<string, object?> Dump) Capture(SqlConnection conn, SqlTransaction tx,
             SqlWriteFeedCursor cursor, EmptyDopEvidence evidence, bool forWrite, CancellationToken token)
         {
-            var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, evidence.OldId, forWrite, token);
+            var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, evidence.OldId, forWrite, token, allowRetainedMain: true);
             RequireDocumentShape(conn, tx, evidence, forWrite, present: true, token);
             SqlServerWorkspace.RequireDeletionScope(conn, tx, evidence.OldId, wholeObject: false,
                 expectedObjectId: evidence.ObjectId);
@@ -369,7 +371,7 @@ public static partial class SqlServerTrash
         {
             var e = original.Evidence;
             RequireDocumentShape(conn, tx, e, forWrite, present: false, token);
-            if (ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token) != original.Family)
+            if (ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true) != original.Family)
                 throw new SqlWriteDependencyException("Не подтверждена исходная принадлежность перемещённого ДС.");
             using var record = ReadStageRestoreRecord(conn, tx, trashId, forWrite, token);
             var entry = record.Entry;

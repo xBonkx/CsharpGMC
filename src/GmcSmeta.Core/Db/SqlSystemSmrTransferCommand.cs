@@ -357,18 +357,31 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
 
     // Reuse the already confirmed transfer's exact targets and the existing
     // complete system terms packet. No new writer or amount calculation.
-    // The full linked/legal reader remains authoritative outside this owner.
+    // Complete linked/legal and company aggregate readers remain authoritative outside the exact direct company scope.
     internal SqlFinancialGraphOriginal? AdvanceOwnSystemReadback(string nonce,SqlFinancialGraphOriginal retained,
         SqlSectionIdentity currentOwner,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteReceipt own,Guid session,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> structural,
-        EstimateDocument fresh,Func<SqlLinkedFinancialGraph.Snapshot,bool> termsCurrent)
+        EstimateDocument fresh,Func<SqlLinkedFinancialGraph.Snapshot,bool> termsCurrent,
+        SqlSystemSmrTransferOriginal? currentSystem=null,Func<IReadOnlySet<long>?>? companyQuantitiesCurrent=null)
     {
         var owner=retained.Identity;var graph=retained.Graph;
+        bool company=owner.CompanyId is >0;
+        // A company scalar is already admitted through the same writer. Reuse
+        // its *current* native group/act owner from the structural readback;
+        // independent procurement/quantity authorization stays a separate read.
+        if(company && (DirectSystemId is not long companySystem || currentSystem is null ||
+            !original.SameSource(currentSystem) || currentSystem.Identity.LegalOwner!=owner ||
+            currentSystem.Entries is not [var nativeEntry] || nativeEntry.Id!=companySystem ||
+            !structural.TryGetValue(new(SqlWriteEntity.System,companySystem,"smr_amount"),out var nativeAmount) ||
+            !nativeEntry.Original.Equals(nativeAmount) ||
+            !SqlTotalsArticleCommand.CompanyClientReadback(original.Identity) ||
+            !SqlTotalsArticleCommand.CompanyClientReadback(currentSystem.Identity) ||
+            retained.IndependentCompanyQuantities is null || companyQuantitiesCurrent is null)) return null;
         if(FixtureNonce!=nonce || retained.FixtureNonce!=nonce || !retained.EstimateCells ||
-            retained.SummaryLink is not null || retained.HistoricalSale is not null ||
-            retained.IndependentCompanyQuantities is not null || owner!=currentOwner ||
+            retained.SummaryLink is not null || retained.HistoricalSale is not null || retained.AddressedPurchases is not null ||
+            (!company && retained.IndependentCompanyQuantities is not null) || owner!=currentOwner ||
             original.Identity.LegalOwner!=owner ||
-            owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,CompanyId:null,AgreementId:null,BaseContractId:null} ||
+            owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,CompanyId:null or >0,AgreementId:null,BaseContractId:null} ||
             original.Identity.StageGroupAllocated || original.Identity.LegalHasActs ||
             owner.ProtocolEpoch!=floor.ProtocolEpoch || Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
             graph.OwnerId!=owner.ContractId || !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(graph,owner) ||
@@ -408,7 +421,13 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         var systems=projected.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"smr_amount"}).ToArray();
         if(systems.Length!=fresh.Systems || systems.Any(p=>p.Value.Value is not (null or double)))return null;
         var sum=systems.Sum(p=>p.Value.Value is double amount ? Money.FromDouble(amount) : 0m);
-        return fresh.Totals.Smr==Totals.SmrForMode("systems",fresh.Totals.Materials,0m,sum,0m,0m) && termsCurrent(projected)
-            ? retained with {Graph=projected} : null;
+        if(fresh.Totals.Smr!=Totals.SmrForMode("systems",fresh.Totals.Materials,0m,sum,0m,0m) || !termsCurrent(projected))
+            return null;
+        if(!company) return retained with {Graph=projected};
+        var freshQuantities=companyQuantitiesCurrent!();
+        // The native graph alone cannot authorize company quantity/plan writes.
+        // Match the exact same independent membership using its existing reader.
+        return freshQuantities is not null && retained.IndependentCompanyQuantities!.SetEquals(freshQuantities)
+            ? retained with {Graph=projected,IndependentCompanyQuantities=freshQuantities} : null;
     }
 }

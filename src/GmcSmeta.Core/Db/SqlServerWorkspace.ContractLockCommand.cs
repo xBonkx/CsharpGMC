@@ -126,9 +126,23 @@ public static partial class SqlServerWorkspace
         // used by sign/unlock, with exact current legal owner and graph proof.
         internal static string ReadRetainedDopSignature(SqlConnection conn, SqlTransaction tx,
             long id, long objectId, long agreementId, long companyId, long mainId, Guid epoch,
+            CancellationToken token) =>
+            RetainedDopSignatureDigest(ReadRetainedLegalContent(conn, tx, id, objectId, agreementId, companyId,
+                mainId, epoch, locked:true, token), id, objectId, agreementId, companyId, mainId);
+
+        internal static string ReadRetainedMainContent(SqlConnection conn, SqlTransaction tx,
+            long id, long objectId, long agreementId, long companyId, Guid epoch, bool locked,
+            CancellationToken token) =>
+            RetainedMainContentDigest(ReadRetainedLegalContent(conn, tx, id, objectId, agreementId, companyId,
+                null, epoch, locked, token), id, objectId, agreementId, companyId, locked);
+
+        private static Original ReadRetainedLegalContent(SqlConnection conn, SqlTransaction tx,
+            long id, long objectId, long agreementId, long companyId, long? mainId, Guid epoch, bool locked,
             CancellationToken token)
         {
-            using (var identity = new SqlCommand(SqlSectionOrderOriginal.RetainedSignedDopIdentitySql, conn, tx))
+            var kind=mainId.HasValue?"dop":"main";
+            using (var identity = new SqlCommand(mainId.HasValue ? SqlSectionOrderOriginal.RetainedSignedDopIdentitySql :
+                SqlSectionOrderOriginal.RetainedMainIdentitySql, conn, tx))
             {
                 identity.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
                 using var cancellation = SqlReadCancellation.Register(identity, token);
@@ -137,23 +151,30 @@ public static partial class SqlServerWorkspace
                 if (actual.ProtocolEpoch != epoch || actual.ObjectId != objectId ||
                     actual.AgreementId != agreementId || actual.CompanyId != companyId ||
                     actual.BaseContractId != mainId || actual.StageOf.HasValue ||
-                    !actual.Locked || actual.Kind != "dop" || reader.NextResult())
-                    throw new SqlWriteDependencyException("Изменилось исходное подписанное ДС.");
+                    actual.Locked != locked || actual.Kind != kind || reader.NextResult())
+                    throw new SqlWriteDependencyException("Изменился исходный сохраняемый документ договора.");
             }
-            return RetainedDopSignatureDigest(Read(conn, tx, id, epoch, token, includeContent: true,
-                retainReadLocks: true), id, objectId, agreementId, companyId, mainId);
+            return Read(conn, tx, id, epoch, token, includeContent: true, retainReadLocks: true);
         }
 
         internal static string RetainedDopSignatureDigest(Original state, long id, long objectId,
-            long agreementId, long companyId, long mainId)
+            long agreementId, long companyId, long mainId) =>
+            RetainedLegalContentDigest(state,id,objectId,agreementId,companyId,mainId,"dop",locked:true);
+
+        internal static string RetainedMainContentDigest(Original state,long id,long objectId,
+            long agreementId,long companyId,bool locked) =>
+            RetainedLegalContentDigest(state,id,objectId,agreementId,companyId,null,"main",locked);
+
+        private static string RetainedLegalContentDigest(Original state,long id,long objectId,long agreementId,
+            long companyId,long? mainId,string kind,bool locked)
         {
             var owner = state.Identity;
-            if (state.Epoch == Guid.Empty || id <= 0 || objectId <= 0 || agreementId <= 0 || companyId <= 0 || mainId <= 0 ||
+            if (state.Epoch == Guid.Empty || id <= 0 || objectId <= 0 || agreementId <= 0 || companyId <= 0 || mainId is <=0 ||
                 state.ContractId != id || owner.ObjectId != objectId || owner.AgreementId != agreementId ||
                 owner.CompanyId != companyId || owner.BaseId != mainId || owner.StageOf.HasValue ||
-                owner.Kind != "dop" || !state.Locked || state.LockedAt is null ||
-                string.IsNullOrEmpty(state.LockedBy) || state.Content.Length != 64)
-                throw new SqlWriteDependencyException("Не подтверждена подпись сохраняемого ДС.");
+                owner.Kind != kind || state.Locked != locked || locked && (state.LockedAt is null ||
+                string.IsNullOrEmpty(state.LockedBy)) || state.Content.Length != 64)
+                throw new SqlWriteDependencyException("Не подтверждены реквизиты или подпись сохраняемого документа.");
             // The common Content already hashes all native signed client
             // fields/rows. Include its exact identity and signature fields too,
             // using the same scalar codec (NULL, UTF-16, datetime precision).

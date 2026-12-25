@@ -663,6 +663,7 @@ public partial class EstimateView
             }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             long? createdPosition = null;
+            SqlSystemSmrTransferOriginal? systemTerminal = null;
             var structural = pending?.Adapter is SqlEstimateIdentityCommand identity
                 ? companySparse?.StructuralReceipt ?? identity.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialComponentUnitCommand unit
@@ -676,7 +677,7 @@ public partial class EstimateView
                     : null
                 : pending is null or { Adapter: SqlSectionCreateCommand or SqlAreaBySystemCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                     ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,
-                        cursor, pendingReadback?.Receipt.GeneratedIdentity);
+                        cursor, pendingReadback?.Receipt.GeneratedIdentity, out systemTerminal);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
             if (restoredIdentity is { } restored && structural is not null)
@@ -790,7 +791,8 @@ public partial class EstimateView
                     if(window.Cursor.IsSameCompletedCheckpoint(cursor) &&
                         systemWrite.AdvanceOwnSystemReadback(nonce,systemBefore.Original,systemReadbackOwner,systemFloor,window,
                             systemAck.Receipt,literalSession,structural,document,
-                            graph=>SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct)) is {} updatedSystem)
+                            graph=>SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct),systemTerminal,
+                            ()=>SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,systemReadbackOwner,token:ct)) is {} updatedSystem)
                     {
                         retainedSystemFinancial=new(cursor,updatedSystem);
                         StartupTrace.Mark("estimate_scoped_system_smr_graph_retained");

@@ -163,6 +163,20 @@ internal static class KsActGridOpeningChecks
             !header.Totals.Contains(Money.Format(1m)))
             throw new Exception("КС: одинаковые позиции должны использовать точный общий ключ, реальные строки и исходные суммы.");
         var original=header.Totals;
+        var first=R(1).BeginQuantityPreview("это не число","не денежная строка",(4m,6m,12m));
+        header.Refresh(R(1));
+        if(!header.Totals.Contains(Money.Format(7m)) || R(1).NowValue!=2m || R(1).AmountRaw!=6m)
+            throw new Exception("КС: ожидаемые итоги группы должны брать принятые native числа, не текст, не менять подтверждённые строки.");
+        var second=R(1).BeginQuantityPreview("5",null,(5m,5m,15m));
+        R(1).CompleteQuantityPreview(first,PendingCellOutcome.Rejected);header.Refresh(R(1));
+        if(!header.Totals.Contains(Money.Format(10m)))throw new Exception("КС: поздний отказ снял новый токен.");
+        R(1).CompleteQuantityPreview(second,PendingCellOutcome.Confirmed);header.Refresh(R(1));
+        if(!header.Totals.Contains(Money.Format(10m)))throw new Exception("КС: подтверждение потеряло числовой прогноз до readback.");
+        R(1).WithdrawQuantityPreview();header.Refresh(R(1));
+        if(header.Totals!=original)throw new Exception("КС: неизвестный COMMIT не вернул подтверждённый итог группы.");
+        var draft=R(1).BeginQuantityPreview("999","999");header.Refresh(R(1));
+        if(header.Totals!=original)throw new Exception("КС: неподанный черновик изменил группу.");
+        R(1).CompleteQuantityPreview(draft,PendingCellOutcome.Rejected);header.Refresh(R(1));
         R(1).NowValue=4m; R(1).LeftRaw=6m; R(1).AmountRaw=12m;
         header.Refresh(R(1));
         if(header.Totals==original || !header.Totals.Contains(Money.Format(7m)))

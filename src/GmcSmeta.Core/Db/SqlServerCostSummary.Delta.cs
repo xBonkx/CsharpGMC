@@ -44,6 +44,12 @@ public static partial class SqlServerCostSummary
         var purchase = (fields & SqlPositionFeedFields.PurchasePrice) != 0;
         var fact = (fields & SqlPositionFeedFields.FactCost) != 0;
         var supplier = (fields & SqlPositionFeedFields.Supplier) != 0;
+        // A selected native procurement can change its addressed supplier ID.
+        // The same native ID cannot explain a new catalog label, nor may an
+        // existing procurement borrow a missing supplier identity witness.
+        if (supplier && previous.ProcurementIdentityKnown && priorCosts is {} oldSupplier && currentCosts is {} newSupplier &&
+            (!oldSupplier.SupplierKnown || !newSupplier.SupplierKnown ||
+             oldSupplier.SupplierId==newSupplier.SupplierId && previous.Supplier!=observed.Supplier)) return false;
         var workCost = (fields & SqlPositionFeedFields.WorkCost) != 0;
         var workSell = (fields & SqlPositionFeedFields.WorkSell) != 0;
         var qty = (fields & SqlPositionFeedFields.Quantity) != 0;
@@ -202,7 +208,7 @@ public static partial class SqlServerCostSummary
             cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
         }
         var selection = "(" + string.Join(",", parameters) + ")";
-        var rootSql = clientRows is not null ? SummaryPositionColumns + ", pr.id, p.work_price" + SummaryPositionFromSql :
+        var rootSql = clientRows is not null ? SummaryPositionColumns + ", pr.id, p.work_price, pr.supplier_id" + SummaryPositionFromSql :
             procurementsByRow is null ? SummaryPositionsSelectSql : FinancialPositionsSelectSql;
         cmd.CommandText = rootSql +
             " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
@@ -225,7 +231,7 @@ public static partial class SqlServerCostSummary
                 budget.Charge(reader, 14);
                 budget.Charge(reader, 15);
             }
-            var row = MapSummaryPosition(reader);
+            var row = MapSummaryPosition(reader,supplierIdOrdinal: clientRows is not null ? 18 : procurementsByRow is not null ? 17 : -1);
             if (!expected.Contains(row.Id) || !rows.TryAdd(row.Id, row)) return null;
             if (procurementsByRow is not null)
             {

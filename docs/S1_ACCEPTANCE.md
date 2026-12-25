@@ -1226,3 +1226,10 @@
 - 11.3.3/4 exact native cost scalars · [№A1523](S1_ACCEPT_A1000.md#s01-accept-a1523)
 - 14.4.4.2 exact linked single root sale readback · [№A1524](S1_ACCEPT_A1000.md#s01-accept-a1524)
 - КС · общая группировка одинаковых позиций · [№A1525](S1_ACCEPT_A1000.md#s01-accept-a1525)
+
+- 06.4 exact native single-stage late restore receipt · [№A1526](S1_ACCEPT_A1000.md#s01-accept-a1526)
+- 14.4.4.1 direct company system exact readback · [№A1527](S1_ACCEPT_A1000.md#s01-accept-a1527)
+- 08.6 composite ordinary leaf + history catalog merge · [№A1528](S1_ACCEPT_A1000.md#s01-accept-a1528)
+- 11.3.3/4 exact native supplier ID · [№A1529](S1_ACCEPT_A1000.md#s01-accept-a1529)
+- 09.6.2 КС · group accepted pending own quantity/amount · [№A1530](S1_ACCEPT_A1000.md#s01-accept-a1530)
+- 06.3 reversible empty ДС protected retained MAIN · [№A1531](S1_ACCEPT_A1000.md#s01-accept-a1531)

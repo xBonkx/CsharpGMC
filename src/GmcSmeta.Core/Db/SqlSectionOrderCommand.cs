@@ -208,8 +208,21 @@ internal sealed class SqlSectionOrderOriginal
     // consumes this identity, and local signed acts remain allowed. The
     // normal graph's exact legal owner and foreign-stage/act guards stay.
     internal static readonly string RetainedSignedDopIdentitySql =
-        "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom + """
-          AND c.kind=N'dop' AND c.locked=1 AND c.stage_of IS NULL
+        "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom +
+        "\n AND c.kind=N'dop' AND c.locked=1 AND c.stage_of IS NULL\n" + RetainedLegalIndependentGraph;
+
+    // Only the reversible empty-DS lifecycle may read this parent, including
+    // a signed estimate or one with local signed/draft acts; never edit it.
+    internal static readonly string RetainedMainIdentitySql =
+        "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityHead + " AND " +
+        OwnedDocumentShape.Replace(MainWithEmptyAnnex, MainWithEmptyAnnex +
+            " OR (r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL" +
+            " AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)", StringComparison.Ordinal) + OwnedIdentityTail + """
+          AND c.kind=N'main' AND c.locked IN (0,1) AND c.stage_of IS NULL
+          AND c.base_contract_id IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL
+        """ + "\n" + RetainedLegalIndependentGraph;
+
+    private const string RetainedLegalIndependentGraph = """
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
               LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id

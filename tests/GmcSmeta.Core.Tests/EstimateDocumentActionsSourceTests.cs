@@ -466,7 +466,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("await MoveScopedSelectionAsync(direction)", Source("EstimateView.Sections.cs"));
         Assert.Contains("await MoveScopedSectionToAnchorAsync()", Source("EstimateView.SectionOrder.cs"));
         Assert.Contains("ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,", scoped);
-        Assert.Contains("cursor, pendingReadback?.Receipt.GeneratedIdentity);", scoped);
+        Assert.Contains("cursor, pendingReadback?.Receipt.GeneratedIdentity, out systemTerminal);", scoped);
         Assert.Contains("positions.CreateInverse(_scopedSession", scoped);
         var stages = Source("EstimateView.ScopedStages.cs");
         Assert.Contains("CaptureOwnedStageDistributionAsync", stages);

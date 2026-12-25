@@ -2308,3 +2308,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1525 — КС: «Одинаковые вместе», раскрываемые группы (пожелание владельца 25.12 16:24) — CODE READY.** Same canonical physical rows, shared CostViewGroups.InFirstSeenOrder + MaterialsMerge.IdentityKey(native name/unit), after existing search/physical eligibility; ordinary duplicates across systems, extras/singletons separate. Native WPF view grouping, read-only virtualized group disclosure, raw aggregate qty/left/actual line amount; no invented unit price, no synthetic writer or redistribution. Actual expanded rows only selection/keyboard/export/batch, viewport/owner fences retained. Header aggregates actual native/legacy projected and confirmed raw source; transient scoped editor text is not parsed as confirmed, live accepted pending aggregate still subject to separate proof. Live WPF separately.
 
 Общая проверка A1520–A1525: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 324/326, оба прежних source failures воспроизведены на прежнем main (exact same test names). Исправлено имя новой локальной переменной и строковая проверка exact system fallback chain. Все новые проверки прошли. Три пользовательских изменения КС на живом WPF ещё не проверены. Рабочая БД не открывалась.
+
+<a id="s01-accept-a1526"></a>
+
+- [ ] **A1526 — №06.4 — exact native single-stage late restore receipt — CODE READY (узкий набор).** Existing original nullable company included in native fingerprint and late target parent/child proof; same-other-company drift refused. Native active parent full ordinary KP shape, archive/migration guard as creation; same exact root/audit PK receipt, no new SQL calls/DML. Multi-root independently deleted snapshots lack original group cohort envelope; no guessed grouping.
+
+<a id="s01-accept-a1527"></a>
+
+- [ ] **A1527 — №14.4.4.1 — direct company system native amount readback — CODE READY (узкий набор).** Existing structural receipt and same fresh native owner/system/act/group/source and exact entry bits; reuse complete own event window and existing system/tag/header terms + canonical Totals and exact refreshed independent company quantity set. Direct own inverse, no extra writer/capability. Aggregate company/linked/legal/peer/uncertain fallback. 13.8.2 signed allocation has no parent target/receipt or own inverse, preserve existing guard.
+
+<a id="s01-accept-a1528"></a>
+
+- [ ] **A1528 — №08.6 — native mixed leaf + history catalog merge — CODE READY (узкий набор).** Existing single leaf command/receipt for 1–52 ordinary independent source leaves within actual 998 budget, empty target position range, combined native history 1–10000. Both actual capabilities in same Snapshot preview and HOLDLOCK admitted tx, exact full native old/post positions and history, bounded redirect source chunks, one provisional receipt, source absent and full target proof. Old history-free/history-only unchanged, no invented inverse/new schema. Used target, linked/stage/company and larger remain.
+
+<a id="s01-accept-a1529"></a>
+
+- [ ] **A1529 — №11.3.3/4 — exact native supplier ID in selected Summary — CODE READY (узкий набор).** Existing native cost wrapper + same already-captured supplier opening ordinal, single existing financial full/selected SELECT carries native supplier_id (no additional query). Same label different exact ID cannot hide out-of-mask drift, addressed changes retain new native row and exact mixed supplier/fact regroup; unknown witness refused. Complete actual UI ACK number/plan/eligibility/group/child native maps remain.
+
+<a id="s01-accept-a1530"></a>
+
+- [ ] **A1530 — №09.6.2 — КС group accepted pending own quantity/amount — CODE READY (узкий набор).** Real prepared native ordinary command and exact receipt rate (including preserved historical price), actual native mounted row/owner, same pending-cell token, no formatted draft parsing. Existing LineAmount and group dictionary, collapsed actual members included only accepted commands, immediate own preview and direct ACK retained until authoritative readback; refusal/unknown withdraw, stale token cannot clear successor. No extra SQL/queue; generated/unsupported rows remain. Held native WPF separately.
+
+<a id="s01-accept-a1531"></a>
+
+- [ ] **A1531 — №06.3 — reversible ordinary empty ДС with protected retained MAIN — CODE READY (узкий набор).** Existing paired empty ДС trash/restore native retained MAIN exact signed estimate author/date/content or unlocked local signed/draft acts; numbered/unnumbered native read-only owner, native VAT and zero selected DS contribution, retained nonzero sums and exact act headers/lines/KS3 storage unchanged pre/post journal. No new legal archive marker. Existing Create/Excel and irreversible Forget keep old strict guards. Special/non-sum, selected nonneutral, signed retained ДС in numbered MAIN and legal multi-root envelope remain.
+
+Общая проверка A1526–A1531: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 372/373, единственный исходный source failure воспроизведён на прежнем main (точное имя/проверка). Обновлена строковая проверка exact structural receipt output (дополнительный native system terminal). Все новые проверки прошли. Живой WPF/SQL отдельно, working DB untouched.

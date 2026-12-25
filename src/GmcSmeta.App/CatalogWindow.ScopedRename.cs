@@ -87,6 +87,8 @@ public sealed partial class CatalogWindow
                         }));
                         var message=$"Объединить «{entry.Name}» ({entry.Unit}) с «{review.Target.Name}» ({review.Target.Unit})?\n"+
                             $"КП: {owners.Length}, позиций: {review.Leaves.Count}. Будет изменена только их привязка к справочнику. Наименования, количества и цены в КП останутся прежними. "+
+                            (review.History is { } history ? $"История цен: {history.SourceCount} записей в исходной, {history.TargetCount} в целевой карточке; всего {history.SourceCount+history.TargetCount} после объединения. "+
+                                "Цены и реквизиты записей истории останутся прежними. " : "")+
                             "Исходная карточка будет удалена; отмены нет.\n\n"+positions;
                         var mergeLeaf=new SqlCatalogLeafMergeCommand(basis,review,edit.Desired.Key,Guid.NewGuid(),_renameSession);
                         if(!WorkspaceDeletionDialog.Confirm(this,"Объединение карточек справочника",message)) return;

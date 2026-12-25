@@ -344,10 +344,11 @@ public partial class EstimateView
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedStructureReceipt(
         SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct,
         out (long ObjectId, long? DocumentId)? restoredIdentity, out long? createdPosition,
-        SqlWriteFeedCursor cursor, byte[]? expectedGenerated)
+        SqlWriteFeedCursor cursor, byte[]? expectedGenerated, out SqlSystemSmrTransferOriginal? systemTerminal)
     {
         restoredIdentity = null;
         createdPosition = null;
+        systemTerminal = null;
         try
         {
             var lifecycle = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Adapter, ct, out restoredIdentity, cursor, expectedGenerated);
@@ -362,6 +363,7 @@ public partial class EstimateView
                     directSystemId: smr.DirectSystemId, legalDirect: smr.IsLegalDirect);
                 // Aggregate transfer and direct edit both require the original source scope.
                 if (!smr.MatchesReadbackScope(current)) return null;
+                systemTerminal = current;
                 var actual = current.Entries.ToDictionary(entry =>
                     new SqlWriteTarget(SqlWriteEntity.System, entry.Id, "smr_amount"), entry => entry.Original);
                 if (smr.DirectSystemId is null)

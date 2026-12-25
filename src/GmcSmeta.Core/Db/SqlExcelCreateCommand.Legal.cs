@@ -114,10 +114,12 @@ internal sealed partial class SqlExcelCreateCommand
         """;
 
     internal static SqlCommand BindDsBaseRead(long objectId, long? parent, long? generated,
-        bool lockExactParent, bool requireUnlocked, long[] retained, bool allowLockedRetained = false)
+        bool lockExactParent, bool requireUnlocked, long[] retained, bool allowLockedRetained = false, bool allowRetainedMain = false)
     {
         if (allowLockedRetained && retained.Length == 0)
             throw new SqlWriteDependencyException("Не подтверждены сохраняемые ДС.");
+        if (allowRetainedMain && (!parent.HasValue || !requireUnlocked))
+            throw new SqlWriteDependencyException("Не подтверждён сохраняемый MAIN.");
         if (retained.Length != 0 && (!parent.HasValue || !requireUnlocked ||
             retained.Length >= SqlEmptyKpCreateCommand.MaxMembers ||
             retained.Any(id => id <= 0 || id == parent || id == generated) ||
@@ -128,22 +130,23 @@ internal sealed partial class SqlExcelCreateCommand
         bool locked = parent.HasValue && lockExactParent;
         var hold = locked ? ",HOLDLOCK" : "";
         var root = locked ? " WITH (HOLDLOCK) " : " WITH (FORCESEEK(IX_s1_subject_object_docs(object_id))) ";
+        var mainActs=$"EXISTS(SELECT 1 FROM dbo.acts WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){hold}) WHERE contract_id=c.id)";
+        var rootProof=allowRetainedMain ? $",CONVERT(bit,CASE WHEN {mainActs} THEN 1 ELSE 0 END) AS retained_main_acts" : "";
         var cmd = new SqlCommand($$"""
-            SELECT TOP(101) {{DsNativeColumns}}
+            SELECT TOP(101) {{DsNativeColumns}}{{rootProof}}
             FROM dbo.contracts c{{root}}
             WHERE c.object_id=@owner AND c.kind=N'main'
               AND CONVERT(varbinary(32),c.kind)=0x6D00610069006E00 AND DATALENGTH(c.kind)=8
               AND c.agreement_id IS NOT NULL AND c.company_id IS NOT NULL
               AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL
               {{(parent.HasValue ? "AND c.id=@parent" : "")}}
-              {{(requireUnlocked ? "AND c.locked=0" : "")}}
+              {{(allowRetainedMain ? "AND c.locked IN (0,1)" : requireUnlocked ? "AND c.locked=0" : "")}}
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
                     WHERE base_contract_id=c.id AND (@added IS NULL OR id<>@added)
                     {{(retained.Length == 0 ? "" : "AND id NOT IN (" + inRetained + ")")}})
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
                     WHERE stage_of=c.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.acts WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{hold}})
-                    WHERE contract_id=c.id)
+              {{(allowRetainedMain ? "" : "AND NOT " + mainActs)}}
             ORDER BY c.id;
             """);
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = objectId;
@@ -191,18 +194,21 @@ internal sealed partial class SqlExcelCreateCommand
     internal static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
         long objectId, long? parent, long? generated, CancellationToken token,
         bool lockExactParent, bool requireUnlocked, IReadOnlyList<long>? retainedDops,
-        Guid? retainedSignatureEpoch, out bool hasLockedRetained)
+        Guid? retainedSignatureEpoch, out bool hasLockedRetained, bool allowRetainedMain = false)
     {
+        if(allowRetainedMain && !retainedSignatureEpoch.HasValue)
+            throw new SqlWriteDependencyException("Нет подтверждённого поколения сохраняемого MAIN.");
         hasLockedRetained = false;
         var retained = retainedDops?.ToArray() ?? [];
         using var cmd = BindDsBaseRead(objectId, parent, generated, lockExactParent, requireUnlocked, retained,
-            allowLockedRetained: retainedSignatureEpoch.HasValue && retained.Length != 0);
+            allowLockedRetained: retainedSignatureEpoch.HasValue && retained.Length != 0, allowRetainedMain: allowRetainedMain);
         cmd.Connection = conn;
         cmd.Transaction = tx;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new Dictionary<long, string>();
         var signatures = new List<(long Id, long Agreement, long Company)>();
+        (long Id,long Agreement,long Company,bool Locked)? protectedMain=null;
         bool ReadRows(int limit)
         {
             var count = 0;
@@ -210,7 +216,11 @@ internal sealed partial class SqlExcelCreateCommand
             {
                 token.ThrowIfCancellationRequested();
                 if (count++ == limit) return false; // never expose a partial list
-                var values = new object[reader.FieldCount];
+                var id = SqlInteger.ReadInt64(reader, 0);
+                var rootProof=allowRetainedMain && id==parent;
+                if(reader.FieldCount!=(rootProof?16:15))
+                    throw new SqlWriteDependencyException("Не подтверждён точный состав реквизитов основания.");
+                var values = new object[reader.FieldCount-(rootProof?1:0)];
                 for (var i = 0; i < values.Length; i++)
                 {
                     if (reader.GetFieldType(i) == typeof(string) && !reader.IsDBNull(i) &&
@@ -218,8 +228,9 @@ internal sealed partial class SqlExcelCreateCommand
                         throw new SqlWriteDependencyException("Реквизиты основания превышают проверенный предел импорта Excel.");
                     values[i] = reader.GetValue(i);
                 }
-                var id = SqlInteger.ReadInt64(reader, 0);
                 rows.Add(id, LegalNativeDigest(values));
+                if(rootProof && (SqlFlag.Read(reader,8) || SqlFlag.Read(reader,values.Length)))
+                    protectedMain=(id,SqlInteger.ReadInt64(reader,2),SqlInteger.ReadInt64(reader,3),SqlFlag.Read(reader,8));
                 if (retainedSignatureEpoch.HasValue && id != parent && SqlFlag.Read(reader, 8))
                     signatures.Add((id, SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3)));
             }
@@ -237,7 +248,13 @@ internal sealed partial class SqlExcelCreateCommand
                 signed.Id, objectId, signed.Agreement, signed.Company, parent!.Value, retainedSignatureEpoch!.Value, token);
             rows[signed.Id] = SqlActSignatureCommand.Digest(new { Header = rows[signed.Id], Signature = signature });
         }
-        hasLockedRetained = signatures.Count != 0;
+        if(protectedMain is { } main)
+        {
+            var content=SqlServerWorkspace.SqlContractLockCommand.ReadRetainedMainContent(conn,tx,main.Id,objectId,
+                main.Agreement,main.Company,retainedSignatureEpoch!.Value,main.Locked,token);
+            rows[main.Id]=SqlActSignatureCommand.Digest(new {Header=rows[main.Id],Content=content});
+        }
+        hasLockedRetained = signatures.Count != 0 || protectedMain?.Locked==true;
         return rows;
     }
 

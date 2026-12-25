@@ -231,8 +231,104 @@ public sealed class SqlCatalogLeafMergeTests
             Target().Key,operation,session));
     }
 
+    private static object?[] Price(long id,long? contract=7L,string? date="date ",long bits=11L,long? purchase=null)=>
+        [id,contract,BitConverter.GetBytes(bits),purchase is long raw?BitConverter.GetBytes(raw):null,date,
+            new DateTime(2026,1,1).AddTicks(1234567)];
+    private static object?[] Position(SqlCatalogLeafMergeCommand.NativeLeaf leaf)=>
+        [leaf.Id,leaf.Row.System,null,BitConverter.GetBytes((double)leaf.Row.Quantity.Value!),
+            BitConverter.GetBytes((double)leaf.Row.Price.Value!),null,BitConverter.GetBytes((double)leaf.Work.Value!),
+            new byte[32],leaf.Row.Unit.Value];
+    private static SqlCatalogRenameCommand.NativeCard Card(SqlCatalogRenameCommand.Row item,
+        IReadOnlyList<object?[]> positions,IReadOnlyList<object?[]> history)=>
+        new(item with { Uses=positions.Count,Links=SqlCatalogRenameCommand.DigestLinks(positions,history) },positions,history);
+
+    [Theory]
+    [InlineData(1,0,1)]
+    [InlineData(0,1,2)]
+    [InlineData(1,1,2)]
+    [InlineData(4097,5903,52)]
+    [InlineData(10000,0,1)]
+    [InlineData(0,10000,1)]
+    public void OrdinaryLeavesAndBothNativeHistoryRangesHaveOneExactReceiptAndUnchangedScopeBudget(
+        int sourceCount,int targetCount,int leafCount)
+    {
+        var first=Leaf();
+        var leaves=Enumerable.Range(1,leafCount).Select(i=>first with { Row=first.Row with { Id=40+i,System=100+i } }).ToArray();
+        var positions=leaves.Select(Position).ToArray();
+        var source=Enumerable.Range(targetCount+1,sourceCount).Select(i=>Price(i,contract:null)).ToArray();
+        var target=Enumerable.Range(1,targetCount).Select(i=>Price(i,purchase:0L)).ToArray();
+        var a=Card(Source().Item,positions,source);
+        var b=Card(Target(),[],target);
+        var basis=Source() with { Item=a.Item,LeafHistoryMergeReady=true };
+        var review=SqlCatalogLeafMergeCommand.ReviewHistory(a,b)!;
+        var command=new SqlCatalogLeafMergeCommand(basis,new(b.Item,leaves,floor,review),b.Item.Key,operation,session);
+        Assert.Equal(SqlCatalogLeafMergeCommand.FixtureKind,command.Kind);
+        Assert.Equal(nonce,SqlWriteExecutor.Prepare(command.Intent,command).FixtureNonce);
+        Assert.Equal(9+19*leafCount,command.PrepareScope(command.Intent).Requests.Count);
+        Assert.Equal(leafCount+1+(sourceCount>0?1:0),command.Intent.Changes.Count);
+        Assert.Equal(leaves.Select(x=>x.Id),command.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id));
+        Assert.Equal(SqlWriteValue.From(review.DigestSource(a.Item)),command.Intent.Changes.Single(c=>c.Target.Field=="merge_leaf").Expected);
+        Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.CatalogItem,b.Item.Id,"merge_destination"),
+            SqlWriteValue.From(review.DigestTarget(b.Item))),command.Intent.Expectations);
+        if(sourceCount>0)
+            Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.CatalogItem,b.Item.Id,"merged_history") &&
+                c.Expected.Equals(SqlWriteValue.From(review.TargetDigest)) && c.Desired.Equals(SqlWriteValue.From(review.MergedDigest)));
+        else Assert.DoesNotContain(command.Intent.Changes,c=>c.Target.Field=="merged_history");
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var decoded=SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(receipt),command.Intent);
+        Assert.Equal(receipt.Changes,decoded.Changes);
+        Assert.True(command.MatchesBefore(a.Item,b.Item,leaves,review));
+        Assert.False(command.MatchesBefore(a.Item,b.Item,leaves)); // missing exact native history
+        var merged=target.Concat(source).ToArray();
+        var redirected=leaves.Select(leaf=>leaf.Redirected(b.Item.Id)).ToArray();
+        var expected=Card(b.Item,positions,merged);
+        Assert.Equal(expected.Item,command.ExpectedTarget);
+        Assert.True(command.MatchesAfter(expected.Item,redirected,merged));
+        Assert.False(command.MatchesAfter(expected.Item,redirected)); // receipt alone proves no postimage
+        Assert.False(command.MatchesAfter(expected.Item,redirected,merged.Skip(1).ToArray()));
+        Assert.False(command.MatchesAfter(expected.Item,redirected.Skip(1).ToArray(),merged));
+        // Change just the last native history row, without a display digest/owner change.
+        var changed=merged.ToArray();
+        changed[^1]=Price(sourceCount+targetCount,bits:12L);
+        Assert.False(command.MatchesAfter(expected.Item,redirected,changed));
+        if(sourceCount>SqlCatalogFillWorkRanges.MaxHistoryTotal)
+            Assert.False(command.MatchesAfter(expected.Item,redirected,target.Concat(source.Take(2048)).ToArray()));
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogLeafMergeCommand(basis with { LeafHistoryMergeReady=false },
+            new(b.Item,leaves,floor,review),b.Item.Key,operation,session));
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogLeafMergeCommand(basis,
+            new(b.Item with { Uses=1 },leaves,floor,review),b.Item.Key,operation,session));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogLeafMergeCommand.ReviewHistory(a,Card(b.Item,[positions[0]],target)));
+    }
+
     [Fact]
-    public void ExactOwnerProofAndGuardRunBeforeCasAndAfterReceiptWithNoHistoryRedirect()
+    public void ReviewedCompositeRejectsChangedSourceOrTargetHistoryExactBitsAndPositionWitness()
+    {
+        var leaf=Leaf();
+        var a=Card(Source().Item,[Position(leaf)],[Price(31,contract:null)]);
+        var b=Card(Target(),[],[Price(22,purchase:0L)]);
+        var history=SqlCatalogLeafMergeCommand.ReviewHistory(a,b)!;
+        var command=new SqlCatalogLeafMergeCommand(Source() with { Item=a.Item,LeafHistoryMergeReady=true },
+            new(b.Item,[leaf],floor,history),b.Item.Key,operation,session);
+        foreach(var changed in new object?[][]{Price(31,contract:1L),Price(31,contract:null,date:"date"),
+            Price(31,contract:null,bits:12L),Price(31,contract:null,purchase:0L),Price(32,contract:null)})
+            Assert.False(command.MatchesBefore(a.Item,b.Item,[leaf],SqlCatalogLeafMergeCommand.ReviewHistory(
+                a with { History=[changed] },b)));
+        var ticks=b.History[0].ToArray();
+        ticks[5]=((DateTime)ticks[5]!).AddTicks(1);
+        Assert.False(command.MatchesBefore(a.Item,b.Item,[leaf],SqlCatalogLeafMergeCommand.ReviewHistory(a,b with { History=[ticks] })));
+        Assert.False(command.MatchesBefore(a.Item,b.Item,[leaf with { Work=SqlWriteValue.From(0d) }],history));
+        // Matching card display does not replace the exact joint native digest.
+        var changedPosition=a.Positions[0].ToArray();
+        changedPosition[3]=BitConverter.GetBytes(2.67543248d);
+        Assert.False(command.MatchesBefore(a.Item,b.Item,[leaf],SqlCatalogLeafMergeCommand.ReviewHistory(
+            a with { Positions=[changedPosition] },b)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogLeafMergeCommand.ReviewHistory(a,b with { History=a.History }));
+        var tooMany=Enumerable.Range(1,10000).Select(i=>Price(100L+i)).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogLeafMergeCommand.ReviewHistory(a,b with { History=tooMany }));
+    }
+
+    [Fact]
+    public void ExactOwnerAndBothCatalogRangesAreProvedBeforeDmlAndAfterOneReceipt()
     {
         var sql=SqlCatalogLeafMergeCommand.LeafSql("ix]leaf",true);
         Assert.Contains($"SELECT TOP({SqlCatalogLeafMergeCommand.MaxLeaves+1})",sql);
@@ -252,15 +348,27 @@ public sealed class SqlCatalogLeafMergeTests
         Assert.Contains("RequireNoActs(conn,tx,byOwner.Select(group=>group.Key).ToArray(),pin,token)",source);
         Assert.Contains("SqlCatalogFillWorkRanges.BindKeys(check,owners)",source);
         Assert.Contains("RequireIndependentCatalogLeaves(conn,tx,owner,group.Select(row=>row.Row.Id).ToArray(),token)",source);
-        Assert.Contains("RequireNoHistory(conn,tx,a.Id,b.Id,ranges[2],true",source);
+        Assert.Contains("SqlCatalogRenameCommand.MaxHistoryRows-a.History.Count",source);
+        Assert.Contains("if(b.Item.Uses!=0) throw Changed()",source);
+        Assert.Contains("RequireSourceRemoved(conn,tx,a.Id,ranges,pin)",source);
+        Assert.Contains("source.LeafHistoryMergeReady",source);
+        Assert.Contains("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlCatalogUnusedMergeCommand.HistoryKind)",source);
+        Assert.Contains("kind=@kind AND DATALENGTH(kind)=DATALENGTH(@kind)",SqlCatalogLeafMergeCommand.HistoryAdmissionSql);
+        Assert.Contains("WITH(HOLDLOCK)",SqlCatalogLeafMergeCommand.HistoryAdmissionSql);
         var apply=source.Split("internal SqlWriteReceipt ApplyAndRecord(")[1].Split("internal Task<")[0];
-        var before=apply.IndexOf("MatchesBefore(source,target,leaves)",StringComparison.Ordinal);
+        var admission=apply.IndexOf("if(history) RequireHistoryAdmission(conn,tx)",StringComparison.Ordinal);
+        var ranges=apply.IndexOf("Ranges(conn,tx,default,history)",StringComparison.Ordinal);
+        var before=apply.IndexOf("MatchesBefore(pair.Source.Item,pair.Target.Item,leaves,ReviewHistory(pair.Source,pair.Target))",StringComparison.Ordinal);
         var redirect=apply.IndexOf("RedirectCatalogPositions(conn,tx,a.Id,b.Id,a.Uses,leaves.Select(leaf=>leaf.Id).ToArray(),ranges[1])",StringComparison.Ordinal);
+        var historyRedirect=apply.IndexOf("RedirectCatalogHistory(conn,tx,a.Id,b.Id,pair.Source.History.Select(SqlCatalogUnusedMergeCommand.HistoryId).ToArray(),ranges[2])",StringComparison.Ordinal);
         var merge=apply.IndexOf("MergeRoot(conn,tx,a.Id,a.Name,b.Name)",StringComparison.Ordinal);
         var journal=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
-        var after=apply.IndexOf("MatchesAfter(SqlCatalogRenameCommand.Read(",StringComparison.Ordinal);
-        Assert.True(before>=0 && before<redirect && redirect<merge && merge<journal && journal<after);
-        Assert.DoesNotContain("RedirectCatalogHistory",source);
+        var after=apply.IndexOf("ReadAndMatchAfter(conn,tx,ranges,true,default)",StringComparison.Ordinal);
+        Assert.True(admission>=0 && admission<ranges && ranges<before && before<redirect && redirect<historyRedirect &&
+            historyRedirect<merge && merge<journal && journal<after);
+        Assert.Equal(1,apply.Split("SqlWriteReceiptStore.Record").Length-1);
+        Assert.DoesNotContain(".Commit(",source);
+        Assert.Contains("return (ReadAndMatchAfter(conn,tx,ranges,false,ct),cursor);",source);
         Assert.DoesNotContain("CreateInverse",source);
         var old=File.ReadAllText(Path.Combine(db,"SqlServerCatalog.cs"));
         Assert.Contains("UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id",old);
@@ -276,6 +384,7 @@ public sealed class SqlCatalogLeafMergeTests
         Assert.Contains("group.Select(leaf=>",ui);
         Assert.Contains("WorkspaceDeletionDialog.Confirm(this,\"Объединение карточек справочника\",message)",ui);
         Assert.Contains("КП: {owners.Length}, позиций: {review.Leaves.Count}",ui);
+        Assert.Contains("История цен: {history.SourceCount} записей в исходной, {history.TargetCount} в целевой карточке",ui);
         var dialog=File.ReadAllText(Path.Combine(app,"WorkspaceDeletionDialog.cs"));
         Assert.Contains("VerticalScrollBarVisibility = ScrollBarVisibility.Auto",dialog);
         Assert.Contains("IsCancel = true, IsDefault = true",dialog);

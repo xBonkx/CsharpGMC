@@ -138,7 +138,11 @@ public partial class ActsEditorView
             EditorRoot.IsEnabled=false;
             restorePayable?.Invoke();
             if(_rows is { } rows)
-                foreach(var row in rows) row.WithdrawQuantityPreview();
+                foreach(var row in rows)
+                {
+                    row.WithdrawQuantityPreview();
+                    RefreshActSameGroupQuantity(row);
+                }
             if(burst is not null)
                 foreach(var (row,amount) in burst.SectionBefore) row.Amount=amount;
             FillTiles();

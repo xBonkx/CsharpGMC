@@ -27,7 +27,7 @@ public static partial class SqlServerCostSummary
         "WHERE sy.contract_id=@id AND p.parent_id IS NULL " +
         "AND ISNULL(p.out_of_kp,0)=0";
     private const string SummaryPositionsSelectSql = SummaryPositionColumns + SummaryPositionFromSql;
-    private const string FinancialPositionsSelectSql = SummaryPositionColumns + ", pr.id" + SummaryPositionFromSql;
+    private const string FinancialPositionsSelectSql = SummaryPositionColumns + ", pr.id, pr.supplier_id" + SummaryPositionFromSql;
     // Extra columns only in the owned supplier read. The existing joins,
     // command count, result sets, ordering and public/legacy shape stay intact.
     private const string SupplierEvidenceColumns =
@@ -368,7 +368,7 @@ public static partial class SqlServerCostSummary
         return true;
     }
 
-    private static CostSummaryRow MapSummaryPosition(SqlDataReader r, PlainProbeExclusions? plainProbe = null, bool saleOperands = false)
+    internal static CostSummaryRow MapSummaryPosition(IDataRecord r, PlainProbeExclusions? plainProbe = null, bool saleOperands = false, int supplierIdOrdinal = -1)
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
         object? Raw(int i) => r.IsDBNull(i) ? null : r.GetValue(i);
@@ -378,7 +378,8 @@ public static partial class SqlServerCostSummary
         var rawWorkCost = Raw(7); var workSell = Raw(8); var rawFact=Raw(11);
         var row=MapNativeSummaryPosition(id,Convert.ToInt64(r.GetValue(1),CultureInfo.InvariantCulture),name,Text(3),
             qty,sale,rawPlan,rawWorkCost,workSell,rawFact,Text(12),Text(14),Text(15),r.FieldCount>16,
-            r.FieldCount>16 && !r.IsDBNull(16) ? SqlInteger.ReadInt64(r,16) : null);
+            r.FieldCount>16 && !r.IsDBNull(16) ? SqlInteger.ReadInt64(r,16) : null,
+            supplierIdOrdinal>=0,supplierIdOrdinal>=0 && !r.IsDBNull(supplierIdOrdinal) ? SqlInteger.ReadInt64(r,supplierIdOrdinal) : null);
         if (plainProbe is not null)
         {
             if(r.FieldCount <= 16 || r.IsDBNull(16))
@@ -395,7 +396,7 @@ public static partial class SqlServerCostSummary
     // identical native values here. FinalizeRow remains the single amount rule.
     internal static CostSummaryRow MapNativeSummaryPosition(long id,long system,string name,string unit,
         object? qty,object? sale,object? rawPlan,object? rawWorkCost,object? workSell,object? rawFact,
-        string supplier,string color,string note,bool procurementKnown,long? procurement)
+        string supplier,string color,string note,bool procurementKnown,long? procurement,bool supplierKnown=false,long? supplierId=null)
     {
         static decimal? Dec(object? raw) => raw is null or DBNull ? null : Money.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture));
         var plan=Dec(rawPlan); var fact=Dec(rawFact);
@@ -407,7 +408,8 @@ public static partial class SqlServerCostSummary
         {
             MarkupCostOverride=markupCost==workCost ? null : markupCost,
             ProcurementIdentityKnown=procurementKnown,NativeProcurementId=procurement
-        }.CaptureNativeSaleInputs(qty,sale).CaptureNativeCostInputs(rawPlan,rawWorkCost,workSell,rawFact);
+        }.CaptureNativeSaleInputs(qty,sale).CaptureNativeCostInputs(rawPlan,rawWorkCost,workSell,rawFact,
+            supplierKnown || procurementKnown && procurement is null,supplierId);
     }
 
     // Reader-private totals: no row clone per component and no entry for roots without
@@ -548,7 +550,12 @@ public static partial class SqlServerCostSummary
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                var row = MapSummaryPosition(r, plainProbe, saleOperands);
+                // Full financial and already admitted supplier-opening shapes carry
+                // pr.supplier_id at the same ordinal. Legacy and procurement-only
+                // openings deliberately do not invent an unavailable identity.
+                var supplierOrdinal = supplierWitnesses is not null || !openingSummary &&
+                    (financialProcurements is not null || includeProcurementIdentity) ? 17 : -1;
+                var row = MapSummaryPosition(r, plainProbe, saleOperands, supplierOrdinal);
                 PlainProbeExclusions.ObserveCandidate(row, plainProbe);
                 if (financialProcurements is not null && !r.IsDBNull(16))
                 {

@@ -65,6 +65,10 @@ public sealed class KsPendingFinancialTotalsTests
         var command=SqlActQuantityCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),new(basis,[row],[]),
             Guid.NewGuid(),Guid.NewGuid(),new Dictionary<long,decimal>{[61]=requested});
         var write=SqlWriteExecutor.Prepare(command.Intent,command);
+        var originals=new Dictionary<long,SqlActQuantityCommand.Original>{[61]=new(basis,[row],[])};
+        Assert.Equal(requested==0?(0d,0d):((double)requested,historical),KsQuantityPreview.PreparedOrdinaryCells(write,originals)[61]);
+        Assert.Empty(KsQuantityPreview.PreparedOrdinaryCells(write,new Dictionary<long,SqlActQuantityCommand.Original>{[61]=new(basis,[row with {Quantity=SqlWriteValue.From(2d)}],[])}));
+        Assert.Empty(KsQuantityPreview.PreparedOrdinaryCells(write,new Dictionary<long,SqlActQuantityCommand.Original>{[61]=new(Header(),[row],[])}));
         decimal All(decimal quantity)=>KsFinancialPolicy.Materials([(2m,2.50m),(quantity,1.0049999m)],false,round);
         var act=Act(All(1),round);
         var expected=KsFinancialPolicy.Calculate(All(requested),0,0,0,20,true);

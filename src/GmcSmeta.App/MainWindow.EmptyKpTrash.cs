@@ -70,7 +70,7 @@ public partial class MainWindow
 
     private bool EmptyDopParentSettled(DocRow doc) =>
         _docs.Any(d => d.Id == doc.BaseContractId && d.ObjectId == doc.ObjectId &&
-            d is { Kind: "main", Locked: false, IsStage: false, StageRest: false, BaseContractId: null } &&
+            SqlEmptyDopCreateCommand.SupportsRetainedParent(d) &&
             d.LegalIdentity?.AgreementId == doc.LegalIdentity?.AgreementId && CanStartDocumentMutation(d));
 
     // A prepared original belongs to a single menu, never to the shell session.

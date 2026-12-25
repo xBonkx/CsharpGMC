@@ -192,8 +192,8 @@ public sealed class SqlCatalogHistoryMergeTests
         Assert.DoesNotContain("SqlWriteReceiptStore.Record",redirectCore);
         var rename=File.ReadAllText(Path.Combine(db,"SqlCatalogRenameCommand.cs"));
         Assert.Contains("SELECT TOP(257) id,system_id,parent_id",rename);
-        Assert.Contains("SELECT TOP({MaxHistoryRows+1}) {HistoryColumns}",rename);
-        Assert.Contains("var prices=Rows(r,ct,MaxHistoryRows)",rename);
+        Assert.Contains("SELECT TOP({historyBudget+1}) {HistoryColumns}",rename);
+        Assert.Contains("var prices=Rows(r,ct,historyBudget)",rename);
         var source=File.ReadAllText(Path.Combine(db,"SqlCatalogUnusedMergeCommand.cs"));
         Assert.Contains("Rows(r,token,SqlCatalogRenameCommand.MaxHistoryRows-ah.Count)",source);
         var apply=source.Split("internal SqlWriteReceipt ApplyAndRecord(")[1].Split("internal Task<")[0];

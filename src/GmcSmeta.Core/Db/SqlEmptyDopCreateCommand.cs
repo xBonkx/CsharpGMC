@@ -26,8 +26,10 @@ internal sealed class SqlEmptyDopCreateCommand : ISqlWriteAdapter
     private long AgreementId => original.Card.Target.Id;
     private double Vat => (double)original.Card.Company.VatRate;
 
-    internal static bool SupportsParent(DocRow doc) =>
-        doc is { Id: >0, ObjectId: >0, Kind:"main", Locked:false, StageOf:null, StageNo:0, StageRest:false,
+    internal static bool SupportsParent(DocRow doc) => !doc.Locked && SupportsRetainedParent(doc);
+
+    internal static bool SupportsRetainedParent(DocRow doc) =>
+        doc is { Id: >0, ObjectId: >0, Kind:"main", StageOf:null, StageNo:0, StageRest:false,
             BaseContractId:null, CompanyId:>0, LegalIdentity:{ ActiveCard:true, AgreementId:>0 } } &&
         doc.CompanyId == doc.LegalIdentity.CompanyId;
 

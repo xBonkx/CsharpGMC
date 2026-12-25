@@ -44,7 +44,7 @@ public sealed class PairedEmptyDopTrashWriteTests
         var db = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db");
         var write = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
         Assert.Contains("allowTaggedFolder: true", write);
-        Assert.Contains("!SqlEmptyDopCreateCommand.SupportsParent(main)", write);
+        Assert.Contains("SqlEmptyDopCreateCommand.SupportsRetainedParent(main) : SqlEmptyDopCreateCommand.SupportsParent(main)", write);
         Assert.Contains("EmptyDopFolderNativeDigest(folder, expectedChildId)", write);
         var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
         Assert.Contains("SqlEmptyDopTrashCommand.RequireSourceReceipt", restore);
@@ -109,9 +109,9 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("forWrite, expectedChildId, token", write);
         Assert.Contains("retainedDops: retained", write);
         Assert.Contains("EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native)", write);
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token) != original.Family", write);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true) != original.Family", write);
         var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token) != original.Family", restore);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true) != original.Family", restore);
     }
 
     [Fact]
@@ -127,10 +127,10 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("membershipOnly: true", write);
         Assert.Contains("storage.Ledger, storage.Order, storage.Initial, storage.Opening, storage.OptionalDeductions", write);
         Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token) != original.Family", write);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true) != original.Family", write);
         var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
         Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", restore);
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token) != original.Family", restore);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true) != original.Family", restore);
     }
 
     [Fact]
@@ -168,7 +168,7 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("if (acts == 0 && lines == 0 && !hasLockedRetained)", write);
         Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
         var sign = File.ReadAllText(Path.Combine(db, "SqlServerWorkspace.ContractLockCommand.cs"));
-        Assert.Contains("RetainedDopSignatureDigest(Read(conn, tx, id, epoch, token, includeContent: true,", sign);
+        Assert.Contains("RetainedDopSignatureDigest(ReadRetainedLegalContent(conn, tx, id,", sign);
         Assert.Contains("retainReadLocks: true", sign);
         Assert.Contains("WITH(HOLDLOCK,FORCESEEK)", sign);
     }
@@ -198,6 +198,61 @@ public sealed class PairedEmptyDopTrashWriteTests
             native with { ContractId = 20 }, native with { Content = "" }
         })
             Assert.Throws<SqlWriteDependencyException>(() => Witness(rejected));
+    }
+
+    [Fact]
+    public void ReversibleEmptyDopCanPinMainActsAndSignatureWithoutOpeningCreateOrForget()
+    {
+        using var regular=SqlExcelCreateCommand.BindDsBaseRead(7,11,15,true,true,[19]);
+        using var paired=SqlExcelCreateCommand.BindDsBaseRead(7,11,15,true,true,[19],allowLockedRetained:true,allowRetainedMain:true);
+        Assert.DoesNotContain("retained_main_acts",regular.CommandText);
+        var root=paired.CommandText[..paired.CommandText.IndexOf("JOIN dbo.contracts p ON p.id=c.base_contract_id",StringComparison.Ordinal)];
+        Assert.Contains("retained_main_acts",root);
+        Assert.Contains("c.locked IN (0,1)",root);
+        Assert.Contains("IX_s1_subject_acts(contract_id)",root);
+        Assert.DoesNotContain("AND NOT EXISTS(SELECT 1 FROM dbo.acts",root);
+        Assert.Contains("WHERE stage_of=c.id",root);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelCreateCommand.BindDsBaseRead(7,null,15,true,true,[],allowRetainedMain:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelCreateCommand.BindDsBaseRead(7,11,15,true,false,[],allowRetainedMain:true));
+        var graph=SqlSectionOrderOriginal.RetainedMainIdentitySql;
+        Assert.Contains("c.kind=N'main' AND c.locked IN (0,1) AND c.stage_of IS NULL",graph);
+        Assert.Contains("DATALENGTH(r.annex_number) BETWEEN 2 AND 400",graph);
+        Assert.DoesNotContain("OR a.signed<>0",graph);
+        Assert.Contains("a.contract_id<>d.id",graph);
+        Assert.Contains("parentSy.contract_id<>c.id",graph);
+        var db=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db");
+        var write=File.ReadAllText(Path.Combine(db,"SqlServerTrash.EmptyDopWrite.cs"));
+        Assert.Contains("allowRetainedMain: true",write);
+        Assert.Contains("retained.Length == 0 && !allowRetainedMain",write);
+        var restore=File.ReadAllText(Path.Combine(db,"SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("allowRetainedMain: !forForget",restore);
+        Assert.Contains("allowRetainedMain: false",restore);
+        Assert.Contains("allowRetainedMain: true",restore);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RetainedMainContentNeverChangesTheExactOwnerOrSignedFields(bool locked)
+    {
+        var owner=new SqlServerWorkspace.SqlContractLockCommand.Owner(7,"main",42,null,null,8,"",null);
+        var native=new SqlServerWorkspace.SqlContractLockCommand.Original(Guid.NewGuid(),11,owner,locked,
+            locked?"Автор":null,locked?new DateTime(2026,12,24).AddTicks(123):null,new string('A',64));
+        string Proof(SqlServerWorkspace.SqlContractLockCommand.Original original)=>
+            SqlServerWorkspace.SqlContractLockCommand.RetainedMainContentDigest(original,11,7,42,8,locked);
+        Assert.NotEqual(Proof(native),Proof(native with {Content=new string('B',64)}));
+        Assert.NotEqual(Proof(native),Proof(native with {Identity=owner with {Form="r4"}}));
+        if(locked)
+        {
+            Assert.NotEqual(Proof(native),Proof(native with {LockedAt=native.LockedAt!.Value.AddTicks(1)}));
+            Assert.Throws<SqlWriteDependencyException>(()=>Proof(native with {LockedBy=null}));
+            Assert.Throws<SqlWriteDependencyException>(()=>Proof(native with {LockedAt=null}));
+        }
+        foreach(var changed in new[]{native with {Locked=!locked},native with {ContractId=12},
+            native with {Identity=owner with {ObjectId=9}},native with {Identity=owner with {AgreementId=43}},
+            native with {Identity=owner with {CompanyId=9}},native with {Identity=owner with {BaseId=19}},
+            native with {Identity=owner with {StageOf=19}},native with {Identity=owner with {Kind="dop"}}})
+            Assert.Throws<SqlWriteDependencyException>(()=>Proof(changed));
     }
 
     [Fact]

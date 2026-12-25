@@ -63,9 +63,35 @@ public sealed class SqlStageDeleteTerminalTests
             (expected with{AuditId=42}).Encode(command.Intent,nonce)));
         var foreign=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,stage,Guid.NewGuid(),session);
         Assert.Throws<InvalidDataException>(()=>foreign.RequireRestoredIdentity(payload));
+        var company=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
+            stage with { Snapshot=snapshot with { CompanyId=9 } },op,session);
+        Assert.Throws<InvalidDataException>(()=>company.RequireRestoredIdentity(payload));
+        var companyPayload=expected.Encode(company.Intent,nonce);
+        Assert.Equal(expected,company.RequireRestoredIdentity(companyPayload));
+        var otherCompany=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
+            stage with { Snapshot=snapshot with { CompanyId=10 } },op,session);
+        Assert.Throws<InvalidDataException>(()=>otherCompany.RequireRestoredIdentity(companyPayload));
         var adapter=File.ReadAllText(Path.Combine(Path.GetDirectoryName(Source())!,"SqlStageRestoreCommand.cs"));
         Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn,tx,Intent,RestoreIdentity.PayloadBytes,token)",adapter);
         Assert.Contains("l.id=@audit AND c.id=@restored",adapter);
+        // Terminal and late readback use the same exact locator. Even a
+        // coordinated change of both companies or reshaping of the parent
+        // must not turn the old native receipt into a different owner.
+        var locator=adapter[adapter.IndexOf("private long ReadRestoredId(",StringComparison.Ordinal)..
+            adapter.IndexOf("internal Task<long> ReadConfirmedRestoredIdAsync(",StringComparison.Ordinal)];
+        Assert.Contains("c.stage_of=@full AND c.object_id=@object",locator);
+        Assert.Contains("c.stage_no=@number AND c.kind=N'kp' AND c.stage_rest=0 AND c.locked=0",locator);
+        Assert.Contains("c.base_contract_id IS NULL AND c.stage_sum IS NULL",locator);
+        Assert.Contains("f.kind=N'kp' AND f.stage_of IS NULL AND f.stage_rest=0",locator);
+        Assert.Contains("f.base_contract_id IS NULL AND f.locked=0",locator);
+        Assert.Contains("c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL)",locator);
+        Assert.Contains("f.company_id=c.company_id OR (f.company_id IS NULL AND c.company_id IS NULL)",locator);
+        Assert.Contains("CompanyId = stage.GetProperty(\"company_id\")",adapter);
+        Assert.Contains("cmd.Parameters.Add(\"@company\",SqlDbType.BigInt).Value=(object?)s.CompanyId??DBNull.Value;",locator);
+        Assert.Contains("ml.document_id IN (f.id,c.id)",locator);
+        Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id)",locator);
+        Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id)",locator);
+        Assert.Contains("return ReadRestoredId(conn, tx, ct,receipt.GeneratedIdentity);",adapter);
         Assert.Contains("DATALENGTH(l.details)=DATALENGTH(@details)",adapter);
         Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)",adapter);
         Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@old)",adapter);

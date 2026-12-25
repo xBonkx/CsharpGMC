@@ -38,6 +38,8 @@ public partial class ActsEditorView
         ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor,PayableRemoval? Removal=null)
     {
         internal ActInputOwner? DisplayOwner {get;init;}
+        internal Task<ContractCellSaveQueue.Receipt>? PreviewReceipt {get;set;}
+        internal IReadOnlyDictionary<long,(double Qty,double Price)>? PreviewRows {get;set;}
     }
     private sealed record ScopedConfirmedAct(ScopedPending Pending,SqlWriteReceipt Receipt,
         long CreatedActId,long CreatedPositionId)
@@ -932,23 +934,29 @@ public partial class ActsEditorView
         };
     }
 
-    private string? PreparedLineAmount(ScopedPending? pending,KsRowVm row)
+    private (decimal Qty,decimal Amount)? PreparedLinePreview(ScopedPending? pending,KsRowVm row)
     {
-        if(pending?.Command is not { Adapter:SqlActQuantityCommand } prepared || row.OutOfKp ||
-            _scopedInputs?.Quantities.TryGetValue(row.PositionId,out var original)!=true) return null;
-        var basis=original.Rows[0];
-        var index=SqlWriteReceipt.FindTarget(prepared.Intent,basis.Target);
-        if(index<0) return null;
-        var quantity=prepared.Intent.Changes[index].Desired;
-        if(quantity.Value is null) return "";
-        // Reuse the receipt's rate choice (historical line price or source for a new line).
-        // Inspect only this row's fields, never index the whole formula graph per visible row.
-        var desired=new Dictionary<SqlWriteTarget,SqlWriteValue> { [basis.Target]=quantity };
-        index=SqlWriteReceipt.FindTarget(prepared.Intent,basis.HistoricalPriceTarget);
-        if(index>=0) desired[basis.HistoricalPriceTarget]=prepared.Intent.Changes[index].Desired;
-        return quantity.Value is double qty && basis.ReceiptRates(desired).Price?.Value is double rate
-            ? PreviewLineAmount(qty,Money.FromDouble(rate)) : null;
+        if(pending?.DisplayOwner is not {} owner || !ActInputOwnerCurrent(owner) || row.OutOfKp || row.IsSection ||
+            pending.Command.Adapter is not SqlActQuantityCommand ||
+            !owner.Inputs.Quantities.TryGetValue(row.PositionId,out var own) || own.Rows is not [var basis] || basis.SystemId!=row.SystemId ||
+            (basis.Quantity.Value is double old ? Money.FromDouble(old)!=row.NowValue : basis.Quantity.Value is not null || row.NowValue!=0m))return null;
+        try
+        {
+            // Same actual prepared native rate and existing row rounding as the individual amount.
+            // Capture the command's native row map once, not once per realized/collapsed member.
+            pending.PreviewRows??=KsQuantityPreview.PreparedOrdinaryCells(pending.Command,owner.Inputs.Quantities);
+            if(!pending.PreviewRows.TryGetValue(row.PositionId,out var cell))return null;
+            var qty=Money.FromDouble(cell.Qty);
+            return (qty,LineAmount(qty,Money.FromDouble(cell.Price)));
+        }
+        catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or OverflowException or SqlWriteDependencyException)
+        { return null; } // invalid optional preview cannot change the actual FIFO outcome
     }
+
+    private bool OwnAcceptedQuantityPreview(ScopedPending? pending) => pending?.PreviewReceipt is {} completion &&
+        pending.DisplayOwner is {} owner && ActInputOwnerCurrent(owner,exactAttachment:false) &&
+        (!completion.IsCompleted || completion.IsCompletedSuccessfully && completion.Result.Saved &&
+            !completion.Result.RequiresScopedReconciliation(_scopedSession,pending.Command.Intent));
 
     private string? PreviewLineAmount(double qty,decimal price)
     {
@@ -960,13 +968,21 @@ public partial class ActsEditorView
     private async Task ShowScopedQuantityInputAsync(KsRowVm row,string input,Task completion,string? extraAmount=null)
     {
         var pending=_actCells?.Entries[^1].Pending ?? _scopedPending;
-        var preview=row.BeginQuantityPreview(input,extraAmount ?? PreparedLineAmount(pending,row));
+        var projected=PreparedLinePreview(pending,row);
+        var accepted=projected is {} actual && IsActSameGrouped(row) && OwnAcceptedQuantityPreview(pending)
+            ? ((decimal Now,decimal Left,decimal Amount)?)(actual.Qty,row.RestRaw-actual.Qty,actual.Amount) : null;
+        var preview=row.BeginQuantityPreview(input,extraAmount ?? (projected is {} money ? money.Qty==0m ? "" : Money.Format(money.Amount) : null),accepted);
+        RefreshActSameGroupQuantity(row);
         try { await completion; }
         finally
         {
-            // The exact receipt owns its readback, not a lingering proposal.
-            // An unknown outcome already withdrew all this owner's previews.
-            row.CompleteQuantityPreview(preview,PendingCellOutcome.Rejected);
+            // A direct own ACK may retain this token while its source is still
+            // awaiting readback. A later source or token and unknown COMMIT
+            // cannot be repainted; the existing authoritative Now setter clears it.
+            var confirmed=accepted is not null && pending?.PreviewReceipt is {IsCompletedSuccessfully:true} ack &&
+                ack.Result.Saved && OwnAcceptedQuantityPreview(pending);
+            row.CompleteQuantityPreview(preview,confirmed?PendingCellOutcome.Confirmed:PendingCellOutcome.Rejected);
+            RefreshActSameGroupQuantity(row);
         }
     }
 
@@ -1417,9 +1433,11 @@ public partial class ActsEditorView
         // Only realized ordinary lines need painting while this protected command owns the editor.
         var previews=previewQuantities && _scopedInputs is { } inputs
             ? (from row in GridViewportOffsets.RealizedRows(ActGrid).Select(c=>c.Item).OfType<KsRowVm>()
+                   .Concat(ActSameGroupPreviewRows()).Distinct()
                where !row.IsSection && !row.OutOfKp && inputs.Quantities.ContainsKey(row.PositionId)
                let value=PreparedQuantityText(command,inputs.Quantities[row.PositionId].Rows[0].Target,row.Now)
-               where value!=row.Now
+               let slot=SqlWriteReceipt.FindTarget(command.Intent,inputs.Quantities[row.PositionId].Rows[0].Target)
+               where value!=row.Now || IsActSameGrouped(row) && slot>=0 && !command.Intent.Changes[slot].Expected.Equals(command.Intent.Changes[slot].Desired)
                select (Row:row,Value:value)).ToArray() : [];
         var extras=new List<(KsRowVm Row,string Value,string? Amount)>();
         if(previewQuantities && Current is {Signed:false} act && _sheet is { } sheet &&
@@ -1647,6 +1665,7 @@ public partial class ActsEditorView
                         command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
                     reservation=_scopedOrder.Reserve();
                     completion=queue.EnqueueScoped(pending.Command,reservation);
+                    if(reservation.HasQueueAdmission)pending.PreviewReceipt=completion;
                     unknown=reservation.HasQueueAdmission;
                     // A synchronous refusal without a SQL result never crossed
                     // the transport, even if the FIFO already owns the ticket.

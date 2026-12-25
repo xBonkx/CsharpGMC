@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -289,6 +290,77 @@ public sealed class CostSummaryDeltaTests
         Assert.True(SqlServerCostSummary.CanPatchPlanningRow(zero,plan,SqlPositionFeedFields.FactCost));
         Assert.True(SqlServerCostSummary.CanPatchPlanningRow(zero,negative,SqlPositionFeedFields.FactCost));
         Assert.False(SqlServerCostSummary.CanPatchPlanningRow(zero,negative,SqlPositionFeedFields.PurchasePrice));
+    }
+
+
+    private static CostSummaryRow SupplierNativeRow(long id,long procurement,long? supplierId,string supplier,double? fact,int supplierOrdinal=17)
+    {
+        object?[] values=[id,2L,"QA","m",2d,10d,5d,3d,4d,false,null,fact,supplier,"sum","","",procurement];
+        if(supplierOrdinal==18) values=[..values,7d]; // existing client work_price ordinal 17
+        values=[..values,supplierId];
+        using var table=new DataTable();
+        for(var i=0;i<values.Length;i++) table.Columns.Add("c"+i,typeof(object));
+        table.Rows.Add(values.Select(v=>v??DBNull.Value).ToArray());
+        using var reader=table.CreateDataReader();Assert.True(reader.Read());
+        return SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapSummaryPosition(reader,supplierIdOrdinal:supplierOrdinal));
+    }
+
+    [Theory]
+    [InlineData(17)]
+    [InlineData(18)]
+    public void SameSupplierLabelCannotHideAnUnaddressedNativeSupplierIdentity(int ordinal)
+    {
+        var before=SupplierNativeRow(1,54,10,"A",6d,ordinal);
+        var changed=SupplierNativeRow(1,54,20,"A",6d,ordinal);
+        Assert.Equal(before,changed);
+        Assert.True(before.NativeCostValues!.Value.SupplierKnown);
+        Assert.Equal(10L,before.NativeCostValues.Value.SupplierId);
+        Assert.Equal(20L,changed.NativeCostValues!.Value.SupplierId);
+        Assert.False(before.SameNativeInputs(changed));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,changed,SqlPositionFeedFields.WorkCost));
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before,changed,SqlPositionFeedFields.Supplier));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,SupplierNativeRow(1,54,10,"renamed catalog",6d,ordinal),SqlPositionFeedFields.Supplier));
+        var unknown=NativeCostsRow(5d,3d,4d,6d);
+        Assert.False(unknown.NativeCostValues!.Value.SupplierKnown);
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,unknown,SqlPositionFeedFields.Supplier));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(unknown,unknown,SqlPositionFeedFields.Supplier));
+        var data=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([before,Row() with {Id=2}],default),[],[],0m);
+        var mask=new Dictionary<long,SqlPositionFeedFields>{{1,SqlPositionFeedFields.Supplier}};
+        var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[changed],out var missing));
+        Assert.Equal(0,missing); Assert.Same(changed,next.Rows[0]); Assert.Same(data.Rows[1],next.Rows[1]);
+        Assert.Null(SqlServerCostSummary.TryReuseEqualReadback(data,next));
+        var cleared=SupplierNativeRow(1,54,null,"",6d,ordinal);
+        Assert.True(cleared.NativeCostValues!.Value.SupplierKnown); Assert.Null(cleared.NativeCostValues.Value.SupplierId);
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before,cleared,SqlPositionFeedFields.Supplier));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,cleared,SqlPositionFeedFields.FactCost));
+    }
+
+    [Fact]
+    public void CompleteProcurementWindowReusesUntouchedRootsAndRegroupsNativeSupplierAndInvoiceChanges()
+    {
+        var a=SupplierNativeRow(1,54,10,"A",6d);
+        var b=SupplierNativeRow(2,55,10,"A",6d);
+        var c=SupplierNativeRow(3,56,20,"B",6d);
+        var moved=SupplierNativeRow(2,55,20,"B",0d);
+        var rows=SqlServerCostSummary.OwnFinancialRows([a,b,c],default);
+        var data=new CostSummaryData([],rows,[],[],0m);
+        var floor=new SqlWriteFeedCursor(Guid.NewGuid(),10,2,1);
+        SqlWriteFeedPage Page(params SqlWriteTarget[] targets)=>new(new(floor.ProtocolEpoch,11,floor.TrackingStartVersion,floor.JournalTableObjectId),
+            [new SqlWriteNotification(Guid.NewGuid(),Guid.NewGuid(),floor.ProtocolEpoch,new string('A',64),11,targets)]);
+        HashSet<long> roots=[1,2,3];var procurements=new Dictionary<long,long>{{54,1},{55,2},{56,3}};
+        Assert.True(SqlFinancialArticleSnapshot.TryPlanWindow(floor,Page(new(SqlWriteEntity.Procurement,55,"supplier_id"),
+            new(SqlWriteEntity.Procurement,55,"cost_price")),roots,out var mask,procurements:procurements));
+        Assert.Equal(SqlPositionFeedFields.Supplier|SqlPositionFeedFields.FactCost,mask[2]);
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(floor,Page(new SqlWriteTarget(SqlWriteEntity.Procurement,99,"supplier_id")),roots,out _,procurements:procurements));
+        var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[moved],out var missing));
+        Assert.Equal(0,missing); Assert.Same(a,next.Rows[0]); Assert.Same(c,next.Rows[2]); Assert.Same(moved,next.Rows[1]);
+        var groups=CostSummaryGrouping.Build(next,"sup","kp").ToDictionary(g=>g.Label);
+        Assert.Equal(new long[]{1},groups["A"].PositionIds.ToArray());
+        Assert.Equal(new long[]{2,3},groups["B"].PositionIds.ToArray());
+        Assert.Equal(12m,groups["A"].MaterialPurchase); Assert.Equal(12m,groups["B"].MaterialPurchase);
+        Assert.Equal(36m,data.Amounts.MaterialCost); Assert.Equal(24m,next.Amounts.MaterialCost);
+        Assert.Equal(data.Amounts.MaterialSell,next.Amounts.MaterialSell);
+        Assert.Equal(next.Amounts,Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(CostSummaryAmounts.PrepareSnapshot(data),next)).Amounts);
     }
 
 }

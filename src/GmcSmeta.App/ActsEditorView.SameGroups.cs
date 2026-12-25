@@ -29,16 +29,17 @@ public partial class ActsEditorView
             if (key is not null && members is not null)
                 foreach (var member in members)
                 {
-                    _members.Add(member, (member.NowValue, member.LeftRaw, member.AmountRaw));
-                    _now += member.NowValue;
-                    _left += member.LeftRaw;
-                    _amount += member.AmountRaw;
+                    var value=member.GroupQuantity;
+                    _members.Add(member,value);
+                    _now+=value.Now;
+                    _left+=value.Left;
+                    _amount+=value.Amount;
                 }
         }
         internal void Refresh(KsRowVm row)
         {
             if (!_members.TryGetValue(row, out var before)) return;
-            var after = (Now: row.NowValue, Left: row.LeftRaw, Amount: row.AmountRaw);
+            var after = row.GroupQuantity;
             if (before == after) return;
             _members[row] = after;
             _now += after.Now - before.Now;
@@ -79,6 +80,7 @@ public partial class ActsEditorView
     private sealed class ActSameGroupDescription(Dictionary<KsRowVm, ActSameGroupHeader> groups) : GroupDescription
     {
         internal bool Contains(KsRowVm row) => groups.ContainsKey(row);
+        internal IEnumerable<KsRowVm> GroupedRows => groups.Where(p=>p.Value.Key is not null).Select(p=>p.Key);
         internal void Refresh(KsRowVm row) => groups.GetValueOrDefault(row)?.Refresh(row);
         internal (string Name, string Unit)? Key(KsRowVm row) => groups.GetValueOrDefault(row)?.Key;
         public override object GroupNameFromItem(object item, int level, CultureInfo culture) =>
@@ -192,7 +194,14 @@ public partial class ActsEditorView
     private IEnumerable<KsRowVm> ActSelectedRows() =>
         GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Where(row => !ActSameGroupRowCollapsed(row));
 
-    private void RefreshActSameGroupQuantity(KsRowVm row) => _actSameGroups?.Refresh(row);
+    private bool CurrentActSameGroups => _actSameGroupEnabled && _actSameGroupOwner==new ViewportKey(_connectionString,_contractId,_actId) &&
+        ReferenceEquals(ActGrid.ItemsSource,_rows);
+    private IEnumerable<KsRowVm> ActSameGroupPreviewRows() => CurrentActSameGroups && _actSameGroups is {} groups ? groups.GroupedRows : [];
+    private bool IsActSameGrouped(KsRowVm row)=>CurrentActSameGroups && _actSameGroups?.Key(row) is not null;
+    private void RefreshActSameGroupQuantity(KsRowVm row)
+    {
+        if(CurrentActSameGroups)_actSameGroups?.Refresh(row);
+    }
 
     private void PruneActSameGroupSelection()
     {

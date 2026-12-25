@@ -61,27 +61,42 @@ public sealed class KsRowVm : INotifyPropertyChanged
         set
         {
             var hadPreview = _quantityPreview?.Clear() == true;
+            if(hadPreview)_acceptedGroupQuantity=null;
             if (SetField(ref _now, value) || hadPreview) Raise(nameof(DisplayNow), nameof(DisplayAmount));
         }
     }
     private PendingCellDisplay? _quantityPreview;
     public string DisplayNow => _quantityPreview?.Text ?? Now;
     private string? _previewAmount;
+    private (PendingCellDisplay.Edit Token,(decimal Now,decimal Left,decimal Amount) Values)? _acceptedGroupQuantity;
+    internal (decimal Now,decimal Left,decimal Amount) GroupQuantity =>
+        _acceptedGroupQuantity is {} accepted && _quantityPreview?.HasForecast==true && ReferenceEquals(accepted.Token,_quantityPreview.Current)
+            ? accepted.Values : (NowValue,LeftRaw,AmountRaw);
     public string DisplayAmount => _quantityPreview?.Text is not null ? _previewAmount ?? Amount : Amount;
-    internal PendingCellDisplay.Edit BeginQuantityPreview(string text, string? amount = null)
+    internal PendingCellDisplay.Edit BeginQuantityPreview(string text, string? amount = null,
+        (decimal Now,decimal Left,decimal Amount)? acceptedGroup=null)
     {
         var token = (_quantityPreview ??= new()).Begin(text);
         _previewAmount = amount;
+        _acceptedGroupQuantity=acceptedGroup is {} values ? (token,values) : null;
         Raise(nameof(DisplayNow), nameof(DisplayAmount));
         return token;
     }
     internal void CompleteQuantityPreview(PendingCellDisplay.Edit token, PendingCellOutcome outcome)
     {
-        if (_quantityPreview?.Complete(token, outcome) == true) Raise(nameof(DisplayNow), nameof(DisplayAmount));
+        if (_quantityPreview?.Complete(token, outcome) == true)
+        {
+            if(outcome!=PendingCellOutcome.Confirmed)_acceptedGroupQuantity=null;
+            Raise(nameof(DisplayNow), nameof(DisplayAmount));
+        }
     }
     internal void WithdrawQuantityPreview()
     {
-        if (_quantityPreview?.Clear()==true) Raise(nameof(DisplayNow),nameof(DisplayAmount));
+        if (_quantityPreview?.Clear()==true)
+        {
+            _acceptedGroupQuantity=null;
+            Raise(nameof(DisplayNow),nameof(DisplayAmount));
+        }
     }
     public string Left { get => _left; set => SetField(ref _left, value); }
     public string Issued { get => _issued; set => SetField(ref _issued, value); }
