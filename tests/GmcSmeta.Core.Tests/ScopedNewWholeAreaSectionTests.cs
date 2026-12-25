@@ -23,6 +23,7 @@ public sealed class ScopedNewWholeAreaSectionTests
         }
         var a=System(3,1);
         var b=System(4,4);
+        if (problem=="existing") b["name"]=Area.AllSystems;
         if (problem=="shape") b["unreviewed"]=7;
         if (problem=="stage") b["stage_sys_src"]=8L;
         if (problem=="order") b["order"]=int.MaxValue;
@@ -431,6 +432,71 @@ public sealed class ScopedNewWholeAreaSectionTests
         Assert.True(redo.HasOwnSummary(Ack(redo,81,90,99),owner,99));
         var removeAgain=redo.PrepareOwnExpand(Ack(redo,81,90,99),Guid.NewGuid(),owner);
         Assert.True(removeAgain.MatchesReadback(new(basis.Identity,basis.Image),Ack(removeAgain,81,90,99)));
+    }
+
+    [Theory]
+    [InlineData("0105000020","0105000021")]
+    [InlineData("session:0105000020","session:0105000020")]
+    public void CommittedAreaExpansionBelongsToVisitorAndRequiresExactJournal(string creator,string visitor)
+    {
+        var basis=Basis(principal:creator).WholeVariant!;
+        var owner=Guid.NewGuid();
+        var visit=Guid.NewGuid();
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),owner);
+        var bytes=Ack(collapse,80,90,91).Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
+        var marked=basis.WithMarker(key.ToString());
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,marked.ProjectCollapsed([90,91,80]),visitor);
+        byte[]? Read(SqlWriteGeneratedIds.RequestIdentity request,int size) =>
+            request==new SqlWriteGeneratedIds.RequestIdentity(collapse.Intent) && size==bytes.Length ? bytes : null;
+        Assert.Null(SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,observed,visit,(_,_)=>null));
+        Assert.Null(SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,observed with {Principal=null},visit,Read));
+        Assert.Null(SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,
+            observed with {Image=marked.ProjectCollapsed([90,91,180])},visit,Read));
+        Assert.Null(SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,
+            observed with {Image=basis.ProjectCollapsed([90,91,80])},visit,Read));
+        var source=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
+            SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,observed,visit,Read));
+        Assert.False(source.CanExpand(owner,null));
+        var expand=source.Prepare(Guid.NewGuid(),visit,90);
+        Assert.Equal(visit,expand.Intent.ClientSessionId);
+        Assert.Contains(expand.Intent.Expectations,e=>e.Target.Field=="m2_owner_sid" && Equals(e.Expected.Value,visitor));
+        var partial=observed with {Image=marked.ProjectExpanded([90,91,80],0)};
+        Assert.True(expand.MatchesReadback(partial,Ack(expand,80,90,91)));
+        var remaining=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
+            SqlAreaBySystemCommand.ResolveCommittedArea(Nonce,partial,visit,Read));
+        Assert.False(remaining.CanExpand(visit,90));
+        var last=remaining.Prepare(Guid.NewGuid(),visit,null);
+        Assert.True(last.MatchesReadback(new(basis.Identity,basis.Image,visitor),Ack(last,80,90,91)));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("{}")]
+    [InlineData("{  }")]
+    public void ReopenedWholeKeepsPreexistingNamedSectionAndRawMetadata(string? raw)
+    {
+        const string sid="010500000000000515000000AAAAAAAA";
+        var basis=Basis(problem:"existing",principal:sid).WholeVariant!;
+        Assert.Equal(4L,basis.ExistingWholeSystemId);
+        Assert.Null(basis.NewWholeSystemOrder);
+        basis.Image.Snapshot.Rows("positions")[0]["extra_json"]=raw;
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),Guid.NewGuid());
+        var bytes=Ack(collapse,90,91).Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
+        var image=basis.WithMarker(key.ToString()).ProjectCollapsed([90,91]);
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,image,sid);
+        var visit=Guid.NewGuid();
+        var source=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
+            SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,key,bytes));
+        var expand=source.Prepare(Guid.NewGuid(),visit,null);
+        var receipt=Ack(expand);
+        Assert.True(expand.MatchesReadback(new(basis.Identity,basis.Image,sid),receipt));
+        var wrong=Basis(problem:"existing",principal:sid).Image;
+        wrong.Snapshot.Rows("positions")[0]["extra_json"]=raw is null ? "" : null;
+        Assert.False(expand.MatchesReadback(new(basis.Identity,wrong,sid),receipt));
     }
 
     [Fact]

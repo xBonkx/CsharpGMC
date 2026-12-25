@@ -8,8 +8,7 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlAreaBySystemCommand
 {
-    // A personal Windows SQL principal survives a restart. A SQL login may
-    // be shared, so its native SID is valid only WITH the original live session.
+    // A shared SQL login alone cannot authenticate detached history.
     private const string CapturePrincipalSql = """
         SET @areaOwner=CASE WHEN SUSER_SID()=SUSER_SID(ORIGINAL_LOGIN()) THEN
             CASE CONVERT(nvarchar(40),CONNECTIONPROPERTY('auth_scheme'))
@@ -122,17 +121,23 @@ internal sealed partial class SqlAreaBySystemCommand
         }
 
         internal static ReopenedSource? RequireExact(string nonce,Original original,Inspection observed,
-            Guid session,AreaLocator key,byte[] payload,long[] ids,int[] expanded,string beforeHash)
+            Guid session,AreaLocator key,byte[] payload,long[] ids,int[] expanded,string beforeHash,
+            SqlWriteGeneratedIds.RequestIdentity? committed)
         {
             if(key.Group is int group && (group<0 || group>=original.Groups.Count))return null;
             var proof=ProtectedOriginal.Capture(original,beforeHash,ids.Length);
-            var expected=BuildIntent(original,key.Operation,key.Session,false,key.Group,key.Section,
-                key.BeforeHash??beforeHash,proof.Digest,key.Prior);
-            // The marker is only a locator, not authority. The CURRENT
-            // native principal and exact request inputs must reproduce the
-            // committed request hash; V2 remains the only source of raw rows.
-            if(expected.RequestFingerprint!=key.Hash)return null;
-            var request=new SqlWriteGeneratedIds.RequestIdentity(expected);
+            // An explicit expansion can use a peer's immutable SQL receipt. Its
+            // operation is never replayed. The new intent uses the visiting SID.
+            // Detached bytes have no such authority and require the original SID.
+            SqlWriteGeneratedIds.RequestIdentity request;
+            if (committed is {} journal) request=journal;
+            else
+            {
+                var expected=BuildIntent(original,key.Operation,key.Session,false,key.Group,key.Section,
+                    key.BeforeHash??beforeHash,proof.Digest,key.Prior);
+                if(expected.RequestFingerprint!=key.Hash)return null;
+                request=new(expected);
+            }
             var creates=original.NewWholeSystemOrder.HasValue;
             var wire=proof.Decode(payload,request,nonce,ids.Length,creates);
             long[] logical=creates?[..wire.Skip(1),wire[0]]:wire;
@@ -146,24 +151,37 @@ internal sealed partial class SqlAreaBySystemCommand
     internal static ReopenedSource? ReadReopenedSource(SqlConnection conn,SqlTransaction tx,string nonce,
         Inspection observed,Guid session,CancellationToken token)
     {
-        if (tx.IsolationLevel!=IsolationLevel.Snapshot || AreaLocator.Find(observed) is not { } key ||
-            !MayResolve(observed,session,key)) return null;
-        var identity=new SqlWriteGeneratedIds.RequestIdentity(key.Operation,key.Session,observed.Identity.ProtocolEpoch,key.Hash);
-        var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,identity,key.Bytes,token);
-        if (bytes is null) return null;
-        var recovered=RecoverSource(nonce,observed,session,key,bytes);
+        if (tx.IsolationLevel!=IsolationLevel.Snapshot) return null;
+        var recovered=ResolveCommittedArea(nonce,observed,session,
+            (identity,size)=>SqlWriteGeneratedIds.ReadPayload(conn,tx,identity,size,token));
         recovered?.CheckEdges(conn,tx,token);
         return recovered;
     }
 
+    // Only the exact successful SQL row qualifies. ApplyCore re-reads the
+    // same evidence and checks current document, principal and deletion edges.
+    internal static ReopenedSource? ResolveCommittedArea(string nonce, Inspection observed, Guid session,
+        Func<SqlWriteGeneratedIds.RequestIdentity,int,byte[]?> readCommitted)
+    {
+        if (session==Guid.Empty || string.IsNullOrEmpty(observed.Principal) ||
+            AreaLocator.Find(observed) is not {} key) return null;
+        var request=new SqlWriteGeneratedIds.RequestIdentity(key.Operation,key.Session,observed.Identity.ProtocolEpoch,key.Hash);
+        var bytes=readCommitted(request,key.Bytes);
+        return bytes is null ? null : RecoverSourceCore(nonce,observed,session,key,bytes,request);
+    }
+
     // Rebuild ONLY the fields that the native collapse changed. All other
-    // columns come from this same Snapshot; both full fingerprints, the
-    // reconstructed request, the immutable V2 bytes AND exact postimage must
+    // columns come from this same Snapshot; the original fingerprint,
+    // the request identity, immutable V2 bytes AND exact postimage must
     // agree. Never reverse-engineer JSON from its normalized collapsed form.
     internal static ReopenedSource? RecoverSource(string nonce, Inspection observed, Guid session,
-        AreaLocator key, byte[] payload)
+        AreaLocator key, byte[] payload) =>
+        MayResolve(observed,session,key) ? RecoverSourceCore(nonce,observed,session,key,payload,null) : null;
+
+    private static ReopenedSource? RecoverSourceCore(string nonce,Inspection observed,Guid session,
+        AreaLocator key,byte[] payload,SqlWriteGeneratedIds.RequestIdentity? committed)
     {
-        if (!MayResolve(observed,session,key) || payload.Length!=key.Bytes ||
+        if (payload.Length!=key.Bytes ||
             payload.Length>SqlWriteBinaryCodec.MaxPayloadBytes) return null;
         using var stream=new MemoryStream(payload,writable:false);
         using var read=new BinaryReader(stream);
@@ -176,9 +194,11 @@ internal sealed partial class SqlAreaBySystemCommand
         var mode=SqlWriteBinaryCodec.Text(read,16);
         if (mode is not ("sys" or "all" or "sys_rect" or "all_rect") ||
             !Equals(observed.Image.Snapshot.Rows("contract").Single()["m2_mode"],mode)) return null;
-        if (SqlWriteBinaryCodec.Scalar(read).Value is not (null or long)) return null;
+        var existing=SqlWriteBinaryCodec.Scalar(read).Value;
+        if (existing is not (null or long)) return null;
         var newOrder=SqlWriteBinaryCodec.Scalar(read).Value;
-        if (newOrder is not (null or int)) return null;
+        if (newOrder is not (null or int) || existing is not null && newOrder is not null ||
+            (mode is "all" or "all_rect") != (existing is not null || newOrder is not null)) return null;
         var groups=SqlWriteBinaryCodec.ReadJournalCount(read,1);
         if (groups is <1 or >AreaCollapsePlan.MaxPositions) return null;
         var creates=newOrder is not null;
@@ -210,7 +230,10 @@ internal sealed partial class SqlAreaBySystemCommand
         if (stream.Position!=stream.Length) return null;
         var basis=observed.Image.Snapshot;
         var tables=basis.TableNames.ToDictionary(t=>t,t=>basis.Rows(t).ToList());
-        if (creates && tables["systems"].RemoveAll(row=>SqlInteger.RequireInt64(row["id"])==ids[^1])!=1) return null;
+        // Exclude only the generated section from the reconstructed before-image.
+        // A pre-existing destination, including one with the same title, stays in it.
+        if (creates && tables["systems"].RemoveAll(row=>SqlInteger.RequireInt64(row["id"])==ids[^1] &&
+            Equals(row["order"],newOrder) && Equals(row["name"],Area.AllSystems))!=1) return null;
         tables["positions"]=rows.Where(p=>!summaries.Contains(p.Key)).OrderBy(p=>p.Key).Select(p=>p.Value).ToList();
         tables["contract"]=[new(basis.Rows("contract").Single(),StringComparer.Ordinal){["m2_mode"]=""}];
         var image=new CellWriteBaseline(new UndoSnapshot(basis.ContractId,tables),observed.Image.Context);
@@ -218,7 +241,8 @@ internal sealed partial class SqlAreaBySystemCommand
         var seed=new Original(observed.Identity,image,()=>creates,observed.Principal);
         var selected=mode switch { "all"=>seed.WholeVariant, "sys_rect"=>seed.RectangularVariant,
             "all_rect"=>seed.WholeRectangularVariant, _=>seed };
-        if (selected is null) return null;
-        return ReopenedSource.RequireExact(nonce,selected,observed,session,key,payload,ids,expanded,beforeHash);
+        if (selected is null || !Equals(selected.ExistingWholeSystemId,existing) ||
+            !Equals(selected.NewWholeSystemOrder,newOrder)) return null;
+        return ReopenedSource.RequireExact(nonce,selected,observed,session,key,payload,ids,expanded,beforeHash,committed);
     }
 }

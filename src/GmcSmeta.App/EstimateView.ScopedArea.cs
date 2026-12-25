@@ -199,7 +199,7 @@ public partial class EstimateView
                 return "В этом КП нет строк для сворачивания в режиме «только прямоугольные».";
         }
         return undo
-            ? "Развернуть можно только своё подтверждённое сворачивание, пока состав КП не изменился."
+            ? "Не удалось подтвердить исходные строки и раздел м². Для разворота нужен снимок свёртки из журнала и неизменённый состав КП."
             : "Нужно обычное неподписанное КП без формул, связей и готовых групп м². Если данные менялись, нажмите F5.";
     }
 
@@ -323,7 +323,7 @@ public partial class EstimateView
             (retained ? OwnAreaExpansionStepCurrent(previous) :
                 ReferenceEquals(reopened,TryGetReopenedAreaExpansion(snapshot,summaryId)));
         if (!Handoff() || MessageBox.Show(Window.GetWindow(this),
-            summaryId is null ? "Развернуть все оставшиеся строки последнего собственного сворачивания? Чужие группы м² не удаляются." :
+            summaryId is null ? "Развернуть все оставшиеся группы м² по исходному снимку? Раздел будет удалён, только если его создала эта свёртка." :
                 "Развернуть только выбранную строку м²? Остальные группы и цены не изменятся.",
             "Развернуть м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) != MessageBoxResult.Yes || !Handoff()) return;
