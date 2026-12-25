@@ -14,6 +14,11 @@ internal sealed partial class SqlFinancialGraphCommand
         internal string Field=>rootField;
         internal SqlMaterialMarkupOriginal Row=>row;
         private SqlWriteValue? Amount=>rootField=="qty"?row.Quantity:rootField=="price"?row.Sale.Price:row.Plan.Price;
+        private SqlWriteTarget ValueTarget=>new(SqlWriteEntity.Position,Position,rootField);
+        private SqlWriteTarget FormulaTarget=>new(SqlWriteEntity.Position,Position,"formulas");
+        // CanApply proves that every actual writer has exactly these two
+        // targets (including the unchanged raw-map witness).
+        internal SqlWriteScopePlan ReservedScope()=>Scope(new HashSet<SqlWriteTarget>{ValueTarget,FormulaTarget});
 
         // Reuse the owned identity quantity semantics: preserve all unrelated
         // logical keys and exact raw bytes when the quantity key is unchanged.
@@ -65,10 +70,8 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(!ReferenceEquals(basis.Graph,original.Graph) || original.Identity!=basis.Identity || original.FixtureNonce!=basis.FixtureNonce ||
                 changes.Count!=2 || !MatchesGraph(original,row))return false;
-            var target=new SqlWriteTarget(SqlWriteEntity.Position,Position,rootField);
-            var map=new SqlWriteTarget(SqlWriteEntity.Position,Position,"formulas");
-            var amount=changes.SingleOrDefault(c=>c.Target==target);
-            var formula=changes.SingleOrDefault(c=>c.Target==map);
+            var amount=changes.SingleOrDefault(c=>c.Target==ValueTarget);
+            var formula=changes.SingleOrDefault(c=>c.Target==FormulaTarget);
             if(amount is null || formula is null || Amount is not { } native || !amount.Expected.Equals(native) ||
                 !formula.Expected.Equals(row.Plan.Formulas))return false;
             if(rootField!="qty")

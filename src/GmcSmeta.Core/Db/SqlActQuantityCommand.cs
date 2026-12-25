@@ -208,6 +208,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
     {
         // Only populated by the transaction-local full-rest Apply reads.
         internal string? RestMoneyDigest { get; init; }
+        // Publication-only evidence from the existing fixed-extra SELECT,
+        // never an extra intent field or a new writer capability.
+        internal IReadOnlyDictionary<long,ExtraReadbackOwner>? ExtraReadbackOwners {get;init;}
+        internal IReadOnlyDictionary<long,long>? OrdinaryReadbackLineIds {get;init;}
         // Unrelated DS fields are transaction-local evidence, not displayed
         // CAS or Undo dependencies. Preserve exact NULL and ordinal text.
         internal SpecialWorkWitness? SpecialWork { get; init; }
@@ -322,127 +326,53 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
     internal bool ProvesPlainQuantityReadback(long contractId,long actId,SqlWriteReceipt receipt,
         IReadOnlyDictionary<long,Original> fresh,Original? freshGraph=null)
     {
-        var formula=original.FullFormulaScope;
-        var positional=formula && original.Header.Identity.SmrMode=="pos";
+        if(original.FullFormulaScope)
+            return ReuseFormulaReadback(contractId,actId,receipt,freshGraph) is { } covered &&
+                CanReuseEntireFormulaReceipt(covered,receipt);
         bool PrivateScope(Original g) => g is { OtherLines.Length:0,FixedExtras.Count:0,
             LinkedExtraEvidence:null,HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,
             AllowChildStage:false, Header.Identity: {BaseContractId:null,SpecialForm:null,ExplicitGroup:null,
                 GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0} } &&
-            (positional ? g.Header.Identity.SmrMode=="pos" && g.PositionalSmr?.Value is double :
-                g.PositionalSmr is null && SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,g.Header.Identity.SmrMode));
-        if(formula && (freshGraph is not {FullFormulaScope:true} || !PrivateScope(original) || !PrivateScope(freshGraph) ||
-            freshGraph.Rows.Length!=original.Rows.Length || freshGraph.Header.ActId!=actId ||
-            !freshGraph.Header.Identity.SameNative(original.Header.Identity))) return false;
-        var perRow=formula ? 2 : 1;
-        var rowTargets=receipt.Changes.Count-(positional ? 1 : 0);
+            g.PositionalSmr is null && SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,g.Header.Identity.SmrMode);
         if(RequiresTerminalGraph || original.Header.Identity is not {Signed:false,Form:"",DocumentKind:"main"} ||
             original.Rows.Length is <1 or >MaxSelectionRows || original.Header.ActId!=actId || contractId!=original.Header.Identity.ContractId ||
-            receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
-            receipt.RequestFingerprint!=Intent.RequestFingerprint || rowTargets<perRow*original.Rows.Length ||
-            rowTargets>(perRow+2)*original.Rows.Length)
+            !OwnReceipt(receipt) || receipt.Changes.Count<original.Rows.Length || receipt.Changes.Count>3*original.Rows.Length)
             return false;
-        // Only index additional targets when present. An inverse may restore a rate
-        // whose preimage is NULL: classify targets by the receipt, not just the old row.
-        var after=receipt.Changes.Count==original.Rows.Length ? null : receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
+        // Narrow, ordinary edits still share the same exact historical-rate checks.
+        var after=receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
         var witnessed=0;
-        if(positional)
+        foreach(var before in original.Rows)
         {
-            // ReadRows already proved the stored SMR from the complete same-Snapshot
-            // quantities and historical work rates. Bind that native FLOAT to this receipt.
-            var i=SqlWriteReceipt.FindTarget(Intent,original.SmrTarget);
-            if(i<0 || receipt.Changes[i].Target!=original.SmrTarget ||
-                !receipt.Changes[i].Before.Equals(original.PositionalSmr) ||
-                !receipt.Changes[i].After.Equals(freshGraph!.PositionalSmr)) return false;
+            if(!fresh.TryGetValue(before.PositionId,out var basis) || basis.Header.ActId!=actId ||
+                !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var row] ||
+                row.Formula.Length!=0 || before.ActId!=actId || row.Target!=before.Target || row.SystemId!=before.SystemId ||
+                !after.TryGetValue(before.Target,out var quantity) || !row.Quantity.Equals(quantity)) return false;
             witnessed++;
+            if(!MatchReadbackRates(before,row,after,
+                row.Quantity.Value is double && PrivateScope(original) && PrivateScope(basis),ref witnessed)) return false;
         }
-        var privateHistory=!formula && after is not null && PrivateScope(original);
-        bool WitnessHistory(SqlWriteTarget target,double? previous,double? current,SqlWriteValue source,bool presentPrivateLine)
-        {
-            if(after is null || !after.TryGetValue(target,out var rate)) return !previous.HasValue;
-            witnessed++;
-            // ReadRows omits an override precisely when the physical line rate equals
-            // its source bit-for-bit. A non-NULL receipt still names that physical rate.
-            return rate.MatchesNative(presentPrivateLine && !current.HasValue && rate.Value is double ? source.Value : current);
-        }
-        var hasFormula=false;
-        HashSet<string>? linkedExpressions=null;
-        void ObserveExpression(string text)
-        {
-            if(text.Contains('@')) (linkedExpressions??=new(StringComparer.Ordinal)).Add(text);
-        }
-        for(var i=0;i<original.Rows.Length;i++)
-        {
-            var before=original.Rows[i];
-            Row row;
-            var presentPrivateLine=false;
-            if(formula)
-            {
-                // Both complete SQL captures order by position id. Never infer absence or
-                // parse a displayed expression: witness every formula, including unchanged rows.
-                row=freshGraph!.Rows[i];
-                if(!row.Price.Equals(before.Price) ||
-                    !row.WorkPrice.Equals(before.WorkPrice) || !row.Limit.Equals(before.Limit) ||
-                    after is null || !after.TryGetValue(before.FormulaTarget,out var expression) ||
-                    !expression.MatchesNative(row.Formula)) return false;
-                ObserveExpression(before.Formula);
-                if(row.Formula!=before.Formula) ObserveExpression(row.Formula);
-                hasFormula|=before.Formula.Length!=0 || row.Formula.Length!=0;
-                witnessed++;
-            }
-            else
-            {
-                if(!fresh.TryGetValue(before.PositionId,out var basis) || basis.Header.ActId!=actId ||
-                    !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var single] ||
-                    single.Formula.Length!=0) return false;
-                row=single;
-                presentPrivateLine=privateHistory && single.Quantity.Value is double && PrivateScope(basis);
-            }
-            if(before.ActId!=actId || row.Target!=before.Target || row.SystemId!=before.SystemId) return false;
-            var index=SqlWriteReceipt.FindTarget(Intent,before.Target);
-            if(index<0 || receipt.Changes[index].Target!=row.Target || !row.Quantity.Equals(receipt.Changes[index].After))
-                return false;
-            witnessed++;
-            if(after is null)
-            {
-                if(before.HistoricalPrice.HasValue || before.HistoricalWorkPrice.HasValue) return false;
-            }
-            else if(!WitnessHistory(before.HistoricalPriceTarget,before.HistoricalPrice,row.HistoricalPrice,row.Price,presentPrivateLine) ||
-                !WitnessHistory(before.HistoricalWorkTarget,before.HistoricalWorkPrice,row.HistoricalWorkPrice,row.WorkPrice,presentPrivateLine))
-                return false;
-            // A missing physical line has neither quantity nor historical rates. For a
-            // present line prove both effective native rates, including non-written ones.
-            if(row.Quantity.Value is null)
-            {
-                if(row.HistoricalPrice.HasValue || row.HistoricalWorkPrice.HasValue) return false;
-                continue;
-            }
-            var rates=after is null ? (Price:before.Price,WorkPrice:before.WorkPrice) : before.ReceiptRates(after);
-            if(rates.Price?.MatchesNative((object?)row.HistoricalPrice ?? row.Price.Value)!=true ||
-                rates.WorkPrice?.MatchesNative((object?)row.HistoricalWorkPrice ?? row.WorkPrice.Value)!=true)
-                return false;
-        }
-        if(witnessed!=receipt.Changes.Count || formula && !positional && !hasFormula) return false;
-        if(linkedExpressions is not null)
-        {
-            // CreateGraphCore checked both graphs for cycles (also for the own inverse).
-            // ReadRows' complete root LEFT JOIN proves an absent act line natively:
-            // NULL quantity, empty formula and no historical rates. The shared planner
-            // treats that existing root's missing quantity as zero, not as a foreign ID.
-            // Every root and receipt target was matched above; no formula recalculation.
-            static bool NativeSource(Row row) => row.Quantity.Value is double ||
-                row.Quantity.Value is null && row.Formula.Length==0 &&
-                !row.HistoricalPrice.HasValue && !row.HistoricalWorkPrice.HasValue;
-            var sources=original.Rows.Zip(freshGraph!.Rows).Where(p=>
-                NativeSource(p.First) && NativeSource(p.Second))
-                .Select(p=>p.First.PositionId).ToHashSet();
-            try
-            {
-                foreach(var expression in linkedExpressions)
-                    ActQuantityFormulas.RequireAllowedStoredReferences(expression,sources);
-            }
-            catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException) { return false; }
-        }
-        return true;
+        return witnessed==receipt.Changes.Count;
+    }
+
+    private bool OwnReceipt(SqlWriteReceipt receipt)=>receipt.OperationId==Intent.OperationId &&
+        receipt.ClientSessionId==Intent.ClientSessionId && receipt.RequestFingerprint==Intent.RequestFingerprint &&
+        receipt.Changes.Count==Intent.Changes.Count;
+
+    private static bool MatchReadbackRates(Row before,Row row,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> after,
+        bool presentPrivateLine,ref int witnessed)
+    {
+        bool WitnessHistory(SqlWriteTarget target,double? previous,double? current,SqlWriteValue source)
+            => after.TryGetValue(target,out var rate)
+                ? rate.MatchesNative(presentPrivateLine && !current.HasValue && rate.Value is double ? source.Value : current)
+                : !previous.HasValue;
+        if(!WitnessHistory(before.HistoricalPriceTarget,before.HistoricalPrice,row.HistoricalPrice,row.Price) ||
+            !WitnessHistory(before.HistoricalWorkTarget,before.HistoricalWorkPrice,row.HistoricalWorkPrice,row.WorkPrice)) return false;
+        if(after.ContainsKey(before.HistoricalPriceTarget)) witnessed++;
+        if(after.ContainsKey(before.HistoricalWorkTarget)) witnessed++;
+        if(row.Quantity.Value is null) return !row.HistoricalPrice.HasValue && !row.HistoricalWorkPrice.HasValue;
+        var rates=before.ReceiptRates(after);
+        return rates.Price?.MatchesNative((object?)row.HistoricalPrice ?? row.Price.Value)==true &&
+            rates.WorkPrice?.MatchesNative((object?)row.HistoricalWorkPrice ?? row.WorkPrice.Value)==true;
     }
 
     internal decimal? PreviewMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData? sheet)
@@ -958,8 +888,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             "FROM dbo.act_lines al LEFT JOIN dbo.acts a ON a.id=al.act_id " +
             "WHERE (al.act_id IS NULL OR al.act_id<>@act)" + peerPredicate + " ORDER BY al.id;" +
             (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,"+
-                "CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END"+
+                "CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END,"+
+                "p.system_id,p.qty,owner_system.contract_id,p.parent_id"+
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
+                " LEFT JOIN dbo.systems owner_system ON owner_system.id=p.system_id"+
                 " WHERE al.act_id=@act AND p.out_of_kp=1"+
                 (specialGraph ? " AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS("+
                     "SELECT 1 FROM dbo.systems es WHERE es.id=p.system_id AND es.contract_id=@cid)" : "")+
@@ -983,6 +915,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         // Count all retained native formulas across the three result sets.
         var formulaBudget=new SqlFeedProjectionBudget();
         var rows = new List<Row>(ids.Length);
+        var physicalLineIds=fullFormulaScope?new Dictionary<long,long>():null;
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -1011,6 +944,9 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 var nativeWork=Native(8);
                 if(!nativePrice.Equals(price)) historicalPrice=(double)nativePrice.Value!;
                 if(!nativeWork.Equals(work)) historicalWork=(double)nativeWork.Value!;
+                if(physicalLineIds is not null &&
+                    !physicalLineIds.TryAdd(SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt64(reader,0)))
+                    throw new SqlWriteDependencyException("Ambiguous native act-line membership.");
             }
             rows.Add(new(actId,SqlInteger.ReadInt64(reader,1),SqlInteger.ReadInt64(reader,2),
                 quantity,limit,price,work,formula,historicalPrice,historicalWork));
@@ -1045,6 +981,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)
             throw new SqlWriteDependencyException("Ambiguous other-act line membership.");
         var extras=new List<FixedExtra>();
+        var extraOwners=new Dictionary<long,ExtraReadbackOwner>();
         if(fullFormulaScope)
         {
             while(reader.Read())
@@ -1064,6 +1001,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Fixed extra native values outside reviewed bounds.");
                 extras.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                     SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work),formula));
+                if(!reader.IsDBNull(6) && !reader.IsDBNull(7) && !reader.IsDBNull(8) && reader.IsDBNull(9) &&
+                    SqlInteger.ReadInt64(reader,8)==contractId &&
+                    !extraOwners.TryAdd(extras[^1].PositionId,new(SqlInteger.ReadInt64(reader,6),SqlWriteValue.From(reader.GetDouble(7)))))
+                    throw new SqlWriteDependencyException("Ambiguous native extra-line membership.");
             }
             if(reader.NextResult()!=(positional||specialGraph||captureRestMoney))
                 throw new InvalidDataException("Unexpected fixed-extra result shape.");
@@ -1101,7 +1042,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr,
             fullFormulaScope?extras.ToArray():null)
         {
-            SpecialWork=specialWork,
+            SpecialWork=specialWork,ExtraReadbackOwners=fullFormulaScope?extraOwners:null,
+            OrdinaryReadbackLineIds=physicalLineIds,
             RestMoneyDigest=captureRestMoney
                 ? FullRestMoneyDigest(actId,SqlContractDiscountCommand.ReadRatesResult(reader,token,maxActRows:MaxFullRestActRates))
                 : null

@@ -77,7 +77,9 @@ public partial class MainWindow
                 RequireScopedShellCursor(), doc, Guid.NewGuid(), _kpArchiveSession, stages: stages);
             if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             if (MessageBox.Show(this,
-                    command.IsGroup
+                    command.RetainsActiveStages
+                        ? $"Вернуть КП «{doc.NavigationName}» в работу? Все его этапы уже активны и останутся без изменений."
+                        : command.IsGroup
                         ? (command.Archive ? "Перенести в архив КП вместе с его этапами?" : "Вернуть КП вместе с его этапами в работу?") +
                             $"\n\n«{doc.NavigationName}»\n" + string.Join("\n", stages.Select(d => "• " + d.NavigationName)) +
                             "\n\nПапка и остальные документы не изменятся."

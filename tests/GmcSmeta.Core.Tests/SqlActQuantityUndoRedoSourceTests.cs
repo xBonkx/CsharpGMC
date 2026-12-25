@@ -235,8 +235,23 @@ public sealed class SqlActQuantityUndoRedoSourceTests
     {
         var readback=Read("GmcSmeta.Core/Db/SqlActReceiptReadback.cs");
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,tx)",readback);
-        Assert.Contains("quantity?.ReceiptOrdinaryRates().ToDictionary(r=>r.PositionId)",readback);
-        Assert.Contains("quantity?.ReceiptExtraRates().ToDictionary(r=>r.LineId)",readback);
+        // Repeat SQL only for receipt IDs not already proved against both
+        // physical historical rates in the current authoritative Snapshot.
+        Assert.Contains("quantity?.ReceiptOrdinaryRates().Where(r=>formulaCoverage?.OrdinaryPositions.Contains(r.PositionId)!=true).ToDictionary(r=>r.PositionId)",readback);
+        Assert.Contains("quantity?.ReceiptExtraRates().Where(r=>formulaCoverage?.ExtraLines.Contains(r.LineId)!=true).ToDictionary(r=>r.LineId)",readback);
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("rates.Price?.MatchesNative((object?)row.HistoricalPrice ?? row.Price.Value)==true",quantity);
+        Assert.Contains("rates.WorkPrice?.MatchesNative((object?)row.HistoricalWorkPrice ?? row.WorkPrice.Value)==true",quantity);
+        Assert.Contains("SameNativeAmount((double)Price.Value!,line.Price)",quantity);
+        Assert.Contains("SameNativeAmount((double)WorkPrice.Value!,line.WorkPrice)",quantity);
+        var formula=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.FormulaReadback.cs");
+        Assert.Contains("!MatchReadbackRates(before,row,after,false,ref witnessed)",formula);
+        Assert.Contains("extra.MatchesNativeLine(line)",formula);
+        Assert.Contains("SameNativeAmount(row.HistoricalPrice??(double)row.Price.Value!,line.Price)",formula);
+        Assert.Contains("SameNativeAmount(row.HistoricalWorkPrice??(double)row.WorkPrice.Value!,line.WorkPrice)",formula);
+        Assert.Contains("!physical.Matches(position,line)) continue;",formula);
+        var extra=Read("GmcSmeta.Core/Db/SqlActExtraCommand.FormulaReadback.cs");
+        Assert.Contains("physical.Matches(position,line)",extra);
         Assert.Contains("ordinaryRates?.Keys.Any(id=>!positions.ContainsKey(id))",readback);
         Assert.Contains("extraRates?.Keys.Any(id=>!lines.ContainsKey(id))",readback);
         Assert.Contains("al.qty,al.qty_formula,al.price,p.system_id,al.work_price",readback);

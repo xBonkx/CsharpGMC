@@ -19,6 +19,8 @@ public static partial class SqlServerWorkspace
         internal int DocumentId { get; }
         internal IReadOnlyList<int> DocumentIds { get; }
         internal bool IsGroup => DocumentIds.Count > 1;
+        internal bool RetainsActiveStages { get; }
+        private bool WritesMarker(int id) => !RetainsActiveStages || id == DocumentId;
         internal SqlWriteIntent Intent { get; }
         internal SqlWriteFeedCursor Cursor { get; }
         public string Kind => FixtureKind;
@@ -29,7 +31,7 @@ public static partial class SqlServerWorkspace
         private readonly string? originalRestProof;
 
         private SqlKpArchiveCommand(string nonce, SqlWriteFeedCursor cursor, int documentId,
-            Dictionary<int, KpArchiveState> before, string? restProof, bool archive, Guid operation, Guid session)
+            Dictionary<int, KpArchiveState> before, string? restProof, bool archive, Guid operation, Guid session, bool retainsActiveStages)
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || cursor.IsPartial)
                 throw new SqlWriteDependencyException("Требуется подтверждённый снимок архива КП.");
@@ -40,10 +42,12 @@ public static partial class SqlServerWorkspace
             originalRestProof = restProof;
             DocumentIds = Array.AsReadOnly(before.Keys.Order().ToArray());
             Archive = archive;
-            foreach (var member in before.Values) RequireOriginalState(member, archive);
+            RetainsActiveStages = retainsActiveStages;
+            foreach (var (id,member) in before)
+                if (WritesMarker(id)) RequireOriginalState(member, archive);
             marker = archive ? DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
             Intent = new(operation, session, Kind,
-                before.Select(p => new SqlWriteChange(Target(p.Key, "kp_archive_marker"),
+                before.Where(p=>WritesMarker(p.Key)).Select(p => new SqlWriteChange(Target(p.Key, "kp_archive_marker"),
                     SqlWriteValue.From(p.Value.Marker), SqlWriteValue.From(marker))),
                 before.SelectMany(p => new SqlWriteExpectation[] {
                     new(Target(p.Key, "kp_archive_original"), SqlWriteValue.From(SqlActSignatureCommand.Digest(p.Value))),
@@ -72,17 +76,18 @@ public static partial class SqlServerWorkspace
         internal static DocRow[]? SelectDisplayedStages(DocRow root, IEnumerable<DocRow> documents)
         {
             var stages = documents.Where(d => d.StageOf == root.Id).OrderBy(d => d.Id).ToArray();
-            if (stages.Length == 0 || root.IsKpArchived && stages.All(d => !d.IsKpArchived))
-                return [];
+            var historical = root.IsKpArchived && stages.All(d => !d.IsKpArchived);
             bool Eligible(DocRow d) => d.Id > 0 && d.ObjectId == root.ObjectId && d.Kind == "kp" &&
                 d.Locked == d.StageRest && d.BaseContractId is null && d.CompanyId == root.CompanyId &&
                 d.LegalIdentity is { AgreementId: null, AnnexNumber: "" } &&
-                d.IsKpArchived == root.IsKpArchived && d.KpArchivedOn == root.KpArchivedOn;
+                (d.Id != root.Id && historical ? !d.IsKpArchived :
+                    d.IsKpArchived == root.IsKpArchived && d.KpArchivedOn == root.KpArchivedOn);
             return stages.Length <= MaxStages && root.StageOf is null && !root.StageRest && Eligible(root) &&
                 stages.Count(d => d.StageRest) <= 1 &&
                 stages.All(d => d.Id != root.Id && d.StageNo > 0 && Eligible(d)) &&
                 stages.Select(d => d.Id).Distinct().Count() == stages.Length &&
-                !documents.Any(d => d.BaseContractId == root.Id ||
+                stages.Select(d => d.StageNo).Distinct().Count() == stages.Length &&
+                !documents.Any(d => (!historical || stages.Length != 0) && d.BaseContractId == root.Id ||
                     stages.Any(stage => d.StageOf == stage.Id || d.BaseContractId == stage.Id))
                 ? stages : null;
         }
@@ -112,9 +117,10 @@ public static partial class SqlServerWorkspace
                 // Compare native marker keys and all member headers, not only the
                 // normalized 32-character display labels.
                 var archive = !doc.IsKpArchived;
+                var retainsActive = !archive && requested.Length != 0 && requested.All(d=>!d.IsKpArchived);
                 var before = ReadStates(conn, tx, doc.Id, expected.Select(d => d.Id).ToArray(), archive,
-                    out var restProof, snapshot: true, token: ct);
-                return new SqlKpArchiveCommand(nonce, cursor, doc.Id, before, restProof, archive, operation, session);
+                    out var restProof, snapshot: true, token: ct, retainsActiveStages:retainsActive);
+                return new SqlKpArchiveCommand(nonce, cursor, doc.Id, before, restProof, archive, operation, session,retainsActive);
             }, token);
         }
 
@@ -149,35 +155,35 @@ public static partial class SqlServerWorkspace
             MatchesGroupMembership(conn, tx, root, ids, snapshot) &&
             ids.Where(id => id != root).All(id => MatchesGroupMembership(conn, tx, id, [id], snapshot));
 
-        private static void RequireNoArchivedStage(SqlConnection conn, SqlTransaction tx, int root, bool snapshot)
+        private static void RequireNoStage(SqlConnection conn, SqlTransaction tx, int root, bool snapshot)
         {
-            // The standalone historical restore owns the root's exclusive
-            // state/membership scope, also required by stage lifecycle writers.
-            // Read only exact stage marker keys; don't lock other contract ranges.
-            var hint = snapshot ? "" : " WITH (HOLDLOCK,FORCESEEK)";
-            using var cmd = new SqlCommand("SELECT TOP(1) d.id FROM dbo.contracts d" +
-                " JOIN dbo.meta m" + hint + " ON m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id)" +
-                " WHERE d.stage_of=@root AND m.[value] IS NOT NULL;", conn, tx);
-            cmd.Parameters.Add("@root", SqlDbType.BigInt).Value = root;
-            if (cmd.ExecuteScalar() is not null)
-                throw new SqlWriteDependencyException("Верните в работу КП вместе со всеми архивными этапами.");
+            // A root-only historical restore is valid only when there truly
+            // are no stages. Never mistake an undisplayed active child for absence.
+            var hint=snapshot?" WITH(FORCESEEK(IX_s1_subject_stage(stage_of)))":
+                " WITH(FORCESEEK(IX_s1_subject_stage(stage_of)),UPDLOCK,HOLDLOCK)";
+            using var cmd=new SqlCommand("SELECT TOP(1) id FROM dbo.contracts"+hint+" WHERE stage_of=@root;",conn,tx);
+            cmd.Parameters.Add("@root",SqlDbType.BigInt).Value=root;
+            if(cmd.ExecuteScalar() is not null)
+                throw new SqlWriteDependencyException("Изменился полный набор этапов КП.");
         }
 
         private static Dictionary<int, KpArchiveState> ReadStates(SqlConnection conn, SqlTransaction tx,
             int root, IReadOnlyList<int> ids, bool archive, out string? restProof, bool snapshot = false,
-            CancellationToken token = default)
+            CancellationToken token = default, bool retainsActiveStages=false)
         {
             restProof = null;
             var group = ids.Count > 1;
             if (group && !MatchesCompleteGroupMembership(conn, tx, root, ids, snapshot))
                 throw new SqlWriteDependencyException("Состав этапов КП изменился.");
-            if (!group && !archive) RequireNoArchivedStage(conn, tx, root, snapshot);
+            if (!group && !archive) RequireNoStage(conn, tx, root, snapshot);
             var states = ids.Order().ToDictionary(id => id, id =>
                 ReadKpArchiveState(conn, tx, id, KpArchiveKey(id), archive: archive, legalEnabled: true,
                     snapshot: snapshot, groupRoot: group ? root : null));
+            var owner = states[root];
+            if (owner.Locked != false || owner.StageRest != false || owner.Header[20].Value is not null)
+                throw new SqlWriteDependencyException("Подписанное или заблокированное КП не переносится в архив или обратно.");
             if (group)
             {
-                var owner = states[root];
                 // Native header: [2] company_id, [20] stage_sum, [28] locked_by,
                 // [29] locked_at; legal values are the final two fields. The
                 // only admitted locked member is a genuine automatic remainder,
@@ -187,10 +193,12 @@ public static partial class SqlServerWorkspace
                     states.Values.Any(s => s.ObjectId != owner.ObjectId || s.ObjectArchived != false ||
                     s.StageRest is null || s.Locked != s.StageRest || s.BaseContractId is not null ||
                     s.Header[^2].Value is not null || s.Header[^1].Value is not "" ||
-                    s.Header[20].Value is not null || !s.Header[2].Equals(owner.Header[2]) ||
-                    !StringComparer.Ordinal.Equals(s.Marker, owner.Marker)))
+                    s.Header[20].Value is not null || !s.Header[2].Equals(owner.Header[2])) ||
+                    states.Where(p=>p.Key!=root).Any(p=>retainsActiveStages ? p.Value.Marker is not null :
+                        !StringComparer.Ordinal.Equals(p.Value.Marker,owner.Marker)) ||
+                    states.Where(p=>p.Key!=root).Any(p=>p.Value.Header[4].Value is not int number || number<=0) ||
+                    states.Where(p=>p.Key!=root).Select(p=>p.Value.Header[4]).Distinct().Count()!=ids.Count-1)
                     throw new SqlWriteDependencyException("Архив группы доступен только для обычных неподписанных КП и этапов.");
-                RequireGroupGraph(conn, tx, root, ids.Count);
                 if (rests.Length == 1)
                 {
                     var (restId, rest) = rests[0];
@@ -200,6 +208,9 @@ public static partial class SqlServerWorkspace
                     restProof = SqlServerStages.ReadRestArchiveProof(conn, tx, root, restId, token);
                 }
             }
+            // Also verify original independent roots for signed/foreign acts,
+            // not just grouped roots. This proof applies before/after journal.
+            RequireGroupGraph(conn, tx, root, ids.Count);
             return states;
         }
 
@@ -227,7 +238,14 @@ public static partial class SqlServerWorkspace
         {
             var receipt = SqlWriteReceipt.RequireConfirmed(session, Intent, result);
             SqlFeedSnapshot.RequireSnapshot(conn, tx);
-            if (IsGroup && !MatchesCompleteGroupMembership(conn, tx, DocumentId, DocumentIds, snapshot: true)) return false;
+            Dictionary<int,KpArchiveState> observed;
+            try
+            {
+                observed=ReadStates(conn,tx,DocumentId,DocumentIds,Archive,out _,snapshot:true,token:token,
+                    retainsActiveStages:RetainsActiveStages);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or DBConcurrencyException or System.IO.InvalidDataException)
+            { return false; }
             var byId = rows.Where(d => originals.ContainsKey(d.Id)).ToDictionary(d => d.Id);
             foreach (var id in DocumentIds)
             {
@@ -235,13 +253,16 @@ public static partial class SqlServerWorkspace
                     row.ObjectId != ObjectId || row.StageOf != originals[id].StageOf ||
                     row.StageRest != (originals[id].StageRest == true) || row.StageRest && !row.Locked ||
                     (Archive || IsGroup) && row.BaseContractId is not null) return false;
-                using var cmd = new SqlCommand("SELECT [key],[value] FROM dbo.meta WHERE [key]=@key;", conn, tx);
-                var key = KpArchiveKey(id);
-                cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
-                using var cancellation = SqlReadCancellation.Register(cmd, token);
-                using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-                if (!MatchesPublishedMarker(reader, key, Archive,
-                    receipt.Changes.Single(c => c.Target == Target(id, "kp_archive_marker")).After)) return false;
+                // ReadStates already verified the physical PK, native value
+                // and exact owner in this very Snapshot. No duplicate marker read.
+                var native=observed[id];
+                if (WritesMarker(id))
+                {
+                    if (native.MarkerExists!=Archive ||
+                        !receipt.Changes.Single(c=>c.Target==Target(id,"kp_archive_marker")).After.MatchesNative(native.Marker))
+                        return false;
+                }
+                else if (!MatchesRetainedMarker(originals[id].MarkerExists,native.MarkerExists,native.Marker)) return false;
             }
             return true;
         }
@@ -261,6 +282,9 @@ public static partial class SqlServerWorkspace
                 StringComparer.Ordinal.Equals(nativeKey, key) && committed.MatchesNative(reader.GetValue(1));
             return !reader.Read() && !reader.NextResult() && exact;
         }
+
+        internal static bool MatchesRetainedMarker(bool existed, bool actualExists, string? actual) =>
+            existed==actualExists && actual is null;
 
         private void RequireIntent(SqlWriteIntent intent)
         {
@@ -291,23 +315,23 @@ public static partial class SqlServerWorkspace
         internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
         {
             RequireIntent(intent);
-            var before = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var beforeRestProof);
+            var before = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var beforeRestProof,retainsActiveStages:RetainsActiveStages);
             if (!StringComparer.Ordinal.Equals(originalRestProof, beforeRestProof))
                 throw new SqlWriteDependencyException("Изменились исходные количества или строки остатка.");
             foreach (var (id, native) in before)
             {
-                RequireOriginalState(native, Archive);
+                if (WritesMarker(id)) RequireOriginalState(native, Archive);
                 if (!SameNativeState(originals[id], native))
                     throw new SqlWriteDependencyException("Реквизиты или исходное состояние архива КП изменились.");
             }
             foreach (var (id, native) in before)
-                ApplyKpArchiveMarker(conn, tx, id, KpArchiveKey(id), archived: Archive, marker, native);
-            var receipt = new SqlWriteReceipt(intent, before.Select(p => new SqlWriteAppliedChange(
+                if (WritesMarker(id)) ApplyKpArchiveMarker(conn, tx, id, KpArchiveKey(id), archived: Archive, marker, native);
+            var receipt = new SqlWriteReceipt(intent, before.Where(p=>WritesMarker(p.Key)).Select(p => new SqlWriteAppliedChange(
                 Target(p.Key, "kp_archive_marker"), SqlWriteValue.From(p.Value.Marker), SqlWriteValue.From(marker))));
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            var after = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var afterRestProof);
+            var after = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var afterRestProof,retainsActiveStages:RetainsActiveStages);
             if (!StringComparer.Ordinal.Equals(beforeRestProof, afterRestProof) ||
-                DocumentIds.Any(id => !SameNativeState(before[id] with { MarkerExists = Archive, Marker = marker }, after[id])))
+                DocumentIds.Any(id => !SameNativeState(WritesMarker(id)?before[id] with { MarkerExists = Archive, Marker = marker }:before[id], after[id])))
                 throw new DBConcurrencyException("Состояние КП или этапов изменилось при записи в архиве.");
             return receipt;
         }

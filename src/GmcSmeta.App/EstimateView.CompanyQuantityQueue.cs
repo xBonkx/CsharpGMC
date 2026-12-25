@@ -197,6 +197,8 @@ public partial class EstimateView
                 var note=SqlSchema32NoteCommand.Create(nonce,addressedNote!,Guid.NewGuid(),session,input);
                 reservedNote=SqlWriteExecutor.Prepare(note.Intent,note);
                 if(commandBasis!.FinancialRoots!.NoteTarget(commandBasis.Original,note,new Dictionary<long,SqlNoteWriteBaseline>{{id,addressedNote!}})!=id ||
+                    !commandBasis.FinancialRoots.CanReserveIndependentNote(commandBasis.Original,addressedNote!,
+                        burst.FinancialReservations!,reservedNote.DomainScope) ||
                     burst.Accepted.Any(a=>a.Id==id || a.Command.DomainScope.ConflictsWith(reservedNote.DomainScope)) ||
                     burst.FinancialNoteReservations!.Values.Any(a=>a.Command.DomainScope.ConflictsWith(reservedNote.DomainScope)))
                     throw new SqlWriteDependencyException("Примечание больше не владеет исходной строкой.");

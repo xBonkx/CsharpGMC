@@ -143,6 +143,44 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Theory]
+    [InlineData("qty","note")]
+    [InlineData("price","note")]
+    [InlineData("purchase_price","note")]
+    [InlineData("qty","cost_note")]
+    [InlineData("price","cost_note")]
+    [InlineData("purchase_price","cost_note")]
+    public void ReservedNumericScopeProvesIndependentNoteBeforeAnyNativeCommandIsPrepared(string field,string noteField)
+    {
+        var (basis,operands)=Basis();var session=Guid.NewGuid();
+        operands[3]=operands[3] with{Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.True(series.TryProject(basis,3,field,"19",null,out var first));
+        Assert.True(series.TryProject(basis,5,"price","18",null,out var second));
+        var note=CompanyNote(basis,4,field:noteField);
+        // No financial writer or receipt exists at admission. All targets
+        // and scopes come from the sealed immutable native reservations.
+        Assert.True(series.CanReserveIndependentNote(basis,note,[first,second]));
+        Assert.False(series.CanReserveIndependentNote(basis,CompanyNote(basis,3,field:noteField),[first,second]));
+        Assert.False(series.CanReserveIndependentNote(basis,note,[first,first]));
+        Assert.False(series.CanReserveIndependentNote(basis,CompanyNote(basis,4,catalog:999,field:noteField),[first]));
+        Assert.False(series.CanReserveIndependentNote(basis with{},note,[first]));
+        var foreign=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.True(foreign.TryProject(basis,3,field,"19",null,out var detached));
+        Assert.False(series.CanReserveIndependentNote(basis,note,[detached]));
+
+        var command=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,note,Guid.NewGuid(),session,"new note");
+        var preparedNote=SqlWriteExecutor.Prepare(command.Intent,command);
+        Assert.True(series.CanReserveIndependentNote(basis,note,[first,second],preparedNote.DomainScope));
+        var firstCommand=series.Prepare(basis,first,Guid.NewGuid(),session);
+        Assert.Equal(firstCommand.PrepareScope(firstCommand.Intent).Requests,series.ReservationScope(basis,first)!.Requests);
+        var secondCommand=series.Prepare(basis,second,Guid.NewGuid(),session,firstCommand,Confirm(firstCommand));
+        Assert.Equal(secondCommand.PrepareScope(secondCommand.Intent).Requests,series.ReservationScope(basis,second)!.Requests);
+        Assert.False(preparedNote.DomainScope.ConflictsWith(firstCommand.PrepareScope(firstCommand.Intent)));
+        Assert.False(preparedNote.DomainScope.ConflictsWith(secondCommand.PrepareScope(secondCommand.Intent)));
+        Assert.False(series.CanReserveIndependentNote(basis,note,[first,second],firstCommand.PrepareScope(firstCommand.Intent)));
+    }
+
+    [Theory]
     [InlineData(SqlWriteExecutionState.Rejected,false)]
     [InlineData(SqlWriteExecutionState.Unconfirmed,false)]
     [InlineData(SqlWriteExecutionState.Rejected,true)]
@@ -150,9 +188,14 @@ public sealed class SqlFinancialRootSeriesTests
     public async Task HeldCompanyGraphCannotExecuteItsReservedNoteTailAfterFailure(SqlWriteExecutionState failure,bool costTab)
     {
         var (basis,operands)=Basis();var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
-        var session=Guid.NewGuid();var first=series.Prepare(basis,3,"price","20",Guid.NewGuid(),session);
-        var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,CompanyNote(basis,4,field:costTab?"cost_note":"note"),Guid.NewGuid(),session,"changed");
-        var head=SqlWriteExecutor.Prepare(first.Intent,first);var tail=SqlWriteExecutor.Prepare(note.Intent,note);
+        var session=Guid.NewGuid();
+        Assert.True(series.TryProject(basis,3,"price","20",null,out var reservation));
+        var original=CompanyNote(basis,4,field:costTab?"cost_note":"note");
+        var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,original,Guid.NewGuid(),session,"changed");
+        var tail=SqlWriteExecutor.Prepare(note.Intent,note);
+        Assert.True(series.CanReserveIndependentNote(basis,original,[reservation],tail.DomainScope));
+        var first=series.Prepare(basis,reservation,Guid.NewGuid(),session);
+        var head=SqlWriteExecutor.Prepare(first.Intent,first);
         var gate=new OrderedWriteGate();using var hold=gate.Reserve();var attempts=new List<Guid>();
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,basis.Identity.ProtocolEpoch,cmd=>
         {attempts.Add(cmd.Intent.OperationId);return Task.FromResult(new SqlWriteExecutionResult(failure));}));

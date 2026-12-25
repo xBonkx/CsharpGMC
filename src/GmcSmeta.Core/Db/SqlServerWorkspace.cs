@@ -993,12 +993,30 @@ public static partial class SqlServerWorkspace
                 validateNewAnnex: old.Kind != "main" && value.Kind == "main" ||
                     linkChanged && value.Kind == "dop");
         audit = Log(conn, tx, "contract", id, "update", string.Join("; ", details), id, old.ObjectId, captureExact: captureAudit);
+        RequireUnchangedSignedHeaderMoney(conn, tx, id, changes.Keys);
         return true;
+    }
+
+    // Signed act lines store the price and quantity but their totals still
+    // read vat_rate and form from the owning document. Guard changes to
+    // precisely those fields (including auto-VAT from a new company).
+    private static void RequireUnchangedSignedHeaderMoney(SqlConnection conn, SqlTransaction tx,
+        long id, IEnumerable<string> fields)
+    {
+        if (!fields.Any(field => field is "vat_rate" or "form")) return;
+        using var signed = new SqlCommand("""
+            SELECT TOP(1) id FROM dbo.acts WITH (UPDLOCK,HOLDLOCK)
+            WHERE contract_id=@id AND (signed IS NULL OR signed<>0);
+            """, conn, tx);
+        signed.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        if (signed.ExecuteScalar() is not null)
+            throw new InvalidOperationException("Документ содержит подписанные КС-2. Изменение НДС и формы запрещено.");
     }
 
     private static void WriteContractHeaderFields(SqlConnection conn, SqlTransaction tx, long id,
         IReadOnlyDictionary<string, object?> changes)
     {
+        RequireUnchangedSignedHeaderMoney(conn, tx, id, changes.Keys);
         var set = string.Join(", ", changes.Keys.Select(c => $"[{c}]=@{c}"));
         using var update = new SqlCommand($"UPDATE dbo.contracts SET {set} WHERE id=@id", conn, tx);
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = id;

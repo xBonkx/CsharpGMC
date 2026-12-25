@@ -32,7 +32,10 @@ internal static partial class RuntimePhysicalInputChecks
             (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==f||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==f));
         var noteField=tab=="Materials"?"cost_note":"note";
         var fields=financialRootNotes?new List<string>{"qty",noteField,"price","purchase_price"}:new List<string>{"qty","name","price","unit","purchase_price"};
-        if(financialRootNotes && Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1") (fields[0],fields[1])=(fields[1],fields[0]);
+        bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
+        bool beforePrepare=financialRootNotes && Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE_UNPREPARED")=="1";
+        if(beforePrepare && reverse)throw new InvalidOperationException("The unprepared-head check requires numeric before note.");
+        if(financialRootNotes && reverse) (fields[0],fields[1])=(fields[1],fields[0]);
         if(!financialRootNotes && tab!="Summary")fields.Insert(2,tab=="Estimate"?"note":"cost_note");
         if(fields.Any(f=>Col(f) is null) || state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity ||
             state("_scopedSession") is not Guid session)return Fail("native owner/columns");
@@ -85,9 +88,11 @@ internal static partial class RuntimePhysicalInputChecks
                 {
                     if(!Gesture(grid,roots[i],Col(fields[i])!,samples[i]))return Fail("pre-ACK editor "+fields[i]);
                     burst??=state("_scopedCellBurst");queue??=state("_scopedQueue");
-                    if(financialRootNotes && i==0 && burst is not null)Program.PumpUntil(()=>Member(burst,"Accepted") is IList {Count:1},"first native writer while lock held");
+                    if(financialRootNotes && i==0 && burst is not null && !beforePrepare)
+                        Program.PumpUntil(()=>Member(burst,"Accepted") is IList {Count:1},"first native writer while lock held");
                     if(burst is null || queue is null || !ReferenceEquals(burst,state("_scopedCellBurst")) || !ReferenceEquals(queue,state("_scopedQueue")) ||
                         Member(burst,"Accepted") is not IList entries || History().Length!=count ||
+                        beforePrepare && i<=1 && (entries.Count!=0 || Member(burst,"Preparation") is not Task {IsCompleted:false}) ||
                         entries.Cast<object>().Any(e=>Member(e,"Completion") is not Task {IsCompleted:false}) ||
                         (!financialRootNotes?entries.Count!=i+1:Member(burst,"CompanyRows") is not HashSet<long> reserved || reserved.Count!=i+1 ||
                             Member(burst,"FinancialNoteReservations") is not IDictionary noteSlots || noteSlots.Count!=fields.Take(i+1).Count(f=>f==noteField)))return Fail("pre-ACK FIFO "+fields[i]);
@@ -125,7 +130,7 @@ internal static partial class RuntimePhysicalInputChecks
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Program.PumpUntil(()=>idle()||unsafeState(),"independent redo");
             if(unsafeState() || !Native(samples.Take(i).ToArray()))return Fail("redo native");
         }
-        Console.WriteLine($"PASS MIXED_INDEPENDENT {tab} {samples.Length} distinct real editors before first ACK, one FIFO, native control/receipt/Undo/Redo exact");return 0;
+        Console.WriteLine($"PASS MIXED_INDEPENDENT {tab} {samples.Length} distinct real editors before first ACK, one FIFO, native control/receipt/Undo/Redo exact"+(beforePrepare?", note reserved before first writer preparation":""));return 0;
     }
 
     // Real held acknowledged reader, real routed edits, independent native

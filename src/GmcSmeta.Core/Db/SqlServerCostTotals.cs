@@ -419,7 +419,8 @@ public static class SqlServerCostTotals
 
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
         int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
-        SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null, OwnedSummarySource? summary = null, OwnExpense? expense = null) =>
+        SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null, OwnedSummarySource? summary = null, OwnExpense? expense = null,
+        Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             if (expense?.CanProbe(nonce,contractId,published,observed) == true)
@@ -433,8 +434,8 @@ public static class SqlServerCostTotals
                 if (!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed))
                     throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
                 return checkedSummary.Unchanged && !checkedSummary.HistoryLost
-                    ? ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct)
-                    : ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce);
+                    ? ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, displayReady)
+                    : ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady);
             }
             // The newer floor admits the snapshot, but either witness may
             // independently prove that local history must be retired.
@@ -442,7 +443,7 @@ public static class SqlServerCostTotals
                 displayed: displayed, probeCursor: observed, retainedDisplayed: published);
             if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
-            return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce);
+            return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady);
         }, token);
 
     internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)> PollOwnedTotalsAsync(
@@ -468,7 +469,8 @@ public static class SqlServerCostTotals
         }, token);
 
     private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
-        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, string nonce)
+        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, string nonce,
+        Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null)
     {
         var capture = new DisplayMetadataCapture
         {
@@ -497,7 +499,7 @@ public static class SqlServerCostTotals
         // Keep the existing guard fast path for stages; neither route reuses
         // a writer original from a different tab or older SQL Snapshot.
         var result = CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
-            stageGroupHint: metadata.StageOf is not null || metadata.FromStages) with
+            stageGroupHint: metadata.StageOf is not null || metadata.FromStages, displayReady: displayReady) with
         {
             Opening = checkpoint.HistoryLost || metadata.Locked ? null : new(nonce, summary, rules, suppliers)
         };
@@ -525,8 +527,13 @@ public static class SqlServerCostTotals
 
     private static OwnedTotals CompleteOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
         ContractTotals document, CostTotalsData totals, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
-        CancellationToken ct, bool stageGroupHint = false)
+        CancellationToken ct, bool stageGroupHint = false, Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null)
     {
+        // The entire financial projection is complete. A cold read-only grid may
+        // display these actual figures while writer originals and COMMIT are pending.
+        // This is the same instance returned by the completed snapshot.
+        ct.ThrowIfCancellationRequested();
+        if (!checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial) displayReady?.Invoke(totals, checkpoint.Cursor);
         SqlTotalsArticleOriginal? original = null;
         if (checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
@@ -552,7 +559,8 @@ public static class SqlServerCostTotals
     }
 
     private static OwnedTotals ReadOwnedTotalsFromSummary(SqlConnection conn, SqlTransaction tx, int contractId,
-        OwnedSummarySource source, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct)
+        OwnedSummarySource source, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct,
+        Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null)
     {
         var summary = source.Summary.Data;
         var document = summary.DocumentTotals!;
@@ -566,7 +574,7 @@ public static class SqlServerCostTotals
             totals = BuildTotalsFromMetadata(summary, document, source.Rules, metadata, ct, source.Summary);
         }
         return CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
-            stageGroupHint: metadata.StageOf is not null || metadata.FromStages);
+            stageGroupHint: metadata.StageOf is not null || metadata.FromStages, displayReady: displayReady);
     }
 
     // Shared scalar projection for canonical full read and scoped readback.

@@ -1113,3 +1113,11 @@
 - 12.6.2 Filter/sort cold portions · [№A1431](S1_ACCEPT_A1000.md#s01-accept-a1431)
 - 12.6.3 Borrowed/non-native source · [№A1432](S1_ACCEPT_A1000.md#s01-accept-a1432)
 - 14.4.1 First section local formulas · [№A1433](S1_ACCEPT_A1000.md#s01-accept-a1433)
+
+- 01.3/01.5 Company numeric reservation→note · [№A1434](S1_ACCEPT_A1000.md#s01-accept-a1434)
+- 07.2 Archive nested/signed checks · [№A1435](S1_ACCEPT_A1000.md#s01-accept-a1435)
+- 12.3.2 Totals first viewport · [№A1436](S1_ACCEPT_A1000.md#s01-accept-a1436)
+- 13.6.1 KS-2 formula sparse readback · [№A1437](S1_ACCEPT_A1000.md#s01-accept-a1437)
+- 14.6.1 Replacement dependency proof · [№A1438](S1_ACCEPT_A1000.md#s01-accept-a1438)
+- 14.6.2 Own replacement inverse · [№A1439](S1_ACCEPT_A1000.md#s01-accept-a1439)
+- 16.1.6 Signed historic settings guard · [№A1440](S1_ACCEPT_A1000.md#s01-accept-a1440)

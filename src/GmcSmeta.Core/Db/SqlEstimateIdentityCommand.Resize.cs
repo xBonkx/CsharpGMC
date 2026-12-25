@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    private sealed record ResizeState(long[] Ids,Dictionary<long,int> Orders,Dictionary<long,long> Sections,List<NativeRow>[] Tables,string Digest);
+    private sealed record ResizeState(long[] Ids,Dictionary<long,int> Orders,Dictionary<long,long> Sections,Dictionary<long,long?> Parents,List<NativeRow>[] Tables,string Digest);
     private sealed record ResizePlan(long[] Systems,ResizeState Source,CopiedRow[] Input,ResizeState? Restore,long[] Catalog);
     private readonly ResizePlan? resize;
     // Retained only by this history step. Never accepted without the matching SQL artifact.
@@ -41,8 +41,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || checkpoint.Cursor.Version!=shown.Version ||
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || owner.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
                 !SupportsExcelReplacement(owner,roots) || input.Length==roots.Length || input.Length is <1 or >PastedPositions.MaxRows ||
-                input.Any(r=>string.IsNullOrWhiteSpace(r.Name) || r.Name.Length>2000 || r.Unit.Length>32 ||
-                    Catalog.Key(r.Name,r.Unit).Length>600 || r.Qty<0 || r.Price<0 || r.PurchasePrice<0 || r.Children!=null))
+                SqlServerDatabase.ValidateCopiedRows(input) is not null ||
+                input.Any(r=>r.GetType()!=typeof(CopiedRow) || r.Children is not null || r.Formulas!="" || r.WorkPrice.HasValue))
                 throw new SqlWriteDependencyException("Изменился исходный снимок или не подтверждены строки Excel.");
             RequireExcelReplacementOrder(owner,selection.Select(x=>new ExcelReplacement(
                 new(x.Id,null,null,null,null,null),x.Order)).ToArray(),sections);
@@ -50,6 +50,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             var ids=roots.Concat(ExcelReplacementChildren(owner,roots.ToHashSet()).Select(x=>x.Id)).ToArray();
             var state=ReadResize(conn,tx,owner,systems,ids,[],ct);
             if(selection.Any(x=>state.Orders[x.Id]!=x.Order)) throw ResizeConflict();
+            foreach(var row in state.Tables[0])
+                if(!MatchesResizeDisplayed(owner.Rows[Number(row)],row)) throw ResizeConflict();
             var catalog=ResizeCatalog(conn,tx,input,ct,false);
             var command=new SqlEstimateIdentityCommand(owner,new(systems,state,input.ToArray(),null,catalog),Guid.NewGuid(),session,null,sections);
             command.RequireExcelReplacementSections(conn,tx,ct);
@@ -74,6 +76,16 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static long Number(NativeRow row,string key="id") => SqlInteger.RequireInt64(row[key]);
+    private static long? OptionalId(NativeRow row,string key) => row[key] is null ? null : Number(row,key);
+
+    internal static bool MatchesResizeDisplayed(SqlEstimateIdentityOriginal.Row shown,NativeRow native) =>
+        Number(native)==shown.Id && Number(native,"system_id")==shown.System && OptionalId(native,"parent_id")==shown.Parent &&
+        OptionalId(native,"stage_src")==shown.StageSource && native["out_of_kp"] is not null &&
+        SqlFlag.Require(native["out_of_kp"])==shown.Outside &&
+        shown.Name.MatchesNative(native["name"]) && shown.Unit.MatchesNative(native["unit"]) &&
+        shown.Catalog.MatchesNative(native["catalog_item_id"]) && shown.Quantity.MatchesNative(native["qty"]) &&
+        shown.Manual.MatchesNative(native["area_manual"]) && shown.Extra.MatchesNative(native["extra_json"]) &&
+        shown.Formulas.MatchesNative(native["formulas"]);
 
     private static ResizeState ReadResize(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal owner,
         long[] systems,long[] ids,long[] absent,CancellationToken ct)
@@ -114,16 +126,25 @@ internal sealed partial class SqlEstimateIdentityCommand
         static string Keys(IEnumerable<long> values)=>string.Join(",",values.Select(x=>x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         var orders=new Dictionary<long,int>();
         var sections=new Dictionary<long,long>();
+        var parents=new Dictionary<long,long?>();
         foreach(var group in systems.Chunk(256))
+        {
+            // Single-section replacement must prove its owner/header just as
+            // the already reviewed cross-section route proves each section.
+            if(Load($"SELECT s.id,s.parent_id,s.[order] FROM dbo.systems s{hold} LEFT JOIN dbo.systems p{hold} ON p.id=s.parent_id AND p.contract_id=@contract AND p.stage_sys_src IS NULL WHERE s.contract_id=@contract AND s.id IN ({Keys(group)}) AND s.stage_sys_src IS NULL AND (s.parent_id IS NULL OR p.id IS NOT NULL) ORDER BY s.id").Count!=group.Length)
+                throw ResizeConflict();
             foreach(var row in Load($"SELECT p.id,p.system_id,p.[order],p.parent_id FROM dbo.positions p{hold} JOIN dbo.systems s{hold} ON s.id=p.system_id WHERE s.contract_id=@contract AND s.id IN ({Keys(group)}) ORDER BY p.id"))
             {
                 orders.Add(Number(row),SqlInteger.RequireInt32(row["order"]));
                 sections.Add(Number(row),Number(row,"system_id"));
+                parents.Add(Number(row),OptionalId(row,"parent_id"));
             }
+        }
         var tables=ResizeTables.Select(_=>new List<NativeRow>()).ToArray();
         var live=ids.ToHashSet();
         var all=live.Concat(absent).ToHashSet();
         if(live.Count!=ids.Length || all.Count!=ids.Length+absent.Length || !live.IsSubsetOf(orders.Keys)) throw ResizeConflict();
+        RequireResizeFamily(live,sections,parents);
         foreach(var group in absent.Chunk(256))
         {
             var keys=Keys(group);
@@ -141,8 +162,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             var keys=Keys(group);
             var rows=Load($"SELECT p.* FROM dbo.positions p{hold} WHERE p.id IN ({keys}) ORDER BY p.id");
-            if(rows.Any(r=>!live.Contains(Number(r)) || r["stage_src"]!=null || Convert.ToBoolean(r["out_of_kp"]) ||
-                r["parent_id"]!=null && !live.Contains(Number(r,"parent_id")))) throw ResizeConflict();
+            if(rows.Any(r=>!live.Contains(Number(r)) || r["stage_src"]!=null || r["out_of_kp"] is null ||
+                SqlFlag.Require(r["out_of_kp"]) || Area.IsSummary(r["extra_json"] as string) ||
+                Number(r,"system_id")!=sections[Number(r)] || OptionalId(r,"parent_id")!=parents[Number(r)]))
+                throw ResizeConflict();
             tables[0].AddRange(rows);
             if(Load($"SELECT id FROM dbo.positions{hold} WHERE stage_src IN ({keys}) ORDER BY id").Count!=0 ||
                Load($"SELECT id FROM dbo.act_lines{hold} WHERE position_id IN ({keys}) ORDER BY id").Count!=0 ||
@@ -156,12 +179,38 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             if(Load($"SELECT l.id,h.id AS header_id FROM dbo.shipment_lines l{hold} LEFT JOIN dbo.shipments h{hold} ON h.id=l.shipment_id AND h.fixed=0 AND h.object_id=@object WHERE l.position_id IN ({keys}) ORDER BY l.id").Any(r=>r["header_id"]==null))
                 throw ResizeConflict();
-            Load($"SELECT c.id,c.[key] FROM dbo.catalog_items c{hold} JOIN dbo.positions p{hold} ON p.catalog_item_id=c.id WHERE p.id IN ({keys}) ORDER BY p.id");
+            // The deleted ledger is restored by identity. Retain the exact shared
+            // directory targets, without changing or restoring directory records.
+            if(Load($"SELECT p.id,c.id AS catalog_id,c.[key] FROM dbo.positions p{hold} LEFT JOIN dbo.catalog_items c{hold} ON p.catalog_item_id=c.id WHERE p.id IN ({keys}) AND p.catalog_item_id IS NOT NULL ORDER BY p.id").Any(r=>r["catalog_id"]==null) ||
+               Load($"SELECT q.id,s.id AS supplier_id,s.name FROM dbo.procurement q{hold} LEFT JOIN dbo.suppliers s{hold} ON q.supplier_id=s.id WHERE q.position_id IN ({keys}) AND q.supplier_id IS NOT NULL ORDER BY q.id").Any(r=>r["supplier_id"]==null))
+                throw ResizeConflict();
         }
         if(tables[0].Count!=ids.Length) throw ResizeConflict();
         writer.Flush();
         stream.FlushFinalBlock();
-        return new(ids,orders,sections,tables,Convert.ToHexString(hash.Hash!));
+        return new(ids,orders,sections,parents,tables,Convert.ToHexString(hash.Hash!));
+    }
+
+    // Every selected component belongs to an exact acyclic family inside its
+    // own section. The addressed incoming query below additionally sees children
+    // outside the sections loaded for the order change.
+    internal static void RequireResizeFamily(IReadOnlySet<long> ids,IReadOnlyDictionary<long,long> sections,
+        IReadOnlyDictionary<long,long?> parents)
+    {
+        var roots=new Queue<long>();
+        var children=ids.ToLookup(id=>parents[id]);
+        foreach(var id in ids)
+        {
+            if(parents[id] is not long parent) roots.Enqueue(id);
+            else if(!ids.Contains(parent) || sections[parent]!=sections[id]) throw ResizeConflict();
+        }
+        var visited=0;
+        while(roots.TryDequeue(out var id))
+        {
+            visited++;
+            foreach(var child in children[id]) roots.Enqueue(child);
+        }
+        if(visited!=ids.Count) throw ResizeConflict();
     }
 
     internal static (long[] Peers,int Gap) ResizeOrder(IReadOnlyDictionary<long,int> orders,
@@ -175,8 +224,12 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     internal static void RequireResizeOrder(IReadOnlyDictionary<long,int> orders,IReadOnlyDictionary<long,long> sections,
         long[] systems,IReadOnlySet<long> removed,long first,long[] made,IReadOnlyDictionary<long,int> actual,
-        IReadOnlyDictionary<long,long> membership)
+        IReadOnlyDictionary<long,long> membership,
+        IReadOnlyDictionary<long,long?>? oldParents=null,IReadOnlyDictionary<long,long?>? actualParents=null)
     {
+        if(oldParents is not null && (actualParents is null ||
+            oldParents.Any(p=>!removed.Contains(p.Key) && (!actualParents.TryGetValue(p.Key,out var value) || value!=p.Value)) ||
+            made.Any(id=>!actualParents.TryGetValue(id,out var parent) || parent.HasValue))) throw ResizeConflict();
         if(actual.Count!=orders.Count-removed.Count+made.Length || made.Any(orders.ContainsKey)) throw ResizeConflict();
         foreach(var system in systems)
         {
@@ -202,6 +255,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         using(var slot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql,conn,tx)) slot.ExecuteNonQuery();
         if(plan.Restore==null && !ResizeCatalog(conn,tx,plan.Input,default,true).SequenceEqual(plan.Catalog))
             throw ResizeConflict();
+        // The native row/ledger digest above owns the selected forest. It does
+        // not cover historical @ID formulas or newly introduced FK tables.
+        // Reuse the same global semantic proof as all physical position removal.
+        // The inverse also reuses retired IDs. A new @ID reference to a still
+        // absent original must not be silently reactivated by our Undo/Redo.
+        var affected=plan.Restore is null ? source.Ids : source.Ids.Concat(plan.Restore.Ids).ToArray();
+        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,affected,[],
+            allowOwnedAreaOrigins:false,requireSchema:true,default);
         SqlServerDatabase.DeleteReplaced(conn,tx,contract,source.Ids);
         long[] made;
         if(plan.Restore is {} restore)
@@ -238,7 +299,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         else
         {
             if(made.Length!=plan.Input.Length || result.Tables.Skip(1).Any(t=>t.Count!=0)) throw ResizeConflict();
-            RequireResizeOrder(source.Orders,source.Sections,plan.Systems,selectedIds,selected[0],made,result.Orders,result.Sections);
+            RequireResizeOrder(source.Orders,source.Sections,plan.Systems,selectedIds,selected[0],made,result.Orders,result.Sections,
+                source.Parents,result.Parents);
         }
         var marker=SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
         SqlServerDatabase.LogPositionChanges(conn,tx,contract,original.Owner.ObjectId,"delete",source.Ids.Select(id=>(id,marker)));
@@ -248,6 +310,10 @@ internal sealed partial class SqlEstimateIdentityCommand
             {GeneratedIdentity=payload};
         SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
         RequireResizeReceipt(conn,tx,new(Intent),result,default);
+        // Triggers on the deletion or receipt must not make a retired ID live
+        // again (including a native or semantic incoming reference).
+        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,source.Ids,[],
+            allowOwnedAreaOrigins:false,requireSchema:true,default,verifyRetiredPositions:true);
         resizeResult=result;
         return receipt;
     }

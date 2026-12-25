@@ -205,6 +205,7 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         // only the no-op has no prior terminal SELECT to move here.
         if (record || actual != original)
         {
+            RequireUnchangedSignedTagRules(conn, tx, original, desired);
             actual=ReadTagForWrite(conn,tx,original.Id);
             if(actual!=desired)
                 throw new SqlWriteDependencyException("Не подтверждены точные сохранённые значения тега.");

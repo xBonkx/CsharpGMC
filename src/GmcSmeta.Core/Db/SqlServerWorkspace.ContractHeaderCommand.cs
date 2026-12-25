@@ -600,6 +600,7 @@ public static partial class SqlServerWorkspace
                 new SqlWriteAppliedChange(c.Target, ReadField(before, c.Target.Field), c.Desired)));
             if (record)
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            RequireUnchangedSignedHeaderMoney(conn, tx, original.Id, intent.Changes.Select(c => c.Target.Field));
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default, AgreementId);
             RequireSelectedCompany(conn, tx, desired);
             if (after.Card != before.Card || !after.Identity.SameNative(desired) || !MatchesNativeControls(before.Controls, after.Controls, intent) ||

@@ -195,7 +195,36 @@ public sealed class FinancialReadRoundtripTests
         Assert.True(probe > capture && floor > probe && fast > floor);
         Assert.Contains("retainedDisplayed: displayed", text[probe..floor]);
         Assert.Contains("checkedSummary.Unchanged", text[floor..fast]);
-        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce)", text[fast..]);
+        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady)", text[fast..]);
+    }
+
+    [Fact]
+    public void ColdTotalsOffersTheExactFiguresBeforeReadingWriterOriginals()
+    {
+        var text = Source("Db/SqlServerCostTotals.cs");
+        var full = text.Split("private static OwnedTotals ReadOwnedTotals(")[1]
+            .Split("internal static OwnedTotals? TryReadMixedRoot")[0];
+        var loan = text.Split("private static OwnedTotals ReadOwnedTotalsFromSummary(")[1]
+            .Split("// Shared scalar projection")[0];
+        foreach (var route in new[] { full, loan })
+        {
+            int amount = route.IndexOf("BuildTotalsFromMetadata(", StringComparison.Ordinal);
+            int complete = route.IndexOf("CompleteOwnedTotals(", amount, StringComparison.Ordinal);
+            Assert.True(amount >= 0 && complete > amount);
+            Assert.Contains("displayReady: displayReady", route[complete..]);
+        }
+        var completion = text.Split("private static OwnedTotals CompleteOwnedTotals(")[1]
+            .Split("// Caller supplies")[0];
+        int offered = completion.IndexOf("displayReady?.Invoke(totals, checkpoint.Cursor)", StringComparison.Ordinal);
+        int original = completion.IndexOf("SqlTotalsArticleOriginal.ReadDirectOwned(", StringComparison.Ordinal);
+        int result = completion.IndexOf("new OwnedTotals(totals, original, checkpoint.Cursor", StringComparison.Ordinal);
+        Assert.True(offered >= 0 && original > offered && result > original);
+        Assert.Contains("!checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial", completion[..offered]);
+        var capture = text.Split("internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(")[1]
+            .Split("internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)>")[0];
+        Assert.Contains("ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce).Data", capture);
+        Assert.Contains("ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, displayReady)", capture);
+        Assert.Contains("return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady)", capture);
     }
 
     [Fact]

@@ -705,6 +705,17 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("!NumberHasNoIncoming(conn, tx, original.Id, write: true, default)", source[proof..publish]);
         Assert.Contains("!NumberHasNoIncoming(conn, tx, original.Id, write: true, default)", source[..proof]);
 
+        Assert.Contains("RequireUnchangedSignedHeaderMoney(conn, tx, original.Id, intent.Changes.Select(c => c.Target.Field));",
+            source[journal..proof]);
+        var shared = Source("SqlServerWorkspace.cs");
+        var guard = shared[shared.IndexOf("private static void RequireUnchangedSignedHeaderMoney(",StringComparison.Ordinal)..];
+        Assert.Contains("if (!fields.Any(field => field is \"vat_rate\" or \"form\")) return;", guard);
+        Assert.Contains("FROM dbo.acts WITH (UPDLOCK,HOLDLOCK)",guard);
+        Assert.Contains("WHERE contract_id=@id AND (signed IS NULL OR signed<>0)",guard);
+        var dml = shared[shared.IndexOf("private static void WriteContractHeaderFields(",StringComparison.Ordinal)..];
+        var protection = dml.IndexOf("RequireUnchangedSignedHeaderMoney(conn, tx, id, changes.Keys);",StringComparison.Ordinal);
+        Assert.True(protection >= 0 && protection < dml.IndexOf("UPDATE dbo.contracts SET",StringComparison.Ordinal));
+
         Assert.Contains("ReadField(before, field)", source[proof..publish]);
         Assert.Contains("RequireSelectedCompany(conn, tx, desired);", source[proof..publish]);
         Assert.Contains("SELECT name,vat_rate FROM dbo.companies WITH (HOLDLOCK) WHERE id=@company", source);

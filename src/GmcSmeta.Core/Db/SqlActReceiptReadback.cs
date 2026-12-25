@@ -23,9 +23,24 @@ internal static class SqlActReceiptReadback
             receipt.Changes.Count != command.Intent.Changes.Count ||
             !command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _))
             return false;
-        if(createdActId==0 && createdPositionId==0 && freshQuantities is not null &&
-            command.Adapter is SqlActQuantityCommand plain && plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities,freshGraph))
-            return true;
+        SqlActQuantityCommand.FormulaReadbackCoverage? formulaCoverage=null;
+        if(createdActId==0 && createdPositionId==0)
+        {
+            if(freshGraph is {FullFormulaScope:true} native &&
+                command.DomainScope.TryGetMode(new(SqlWriteEntity.Object,native.Header.Identity.ObjectId,SqlWriteScopeRole.State),out _) &&
+                command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,native.Header.Identity.AgreementId,SqlWriteScopeRole.State),out _) &&
+                command.DomainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),out _))
+                formulaCoverage=command.Adapter switch
+                {
+                    SqlActQuantityCommand quantityReadback=>quantityReadback.ReuseFormulaReadback(contractId,actId,receipt,native),
+                    SqlActExtraCommand extraReadback=>extraReadback.ReuseFormulaReadback(contractId,actId,receipt,native),
+                    _=>null
+                };
+            if(command.Adapter is SqlActQuantityCommand plain &&
+                (formulaCoverage is { } covered && plain.CanReuseEntireFormulaReceipt(covered,receipt) ||
+                 formulaCoverage is null && freshQuantities is not null &&
+                 plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities))) return true;
+        }
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand chargeReadback &&
             (chargeReadback.MatchPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header) ??
              chargeReadback.MatchLinkedChargeReadback(contractId,actId,command.DomainScope,receipt,freshCharges)) is bool match)
@@ -73,7 +88,10 @@ internal static class SqlActReceiptReadback
                     break;
                 case SqlWriteEntity.Act when target.Id == actId:
                     if (TryLogicalField(target.Field,out var positionId,out var field))
-                        AddPosition(positionId,change,field);
+                    {
+                        if(formulaCoverage?.OrdinaryPositions.Contains(positionId)!=true) AddPosition(positionId,change,field);
+                    }
+                    else if(target.Field=="smr_amount" && formulaCoverage?.PositionalSmr==true) break;
                     else if (target.Field is "extra_create" or "extra_name" or "extra_unit" or "extra_qty" or "extra_price" or "extra_number")
                     {
                         if (createdPositionId <= 0) return false;
@@ -82,9 +100,10 @@ internal static class SqlActReceiptReadback
                     else header.Add(change);
                     break;
                 case SqlWriteEntity.Position:
-                    AddPosition(target.Id,change,target.Field);
+                    if(formulaCoverage?.ExtraPositions.Contains(target.Id)!=true) AddPosition(target.Id,change,target.Field);
                     break;
                 case SqlWriteEntity.ActLine:
+                    if(formulaCoverage?.ExtraLines.Contains(target.Id)==true) break;
                     if (!lines.TryGetValue(target.Id,out var list)) lines.Add(target.Id,list=new());
                     list.Add(change);
                     break;
@@ -127,8 +146,8 @@ internal static class SqlActReceiptReadback
         // Rates belong to the prepared postimage, not the current estimate.
         // Confirm even unchanged historical rates before publishing the receipt.
         var quantity=command.Adapter as SqlActQuantityCommand;
-        var ordinaryRates=quantity?.ReceiptOrdinaryRates().ToDictionary(r=>r.PositionId);
-        var extraRates=quantity?.ReceiptExtraRates().ToDictionary(r=>r.LineId);
+        var ordinaryRates=quantity?.ReceiptOrdinaryRates().Where(r=>formulaCoverage?.OrdinaryPositions.Contains(r.PositionId)!=true).ToDictionary(r=>r.PositionId);
+        var extraRates=quantity?.ReceiptExtraRates().Where(r=>formulaCoverage?.ExtraLines.Contains(r.LineId)!=true).ToDictionary(r=>r.LineId);
         if(ordinaryRates?.Keys.Any(id=>!positions.ContainsKey(id))==true ||
             extraRates?.Keys.Any(id=>!lines.ContainsKey(id))==true) return false;
 

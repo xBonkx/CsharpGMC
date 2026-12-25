@@ -322,6 +322,79 @@ public sealed class ScopedExcelReplaceTests
     }
 
     [Fact]
+    public void ResizeRequiresOriginalPhysicalIdentityAndCompleteAcyclicFamily()
+    {
+        var shown=Row(10);
+        var native=new Dictionary<string,object?>
+        {
+            ["id"]=10L,["system_id"]=17L,["parent_id"]=null,["stage_src"]=null,["out_of_kp"]=0,
+            ["name"]=shown.Name.Value,["unit"]=shown.Unit.Value,["catalog_item_id"]=shown.Catalog.Value,
+            ["qty"]=shown.Quantity.Value,["area_manual"]=shown.Manual.Value,["extra_json"]=shown.Extra.Value,
+            ["formulas"]=shown.Formulas.Value
+        };
+        Assert.True(SqlEstimateIdentityCommand.MatchesResizeDisplayed(shown,native));
+        foreach(var (key,changed) in new (string,object?)[]
+        {("parent_id",11L),("system_id",99L),("stage_src",20L),("out_of_kp",null),("out_of_kp",1),
+         ("qty",Math.BitIncrement(2d)),("catalog_item_id",5L),("formulas","{}"),("extra_json","{}")})
+        {
+            var original=native[key]; native[key]=changed;
+            Assert.False(SqlEstimateIdentityCommand.MatchesResizeDisplayed(shown,native));
+            native[key]=original;
+        }
+        var members=new HashSet<long>{10,11,12};
+        var sections=new Dictionary<long,long>{{10,17},{11,17},{12,17}};
+        var parents=new Dictionary<long,long?>{{10,null},{11,10},{12,11}};
+        void Check()=>SqlEstimateIdentityCommand.RequireResizeFamily(members,sections,parents);
+        Check();
+        sections[12]=18;
+        Assert.Throws<SqlWriteDependencyException>(Check);
+        sections[12]=17; parents[11]=99;
+        Assert.Throws<SqlWriteDependencyException>(Check);
+        parents[11]=12;
+        Assert.Throws<SqlWriteDependencyException>(Check);
+        parents[11]=10; Check();
+    }
+
+    [Fact]
+    public void ResizeChecksRetainedPeersParentsAndDoesNotNestFreshRows()
+    {
+        Dictionary<long,int> old=new(){[1]=0,[2]=1,[3]=2,[4]=3};
+        Dictionary<long,long> sections=old.Keys.ToDictionary(id=>id,_=>7L);
+        Dictionary<long,long?> parents=new(){[1]=null,[2]=1,[3]=null,[4]=3};
+        Dictionary<long,int> made=new(){[1]=0,[2]=1,[9]=2};
+        Dictionary<long,long> target=made.Keys.ToDictionary(id=>id,_=>7L);
+        Dictionary<long,long?> actualParents=new(){[1]=null,[2]=1,[9]=null};
+        void Check()=>SqlEstimateIdentityCommand.RequireResizeOrder(old,sections,[7],new HashSet<long>{3,4},3,
+            [9],made,target,parents,actualParents);
+        Check();
+        actualParents[2]=9;
+        Assert.Throws<SqlWriteDependencyException>(Check);
+        actualParents[2]=1; actualParents[9]=1;
+        Assert.Throws<SqlWriteDependencyException>(Check);
+    }
+
+    [Fact]
+    public void DestructiveReplacementAndItsInverseUseSharedDependencyProofBeforeDeleteAndAfterJournal()
+    {
+        var code=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Resize.cs");
+        var apply=code.Split("private SqlWriteReceipt ApplyResize(",2)[1]
+            .Split("internal static byte[] EncodeResizeProof",2)[0];
+        const string guard="SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,";
+        Assert.Contains("source.Ids.Concat(plan.Restore.Ids).ToArray()",apply);
+        Assert.Contains(guard+"affected,[]",apply);
+        Assert.Contains(guard+"source.Ids,[]",apply);
+        Assert.Equal(2,apply.Split(guard,StringSplitOptions.None).Length-1);
+        Assert.True(apply.IndexOf(guard,StringComparison.Ordinal)<apply.IndexOf("DeleteReplaced(",StringComparison.Ordinal));
+        Assert.True(apply.LastIndexOf(guard,StringComparison.Ordinal)>apply.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal));
+        Assert.Contains("verifyRetiredPositions:true",apply);
+        Assert.Contains("RequireResizeReceipt(conn,tx,history,source,default,plan.Restore!.Ids)",apply);
+        Assert.Contains("result.Digest!=expected.Digest",apply);
+        Assert.Contains("SqlServerUndo.InsertRows",apply); // restores selected native snapshot, not a document rewrite
+        Assert.Contains("LEFT JOIN dbo.suppliers",code);
+        Assert.Contains("s.stage_sys_src IS NULL",code);
+    }
+
+    [Fact]
     public void ResizeProofRejectsChangedRowsWrongIdOrderTruncationAndOtherOperation()
     {
         var nonce=Guid.NewGuid().ToString("N");

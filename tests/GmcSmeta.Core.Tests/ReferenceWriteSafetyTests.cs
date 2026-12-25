@@ -80,6 +80,38 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;\n        _revision = \"\";", source.ReplaceLineEndings("\n"));
     }
 
+    [Theory]
+    [InlineData(null, "{}", false)]
+    [InlineData("{\"round_rows\":true}", "{\"round_rows\":true}", false)]
+    [InlineData("{\"round_rows\":true}", "{\"round_rows\":false}", true)]
+    [InlineData("{\"round_rows\":true,\"round_rows\":false}", "{\"round_rows\":false}", true)]
+    [InlineData("{\"vat_top\":true,\"vat_top\":false}", "{\"vat_top\":false}", true)]
+    [InlineData("{\"vat_top\":false,\"vat_top\":true}", "{\"vat_top\":true}", false)]
+    public void NormalizingTagRulesCannotSilentlyChangeHistoricalMoney(string? before, string after, bool changes)
+    {
+        Assert.Equal(changes, SqlServerWorkspaceReferenceWrites.ChangesTagRuleSemantics(
+            before, SqlServerWorkspaceReferenceWrites.NormalizeRules(after)));
+    }
+
+    [Fact]
+    public void FinancialTagRulesProtectSignedActsIndependentlyOfContractSignature()
+    {
+        var source = Source("GmcSmeta.Core/Db/SqlServerWorkspaceReferenceWrites.cs");
+        var update = source[source.IndexOf("internal static TagValues ApplyTagUpdate",StringComparison.Ordinal)..];
+        var protection = update.IndexOf("RequireUnchangedSignedTagRules(conn, tx, before, desired)",StringComparison.Ordinal);
+        Assert.True(protection >= 0 && protection < update.IndexOf("UPDATE dbo.tags SET ",StringComparison.Ordinal));
+        var guard = source[source.IndexOf("internal static void RequireUnchangedSignedTagRules(",StringComparison.Ordinal)..];
+        Assert.Contains("FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)", guard);
+        Assert.Contains("c.form=@key AND (c.locked=1 OR EXISTS", guard);
+        Assert.Contains("FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK)", guard);
+        Assert.Contains("a.contract_id=c.id AND (a.signed IS NULL OR a.signed<>0)", guard);
+        Assert.Contains("if (!ChangesTagRuleSemantics(before.Rules, desired.Rules)) return;",guard);
+        var scoped = Source("GmcSmeta.Core/Db/SqlTagUpdateCommand.cs");
+        var journal = scoped.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, updatedReceipt)", StringComparison.Ordinal);
+        var terminal = scoped.IndexOf("RequireUnchangedSignedTagRules(conn, tx, original, desired)", StringComparison.Ordinal);
+        Assert.True(journal >= 0 && terminal > journal && terminal < scoped.IndexOf("return updatedReceipt;", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void SavedLogoPreviewRunsOnWorkerAndIgnoresSupersededSelection()
     {

@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.SqlTypes;
+using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -278,18 +279,7 @@ public static class SqlServerWorkspaceReferenceWrites
     {
         if (before.Id != desired.Id || before.Key != desired.Key)
             throw new ArgumentException("Изменение идентификатора тега запрещено.");
-        if (!string.Equals(before.Rules, desired.Rules, StringComparison.Ordinal) &&
-            !string.Equals(NormalizeRules(before.Rules ?? "{}"), desired.Rules, StringComparison.Ordinal))
-        {
-            // Rules affect financial forms. Preserve the existing signed-document
-            // predicate and transaction-duration range protection.
-            using var check = new SqlCommand(
-                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE form=@key AND locked=1) THEN 1 ELSE 0 END", conn, tx);
-            check.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = before.Key;
-            if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
-                throw new InvalidOperationException(
-                    "Правила тега используются подписанными документами. Нельзя менять расчёты подписанного КП.");
-        }
+        RequireUnchangedSignedTagRules(conn, tx, before, desired);
         var changes = new List<string>(3);
         using var cmd = new SqlCommand { Connection=conn, Transaction=tx };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value=before.Id;
@@ -318,6 +308,41 @@ public static class SqlServerWorkspaceReferenceWrites
         if (actual != desired || reader.Read() || reader.NextResult())
             throw new DBConcurrencyException("SQL не подтвердил точные значения тега.");
         return actual;
+    }
+
+    internal static bool ChangesTagRuleSemantics(string? before, string? desired)
+    {
+        if (string.Equals(before, desired, StringComparison.Ordinal)) return false;
+        if (!string.Equals(NormalizeRules(before ?? "{}"), desired, StringComparison.Ordinal)) return true;
+        // The legacy normalize shortcut uses the last occurrence in a JSON
+        // dictionary. Finance TagRules instead includes any true occurrence.
+        // Normalizing a conflicting duplicate could therefore change money.
+        using var doc = JsonDocument.Parse(before ?? "{}");
+        return doc.RootElement.ValueKind == JsonValueKind.Object &&
+            doc.RootElement.EnumerateObject().GroupBy(p => p.Name, StringComparer.Ordinal)
+                .Any(group => group.Any(p => p.Value.ValueKind == JsonValueKind.True) &&
+                    group.Last().Value.ValueKind != JsonValueKind.True);
+    }
+
+    internal static void RequireUnchangedSignedTagRules(SqlConnection conn, SqlTransaction tx,
+        TagValues before, TagValues desired)
+    {
+        if (!ChangesTagRuleSemantics(before.Rules, desired.Rules)) return;
+        // Both the document and its independently signed KS-2 depend on live
+        // form rules. Hold native ranges through COMMIT so a peer cannot sign
+        // an old calculation before these rules become visible.
+        using var check = new SqlCommand("""
+            SELECT CASE WHEN EXISTS(
+                SELECT 1 FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
+                WHERE c.form=@key AND (c.locked=1 OR EXISTS(
+                    SELECT 1 FROM dbo.acts a WITH (UPDLOCK,HOLDLOCK)
+                    WHERE a.contract_id=c.id AND (a.signed IS NULL OR a.signed<>0)))
+            ) THEN 1 ELSE 0 END;
+            """, conn, tx);
+        check.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = before.Key;
+        if (SqlInteger.RequireInt64(check.ExecuteScalar()) > 0)
+            throw new InvalidOperationException(
+                "Правила тега используются подписанным КП или КС-2. Нельзя менять подписанные расчёты.");
     }
 
     internal static void LogTagUpdate(SqlConnection conn,SqlTransaction tx,TagValues tag) =>

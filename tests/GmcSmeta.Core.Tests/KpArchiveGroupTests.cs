@@ -95,8 +95,23 @@ public sealed class KpArchiveGroupTests
         Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, first, active]));
         Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
             [root, first, active with { KpArchivedOn = "2026-12-23" }]));
-        Assert.Empty(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, active])!);
+        Assert.Equal(new[] { active },SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, active]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,[root,active with{Locked=true}]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,[root,active,Root(33) with{StageOf=active.Id}]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,[root,active with{ObjectId=9}]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,[root,active,Stage(44,active.StageNo)]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root with{Locked=true},[root]));
         Assert.Empty(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root])!);
         Assert.Equal(new[] { first }, SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, first]));
+    }
+    [Fact]
+    public void RetainedStageMustPreserveExactNativeNullMarkerOrAbsence()
+    {
+        Func<bool,bool,string?,bool> matches=SqlServerWorkspace.SqlKpArchiveCommand.MatchesRetainedMarker;
+        Assert.True(matches(false,false,null));
+        Assert.True(matches(true,true,null));
+        Assert.False(matches(true,false,null));
+        Assert.False(matches(false,true,null));
+        Assert.False(matches(true,true,"2026-12-24"));
     }
 }

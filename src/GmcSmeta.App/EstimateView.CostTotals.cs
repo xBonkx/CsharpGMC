@@ -137,7 +137,8 @@ public partial class EstimateView
     // ------------------------------------------------------------------ load
     private void SupersedeTotalsRead()
     {
-        ++_totalsLoadVersion;
+        var retired = _totalsLoadVersion++;
+        ClearTotalsOpening(retired);
         RetireChangedAcceptedColdTarget("totals", changedOnly: false);
         _totalsLoading = false;
         SyncTotalsEditAvailability();
@@ -262,7 +263,7 @@ public partial class EstimateView
             (expense is null || ReferenceEquals(expense,OwnExpenseReadback(pendingDisplay)));
         try
         {
-            EnsureTotalsView();
+            var view = EnsureTotalsView();
             if (nonce is not null)
             {
                 if (!ScopedContextCurrent() || displayed is null) return;
@@ -294,12 +295,41 @@ public partial class EstimateView
                         financial = checkedTotals.Data;
                     }
                     else
-                        financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract,
-                            displayed, token, observedHistory, published, firstSummary, expense);
+                    {
+                        bool ColdOwner() => ScopedContextCurrent() && _totalsLoading && !_serverConflict &&
+                            !HasUnsettledCacheWrites && _totalsPendingDisplay is null && !_totalsProjection.IsPending &&
+                            !_totalsBindingIncomplete && _costTotalsData is null && _scopedTotalsGridOriginal is null &&
+                            ReferenceEquals(view, TotalsView) && view.IsVisible;
+                        var offer = expense is null && ColdOwner() && view.TotalsGrid.ItemsSource is null
+                            ? new TaskCompletionSource<(CostTotalsData Data, SqlWriteFeedCursor Cursor)>(TaskCreationOptions.RunContinuationsAsynchronously)
+                            : null;
+                        var read = SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract,
+                            displayed, token, observedHistory, published, firstSummary, expense,
+                            offer is null ? null : (data, cursor) => offer.TrySetResult((data, cursor)));
+                        financial = offer is null ? await read :
+                            await ReadTotalsWithOpeningAsync(read, offer.Task, view, ColdOwner, displayed, version, token);
+                    }
                 }
                 finally { _totalsReadGate.Release(); }
                 if (financial is null || !ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
-                PublishScopedTotals(financial, displayed, expected, pendingDisplay);
+                var opening = _totalsOpening;
+                if (opening is not null && opening.Version == version)
+                {
+                    if (!opening.Complete || !ReferenceEquals(TotalsGrid?.ItemsSource, opening.Source)) return;
+                    if (financial.HistoryLost || !ReferenceEquals(financial.Totals, opening.Data) ||
+                        !ReferenceEquals(financial.Cursor, opening.Cursor))
+                    {
+                        ClearTotalsOpening(version);
+                        if (!ScopedContextCurrent() || view.TotalsGrid.ItemsSource is not null) return;
+                        opening = null;
+                    }
+                }
+                bool HeldOpening() => opening is null || ReferenceEquals(opening, _totalsOpening) &&
+                    ReferenceEquals(view.TotalsGrid.ItemsSource, opening.Source);
+                PublishScopedTotals(financial, displayed, expected, pendingDisplay, opening is null ? null : HeldOpening);
+                if (opening is not null)
+                    opening.Retain = HeldOpening() && ReferenceEquals(financial, _totalsPublishedRead) &&
+                        _totalsRevision == expected && !_totalsBindingIncomplete;
                 return;
             }
             var result = await Task.Run(async () =>
@@ -342,6 +372,7 @@ public partial class EstimateView
         }
         finally
         {
+            ClearTotalsOpening(version);
             if (request.IsCurrent)
             {
                 request.Dispose(); // release ownership before updating UI state

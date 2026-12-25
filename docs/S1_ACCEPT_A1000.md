@@ -1908,3 +1908,34 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1433 — №14.4.1 — first section insertion with local arithmetic formulas — CODE READY.** Existing first-section typed root/child receipt and inverse; named work preview uses native reader financial statistics, all local arithmetic keys (qty, sale, purchase, work price and direct child keys), admission remains exact. 63 combinations existing/new catalog proof, own Undo/Redo and refusal checks. Deep nested or dynamic cross-position IDs require 14.4.2. Live SQL not run.
 
 Общая проверка A1427–A1433: App.Checks Release (cross-target) 0 ошибок; Core.Tests 688/697, 9 старых исходных проверок воспроизведены на прежнем main. Живой WPF/SQL и двухклиентская приёмка отдельно.
+
+
+<a id="s01-accept-a1434"></a>
+
+- [ ] **A1434 — №01.3/01.5 — company independent numeric reservation before note preparation — CODE READY (узкий набор).** Same captured financial numeric scope and typed note planned scope, exact actual prepared equality and no conflict, distinct roots. Existing FIFO executes only after predecessor ACK; reject/unknown blocks tail. No same-row/cross-tab expansion. Actual held WPF check compiled, not run.
+
+<a id="s01-accept-a1435"></a>
+
+- [ ] **A1435 — №07.2 — archive/restore nested-group and signed-document restrictions — CODE READY.** Exact complete displayed active-stage family and native headers/links, nested/signed/illegal/duplicate-stage guard before DML and after journal; historical archive restore changes only root marker with active child markers retained, exact native graph reused. Multi-root trash remains 07.4.
+
+<a id="s01-accept-a1436"></a>
+
+- [ ] **A1436 — №12.3.2 — Totals first actual viewport — CODE READY.** Existing common OpeningGridRows viewport, full native/borrowed canonical CostTotalsData and exact owner/complete cursor may show read-only rows/tiles before writer evidence; same collection/items at authoritative publication, pending/error/foreign/history fences intact. Legacy already fits actual rows. Summary part A1432. WPF live separately.
+
+<a id="s01-accept-a1437"></a>
+
+- [ ] **A1437 — №13.6.1 — changed KS-2 formulas addressed readback — CODE READY.** One exact native formula/qty/rates proof within full bounded graph, ordinary and physical extra writers plus surviving dependent line and own inverse, use existing loaded owner/line/aggregate, covered fields removed from repeat SQL; physical removal and unknown/other act/financial data still use authoritative fallback. 13.6.2/3 separate.
+
+<a id="s01-accept-a1438"></a>
+
+- [ ] **A1438 — №14.6.1 — dependencies before group replacement — CODE READY.** Existing Resize typed writer, exact original tree/descendants, group/section/native procurement ledger, centralized semantic deletion edge and schema guard including @ID, peer parent postimage; no unproved removed FK.
+
+<a id="s01-accept-a1439"></a>
+
+- [ ] **A1439 — №14.6.2 — restore prior group on undoing replacement — CODE READY.** Existing typed native inverse retains old IDs, exact rows/ledger/order and validates live linked catalog/supplier/header plus incoming formula references for missing/restored IDs. Repeat shared before/after edge proof for own Undo/Redo; actual removed IDs only at terminal read. Live SQL separate.
+
+<a id="s01-accept-a1440"></a>
+
+- [ ] **A1440 — №16.1.6.1/4 — signed historical settings guards — CODE READY (узкий набор).** Active shared VAT/form header and tag rule writes verify signed/unknown act of exact affected owner under existing held ranges before DML and provisional receipt; no duplicate conflicting rule normalization. Existing DiscountPolicy/VAT oracle tests preserved. 16.1.6.1/3/4 remain open: new unified native row policy not activated, no signed end-to-end old-sum equality proof.
+
+Общая проверка A1434–A1440: App.Checks Release (cross-target) 0 ошибок; Core.Tests 316/319, 3 старых исходных проверки воспроизведены на прежнем main. Живой WPF/SQL отдельно.

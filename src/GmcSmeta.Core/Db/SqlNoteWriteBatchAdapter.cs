@@ -157,14 +157,27 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        return new(originals.SelectMany(DomainScopes).Concat(intent.Expectations.Select(e => new SqlWriteScopeRequest(
-            new(e.Target.Entity, e.Target.Id, SqlWriteScopeRole.Field, e.Target.Field), SqlWriteLockMode.Shared)))
+        return new(originals.SelectMany(DomainScopes).Concat(intent.Expectations.Select(ReadScope))
             // SqlCostGroupOriginal requires this existing fence for every writer
             // that can move rows into/out of a group. Ordinary note edits retain Shared.
             .Concat(originals.Where(o => (o.Field is "name" or "unit") &&
                 intent.Changes.Any(change => change.Target.Id == o.PositionId && !change.Expected.Equals(change.Desired)))
                 .Select(o => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,o.ContractId,SqlWriteScopeRole.Membership),
                     SqlWriteLockMode.Exclusive))), IsEstimateColorSelection);
+    }
+
+    private static SqlWriteScopeRequest ReadScope(SqlWriteExpectation e) =>
+        SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared);
+
+    // Independent company root note/cost_note has no value-dependent scope.
+    // The exclusive field already covers its before-value expectation; use
+    // the same native dependencies and normalization without creating an
+    // intent, synthetic operation ID or receipt just to open the next editor.
+    internal static SqlWriteScopePlan IndependentCompanyNoteScope(SqlNoteWriteBaseline original)
+    {
+        if(!original.IsIndependentCompanyRootNote && !original.IsIndependentCompanyRootMaterialNote)
+            throw new SqlWriteDependencyException("Exact independent company note required.");
+        return new(DomainScopes(original).Concat(original.Dependencies(requireInEstimate:true).Select(ReadScope)));
     }
 
     private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original)

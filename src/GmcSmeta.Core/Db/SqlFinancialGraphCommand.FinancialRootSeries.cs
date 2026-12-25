@@ -148,6 +148,32 @@ internal sealed partial class SqlFinancialGraphCommand
         internal SqlWriteAppliedChange? OwnNote(SqlFinancialGraphOriginal original,SqlSchema32NoteCommand note,SqlWriteReceipt own,
             Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.OwnNote(original,note,own,session,notes,MatchesNoteNative,note.IsSingleMaterialNote?"cost_note":"note");
 
+        // The sealed display reservation retains precisely the native
+        // owner/row/procurement identity used by Prepare. Scope keys depend
+        // only on that identity and the two exact writer targets, not on ACK.
+        internal SqlWriteScopePlan? ReservationScope(SqlFinancialGraphOriginal original,Reservation reservation) =>
+            OwnsReservation(original,reservation,reservation.Previous)?
+                new AddressedFinancialRoot(original,reservation.Before,reservation.Field).ReservedScope():null;
+
+        internal bool CanReserveIndependentNote(SqlFinancialGraphOriginal original,SqlNoteWriteBaseline note,
+            IReadOnlyList<Reservation> reservations,SqlWriteScopePlan? preparedNoteScope=null)
+        {
+            if(!MatchesNoteNative(original,note.PositionId,note) ||
+                reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
+            try
+            {
+                var noteScope=SqlNoteWriteBatchAdapter.IndependentCompanyNoteScope(note);
+                if(preparedNoteScope is not null && !noteScope.Requests.SequenceEqual(preparedNoteScope.Requests))return false;
+                var ids=new HashSet<long>{note.PositionId};
+                foreach(var reservation in reservations)
+                    if(!ids.Add(reservation.Position) || reservation.Previous is not null ||
+                        ReservationScope(original,reservation) is not {} scope || scope.ConflictsWith(noteScope))return false;
+                return true;
+            }
+            catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or OverflowException)
+            {return false;}
+        }
+
         internal bool CanReserve(SqlFinancialGraphOriginal original,long position,string field)=>
             ReferenceEquals(basis,original) && roots.TryGetValue(position,out var root) &&
             (field switch {"price"=>root.Sale,"purchase_price"=>root.Purchase,"qty"=>root.Quantity,_=>false});

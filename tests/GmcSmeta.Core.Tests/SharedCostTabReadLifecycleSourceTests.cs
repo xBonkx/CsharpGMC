@@ -134,6 +134,31 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     }
 
     [Fact]
+    public void TotalsOpeningCannotPublishWriterEvidenceOrRetainForeignRows()
+    {
+        var load = Read("EstimateView.CostTotals.cs");
+        var opening = Read("EstimateView.CostTotals.OpeningViewport.cs");
+        Assert.Contains("expense is null && ColdOwner() && view.TotalsGrid.ItemsSource is null", load);
+        Assert.Contains("_totalsPendingDisplay is null && !_totalsProjection.IsPending", load);
+        Assert.Contains("_costTotalsData is null && _scopedTotalsGridOriginal is null", load);
+        Assert.Contains("!opening.Complete || !ReferenceEquals(TotalsGrid?.ItemsSource, opening.Source)", load);
+        Assert.Contains("!ReferenceEquals(financial.Totals, opening.Data)", load);
+        Assert.Contains("!ReferenceEquals(financial.Cursor, opening.Cursor)", load);
+        Assert.Contains("opening.Retain = HeldOpening() && ReferenceEquals(financial, _totalsPublishedRead)", load);
+        Assert.Contains("ClearTotalsOpening(version);", load);
+        Assert.Contains("cursor.IsCompletedContinuationOf(floor)", opening);
+        Assert.Contains("ReferenceEquals(data, read.Result.Totals) && ReferenceEquals(cursor, read.Result.Cursor)", opening);
+        Assert.Contains("BuildTotalsRows(data, cost, sell)", opening);
+        Assert.Contains("BindOpeningRows(grid, rows, Live, opening.Undo,", opening);
+        Assert.Contains("OpeningGridRows.RowHeightBound(grid)", opening);
+        Assert.Contains("GridViewportOffsets.FindViewport(view.TotalsScroll)", opening);
+        Assert.DoesNotContain("_scopedTotalsGridOriginal =", opening);
+        Assert.DoesNotContain("_totalsRevision =", opening);
+        Assert.DoesNotContain("_totalsPublishedCursor =", opening);
+        Assert.DoesNotContain("_totalsShownData =", opening);
+    }
+
+    [Fact]
     public void MixedTerminalUsesAlreadyCapturedWindowAndOnlyPublishesAfterBothNativeReadbacks()
     {
         var source=Read("EstimateView.ScopedDiscount.cs");
@@ -230,9 +255,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("ReferenceEquals(summaryPublished, _summaryFeedBasis)", cache);
         Assert.Contains("ReferenceEquals(amounts.Data, cachedSummary)", cache);
         Assert.Contains("ReferenceEquals(displayed, _scopedSummaryOwner)", cache);
-        int read = source.IndexOf("published, firstSummary, expense)", start, StringComparison.Ordinal);
+        int read = source.IndexOf("published, firstSummary, expense,", start, StringComparison.Ordinal);
         int fence = source.IndexOf("!ScopedContextCurrent()", read < 0 ? 0 : read, StringComparison.Ordinal);
-        int publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected, pendingDisplay);", StringComparison.Ordinal);
+        int publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected, pendingDisplay, opening is null ? null : HeldOpening);", StringComparison.Ordinal);
         Assert.True(read > start && fence > read && publish > fence);
     }
 
@@ -243,11 +268,13 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("nonce is null ? CapturePublishedCostBaseline(expected, false) : null", source);
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor)", source);
         var guard = source.IndexOf("if (!ScopedContextCurrent() || displayed is null) return;", StringComparison.Ordinal);
-        var read = source.IndexOf("await SqlServerCostTotals.CaptureOwnedTotalsAsync", guard, StringComparison.Ordinal);
-        var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected, pendingDisplay);", read, StringComparison.Ordinal);
+        var read = source.IndexOf("var read = SqlServerCostTotals.CaptureOwnedTotalsAsync", guard, StringComparison.Ordinal);
+        var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected, pendingDisplay, opening is null ? null : HeldOpening);", read, StringComparison.Ordinal);
         Assert.True(guard >= 0 && read > guard && publish > read);
         Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
-        Assert.Contains("displayed, token, observedHistory, published, firstSummary, expense)", source[read..publish]);
+        Assert.Contains("await ReadTotalsWithOpeningAsync(read, offer.Task, view, ColdOwner, displayed, version, token)", source[read..publish]);
+        Assert.Contains("bool HeldOpening() => opening is null || ReferenceEquals(opening, _totalsOpening)", source[read..publish]);
+        Assert.Contains("displayed, token, observedHistory, published, firstSummary, expense,", source[read..publish]);
         Assert.Contains("visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved)", source);
         Assert.DoesNotContain("_totalsFeedObserved = null", source);
         Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published, expense)", source);

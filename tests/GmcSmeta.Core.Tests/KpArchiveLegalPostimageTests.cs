@@ -240,7 +240,9 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Contains("else if (!before.MarkerExists || before.Marker is null)", adapter);
         Assert.Contains("archive: archive, legalEnabled: true", adapter);
         Assert.Contains("MarkerExists = Archive, Marker = marker", adapter);
-        Assert.Contains("SELECT [key],[value] FROM dbo.meta WHERE [key]=@key;", adapter);
+        Assert.Contains("observed=ReadStates(conn,tx,DocumentId,DocumentIds,Archive,out _,snapshot:true", adapter);
+        Assert.Contains("var native=observed[id];", adapter);
+        Assert.Contains("!MatchesRetainedMarker(originals[id].MarkerExists,native.MarkerExists,native.Marker)",adapter);
         Assert.Contains("if (!reader.Read()) return !reader.NextResult() && !archive;", adapter);
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx);", adapter);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/MainWindow.KpArchive.cs"));

@@ -141,8 +141,9 @@ public partial class EstimateView
         (mode=="estimate" && note.Field=="note" || mode=="materials" && note.Field=="cost_note" &&
             _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true) &&
         (_scopedCellBurst is not {} held || (mode=="estimate"?held.CostTabOwner is null:held.CostTabOwner?.Invoke()==true) &&
-            held.CompanyRows?.Contains(id)!=true && held.FinancialReservations?.Count==held.LastFinancialReservation?.Count &&
-            held.FinancialReservations?.Count==held.Accepted.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)) &&
+            held.CompanyRows?.Contains(id)!=true && ReferenceEquals(held.FinancialRootBasis,basis) &&
+            held.FinancialReservations is {} reservations && held.LastFinancialReservation?.Count==reservations.Count &&
+            basis.FinancialRoots!.CanReserveIndependentNote(basis.Original,note,reservations)) &&
         basis.FinancialRoots!.MatchesNoteNative(basis.Original,id,note) && SameFinancialRootNativeParent(basis,id) &&
         _scopedEstimateIdentity is {} identity && identity.Rows.TryGetValue(id,out var native) &&
         native is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} && !identity.HasChildren(id) &&
@@ -646,9 +647,16 @@ public partial class EstimateView
                 latest.ContainsKey(a.Id) || !ReferenceEquals(burst.FinancialNoteReservations?.GetValueOrDefault(a.Id).Command,a.Command) ||
                 series.OwnNote(basis.Original,priorNote,receipt!,_scopedSession,FinancialNoteOriginals(burst))?.Target.Id!=a.Id)return false;
         }
+        // The numeric writer may have been prepared AFTER a distinct note
+        // was admitted. Match its actual footprint to the original sealed
+        // reservation and EVERY note, including future FIFO slots.
         if(!noteNext && (ordinal>=reservations.Count || next.Adapter is not SqlFinancialGraphCommand command ||
             !series.OwnsCommand(command,basis.Original,id,field,reservations[ordinal]) ||
-            !series.FollowsConfirmedPrefix(command,prior,_scopedSession)))return false;
+            !series.FollowsConfirmedPrefix(command,prior,_scopedSession) ||
+            burst.FinancialNoteReservations is {Count:>0} notes &&
+                (series.ReservationScope(basis.Original,reservations[ordinal]) is not {} reservedScope ||
+                 !reservedScope.Requests.SequenceEqual(next.DomainScope.Requests) ||
+                 notes.Any(n=>n.Key==id || n.Value.Command.DomainScope.ConflictsWith(next.DomainScope)))))return false;
         // Overlap of this same physical root is serialized by the actual
         // confirmed chain; no different-root scope conflict is waived.
         return burst.SupersededOwnRead is not {} lease ||
