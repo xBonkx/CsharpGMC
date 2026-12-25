@@ -53,7 +53,7 @@ public sealed class SqlRuntimeInstallerTests
         // The 61 exact registered kinds plus system copy, position transfer,
         // order issue, agreement company, catalog rename and company contacts. The installer
         // still checks catalog's physical ranges before enabling that kind.
-        Assert.Equal(73,kinds.Length);
+        Assert.Equal(74,kinds.Length);
         Assert.Contains(SqlCompanyContactCommand.FixtureKind,kinds);
         Assert.Contains(SqlCompanyCreateCommand.FixtureKind,kinds);
         Assert.Contains(SqlCompanyDeleteCommand.FixtureKind,kinds);
@@ -63,6 +63,7 @@ public sealed class SqlRuntimeInstallerTests
         Assert.Contains(SqlCatalogUnusedMergeCommand.FixtureKind,kinds);
         Assert.Contains(SqlCatalogUnusedMergeCommand.HistoryKind,kinds);
         Assert.Contains(SqlCatalogLeafMergeCommand.FixtureKind,kinds);
+        Assert.Contains(SqlCatalogDeleteCommand.FixtureKind,kinds);
         Assert.Contains(SqlOrderIssueCommand.FixtureKind,kinds);
         Assert.Contains(SqlFinancialGraphCommand.FixtureKind,kinds);
         using var manifest = new Microsoft.Data.SqlClient.SqlCommand();

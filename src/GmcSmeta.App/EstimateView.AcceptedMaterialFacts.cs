@@ -27,9 +27,7 @@ public partial class EstimateView
         var rows=MaterialsGrid.ItemsSource; var built=_materialsBuilt; var mode=_materialsMode;
         var order=_materialsOrderVersion; var sort=_materialsSort; var filter=ExportFilter();
         var cursor=_scopedMaterialsCursor; var observed=_materialsFeedObserved;
-        var summary=_summaryPublishedAmounts; var sumView=_summaryAggregateBaseline; var sumRows=SummaryGrid?.ItemsSource;
-        var sumOptions=sumRows is not null ? CaptureSummaryProjectionOptions() : null; var admittedKinds=_scopedFeedKinds;
-        var sumCursor=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved;
+        var admittedKinds=_scopedFeedKinds;
         var visits = new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
             page=>page switch { "estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,
                 "summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible }, ()=>_totalsFeedVisit);
@@ -45,17 +43,7 @@ public partial class EstimateView
             retained.All(p=>ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key)) && !p.Value.Uncertain &&
                 !p.Value.SupersededFinancial && p.Value.SettledAfter==long.MaxValue);
         bool Owns()=>Basis() && visits.Current;
-        bool Summary()=>summary is not null && sumRows is not null && sumOptions is { Mode: "kp" or "sup" or "same" } &&
-            SummaryOptionsStillCurrent(sumOptions) && !_summaryLoading && !_summaryBusy && !_summaryProjection.IsPending &&
-            !_summarySearchProjection.IsPending && !_summarySearchDirty && _summaryDeferredRows is null &&
-            _summaryMoneyDrafts.Count==0 && !HasGridEdit(SummaryGrid) &&
-            _summaryRevision==_serverRevision && ReferenceEquals(summary,_summaryPublishedAmounts) &&
-            ReferenceEquals(sumView,_summaryAggregateBaseline) && ReferenceEquals(summary,sumView?.AmountSnapshot) &&
-            ReferenceEquals(summary.Data,_costSummaryData) && summary.Data.Origin?.ContractId==doc.ContractId &&
-            ReferenceEquals(sumRows,SummaryGrid?.ItemsSource) && ReferenceEquals(owner,_scopedSummaryOwner) &&
-            ReferenceEquals(sumCursor,_scopedSummaryCursor) && ReferenceEquals(sumCursor,_summaryFeedBasis) && Same(sumCursor) &&
-            ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen) && admittedKinds is not null &&
-            _summaryFeedKinds?.SetEquals(admittedKinds)==true;
+        var Summary=CaptureAcceptedFactSummary(doc,owner,admittedKinds);
         var Totals=CaptureAcceptedWarmTotals(doc,owner,nonce,Summary);
         var cold=admittedKinds?.Contains(writer.Intent.Kind)==true;
         var coldSummary=cold && ColdAcceptedAvailable("summary");
@@ -72,6 +60,28 @@ public partial class EstimateView
         tab.MaterialsOriginReturn=Owns;
         tab.WarmDiscountTarget=Target;
         tab.BeginOwnMove=(from,to)=>Target(to) ? visits.Begin(from,to,Basis) : null;
+    }
+
+    // The displayed grouping is independent of the native source. Both an
+    // invoice alone and the admitted discount/invoice pair can borrow the
+    // same complete warm projection, including supplier or identical groups.
+    private Func<bool> CaptureAcceptedFactSummary(EstimateDocument doc,SqlWriteFeedCursor owner,IReadOnlySet<string>? admittedKinds)
+    {
+        var summary=_summaryPublishedAmounts; var sumView=_summaryAggregateBaseline; var sumRows=SummaryGrid?.ItemsSource;
+        var sumOptions=sumRows is not null ? CaptureSummaryProjectionOptions() : null;
+        var sumCursor=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved;
+        bool Same(SqlWriteFeedCursor? c) => c?.IsSameCompletedCheckpoint(owner)==true;
+        return ()=>summary is not null && sumRows is not null && sumOptions is { Mode: "kp" or "sup" or "same" } &&
+            SummaryOptionsStillCurrent(sumOptions) && !_summaryLoading && !_summaryBusy && !_summaryProjection.IsPending &&
+            !_summarySearchProjection.IsPending && !_summarySearchDirty && _summaryDeferredRows is null &&
+            _summaryMoneyDrafts.Count==0 && !HasGridEdit(SummaryGrid) &&
+            _summaryRevision==_serverRevision && ReferenceEquals(summary,_summaryPublishedAmounts) &&
+            ReferenceEquals(sumView,_summaryAggregateBaseline) && ReferenceEquals(summary,sumView?.AmountSnapshot) &&
+            ReferenceEquals(summary.Data,_costSummaryData) && summary.Data.Origin?.ContractId==doc.ContractId &&
+            ReferenceEquals(sumRows,SummaryGrid?.ItemsSource) && ReferenceEquals(owner,_scopedSummaryOwner) &&
+            ReferenceEquals(sumCursor,_scopedSummaryCursor) && ReferenceEquals(sumCursor,_summaryFeedBasis) && Same(sumCursor) &&
+            ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen) && admittedKinds is not null &&
+            _summaryFeedKinds?.SetEquals(admittedKinds)==true;
     }
 
     // A second real FIFO ticket may complete the frozen discount display.
@@ -99,12 +109,18 @@ public partial class EstimateView
             !preview.Uncertain && !preview.SupersededFinancial && preview.SettledAfter==long.MaxValue &&
             _scopedFeedKinds?.Contains(entry.Command.Intent.Kind)==true && _materialsFeedKinds?.Contains(entry.Command.Intent.Kind)==true;
         if (!Owns()) return;
+        // The fixed-discount-only navigation was intentionally limited to a
+        // warm KP layout. The complete mixed fact image supports the ordinary
+        // read-only regroup/viewport path without changing discount admission.
+        var Summary=CaptureAcceptedFactSummary(tab.Burst.Document,tab.Burst.Cursor,tab.DisplayKinds);
+        var Totals=CaptureAcceptedWarmTotals(tab.Burst.Document,tab.Burst.Cursor,tab.Burst.Nonce,Summary);
         tab.Delta=Task.FromResult<AcceptedMoneyImage?>(combined);
         tab.DiscountMaterials=null; // that immutable image contained only the first ticket
         tab.SummaryAmounts=null;
         tab.AcceptedSummarySource=null;
         tab.ImageCurrent=Owns;
-        bool Target(string mode)=>Owns() && (mode is "materials" or "estimate" || target(mode));
+        bool Target(string mode)=>Owns() && (mode is "materials" or "estimate" ||
+            mode=="summary" && Summary() || mode=="totals" && Totals() || target(mode));
         tab.WarmDiscountTarget=Target;
         tab.BeginOwnMove=(from,to)=>
         {

@@ -100,7 +100,15 @@ public partial class EstimateView
         var nonce=_scopedReadNonce; var contract=_contractId; var connection=_sqlConnectionString; var session=_scopedSession;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && session==_scopedSession &&
             connection==_sqlConnectionString && !_serverConflict && _scopedUnresolved is null;
-        if(_visibleEstimateMode=="materials" && _materialsMode=="kp" &&
+        return CaptureAddressedMaterialsRead(parent,read,session,Owner,cross:cross is not null) ??
+            CaptureAddressedSummaryRead(parent,read,floor,session,Owner,cross:cross is not null);
+    }
+
+    private AddressedCostRead? CaptureAddressedMaterialsRead(ScopedFinancialBasis parent,CellReadback read,
+        Guid session,Func<bool> Owner,bool cross=false,bool procurement=false)
+    {
+        var mode=_materialsMode;
+        if(_visibleEstimateMode=="materials" && (procurement ? mode is ("kp" or "same" or "sup" or "sup_same") : mode=="kp") &&
             !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
             !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
             _materialsSupplierPublication is null && _materialsRevision==_serverRevision &&
@@ -122,7 +130,7 @@ public partial class EstimateView
             var visit=_materialsFeedVisit; var load=_materialsLoadVersion; var order=_materialsOrderVersion;
             var revision=_materialsRevision; var items=grid.ItemsSource; var seen=_materialsFeedObserved;
             var options=CaptureMaterialsProjectionOptions(); var filter=CaptureMaterialsFilter();
-            bool Current()=>Owner() && _visibleEstimateMode=="materials" && _materialsMode=="kp" &&
+            bool Current()=>Owner() && _visibleEstimateMode=="materials" && _materialsMode==mode &&
                 _materialsFeedVisit==visit && _materialsLoadVersion==load && _materialsOrderVersion==order &&
                 _materialsRevision==revision && _materialsSort==options.Sort && CaptureMaterialsFilter()==filter &&
                 !_materialsSearchDirty && !_materialsLoading && !_materialsBusy && !HasGridEdit(grid) &&
@@ -138,9 +146,9 @@ public partial class EstimateView
             // edits now; a later authoritative publication retires those
             // tokens, never a successor or another row's quantity preview.
             return new(parent,read,tab,kinds,session,Current,Materials:new(old,options,CaptureMaterialsPreparationCounts(),
-                CaptureMaterialsSalePreviewReadback(),CaptureCostTabIdentityReadback(materials:true)),CrossTab:cross is not null);
+                CaptureMaterialsSalePreviewReadback(),CaptureCostTabIdentityReadback(materials:true)),CrossTab:cross);
         }
-        return CaptureAddressedSummaryRead(parent,read,floor,session,Owner,cross:cross is not null);
+        return null;
     }
 
     private AddressedCostRead? CaptureAddressedSummaryRead(ScopedFinancialBasis parent,CellReadback read,SqlWriteFeedCursor floor,
@@ -697,7 +705,8 @@ public partial class EstimateView
                 identityReadback:readback.Source.Materials!.IdentityReadback);
             if(current() && ReferenceEquals(material.Cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(material.Data,_materialsData) && _materialsRevision==loaded.Revision)
-            {StartupTrace.Mark(readback.Source.Readback.FinancialRootOriginal is not null?
+            {StartupTrace.Mark(readback.Source.Readback.Writes is [(SqlProcurementFieldCommand,var _)]?
+                "materials_scoped_own_procurement_sparse":readback.Source.Readback.FinancialRootOriginal is not null?
                 readback.Source.Readback.Writes.Any(w=>w.Receipt.Changes.Any(c=>c.Target.Field is "qty" or "price"))?
                     "materials_scoped_financial_root_mixed_sparse":"materials_scoped_financial_plan_sparse":
                 "materials_scoped_addressed_purchase_sparse");return true;}
@@ -712,7 +721,7 @@ public partial class EstimateView
                 identityReadback:readback.Source.Summary!.IdentityReadback);
             if(current() && ReferenceEquals(summary.Data,_costSummaryData) &&
                 ReferenceEquals(readback.Parent.Cursor,_scopedSummaryCursor) && _summaryRevision==loaded.Revision)
-            {StartupTrace.Mark(readback.Source.Readback.Writes is [(SqlProcurementFieldCommand {IsOwnedSummarySupplier:true},var _)]?
+            {StartupTrace.Mark(readback.Source.Readback.Writes is [(SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} or SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true},var _)]?
                 "summary_scoped_own_supplier_sparse":readback.Source.Readback.Writes is [(SqlPurchasePriceKeyCommand work,var _)] && IsSummaryWorkReadback(work)?
                 "summary_scoped_own_work_sparse":readback.Source.Readback.FinancialRootOriginal is not null?
                 readback.Source.Readback.Writes.Any(w=>w.Receipt.Changes.Any(c=>c.Target.Field is "qty" or "price"))?

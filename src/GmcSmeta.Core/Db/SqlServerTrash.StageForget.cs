@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
@@ -156,23 +157,37 @@ public static partial class SqlServerTrash
         return new((string)membership.Before.Value!,(string)membership.After.Value!,count==6);
     }
 
-    internal static void RequireLastIndependentStageDeletion(StageForgetShape shape,StageForgetDeletionWitness deletion,
+    internal static void RequireIndependentStageDeletion(StageForgetShape shape,StageForgetDeletionWitness deletion,
         SqlStageRestoreCommand.Original current)
     {
         if(!shape.HasNonzeroQuantity) return;
-        // The immutable stage-delete receipt proves one old child -> none,
-        // with no parent money targets. That child had no stage_sum, Rest or
-        // allocated source in the exact native dump. The original Delete
-        // therefore had no derived remainder or signed group to recompute:
-        // SyncParentMoney cannot write, and Delete's terminal proof retained
-        // the parent's native amounts. Do not invent historical amounts from
-        // the current document. If an old or current sibling exists, refuse.
-        if(deletion.RecomputedParent || deletion.BeforeMembership!=SqlStageDeleteCommand.MembershipIds([shape.OldId]) ||
-            deletion.AfterMembership!=SqlStageDeleteCommand.MembershipIds(Array.Empty<long>()) ||
-            current.Snapshot.OldId!=shape.OldId || current.Snapshot.FullId!=shape.Parent || current.Snapshot.ObjectId!=shape.ObjectId ||
-            current.Group.Members.Count!=0 || current.Money.Stages.Count!=0 || current.Money.HasProtectedDocuments ||
-            current.Parts.Count!=0 || current.ExpectedParts.Count!=0)
-            throw new SqlWriteDependencyException("Не подтверждено удаление последнего самостоятельного этапа без пересчёта сумм полного КП. Снимок оставлен в корзине.");
+        // A nonzero source stage can be forgotten only after the actual
+        // immutable deletion receipt proves exactly one removed native ID,
+        // with no parent money targets. The current complete ordinary sibling
+        // set must reproduce BOTH old membership images, not merely the count.
+        // No Rest, protected/targeted/foreign sibling or later changed group.
+        var members=current.Group.Members.OrderBy(m=>m.Id).ToArray();
+        var stages=current.Money.Stages.OrderBy(s=>s.Id).ToArray();
+        var parts=current.Parts.OrderBy(p=>p.Id).ToArray();
+        var ids=stages.Select(s=>s.Id).ToArray();
+        static decimal? Amount(SqlWriteValue value)=>value.Value switch
+        { null=>0m,double native when double.IsFinite(native)=>Money.FromDouble(native),_=>null };
+        if(deletion.RecomputedParent || current.Snapshot.OldId!=shape.OldId ||
+            current.Snapshot.FullId!=shape.Parent || current.Snapshot.ObjectId!=shape.ObjectId ||
+            current.Snapshot.CompanyId!=shape.CompanyId || current.Snapshot.AgreementId is not null ||
+            current.Group.FullId!=shape.Parent || current.Group.ObjectId!=shape.ObjectId ||
+            current.Group.AgreementId is not null || current.Group.Rest || current.Money.HasProtectedDocuments ||
+            ids.Any(id=>id<=0 || id==shape.OldId) || ids.Distinct().Count()!=ids.Length ||
+            !members.Select(m=>m.Id).SequenceEqual(ids) || !parts.Select(p=>p.Id).SequenceEqual(ids) ||
+            members.Any(m=>m.Rest || m.Locked || m.HasTarget || m.Number<=0 || m.Number==current.Snapshot.Number) ||
+            members.Select(m=>m.Number).Distinct().Count()!=members.Length ||
+            stages.Any(s=>s.Rest || s.Locked || s.Target.Value is not null || s.Form is not ("" or "kp") ||
+                s.Mode.Value is not "sum") ||
+            !parts.Zip(stages).All(p=>Amount(p.Second.Smr)==p.First.Smr && Amount(p.Second.Transport)==p.First.Transport) ||
+            !current.Parts.SequenceEqual(current.ExpectedParts) ||
+            deletion.BeforeMembership!=SqlStageDeleteCommand.MembershipIds(ids.Append(shape.OldId)) ||
+            deletion.AfterMembership!=SqlStageDeleteCommand.MembershipIds(ids))
+            throw new SqlWriteDependencyException("Не подтверждено удаление самостоятельного этапа без пересчёта сумм полного КП. Снимок оставлен в корзине.");
     }
 
     internal static StageForgetBasis ReadStageForget(SqlConnection conn,SqlTransaction tx,StageRestoreRecord record,
@@ -252,7 +267,7 @@ public static partial class SqlServerTrash
         if(stage.Group.Epoch!=epoch||stage.Snapshot.OldId!=oldId||stage.Snapshot.FullId!=parent||stage.Snapshot.ObjectId!=objectId||
             stage.Snapshot.AgreementId is not null||stage.Money.Stages.Any(s=>!s.Rest && (s.Locked||s.Target.Value is not null)))
             throw InvalidStageForget();
-        RequireLastIndependentStageDeletion(shape,deletion,stage);
+        RequireIndependentStageDeletion(shape,deletion,stage);
         if(!forWrite) _=RequireNoExternalDependencies(conn,tx,root);
         return new(stage,record.PayloadDigest,operation,session,hash,root.Clone(),deletion);
     }

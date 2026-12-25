@@ -28,6 +28,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [InlineData("fixture32_catalog_merge_unused", "@manifestCatalogMergeKind")]
     [InlineData("fixture32_catalog_merge_history", "@manifestCatalogHistoryMergeKind")]
     [InlineData("fixture32_catalog_merge_leaf", "@manifestCatalogLeafMergeKind")]
+    [InlineData("fixture32_catalog_delete", "@manifestCatalogDeleteKind")]
     [InlineData("fixture32_company_contact", "@manifestCompanyContactKind")]
     [InlineData("fixture32_company_create", "@manifestCompanyCreateKind")]
     [InlineData("fixture32_company_delete", "@manifestCompanyDeleteKind")]
@@ -44,13 +45,12 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(kind, runtime.Parameters[parameter].Value);
         Assert.Contains("protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" + parameter + ")", predicate);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + ")", predicate);
-        Assert.Contains("(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=", predicate);
-        Assert.Equal(73, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
+        Assert.Contains("SELECT COUNT(*) AS total,MAX(CASE WHEN", predicate);
+        Assert.Contains("FROM dbo.gmc_write_adapters) flags WHERE flags.total=(@manifestKindCount + CASE WHEN",predicate);
+        Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)",predicate);
+        Assert.Equal(74, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
         Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
-        var optional = "CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 " +
-            "AND DATALENGTH(kind)=DATALENGTH(" + parameter + ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," +
-            parameter + ")) THEN 1 ELSE 0 END";
-        Assert.Contains(optional,predicate);
+        Assert.Contains(" + CASE WHEN "+ExactRuntimeFlag(predicate,parameter)+" THEN 1 ELSE 0 END",predicate);
         using var fixture = new SqlCommand();
         var fixturePredicate = SqlWriteProtocolAdmission.BindAdapterManifest(
             fixture, SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(), requireDisabled: false);
@@ -161,11 +161,24 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(bind);
         Assert.Equal(move, bind.Parameters["@manifestEmptyDopTrashKind"].Value);
         Assert.Equal(restore, bind.Parameters["@manifestEmptyDopRestoreKind"].Value);
-        var moveAt = manifest.IndexOf("DATALENGTH(@manifestEmptyDopTrashKind)", StringComparison.Ordinal);
-        var restoreAt = manifest.IndexOf("DATALENGTH(@manifestEmptyDopRestoreKind)", StringComparison.Ordinal);
-        Assert.True(moveAt >= 0 && restoreAt > moveAt);
-        Assert.Contains(" AND EXISTS", manifest[moveAt..restoreAt]);
-        Assert.Contains(" THEN 2 ELSE 0 END", manifest[restoreAt..]);
+        var moveFlag=ExactRuntimeFlag(manifest,"@manifestEmptyDopTrashKind");
+        var restoreFlag=ExactRuntimeFlag(manifest,"@manifestEmptyDopRestoreKind");
+        Assert.NotEqual(moveFlag,restoreFlag);
+        Assert.Contains(" + CASE WHEN "+moveFlag+" AND "+restoreFlag+" THEN 2 ELSE 0 END",manifest);
+        Assert.DoesNotContain(" + CASE WHEN "+moveFlag+" THEN",manifest);
+        Assert.DoesNotContain(" + CASE WHEN "+restoreFlag+" THEN",manifest);
+    }
+
+    // Find the alias for the actual exact binary kind proof, so inserting
+    // an unrelated optional kind does not change this assertion's meaning.
+    private static string ExactRuntimeFlag(string predicate,string parameter)
+    {
+        var proof="MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" + parameter +
+            ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + ") THEN 1 ELSE 0 END) AS ";
+        var match=System.Text.RegularExpressions.Regex.Match(predicate,
+            System.Text.RegularExpressions.Regex.Escape(proof)+@"(k[0-9]+)\b");
+        Assert.True(match.Success,"Missing the exact native adapter flag: "+parameter);
+        return "flags."+match.Groups[1].Value+"=1";
     }
 
     private sealed class GenericAdapter(string kind) : ISqlWriteAdapter

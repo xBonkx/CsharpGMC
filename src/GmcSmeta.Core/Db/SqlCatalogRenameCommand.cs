@@ -19,7 +19,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     internal const string HistoryColumns="id,contract_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),[date],created_at";
     internal sealed record NativeCard(Row Item,IReadOnlyList<object?[]> Positions,IReadOnlyList<object?[]> History);
     internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false,bool HistoryMergeReady=false,bool LeafMergeReady=false,
-        bool LeafHistoryMergeReady=false)
+        bool LeafHistoryMergeReady=false,bool DeleteReady=false)
     {
         // ForSelection counted the complete physical position set, not just priced rows.
         // Without any positions the management page's latest-price OUTER APPLY has no donor.
@@ -163,8 +163,10 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
             var leafCandidate=SqlCatalogLeafMergeCommand.SupportsSide(row.Uses) && kinds.Contains(SqlCatalogLeafMergeCommand.FixtureKind);
             // Optional merge evidence must not hide an ordinary rename;
             // both candidates share one master and (when needed) history shape proof.
+            var deleteCandidate=kinds.Contains(SqlCatalogDeleteCommand.FixtureKind) && SqlCatalogLeafMergeCommand.SupportsSide(row.Uses);
+            var deleteReady=false;
             var masterReady=false;
-            if(unusedCandidate || leafCandidate)
+            if(unusedCandidate || leafCandidate || deleteCandidate)
                 try { masterReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx); }
                 catch(SqlException) when(!ct.IsCancellationRequested) { }
             if(masterReady)
@@ -173,16 +175,18 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 if(leafCandidate)
                     try { leafReady=SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx); }
                     catch(SqlException) when(!ct.IsCancellationRequested) { }
-                if((unusedCandidate||leafReady) && kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind))
+                if(((unusedCandidate||leafReady) && kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind)) || deleteCandidate)
                     try
                     {
                         var historyShape=SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx);
-                        historyReady=unusedCandidate && historyShape;
-                        leafHistoryReady=leafReady && historyShape;
+                        var historyEnabled=kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind);
+                        historyReady=unusedCandidate && historyShape && historyEnabled;
+                        leafHistoryReady=leafReady && historyShape && historyEnabled;
+                        deleteReady=deleteCandidate && historyShape && SqlCatalogDeleteCommand.ReviewedSelection(conn,tx,row,actRangeProven:leafReady);
                     }
                     catch(SqlException) when(!ct.IsCancellationRequested) { }
             }
-            return new(nonce,cursor,row,mergeReady,historyReady,leafReady,leafHistoryReady);
+            return new(nonce,cursor,row,mergeReady,historyReady,leafReady,leafHistoryReady,deleteReady);
         }
         // The extra proof is optional: missing metadata rights, a changed index or an unavailable
         // witness table must not turn a successfully readable history into an editable one.

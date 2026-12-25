@@ -447,6 +447,13 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.DoesNotContain("EnqueueScoped",proof);
         var parent=Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("materialAck.Receipt, ct,out summarySupplierNative",parent);
+        Assert.Contains("SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true} when structural is not null",parent);
+        Assert.Contains("out summarySupplierNative)",parent);
+        var generated=Source("Db/SqlMaterialSupplierCreateCommand.cs","GmcSmeta.Core");
+        Assert.Contains("MatchesReassignment(conn, tx, delete ? old : AssignedToAll(proof.Supplier),out var current)",generated);
+        Assert.Contains("ConfirmedSummaryReassignment(ownedReceipt,payload,current)",generated);
+        Assert.Contains("generated.AsSpan().SequenceEqual(payload)",generated);
+        Assert.Contains("delete?before.WithConfirmed(SqlWriteValue.From(proof.Supplier.Id)",generated);
         Assert.Contains("PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct)",parent);
     }
 

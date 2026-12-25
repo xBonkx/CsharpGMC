@@ -38,6 +38,35 @@ public sealed record CostMaterialsPosition(
         return this;
     }
 
+    // Actual typed procurement ACK only. A preview clone cannot attest its
+    // raw operands; the retained row and unchanged native graph must agree.
+    internal CostMaterialsPosition? ConfirmProcurementReadback(SqlProcurementFieldOriginal before,
+        SqlProcurementFieldOriginal after,Totals.NativeClientValues sale,SqlWriteValue nativePlan)
+    {
+        static decimal? Amount(SqlWriteValue v)=>v.Value is double d?Money.FromDouble(d):null;
+        if(!before.SameOwnership(after) || before.PositionId!=Id || before.ProcurementId!=NativeProcurementId ||
+            before.Identity.SystemId!=SystemId || before.NativeParentId!=ParentId || Work || IsAreaSummary ||
+            !before.Identity.Name.MatchesNative(Name) || !before.Identity.Unit.MatchesNative(Unit) ||
+            NativeReadValues!=sale || !sale.MatchesSaleDisplay(Qty,Price) || NativeCostValues is not {SupplierKnown:true} costs ||
+            !costs.MatchesBefore("purchase_price",nativePlan) || Plan!=Amount(nativePlan))return null;
+        CostMaterialsPosition next;NativeCostInputs updated;
+        if(before.Field==SqlProcurementField.FactCost)
+        {
+            if(!costs.MatchesBefore("cost_price",before.Value) || Fact!=Amount(before.Value) ||
+                !Totals.NativeClientValues.Bits(after.Value.Value,out var bits))return null;
+            next=this with {Fact=Amount(after.Value)};updated=costs with {Fact=bits};
+        }
+        else if(before.Field==SqlProcurementField.Supplier)
+        {
+            if(!before.Value.MatchesNative(costs.SupplierId) || Supplier!=(before.SupplierName??""))return null;
+            next=this with {Supplier=after.SupplierName??""};updated=costs with {SupplierId=(long?)after.Value.Value};
+        }
+        else return null;
+        next._native=_native.Rebind(this,next);
+        next._nativeCosts=new(next,updated);
+        return next;
+    }
+
     // Called only during construction, before the row can leave the decoder.
     internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty,object? price)
     {

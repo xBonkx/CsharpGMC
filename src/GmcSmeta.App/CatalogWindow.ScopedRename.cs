@@ -6,18 +6,18 @@ namespace GmcSmeta.App;
 
 public sealed partial class CatalogWindow
 {
-    private Button? _renameButton, _undoRenameButton;
+    private Button? _renameButton, _undoRenameButton, _deleteButton;
     private readonly Guid _renameSession = Guid.NewGuid();
     private readonly OrderedWriteGate _renameOrder = new();
     private SqlCatalogRenameCommand.Basis? _renameBasis;
     private sealed record RenameAttempt(SqlCatalogRenameCommand? Command,SqlCatalogUnusedMergeCommand? Merge,
-        SqlCatalogLeafMergeCommand? Leaf,bool IsUndo,SqlWriteExecutionResult? Ack=null)
+        SqlCatalogLeafMergeCommand? Leaf,bool IsUndo,SqlWriteExecutionResult? Ack=null,SqlCatalogDeleteCommand? Delete=null)
     {
-        internal ISqlWriteAdapter Adapter=>Command is not null?Command:Merge is not null?Merge:Leaf!;
-        internal SqlCatalogRenameCommand.Basis Original=>Command?.Original??Merge?.Original??Leaf!.Original;
-        internal SqlWriteIntent Intent=>Command?.Intent??Merge?.Intent??Leaf!.Intent;
+        internal ISqlWriteAdapter Adapter=>Command is not null?Command:Merge is not null?Merge:Leaf is not null?Leaf:Delete!;
+        internal SqlCatalogRenameCommand.Basis Original=>Command?.Original??Merge?.Original??Leaf?.Original??Delete!.Original;
+        internal SqlWriteIntent Intent=>Command?.Intent??Merge?.Intent??Leaf?.Intent??Delete!.Intent;
         internal string FixtureNonce=>Original.Nonce;
-        internal SqlWriteFeedCursor ReviewedAt=>Merge?.Confirmed.Cursor??Leaf?.Confirmed.Cursor??Original.Cursor;
+        internal SqlWriteFeedCursor ReviewedAt=>Merge?.Confirmed.Cursor??Leaf?.Confirmed.Cursor??Delete?.Confirmed.Cursor??Original.Cursor;
     }
     private RenameAttempt? _pendingRename, _undoRename;
 
@@ -25,7 +25,8 @@ public sealed partial class CatalogWindow
     {
         _renameButton = WorkspaceWindowUi.Button("Переименовать…", async (_,_) => await PrepareRenameAsync(false));
         _undoRenameButton = WorkspaceWindowUi.Button("Отменить переименование", async (_,_) => await PrepareRenameAsync(true));
-        var buttons = WorkspaceWindowUi.Buttons(_renameButton,_undoRenameButton);
+        _deleteButton=WorkspaceWindowUi.Button("Удалить",async (_,_)=>await PrepareDeleteAsync());
+        var buttons = WorkspaceWindowUi.Buttons(_renameButton,_undoRenameButton,_deleteButton);
         DockPanel.SetDock(buttons,Dock.Right);
         bar.Children.Add(buttons);
         SetRenameBasis(null);
@@ -43,8 +44,40 @@ public sealed partial class CatalogWindow
         _renameBasis = basis;
         if (_renameButton is null || _undoRenameButton is null) return;
         _renameButton.Visibility = basis is null ? Visibility.Collapsed : Visibility.Visible;
+        if(_deleteButton is not null) _deleteButton.Visibility=basis?.DeleteReady==true?Visibility.Visible:Visibility.Collapsed;
         _undoRenameButton.Visibility = basis is not null && _undoRename is { Command: { } own } &&
             own.Matches(basis) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task PrepareDeleteAsync()
+    {
+        if(_catalogNonce is null || Selected is not {} entry || _renameBasis is not {DeleteReady:true} basis ||
+            basis.Item.Id!=entry.Id || _catalogPage is not {} page || !OwnsSelectedRename(entry,page,basis.Cursor))return;
+        try
+        {
+            SqlCatalogDeleteCommand.Review review;
+            _previewing=true;
+            try { review=await SqlCatalogDeleteCommand.PreviewAsync(_connectionString,basis); }
+            finally { _previewing=false; }
+            bool Current()=>ReferenceEquals(basis,_renameBasis) && OwnsSelectedRename(entry,page,basis.Cursor) &&
+                review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor));
+            if(!Current())return;
+            var positions=string.Join("\n\n",review.Leaves.GroupBy(leaf=>leaf.Owner.ContractId).Select(group=>
+            {
+                var first=group.First();
+                return $"Объект: {first.ObjectName} (ID {first.Owner.ObjectId}), КП: {first.DocumentName} (ID {first.Owner.ContractId}).\n"+
+                    string.Join("\n",group.Select(leaf=>$"Раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}."));
+            }));
+            var message=$"Удалить «{entry.Name}» ({entry.Unit}) из справочника?\n"+
+                $"История цен ({review.HistoryIds.Count} записей) будет удалена. "+
+                (review.Leaves.Count==0?"Связанных позиций нет. ":$"{review.Leaves.Count} позиций потеряют привязку к справочнику, "+
+                    "но сами позиции, количества и цены в КП останутся прежними. ")+
+                "Удаление необратимо.\n\n"+positions;
+            var command=new SqlCatalogDeleteCommand(basis,review,Guid.NewGuid(),_renameSession);
+            if(!WorkspaceDeletionDialog.Confirm(this,"Удаление карточки справочника",message) || !Current())return;
+            await WriteOrResolveRenameAsync(null,false,delete:command);
+        }
+        catch(Exception ex) { if(!_closed) WorkspaceWindowUi.Error(this,ex,"Справочник"); }
     }
 
     private async Task PrepareRenameAsync(bool undo)
@@ -135,16 +168,16 @@ public sealed partial class CatalogWindow
     }
 
     private async Task WriteOrResolveRenameAsync(SqlCatalogRenameCommand? command,bool undo,SqlCatalogUnusedMergeCommand? merge=null,
-        SqlCatalogLeafMergeCommand? leaf=null)
+        SqlCatalogLeafMergeCommand? leaf=null,SqlCatalogDeleteCommand? delete=null)
     {
         if (_closed || _writing || !_catalogRouteCurrent()) return;
         _writing = true;
         string? status = null;
         try
         {
-            if(command is not null || merge is not null || leaf is not null)
+            if(command is not null || merge is not null || leaf is not null || delete is not null)
             {
-                var attempt=new RenameAttempt(command,merge,leaf,undo);
+                var attempt=new RenameAttempt(command,merge,leaf,undo,Delete:delete);
                 if (_pendingRename is not null || !ReferenceEquals(attempt.Original,_renameBasis)) return;
                 var prepared = SqlWriteExecutor.Prepare(attempt.Intent,attempt.Adapter);
                 var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_renameSession,attempt.Original.Cursor.ProtocolEpoch,
@@ -190,6 +223,8 @@ public sealed partial class CatalogWindow
                 (matches,cursor)=await combined.ReadbackAsync(_connectionString,floor);
             else if(pending.Leaf is { } mergedLeaf)
                 (matches,cursor)=await mergedLeaf.ReadbackAsync(_connectionString,floor);
+            else if(pending.Delete is {} removed)
+                (matches,cursor)=await removed.ReadbackAsync(_connectionString,floor);
             else
             {
                 command=pending.Command!;
@@ -201,10 +236,10 @@ public sealed partial class CatalogWindow
                 !cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor))) return;
             _undoRename = matches && !pending.IsUndo && pending.Command is not null ? pending : null;
             _pendingRename = null;
-            status = matches ? (pending.Merge is not null || pending.Leaf is not null)?"Карточки объединены.":pending.IsUndo ? "Переименование отменено." : "Переименование сохранено." :
+            status = matches ? pending.Delete is not null ? "Карточка удалена." : (pending.Merge is not null || pending.Leaf is not null)?"Карточки объединены.":pending.IsUndo ? "Переименование отменено." : "Переименование сохранено." :
                 "Запись подтверждена журналом, но текущая позиция уже отличается.";
         }
-        catch (Exception ex) { if (!_closed) WorkspaceWindowUi.Error(this,ex,"Переименование номенклатуры"); }
+        catch (Exception ex) { if (!_closed) WorkspaceWindowUi.Error(this,ex,"Изменение номенклатуры"); }
         finally
         {
             _writing = false;
@@ -216,7 +251,7 @@ public sealed partial class CatalogWindow
                     await ReloadAsync();
                     if (status is not null && !_closed) _count.Text = status;
                 }
-                else _count.Text = "Исход не подтверждён. Нажмите «Обновить»: только сверка, без повторного переименования.";
+                else _count.Text = "Исход не подтверждён. Нажмите «Обновить»: только сверка, без повторной записи.";
             }
         }
     }

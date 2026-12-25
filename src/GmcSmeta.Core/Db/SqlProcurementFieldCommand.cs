@@ -528,7 +528,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             IReadOnlyList<SqlProcurementFieldOriginal>? actual=null;
             var verified=MatchOwnedMaterialReceipt(contractId,nonce,epoch,session,receipt,
                 ()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual));
-            if(verified is not null && IsOwnedSummarySupplier && actual is not null && actual.Count==originals.Length)
+            if(verified is not null && actual is not null && actual.Count==originals.Length)
                 summaryNative=originals.Zip(actual,(before,after)=>(Before:before,After:after)).ToArray();
             return verified;
         }

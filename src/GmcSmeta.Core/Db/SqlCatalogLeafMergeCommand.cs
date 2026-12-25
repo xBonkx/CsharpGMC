@@ -12,14 +12,14 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         string ObjectName,string DocumentName,string SystemName)
     {
         internal long Id=>Row.Id;
-        internal bool Eligible(long catalog)=>Owner is { ContractId:>0,ObjectId:>0,Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,
+        internal bool Eligible(long? catalog)=>Owner is { ContractId:>0,ObjectId:>0,Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,
             AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:"",Form:"" or "kp" } &&
             Row is { Id:>0,System:>0,Parent:null,StageSource:null,SourceOwner:null,Outside:false } &&
             Row.Catalog.MatchesNative(catalog) && Row.Name.Value is string { Length:>0 } && Row.Unit.Value is string &&
             Row.Manual.Value is null && Row.Extra.Value is (null or "" or "{}") && Row.Formulas.Value is (null or "" or "{}") &&
             Row.Quantity.Value is (null or double) && Row.Price.Value is (null or double) &&
             Row.Purchase.Value is (null or double) && Work.Value is (null or double) && Row.Order.Value is (int or long);
-        internal NativeLeaf Redirected(long catalog)=>this with { Row=Row with { Catalog=SqlWriteValue.From(catalog) } };
+        internal NativeLeaf Redirected(long? catalog)=>this with { Row=Row with { Catalog=SqlWriteValue.From(catalog) } };
         internal IEnumerable<SqlWriteExpectation> Witnesses()
         {
             foreach(var field in new (string Name,SqlWriteValue Value)[]{
@@ -56,16 +56,16 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         internal IReadOnlyList<NativeLeaf> RetainedLeaves { get; init; }=[];
         internal string? MergedLinks { get; init; }
     }
-    private static IEnumerable<SqlSectionIdentity> Owners(IReadOnlyList<NativeLeaf> leaves)=>
+    internal static IEnumerable<SqlSectionIdentity> Owners(IReadOnlyList<NativeLeaf> leaves)=>
         leaves.Select(leaf=>leaf.Owner).Distinct();
-    private static IEnumerable<SqlWriteScopeRequest> OwnerScopes(IReadOnlyList<NativeLeaf> leaves)=>
+    internal static IEnumerable<SqlWriteScopeRequest> OwnerScopes(IReadOnlyList<NativeLeaf> leaves)=>
         Owners(leaves).SelectMany(owner=>owner.IdentityScopes(exclusiveContract:false)).Distinct();
-    internal static bool EligiblePacket(IReadOnlyList<NativeLeaf> leaves,long catalog,long count)=>
+    internal static bool EligiblePacket(IReadOnlyList<NativeLeaf> leaves,long? catalog,long count)=>
         EligiblePair(leaves,catalog,count,[],0,0);
-    internal static bool EligiblePair(IReadOnlyList<NativeLeaf> moving,long source,long sourceCount,
+    internal static bool EligiblePair(IReadOnlyList<NativeLeaf> moving,long? source,long sourceCount,
         IReadOnlyList<NativeLeaf> retained,long target,long targetCount)
     {
-        bool EligibleRange(IReadOnlyList<NativeLeaf> leaves,long catalog,long count)=>
+        bool EligibleRange(IReadOnlyList<NativeLeaf> leaves,long? catalog,long count)=>
             leaves.Count==count && leaves.All(leaf=>leaf.Eligible(catalog)) &&
             leaves.Zip(leaves.Skip(1),(a,b)=>a.Id<b.Id).All(ordered=>ordered);
         if(!SupportsSide(sourceCount) || !SupportsSide(targetCount) || !Supports(sourceCount+targetCount) ||
@@ -129,9 +129,14 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
     internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx)=>
         SqlCatalogUnusedMergeCommand.ReviewedShape(conn,tx) && ReviewedActRange(conn,tx);
 
-    internal static string LeafSql(string index,bool pin)
+    internal static string LeafSql(string index,bool pin,int detachedCount=0)
     {
-        var seek=SqlCatalogFillWorkRanges.Seek(index,"catalog_item_id",pin);
+        var detached=detachedCount>0;
+        var seek=detached?(pin?"WITH(UPDLOCK,HOLDLOCK,FORCESEEK)":"WITH(FORCESEEK)"):
+            SqlCatalogFillWorkRanges.Seek(index,"catalog_item_id",pin);
+        var predicate=detached
+            ?"p.catalog_item_id IS NULL AND p.id IN (SELECT id FROM (VALUES "+SqlCatalogFillWorkRanges.Values(detachedCount)+") wanted(id))"
+            :"p.catalog_item_id=@catalog";
         var hold=pin?" WITH(HOLDLOCK)":"";
         return $"""
             SELECT TOP({MaxLeaves+1}) p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,
@@ -142,15 +147,17 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             JOIN dbo.systems sy{hold} ON sy.id=p.system_id
             JOIN dbo.contracts c{hold} ON c.id=sy.contract_id
             JOIN dbo.objects o{hold} ON o.id=c.object_id
-            WHERE p.catalog_item_id=@catalog ORDER BY p.id;
+            WHERE {predicate} ORDER BY p.id;
             """;
     }
     private static (IReadOnlyList<NativeLeaf> Moving,IReadOnlyList<NativeLeaf> Retained) ReadLeaves(
-        SqlConnection conn,SqlTransaction tx,long catalog,long count,string index,bool pin,CancellationToken token,
-        long retainedCatalog=0,long retainedCount=0)
+        SqlConnection conn,SqlTransaction tx,long? catalog,long count,string index,bool pin,CancellationToken token,
+        long retainedCatalog=0,long retainedCount=0,IReadOnlyList<long>? detachedIds=null)
     {
-        if(!SupportsSide(count) || !SupportsSide(retainedCount) || !Supports(count+retainedCount)) throw Changed();
-        var rows=new List<(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Work,long Catalog,long Owner,long ObjectId,
+        if(!SupportsSide(count) || !SupportsSide(retainedCount) || !Supports(count+retainedCount) ||
+            (detachedIds is null ? catalog is null : catalog is not null || retainedCount!=0 ||
+                detachedIds.Count!=count || detachedIds.Any(id=>id<=0) || detachedIds.Distinct().Count()!=count)) throw Changed();
+        var rows=new List<(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Work,long? Catalog,long Owner,long ObjectId,
             string ObjectName,string DocumentName,string SystemName)>();
         var budget=new SqlFeedProjectionBudget();
         // The card pair already witnessed both full indexed native ranges.
@@ -158,11 +165,12 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         if(count>0) ReadRange(catalog,count);
         if(retainedCount>0) ReadRange(retainedCatalog,retainedCount);
 
-        void ReadRange(long id,long expected)
+        void ReadRange(long? id,long expected)
         {
             var start=rows.Count;
-            using var cmd=new SqlCommand(LeafSql(index,pin),conn,tx);
-            cmd.Parameters.Add("@catalog",SqlDbType.BigInt).Value=id;
+            using var cmd=new SqlCommand(LeafSql(index,pin,detachedIds?.Count??0),conn,tx);
+            if(detachedIds is null) cmd.Parameters.Add("@catalog",SqlDbType.BigInt).Value=id!.Value;
+            else SqlCatalogFillWorkRanges.BindKeys(cmd,detachedIds);
             using var cancel=SqlReadCancellation.Register(cmd,token);
             using var r=SqlReadCancellation.ExecuteReader(cmd,token);
             SqlWriteValue Value(int i)=>SqlWriteValue.From(r.IsDBNull(i)?null:r.GetValue(i));
@@ -203,6 +211,14 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         RequireNoActs(conn,tx,byOwner.Select(group=>group.Key).ToArray(),pin,token);
         return (moving,retained);
     }
+    // Deletion uses exactly the same owner/leaf decoder, graph guards and
+    // absence proof. The terminal read addresses the original physical IDs,
+    // never scans the unrelated NULL catalog range.
+    internal static IReadOnlyList<NativeLeaf> ReadDeleteLeaves(SqlConnection conn,SqlTransaction tx,
+        long catalog,long count,string index,bool pin,CancellationToken token,IReadOnlyList<long>? detachedIds=null)
+        => count==0 ? [] : ReadLeaves(conn,tx,detachedIds is null?catalog:null,count,index,pin,token,
+            detachedIds:detachedIds).Moving;
+
     private static readonly string ActRangeSql=SqlCatalogFillWorkRanges.BuildLeadingRangeProof([("acts","contract_id")]);
     internal static bool ReviewedActRange(SqlConnection conn,SqlTransaction tx)=>
         SqlCatalogFillWorkRanges.IndexNames(conn,tx,ActRangeSql,default).ContainsKey(1);
@@ -259,7 +275,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
 
     // Missing card alone does not prove that the two native source ranges
     // were cleared (including a late trigger after the provisional journal).
-    private static void RequireSourceRemoved(SqlConnection conn,SqlTransaction tx,long source,
+    internal static void RequireSourceRemoved(SqlConnection conn,SqlTransaction tx,long source,
         IReadOnlyDictionary<int,string> ranges,bool pin)
     {
         var history=SqlCatalogFillWorkRanges.Seek(ranges[2],"item_id",pin);
@@ -318,7 +334,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
                 new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive),
                 new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)})));
     }
-    private static IEnumerable<SqlWriteScopeRequest> PositionScopes(NativeLeaf leaf,bool moving) =>
+    internal static IEnumerable<SqlWriteScopeRequest> PositionScopes(NativeLeaf leaf,bool moving) =>
         leaf.Witnesses().Where(e=>e.Target.Entity==SqlWriteEntity.Position)
             .Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))
             .Append(SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position,leaf.Id,"catalog_item_id"),moving?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))

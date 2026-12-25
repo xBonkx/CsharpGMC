@@ -17,6 +17,7 @@ public partial class EstimateView
     {
         SqlPurchasePriceKeyCommand work when IsSummaryWorkReadback(work)=>work.Intent,
         SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} supplier=>supplier.Intent,
+        SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true} named=>named.Intent,
         _=>null
     };
 
@@ -148,24 +149,30 @@ public partial class EstimateView
         IReadOnlySet<string> kinds,IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,
         CancellationToken token)
     {
-        if(source.Summary is not {} summary || source.Readback.Writes is not [(SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} writer,var receipt)] ||
-            native is null || writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
-            writer.Intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session || receipt.GeneratedIdentity is not null ||
-            receipt.OperationId!=writer.Intent.OperationId || receipt.RequestFingerprint!=writer.Intent.RequestFingerprint ||
-            !receipt.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
+        if(source.Summary is not {} summary || source.Readback.Writes is not [(var adapter,var receipt)] || native is null)return null;
+        var writer=adapter as SqlProcurementFieldCommand;
+        var named=adapter as SqlMaterialSupplierCreateCommand;
+        if(writer is not {IsOwnedSummarySupplier:true} && named is not {IsOwnedSummaryReassignment:true})return null;
+        var intent=writer?.Intent??named!.Intent;
+        var ids=(writer?.PositionIds??named!.SummaryReassignmentPositionIds).ToHashSet();
+        bool generated=named is not null;
+        if((writer?.FixtureNonce??named?.FixtureNonce)!=nonce || intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
+            intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session || (receipt.GeneratedIdentity is not null)!=generated ||
+            receipt.OperationId!=intent.OperationId || receipt.RequestFingerprint!=intent.RequestFingerprint ||
+            !receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
             !source.Kinds.SetEquals(kinds) || !page.Cursor.IsSameCompletedCheckpoint(terminal.Cursor) ||
             source.Parent.Cursor.IsPartial || page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(source.Parent.Cursor) ||
             page.Notifications is not [var notification] || !page.ContainsNotificationAfter(source.Parent.Cursor,notification) ||
             notification.OperationId!=receipt.OperationId || notification.ClientSessionId!=source.Session || notification.RequestFingerprint!=receipt.RequestFingerprint ||
             !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets) ||
-            receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement || c.Target.Field is not ("supplier_id" or "source") ||
+            receipt.Changes.Any(c=>generated ? c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!="material_supplier_reassignment" || !ids.Contains(c.Target.Id) :
+                c.Target.Entity!=SqlWriteEntity.Procurement || c.Target.Field is not ("supplier_id" or "source") ||
                 c.Target.Field=="source" && !c.Before.Equals(c.After)) ||
             ExactSummaryPlanningOwner(conn,nonce,source,terminal,document) is not {} owner ||
             !SqlLinkedFinancialGraph.Same(source.Parent.Original.Graph,terminal.Original.Graph))return null;
         var old=summary.Original;
         if(old.Suppliers is not {} originalSuppliers || old.Data.Rows.Any(r=>!r.ProcurementIdentityKnown))return null;
-        var ids=writer.PositionIds.ToHashSet();
-        if(ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions || native.Count!=ids.Count || receipt.Changes.Count!=2*ids.Count)return null;
+        if(ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions || native.Count!=ids.Count || receipt.Changes.Count!=(generated?1:2)*ids.Count)return null;
         var suppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(originalSuppliers);
         var procurements=new Dictionary<long,long>();var seen=new HashSet<long>();
         foreach(var (before,after) in native)

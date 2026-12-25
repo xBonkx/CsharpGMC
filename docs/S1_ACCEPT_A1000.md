@@ -2474,3 +2474,25 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1563 — №10.5 — Pending Materials literal edit then first known supplier — CODE READY.** Узкий набор: separate ordinary roots, exact frozen native absence/directory/session, existing queue, generated ID receipt and own inverse, rejection/unknown recovery without replay. Other pending Summary/group cases remain.
 
 Общая проверка A1558–A1563: App.Checks Release cross-target 0 ошибок; Core.Tests 511/519 (8 source failures reproduced against base source, exact names match). Все новые runtime tests пройдены. 08.2 audit, 14.1.3.2/3 целиком; отдельный старый 08.7 обнаружен и сохранён. 55→53 открытых подпункта, 14 основных. Рабочая БД не тронута, живая WPF/SQL отдельно.
+
+<a id="s01-accept-a1564"></a>
+
+- [ ] **A1564 — №08.7 — Standalone catalog card delete — CODE READY.** Весь defined old reviewed criterion: separate typed catalog delete, unused/history and exact bounded ordinary reviewed linked leaves, preserve prices and physical positions; removes exact history IDs, shared native scope/audit/receipt and terminal validation, common queue/reconciliation, explicit irreversible confirmation. Runtime manifest/installation optional adapter integrated. Protected company/legal/stage/signed/complex and unproved linkage remain guarded, not merge.
+
+<a id="s01-accept-a1565"></a>
+
+- [ ] **A1565 — №09.5.3 — Accepted fact and discount in grouped Summary — CODE READY.** Весь existing admitted ordinary display criterion: reuse CaptureAcceptedFactSummary with exact native owner/options across kp/same/sup and warm/cold totals; grouped stable projection, shared case across fact-only and mixed fixed sum, no SQL or changed financial arithmetic. Unsupported linked/act writes still protected.
+
+<a id="s01-accept-a1566"></a>
+
+- [ ] **A1566 — №06.5 — Exact nonzero retired stage Forget with retained siblings — CODE READY.** Узкий набор: exact immutable original deletion receipt and before/after membership digests, complete unchanged ordinary sibling native group/parts and parent bounds; only trash entry removed, common irreversible confirmation and terminal guard.
+
+<a id="s01-accept-a1567"></a>
+
+- [ ] **A1567 — №11.3.3/4 — Summary native existing procurement new-directory supplier ACK — CODE READY.** Узкий набор: existing selected root/group, protected generated native ID and current original reader, exact own inverse/redo and same common regroup map; no extra SQL. Creation/deletion/fact role transition remain.
+
+<a id="s01-accept-a1568"></a>
+
+- [ ] **A1568 — №11.3.1/2 — Materials existing supplier/fact addressed ACK — CODE READY.** Узкий набор: existing exact native receipt tuples, same own-only journal/terms and complete role/row map, stable existing fact/supplier for standalone/component/group; no new SQL command. Root first/clear/optional budget transition, supplier regroup/creation remain.
+
+Общая проверка A1564–A1568: App.Checks Release cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 448/459 (11 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 08.7/09.5.3 целиком переданы; 53→51 открытых подпункта, 14 родителей. Рабочая БД не тронута, живая WPF/SQL отдельно.

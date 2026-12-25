@@ -778,16 +778,44 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Поставщик не однозначен.");
     }
 
-    private bool MatchesReassignment(SqlConnection conn, SqlTransaction tx, SqlServerSuppliers.Identity?[] expected)
+    private bool MatchesReassignment(SqlConnection conn, SqlTransaction tx, SqlServerSuppliers.Identity?[] expected) =>
+        MatchesReassignment(conn,tx,expected,out _);
+
+    private bool MatchesReassignment(SqlConnection conn, SqlTransaction tx, SqlServerSuppliers.Identity?[] expected,
+        out SqlProcurementFieldOriginal[] current)
     {
-        var current = SqlProcurementFieldOriginal.ReadCurrent(conn, tx,
+        current = SqlProcurementFieldOriginal.ReadCurrent(conn, tx,
             rows.Select(r => (r.ContractId, r.PositionId)).ToArray(),
-            SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true);
-        return current.Count == rows.Length && rows.Zip(current.OrderBy(r => r.PositionId), expected).All(pair =>
+            SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true).OrderBy(r=>r.PositionId).ToArray();
+        return MatchesReassignment(current,expected);
+    }
+
+    private bool MatchesReassignment(IReadOnlyList<SqlProcurementFieldOriginal> current, SqlServerSuppliers.Identity?[] expected) =>
+        current.Count == rows.Length && rows.Zip(current, expected).All(pair =>
             pair.First.SameOwnership(pair.Second) &&
             (!summaryLeaves || Equals(pair.First.Companion, pair.Second.Companion)) &&
             pair.Second.Value.Equals(SqlWriteValue.From(pair.Third?.Id)) &&
             string.Equals(pair.Second.SupplierName, pair.Third?.Name, StringComparison.Ordinal));
+
+    // Directory-backed reassignment of existing Summary procurement only.
+    // First INSERT, mixed creation/deletion, procurement and Materials retain their complete readers.
+    internal bool IsOwnedSummaryReassignment => summaryLeaves && !procurementAssignment && rows.Length!=0 &&
+        createTargets.Length==0 && requestedName is not null && summaryFacts is null;
+    internal IEnumerable<long> SummaryReassignmentPositionIds => rows.Select(r=>r.PositionId);
+
+    // Called with the protected payload and current native rows already read in this Snapshot.
+    // Inverse's true before is the previously assigned generated native ID, not its name.
+    internal IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? ConfirmedSummaryReassignment(
+        SqlWriteReceipt receipt, byte[] payload, IReadOnlyList<SqlProcurementFieldOriginal> current)
+    {
+        if(!IsOwnedSummaryReassignment || receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.GeneratedIdentity is not {} generated ||
+            !generated.AsSpan().SequenceEqual(payload) ||
+            !receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
+        var proof=DecodeProof(payload,new(Intent));
+        if(proof.Id!=rows[0].ProcurementId || !MatchesReassignment(current,delete?rows.Select(OldSupplier).ToArray():AssignedToAll(proof.Supplier)))return null;
+        return rows.Zip(current,(before,after)=>(Before:delete?before.WithConfirmed(SqlWriteValue.From(proof.Supplier.Id),before.Companion,proof.Supplier.Name):before,
+            After:after)).ToArray();
     }
 
     // Two explicit, unrelated empty KP roots may share the FIFO, never an intent or Undo.
@@ -851,8 +879,19 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
-        SqlConnection conn, SqlTransaction tx, long contract, CancellationToken token, byte[]? expectedFirstProof = null)
+        SqlConnection conn, SqlTransaction tx, long contract, CancellationToken token, byte[]? expectedFirstProof = null) =>
+        ReadReceiptValues(conn,tx,contract,token,expectedFirstProof,null,out _);
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
+        SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token,SqlWriteReceipt? ownedReceipt,
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative) =>
+        ReadReceiptValues(conn,tx,contract,token,null,ownedReceipt,out summaryNative);
+
+    private IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
+        SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token,byte[]? expectedFirstProof,SqlWriteReceipt? ownedReceipt,
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative)
     {
+        summaryNative=null;
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (contract != original.ContractId || expectedFirstProof is not null &&
             !(IsKnownFirstSummaryRoot || IsKnownFirstMaterialRoot)) return null;
@@ -879,8 +918,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             materialGroup?.RequireCurrent(conn, tx);
             var old = rows.Select(OldSupplier).ToArray();
             RequireDirectory(conn, tx, old, proof.Supplier);
-            if (proof.Id != row.ProcurementId || !MatchesReassignment(conn, tx, delete ? old : AssignedToAll(proof.Supplier)))
+            if (proof.Id != row.ProcurementId || !MatchesReassignment(conn, tx, delete ? old : AssignedToAll(proof.Supplier),out var current))
                 return null;
+            if(ownedReceipt is not null)summaryNative=ConfirmedSummaryReassignment(ownedReceipt,payload,current);
         }
         else if (!ReadNative(conn, tx, delete ? null : proof, token, proof.Supplier)) return null;
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);

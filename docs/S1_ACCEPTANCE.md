@@ -1266,3 +1266,8 @@
 - 10.6 Complete ordinary filtered/sorted group text · [№A1561](S1_ACCEPT_A1000.md#s01-accept-a1561)
 - 09.5.3 Mixed fixed discount and accepted first fact display · [№A1562](S1_ACCEPT_A1000.md#s01-accept-a1562)
 - 10.5 Pending Materials literal edit then first known supplier · [№A1563](S1_ACCEPT_A1000.md#s01-accept-a1563)
+- 08.7 Standalone catalog card delete · [№A1564](S1_ACCEPT_A1000.md#s01-accept-a1564)
+- 09.5.3 Accepted fact and discount in grouped Summary · [№A1565](S1_ACCEPT_A1000.md#s01-accept-a1565)
+- 06.5 Exact nonzero retired stage Forget with retained siblings · [№A1566](S1_ACCEPT_A1000.md#s01-accept-a1566)
+- 11.3.3/4 Summary native existing procurement new-directory supplier ACK · [№A1567](S1_ACCEPT_A1000.md#s01-accept-a1567)
+- 11.3.1/2 Materials existing supplier/fact addressed ACK · [№A1568](S1_ACCEPT_A1000.md#s01-accept-a1568)

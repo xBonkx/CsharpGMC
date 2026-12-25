@@ -157,17 +157,8 @@ public static class SqlServerCatalog
         }
         RequireUsageCount(conn, tx, itemId, expectedUses);
         CaptureCatalogLinks(conn, tx, itemId, null);
-        using (var detach = new SqlCommand(
-            "UPDATE dbo.positions SET catalog_item_id=NULL WHERE catalog_item_id=@id", conn, tx))
-        {
-            detach.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-            var detached = SqlDmlCount.Execute(detach,
-                "IF EXISTS (SELECT 1 FROM dbo.positions WHERE catalog_item_id=@id) THROW 51007,'Catalog positions were not detached.',1;");
-            if (expectedUses is long uses && detached != uses)
-                throw new DBConcurrencyException("Состав связанных позиций изменился при удалении.");
-        }
-        LogCatalog(conn, tx, itemId, "delete", name);
-        DeleteRoot(conn, tx, itemId);
+        RedirectCatalogPositions(conn,tx,itemId,null,expectedUses);
+        RemoveCatalogRoot(conn,tx,itemId,name);
         SqlServerWorkspace.BumpRevision(conn, tx);
         RequireCatalogLinks(conn, tx, itemId, null);
         tx.Commit();
@@ -463,10 +454,10 @@ public static class SqlServerCatalog
 
     // Scoped leaf merge supplies the exact bounded position IDs and their previously
     // held native catalog range. Legacy keeps its original full redirect.
-    internal static void RedirectCatalogPositions(SqlConnection conn,SqlTransaction tx,long itemId,long mergeInto,
+    internal static void RedirectCatalogPositions(SqlConnection conn,SqlTransaction tx,long itemId,long? mergeInto,
         long? expectedUses,IReadOnlyList<long>? positions=null,string? index=null)
     {
-        if(itemId<=0 || mergeInto<=0 || mergeInto==itemId ||
+        if(itemId<=0 || mergeInto is <=0 || mergeInto==itemId ||
             positions is not null && (!SqlCatalogLeafMergeCommand.Supports(positions.Count) || expectedUses!=positions.Count ||
                 string.IsNullOrEmpty(index) || positions.Any(id=>id<=0) || positions.Distinct().Count()!=positions.Count))
             throw new SqlWriteDependencyException("Недоступен точный состав позиций каталога.");
@@ -474,14 +465,15 @@ public static class SqlServerCatalog
             SqlCatalogFillWorkRanges.Values(positions.Count)+") wanted(id))";
         using var redirect = new SqlCommand(
             "UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id"+scope, conn, tx);
-        redirect.Parameters.Add("@other",SqlDbType.BigInt).Value=mergeInto;
+        redirect.Parameters.Add("@other",SqlDbType.BigInt).Value=mergeInto is long destination?destination:DBNull.Value;
         redirect.Parameters.Add("@id",SqlDbType.BigInt).Value=itemId;
         if(positions is not null) SqlCatalogFillWorkRanges.BindKeys(redirect,positions);
         var hint=index is null?"":SqlCatalogFillWorkRanges.Seek(index,"catalog_item_id",true);
         var redirected=SqlDmlCount.Execute(redirect,
             "IF EXISTS (SELECT 1 FROM dbo.positions "+hint+" WHERE catalog_item_id=@id) THROW 51007,'Catalog positions were not redirected.',1;");
         if (expectedUses is long uses && redirected != uses)
-            throw new DBConcurrencyException("Состав связанных позиций изменился при объединении.");
+            throw new DBConcurrencyException(mergeInto.HasValue?"Состав связанных позиций изменился при объединении.":
+                "Состав связанных позиций изменился при удалении.");
     }
 
     // Keep the existing native catalog key binding (<2100 SQL parameters
@@ -534,6 +526,12 @@ public static class SqlServerCatalog
     {
         LogCatalog(conn, tx, itemId, "merge", $"«{oldName}» → «{otherName}»");
         DeleteRoot(conn, tx, itemId);
+    }
+
+    internal static void RemoveCatalogRoot(SqlConnection conn,SqlTransaction tx,long itemId,string name)
+    {
+        LogCatalog(conn,tx,itemId,"delete",name);
+        DeleteRoot(conn,tx,itemId);
     }
 
     private static void DeleteRoot(SqlConnection conn, SqlTransaction tx, long itemId)

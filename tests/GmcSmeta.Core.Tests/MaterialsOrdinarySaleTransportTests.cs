@@ -152,6 +152,36 @@ public sealed class MaterialsOrdinarySaleTransportTests
         Assert.Equal(counts.Total,MaterialsTileTotals.TryApplyExactTotalDelta(counts,patch)!.Total);
     }
 
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
+    public void ConfirmedProcurementReadbackRebindsOnlyActualNativeFactOrSupplier(bool component)
+    {
+        long? parent=component?2L:null;
+        var row=NativeMaterial(1,parent);var sale=row.NativeReadValues!.Value;
+        using var table=new DataTable();
+        object[] values=[Guid.NewGuid(),17L,14L,"Позиция","шт",DBNull.Value,"","КП","Раздел","kp"];
+        foreach(var value in values)table.Columns.Add("c"+table.Columns.Count,value is DBNull?typeof(long):value.GetType());
+        table.Rows.Add(values);using var reader=table.CreateDataReader();Assert.True(reader.Read());
+        var identity=new SqlNoteWriteBaseline(reader,27,1,schema32Fixture:true);
+        var fact=new SqlProcurementFieldOriginal(identity,101,SqlProcurementField.FactCost,SqlWriteValue.From(6d),null,nativeParentId:parent);
+        var current=fact.WithConfirmed(SqlWriteValue.From(Math.BitIncrement(6d)),null);
+        var updated=Assert.IsType<CostMaterialsPosition>(row.ConfirmProcurementReadback(fact,current,sale,SqlWriteValue.From(5d)));
+        Assert.Equal(row,updated);Assert.False(row.SameNativeInputs(updated));
+        Assert.Equal(sale,updated.NativeReadValues!.Value);
+        Assert.Equal(NativeMaterial(1,parent,fact:Math.BitIncrement(6d)).NativeCostValues,updated.NativeCostValues);
+        Assert.Null(row.ConfirmProcurementReadback(fact,current,sale,SqlWriteValue.From(Math.BitIncrement(5d))));
+        Assert.Null(row.ConfirmProcurementReadback(current,fact,sale,SqlWriteValue.From(5d)));
+        Assert.Null((row with {}).ConfirmProcurementReadback(fact,current,sale,SqlWriteValue.From(5d)));
+        var supplier=new SqlProcurementFieldOriginal(identity,101,SqlProcurementField.Supplier,SqlWriteValue.From(31L),
+            SqlWriteValue.From(""),"Поставщик",nativeParentId:parent,materialSupplier:true);
+        var assigned=supplier.WithConfirmed(SqlWriteValue.From(32L),SqlWriteValue.From(""),"Поставщик");
+        var next=Assert.IsType<CostMaterialsPosition>(updated.ConfirmProcurementReadback(supplier,assigned,sale,SqlWriteValue.From(5d)));
+        Assert.Equal(updated,next);Assert.False(updated.SameNativeInputs(next));
+        Assert.Equal(32L,next.NativeCostValues!.Value.SupplierId);
+        Assert.Equal(updated.NativeCostValues!.Value.Fact,next.NativeCostValues!.Value.Fact);
+        if(component)Assert.Null(next.NativeSaleValues);
+    }
+
     [Fact]
     public void ActualComponentFactZeroAndClearKeepPhysicalParentAndUseExistingTileDelta()
     {

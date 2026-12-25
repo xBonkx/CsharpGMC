@@ -138,6 +138,7 @@ public partial class EstimateView
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
         var capturedSummaryPlanning=CaptureConfirmedSummaryPlanningRead(displayedFinancial,requiredDisplayed,pendingReadback);
+        var capturedMaterialsProcurement=CaptureConfirmedMaterialsProcurementRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var systemReadbackKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand} &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var markupReadbackKinds = pendingReadback is { HistoryOwnerCurrent:true,
@@ -686,7 +687,8 @@ public partial class EstimateView
                 : pending?.Adapter is SqlMaterialComponentUnitCommand unit
                 ? unit.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
-                ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct)
+                ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct,
+                    pendingReadback is {HistoryOwnerCurrent:true} summaryGeneratedSupplierReceipt ? summaryGeneratedSupplierReceipt.Receipt : null,out summarySupplierNative)
                 : pendingReadback is { Command.Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: null } procurement } materialAck &&
                     (procurement.IsMaterialInvoiceFact || procurement.IsMaterialSupplier)
                 ? enabled.Contains(SqlProcurementFieldCommand.FixtureKind)
@@ -872,11 +874,25 @@ public partial class EstimateView
                             workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers,ct),
                         SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} when structural is not null=>
                             PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
+                        SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true} when structural is not null=>
+                            PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
                         _=>null
                     };
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
                 { /* authoritative complete Summary fallback */ }
+            }
+            if(addressedCost is null && capturedMaterialsProcurement is {} materialProcurement && financialBasis is {} materialTerminal &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=materialProcurement.Parent.Cursor.Version &&
+                enabled.SetEquals(materialProcurement.Kinds) && structural is not null)
+            {
+                try
+                {
+                    var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,materialProcurement.Parent.Cursor,token:ct);
+                    addressedCost=PrepareConfirmedMaterialsProcurementRead(nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,ct);
+                }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
+                { /* authoritative complete Materials fallback */ }
             }
             var reverseMixedProof=sameRowMixed.TextFirst && sameRowMixed.Number is {} reverseNumber && sameRowMixed.Text is {} reverseText &&
                 !checkpoint.HistoryLost && displayedIdentity is not null && cells?.Numbers.GetValueOrDefault((reverseNumber.Id,reverseNumber.Field)) is {} terminalNumber

@@ -73,11 +73,33 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
             Assert.Null(action.MatchOwnedMaterialReceipt(12, nonce, epoch, session, receipt, Read));
         }
         var route = Source("App/EstimateView.ScopedDiscount.cs");
-        Assert.Contains("procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct)", route);
+        Assert.Contains("procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct,out summarySupplierNative)", route);
         Assert.Contains("invoice.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, receipt, ct)", route);
         var reader = Source("Core/Db/SqlProcurementFieldCommand.cs");
-        Assert.Contains("() => ReadRequestReceiptValues(connection, transaction, contractId, token)", reader);
+        Assert.Contains("()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual)", reader);
         Assert.Contains("if (supplierTransition is not null) return null;", reader);
+    }
+
+    [Fact]
+    public void StandaloneMaterialAckAdvancesExistingTypedMapsOnlyAfterCompleteOwnWindow()
+    {
+        var src=Source("App/EstimateView.ScopedMaterialsAckReadback.cs");
+        Assert.Contains("page.HasSilentJournalEntries",src);
+        Assert.Contains("notification.RequestFingerprint!=receipt.RequestFingerprint",src);
+        Assert.Contains("SqlLinkedFinancialGraph.Same(before.Graph,after.Graph)",src);
+        Assert.Contains("captured.SameEvidence(prior)",src);
+        Assert.Contains("supplierOriginal.SameEvidence(prior)",src);
+        Assert.Contains("StableMaterialInvoiceOperands(prior,current)",src);
+        Assert.Contains("row.ConfirmProcurementReadback(prior,current,sale,plan)",src);
+        Assert.Contains("Originals=facts!",src);
+        Assert.Contains("Originals=suppliers",src);
+        Assert.Contains("newSource.Length>oldSource.Length",src);
+        Assert.Contains("WithFinancialRootSeries(financial,newMarkup?.Originals,token)",src);
+        Assert.Contains("PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts)",src);
+        var route=Source("App/EstimateView.ScopedDiscount.cs");
+        Assert.Contains("structural is not null)",route);
+        Assert.Contains("PrepareConfirmedMaterialsProcurementRead(nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,ct)",route);
+        Assert.Contains("authoritative complete Materials fallback",route);
     }
 
     [Fact]
@@ -323,6 +345,33 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("ReferenceEquals(invoice.Tab,tab) && !MixedDiscountFacts(tab)",money);
         Assert.Contains("tab.Mode == \"materials\" || delta.HasMaterialFacts ? _materialsData : null",money);
         Assert.Contains("PaintAcceptedFactSummary(delta,baselineView,projection,options,Owns,undo)",money);
+    }
+
+    [Fact]
+    public void MixedInvoiceCanBorrowTheSameWarmGroupedSummaryAndTotalsAsAStandaloneFact()
+    {
+        var facts=Source("App/EstimateView.AcceptedMaterialFacts.cs");
+        var helper=facts.Split("private Func<bool> CaptureAcceptedFactSummary(")[1]
+            .Split("private void CaptureAdmittedDiscountFact(")[0];
+        Assert.Contains("sumOptions is { Mode: \"kp\" or \"sup\" or \"same\" }",helper);
+        Assert.Contains("SummaryOptionsStillCurrent(sumOptions)",helper);
+        Assert.Contains("ReferenceEquals(summary.Data,_costSummaryData)",helper);
+        Assert.Contains("ReferenceEquals(summary,sumView?.AmountSnapshot)",helper);
+        Assert.Contains("ReferenceEquals(sumCursor,_summaryFeedBasis) && Same(sumCursor)",helper);
+        Assert.Contains("ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen)",helper);
+        Assert.Contains("_summaryFeedKinds?.SetEquals(admittedKinds)==true",helper);
+        Assert.Contains("CaptureAcceptedFactSummary(doc,owner,admittedKinds)",facts);
+        var mixed=facts.Split("private void CaptureAdmittedDiscountFact(")[1]
+            .Split("private bool MixedDiscountFacts(")[0];
+        Assert.Contains("if (!Owns()) return;",mixed);
+        Assert.Contains("CaptureAcceptedFactSummary(tab.Burst.Document,tab.Burst.Cursor,tab.DisplayKinds)",mixed);
+        Assert.Contains("CaptureAcceptedWarmTotals(tab.Burst.Document,tab.Burst.Cursor,tab.Burst.Nonce,Summary)",mixed);
+        Assert.Contains("mode==\"summary\" && Summary() || mode==\"totals\" && Totals() || target(mode)",mixed);
+        Assert.Contains("if (!Target(to) || move(from,to) is not {} finish)",mixed);
+        var original=Source("App/EstimateView.AcceptedMoney.cs");
+        // A standalone discount did not acquire a new editor/navigation lane.
+        Assert.Contains("sumGrid is not null && _summaryMode==\"kp\"",original);
+        Assert.Contains("PaintAcceptedFactSummary(delta,baselineView,projection,options,Owns,undo)",original);
     }
 
     [Fact]

@@ -46,6 +46,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
     [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Rejected,false)]
     [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Unconfirmed,false)]
     [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.ConfirmedApplied,true)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.ConfirmedApplied,true)]
     [InlineData(SqlWriteExecutionState.Rejected,false,SqlWriteExecutionState.ConfirmedApplied,true)]
     [InlineData(SqlWriteExecutionState.Unconfirmed,false,SqlWriteExecutionState.ConfirmedApplied,true)]
     [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.Rejected,true)]
@@ -55,16 +56,23 @@ public sealed class FixedSmrPriceDiscountPreviewTests
     {
         const int other=Position+1;
         var (native,doc)=Basis();
-        var rows=doc.Rows.Append(doc.Rows[1] with {Id=other,SortKey=2,Name="Без цены",Price=0,Amount=0}).ToArray();
+        // A positive whole-ruble price may remain exactly unchanged by the
+        // actual discount. Its previously missing cost can then leave a
+        // filtered group when the separate invoice arrives.
+        var groupedInvoice=firstInvoice && samePriceRow;
+        var otherName=groupedInvoice ? "Труба" : "Без цены";
+        var otherPrice=groupedInvoice ? 1m : 0m;
+        var rows=doc.Rows.Append(doc.Rows[1] with {Id=other,SortKey=2,Name=otherName,Price=otherPrice,Amount=3m*otherPrice}).ToArray();
         var orders=doc.NativePositionOrders!.ToDictionary(p=>p.Key,p=>p.Value);
         orders[other]=(SystemId,null,1,null,false);
         doc=doc with { Rows=rows,PositionsInOrder=rows[1..],Positions=2,NativePositionOrders=orders,Totals=doc.Totals with {Positions=2} };
+        if (groupedInvoice) doc=EstimateDeletePreview.Calculate(doc,rows,true);
         var cells=native.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);
         cells[new(SqlWriteEntity.Position,Position,"purchase_price")]=SqlWriteValue.From(null);
         cells[new(SqlWriteEntity.Position,Position,"unit")]=SqlWriteValue.From("шт");
         foreach(var (target,value) in cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position).ToArray())
             cells[new(target.Entity,other,target.Field)]=target.Field switch
-            { "name"=>SqlWriteValue.From("Без цены"), "price"=>SqlWriteValue.From(0d), _=>value };
+            { "name"=>SqlWriteValue.From(otherName), "price"=>SqlWriteValue.From((double)otherPrice), _=>value };
         native=native with {Graph=new(Contract,cells)};
         var graph=Discount(native);
         var prefix=SqlWriteExecutor.Prepare(graph.Intent,graph);
@@ -121,7 +129,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         }
         if (firstInvoice)
         {
-            var identity=Original(other,"Без цены",field:"note");
+            var identity=Original(other,otherName,field:"note");
             SqlProcurementFieldOriginal Fact(long procurement=99, double? previous=null, bool signed=false) =>
                 new(identity,procurement,SqlProcurementField.FactCost,SqlWriteValue.From(previous),null,documentLocked:signed);
             SqlWritePreparedCommand PrepareInvoice(SqlProcurementFieldOriginal original,Guid session,string value="27.25")
@@ -130,8 +138,8 @@ public sealed class FixedSmrPriceDiscountPreviewTests
                 return SqlWriteExecutor.Prepare(c.Intent,c);
             }
             var fact=Fact(); var plan=SqlWriteValue.From(null);
-            var root=new CostMaterialsPosition(other,SystemId,null,"Без цены","шт",3,0,null,null,"","","",false)
-                {NativeProcurementId=99}.CaptureNativeSaleInputs(3d,0d);
+            var root=new CostMaterialsPosition(other,SystemId,null,otherName,"шт",3,otherPrice,null,null,groupedInvoice?"Снаб":"","","",false)
+                {NativeProcurementId=99}.CaptureNativeSaleInputs(3d,(double)otherPrice);
             var paid=root with {Fact=27.25m};
             note=PrepareInvoice(fact,Session);
             Assert.True(image.AllowsFirstInvoice(prefix,note,fact,root,paid,plan));
@@ -140,7 +148,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             Assert.False(image.AllowsFirstInvoice(prefix,note,Fact(100),root,paid,plan));
             Assert.False(image.AllowsFirstInvoice(prefix,note,Fact(previous:0d),root,paid,plan));
             Assert.False(image.AllowsFirstInvoice(prefix,note,Fact(signed:true),root,paid,plan));
-            Assert.False(image.AllowsFirstInvoice(prefix,note,fact,root,paid with {Price=1},plan));
+            Assert.False(image.AllowsFirstInvoice(prefix,note,fact,root,paid with {Price=otherPrice+1m},plan));
             Assert.False(image.AllowsFirstInvoice(prefix,PrepareInvoice(fact,Guid.NewGuid()),fact,root,paid,plan));
             var extra=new SqlWriteScopePlan(note.DomainScope.Requests.Append(
                 new(new SqlWriteScopeKey(SqlWriteEntity.Position,Position,SqlWriteScopeRole.Field,"price"),SqlWriteLockMode.Shared)));
@@ -158,6 +166,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             var projectedMaterials=Assert.IsType<CostMaterialsData>(mixed.Materials(materials,default));
             Assert.Equal(111m,projectedMaterials.Positions[0].Price);
             Assert.Equal(27.25m,projectedMaterials.Positions[1].Fact);
+            Assert.Equal(otherPrice,projectedMaterials.Positions[1].Price);
             Assert.Equal(81.75m,MaterialsTileTotals.CountBySystem(projectedMaterials.Positions).BySystem[SystemId].Cost);
             Assert.Null(materials.Positions[1].Fact);
             Assert.Equal(123.45m,materials.Positions[0].Price);
@@ -170,7 +179,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
                     null,null,p.Fact.HasValue,p.Plan,false,false,FactPrice:p.Fact)
                     {ProcurementIdentityKnown=true,NativeProcurementId=p.NativeProcurementId},roundClientRows:true)
                 .CaptureNativeSaleInputs(3d,price);
-            var sum=new CostSummaryData([], [SummaryRow(priced,123.45),SummaryRow(root,0)],[],[],doc.Totals.Smr)
+            var sum=new CostSummaryData([], [SummaryRow(priced,123.45),SummaryRow(root,(double)otherPrice)],[],[],doc.Totals.Smr)
                 {DocumentTotals=doc.Totals,RoundClientRows=true};
             var sums=Assert.IsType<CostSummaryAmounts.Snapshot>(mixed.ProjectSummary(sum,CostSummaryAmounts.PrepareSnapshot(sum),default,materials));
             Assert.Equal(333m,sums.Data.Rows[0].MSell);
@@ -181,8 +190,26 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             var totals=SqlServerCostTotals.ProjectTotals(sum.Amounts,doc.Totals,0,false,false,false,0,0,0,0,0,0,0);
             var projectedTotals=mixed.TotalsView(totals,sums);
             Assert.Equal(81.75m,projectedTotals.Lines.Single(r=>r.Key=="mat").Cost);
-            Assert.Equal(333m,projectedTotals.Lines.Single(r=>r.Key=="mat").Sell);
+            Assert.Equal(333m+3m*otherPrice,projectedTotals.Lines.Single(r=>r.Key=="mat").Sell);
             Assert.Equal(mixed.Document.Totals.Smr,projectedTotals.Lines.Single(r=>r.Key=="smr").Sell);
+            // Exercise the common grouping inputs on the real prepared mixed
+            // postimage, with both a merged identity and a separate supplier.
+            var sameGroups=CostViewGroups.InFirstSeenOrder(sums.Data.Rows,r=>MaterialsMerge.IdentityKey(r.Name,r.Unit));
+            Assert.Equal(groupedInvoice?1:2,sameGroups.Count);
+            Assert.Equal(new long[]{Position,other},sameGroups.SelectMany(g=>g.Members).Select(r=>r.Id).Order().ToArray());
+            Assert.Equal(81.75m,sameGroups.Sum(g=>g.Members.Sum(r=>r.MCost)));
+            Assert.Equal(333m+3m*otherPrice,sameGroups.Sum(g=>g.Members.Sum(r=>r.MSell)));
+            var suppliers=SummaryProjectionGroups.InViewOrder(sums.Data.Rows,[],new Dictionary<long,string>(),
+                true,r=>r,default).ToDictionary(g=>g.SupplierKey!,g=>g.Items.ToArray());
+            Assert.Equal(groupedInvoice?2:1,suppliers.Count);
+            Assert.Equal(81.75m,suppliers[groupedInvoice?"Снаб":""].Sum(r=>r.MCost));
+            Assert.Equal(groupedInvoice,sum.Rows[1].NoCost);
+            Assert.False(sums.Data.Rows[1].NoCost);
+            if (groupedInvoice)
+            {
+                Assert.Equal(new long[]{Position,other},sum.Rows.Where(r=>CostMissingPriceIndex.MatchesAny(r,CostMissingPrice.MaterialCost)).Select(r=>r.Id));
+                Assert.Equal(new long[]{Position},sums.Data.Rows.Where(r=>CostMissingPriceIndex.MatchesAny(r,CostMissingPrice.MaterialCost)).Select(r=>r.Id));
+            }
             Assert.Null(mixed.Summary(sum,default,materials with {}));
             Assert.Null(mixed.Summary(sum with {Rows=[sum.Rows[0],sum.Rows[1] with {NativeProcurementId=100}]},default,materials));
             Assert.Null(mixed.Summary(sum with {Rows=[sum.Rows[0],sum.Rows[1] with {Fact=true,FactPrice=0m}]},default,materials));

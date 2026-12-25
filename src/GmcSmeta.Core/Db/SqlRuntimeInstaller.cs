@@ -121,6 +121,7 @@ internal static class SqlRuntimeInstaller
             .Where(kind=>kind!=SqlCatalogUnusedMergeCommand.FixtureKind || catalogMergeReady)
             .Where(kind=>kind!=SqlCatalogUnusedMergeCommand.HistoryKind || catalogHistoryMergeReady)
             .Where(kind=>kind!=SqlCatalogLeafMergeCommand.FixtureKind || catalogLeafMergeReady)
+            .Where(kind=>kind!=SqlCatalogDeleteCommand.FixtureKind || catalogHistoryMergeReady)
             .Where(kind=>kind!=SqlCompanyContactCommand.FixtureKind || companyContactReady)
             .Where(kind=>kind!=SqlCompanyCreateCommand.FixtureKind || companyCreateReady)
             .Where(kind=>kind!=SqlCompanyDeleteCommand.FixtureKind || companyDeleteReady)
