@@ -360,10 +360,11 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact bounded group of existing procurement originals required.");
         Array.Sort(rows, (a, b) => a.ProcurementId.CompareTo(b.ProcurementId));
         var field = rows[0].Field;
-        if (exactFacts is not null && (!materialSupplier || !summaryLeaves ||
+        if (exactFacts is not null && (!materialSupplier ||
+            (!summaryLeaves && materialGroup is null && supplierTransition is null) ||
             !SqlMaterialSupplierCreateCommand.FitsFactReassignmentScope(rows.Length)))
             throw new SqlWriteDependencyException("Недоступен полный исходный состав фактических закупок.");
-        var facts=ExactSummaryFacts(rows,exactFacts);
+        var facts=ExactSummaryFacts(rows,exactFacts, allowLegal: !summaryLeaves);
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && fixtureNonce is null)
             throw new InvalidOperationException("Details require owned procurement admission.");
         if (supplierAssignment != (field == SqlProcurementField.Supplier) ||
@@ -619,7 +620,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     private void RequireSummaryLeaves(SqlConnection connection, SqlTransaction transaction, CancellationToken token)
     {
-        if (!summaryLeaves && !(materialSupplier && (materialGroup is not null || supplierTransition is not null) &&
+        if (summaryFacts is null && !summaryLeaves && !(materialSupplier && (materialGroup is not null || supplierTransition is not null) &&
             originals.All(row => row.LegalOwner is null && row.NativeParentId is null && !row.DocumentLocked))) return;
         RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token, summaryLeaves,summaryFacts);
     }
@@ -629,8 +630,14 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     // Bind every selected, existing physical procurement (including NULL
     // and real zero) to the same frozen published fact. A new-name operation
     // and the existing-ID/clear operation use exactly this proof.
+    internal static bool IsLegalSupplierRoot(SqlProcurementFieldOriginal row) =>
+        row.LegalOwner is { Schema32Fixture: true, Kind: "main" or "dop", Locked: false,
+            StageOf: null, AgreementId: > 0, AgreementVersion.Length: > 0 } owner &&
+        owner.Form == row.Identity.Form.Value as string && row.NativeParentId is null &&
+        !row.DocumentLocked && row.LegalOutOfKp != true && row.Identity.StageSourceId is null;
+
     internal static SummaryFactWitness[]? ExactSummaryFacts(IReadOnlyCollection<SqlProcurementFieldOriginal> rows,
-        IReadOnlyList<SummaryFactWitness>? exactFacts)
+        IReadOnlyList<SummaryFactWitness>? exactFacts, bool allowLegal = false)
     {
         if (exactFacts is null) return null;
         var ordered=rows.OrderBy(r=>r.PositionId).ToArray();
@@ -639,8 +646,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             facts.Where((f,i)=>f.PositionId!=ordered[i].PositionId || f.ProcurementId!=ordered[i].ProcurementId ||
                 f.Value is double value && !double.IsFinite(value)).Any() ||
             ordered.Any(r=>r is not {Field:SqlProcurementField.Supplier,Identity.Schema32Fixture:true,Identity.ParentId:null,
-                Identity.StageSourceId:null,NativeParentId:null,LegalOwner:null,LegalBase:null,DocumentLocked:false} ||
-                r.LegalOutOfKp==true || r.Identity.Form.Value is not ("" or "kp")))
+                Identity.StageSourceId:null,NativeParentId:null,DocumentLocked:false} ||
+                r.LegalOutOfKp==true || !(r.LegalOwner is null && r.LegalBase is null && r.Identity.Form.Value is ("" or "kp") ||
+                    allowLegal && IsLegalSupplierRoot(r))))
             throw new SqlWriteDependencyException("Не подтверждён точный исходный факт всех существующих закупок.");
         return facts;
     }
@@ -708,7 +716,11 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             """ : "";
         var links=$"""
             {children} EXISTS (SELECT 1 FROM dbo.positions AS linked{hint}
-                WHERE linked.stage_src=selected.n.value('(@id)[1]','bigint'))
+                WHERE linked.stage_src=selected.n.value('(@id)[1]','bigint')
+                AND NOT EXISTS (SELECT 1 FROM dbo.positions p{hint}
+                    JOIN dbo.systems sy{hint} ON sy.id=p.system_id
+                    JOIN dbo.contracts c{hint} ON c.id=sy.contract_id
+                    WHERE p.id=linked.stage_src {SqlPlainPositionRead.GenuineLinkedStageCopiesSql}))
             """;
         command.CommandText = readExactFacts ? $"""
             SELECT selected.n.value('(@id)[1]','bigint') AS position_id,pr.id,pr.cost_price,

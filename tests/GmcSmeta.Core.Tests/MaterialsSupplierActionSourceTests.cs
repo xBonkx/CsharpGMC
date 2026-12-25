@@ -133,7 +133,9 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("explicitRootIds.Length > 0 &&", prepare);
         Assert.Contains("explicitRootIds.Contains(id)", prepare);
         Assert.Contains(".Select(row => row.Supplier).Append(target)", prepare);
-        Assert.Contains("ids.Select(id => basis.Originals[id]), Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), keys, transition", prepare);
+        Assert.Contains("selectedOriginals = ids.Select(id => basis.Originals[id]).ToArray()", prepare);
+        Assert.Contains("MaterialSupplierFacts(basis, selectedOriginals)", prepare);
+        Assert.Contains("selectedOriginals, Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), keys, transition, exactFacts: facts", prepare);
     }
 
     [Fact]

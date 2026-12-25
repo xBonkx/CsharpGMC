@@ -56,7 +56,7 @@ public static partial class SqlServerRateTransfer
             // The legacy transfer never changes a recipient's supplier when the donor has none.
             (donor.Supplier is null || donor.Supplier == recipient.Supplier &&
                 donor.RetainedPlan?.SupplierName == recipient.RetainedPlan?.SupplierName ||
-             SupplierTouchSlot && donor.CanChangePurchaseSupplier && recipient.CanChangePurchaseSupplier &&
+             SupplierTouchSlot &&
                 donor.Supplier is >0 && (recipient.ProcurementId is >0 || recipient.CanCreatePurchase && TargetCompany is (null or >0)) && donor.Supplier!=recipient.Supplier) &&
             donor.PurchasePrice is double source && double.IsFinite(source) && source >= 0d &&
             (recipient.PurchasePrice is not double target || double.IsFinite(target) && target >= 0d) &&

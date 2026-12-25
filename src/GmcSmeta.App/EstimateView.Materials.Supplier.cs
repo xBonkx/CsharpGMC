@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Collections.ObjectModel;
 using System.Windows.Controls;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -183,6 +184,32 @@ public partial class EstimateView
             ? ids : null;
     }
 
+    // Keep SQL FLOAT/NULL for every existing member, including NULL peers.
+    // The projected decimal is only a display check, never the write basis.
+    private SqlProcurementFieldCommand.SummaryFactWitness[]? MaterialSupplierFacts(
+        ScopedMaterialsSupplierBasis basis, IReadOnlyList<SqlProcurementFieldOriginal> rows)
+    {
+        if (!rows.Any(r => _materialsById.TryGetValue(r.PositionId, out var source) && source.Fact.HasValue))
+            return null;
+        if (!ReferenceEquals(basis.Cursor, _scopedMaterialsCursor))
+            throw new SqlWriteDependencyException("Обновите материалы для проверки цен по счёту.");
+        return rows.Select(row =>
+        {
+            if (!_materialsById.TryGetValue(row.PositionId, out var source) ||
+                source.NativeProcurementId != row.ProcurementId || source.ParentId is not null ||
+                source.NativeCostValues is not { SupplierKnown: true } costs ||
+                !row.Value.MatchesNative(costs.SupplierId))
+                throw new SqlWriteDependencyException("Изменился состав закупок. Обновите материалы.");
+            // The invoice editor can be unavailable on rows with movements.
+            // Use the reader-owned raw value, without granting invoice edit rights.
+            double? native = source.Fact.HasValue ? BitConverter.Int64BitsToDouble(costs.Fact) : null;
+            if (native is double value && (!double.IsFinite(value) || Money.FromDouble(value) != source.Fact) ||
+                !costs.MatchesBefore("cost_price", SqlWriteValue.From(native)))
+                throw new SqlWriteDependencyException("Изменилась цена по счёту. Обновите материалы.");
+            return new SqlProcurementFieldCommand.SummaryFactWitness(row.PositionId, row.ProcurementId, native);
+        }).ToArray();
+    }
+
     private SqlWritePreparedCommand PrepareScopedMaterialSupplier(string nonce, long[] ids, string input,
         IReadOnlyList<MaterialsRow> groups)
     {
@@ -289,8 +316,13 @@ public partial class EstimateView
             transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers);
         }
         IEnumerable<(string Name, string Unit)> keys = transition is null ? groups.Select(group => (group.Name, group.Unit)) : [];
+        var selectedOriginals = ids.Select(id => basis.Originals[id]).ToArray();
+        var facts = (transition is not null || groups.Count != 0) &&
+            selectedOriginals.All(r => r.NativeParentId is null && !r.DocumentLocked &&
+                (r.LegalOwner is null || SqlProcurementFieldCommand.IsLegalSupplierRoot(r)))
+            ? MaterialSupplierFacts(basis, selectedOriginals) : null;
         var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
-            ids.Select(id => basis.Originals[id]), Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), keys, transition);
+            selectedOriginals, Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), keys, transition, exactFacts: facts);
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
@@ -766,7 +798,7 @@ public partial class EstimateView
             ids.Length is > 0 and <= SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions &&
             ids.All(basis.Originals.ContainsKey)
             ? ids.Select(id => basis.Originals[id]).ToArray() : null;
-        if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing, wideMaterials: true)) existing = null;
+        if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing, wideMaterials: true, allowLegal: true)) existing = null;
         var existingComponent = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
             _materialsMode is "kp" or "same" && selection is [{ IsGroup: false, IsSub: true }] &&
             ids.Length == 1 && ids[0] == selection[0].PositionId && basis.Originals.ContainsKey(ids[0]) &&
@@ -865,7 +897,8 @@ public partial class EstimateView
                     (!groupKey.HasValue || ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey) &&
                     GridSelectionScope.Rows(MaterialsGrid).SequenceEqual(selection, ReferenceEqualityComparer.Instance);
                 var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
-                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true, groupKey: groupKey, sameGroups: groupKeys);
+                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true, groupKey: groupKey, sameGroups: groupKeys,
+                    exactFacts: MaterialSupplierFacts(basis, assignment.Existing));
                 await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
                     "Поставщик материалов", "supplier", name, ownerBeforeAdmission: OwnerCurrent);
                 return;
@@ -921,7 +954,7 @@ public partial class EstimateView
                 if (_scopedReadNonce is not { } nonce)
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var command = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, existing, dialog.Value,
-                    Guid.NewGuid(), _scopedSession, groupKey, groupKeys);
+                    Guid.NewGuid(), _scopedSession, groupKey, groupKeys, MaterialSupplierFacts(basis, existing));
                 await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
                     "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&

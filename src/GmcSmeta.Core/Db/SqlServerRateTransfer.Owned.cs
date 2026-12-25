@@ -48,12 +48,13 @@ public static partial class SqlServerRateTransfer
         cmd.Parameters.Add("@target", SqlDbType.BigInt).Value = targetId;
     }
 
-    // The remaining persisted columns of this canonical buy/plan row have exact
-    // constants (including NULL vs empty). A price-only transfer may additionally
-    // preserve a native fact; omit its absent value from historical request hashes.
+    // Keep clean-plan request fingerprints stable. Only rows with additional
+    // procurement details or movement history carry a history witness.
     internal sealed record RetainedRatePlan(string ItemName,string? SupplierName,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        double? FactPrice=null);
+        double? FactPrice=null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? HistoryProof=null);
 
     internal sealed record NativeRateRow(int Owner, long Id, double? WorkCost, double? WorkSell,
         double? PurchasePrice, double? Price, string? Formulas, long? ProcurementId, long? Supplier,
@@ -73,11 +74,9 @@ public static partial class SqlServerRateTransfer
             (ProcurementId is null ? Supplier is null && UpdatedAt is null && UpdatedBy is null && RetainedPlan is null :
              ProcurementId > 0 && UpdatedAt is not null && UpdatedBy is { Length: > 0 and <= 64 } &&
              RetainedPlan is { ItemName.Length: > 0 and <= 256 } plan &&
+             (plan.HistoryProof is null or { Length: 64 }) &&
              (plan.FactPrice is not double fact || double.IsFinite(fact) && fact>=0d) &&
              (Supplier is null ? plan.SupplierName is null : Supplier > 0 && plan.SupplierName is { Length: > 0 and <= 256 }));
-
-        // Supplier assignment still requires the old clean plan, not a row with fact.
-        internal bool CanChangePurchaseSupplier => CanKeepPurchase && RetainedPlan?.FactPrice is null;
 
         internal bool CanCreatePurchase => CanKeepPurchase && ProcurementId is null && UpdatedAt is null && UpdatedBy is null &&
             PlanCreationForm is ("" or "kp");
@@ -137,22 +136,47 @@ public static partial class SqlServerRateTransfer
         AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.positions allocated WHERE allocated.stage_src=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+        """;
+    private const string NoPurchaseHistory = """
         AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
         """;
-    internal const string PlannedPurchaseEligibility = "(pr.id IS NULL OR (" + CanonicalRetainedBuyPlan + ")) " + PurchaseLeafEligibility;
-    internal const string TransferPurchaseEligibility = "(pr.id IS NULL OR (" + RetainedBuyPlanAmountTuple +
-        " AND " + RetainedBuyPlanNameEquality + ")) " + PurchaseLeafEligibility;
+    internal const string PlannedPurchaseEligibility = "(pr.id IS NULL OR (" + CanonicalRetainedBuyPlan + ")) " + PurchaseLeafEligibility + " " + NoPurchaseHistory;
+
+    // Creation (and deletion by own Undo) still requires an empty history.
+    // An existing row stays attached to its position throughout the transfer.
+    internal const string TransferPurchaseEligibility = "((pr.id IS NULL " + NoPurchaseHistory + ") OR (" + """
+        pr.id>0 AND pr.updated_at IS NOT NULL AND DATALENGTH(pr.updated_by) BETWEEN 2 AND 128
+        AND DATALENGTH(p.name) BETWEEN 2 AND 512
+        AND (pr.cost_price IS NULL OR pr.cost_price>=0)
+        AND (pr.supplier_id IS NULL OR (sp.id=pr.supplier_id AND sp.id>0 AND DATALENGTH(sp.name) BETWEEN 2 AND 512))
+        AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=4 AND p.extra_json=N'{}'))
+        """ + ")) " + PurchaseLeafEligibility;
+
+    // Same projection at preview, locked reread, terminal proof and recovery.
+    // Supplier, timestamp, actor and native fact already have separate evidence.
+    private const string HistoryProjection = ",CASE WHEN pr.id IS NULL OR (" + RetainedBuyPlanAmountTuple +
+        " AND " + RetainedBuyPlanNameEquality + " " + NoPurchaseHistory + ") THEN NULL ELSE " + """
+        CONVERT(varchar(64),HASHBYTES('SHA2_256',(
+            SELECT pr.source,pr.stage,pr.order_ref,pr.invoice_ref,pr.paid_date,pr.due_date,
+                pr.responsible,pr.replacement,pr.direct_to_site,pr.note,pr.buy_name,
+                (SELECT m.id,m.kind,m.[date],CONVERT(binary(8),m.qty) AS qty,m.doc,m.shipment_id,m.note,m.[user],m.created_at
+                 FROM dbo.movements m WHERE m.position_id=p.id ORDER BY m.id FOR JSON PATH,INCLUDE_NULL_VALUES) AS movements,
+                (SELECT sl.id,sl.shipment_id,CONVERT(binary(8),sl.qty) AS qty,sl.note
+                 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id ORDER BY sl.id FOR JSON PATH,INCLUDE_NULL_VALUES) AS shipments
+            FOR JSON PATH,INCLUDE_NULL_VALUES)),2) END
+        """;
     private const string PlanCreationShape="DATALENGTH(p.name) BETWEEN 2 AND 512 AND p.unit IS NOT NULL AND " +
         "(p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=4 AND p.extra_json=N'{}'))";
     private static string? OrdinaryCreationForm(string? form)=>form is "" or "kp"?form:null;
     private const string PlanSupplierJoin = " LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id ";
-    private const string PlanNames = ",CASE WHEN DATALENGTH(pr.buy_name) BETWEEN 2 AND 512 THEN pr.buy_name END," +
-        "CASE WHEN DATALENGTH(sp.name) BETWEEN 2 AND 512 THEN sp.name END,pr.cost_price";
+    private const string PlanNames = ",CASE WHEN DATALENGTH(p.name) BETWEEN 2 AND 512 THEN p.name END," +
+        "CASE WHEN DATALENGTH(sp.name) BETWEEN 2 AND 512 THEN sp.name END,pr.cost_price" + HistoryProjection;
 
     private static RetainedRatePlan? ReadRetainedPlan(System.Data.Common.DbDataReader reader, int names, bool eligible, long? procurement) =>
         !eligible || procurement is null ? null : new(reader.GetString(names),reader.IsDBNull(names+1) ? null : reader.GetString(names+1),
-            reader.IsDBNull(names+2)?null:reader.GetDouble(names+2));
+            reader.IsDBNull(names+2)?null:reader.GetDouble(names+2),
+            reader.IsDBNull(names+3)?null:reader.GetString(names+3));
 
     internal readonly record struct ReviewedRateObjects(long Source, long Target)
     {
@@ -254,10 +278,10 @@ public static partial class SqlServerRateTransfer
                 string? Text(int i) => r.IsDBNull(i) ? null : r.GetString(i);
                 var eligible = r.IsDBNull(14) ? (bool?)null : SqlFlag.Read(r,14);
                 var owner=SqlInteger.ReadInt32(r,0);
-                var creationForm=purchase && SqlFlag.Read(r,18)?owner==sourceId?sourceCreationForm:targetCreationForm:null;
+                var creationForm=purchase && SqlFlag.Read(r,19)?owner==sourceId?sourceCreationForm:targetCreationForm:null;
                 rows.Add(new(owner, SqlInteger.ReadInt64(r, 1), Number(2), Number(3), Number(4), Number(5),
                     Text(6), Id(7), Id(8), r.IsDBNull(9) ? null : r.GetDateTime(9), Text(10), SqlInteger.ReadInt64(r, 11), Id(12), Id(13),
-                    eligible, ReadRetainedPlan(r,15,eligible == true,Id(7)),creationForm,purchase?SqlWriteValue.From(Number(19)):null));
+                    eligible, ReadRetainedPlan(r,15,eligible == true,Id(7)),creationForm,purchase?SqlWriteValue.From(Number(20)):null));
             }
         }
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)

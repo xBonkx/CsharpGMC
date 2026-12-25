@@ -166,21 +166,29 @@ public sealed class RetainedProcurementRateTests
         // Existing fact is not a new supplier-assignment privilege, even with a
         // protected touch slot and explicit overwrite confirmation.
         var conflicting=s with {Supplier=18,RetainedPlan=s.RetainedPlan! with {SupplierName="Другой"}};
-        Assert.False(Observe(conflicting,t).HasOwnedPurchaseRatePair(11,21));
+        Assert.True(Observe(conflicting,t).HasOwnedPurchaseRatePair(11,21));
+        Assert.False(Snapshot(conflicting,t).HasOwnedPurchaseRatePair(11,21));
         Assert.Throws<SqlWriteDependencyException>(()=>Observe(conflicting,t).PreparePurchaseRates(
-            [new(11,21,preview.Changes,"Другой")],true,Guid.NewGuid(),_session));
+            [new(11,21,preview.Changes,"Не выбран")],true,Guid.NewGuid(),_session));
+        var switched=Observe(conflicting,t).PreparePurchaseRates(
+            [new(11,21,preview.Changes,"Другой")],true,Guid.NewGuid(),_session);
+        Assert.Contains(switched.Intent.Changes,c=>c.Target.Field=="supplier_id" && c.Desired.MatchesNative(18L));
+        Assert.DoesNotContain(switched.Intent.Changes,c=>c.Target.Field=="cost_price");
         Assert.False(Observe(s,t with {PlannedPurchaseEligible=false}).HasOwnedPurchaseRatePair(11,21));
     }
 
     [Fact]
-    public void PriceOnlyFactPermissionDoesNotChangeTheExistingCleanPlanOrNegativeLinkPredicates()
+    public void ExistingPurchaseHistoryDoesNotRelaxCreationOrChangeOtherCleanPlanWriters()
     {
         var clean=SqlServerRateTransfer.PlannedPurchaseEligibility;
         var retained=SqlServerRateTransfer.TransferPurchaseEligibility;
         Assert.Contains("pr.cost_price IS NULL",SqlServerRateTransfer.RetainedBuyPlanTuple);
-        Assert.Equal(clean.Replace(" AND pr.cost_price IS NULL AND "," AND (pr.cost_price IS NULL OR pr.cost_price>=0) AND ",StringComparison.Ordinal),retained);
-        Assert.Contains("DATALENGTH(pr.invoice_ref)=0",retained);
-        Assert.Contains("pr.paid_date IS NULL AND pr.due_date IS NULL",retained);
+        Assert.Contains("DATALENGTH(pr.invoice_ref)=0",clean);
+        Assert.Contains("pr.paid_date IS NULL AND pr.due_date IS NULL",clean);
+        Assert.Contains("pr.id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.movements",retained);
+        Assert.Contains("pr.cost_price IS NULL OR pr.cost_price>=0",retained);
+        Assert.Contains("sl.position_id=p.id",retained);
+        Assert.Contains("allocated.stage_src=p.id",retained);
         Assert.Contains("m.position_id=p.id",retained);
         Assert.Contains("al.position_id=p.id",retained);
         var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.Owned.cs");
@@ -190,7 +198,10 @@ public sealed class RetainedProcurementRateTests
         Assert.Contains("reader.GetDouble(names+2)",source);
         Assert.Contains("+ TransferPurchaseEligibility +",readback);
         var writer=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.OwnedCommand.cs");
-        Assert.Contains("donor.CanChangePurchaseSupplier && recipient.CanChangePurchaseSupplier",writer);
+        Assert.Contains("SupplierTouchSlot &&",writer);
+        Assert.Contains("pr.note,pr.buy_name",source);
+        Assert.Contains("ORDER BY m.id FOR JSON PATH,INCLUDE_NULL_VALUES",source);
+        Assert.Contains("ORDER BY sl.id FOR JSON PATH,INCLUDE_NULL_VALUES",source);
         Assert.Contains("SqlWriteValue.From(a.RetainedPlan.FactPrice).MatchesNative(b.RetainedPlan!.FactPrice)",writer);
         var cleanPlan=new SqlServerRateTransfer.RetainedRatePlan("Кран","Завод");
         var cleanJson=System.Text.Json.JsonSerializer.Serialize(cleanPlan);
@@ -256,11 +267,15 @@ public sealed class RetainedProcurementRateTests
     [Theory]
     [InlineData(null)]
     [InlineData(18L)]
-    public void KnownSupplierAndPriceUseOneReceiptWithExactNativeTouchThroughUndoRedo(long? formerSupplier)
+    [InlineData(18L,0d)]
+    [InlineData(null,28.125d)]
+    public void KnownSupplierAndPriceUseOneReceiptWithExactNativeTouchThroughUndoRedo(long? formerSupplier,double? fact=null)
     {
         var s=Row(true,true,17);
+        var history=fact.HasValue?new string('A',64):null;
+        if(history is not null) s=s with {RetainedPlan=s.RetainedPlan! with {FactPrice=7.25d,HistoryProof=history}};
         var t=Row(false,true,formerSupplier) with { PurchasePrice=8d,
-            RetainedPlan=new("Кран",formerSupplier is null?null:"Прежний"),UpdatedAt=Stamp.AddTicks(3),UpdatedBy="До" };
+            RetainedPlan=new("Кран",formerSupplier is null?null:"Прежний",fact,history),UpdatedAt=Stamp.AddTicks(3),UpdatedBy="До" };
         SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow target) => Snapshot(s,target,supplierTouchSlot:true);
         var before=Observe(t);
         Assert.False(Snapshot(s,t).HasOwnedPurchaseRatePair(11,21));
@@ -275,7 +290,7 @@ public sealed class RetainedProcurementRateTests
         Assert.Equal(SqlWriteValue.From(17L),supplier.Desired);
         cmd.RequireCurrent(before);
         var touch=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(91),"Записал");
-        var changed=t with { PurchasePrice=17.25d,Supplier=17,RetainedPlan=new("Кран","Завод"),UpdatedAt=touch.At,UpdatedBy=touch.By };
+        var changed=t with { PurchasePrice=17.25d,Supplier=17,RetainedPlan=t.RetainedPlan! with { SupplierName="Завод" },UpdatedAt=touch.At,UpdatedBy=touch.By };
         var after=Observe(changed);
         var payload=cmd.EncodeSupplierTouches(Touches(touch));
         Assert.Equal(touch,cmd.DecodeSupplierTouches(payload,new(cmd.Intent))[21]);
@@ -293,7 +308,9 @@ public sealed class RetainedProcurementRateTests
         var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
         redo.RequireCurrent(before,Touches(oldTouch));
         Assert.Throws<InvalidDataException>(()=>redo.DecodeSupplierTouches(payload,new(redo.Intent)));
-        foreach(var dirty in new[]{changed with { UpdatedAt=touch.At.AddTicks(1) },changed with { UpdatedBy="Коллега" },
+        foreach(var dirty in new[]{changed with { RetainedPlan=changed.RetainedPlan! with { HistoryProof=new string('B',64) } },
+            changed with { RetainedPlan=changed.RetainedPlan! with { FactPrice=0.000000001d } },
+            changed with { UpdatedAt=touch.At.AddTicks(1) },changed with { UpdatedBy="Коллега" },
             changed with { ProcurementId=999 },changed with { Supplier=55 },changed with { RetainedPlan=new("Кран","Другое имя") },
             changed with { PlannedPurchaseEligible=false }})
         {

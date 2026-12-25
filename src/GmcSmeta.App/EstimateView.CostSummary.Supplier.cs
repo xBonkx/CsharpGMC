@@ -160,6 +160,7 @@ public partial class EstimateView
         if (_summarySupplierReadPending || edit.SupplierOriginal is not { } frozen) return;
         var row = edit.Row;
         var position = row.PositionId;
+        var company = _doc.CompanyId;
         var session = _scopedSession;
         var window = Window.GetWindow(this);
         bool Current() => selectionCurrent?.Invoke() != false && session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
@@ -207,7 +208,7 @@ public partial class EstimateView
                 {
                     original = SqlProcurementFieldOriginal.ReadCurrent(conn, tx, [(edit.Contract, position)],
                         SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true).Single();
-                    if (!frozen.Matches(original, edit.Cursor.ProtocolEpoch, edit.Contract, position))
+                    if (original.MaterialCompanyId != company || !frozen.Matches(original, edit.Cursor.ProtocolEpoch, edit.Contract, position))
                         throw new SqlWriteDependencyException("Исходный поставщик или строка закупки изменились. Обновите сводную.");
                     if (exactFacts is not null)
                         SqlProcurementFieldCommand.RequireSummaryLeafSelection(conn,tx,[position],token,exactFacts:exactFacts);
@@ -651,7 +652,7 @@ public partial class EstimateView
                             SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true);
                         var byId = current.ToDictionary(row => row.PositionId);
                         if (byId.Count != existing.Length || existing.Any(target => !byId.TryGetValue(target.Id, out var row) ||
-                            !target.SelectedOriginal.Matches(row, cursor.ProtocolEpoch, contract, target.Id)))
+                            row.MaterialCompanyId is not null || !target.SelectedOriginal.Matches(row, cursor.ProtocolEpoch, contract, target.Id)))
                             throw new SqlWriteDependencyException("Изменились поставщик или строка закупки. Обновите сводную.");
                         return current;
                     }

@@ -145,7 +145,9 @@ internal static class SqlProcurementFeedProjection
                     originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
                         field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null,
                         owner, parent, outside, baseOwner, materialSupplier && field == SqlProcurementField.Supplier,
-                        documentLocked, documentLockedBy, documentLockedAt));
+                        documentLocked, documentLockedBy, documentLockedAt)
+                        { MaterialCompanyId = materialSupplier && field == SqlProcurementField.Supplier
+                            ? SqlProcurementFieldOriginal.ReadSupplierCompany(reader, 22) : null });
             // The invoice-fact mask already proves the standalone Materials
             // owner; sale/formula and the optional NULL-fact plan are tail columns of the same row.
             var nullFactPlan = materialMarkup?.Plans is not null && reader.IsDBNull(13);

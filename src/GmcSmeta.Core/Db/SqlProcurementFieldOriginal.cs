@@ -20,6 +20,11 @@ public sealed class SqlProcurementFieldOriginal
 {
     internal SqlNoteWriteBaseline Identity { get; }
     internal SqlSectionIdentity? LegalOwner { get; }
+    internal long? MaterialCompanyId { get; init; }
+
+    internal static long? ReadSupplierCompany(IDataRecord reader, int ownerOffset) =>
+        reader.GetString(ownerOffset) == "kp" && !reader.IsDBNull(ownerOffset + 1)
+            ? SqlInteger.ReadInt64(reader, ownerOffset + 1) : null;
     internal long? NativeParentId { get; }
     internal bool? LegalOutOfKp { get; }
     internal bool DocumentLocked { get; }
@@ -53,7 +58,7 @@ public sealed class SqlProcurementFieldOriginal
     internal bool SameOwnership(SqlProcurementFieldOriginal other) =>
         Field == other.Field && ProcurementId == other.ProcurementId &&
         SqlPlainPositionRead.SameIdentity(Identity, other.Identity) &&
-        Equals(LegalOwner, other.LegalOwner) && Equals(LegalBase, other.LegalBase) &&
+        MaterialCompanyId == other.MaterialCompanyId && Equals(LegalOwner, other.LegalOwner) && Equals(LegalBase, other.LegalBase) &&
         NativeParentId == other.NativeParentId && LegalOutOfKp == other.LegalOutOfKp &&
         DocumentLocked == other.DocumentLocked && DocumentLockedBy == other.DocumentLockedBy &&
         DocumentLockedAt == other.DocumentLockedAt;
@@ -182,7 +187,8 @@ public sealed class SqlProcurementFieldOriginal
                 field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
                 SqlProcurementFieldPolicy.HasCompanion(field) ? SqlWriteValue.From(reader.GetString(13)) : null,
                 field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside, baseOwner, materialSupplier,
-                documentLocked, documentLockedBy, documentLockedAt);
+                documentLocked, documentLockedBy, documentLockedAt)
+                { MaterialCompanyId = materialSupplier && field == SqlProcurementField.Supplier ? ReadSupplierCompany(reader, 15) : null };
         }
         IReadOnlyList<SqlProcurementFieldOriginal> ReadBatch(IReadOnlyList<(long ContractId, long PositionId)> batch) =>
             SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture,
@@ -310,7 +316,8 @@ public sealed class SqlProcurementFieldOriginal
                 (LegalOwner is null || dependency.Target.Entity is not (SqlWriteEntity.Contract or SqlWriteEntity.Object)) &&
                 (LegalOwner is null && NativeParentId is null ||
                  !(dependency.Target.Entity == SqlWriteEntity.Position && dependency.Target.Field == "parent_id")))
-                yield return dependency;
+                yield return MaterialCompanyId is long company && dependency.Target == new SqlWriteTarget(SqlWriteEntity.Contract, ContractId, "company_id")
+                    ? dependency with { Expected = SqlWriteValue.From(company) } : dependency;
         if (LegalOwner is not null)
         {
             foreach (var dependency in LegalOwner.Dependencies())
@@ -345,5 +352,5 @@ public sealed class SqlProcurementFieldOriginal
     internal SqlProcurementFieldOriginal WithConfirmed(SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null) =>
         new(Identity, ProcurementId, Field, value, companion, supplierName, LegalOwner, NativeParentId, LegalOutOfKp, LegalBase,
             materialSupplier: materialSupplier,
-            documentLocked: DocumentLocked, documentLockedBy: DocumentLockedBy, documentLockedAt: DocumentLockedAt);
+            documentLocked: DocumentLocked, documentLockedBy: DocumentLockedBy, documentLockedAt: DocumentLockedAt) { MaterialCompanyId = MaterialCompanyId };
 }

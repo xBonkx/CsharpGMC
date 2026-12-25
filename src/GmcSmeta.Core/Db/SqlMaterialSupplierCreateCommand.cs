@@ -175,19 +175,21 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     // locks and reserves the same five shared keys as first assignment.
     internal const int MaxMaterialsReassignmentPositions = (SqlWriteScopeLocks.MaxDomainRequests - 5) / 7;
 
-    internal static bool CanReassign(SqlProcurementFieldOriginal[] rows, bool wideMaterials = false) =>
+    internal static bool CanReassign(SqlProcurementFieldOriginal[] rows, bool wideMaterials = false, bool allowLegal = false) =>
         rows.Length > 0 && rows.Length <= (wideMaterials ? MaxMaterialsReassignmentPositions : SqlProcurementFieldCommand.MaxPositions) &&
         rows.Select(r => r.PositionId).Distinct().Count() == rows.Length &&
         rows.Select(r => r.ProcurementId).Distinct().Count() == rows.Length &&
         rows.All(r => r.ContractId == rows[0].ContractId && r.ProtocolEpoch == rows[0].ProtocolEpoch &&
             r.Identity.ObjectId == rows[0].Identity.ObjectId && r.Identity.Form.Equals(rows[0].Identity.Form) &&
-            Eligible(r));
+            r.MaterialCompanyId == rows[0].MaterialCompanyId && r.LegalOwner == rows[0].LegalOwner && Equals(r.LegalBase, rows[0].LegalBase) &&
+            Eligible(r, allowLegal));
 
-    private static bool Eligible(SqlProcurementFieldOriginal row) =>
+    private static bool Eligible(SqlProcurementFieldOriginal row, bool allowLegal) =>
         row.Field == SqlProcurementField.Supplier && row.Identity.Schema32Fixture &&
         row.PositionId > 0 && row.Identity.SystemId > 0 && !EstimateStatistics.IsWorkName((string)row.Identity.Name.Value!) &&
-        row.Identity.StageSourceId is null && row.LegalOwner is null && row.NativeParentId is null &&
-        !row.DocumentLocked && row.Identity.Form.Value is "" or "kp" &&
+        row.Identity.StageSourceId is null && row.NativeParentId is null && !row.DocumentLocked &&
+        (row.LegalOwner is null && row.Identity.Form.Value is ("" or "kp") ||
+            allowLegal && SqlProcurementFieldCommand.IsLegalSupplierRoot(row)) &&
         (row.Value.Value is null ? row.SupplierName is null :
             row.Value.Value is long id && id > 0 && !string.IsNullOrEmpty(row.SupplierName));
 
@@ -202,8 +204,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     internal static SqlMaterialSupplierCreateCommand ReassignByName(string nonce, SqlProcurementFieldOriginal[] selection,
         string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null,
-        IReadOnlyList<(string Name, string Unit)>? sameGroups = null) =>
-        ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: false, groupKey: groupKey, sameGroups: sameGroups);
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null,
+        IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? exactFacts = null) =>
+        ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: false, groupKey: groupKey,
+            sameGroups: sameGroups, exactFacts: exactFacts);
 
     internal static SqlMaterialSupplierCreateCommand ReassignComponentByName(string nonce, SqlProcurementFieldOriginal original,
         string name, Guid operation, Guid session) =>
@@ -230,20 +234,20 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     {
         if (groupKey.HasValue && sameGroups is not null) throw new SqlWriteDependencyException("Повторный выбор группы.");
         if (component ? selection.Length != 1 || !CanReassignComponent(selection[0]) :
-                !CanReassign(selection, wideMaterials: true) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
+                !CanReassign(selection, wideMaterials: true, allowLegal: !summaryLeaves) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
                     row.Identity.ParentId is not null || row.LegalBase is not null || row.LegalOutOfKp == true)))
             throw new SqlWriteDependencyException("Нет подтверждённой закупки для назначения поставщика.");
         var rows = selection.OrderBy(r => r.PositionId).ToArray();
-        if (exactFacts is not null && (!summaryLeaves || component || !FitsFactReassignmentScope(rows.Length)))
+        if (exactFacts is not null && (component || !FitsFactReassignmentScope(rows.Length)))
             throw new SqlWriteDependencyException("Недоступен полный исходный состав фактических закупок.");
-        var facts=SqlProcurementFieldCommand.ExactSummaryFacts(rows,exactFacts);
+        var facts=SqlProcurementFieldCommand.ExactSummaryFacts(rows,exactFacts, allowLegal: !summaryLeaves);
         var row = rows[0];
         var identity = row.Identity;
         var owner = new SqlMaterialSupplierAbsence(row.ContractId, row.PositionId, row.ProtocolEpoch,
             identity.SystemId, identity.ObjectId, row.NativeParentId, (string)identity.Name.Value!,
             (string)identity.Unit.Value!, row.DocumentLocked, row.DocumentLockedBy, row.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value! };
-        RequireOriginal(nonce, owner, component);
+        RequireOriginal(nonce, owner, component, legalReassignment: row.LegalOwner is not null);
         var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, sameGroups) :
             groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, [displayedGroup]) : null;
         if (group is not null && rows.Any(target => !group.Matches(target.Identity.SystemId,
@@ -253,13 +257,13 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             summaryLeaves: summaryLeaves, materialGroup: group,summaryFacts:facts);
     }
 
-    private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false)
+    private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false, bool legalReassignment = false)
     {
         var shapeMatches = component
             ? original.ParentId is > 0 && original.ParentId != original.PositionId && !original.Locked
             : original.ParentId is null;
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
-            original.OrdinaryRootForm is not ("" or "kp") || !shapeMatches ||
+            !legalReassignment && original.OrdinaryRootForm is not ("" or "kp") || !shapeMatches ||
             original.ContractId <= 0 || original.ObjectId <= 0 || original.SystemId <= 0 || original.PositionId <= 0 ||
             EstimateStatistics.IsWorkName(original.Name))
             throw new SqlWriteDependencyException("Нет подтверждённого снимка позиции и поставщика.");
@@ -305,6 +309,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             new(new(SqlWriteEntity.Contract, original.ContractId, "object_id"), SqlWriteValue.From(original.ObjectId)),
             new(new(SqlWriteEntity.Contract, original.ContractId, "form"), SqlWriteValue.From(original.OrdinaryRootForm)),
         };
+        if (rows.FirstOrDefault()?.MaterialCompanyId is long company)
+            evidence.Add(new(new(SqlWriteEntity.Contract, original.ContractId, "company_id"), SqlWriteValue.From(company)));
+        if (rows.FirstOrDefault()?.LegalOwner is not null)
+            evidence.AddRange(rows.SelectMany(r => r.Dependencies()));
         if (materialGroup is not null) evidence.Add(materialGroup.Evidence);
         if(this.summaryFacts is not null)
             foreach(var fact in this.summaryFacts)
@@ -414,6 +422,15 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Identity),
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Membership, SqlWriteLockMode.Exclusive),
         };
+        if (rows.FirstOrDefault()?.MaterialCompanyId is not null)
+            scopes.Add(SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Contract, original.ContractId, "company_id"), SqlWriteLockMode.Shared));
+        if (rows.FirstOrDefault()?.LegalOwner is { } legal)
+        {
+            scopes.AddRange(legal.IdentityScopes(exclusiveContract: false));
+            scopes.Add(Scope(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Identity));
+            scopes.AddRange(rows.SelectMany(r => r.Dependencies())
+                .Select(d => SqlPlainPositionRead.FieldScope(d.Target, SqlWriteLockMode.Shared)));
+        }
         if (original.ParentId is long parent)
         {
             scopes.Add(Scope(SqlWriteEntity.Position, parent, SqlWriteScopeRole.Structure));
@@ -830,7 +847,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         createTargets.Length==0 && requestedName is not null;
     internal bool IsOwnedMaterialReassignment => !summaryLeaves && !procurementAssignment &&
         rows.Length is >=1 and <=MaxMaterialsReassignmentPositions && createTargets.Length==0 &&
-        requestedName is not null && summaryFacts is null &&
+        requestedName is not null && summaryFacts is null && rows[0].LegalOwner is null &&
         (materialGroup is null || materialGroup is {IsOwnedMaterials:true,Mode:SqlCostGroupMode.Same} &&
             rows.All(row=>row.NativeParentId is null));
     internal bool MayCreateMaterialReassignmentSupplier => IsOwnedMaterialReassignment && previous is null && !delete;

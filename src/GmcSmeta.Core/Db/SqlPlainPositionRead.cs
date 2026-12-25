@@ -793,7 +793,7 @@ internal static class SqlPlainPositionRead
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !schema32Fixture)
             throw new InvalidOperationException("Details require owned procurement admission.");
         var column = SqlProcurementFieldPolicy.Column(field);
-        var materialTemplate = OwnedMaterialSupplierTemplate;
+        var materialTemplate = materialInvoiceFact ? OwnedMaterialSupplierTemplate : ExistingMaterialSupplierTemplate;
         // The exact fact route admits only the independent KP branch (plain root
         // or direct component); derived stage copies and legal rows never get it.
         if (materialInvoiceFact) materialTemplate = materialTemplate.Replace(MaterialSupplierDerivedOwner, "1=0", StringComparison.Ordinal);
@@ -821,7 +821,7 @@ internal static class SqlPlainPositionRead
     // Every linked stage copy of the selected source row must be a genuine
     // child stage of this contract with the same system and root/component
     // source mapping. Shared by legal and KP source supplier eligibility.
-    private const string GenuineLinkedStageCopiesSql = """
+    internal const string GenuineLinkedStageCopiesSql = """
         AND NOT EXISTS(SELECT 1 FROM dbo.positions linked
             WHERE linked.stage_src=p.id AND NOT EXISTS(
                 SELECT 1 FROM dbo.systems dest JOIN dbo.contracts d ON d.id=dest.contract_id
@@ -915,10 +915,12 @@ internal static class SqlPlainPositionRead
         AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id AND
             (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL))
+        """ + " " + MaterialSupplierHistoryAbsent + " " + GenuineLinkedStageCopiesSql;
+    private const string MaterialSupplierHistoryAbsent = """
         AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
-        """ + " " + GenuineLinkedStageCopiesSql;
+        """;
     private const string MaterialSupplierDerivedOwner = """
         c.kind=N'kp' AND c.stage_of IS NOT NULL AND c.base_contract_id IS NULL
         AND c.locked IN (0,1) AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
@@ -963,6 +965,23 @@ internal static class SqlPlainPositionRead
         .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
             "LEFT JOIN dbo.agreements g ON g.id=c.agreement_id LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id CROSS JOIN dbo.gmc_write_protocol pm"))
         .Replace("AND c.locked=0 AND p.stage_src IS NULL", "AND c.locked IN (0,1) AND p.stage_src IS NULL", StringComparison.Ordinal);
+    // Existing supplier metadata belongs to the procurement ID, not to the
+    // movement ledger. Never use this branch for creation or invoice edits.
+    internal static readonly string ExistingMaterialSupplierTemplate = OwnedMaterialSupplierTemplate.Replace(
+        MaterialSupplierHistoryAbsent, """
+        AND ((p.parent_id IS NULL AND c.locked=0
+            AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al LEFT JOIN dbo.acts a ON a.id=al.act_id
+                WHERE al.position_id=p.id AND (a.id IS NULL OR a.contract_id<>c.id))
+            AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl LEFT JOIN dbo.shipments sh ON sh.id=sl.shipment_id
+                WHERE sl.position_id=p.id AND (sh.id IS NULL OR sh.object_id<>c.object_id))
+            AND NOT EXISTS(SELECT 1 FROM dbo.movements m LEFT JOIN dbo.shipments sh ON sh.id=m.shipment_id
+                WHERE m.position_id=p.id AND m.shipment_id IS NOT NULL AND (sh.id IS NULL OR sh.object_id<>c.object_id)))
+        OR (1=1
+        """ + " " + MaterialSupplierHistoryAbsent + "))", StringComparison.Ordinal)
+        .Replace(PlainOwnerEligibility, PlainOwnerEligibility.Replace("c.company_id IS NULL",
+            "(c.company_id IS NULL OR (c.company_id>0 AND p.parent_id IS NULL AND c.locked=0))",
+            StringComparison.Ordinal), StringComparison.Ordinal);
+
     // Same owned supplier eligibility without an existing procurement row.
     // The LEFT JOIN plus pr.id IS NULL proves absence without inserting a row.
     private static readonly string OwnedMaterialSupplierAbsenceTemplate = OwnedMaterialSupplierTemplate
@@ -1064,7 +1083,7 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Procurement projection requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
-        var template = (materialSupplier ? OwnedMaterialSupplierTemplate :
+        var template = (materialSupplier ? ExistingMaterialSupplierTemplate :
                 schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate).Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", """
                 ,pr.id,requested.mask
@@ -1099,17 +1118,16 @@ internal static class SqlPlainPositionRead
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);
     }
 
-    // OwnedMaterialSupplierTemplate's KP branch already checks the same
-    // owner, links, stages, movements, acts and shipments as ordinary owned
-    // procurement. The additional narrow restrictions are root and no
-    // children. Its alternate legal branch never yields a FactCost payload.
+    // The invoice writer still needs its own absence guards even when the
+    // existing supplier may be changed on a row with movements.
     private static string WithScopedMaterialInvoiceFactMask(string template) => template
         .Replace(",pr.id,requested.mask", ",pr.id,admitted.mask", StringComparison.Ordinal)
         .Replace("(requested.mask & 128)", "(admitted.mask & 128)", StringComparison.Ordinal)
         .Replace("WHERE c.id=requested.contract_id", """
             CROSS APPLY (VALUES (CASE WHEN c.kind=N'kp' AND c.stage_of IS NULL
-              AND c.base_contract_id IS NULL AND ISNULL(c.stage_rest,0)=0
+              AND c.base_contract_id IS NULL AND c.company_id IS NULL AND ISNULL(c.stage_rest,0)=0
               AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
+            """ + " " + MaterialSupplierHistoryAbsent + " " + """
               AND (
                 (p.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id))
                 OR (p.parent_id IS NOT NULL
