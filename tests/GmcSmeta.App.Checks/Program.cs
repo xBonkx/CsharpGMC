@@ -27,6 +27,9 @@ internal static class Program
 #endif
         if (args is ["--estimate-money-labels-check"]) return EstimateMoneyLabelsChecks.Run();
         if (args is ["--runtime-excel-quantity-review-check"]) return RuntimeExcelQuantityReviewChecks.Run();
+        if (args is ["--runtime-excel-mixed-review-check"]) return RuntimeExcelQuantityReviewChecks.Run(mixed:true);
+        if (args is ["--seed-stage-forget-ui-fixture"]) return RuntimeStageForgetUiChecks.Seed();
+        if (args is ["--runtime-stage-forget-ui-check"]) return RuntimeStageForgetUiChecks.Run();
         if (args is ["--excel-explicit-review-ui-check"])
         {
             var app=CreateApplication();

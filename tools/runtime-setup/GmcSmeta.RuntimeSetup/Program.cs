@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
-    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--prepare-letter-ranges" or "--prepare-system-undo-ranges", _, _, _];
+    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--prepare-letter-ranges" or "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges", _, _, _];
     var catalogStatus = args is ["--catalog-purchase-status", _, _, _];
     var catalogRenameStatus = args is ["--catalog-rename-status", _, _, _];
     var catalogMergeStatus = args is ["--catalog-unused-merge-status", _, _, _];
@@ -24,9 +24,11 @@ try
     var letterRangesStatus = args is ["--letter-ranges-status", _, _, _];
     var systemRangesStatus = args is ["--system-undo-ranges-status", _, _, _];
     var systemRangesPrepare = args is ["--prepare-system-undo-ranges", _, _, _];
-    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && !systemRangesStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status <approved target json> <deployment> <epoch>");
-    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus || systemRangesStatus || systemRangesPrepare ?
+    var documentRangesStatus = args is ["--document-lifecycle-ranges-status", _, _, _];
+    var documentRangesPrepare = args is ["--prepare-document-lifecycle-ranges", _, _, _];
+    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !catalogMergeStatus && !catalogHistoryMergeStatus && !catalogLeafMergeStatus && !catalogDeleteStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && !letterRangesStatus && !systemRangesStatus && !documentRangesStatus && args is not ["--inspect" or "--install" or "--install-guid-runtime" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--install-guid-runtime|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-catalog-unused-merge|--catalog-unused-merge-status|--enable-catalog-history-merge|--catalog-history-merge-status|--enable-catalog-leaf-merge|--catalog-leaf-merge-status|--enable-catalog-delete|--catalog-delete-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status|--prepare-letter-ranges|--letter-ranges-status|--prepare-system-undo-ranges|--system-undo-ranges-status|--prepare-document-lifecycle-ranges|--document-lifecycle-ranges-status <approved target json> <deployment> <epoch>");
+    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || catalogMergeStatus || catalogHistoryMergeStatus || catalogLeafMergeStatus || catalogDeleteStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare || letterRangesStatus || systemRangesStatus || systemRangesPrepare || documentRangesStatus || documentRangesPrepare ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var contractVersion=args[0]=="--install-guid-runtime"?SqlRuntimeSecurity.GuidContractVersion:SqlRuntimeSecurity.LegacyContractVersion;
     var configPath = args[1];
@@ -60,18 +62,20 @@ try
             return ready ? 0 : 1;
         }
     }
-    if(systemRangesStatus || systemRangesPrepare)
+    if(systemRangesStatus || systemRangesPrepare || documentRangesStatus || documentRangesPrepare)
     {
+        bool documentLifecycle=documentRangesStatus || documentRangesPrepare;
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         target.RequireIdentity(conn,tx);
         if(!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,optionalBinding.Deployment!,optionalBinding.Epoch))
             throw new InvalidOperationException("The selected S-01 installation does not match.");
-        var missing=SqlGeneratedSystemRanges.ReadMissing(conn,tx).Select(slot=>
-            SqlGeneratedSystemRanges.Ranges[slot-1].Table+"."+SqlGeneratedSystemRanges.Ranges[slot-1].Key).ToArray();
+        var ranges=documentLifecycle?SqlDocumentLifecycleRanges.Ranges:SqlGeneratedSystemRanges.Ranges;
+        var missingSlots=documentLifecycle?SqlDocumentLifecycleRanges.ReadMissing(conn,tx):SqlGeneratedSystemRanges.ReadMissing(conn,tx);
+        var missing=missingSlots.Select(slot=>ranges[slot-1].Table+"."+ranges[slot-1].Key).ToArray();
         tx.Commit(); // metadata-only: no backup, DDL, journal or adapter changes
-        if(systemRangesStatus || missing.Length==0)
+        if(systemRangesStatus || documentRangesStatus || missing.Length==0)
         {
-            Console.WriteLine(JsonSerializer.Serialize(new{Scope="DATABASE_METADATA_ONLY",Missing=missing,
+            Console.WriteLine(JsonSerializer.Serialize(new{Scope="DATABASE_METADATA_ONLY",RangeSet=documentLifecycle?"DOCUMENT_LIFECYCLE":"SYSTEM_UNDO",Missing=missing,
                 NativeRangesReady=missing.Length==0,RuntimeStartupVerified=false}));
             return missing.Length==0?0:1;
         }
@@ -176,6 +180,7 @@ try
         {
             "--prepare-empty-kp-folder" => SqlRuntimeObjectCreateUpgrade.PrepareEmptyKpFolder(conn, tx, target, args[2], upgradeEpoch),
             "--prepare-system-undo-ranges" => SqlRuntimeObjectCreateUpgrade.PrepareSystemUndoRanges(conn,tx,target,args[2],upgradeEpoch,ReadRangeOriginalValues),
+            "--prepare-document-lifecycle-ranges" => SqlRuntimeObjectCreateUpgrade.PrepareDocumentLifecycleRanges(conn,tx,target,args[2],upgradeEpoch,ReadRangeOriginalValues),
             "--prepare-letter-ranges" => SqlRuntimeObjectCreateUpgrade.PrepareLetterRanges(conn,tx,target,args[2],upgradeEpoch),
             "--prepare-catalog-purchase" => SqlRuntimeObjectCreateUpgrade.PrepareCatalogPurchase(conn, tx, target, args[2], upgradeEpoch),
             "--enable-object-create" => SqlRuntimeObjectCreateUpgrade.Enable(conn, tx, target, args[2], upgradeEpoch),
@@ -194,14 +199,14 @@ try
             _ => SqlRuntimeObjectCreateUpgrade.EnableDocumentAction(conn, tx, target, args[2], upgradeEpoch,
                 kpApplication: operation == "--enable-kp-application")
         };
-        if(systemRangesPrepare)
+        if(systemRangesPrepare || documentRangesPrepare)
         {
             if(rangeOriginals is null || rangeBefore is null)throw new InvalidOperationException("Missing original values fingerprint.");
             MigrationFingerprint.RequireSame(rangeBefore,MigrationFingerprint.Read(conn,rangeOriginals,transaction:tx),
-                "S-01 generated-system range preparation before COMMIT");
+                documentRangesPrepare?"S-01 document-lifecycle range preparation before COMMIT":"S-01 generated-system range preparation before COMMIT");
         }
         try { tx.Commit(); }
-        catch when (operation is "--prepare-system-undo-ranges" or "--prepare-letter-ranges" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata")
+        catch when (operation is "--prepare-system-undo-ranges" or "--prepare-document-lifecycle-ranges" or "--prepare-letter-ranges" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-catalog-unused-merge" or "--enable-catalog-history-merge" or "--enable-catalog-leaf-merge" or "--enable-catalog-delete" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata")
         {
             Console.Error.WriteLine("UNKNOWN_COMMIT_REQUIRES_INSPECTION");
             throw;
@@ -211,6 +216,9 @@ try
                 target.Database, Backup = backupPath }));
         else if(operation=="--prepare-system-undo-ranges")
             Console.WriteLine(JsonSerializer.Serialize(new{Status=added?"SYSTEM_UNDO_RANGES_CREATED":"SYSTEM_UNDO_RANGES_PRESENT",
+                target.Database,Backup=backupPath,OriginalValuesVerifiedBeforeCommit=true}));
+        else if(operation=="--prepare-document-lifecycle-ranges")
+            Console.WriteLine(JsonSerializer.Serialize(new{Status=added?"DOCUMENT_LIFECYCLE_RANGES_CREATED":"DOCUMENT_LIFECYCLE_RANGES_PRESENT",
                 target.Database,Backup=backupPath,OriginalValuesVerifiedBeforeCommit=true}));
         else if (operation=="--prepare-letter-ranges")
             Console.WriteLine(JsonSerializer.Serialize(new{Status=added?"LETTER_RANGES_CREATED":"LETTER_RANGES_PRESENT",

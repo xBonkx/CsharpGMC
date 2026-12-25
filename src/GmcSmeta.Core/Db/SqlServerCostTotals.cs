@@ -462,9 +462,20 @@ public static class SqlServerCostTotals
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
         int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
         SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null, OwnedSummarySource? summary = null, OwnExpense? expense = null,
-        Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null,bool ordinaryHint=false) =>
+        Action<CostTotalsData, SqlWriteFeedCursor>? displayReady = null,bool ordinaryHint=false,
+        SqlFinancialGraphOriginal.UnchangedSummarySource? ordinaryOpeningSource=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
+            bool OpeningHint(SqlFeedSnapshot.OwnedProjectionCheckpoint current)
+            {
+                if(ordinaryHint && ReferenceEquals(ordinaryOpeningSource?.Cursor,displayed) &&
+                    SqlServerCostSummary.CanOmitOrdinarySaleOpening(ordinaryOpeningSource,nonce,contractId,current))
+                {
+                    StartupTrace.Mark("totals_ordinary_sale_opening_known_non_sum_skipped");
+                    return false;
+                }
+                return ordinaryHint;
+            }
             if (expense?.CanProbe(nonce,contractId,published,observed) == true)
                 return ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce,ordinaryHint).Data;
             if (observed is null && published is null && summary is { } cached && cached.Matches(conn, contractId, displayed))
@@ -485,7 +496,7 @@ public static class SqlServerCostTotals
                 displayed: displayed, probeCursor: observed, retainedDisplayed: published);
             if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
-            return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady,ordinaryHint);
+            return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady,OpeningHint(checkpoint));
         }, token);
 
     internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)> PollOwnedTotalsAsync(
@@ -524,12 +535,14 @@ public static class SqlServerCostTotals
         };
         var suppliers = checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
             ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
+        var openingSales=!checkpoint.HistoryLost && checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+            ? SqlOrdinarySaleOpening.Begin(tx,contractId,nonce,checkpoint.Cursor,ordinaryHint):null;
+        if(openingSales is not null)StartupTrace.Mark("totals_ordinary_sale_opening_sql");
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
             transaction: tx, rehearsalSchema: 32, totalsMetadata: capture, openingSummary: true, supplierWitnesses: suppliers,
             includeSupplierAbsences: checkpoint.EnabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
             includeProcurementIdentity: checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
-            openingSales:!checkpoint.HistoryLost && checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
-                ? SqlOrdinarySaleOpening.Begin(tx,contractId,nonce,checkpoint.Cursor,ordinaryHint):null);
+            openingSales:openingSales);
         if (document is null || document.Id != contractId || capture.Value is not { } metadata)
             throw new SqlWriteDependencyException("Документ итогов недоступен.");
         // A single planning-amount pass serves both the opening tiles and the retained

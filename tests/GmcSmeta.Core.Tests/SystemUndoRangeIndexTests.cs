@@ -38,13 +38,17 @@ public sealed class SystemUndoRangeIndexTests
         Assert.Contains("foreach(var slot in missing)",ensure);
         Assert.Contains("if(ReadMissing(conn,tx).Length!=0)",ensure);
         Assert.Contains("SqlGeneratedSystemRanges.Ensure(conn,tx);",Read("src/GmcSmeta.Core/Db/SqlRuntimeInstaller.cs"));
-        var repair=Read("src/GmcSmeta.Core/Db/SqlRuntimeObjectCreateUpgrade.cs").Split("internal static bool PrepareSystemUndoRanges(")[1]
+        var repairSource=Read("src/GmcSmeta.Core/Db/SqlRuntimeObjectCreateUpgrade.cs");
+        var wrapper=repairSource.Split("internal static bool PrepareSystemUndoRanges(")[1]
+            .Split("internal static bool PrepareDocumentLifecycleRanges(")[0];
+        Assert.Contains("PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlGeneratedSystemRanges.Ensure)",wrapper);
+        var repair=repairSource.Split("private static bool PrepareAdministrativeRanges(")[1]
             .Split("internal static bool PrepareEmptyKpFolder(")[0];
         Assert.True(repair.IndexOf("RequireUpgrade(conn,tx,target,deployment,epoch)",StringComparison.Ordinal)<repair.IndexOf("readOriginalValues()",StringComparison.Ordinal));
-        Assert.True(repair.IndexOf("readOriginalValues()",StringComparison.Ordinal)<repair.IndexOf("SqlGeneratedSystemRanges.Ensure(conn,tx)",StringComparison.Ordinal));
+        Assert.True(repair.IndexOf("readOriginalValues()",StringComparison.Ordinal)<repair.IndexOf("ensure(conn,tx)",StringComparison.Ordinal));
         Assert.Contains("RequireExactInstallation(conn,tx,deployment,epoch)",repair);
         var cli=Read("tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs");
-        int status=cli.IndexOf("if(systemRangesStatus || missing.Length==0)",StringComparison.Ordinal),backup=cli.IndexOf("var backupPath = Backup(",StringComparison.Ordinal),
+        int status=cli.IndexOf("if(systemRangesStatus || documentRangesStatus || missing.Length==0)",StringComparison.Ordinal),backup=cli.IndexOf("var backupPath = Backup(",StringComparison.Ordinal),
             prepare=cli.IndexOf("=> SqlRuntimeObjectCreateUpgrade.PrepareSystemUndoRanges",StringComparison.Ordinal),
             fingerprint=cli.IndexOf("MigrationFingerprint.RequireSame(rangeBefore",StringComparison.Ordinal),commit=cli.IndexOf("try { tx.Commit(); }",StringComparison.Ordinal);
         Assert.True(status>=0&&status<backup&&backup<prepare&&prepare<fingerprint&&fingerprint<commit);

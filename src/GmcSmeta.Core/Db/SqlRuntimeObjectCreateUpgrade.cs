@@ -182,12 +182,20 @@ internal static class SqlRuntimeObjectCreateUpgrade
     }
 
     internal static bool PrepareSystemUndoRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
-        string deployment,Guid epoch,Action readOriginalValues)
+        string deployment,Guid epoch,Action readOriginalValues)=>
+        PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlGeneratedSystemRanges.Ensure);
+
+    internal static bool PrepareDocumentLifecycleRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,Action readOriginalValues)=>
+        PrepareAdministrativeRanges(conn,tx,target,deployment,epoch,readOriginalValues,SqlDocumentLifecycleRanges.Ensure);
+
+    private static bool PrepareAdministrativeRanges(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch,Action readOriginalValues,Func<SqlConnection,SqlTransaction,bool> ensure)
     {
         RequireUpgrade(conn,tx,target,deployment,epoch);
         // Fingerprint under the exact exclusive protocol barrier, before DDL.
         readOriginalValues();
-        var added=SqlGeneratedSystemRanges.Ensure(conn,tx);
+        var added=ensure(conn,tx);
         RequireExactInstallation(conn,tx,deployment,epoch);
         return added;
     }

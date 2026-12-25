@@ -175,6 +175,8 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_TOTALS_SUMMARY_METADATA_READONLY")=="1")
+            return RuntimeTotalsSummaryMetadataChecks.Run(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_TOTALS_METADATA_READONLY")=="1")
             return RuntimeSummaryTotalsMetadataChecks.Run(page,connection,nonce,document);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_CLEAN_PREWARM") == "1")

@@ -221,6 +221,8 @@ public partial class EstimateView
         var visit = _totalsFeedVisit;
         // A visible scoped read must not enter the legacy snapshot path.
         if (nonce is not null && (_visibleEstimateMode != "totals" || displayed is not { IsPartial: false })) return;
+        var ordinaryOpeningSource=ordinaryHint && observedHistory is null && published is null && pendingDisplay is null
+            ? CaptureWarmSummarySource(document,displayed):null;
         var priorTotals = _costTotalsData;
         var priorOriginal = _scopedTotalsGridOriginal;
         var probeKinds = nonce is not null && displayed is not null && published is not null &&
@@ -311,7 +313,7 @@ public partial class EstimateView
                             : null;
                         var read = SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract,
                             displayed, token, observedHistory, published, firstSummary, expense,
-                            offer is null ? null : (data, cursor) => offer.TrySetResult((data, cursor)),ordinaryHint);
+                            offer is null ? null : (data, cursor) => offer.TrySetResult((data, cursor)),ordinaryHint,ordinaryOpeningSource);
                         financial = offer is null ? await read :
                             await ReadTotalsWithOpeningAsync(read, offer.Task, view, ColdOwner, displayed, version, token);
                     }

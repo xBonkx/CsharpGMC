@@ -284,7 +284,10 @@ public partial class EstimateView
         await SubmitScopedEstimateAsync(prepared, section is not null ? (undo ? "Отмена добавлений Excel" : "Повтор добавлений Excel")
             : undo ? "Отмена объёмов Excel" : "Повтор объёмов Excel",
             section is not null ? "excel_spec_section" : "excel_spec_quantity", "Подтверждённая операция Excel", undo ? -1 : 1,
-            recoveryPositions: section is not null ? [] : prepared.Intent.Changes.Select(change => change.Target.Id).Distinct().ToArray(),
+            // Generated append IDs belong to the contract-level recovery,
+            // exactly as on the original specification Apply. An empty list
+            // would reject before FIFO because it is not a real row recovery.
+            recoveryPositions: section is not null ? null : prepared.Intent.Changes.Select(change => change.Target.Id).Distinct().ToArray(),
             ownerBeforeAdmission: HandoffCurrent);
         return true;
     }

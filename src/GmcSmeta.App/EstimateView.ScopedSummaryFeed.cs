@@ -51,6 +51,7 @@ public partial class EstimateView
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var source = retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint);
+        if(source is not null)StartupTrace.Mark("summary_native_opening_borrowed");
         // Negative-only: this verified publication can rule out a plain root, but it
         // never lends raw values, a writer original or a transaction-bound proof.
         var borrowedNegatives = source is null ? null : new SqlServerCostSummary.PlainProbeExclusions();
@@ -70,18 +71,24 @@ public partial class EstimateView
         // Totals metadata+terms equivalent. No second SELECT or client fold.
         var totalsMetadata=source is null && ordinaryHint && !locked && !cursor.IsPartial && !checkpoint.HistoryLost
             ? new SqlServerCostTotals.DisplayMetadataCapture() : null;
+        bool canReadOpeningSale=source is null && !locked && !cursor.IsPartial && !checkpoint.HistoryLost && plainProbe is not null;
+        bool omitOpeningSale=canReadOpeningSale && ordinaryHint &&
+            SqlServerCostSummary.CanOmitOrdinarySaleOpening(retainedFinancial,nonce,contract,checkpoint);
+        if(omitOpeningSale)StartupTrace.Mark("summary_ordinary_sale_opening_known_non_sum_skipped");
+        var openingSaleRead=canReadOpeningSale ? SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor,ordinaryHint && !omitOpeningSale):null;
+        if(openingSaleRead is not null)StartupTrace.Mark("summary_ordinary_sale_opening_sql");
         var summary = source?.Data ?? SqlServerCostSummary.Summary(conn, contract, out document, out rules, token,
             transaction: tx, rehearsalSchema: 32, supplierWitnesses: capture,
             includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
             includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
             openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture,totalsMetadata:totalsMetadata,
-            openingSales:!locked && !cursor.IsPartial && !checkpoint.HistoryLost && plainProbe is not null
-                ? SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor,ordinaryHint):null);
+            openingSales:openingSaleRead);
         if (document is null || document.Id != contract || rules is null)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // The display projection is now complete and immutable. Edit witnesses below are
         // read-only consumers of it; they (and COMMIT) still gate the editable grid.
         var borrowedAmounts = source?.SameOpeningAmounts;
+        if(borrowedAmounts is not null)StartupTrace.Mark("summary_native_opening_amounts_reused");
         var openingSales=source?.OrdinarySales ?? OrdinarySalePublication<CostSummaryRow>.OpeningPublicationFor(summary,cursor);
         var raw=openingSales is null?null:new SummaryRawProjection(summary,summary,cursor,openingSales);
         displayReady?.Invoke(summary,borrowedAmounts,raw);

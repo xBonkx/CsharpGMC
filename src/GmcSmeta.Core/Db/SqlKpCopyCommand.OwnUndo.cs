@@ -131,6 +131,58 @@ internal static partial class SqlKpCopyUndoSql
         N'gmc_write_runtime',N'gmc_write_runtime_principals'
         """;
 
+    // These are the reviewed current SqlServerLetters.Schema and
+    // SqlServerMetalWarehouse.Schema tables, not a prefix/name whitelist.
+    // Letter payload/history link ObjectId, ContractId and AgreementId only;
+    // files/releases/sending refer to a letter GUID. Metal movements bind
+    // object-level stock to private material/lot IDs; the register is an
+    // opaque workbook, not an estimate-position graph. Never extend the
+    // full-contract removal proof (letters retain a contract soft link).
+    // Hash the ordered native columns, defaults, computed/check definitions,
+    // primary key and outgoing FK shapes. Names of auto constraints/indexes,
+    // business content and current identity counter are intentionally absent.
+    // Any new column, computed relationship, changed key or external FK
+    // invalidates this exact exception until its semantics are reviewed.
+    private const string SystemOnlyAuxiliaryShapes = """
+        (N'gmc_letter_files',0x82C0251408BEE540E6100EA25C19979D7D31925565250E559441D239C8F47DB3),
+        (N'gmc_letter_history',0x1DC296D89CDC8519F3528C5207822703C54ADA8C729DEBA337BD87EBFB6475CE),
+        (N'gmc_letter_releases',0x71012AC2504990A50C5A55E6E43DE3D755E4530738280935F4EDD7CB73DEF5FA),
+        (N'gmc_letter_sending',0xD44C81607E4AD51B7EBC9CC366B3F875E8D5D332923FE866807B80610F0FE7E4),
+        (N'gmc_letters',0x2C0AA822F251967F9B854B3832F1AD097C139BF125BC60416448015B6FAD908B),
+        (N'gmc_metal_lots',0x4BA7177E86174F3EAF16C43FF24D86B61753EF606AE6FE2659E9D40FA7986D15),
+        (N'gmc_metal_materials',0x2BCE3F827487B333D21175853403B114139447DA49DFA0B96B80FD2CE95BE7B6),
+        (N'gmc_metal_movements',0xD8C5693D7CC120A6445E4F8BACC5E53F576A126186CB89598308874B6420310E),
+        (N'gmc_metal_opening',0xF509798518820621A077208F2BE4F2677C561BD63257916ECACBF16DE53EEC7F),
+        (N'gmc_metal_register',0xBAE3DAB4D65BA93EA7270D3115893DCDCC6F439FE3B0EC925EEBDC8E65A297C1),
+        (N'gmc_metal_register_history',0xD271CD486F5CEC7EC3249D237908262D35D226EEAAEA0CB5FD74DD416618D1AA)
+        """;
+    private const string SystemOnlyAuxiliaryShapeMatch = """
+        EXISTS(SELECT 1 FROM (VALUES
+        """ + SystemOnlyAuxiliaryShapes + """
+        ) auxiliary(tbl,shape) WHERE auxiliary.tbl=t.name COLLATE Latin1_General_100_BIN2
+        AND auxiliary.shape=HASHBYTES('SHA2_256',(
+            SELECT JSON_QUERY((SELECT c.column_id,c.name,c.system_type_id,c.user_type_id,c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,c.is_hidden,c.is_sparse,c.is_column_set,c.generated_always_type,c.encryption_type,
+                CONVERT(nvarchar(80),ic.seed_value) seed,CONVERT(nvarchar(80),ic.increment_value) increment,cc.definition computed,cc.is_persisted,dc.definition [default]
+                FROM sys.columns c LEFT JOIN sys.identity_columns ic ON ic.object_id=c.object_id AND ic.column_id=c.column_id
+                LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
+                LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
+                WHERE c.object_id=t.object_id ORDER BY c.column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) columns,
+            JSON_QUERY((SELECT ck.definition,ck.parent_column_id,ck.is_disabled,ck.is_not_trusted,ck.is_not_for_replication
+                FROM sys.check_constraints ck WHERE ck.parent_object_id=t.object_id ORDER BY ck.parent_column_id,ck.definition COLLATE Latin1_General_100_BIN2 FOR JSON PATH,INCLUDE_NULL_VALUES)) checks,
+            JSON_QUERY((SELECT c.name,k.key_ordinal,i.is_unique,i.is_disabled,i.is_hypothetical,i.has_filter,i.allow_row_locks
+                FROM sys.indexes i JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
+                JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                WHERE i.object_id=t.object_id AND i.is_primary_key=1 AND k.key_ordinal>0 ORDER BY k.key_ordinal FOR JSON PATH,INCLUDE_NULL_VALUES)) pk,
+            JSON_QUERY((SELECT p.name parent_column,SCHEMA_NAME(rtab.schema_id) target_schema,rtab.name target_table,r.name target_column,n.constraint_column_id,
+                f.delete_referential_action,f.update_referential_action,f.is_disabled,f.is_not_trusted,f.is_not_for_replication
+                FROM sys.foreign_keys f JOIN sys.foreign_key_columns n ON n.constraint_object_id=f.object_id
+                JOIN sys.columns p ON p.object_id=n.parent_object_id AND p.column_id=n.parent_column_id
+                JOIN sys.tables rtab ON rtab.object_id=n.referenced_object_id
+                JOIN sys.columns r ON r.object_id=n.referenced_object_id AND r.column_id=n.referenced_column_id
+                WHERE f.parent_object_id=t.object_id ORDER BY p.name COLLATE Latin1_General_100_BIN2,rtab.name COLLATE Latin1_General_100_BIN2,r.name COLLATE Latin1_General_100_BIN2,n.constraint_column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) fks
+            FOR JSON PATH,WITHOUT_ARRAY_WRAPPER,INCLUDE_NULL_VALUES)))
+        """;
+
     internal static string SchemaSql(bool systemOnly=false,bool requireSeekIndexes=true)
     {
         var reviewed=Incoming.Concat(Owners).Where(edge=>!systemOnly || edge.Target!=Side.Contract ||
@@ -146,11 +198,15 @@ internal static partial class SqlKpCopyUndoSql
         var deleteRule=systemOnly ? "fk.delete_referential_action NOT IN (0,1)" : "fk.delete_referential_action<>0";
         return """
             SELECT CONVERT(bit,CASE WHEN (
-            """ + SqlWriteProtocolAdmission.MetadataVisiblePredicate + """
+            """ + SqlWriteProtocolAdmission.MetadataVisiblePredicate +
+            // Negative graph proof must see the complete catalog. Reuse the
+            // existing optional destructive-route metadata predicate; no DDL
+            // or database permission changes, and no global write gate.
+            (systemOnly ? " AND " + SqlServerWorkspace.SqlEmptyKpTrashCommand.IncomingMetadataVisiblePredicate : "") + """
             ) AND NOT EXISTS(SELECT 1 FROM sys.tables t WHERE t.is_ms_shipped=0 AND
                 (t.schema_id<>SCHEMA_ID(N'dbo') OR t.is_external=1 OR t.is_memory_optimized=1 OR t.temporal_type<>0 OR t.is_filetable=1
-                  OR t.name NOT IN(
-            """ + KnownTables + """
+                  OR (t.name NOT IN(
+            """ + KnownTables + ")" + (systemOnly ? " AND NOT (" + SystemOnlyAuxiliaryShapeMatch + ")" : "") + """
                 )))
             AND NOT EXISTS(SELECT 1 FROM sys.security_policies WHERE is_enabled=1)
             """ + (requireSeekIndexes ? """

@@ -101,6 +101,20 @@ public static partial class SqlServerCostSummary
         SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.OpeningMetadataAndTermsSql : OpeningArticlesAndTermsSql) +
         ";" + Totals.OwnedTagsSql;
 
+    // Negative only. The ordinary sale opening SQL requires the exact native
+    // SMR mode 'sum'. A complete native parent on this very completed feed
+    // floor can disprove that condition without executing its empty header
+    // SELECT. Never infer eligibility, suppress a diagnostic or carry a mode
+    // hint across a changed floor, owner or adapter set.
+    internal static bool CanOmitOrdinarySaleOpening(SqlFinancialGraphOriginal.UnchangedSummarySource? source,
+        string nonce,int contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+        Environment.GetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID")!="ordinary_sale_opening" && source is not null &&
+        SqlFinancialGraphOriginal.MatchesWarmNativeSummary(source,nonce,contract,current) &&
+        source.Original.Identity is {Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,StageOf:null,
+            Locked:false,AnnexNumber:""} && source.Original.Graph is {HasOtherContract:false,HasLinkedWarmTerms:false} graph &&
+        graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,contract,"smr_mode"),out var nativeMode) &&
+        nativeMode.Value is "pos" or "percent" or "systems";
+
     // Display and original share native FLOAT values, not the rounded/conflated display.
     // No eligibility is implied: a separate query must confirm every original in the same Snapshot.
     internal readonly record struct NativeRoot(double? Qty, double? Sale, double? Plan, double? WorkCost, double? WorkSell, bool NoArea = false)

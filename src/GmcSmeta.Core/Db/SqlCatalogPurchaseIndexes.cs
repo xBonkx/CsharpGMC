@@ -42,6 +42,15 @@ internal static class SqlCatalogPurchaseIndexes
     internal static string CreateSystemUndoRangeSql(bool stageSource)=>
         CreateRangeSql("systems",stageSource?"stage_sys_src":"parent_id");
 
+    // Existing document-lifecycle absence predicates require the same guarded
+    // native bigint range DDL, with no arbitrary table/key accepted from UI.
+    internal static string CreateDocumentLifecycleRangeSql(int slot)
+    {
+        if(slot<1 || slot>SqlDocumentLifecycleRanges.Ranges.Count)throw new ArgumentOutOfRangeException(nameof(slot));
+        var (table,key)=SqlDocumentLifecycleRanges.Ranges[slot-1];
+        return CreateRangeSql(table,key);
+    }
+
     private static string CreateRangeSql(string table,string key)
     {
         var name = $"IX_gmc_catalog_{table}_{key}";

@@ -1430,3 +1430,7 @@
 - 01.6 P0 same physical company Summary row, distinct native SMR work fields. - [A1739](S1_ACCEPT_A1000.md#s01-accept-a1739)
 - 09.7.4 exact KP unit -> Materials independent quantity, Summary lazy cold. - [A1740](S1_ACCEPT_A1000.md#s01-accept-a1740)
 - 13.2 shared signed KS tags read. - [A1741](S1_ACCEPT_A1000.md#s01-accept-a1741)
+
+- 04.5.2 actual ordinary mixed Excel Apply and complete own history. - [A1746](S1_ACCEPT_A1000.md#s01-accept-a1746)
+- 06.5 exact four lifecycle seek prerequisites and actual positional Forget. - [A1747](S1_ACCEPT_A1000.md#s01-accept-a1747)
+- 13.2 exact non-sum opening negative SQL exclusion and reverse display reuse. - [A1748](S1_ACCEPT_A1000.md#s01-accept-a1748)
