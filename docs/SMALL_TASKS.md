@@ -2,7 +2,7 @@
 
 Формат: ID · статус · файлы · что сделать · «готово когда» · проверка.
 Статусы: TODO → IN PROGRESS → DONE (дата). Одно обновление статуса = тот же коммит, что и правка.
-Первоисточники: [UI_PARITY_AUDIT_20261122.md](UI_PARITY_AUDIT_20261122.md), [PERFORMANCE_OPEN_20261122.md](PERFORMANCE_OPEN_20261122.md), [ROADMAP.md](ROADMAP.md) (F01–F12).
+Первоисточники: [UI_PARITY_AUDIT_20261122.md](UI_PARITY_AUDIT_20261122.md), [PERFORMANCE_OPEN_20261122.md](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERFORMANCE_OPEN_20261122.md), [ROADMAP.md](ROADMAP.md) (F01–F12).
 
 
 **Актуальный полный аудит дизайна от 24.11.2026:** [UI_VISUAL_TODO_20261124.md](UI_VISUAL_TODO_20261124.md) — 241 пункт по паритету Python/WPF, плюс матрица всех модулей. При работе над UI брать задачи из этого чек-листа; срочно исправить NAV-01/18–21 и ICON-16 (разорванные иконки логотипа/дерева). Статус и SHA вести там, существующие S-задачи не заменяются.

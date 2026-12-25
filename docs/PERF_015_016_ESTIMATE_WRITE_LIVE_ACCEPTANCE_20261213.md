@@ -3,8 +3,8 @@
 Критерии — [PERFORMANCE_TODO, раздел E](PERFORMANCE_TODO_20261124.md), остаток приёмки от 29.11
 [ACCEPTANCE_PERF_20261129.md](ACCEPTANCE_PERF_20261129.md).
 
-Среда та же, что в [приёмке выдачи](PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md); главное окно
-и изолированный профиль проверки — как в [приёмке PERF-009/040](PERF_009_040_ESTIMATE_LIVE_ACCEPTANCE_20261213.md).
+Среда та же, что в [приёмке выдачи](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md); главное окно
+и изолированный профиль проверки — как в [приёмке PERF-009/040](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_009_040_ESTIMATE_LIVE_ACCEPTANCE_20261213.md).
 Одноразовую `GmcSmetaPilot_E2E_*` создаёт и удаляет раннер `tests/GmcSmeta.Pilot.E2E`. Рабочая БД и
 демо-базы не открывались и не менялись.
 

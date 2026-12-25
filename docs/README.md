@@ -35,6 +35,8 @@
 
 ## Архивы
 
+26.12.2026: отчёты по полностью принятым задачам, старые версии регламентов и устаревшие исторические планы убраны из рабочей папки. Их полные тексты доступны в [снимке до очистки](https://github.com/xBonkx/CsharpGMC/tree/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs); ссылки из реестров указывают на точную версию. Статусы, ID, открытые критерии и действующие инструкции оставлены.
+
 [Завершённые задачи MASTER](MASTER_DONE.md) · [Приёмка](ACCEPTANCE_DONE.md) · [Пакеты](EXECUTION_DONE.md) · [S‑01 по номеру](S1_COMPLETED.md). Открывать по ID для проверки доказательств, регрессии или пересчёта. [Как переносить](PROJECT_WORKFLOW.md#todo).
 
 [Снимок до сокращения](https://github.com/xBonkx/CsharpGMC/tree/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs). Локально — `git show 7c26a7f06:docs/MASTER_TODO.md` с нужным путём.
@@ -43,21 +45,21 @@
 
 13.12.2026: [PERF-015/016 — смета: правка, Undo, серия правок и закрытие во время записи](PERF_015_016_ESTIMATE_WRITE_LIVE_ACCEPTANCE_20261213.md), PERF-015 DONE, PERF-016 PARTIAL.
 
-13.12.2026: [PERF-009/040 — смета: открытие из кэша с проверкой актуальности и живой поиск](PERF_009_040_ESTIMATE_LIVE_ACCEPTANCE_20261213.md), DONE.
+13.12.2026: [PERF-009/040 — смета: открытие из кэша с проверкой актуальности и живой поиск](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_009_040_ESTIMATE_LIVE_ACCEPTANCE_20261213.md), DONE.
 
-13.12.2026: [PERF-034/020 — руководитель и акты: живой WPF, отмена, последний режим, быстрые переходы](PERF_034_020_DIRECTOR_ACTS_LIVE_ACCEPTANCE_20261213.md), DONE.
+13.12.2026: [PERF-034/020 — руководитель и акты: живой WPF, отмена, последний режим, быстрые переходы](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_034_020_DIRECTOR_ACTS_LIVE_ACCEPTANCE_20261213.md), DONE.
 
-13.12.2026: [PERF-027/028 — выдача: живой WPF, SQL вне UI-потока, кэш по ревизии](PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md), DONE.
+13.12.2026: [PERF-027/028 — выдача: живой WPF, SQL вне UI-потока, кэш по ревизии](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md), DONE.
 
 Исправление 01.12.2026: [STAGE-UNDO-01 — Undo/Redo внутри открытого этапа](STAGE_UNDO_FIX_20261201.md), данные/связи/остаток, SQL и реальный WPF.
 
-Приёмка 01.12.2026: [BUG-F33 — цены СМР, Undo/Redo и отказ COMMIT](ACCEPTANCE_BUGF33_20261201.md).
+Приёмка 01.12.2026: [BUG-F33 — цены СМР, Undo/Redo и отказ COMMIT](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/ACCEPTANCE_BUGF33_20261201.md).
 
 
 - [Полный CURRENT_TASK до очистки 20.12](https://github.com/xBonkx/CsharpGMC/blob/bfd6a24655f428700a047270c6e9d9e26b78f06b/CURRENT_TASK.md) — исходный журнал со всеми записями. Открывать по дате или ID.
-- [Старые Issues](ARCHIVE_OPEN_ISSUES.md) — указатель на сохранённые полные тела 35 задач.
-- [CURRENT_TASK 25.11](CURRENT_TASK_ARCHIVE_20261125.md), [до №64](CURRENT_TASK_ARCHIVE_THROUGH_64.md) — исторические чекпоинты.
-- [Старые правила root](ARCHIVE_AGENTS_ROOT.md), [C#](ARCHIVE_AGENTS_CSHARP.md) — не действуют вместо актуального AGENTS.
+- [Старые Issues](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/ARCHIVE_OPEN_ISSUES.md) — указатель на сохранённые полные тела 35 задач.
+- [CURRENT_TASK 25.11](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/CURRENT_TASK_ARCHIVE_20261125.md), [до №64](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/CURRENT_TASK_ARCHIVE_THROUGH_64.md) — исторические чекпоинты.
+- [Старые правила root](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/ARCHIVE_AGENTS_ROOT.md), [C#](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/ARCHIVE_AGENTS_CSHARP.md) — не действуют вместо актуального AGENTS.
 - [Полный MASTER до очистки](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/docs/MASTER_TODO.md), [полный CURRENT_TASK до очистки](https://github.com/xBonkx/CsharpGMC/blob/c00f4c32d3faea3e9db33a31ca07c0207df3a376/CURRENT_TASK.md) — закреплённые версии со всеми подробностями.
 - Для локального чтения исторического файла: `git show c00f4c32d3faea3e9db33a31ca07c0207df3a376:путь/к/файлу` (в shallow clone сначала получить соответствующий commit).
 

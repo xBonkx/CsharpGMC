@@ -1,6 +1,6 @@
 # Живая приёмка CODE READY блока PERFORMANCE — кампания perfacc-A (29.11.2026)
 
-Отчёт приёмки реестра [CODE_READY_ACCEPTANCE_20261129](CODE_READY_ACCEPTANCE_20261129.md) — 30 родителей PERF из [PERFORMANCE_TODO](PERFORMANCE_TODO_20261124.md). Все фактические прогоны выполнены на компьютере WIN-PJILKU9M5U1 (Windows 10 x64, dotnet SDK 10.0.401, локальный SQL Server `lpc:.`, Release, чистый checkout `c8392843` в отдельном worktree). Рабочие базы и Cutover не затронуты; использованы только изолированные `GmcSmetaPilot_*`.
+Отчёт приёмки реестра [CODE_READY_ACCEPTANCE_20261129](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/CODE_READY_ACCEPTANCE_20261129.md) — 30 родителей PERF из [PERFORMANCE_TODO](PERFORMANCE_TODO_20261124.md). Все фактические прогоны выполнены на компьютере WIN-PJILKU9M5U1 (Windows 10 x64, dotnet SDK 10.0.401, локальный SQL Server `lpc:.`, Release, чистый checkout `c8392843` в отдельном worktree). Рабочие базы и Cutover не затронуты; использованы только изолированные `GmcSmetaPilot_*`.
 
 ## Окружение и данные
 
