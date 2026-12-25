@@ -2760,7 +2760,11 @@ internal static partial class SqlSchema32StructuralChecks
         Pass("s1_schema32_stage_restore_exact_snapshot_new_ids_and_overrun_rollback");
         // Independent, already-deleted records are the only permanent-discard
         // candidates. Seed them as explicit synthetic fixture evidence.
-        long discardId, objectDiscardId, protectedDiscardId;
+        var discardedContract=SeedRestore(false,true);
+        var discardedObject=SeedRestore(true,true,multiRoot:true);
+        var discardId=discardedContract.Trash;
+        var objectDiscardId=discardedObject.Trash;
+        long incompleteDiscardId,protectedDiscardId;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -2778,11 +2782,8 @@ internal static partial class SqlSchema32StructuralChecks
                 cmd.Parameters.Add("@payload",SqlDbType.NVarChar,-1).Value=payload;
                 return SqlInteger.RequireInt64(cmd.ExecuteScalar());
             }
-            discardId=Seed("contract","""
+            incompleteDiscardId=Seed("contract","""
                 {"contracts":[{"id":900000001,"object_id":900000003,"kind":"kp","locked":false}]}
-                """);
-            objectDiscardId=Seed("object","""
-                {"objects":[{"id":900000003,"archived":false}],"contracts":[]}
                 """);
             protectedDiscardId=Seed("contract","""
                 {"contracts":[{"id":900000002,"object_id":900000003,"kind":"kp","locked":false}],"acts":[{"id":1}]}
@@ -2799,6 +2800,12 @@ internal static partial class SqlSchema32StructuralChecks
             throw new Exception("Protected act snapshot admitted for permanent deletion.");
         }
         catch(InvalidOperationException) { }
+        try
+        {
+            _=Forget(incompleteDiscardId,session);
+            throw new Exception("Historical payload with missing protected tables admitted for discard.");
+        }
+        catch(SqlWriteDependencyException) { }
         var disabledForget=Forget(discardId,session);
         Check(Execute(disabledForget.Intent,disabledForget).State==SqlWriteExecutionState.Rejected,
             "Disabled permanent discard executed.");
@@ -2892,6 +2899,13 @@ internal static partial class SqlSchema32StructuralChecks
         var forget=Forget(discardId,session);
         var duplicateForget=Forget(discardId,peer);
         var forgetObject=Forget(objectDiscardId,peer);
+        var allRoots=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var record=SqlServerTrash.ReadStageRestoreRecord(conn,tx,objectDiscardId,token:ct,allowObject:true);
+            return SqlServerTrash.ReadOrdinaryForgetRows(record.Document.RootElement,"object",record.Entry.Rows);
+        },default));
+        Check(allRoots.Object==discardedObject.Object && allRoots.Documents.Length==3 && allRoots.Documents.Contains(discardedObject.Contract)
+            && allRoots.Systems.Length==1 && allRoots.Positions.Length==2,"Positive discard must cover real independent native roots and rows.");
         Check(!forget.PrepareScope(forget.Intent).ConflictsWith(forgetObject.PrepareScope(forgetObject.Intent)),
             "Independent trash records acquired the same logical scope.");
         var forgetAck=Applied(forget.Intent,forget);
@@ -2904,11 +2918,13 @@ internal static partial class SqlSchema32StructuralChecks
         Applied(forgetObject.Intent,forgetObject);
         var remainingTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,creationParent,epoch,includeStandalone:true));
         Check(!remainingTrash.Any(e=>e.Id==discardId || e.Id==objectDiscardId) &&
-            remainingTrash.Any(e=>e.Id==protectedDiscardId),"Permanent discard changed another protected snapshot.");
+            remainingTrash.Any(e=>e.Id==protectedDiscardId) && remainingTrash.Any(e=>e.Id==incompleteDiscardId),
+            "Permanent discard changed another protected or historical snapshot.");
         Pass("s1_schema32_trash_forget_exact_standalone_receipt_and_protected_snapshot");
+        Pass("s1_schema32_trash_forget_native_three_roots_retain_protected_and_incomplete");
         // Use the real trash capture on isolated synthetic rows rather than a
         // shortened hand-authored JSON; exact restore requires every column.
-        (long Trash,long Object,long Contract,long Agreement,long Company) SeedRestore(bool wholeObject,bool removeObject)
+        (long Trash,long Object,long Contract,long Agreement,long Company) SeedRestore(bool wholeObject,bool removeObject,bool multiRoot=false)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
@@ -2921,7 +2937,7 @@ internal static partial class SqlSchema32StructuralChecks
                 DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.companies(name) VALUES(N'S1 restore organization');
                 DECLARE @company bigint=CONVERT(bigint,SCOPE_IDENTITY()), @legal bigint=0;
-                IF @whole=1 BEGIN
+                IF @whole=1 AND @multi=0 BEGIN
                     INSERT dbo.agreements(object_id,company_id,number,agreement_date,subject,contractor_full,works_start,works_end)
                     VALUES(@obj,@company,N'S1-LEGAL',CONVERT(date,'20260115',112),N'Юридические реквизиты',N'Организация',
                         CONVERT(date,'20260201',112),CONVERT(date,'20261201',112));
@@ -2933,12 +2949,12 @@ internal static partial class SqlSchema32StructuralChecks
                 VALUES(@obj,N'kp',N'S1 standalone restore',N'',N'',N'',22,100,20,N'',N'',0,
                     SYSUTCDATETIME(),N'sum',0,N'contract note',N'',0,N'',N'',10,N'',0,N'',@company);
                 DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
-                IF @linked=1 BEGIN
+                IF @linked=1 OR @multi=1 BEGIN
                     INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
                         source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
                         pnr_amount,transport_note,locked,locked_by,company_id,base_contract_id)
                     SELECT @obj,N'kp',N'S1 derived '+CONVERT(nvarchar(10),v.n),N'',N'',N'',22,0,0,N'',N'',v.n,
-                        SYSUTCDATETIME(),N'sum',0,N'unchanged derived',N'',0,N'',N'',0,N'',0,N'',@company,@doc
+                        SYSUTCDATETIME(),N'sum',0,N'unchanged derived',N'',0,N'',N'',0,N'',0,N'',@company,CASE WHEN @multi=0 THEN @doc END
                     FROM (VALUES(1),(2)) v(n);
                 END;
                 INSERT dbo.systems(contract_id,name,[order],heading,source_num)
@@ -2952,6 +2968,7 @@ internal static partial class SqlSchema32StructuralChecks
                 SELECT @obj,@doc,@legal,@company;
                 """,conn,tx);
             seed.Parameters.Add("@whole",SqlDbType.Bit).Value=wholeObject;
+            seed.Parameters.Add("@multi",SqlDbType.Bit).Value=multiRoot;
             seed.Parameters.Add("@linked",SqlDbType.Bit).Value=!wholeObject&&!removeObject;
             long obj,doc,legal,company;
             using(var reader=seed.ExecuteReader())
@@ -2968,6 +2985,10 @@ internal static partial class SqlSchema32StructuralChecks
                 IF @@ROWCOUNT<>2 THROW 51007,'Missing owned restore positions',1;
                 DELETE dbo.systems WHERE contract_id=@doc;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore system',1;
+                IF @multi=1 BEGIN
+                    DELETE dbo.contracts WHERE object_id=@obj AND id<>@doc AND base_contract_id IS NULL;
+                    IF @@ROWCOUNT<>2 THROW 51007,'Missing independent roots in retained whole-object fixture',1;
+                END;
                 DELETE dbo.contracts WHERE id=@doc;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing owned restore document',1;
                 IF @legal<>0 BEGIN
@@ -2981,6 +3002,7 @@ internal static partial class SqlSchema32StructuralChecks
                 """,conn,tx);
             delete.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
             delete.Parameters.Add("@obj",SqlDbType.BigInt).Value=obj;
+            delete.Parameters.Add("@multi",SqlDbType.Bit).Value=multiRoot;
             delete.Parameters.Add("@remove",SqlDbType.Bit).Value=wholeObject||removeObject;
             delete.Parameters.Add("@legal",SqlDbType.BigInt).Value=legal;
             delete.ExecuteNonQuery();
@@ -3267,6 +3289,38 @@ internal static partial class SqlSchema32StructuralChecks
             "Global owned trash omitted a stage or a protected standalone entry.");
         SqlStageRestoreCommand RestoreLegal(Guid owner)=>SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
             Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,legalTrash,legalParent,epoch)),Guid.NewGuid(),owner);
+        // The KS-3 ledger is independent storage and can outlive an old
+        // physical stage. Inject a same-card peer change after capture: both
+        // fresh capture and the stale writer must refuse without mutation.
+        var staleLedger=RestoreLegal(session);
+        var ledgerKey=SqlServerKsExplicitGroups.Key(legalAgreement);
+        var illegalLedger=System.Text.Json.JsonSerializer.Serialize(new KsExplicitGroups(1,
+            [new("1",[new(821000001,legalStage)])]));
+        void SetFixtureLedger(bool add)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlStageRestoreCommand.FixtureKind,legalParent);
+            using var cmd=new SqlCommand(add
+                ? "INSERT dbo.meta([key],[value]) SELECT @key,@value WHERE NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=@key)"
+                : "DELETE dbo.meta WHERE [key]=@key AND CONVERT(varbinary(max),[value])=CONVERT(varbinary(max),@value)",conn,tx);
+            cmd.Parameters.Add("@key",SqlDbType.NVarChar,512).Value=ledgerKey;
+            cmd.Parameters.Add("@value",SqlDbType.NVarChar,-1).Value=illegalLedger;
+            Check(SqlDmlCount.Execute(cmd)==1,"Exact fixture ledger change missing.");
+            tx.Commit();
+        }
+        SetFixtureLedger(true);
+        try
+        {
+            var refused=false;
+            try{ _=RestoreLegal(peer); }catch(SqlWriteDependencyException){refused=true;}
+            Check(refused && Execute(staleLedger.Intent,staleLedger).State==SqlWriteExecutionState.Rejected,
+                "Restore accepted the retired stage in a stored KS-3 membership.");
+            Check(SqlServerTrash.SameTrashMetadata(legalTrash,Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single(e=>e.Id==legalTrash.Id)) &&
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,staleLedger.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+                "Rejected KS-3 stage restore consumed the snapshot or left a receipt.");
+        }
+        finally { SetFixtureLedger(false); }
         var staleLegal=RestoreLegal(session);
         // A no-op card UPDATE still increments native rowversion. Its
         // reviewed version must not be silently rebased at the next write.

@@ -24,8 +24,6 @@ public static partial class SqlServerTrash
             "shipment_lines","smr_costs","attachments","spec_revisions","contract_links","price_links");
         if(kind=="object")
             RequireSections(root,"objects","agreements","agreement_files","access_lists","shipments","metal_links");
-        if(root.TryGetProperty("kp_source_links",out var links) && links.GetArrayLength()!=0)
-            throw new SqlWriteDependencyException("Снимок хранит связь производного КП. Окончательное удаление этой связи не подтверждено.");
         long[] Keys(string table)=>root.GetProperty(table).EnumerateArray().Select(row=>row.GetProperty("id").GetInt64()).Order().ToArray();
         var rows=new RetiredTrashRows(kind=="object"?Keys("objects").Single():null,Keys("contracts"),Keys("systems"),Keys("positions"));
         if(rows.Positions.LongLength!=shownRows || rows.Documents.LongLength+rows.Systems.LongLength+rows.Positions.LongLength>SqlWriteGeneratedIds.MaxCount)
@@ -35,14 +33,18 @@ public static partial class SqlServerTrash
 
     internal static void RequireOrdinaryForgetColumns(SqlConnection conn,SqlTransaction tx,JsonElement root)
     {
+        ValidateCurrentKpSourceLinks(conn,tx,root,restoring:false);
         var tables=new[]{"objects","contracts","systems","positions"};
         var columns=LoadColumns(conn,tx,tables);
         foreach(var table in tables)
             RequireCompleteSnapshotColumns(columns[table], SnapshotRows(root,table,columns[table]));
     }
 
-    internal static void VerifyOrdinaryForgetExternal(SqlConnection conn,SqlTransaction tx,JsonElement envelope)=>
+    internal static void VerifyOrdinaryForgetExternal(SqlConnection conn,SqlTransaction tx,JsonElement envelope)
+    {
+        ValidateCurrentKpSourceLinks(conn,tx,envelope,restoring:false);
         _=RequireNoExternalDependencies(conn,tx,envelope);
+    }
 
     internal static string RetiredRootsSql(bool forWrite)
     {

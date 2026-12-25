@@ -751,6 +751,7 @@ public static partial class SqlServerTrash
         else if (provenEmptyDop is null)
         {
             TrashRestoreSafety.ValidateForget(root, kind);
+            if(scopedAudit is not null) ValidateCurrentKpSourceLinks(conn,tx,root,restoring:false);
             // Unknown fields must never be discarded merely because this is Forget.
             var tables = new[] { "objects", "contracts", "systems", "positions" };
             var columns = LoadColumns(conn, tx, tables);
