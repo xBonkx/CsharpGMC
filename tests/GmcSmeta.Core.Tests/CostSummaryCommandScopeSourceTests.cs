@@ -413,4 +413,21 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("IsCancel = true, IsDefault = true", source);
         Assert.Contains("IsDefault = false", source);
     }
+
+    [Fact]
+    public void ConfirmedSummaryWorkUsesOnlyActualReceiptAndNativeSelectedReadback()
+    {
+        var src=Source("EstimateView.ScopedSummaryAckReadback.cs");
+        var proof=src.Split("private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(")[1].Split("// WPF's row transaction")[0];
+        foreach(var fragment in new[]{"page.ProvesCellWrites(source.Parent.Cursor,[receipt],exactFifo:true)",
+            "SqlServerCostSummary.ReadFinancialRootRows","SqlServerCostSummary.TryPatchPlanningRows",
+            "updatedNumbers[(id,column)]=now","var transfer=old.Transfer","NativeComponents:{Complete:true,Count:0}",
+            "changes.Keys.Any","!before.Graph.Cells.ContainsKey(t)","!ReferenceEquals(old.Financial,source.Tab)"})
+            Assert.Contains(fragment,proof);
+        Assert.DoesNotContain("EnqueueScoped",proof);
+        var parent=Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("CaptureConfirmedSummaryWorkRead(displayedFinancial,requiredDisplayed,pendingReadback)",parent);
+        Assert.Contains("workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers",parent);
+    }
+
 }

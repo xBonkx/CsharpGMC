@@ -103,7 +103,7 @@ public partial class EstimateView
                 ? Write(true) : CanStartScopedContractLock(snapshot)) && (!_isKp || snapshot.Locked),
             !_doc.StageRest && (!_isKp || snapshot.Locked));
         Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate",
-            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document), kp,
+            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document), kp || _scopedReadNonce is not null && SqlKpCopyCommand.IsRegularStageSource(document),
             disabledReason: _scopedReadNonce is null
                 ? () => "Откройте обычное КП без незавершённых правок. Для копирования нужен допуск на этом подключении."
                 : () => main.OwnedKpCopyUnavailableReason(document) ?? "Документ или выбор изменились. Откройте меню снова.");

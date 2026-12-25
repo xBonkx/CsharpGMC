@@ -489,7 +489,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             bool Matches(string field, decimal? before, decimal? after) =>
                 !byTarget.TryGetValue(new(SqlWriteEntity.Position, old.Id, field), out var change)
                     ? before == after
-                    : (old.NativeReadValues is not {} native || native.MatchesSaleBefore(field,change.Expected)) &&
+                    : old.MatchesNativeNumber(field,change.Expected) &&
                       Decode(change.Expected, out var original) && Decode(change.Desired, out var desired) &&
                       (original ?? 0m) == (before ?? 0m) && (desired ?? 0m) == (after ?? 0m);
         }

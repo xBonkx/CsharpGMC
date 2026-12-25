@@ -13,7 +13,7 @@ public sealed class OrdinarySummaryPlanRoleSourceTests
         int end=source.IndexOf("private static AddressedCostReadback? PrepareAddressedCostRead(",StringComparison.Ordinal);
         Assert.True(begin>=0 && end>begin);
         var role=source[begin..end];
-        foreach(var guard in new[]{"Kind:\"kp\"","CompanyId:>0","Locked:false","StageOf:null","BaseContractId:null",
+        foreach(var guard in new[]{"Kind:\"kp\"","CompanyId:null or >0","Locked:false","StageOf:null","BaseContractId:null",
             "AgreementId:null","!ReferenceEquals(original.Graph,oldTab.Original.Graph)",
             "!ReferenceEquals(plan.Cursor,oldTab.Cursor)","original.Identity!=owner","original.FixtureNonce!=oldTab.Original.FixtureNonce",
             "!original.EstimateCells","link.ParentNumber!=owner.Number","link.ParentAnnex!=owner.AnnexNumber","link.BaseAnnex is not null",

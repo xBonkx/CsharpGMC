@@ -23,23 +23,38 @@ public static class EstimateEditPreview
 
     // Immutable admitted native change; expected bits are compared against the
     // original physical row or the preceding own native change, never its label.
-    internal sealed record PreparedNumberMoney(SqlNoteWriteBaseline Identity,SqlWriteChange Change,SqlWriteChange Formula)
+    internal sealed record PreparedNumberMoney(SqlNoteWriteBaseline? Identity,SqlWriteChange Change,SqlWriteChange Formula)
     {
+        internal SqlFinancialGraphOriginal? Graph { get; init; }
         internal bool MatchesBefore(EstimateDocument source,EstimateRow row,PreparedNumberMoney? previous=null)
         {
             var field=Change.Target.Field;
-            if(source.ContractId!=Identity.ContractId || row.Id!=Identity.PositionId || row.SystemId!=Identity.SystemId ||
-                row.IsSystem || row.IsSub || row.ParentPositionId is not null || row.OutOfKp || row.IsAreaSummary ||
-                row.Name!=(Identity.Name.Value as string) || row.Unit!=(Identity.Unit.Value as string) ||
+            // Exclusive graph groups have no provisional predecessor; the existing
+            // plain FIFO still uses its separately frozen oldest native pair.
+            if(Identity is {} identity)
+            {
+                if(Graph is not null || source.ContractId!=identity.ContractId || row.Id!=identity.PositionId || row.SystemId!=identity.SystemId ||
+                    row.Name!=(identity.Name.Value as string) || row.Unit!=(identity.Unit.Value as string))return false;
+            }
+            else if(Graph is not {} graph || previous is not null ||
+                !SqlFinancialGraphCommand.MatchesEstimateGroupPosition(graph,source,row,Change))return false;
+            else
+            {
+                bool SameRaw(string operand)=>graph.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,operand),out var value) &&
+                    row.MatchesNativeNumber(operand,value);
+                if(!SameRaw("qty") || !SameRaw("price") || !SameRaw("work_price"))return false;
+            }
+            if(row.IsSystem || row.IsSub || row.ParentPositionId is not null || row.OutOfKp || row.IsAreaSummary ||
                 Change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field) ||
                 Formula.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"formula_"+field) ||
                 !ReaderNumber(Change.Expected,out var old) || !ReaderNumber(Change.Desired,out _)) return false;
             if(previous is not null)return previous.Change.Target==Change.Target &&
-                SqlPlainPositionRead.SameIdentity(previous.Identity,Identity) && previous.Change.Desired.Equals(Change.Expected) &&
+                previous.Identity is {} priorIdentity && Identity is {} currentIdentity &&
+                SqlPlainPositionRead.SameIdentity(priorIdentity,currentIdentity) && previous.Change.Desired.Equals(Change.Expected) &&
                 previous.Formula.Desired.Equals(Formula.Expected);
             decimal? shown=field switch {"qty"=>row.Qty,"price"=>row.Price,"work_price"=>row.WorkPrice,"purchase_price"=>row.PurchasePrice,_=>null};
             if(shown!=(Change.Expected.Value is null && field is ("work_price" or "purchase_price") ? null : old) ||
-                row.NativeReadValues is {} raw && !raw.MatchesSaleBefore(field,Change.Expected))return false;
+                !row.MatchesNativeNumber(field,Change.Expected))return false;
             try { return SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas),field).Equals(Formula.Expected); }
             catch(InvalidDataException) { return false; }
         }

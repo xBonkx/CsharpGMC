@@ -52,7 +52,10 @@ public sealed record EstimateRow(
     // never an ordinary independent sale permission.
     internal Totals.NativeClientValues? NativeSaleValues=>!IsSystem && !IsSub && ParentPositionId is null &&
         !OutOfKp && !IsAreaSummary && !EstimateStatistics.IsWorkName(Name)?NativeReadValues:null;
-    internal bool SameNativeSaleInputs(EstimateRow other)=>NativeReadValues==other.NativeReadValues;
+    internal bool SameNativeSaleInputs(EstimateRow other)=>NativeReadValues==other.NativeReadValues && NativeWorkBits==other.NativeWorkBits;
+    internal bool MatchesNativeNumber(string field,SqlWriteValue value) => field=="work_price"
+        ? NativeWorkBits is not long raw || Totals.NativeClientValues.Bits(value.Value,out var work) && work==raw
+        : NativeReadValues is not {} native || native.MatchesSaleBefore(field,value);
     internal EstimateRow CaptureNativeSaleInputs(Totals.NativeClientValues? native)
     {
         if(!_native.Captured && native is {} value && !IsSystem && Id>0)_native=new(this,value);
@@ -70,6 +73,13 @@ public sealed record EstimateRow(
             Totals.NativeClientValues.ReadConfirmedSale(before,after,Id,
                 System.Collections.Frozen.FrozenDictionary<SqlWriteTarget,SqlWriteAppliedChange>.Empty) is not {} raw ||
             original._native.AfterConfirmed(original,this,raw.Before,raw.After,Qty,Price) is not {} native) return null;
+        if(original.NativeWorkBits is long work)
+        {
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,Id,"work_price");
+            if(!before.Cells.TryGetValue(target,out var oldWork) || !after.Cells.TryGetValue(target,out var newWork) ||
+                !oldWork.Equals(newWork) || !Totals.NativeClientValues.Bits(oldWork.Value,out var bits) || bits!=work)return null;
+            _nativeWork=new(this,work);
+        }
         _native=native;
         return this;
     }

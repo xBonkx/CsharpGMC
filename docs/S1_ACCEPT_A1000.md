@@ -2400,3 +2400,25 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1546 — №14.4.4.1 — independent company aggregate system transfer and reverse modes — CODE READY (узкий набор).** Existing native terminal structural receipt and complete source digest/system values, actual independent company quantity guard retained. Undo to sum/percent/pos verifies native roots/qty/price/work NULL bits from same reader and exact owner/form/rule/rounding, uses canonical ClientBasis; no extra SQL or new arithmetic. Complex linked/legal base and act scope still full fallback.
 
 Общая проверка A1543–A1546: финальная App.Checks Release (cross-target) 0 ошибок; Core.Tests 408/421, все 13 прежних source failures воспроизведены по точным именам на прежнем main (новые runtime тесты прошли). Working DB untouched, WPF/SQL отдельно. По решению владельца новые функции вынесены в [S1_FUTURE_FEATURES](S1_FUTURE_FEATURES.md), это изменение объёма, а не Code Done новых задач. 60→57: шесть доказанно новых остатков вынесены, три старых сценария обнаружены/сохранены. 14 родительских.
+
+<a id="s01-accept-a1547"></a>
+
+- [ ] **A1547 — №06.6 — regular unsigned stage to standalone KP — CODE READY (узкий набор).** Existing native copy only to new independent unlocked target; source header, physical rows, active parent and complete allocation cohort native proof before/after journal, existing exact generated IDs receipt and own target inverse. Shared stage allocation read binds @stage=ContractId, @full=StageOf. Old ordinary/rest unchanged. Fixed signed-stage read-only source remains, no source modification.
+
+<a id="s01-accept-a1548"></a>
+
+- [ ] **A1548 — №12.6.4 — independent legal/special root replacement — CODE READY (узкий набор).** Existing same-count and resize writer for unlocked MAIN/ДС/special KP exact shown complete owner/terms/financial graph and unchanged native legal peer storage. Selected forest, semantic links, catalog IDs, native receipt and own inverse preserved. No general creation admission. Remaining old independent selected forest in documents with other acts/stages and same-count own unsigned act price propagation.
+
+<a id="s01-accept-a1549"></a>
+
+- [ ] **A1549 — №12.7.3 — independent legal/special permanent section deletion — CODE READY (узкий набор).** Dedicated actual published delete basis and operation-specific native identity, existing explicit irreversible confirmation and native tree/semantic closure/one receipt; exact remaining tree, retired IDs and foreign/signed guards. Creation unrelated unchanged. Old parent with independent dependent DS/stages needs full retained native peer proof.
+
+<a id="s01-accept-a1550"></a>
+
+- [ ] **A1550 — №14.1.3.1 — native prepared financial graph group display — CODE READY (узкий набор).** Same admitted typed write/queue, exact selected native scalar/formula map and physical owner before/desired; display-only selected logical witnesses retain actual graph effects, dependent money fallback. Work native bits preserved in exact own readback; actual accepted direct repaint from native desired. Identity qty route still raw text preview; no row rounding policy change.
+
+<a id="s01-accept-a1551"></a>
+
+- [ ] **A1551 — №11.3.3/4 — ordinary acknowledged work scalar/group Summary — CODE READY (узкий набор).** Actual same-checkpoint own receipt and native original number map from existing supplier/ordinary proof, selected native root read A1545 and common immutable group projection/publication. Unchanged supplier/plan/eligibility; exact WorkSell transfer source refreshed via existing reader when necessary. No extra full Summary; actual supplier/fact/create/delete still authoritative fallback until map proof.
+
+Общая проверка A1547–A1551: App.Checks Release (cross-target) 0 ошибок; Core.Tests 493/501, все 8 прежних source failures воспроизведены на прежнем main (точные имена совпали). Все новые runtime tests прошли. Working DB untouched; WPF/SQL отдельно. 13.8.2 не передавался: неподтверждённое прогнозирование parent/rest не принято, защита сохранена. 57/14, целых подпунктов не закрыто.

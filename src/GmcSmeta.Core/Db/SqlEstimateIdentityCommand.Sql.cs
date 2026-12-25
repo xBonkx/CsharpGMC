@@ -489,6 +489,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 var keys=ReadExcelReplacementCatalog(conn,tx,generated.Select(g=>g.Item1).Distinct(StringComparer.Ordinal).ToArray(),token,pin:false);
                 if(generated.Any(g=>keys[g.Item1]!=g.Item2)) return null;
                 RequireExcelReplacementSections(conn,tx,token);
+                RequireExcelReplacementTerms(conn,tx,token);
                 _ = ReadExcelReplacementLeafEvidence(conn, tx, token, pin:false);
                 RequireExcelReplacementFamily(conn, tx, token, pin:false);
             }

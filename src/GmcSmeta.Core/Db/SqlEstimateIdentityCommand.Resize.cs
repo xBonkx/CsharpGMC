@@ -17,15 +17,17 @@ internal sealed partial class SqlEstimateIdentityCommand
     private static readonly string[] ResizeTables=["positions","procurement","movements","shipment_lines"];
 
     private SqlEstimateIdentityCommand(SqlEstimateIdentityOriginal owner,ResizePlan plan,Guid operation,Guid session,
-        SqlWriteGeneratedIds.RequestIdentity? prior,SqlSectionOrderOriginal? sections)
+        SqlWriteGeneratedIds.RequestIdentity? prior,SqlSectionOrderOriginal? sections,ExcelReplacementTerms? terms=null)
     {
-        original=owner; resize=plan; previous=prior; excelReplacementSections=sections;
+        original=owner; resize=plan; previous=prior; excelReplacementSections=sections; excelReplacementTerms=terms;
         field="excel_resize"; selected=plan.Source.Ids; selectedIds=selected.ToHashSet(); summaryParents=[];
         before=after=new Dictionary<long,SqlEstimateIdentityOriginal.Row>();
         var target=new SqlWriteTarget(SqlWriteEntity.System,plan.Systems[0],field);
         var desired=plan.Restore?.Digest??Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new {plan.Input,plan.Systems,plan.Source.Ids,plan.Catalog})));
         var dependencies=owner.Owner.Dependencies().ToList();
+        if(terms is not null)dependencies.Add(new(new(SqlWriteEntity.Contract,owner.Owner.ContractId,"excel_replace_terms"),
+            SqlWriteValue.From(terms.Digest)));
         if(prior is {} request)
             dependencies.Add(new(new(SqlWriteEntity.System,plan.Systems[0],"resize_history"),SqlWriteValue.From(request.RequestFingerprint)));
         Intent=new(operation,session,Kind,[new(target,SqlWriteValue.From(plan.Source.Digest),SqlWriteValue.From(desired))],
@@ -33,7 +35,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal static Task<SqlWritePreparedCommand> PrepareResizeAsync(string connection,SqlEstimateIdentityOriginal owner,
-        (long Id,int Order)[] selection,CopiedRow[] input,SqlWriteFeedCursor shown,Guid session,SqlSectionOrderOriginal? sections) =>
+        (long Id,int Order)[] selection,CopiedRow[] input,SqlWriteFeedCursor shown,Guid session,SqlSectionOrderOriginal? sections,
+        SqlFinancialGraphOriginal? financial=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,owner.Nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
@@ -44,6 +47,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 SqlServerDatabase.ValidateCopiedRows(input) is not null ||
                 input.Any(r=>r.GetType()!=typeof(CopiedRow) || r.Children is not null || r.Formulas!="" || r.WorkPrice.HasValue))
                 throw new SqlWriteDependencyException("Изменился исходный снимок или не подтверждены строки Excel.");
+            var terms=CaptureExcelReplacementTerms(conn,tx,owner,financial,roots,shown,checkpoint.Cursor,ct);
             RequireExcelReplacementOrder(owner,selection.Select(x=>new ExcelReplacement(
                 new(x.Id,null,null,null,null,null),x.Order)).ToArray(),sections);
             var systems=roots.Select(id=>owner.Rows[id].System).Distinct().ToArray();
@@ -51,9 +55,11 @@ internal sealed partial class SqlEstimateIdentityCommand
             var state=ReadResize(conn,tx,owner,systems,ids,[],ct);
             if(selection.Any(x=>state.Orders[x.Id]!=x.Order)) throw ResizeConflict();
             foreach(var row in state.Tables[0])
-                if(!MatchesResizeDisplayed(owner.Rows[Number(row)],row)) throw ResizeConflict();
+                if(!MatchesResizeDisplayed(owner.Rows[Number(row)],row) || terms is not null &&
+                    new[]{"price","purchase_price"}.Any(field=>!financial!.Graph.Cells.TryGetValue(Target(Number(row),field),out var value) ||
+                        !value.MatchesNative(row[field]))) throw ResizeConflict();
             var catalog=ResizeCatalog(conn,tx,input,ct,false);
-            var command=new SqlEstimateIdentityCommand(owner,new(systems,state,input.ToArray(),null,catalog),Guid.NewGuid(),session,null,sections);
+            var command=new SqlEstimateIdentityCommand(owner,new(systems,state,input.ToArray(),null,catalog),Guid.NewGuid(),session,null,sections,terms);
             command.RequireExcelReplacementSections(conn,tx,ct);
             return SqlWriteExecutor.Prepare(command.Intent,command);
         },CancellationToken.None);
@@ -65,7 +71,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         var plan=resize!;
         return new(original,new(plan.Systems,resizeResult??throw ResizeConflict(),[],plan.Source,[]),
-            operation,session,new(Intent),excelReplacementSections);
+            operation,session,new(Intent),excelReplacementSections,excelReplacementTerms);
     }
 
     private static long[] ResizeCatalog(SqlConnection conn,SqlTransaction tx,CopiedRow[] rows,CancellationToken ct,bool pin)
@@ -248,6 +254,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         var source=plan.Source;
         var contract=original.Owner.ContractId;
         RequireExcelReplacementSections(conn,tx,default);
+        RequireExcelReplacementTerms(conn,tx,default);
         if(previous is {} history)
             RequireResizeReceipt(conn,tx,history,source,default,plan.Restore!.Ids);
         else if(ReadResize(conn,tx,original,plan.Systems,source.Ids,[],default).Digest!=source.Digest)
@@ -337,6 +344,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,length+32,ct)??throw ResizeConflict();
         VerifyResizeProof(bytes,request,Nonce,state.Ids,state.Digest);
         RequireExcelReplacementSections(conn,tx,ct);
+        RequireExcelReplacementTerms(conn,tx,ct);
         if(ReadResize(conn,tx,original,resize!.Systems,state.Ids,absent??resize.Source.Ids,ct).Digest!=state.Digest)
             throw ResizeConflict();
     }

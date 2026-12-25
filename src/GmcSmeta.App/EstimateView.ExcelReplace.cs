@@ -6,12 +6,22 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private bool ScopedExcelReplacementContextReady(EstimateDocument snapshot) =>
+        _scopedEstimateIdentity is { } original && original.Owner.ContractId==_contractId &&
+        original.Owner.ObjectId==_objectId && original.Nonce==_scopedReadNonce &&
+        original.Owner.ProtocolEpoch==_scopedCursor?.ProtocolEpoch &&
+        (_scopedStructureIdentity==original.Owner || _scopedStructureIdentity is null &&
+            original.EstimateCells && (original.Owner.Kind!="kp" || original.Owner.Form!="")) &&
+        !snapshot.Locked && !snapshot.MoneyFromStages && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
+        _visibleEstimateMode=="estimate" && !HasActiveEstimateEdit() && !_inlineStagesOn;
+
     private bool CanStartScopedExcelReplacement(IReadOnlyList<EditableEstimateRow> selection) =>
-        _estimate is { } snapshot && ScopedStructureContextReady(snapshot) && ScopedOrderViewReady &&
+        _estimate is { } snapshot && ScopedExcelReplacementContextReady(snapshot) && ScopedOrderViewReady &&
         !HasNestedCacheActivity && CommandSelectionCurrent(selection) &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
         _scopedEstimateIdentity is { } original && original.Owner.ProtocolEpoch==_scopedCursor?.ProtocolEpoch &&
-        FinancialBasisCurrent(_scopedEstimateFinancial,_scopedCursor) &&
+        _scopedEstimateFinancial is {} financial && FinancialBasisCurrent(financial,_scopedCursor) &&
+        SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(original,financial.Original) &&
         selection.All(row=>!row.IsSystem && !row.IsSub && !row.Source.OutOfKp) &&
         SqlEstimateIdentityCommand.SupportsExcelReplacement(original,selection.Select(row=>(long)row.Id).ToArray());
 
@@ -78,7 +88,7 @@ public partial class EstimateView
                 var incoming=choices.Select(r=>new CopiedRow(r.Name??"",r.Unit??"шт",r.Qty??0m,r.Price??0m,
                     r.PurchasePrice,"","",null)).ToArray();
                 var replacement=await SqlEstimateIdentityCommand.PrepareResizeAsync(connection,original,
-                    ordered.Select(r=>((long)r.Id,orders[r.Id].Order!.Value)).ToArray(),incoming,cursor,owner,sections);
+                    ordered.Select(r=>((long)r.Id,orders[r.Id].Order!.Value)).ToArray(),incoming,cursor,owner,sections,financial.Original);
                 if(Current()) await SubmitScopedEstimateAsync(replacement,$"Замена строк из Excel: {ordered.Length} → {incoming.Length}",
                     "excel_replace","Замена из буфера обмена",ownerBeforeAdmission:BeforeAdmission);
                 return;

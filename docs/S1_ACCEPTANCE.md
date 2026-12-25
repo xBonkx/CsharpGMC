@@ -1249,3 +1249,8 @@
 - 05.5 exact company component parent and ordinary leaf XLSX · [№A1544](S1_ACCEPT_A1000.md#s01-accept-a1544)
 - 11.3.3/4 ordered native component witness and same group mapper · [№A1545](S1_ACCEPT_A1000.md#s01-accept-a1545)
 - 14.4.4.1 independent company aggregate system readback and reverse modes · [№A1546](S1_ACCEPT_A1000.md#s01-accept-a1546)
+- 06.6 regular unsigned stage→standalone KP · [№A1547](S1_ACCEPT_A1000.md#s01-accept-a1547)
+- 12.6.4 independent ordinary legal/special replacement · [№A1548](S1_ACCEPT_A1000.md#s01-accept-a1548)
+- 12.7.3 independent legal/special section deletion · [№A1549](S1_ACCEPT_A1000.md#s01-accept-a1549)
+- 14.1.3.1 prepared financial graph group native projection · [№A1550](S1_ACCEPT_A1000.md#s01-accept-a1550)
+- 11.3.3/4 acknowledged Summary work selected native readback · [№A1551](S1_ACCEPT_A1000.md#s01-accept-a1551)

@@ -57,6 +57,6 @@ internal sealed partial class SqlSystemCopyCommand
             """;
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = full;
         cmd.Parameters.Add("@other", SqlDbType.BigInt).Value = destination ?? full;
-        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = (object?)owner.StageOf ?? DBNull.Value;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = owner.StageOf.HasValue ? (object)owner.ContractId : DBNull.Value;
     }
 }

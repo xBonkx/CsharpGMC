@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Xunit;
 
 namespace GmcSmeta.Core.Tests;
@@ -168,6 +169,82 @@ public sealed class SqlLinkedFinancialGraphTests
         var identity = new SqlSectionIdentity(1,9,Guid.NewGuid(),"","kp",null,agreement,null,
             "",null,null,null,locked,true,stageOf);
         return new(Guid.NewGuid().ToString("N"),identity,new(1,cells));
+    }
+
+    [Theory]
+    [InlineData("price",false)]
+    [InlineData("price",true)]
+    [InlineData("work_price",false)]
+    [InlineData("work_price",true)]
+    [InlineData("purchase_price",false)]
+    [InlineData("purchase_price",true)]
+    public void StandalonePreparedGraphGroupUsesExactNativeRatesAndSameOwnReceipt(string field,bool linked)
+    {
+        var baseline=CompanyRootQuantity();var cells=baseline.Graph.Cells.ToDictionary();
+        void Put(SqlWriteEntity entity,long id,string f,object? v)=>cells[new(entity,id,f)]=SqlWriteValue.From(v);
+        Put(SqlWriteEntity.Contract,1,"kind","kp");Put(SqlWriteEntity.Contract,1,"object_id",9L);
+        Put(SqlWriteEntity.Contract,1,"locked",false);Put(SqlWriteEntity.Contract,1,"smr_mode","pos");
+        Put(SqlWriteEntity.Object,9,"archived",false);
+        const string oldMap="""{"qty":"=6"}""";
+        foreach(long id in new[]{3L,4L})
+        {
+            Put(SqlWriteEntity.Position,id,"system_id",2L);Put(SqlWriteEntity.Position,id,"name","Кран");
+            Put(SqlWriteEntity.Position,id,"unit","шт");Put(SqlWriteEntity.Position,id,"parent_id",null);
+            Put(SqlWriteEntity.Position,id,"stage_src",null);Put(SqlWriteEntity.Position,id,"out_of_kp",false);
+            Put(SqlWriteEntity.Position,id,"qty",6d);Put(SqlWriteEntity.Position,id,"price",7d);
+            Put(SqlWriteEntity.Position,id,"purchase_price",4d);Put(SqlWriteEntity.Position,id,"work_price",2d);
+            Put(SqlWriteEntity.Position,id,"formulas",oldMap);
+        }
+        if(linked)
+        {
+            Put(SqlWriteEntity.Act,14,"contract_id",1L);Put(SqlWriteEntity.Act,14,"signed",false);Put(SqlWriteEntity.Act,14,"smr_amount",2d);
+            Put(SqlWriteEntity.ActLine,15,"act_id",14L);Put(SqlWriteEntity.ActLine,15,"position_id",3L);
+            Put(SqlWriteEntity.ActLine,15,"price",7d);Put(SqlWriteEntity.ActLine,15,"qty",1d);Put(SqlWriteEntity.ActLine,15,"work_price",2d);
+        }
+        var owner=baseline with {Graph=new(1,cells),EstimateCells=true};
+        var section=new EstimateRow(RowKind.System,0,0,0,false,"1","Раздел","",0m,0m,0m,null,false,""){SystemId=2};
+        EstimateRow Row(int id,int sort,double qty=6d,double price=7d,double work=2d)
+        {
+            var row=new EstimateRow(RowKind.Position,1,sort,id,false,"","Кран","шт",Money.FromDouble(qty),Money.FromDouble(price),
+                Money.Amount(Money.FromDouble(qty),Money.FromDouble(price)),4m,false,"")
+                {SystemId=2,WorkPrice=Money.FromDouble(work),Formulas=oldMap};
+            row.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(qty,price,null));
+            Assert.True(Totals.NativeClientValues.Bits(work,out var workBits));row.CaptureNativeWorkBits(workBits);
+            return row;
+        }
+        EstimateDocument Document(EstimateRow one)
+        {
+            EstimateRow[] rows=[one,Row(4,2)];
+            var doc=new EstimateDocument(1,"","","","","",0m,false,false,"",1,2,[section,..rows],rows,
+                new ContractTotals(1,"kp","",0m,0m,0m,0m,0m,0m,2)){RoundRows=true,SmrMode="pos"};
+            return EstimateDeletePreview.Calculate(doc,doc.Rows,true);
+        }
+        var displayed=Document(Row(3,1));var session=Guid.NewGuid();long[] ids=[3,4];
+        var command=SqlFinancialGraphCommand.CreateCells(owner,field,ids.ToDictionary(id=>id,_=>"=2*4.25"),Guid.NewGuid(),session);
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);var fingerprint=prepared.Intent.RequestFingerprint;
+        Assert.All(ids,id=>Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas")));
+        var image=Assert.IsType<SqlFinancialGraphCommand.EstimateGroupPreview>(command.PreparedEstimateGroupPreview(owner,displayed,ids,field,"NOT A NUMBER"));
+        Assert.True(image.Rates.IsUniform);Assert.Equal(8.5m,image.Rates.Uniform);
+        Assert.Null(command.PreparedEstimateGroupPreview(owner with {},displayed,ids,field,"bad"));
+        Assert.Null(command.PreparedEstimateGroupPreview(owner,displayed,[3,3],field,"bad"));
+        if(field=="price")Assert.Null(command.PreparedEstimateGroupPreview(owner,Document(Row(3,1,price:Math.BitIncrement(7d))),ids,field,"bad"));
+        if(field=="work_price")Assert.Null(command.PreparedEstimateGroupPreview(owner,Document(Row(3,1,work:Math.BitIncrement(2d))),ids,field,"bad"));
+        if(linked && field!="purchase_price") {Assert.Null(image.Edits);Assert.Null(image.ProjectionChanges);}
+        else if(field!="purchase_price")
+        {
+            var edits=Assert.IsType<EstimateEditPreview.Edit[]>(image.Edits);
+            Assert.All(edits,edit=>Assert.Same(owner,edit.PreparedNumber!.Graph));
+            Assert.All(edits,edit=>Assert.Equal(8.5d,edit.PreparedNumber!.Change.Desired.Value));
+            var projected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(displayed,edits));
+            Assert.NotNull(AcceptedMoneyImage.Create(displayed,projected,[image.ProjectionChanges!],default));
+            Assert.Null(EstimateEditPreview.TryCreate(Document(Row(3,1,qty:Math.BitIncrement(6d))),edits));
+        }
+        Assert.Equal(fingerprint,prepared.Intent.RequestFingerprint);
+        Assert.Same(command.Intent,prepared.Intent);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(owner.Graph,undo.ExpectedGraph));
+        Assert.Null(undo.PreparedEstimateGroupPreview(owner,displayed,ids,field,"bad"));
     }
 
     [Fact]

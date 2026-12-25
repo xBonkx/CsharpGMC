@@ -22,7 +22,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal static bool SupportsExcelReplacement(SqlEstimateIdentityOriginal original, IReadOnlyList<long> ids)
     {
         if (ids.Count is < 1 or > PastedPositions.MaxRows || ids.Distinct().Count()!=ids.Count ||
-            original.Owner is not { Kind:"kp",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,Form:"" })
+            !SupportsExcelReplacementOwner(original))
             return false;
         return ReplacementFamily(original,ids) is not null;
     }
@@ -94,7 +94,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void RequireExcelReplacementSections(SqlConnection conn,SqlTransaction tx,CancellationToken ct)
     {
         if(excelReplacementSections is { } shown &&
-            !shown.SameScope(SqlSectionOrderOriginal.Read(conn,tx,original.Owner.ContractId,ct)))
+            !shown.SameScope(SqlSectionOrderOriginal.Read(conn,tx,original.Owner.ContractId,ct,
+                estimateCells:excelReplacementTerms is not null)))
             throw new SqlWriteDependencyException("Порядок разделов изменился. Замена не подтверждена.");
     }
 
@@ -148,6 +149,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 !SupportsExcelReplacement(original,ids))
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав выбранных строк сметы.");
             RequireExcelReplacementOrder(original,replacements,sections);
+            var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct);
             SqlWriteValue Native(long id,string field) => financial.Graph.Cells.TryGetValue(Target(id,field),out var value)
                 ?value:throw new SqlWriteDependencyException("Нет исходных финансовых значений выбранных строк.");
             var before=new Dictionary<long,Row>(); var after=new Dictionary<long,Row>();
@@ -170,7 +172,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             var family=children.Length==0?null:new ExcelReplacementFamily(Array.AsReadOnly(children),
                 ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false));
             var command=new SqlEstimateIdentityCommand(original,ExcelReplaceKind,ids,before,after,null,Guid.NewGuid(),session,
-                excelReplacementSections:sections,excelReplacementFamily:family);
+                excelReplacementSections:sections,excelReplacementFamily:family,excelReplacementTerms:terms);
             command.RequireExcelReplacementSections(conn,tx,ct);
             _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false);
             return SqlWriteExecutor.Prepare(command.Intent,command);
@@ -441,6 +443,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 throw new SqlWriteDependencyException("Привязка справочника изменилась. Замена отменена.");
         }
         RequireExcelReplacementSections(conn,tx,default);
+        RequireExcelReplacementTerms(conn,tx,default);
         RequireCurrent(conn,tx,before,catalogs.ToDictionary(p=>p.Key,p=>p.Value.Before),default);
         var originalLeaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true);
         RequireExcelReplacementFamily(conn,tx,default,pin:true);
@@ -492,6 +495,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             {GeneratedIdentity=EncodeProof(catalogs)};
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         RequireExcelReplacementSections(conn,tx,default);
+        RequireExcelReplacementTerms(conn,tx,default);
         RequireCurrent(conn,tx,after,catalogs.ToDictionary(p=>p.Key,p=>p.Value.After),default);
         RequireExcelReplacementFamily(conn,tx,default,pin:true);
         var proof=ReadProof(conn,tx,new(intent),default);

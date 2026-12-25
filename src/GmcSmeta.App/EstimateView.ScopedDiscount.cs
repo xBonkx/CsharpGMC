@@ -107,7 +107,8 @@ public partial class EstimateView
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
         Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
-        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null,SqlWriteReceipt? VerifiedNumberBeforeText=null,SqlWriteReceipt? VerifiedNoteBeforeText=null);
+        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null,SqlWriteReceipt? VerifiedNumberBeforeText=null,SqlWriteReceipt? VerifiedNoteBeforeText=null,
+        SqlSectionCreateCommand.Original? SectionDeleteOriginal=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -136,6 +137,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
+        var capturedSummaryWork=CaptureConfirmedSummaryWorkRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var systemReadbackKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand} &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var markupReadbackKinds = pendingReadback is { HistoryOwnerCurrent:true,
@@ -597,6 +599,20 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* unavailable exact system tree */ }
             }
+            // Permanent removal has its own owner/tree capability. A legal
+            // deletion witness never becomes a creation/copy/insert original.
+            SqlSectionCreateCommand.Original? sectionDeleteOriginal=
+                identityCells?.Owner==systemCreateOriginal?.Identity?systemCreateOriginal:null;
+            if(sectionDeleteOriginal is null && enabled.Contains(SqlSchema32NoteCommand.CommandKind) &&
+                !cursor.IsPartial && identityCells is { EstimateCells:true } sectionOwner &&
+                SqlEstimateIdentityCommand.SupportsSectionDeletion(sectionOwner.Owner))
+                try
+                {
+                    var original=SqlSectionCreateCommand.Read(conn,tx,_contractId,ct,sectionOwner.Owner,sectionDelete:true);
+                    if(SqlSectionCreateCommand.MatchesDisplayed(original,document) && original.Sections.Count>0)
+                        sectionDeleteOriginal=original;
+                }
+                catch(SqlWriteDependencyException) { /* unavailable exact ordinary deletion tree */ }
             // Excel append requires its own independent-draft/digest proof.
             // That operation is read on demand before selecting a workbook;
             // it must never delay opening or navigating an ordinary estimate.
@@ -765,9 +781,10 @@ public partial class EstimateView
                     invoiceOperation=receipt.OperationId;
             }
             Guid? supplierWorkCostReadback = null;
+            IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? supplierWorkNative=null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } supplierCost } confirmedSupplierCost &&
                 supplierCost.FixtureNonce == nonce && supplierCost.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
-                supplierCost.MatchesSummarySupplierWorkCostReadback(conn, tx, confirmedSupplierCost.Receipt, ct))
+                supplierCost.MatchesSummarySupplierWorkCostReadback(conn, tx, confirmedSupplierCost.Receipt, ct,out supplierWorkNative))
                 supplierWorkCostReadback = confirmedSupplierCost.Receipt.OperationId;
             Guid? materialMarkupReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { HasMaterialFactMarkupDependency: true } markup } confirmedMarkup &&
@@ -840,6 +857,19 @@ public partial class EstimateView
                     { /* existing complete native reader remains authoritative */ }
                     return null;
                 });
+            if(addressedCost is null && capturedSummaryWork is {} work && financialBasis is {} workTerminal &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=work.Parent.Cursor.Version && enabled.SetEquals(work.Kinds) &&
+                pendingReadback is {Command.Adapter:SqlPurchasePriceKeyCommand workWriter})
+            {
+                try
+                {
+                    var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,work.Parent.Cursor,token:ct);
+                    addressedCost=PrepareConfirmedSummaryWorkRead(conn,tx,nonce,work,workTerminal,document,page,enabled,
+                        workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers,ct);
+                }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
+                { /* authoritative complete Summary fallback */ }
+            }
             var reverseMixedProof=sameRowMixed.TextFirst && sameRowMixed.Number is {} reverseNumber && sameRowMixed.Text is {} reverseText &&
                 !checkpoint.HistoryLost && displayedIdentity is not null && cells?.Numbers.GetValueOrDefault((reverseNumber.Id,reverseNumber.Field)) is {} terminalNumber
                 ? new SqlEstimateIdentityCommand.MixedTextNumberReadback(reverseText.Command,reverseText.Completion.Result.ScopedResult!,sameRowMixed.Basis,
@@ -1051,7 +1081,7 @@ public partial class EstimateView
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
-                SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
+                SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem, SectionDeleteOriginal:sectionDeleteOriginal,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: financialBasis, HistoricalKpSale:historicalSale, VerifiedNumberBeforeText:numberBeforeText, VerifiedNoteBeforeText:verifiedNoteBeforeText,
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,

@@ -140,7 +140,14 @@ public partial class EstimateView
             return new(parent,read,tab,kinds,session,Current,Materials:new(old,options,CaptureMaterialsPreparationCounts(),
                 CaptureMaterialsSalePreviewReadback(),CaptureCostTabIdentityReadback(materials:true)),CrossTab:cross is not null);
         }
-        if(_visibleEstimateMode=="summary" && _summaryMode=="kp" && ScopedSummaryUnfiltered &&
+        return CaptureAddressedSummaryRead(parent,read,floor,session,Owner,cross:cross is not null);
+    }
+
+    private AddressedCostRead? CaptureAddressedSummaryRead(ScopedFinancialBasis parent,CellReadback read,SqlWriteFeedCursor floor,
+        Guid session,Func<bool> Owner,bool cross=false,bool work=false)
+    {
+        var mode=_summaryMode;
+        if(_visibleEstimateMode=="summary" && (work ? mode is ("kp" or "same" or "sup") : mode=="kp" && ScopedSummaryUnfiltered) &&
             !_summaryLoading && !_summaryBusy && !_summaryReadOnlyShape && !_summarySearchDirty &&
             !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
             _summaryRevision==_serverRevision && _costSummaryData is {} summary &&
@@ -148,15 +155,21 @@ public partial class EstimateView
             _scopedSummaryCursor is {} basis && _summaryFeedKinds is {} enabled && SummaryGrid is {} summaryGrid &&
             !HasGridEdit(summaryGrid))
         {
+            var client=_summaryClientHeader;
+            if(work && client is {} held && (held.Nonce!=_scopedReadNonce || !ReferenceEquals(held.Data,summary) ||
+                !ReferenceEquals(held.Cursor,basis) || !ReferenceEquals(held.Basis.Document,summary.DocumentTotals)))return null;
+            bool ClientCurrent()=>!work || (client is {} seed ? _summaryClientHeader is {} now && seed.Nonce==now.Nonce &&
+                ReferenceEquals(seed.Data,now.Data) && ReferenceEquals(seed.Cursor,now.Cursor) && ReferenceEquals(seed.Basis,now.Basis) :
+                _summaryClientHeader is null);
             var old=new OwnedSummarySnapshot(summary,_scopedSummaryNumbers,_scopedSummaryArticles,_scopedSummaryTransfer,false,_scopedSummarySuppliers,rules)
             {
                 Financial=financial, NumberedPlan=_scopedSummaryNumberedPlan, Plans=_scopedSummaryPlans,
-                OrdinarySales=_summaryOrdinarySales
+                OrdinarySales=_summaryOrdinarySales,ClientBasis=work?client?.Basis:null
             };
             var options=CaptureSummaryProjectionOptions();var cache=CaptureSummaryPreparationCache();
             var visit=_summaryFeedVisit; var load=_summaryLoadVersion; var filter=_summaryTransportFilterVersion;
             var revision=_summaryRevision; var items=summaryGrid.ItemsSource; var seen=_summaryFeedObserved;
-            bool Current()=>Owner() && _visibleEstimateMode=="summary" && _summaryMode=="kp" &&
+            bool Current()=>Owner() && _visibleEstimateMode=="summary" && _summaryMode==mode && ClientCurrent() &&
                 _summaryFeedVisit==visit && _summaryLoadVersion==load && _summaryTransportFilterVersion==filter &&
                 _summaryRevision==revision && SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(),options) &&
                 !_summarySearchDirty && !_summaryLoading && !_summaryBusy && !_summaryReadOnlyShape &&
@@ -171,7 +184,7 @@ public partial class EstimateView
                 ReferenceEquals(old.NumberedPlan,_scopedSummaryNumberedPlan) && ReferenceEquals(old.Plans,_scopedSummaryPlans) &&
                 Equals(old.OrdinarySales,_summaryOrdinarySales);
             return new(parent,read,financial,enabled,session,Current,Summary:new(old,options,cache,
-                CaptureCostTabIdentityReadback(materials:false)),CrossTab:cross is not null);
+                CaptureCostTabIdentityReadback(materials:false)),CrossTab:cross);
         }
         return null;
     }
@@ -187,7 +200,7 @@ public partial class EstimateView
         var owner=oldTab.Original.Identity;
         var original=plan.Original;
         var link=original.SummaryLink;
-        if(owner is not {Kind:"kp",Schema32Fixture:true,CompanyId:>0,Locked:false,StageOf:null,
+        if(owner is not {Kind:"kp",Schema32Fixture:true,CompanyId:null or >0,Locked:false,StageOf:null,
                 BaseContractId:null,AgreementId:null,AnnexNumber:"",ParentKind:null,ParentBaseId:null,BaseNumber:null} ||
             oldTab.Original.EstimateCells || oldTab.Original.SummaryLink is not null ||
             oldTab.Original.Graph.HasOtherContract || oldTab.Original.Graph.OwnerId!=owner.ContractId ||
@@ -699,7 +712,8 @@ public partial class EstimateView
                 identityReadback:readback.Source.Summary!.IdentityReadback);
             if(current() && ReferenceEquals(summary.Data,_costSummaryData) &&
                 ReferenceEquals(readback.Parent.Cursor,_scopedSummaryCursor) && _summaryRevision==loaded.Revision)
-            {StartupTrace.Mark(readback.Source.Readback.FinancialRootOriginal is not null?
+            {StartupTrace.Mark(readback.Source.Readback.Writes is [(SqlPurchasePriceKeyCommand work,var _)] && IsSummaryWorkReadback(work)?
+                "summary_scoped_own_work_sparse":readback.Source.Readback.FinancialRootOriginal is not null?
                 readback.Source.Readback.Writes.Any(w=>w.Receipt.Changes.Any(c=>c.Target.Field is "qty" or "price"))?
                     "summary_scoped_financial_root_mixed_sparse":"summary_scoped_financial_plan_sparse":
                 "summary_scoped_addressed_purchase_sparse");return true;}

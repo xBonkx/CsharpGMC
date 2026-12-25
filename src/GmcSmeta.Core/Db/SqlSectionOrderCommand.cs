@@ -198,11 +198,14 @@ internal sealed class SqlSectionOrderOriginal
               OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
         """;
 
-    internal static readonly string OwnedIdentitySql = "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom + """
+    private const string UnsignedStructureOwner = """
           AND c.locked=0 AND (c.stage_of IS NULL OR c.stage_sum IS NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.acts a
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
-        """ + "\n" + OwnedStructureGraphSql;
+        """;
+
+    internal static readonly string OwnedIdentitySql = "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom +
+        UnsignedStructureOwner + "\n" + OwnedStructureGraphSql;
 
     // Read-only witness for a retained signed ordinary DS. No writer
     // consumes this identity, and local signed acts remain allowed. The
@@ -252,20 +255,31 @@ internal sealed class SqlSectionOrderOriginal
     // with signed KS. Their next print intentionally uses the live sections,
     // exactly as legacy (owner decision 18.12.2026). Other structural writers
     // retain OwnedIdentitySql and its signed-act/financial-stage restrictions.
-    internal static readonly string RenameOrderIdentitySql = "SELECT " + OwnedIdentityColumns + " " +
+    private const string StructuralLegalIdentityFrom =
         OwnedIdentityHead + " AND (" + OwnedDocumentShape + " OR " +
         "(r.kind IN(N'main',N'dop') AND r.agreement_id IS NULL AND r.base_contract_id IS NULL))\n" +
-        OwnedIdentityTail + " AND c.locked=0\n" +
+        OwnedIdentityTail;
+    internal static readonly string RenameOrderIdentitySql = "SELECT " + OwnedIdentityColumns + " " +
+        StructuralLegalIdentityFrom + " AND c.locked=0\n" +
         IndependentExtraDeleteBeforeAct + IndependentExtraDeleteStructureGraph;
 
     // Estimate cells use the same legal/group provenance as rename/order, including
     // independent historical MAIN/DOP documents and numbered MAIN applications.
     // Financial effects are protected separately by the complete native graph.
-    internal static readonly string EstimateCellIdentitySql = RenameOrderIdentitySql.Replace(
+    private static string WithNumberedMainIdentity(string sql) => sql.Replace(
         OwnedDocumentShape, OwnedDocumentShape.Replace(MainWithEmptyAnnex,
             MainWithEmptyAnnex + " OR (r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL" +
             " AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)", StringComparison.Ordinal), StringComparison.Ordinal)
         .Replace("DATALENGTH(b.annex_number)=0", "DATALENGTH(b.annex_number) BETWEEN 0 AND 400", StringComparison.Ordinal);
+    internal static readonly string EstimateCellIdentitySql = WithNumberedMainIdentity(RenameOrderIdentitySql);
+
+    // Permanent ordinary section deletion admits the same exact legal/group
+    // identity as displayed estimate cells, NOT the live-label permission to
+    // edit signed/foreign act graphs. Physical stages have their own route.
+    internal static readonly string SectionDeletionIdentitySql = WithNumberedMainIdentity(
+        "SELECT " + OwnedIdentityColumns + " " + StructuralLegalIdentityFrom + UnsignedStructureOwner +
+        "\n AND c.stage_of IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id AND a.signed IS NULL)\n" +
+        OwnedStructureGraphSql);
 
     // A physical stage can belong to a numbered MAIN. Only the plan-clear
     // reader also captures the exact parent and base numbers for its CAS.
@@ -395,11 +409,11 @@ internal sealed class SqlSectionOrderOriginal
     }
 
     internal static SqlSectionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,
-        CancellationToken token=default, bool readCollateral=false)
+        CancellationToken token=default, bool readCollateral=false,bool estimateCells=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         var collateralColumns = readCollateral ? ",sy.smr_amount,sy.heading,sy.source_num,sy.name" : "";
-        using var cmd=new SqlCommand(RenameOrderIdentitySql + "\n" + $$"""
+        using var cmd=new SqlCommand((estimateCells?EstimateCellIdentitySql:RenameOrderIdentitySql) + "\n" + $$"""
             SELECT TOP(@limit) sy.id,sy.parent_id,sy.[order],sy.stage_sys_src{{collateralColumns}} FROM dbo.systems sy
             WHERE sy.contract_id=@id
             ORDER BY sy.id;

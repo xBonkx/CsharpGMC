@@ -85,16 +85,19 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contract,
-        CancellationToken token, SqlSectionIdentity? snapshotIdentity = null, bool systemCopy = false)
+        CancellationToken token, SqlSectionIdentity? snapshotIdentity = null, bool systemCopy = false,bool sectionDelete = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contract, token);
+        if(systemCopy && sectionDelete) throw new ArgumentException("Expected one native section operation.");
         var writing = snapshotIdentity is null;
+        var readIdentity=writing || sectionDelete;
         if (!writing && (tx.IsolationLevel != IsolationLevel.Snapshot || snapshotIdentity!.ContractId != contract))
             throw new InvalidOperationException("The exact displayed snapshot identity is required.");
         var locks = writing ? "WITH (UPDLOCK,HOLDLOCK)" : "";
         var linkedLocks = writing ? "WITH (HOLDLOCK)" : "";
-        using var cmd = new SqlCommand((writing ? SqlWriteGeneratedIds.RequireFixtureColumnSql +
-            SqlSectionOrderOriginal.OwnedIdentitySql : "") + $"""
+        using var cmd = new SqlCommand((writing ? SqlWriteGeneratedIds.RequireFixtureColumnSql : "") +
+            (readIdentity ? sectionDelete ? SqlSectionOrderOriginal.SectionDeletionIdentitySql :
+                SqlSectionOrderOriginal.OwnedIdentitySql : "") + $"""
             SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts c {locks}
             WHERE c.id=@id AND NOT EXISTS(SELECT 1 FROM dbo.contracts d {linkedLocks}
                  WHERE {(systemCopy ? "" : "d.stage_of=@id OR ")}d.base_contract_id=@id);
@@ -105,9 +108,13 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@limit", SqlDbType.Int).Value = SqlSectionOrderOriginal.MaxSections + 1;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-        var owner = snapshotIdentity ?? SqlSectionIdentity.ReadOwned(r, contract, token);
-        if (!Supports(owner) || (writing && !r.NextResult()) || !r.Read())
-            throw new SqlWriteDependencyException("Создание системы не допущено для связанного документа.");
+        var owner = readIdentity ? SqlSectionIdentity.ReadOwned(r,contract,token) : snapshotIdentity!;
+        if ((snapshotIdentity is not null && owner!=snapshotIdentity) ||
+            !(sectionDelete ? SqlEstimateIdentityCommand.SupportsSectionDeletion(owner) : Supports(owner)) ||
+            (readIdentity && !r.NextResult()) || !r.Read())
+            throw new SqlWriteDependencyException(sectionDelete ?
+                "Удаление раздела не допущено для связанного или защищённого документа." :
+                "Создание системы не допущено для связанного документа.");
         var title = SqlServerDatabase.SectionAuditTitleBasis.Read(r);
         if (r.Read() || !r.NextResult()) throw new InvalidDataException("Ambiguous system creation owner.");
         var rows = new List<Entry>();

@@ -567,6 +567,72 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
                 materialsPlan is null && !summaryMainSaleClear && companySaleRows is null && o.Identity.CompanyId is >0 };
     }
 
+    // Already prepared graph effects, not a second writer or new admission.
+    // Validate the source's physical member against this captured graph. This
+    // is also used for the rate-only frame where linked dependent sums are refused.
+    internal static bool MatchesEstimateGroupPosition(SqlFinancialGraphOriginal basis,EstimateDocument source,EstimateRow row,SqlWriteChange change)
+    {
+        var cells=basis.Graph.Cells;
+        bool Is(string field,object? value)=>cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,field),out var actual) && actual.MatchesNative(value);
+        bool Text(string field,string shown)=>cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,field),out var actual) &&
+            actual.Value is (null or string) && (actual.Value as string??"")==shown;
+        if(source.ContractId!=basis.Identity.ContractId || basis.Graph.OwnerId!=source.ContractId || row.Id<=0 || row.IsSystem ||
+            change.Target.Entity!=SqlWriteEntity.Position || change.Target.Id!=row.Id || !Is("system_id",(long)row.SystemId) ||
+            !cells.TryGetValue(new(SqlWriteEntity.System,row.SystemId,"contract_id"),out var owner) || !owner.MatchesNative(basis.Identity.ContractId) ||
+            !Text("name",row.Name) || !Text("unit",row.Unit) || !Is("parent_id",row.ParentPositionId is int parent ? (long?)parent : null) ||
+            !cells.TryGetValue(change.Target,out var before) || !before.Equals(change.Expected) ||
+            !row.MatchesNativeNumber(change.Target.Field,change.Expected))return false;
+        decimal? shown=change.Target.Field switch {"qty"=>row.Qty,"price"=>row.Price,"work_price"=>row.WorkPrice,"purchase_price"=>row.PurchasePrice,_=>null};
+        if(change.Expected.Value is null)return shown==(change.Target.Field is "qty" or "price" ? 0m : null);
+        return change.Expected.Value is double old && double.IsFinite(old) && Math.Abs(old)<=(double)NumberText.MaxNumber && shown==Money.FromDouble(old);
+    }
+
+    internal sealed record EstimateGroupPreview(EstimateGroups.PreparedRateFrame Rates,EstimateEditPreview.Edit[]? Edits,SqlWriteChange[]? ProjectionChanges);
+
+    internal EstimateGroupPreview? PreparedEstimateGroupPreview(SqlFinancialGraphOriginal basis,EstimateDocument source,
+        IReadOnlyList<long> members,string field,string input)
+    {
+        if(inverse || !ReferenceEquals(basis,original) || members.Count<2 || field is not ("price" or "purchase_price" or "work_price") ||
+            EstimateGroups.PreparedRates(members,field,Intent.Changes,financialGraph:true) is not {} rates)return null;
+        var wanted=members.ToHashSet();
+        var changes=Intent.Changes.ToDictionary(c=>c.Target);
+        var edits=new List<EstimateEditPreview.Edit>(wanted.Count);
+        var formulaWitnesses=new Dictionary<SqlWriteTarget,SqlWriteChange>();
+        var membersSeen=new HashSet<long>();
+        bool complete=true;
+        foreach(var row in source.PositionsInOrder)
+        {
+            if(!wanted.Contains(row.Id))continue;
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field);
+            var mapTarget=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"formulas");
+            if(!membersSeen.Add(row.Id) || !changes.TryGetValue(target,out var scalar) || !MatchesEstimateGroupPosition(basis,source,row,scalar) ||
+                !expected.Cells.TryGetValue(target,out var after) || !after.Equals(scalar.Desired))return null;
+            // Both byte-exact physical maps belong to this actual command. Only
+            // the selected logical key may differ; harmless JSON normalization
+            // is not a second monetary effect. Do not lose other graph effects.
+            if(!changes.TryGetValue(mapTarget,out var map) || !basis.Graph.Cells.TryGetValue(mapTarget,out var oldMap) ||
+                !expected.Cells.TryGetValue(mapTarget,out var newMap) || !map.Expected.Equals(oldMap) || !map.Desired.Equals(newMap))return null;
+            try
+            {
+                var oldFormula=SqlFormulaKeyEvidence.Read(oldMap,field);var newFormula=SqlFormulaKeyEvidence.Read(newMap,field);
+                if(!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas),field).Equals(oldFormula))return null;
+                var patched=SqlFormulaKeyEvidence.Patch(oldMap,field,oldFormula,newFormula);
+                if(!patched.Equals(newMap) && (newMap.Value is not string json || !SqlServerDatabase.JsonEquivalent(patched.Value as string,json)))
+                {complete=false;continue;}
+                var formula=new SqlWriteChange(new(SqlWriteEntity.Position,row.Id,"formula_"+field),oldFormula,newFormula);
+                formulaWitnesses.Add(mapTarget,formula);
+                edits.Add(new(row.Id,field,input){PreparedNumber=new(null,scalar,formula){Graph=basis}});
+            }
+            catch(Exception ex) when(ex is InvalidDataException or InvalidOperationException or ArgumentException) { complete=false; }
+        }
+        if(!membersSeen.SetEquals(wanted))return null;
+        if(Intent.Changes.Any(change=>!change.Expected.Equals(change.Desired) &&
+            (change.Target.Entity!=SqlWriteEntity.Position || !wanted.Contains(change.Target.Id) ||
+             change.Target.Field!=field && change.Target.Field!="formulas")))complete=false;
+        if(!complete || edits.Count!=wanted.Count)return new(rates,null,null);
+        return new(rates,edits.ToArray(),Intent.Changes.Select(change=>formulaWitnesses.GetValueOrDefault(change.Target)??change).ToArray());
+    }
+
     // The existing scalar/group preparation is field-specific, not
     // transaction-specific. A reviewed mixed workbook can combine its
     // complete batches in one graph and journal without a second writer.

@@ -44,8 +44,8 @@ public partial class MainWindow
         if (_kpCopyBusy) return "Дождитесь завершения операции с копией КП.";
         if (_kpCopyPending is not null) return "Сначала нажмите F5 для сверки предыдущей операции с копией КП.";
         if (CurrentMode != NavigationMode.Kp) return "Откройте это КП в разделе КП.";
-        if (!OrdinaryCopyKp(doc) && !SqlKpCopyCommand.IsRemainderSource(doc))
-            return "Для копирования выберите самостоятельное КП или расчётный остаток этапов.";
+        if (!OrdinaryCopyKp(doc) && !SqlKpCopyCommand.IsRemainderSource(doc) && !SqlKpCopyCommand.IsRegularStageSource(doc))
+            return "Для копирования выберите самостоятельное КП, неподписанный этап или расчётный остаток.";
         if (KpCopyCapabilityIssue(doc) is { } issue) return issue;
         if (!DocumentLocallyCurrent(doc) || !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
             return "КП или его объект изменились. Обновите список (F5).";
@@ -58,7 +58,7 @@ public partial class MainWindow
         !_startupClosed && !_objectCardTransitionPending && !HasKpCopyToSettle &&
         CurrentMode == NavigationMode.Kp && _openDocumentId != doc.Id &&
         _sqlConnectionString is not null && ScopedShellNonce is not null &&
-        ScopedShellCursor is { IsPartial: false } && (OrdinaryCopyKp(doc) || SqlKpCopyCommand.IsRemainderSource(doc)) &&
+        ScopedShellCursor is { IsPartial: false } && (OrdinaryCopyKp(doc) || SqlKpCopyCommand.IsRemainderSource(doc) || SqlKpCopyCommand.IsRegularStageSource(doc)) &&
         PageHost.Content is not EstimateView { CanTransferDocument: false } &&
         DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
         _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
@@ -187,7 +187,7 @@ public partial class MainWindow
                 !_kpArchiveBusy && _kpArchivePending is null && !_objectArchiveBusy && _objectArchivePending is null;
             if (!OriginalCurrent()) throw new SqlWriteDependencyException("Сначала завершите текущую команду или обновите список.");
             var basis = await SqlKpCopyCommand.CaptureAsync(connection, nonce, doc.ObjectId, doc.Id, floor,
-                expectedFullId: doc.StageOf);
+                expectedFullId: doc.StageOf, regularStage: SqlKpCopyCommand.IsRegularStageSource(doc));
             if (!OriginalCurrent() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
                 basis.ObjectId != doc.ObjectId || basis.SourceId != doc.Id || basis.Name != folder.Name ||
                 !Equals(DocumentMetadata(doc), DocumentMetadata(basis.SourceDocument)))
@@ -196,7 +196,7 @@ public partial class MainWindow
             var dialog = new ContractDialog(basis.Name, [(doc.Id, basis.SourceDocument.Title, "kp")],
                 basis.Companies, [new ObjectTag("", "Как в исходном КП")], kind: "kp", copyFromId: doc.Id,
                 defaultCompany: basis.SourceCompanyId ?? 0L, allowCopy: true, allowExcelImport: false) { Owner = this };
-            dialog.Title = dialog.CaptionText.Text = doc.StageRest ? "Создать КП из остатка" : "Создать копию КП (вариант)";
+            dialog.Title = dialog.CaptionText.Text = doc.StageRest ? "Создать КП из остатка" : doc.IsStage ? "Создать самостоятельное КП из этапа" : "Создать копию КП (вариант)";
             dialog.KindCombo.IsEnabled = dialog.EmptyRadio.IsEnabled =
                 dialog.CopyRadio.IsEnabled = dialog.SourceCombo.IsEnabled = false;
             dialog.TagCombo.IsEnabled = false;

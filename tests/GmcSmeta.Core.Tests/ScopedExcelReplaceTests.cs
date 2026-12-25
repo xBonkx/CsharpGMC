@@ -75,6 +75,42 @@ public sealed class ScopedExcelReplaceTests
         Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(locked,[11]));
     }
 
+    [Theory]
+    [InlineData("main","",true,false)]
+    [InlineData("main","",true,true)]
+    [InlineData("dop","",true,false)]
+    [InlineData("main","",false,false)]
+    [InlineData("dop","",false,false)]
+    [InlineData("kp","kp",false,false)]
+    [InlineData("kp","r4",false,false)]
+    public void ExtendedReplacementOwnerRequiresExactEstimateCellAndIndependentFinancialGraph(string kind,string form,bool legal,bool numbered)
+    {
+        var owner=new SqlSectionIdentity(41,8,Guid.NewGuid(),form,kind,legal?9L:null,legal?4L:null,
+            legal && kind=="dop"?40L:null,numbered?"1":"",legal?"0000000000000001":null,
+            legal?"Договор":null,legal&&kind=="dop"?"Основание":null,false,true);
+        var original=new SqlEstimateIdentityOriginal(Guid.NewGuid().ToString("N"),owner,[Row(10),Row(11,17,10)]){EstimateCells=true};
+        Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[11]));
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>
+        { [new(SqlWriteEntity.Contract,41,"kind")]=SqlWriteValue.From(kind) };
+        var financial=new SqlFinancialGraphOriginal(original.Nonce,owner,new(41,cells)){EstimateCells=true};
+        Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(original,financial));
+        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(original,financial with{Identity=owner with{CompanyId=99}}));
+        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(original,financial with{EstimateCells=false}));
+        foreach(var entity in new[]{SqlWriteEntity.Act,SqlWriteEntity.ActLine,SqlWriteEntity.Contract})
+        {
+            var changed=cells.ToDictionary(p=>p.Key,p=>p.Value);
+            changed[new(entity,77,"name")]=SqlWriteValue.From("Не входит в независимую замену");
+            Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(original,financial with{Graph=new(41,changed)}));
+        }
+        foreach(var wrong in new[]{owner with{Locked=true},owner with{StageOf=40,ParentKind="kp"},owner with{Kind="unknown"}})
+        {
+            var ineligible=new SqlEstimateIdentityOriginal(original.Nonce,wrong,original.Rows.Values){EstimateCells=true};
+            Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(ineligible,[10]));
+        }
+        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(new(original.Nonce,owner,original.Rows.Values),[10]));
+    }
+
     [Fact]
     public void CrossSectionReplacementRequiresExactScreenOrderWithSubsectionsGroupedUnderTheirParent()
     {
@@ -121,6 +157,38 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("ReadProof(conn,tx,history",sql);
         Assert.Contains("ReadExcelReplacementLeafEvidence",sql);
     }
+    [Fact]
+    public void ExtendedReplacementReusesNativeTermsAndLegalPeerProofForBothAtomicOperations()
+    {
+        var owner=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.Owner.cs");
+        Assert.Contains("financial.Graph.HasOtherContract",owner);
+        Assert.Contains("SqlWriteEntity.Act or SqlWriteEntity.ActLine",owner);
+        Assert.Contains("current.Version!=shown.Version",owner);
+        Assert.Contains("dbo.acts a{hold} WHERE a.contract_id=@owner",owner);
+        Assert.Contains("dbo.act_lines al{hold} ON al.position_id=p.id",owner);
+        Assert.Contains("SqlLinkedFinancialGraph.SystemLiteralTermsSql",owner);
+        Assert.Contains("DecodeLiteralTermsCurrent(reader,graph,token,includeSystems:true,allowOtherModes:true)",owner);
+        Assert.Contains("ReadArticleFinancialWitness(conn,tx,owner.ContractId,owner,[],token,preserveDirectTransportPeers:true)",owner);
+        Assert.Contains("new(SqlWriteEntity.Agreement,agreement,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive",owner);
+        var same=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
+        var journal=same.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        Assert.True(same.IndexOf("RequireExcelReplacementTerms(conn,tx,default)",StringComparison.Ordinal)<journal);
+        Assert.True(same.LastIndexOf("RequireExcelReplacementTerms(conn,tx,default)",StringComparison.Ordinal)>journal);
+        Assert.Contains("estimateCells:excelReplacementTerms is not null",same);
+        var resize=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Resize.cs");
+        Assert.Contains("CaptureExcelReplacementTerms(conn,tx,owner,financial,roots,shown,checkpoint.Cursor,ct)",resize);
+        Assert.Contains("RequireExcelReplacementTerms(conn,tx,default);",resize);
+        Assert.Contains("RequireExcelReplacementTerms(conn,tx,ct);",resize);
+        Assert.Contains("new(Intent),excelReplacementSections,excelReplacementTerms",resize);
+        var undo=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs");
+        Assert.Contains("excelReplacementTerms:excelReplacementTerms",undo);
+        var order=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlSectionOrderCommand.cs");
+        Assert.Contains("estimateCells?EstimateCellIdentitySql:RenameOrderIdentitySql",order);
+        var ui=AppResourceSource.ReadSource("EstimateView.ExcelReplace.cs");
+        Assert.Contains("SupportsExcelReplacementFinancial(original,financial.Original)",ui);
+        Assert.Contains("owner,sections,financial.Original",ui);
+    }
+
     [Fact]
     public void SameCountFamilyEvidencePinsOwnershipAndAllLedgerEdgesThroughReadbackAndUndo()
     {

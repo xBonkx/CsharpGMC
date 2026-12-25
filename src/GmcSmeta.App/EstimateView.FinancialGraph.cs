@@ -152,7 +152,7 @@ public partial class EstimateView
         var recovery = _cellRecovery.Begin(ids, field, input, source.Name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
-        var groupWork = ordinaryGroup || row.IsGroup && field == "work_price";
+        var groupWork = row.IsGroup; // All existing groups use the same admitted group display; writer/receipt unchanged.
         var groupIdentity = ordinaryGroup && (field == "purchase_price" || field is ("price" or "work_price") && PreparedGroupMoneyReady) && OrdinaryEstimateMoneyOwner &&
             _temporaryGroupMode == EstimateGroups.Same && ids.Count is >= 2 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             (field == "work_price" ? document?.SmrMode == "pos" : ids.Count > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) && input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
@@ -200,13 +200,18 @@ public partial class EstimateView
                 SqlWritePreparedCommand StandaloneGroup(SqlWritePreparedCommand command)
                 {
                     if (!groupWork || !displayedMembers.SequenceEqual(ids)) return command;
-                    groupRates = EstimateGroups.PreparedRates(ids, field, command.Intent.Changes, financialGraph: command.Adapter is SqlFinancialGraphCommand);
+                    var graph = command.Adapter is SqlFinancialGraphCommand financial && basis is not null && document is not null
+                        ? financial.PreparedEstimateGroupPreview(basis.Original,document,ids,field,input) : null;
+                    groupRates = command.Adapter is SqlFinancialGraphCommand ? graph?.Rates :
+                        EstimateGroups.PreparedRates(ids, field, command.Intent.Changes);
                     if (groupRates is null || !canProjectGroupMoney || document is null || field is not ("price" or "work_price")) return command;
-                    var edits = (command.Adapter as SqlPurchasePriceKeyCommand)?.PreparedEstimatePreviewEdits(field,input) ??
-                        groupRates.Rates.Select(rate => new EstimateEditPreview.Edit(checked((int)rate.Key), field,
-                            (rate.Value ?? 0m).ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
-                    if (edits is not null && EstimateEditPreview.TryCreate(document, edits) is { } image &&
-                        AcceptedMoneyImage.Create(document, image, [command.Intent.Changes], CancellationToken.None) is { } verified)
+                    var edits = command.Adapter is SqlFinancialGraphCommand ? graph?.Edits :
+                        (command.Adapter as SqlPurchasePriceKeyCommand)?.PreparedEstimatePreviewEdits(field,input) ??
+                            groupRates.Rates.Select(rate => new EstimateEditPreview.Edit(checked((int)rate.Key), field,
+                                (rate.Value ?? 0m).ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+                    IReadOnlyList<SqlWriteChange>? projectionChanges=command.Adapter is SqlFinancialGraphCommand ? graph?.ProjectionChanges : command.Intent.Changes;
+                    if (edits is not null && projectionChanges is not null && EstimateEditPreview.TryCreate(document, edits) is { } image &&
+                        AcceptedMoneyImage.Create(document, image, [projectionChanges], CancellationToken.None) is { } verified)
                         groupMoney = verified;
                     return command;
                 }
@@ -246,7 +251,19 @@ public partial class EstimateView
             if (groupWork)
                 await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney);
             else
-                await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview);
+            {
+                var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field);
+                var native=prepared.Intent.Changes.SingleOrDefault(change=>change.Target==target);
+                await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent,
+                    outcome=>NotifyPendingCellOutcome(pricePreview,outcome),displayAccepted:()=>
+                    {
+                        if(native is null || !OwnerCurrent() || !ReferenceEquals(row.Source,source))return;
+                        NotifyPendingCellOutcome(pricePreview,PendingCellOutcome.Rejected);
+                        pricePreview=null;
+                        if(OwnerCurrent() && ReferenceEquals(row.Source,source) && source.MatchesNativeNumber(field,native.Expected))
+                            pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:native);
+                    });
+            }
         }
         catch (Exception ex)
         {

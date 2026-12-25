@@ -31,8 +31,9 @@ public partial class EstimateView
                 row.Source.SystemId == selection[0].Source.SystemId));
     }
 
-    private bool ScopedStructureContextReady(EstimateDocument snapshot, bool allowInlineOrder = false) =>
-        _scopedStructureIdentity is { } original && original.ContractId == _contractId &&
+    private bool ScopedStructureContextReady(EstimateDocument snapshot, bool allowInlineOrder = false,
+        SqlSectionIdentity? operationIdentity=null) =>
+        (operationIdentity??_scopedStructureIdentity) is { } original && original.ContractId == _contractId &&
         original.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
         !snapshot.Locked && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
         _visibleEstimateMode == "estimate" && !HasActiveEstimateEdit() &&

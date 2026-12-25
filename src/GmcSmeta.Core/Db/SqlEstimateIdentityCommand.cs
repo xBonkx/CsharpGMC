@@ -46,7 +46,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         bool costTabRootText = false, ScopedExcelQuantityBatchEvidence? excelQuantity = null,
         SqlSectionOrderOriginal? excelReplacementSections = null, ExcelReplacementFamily? excelReplacementFamily = null,
         LinkedQuantitySeries? linkedQuantity = null, (string Name, string Unit)? summaryGroupKey = null,
-        bool summaryGroupText = false)
+        bool summaryGroupText = false,ExcelReplacementTerms? excelReplacementTerms=null)
     {
         this.linkedQuantity=linkedQuantity;
         this.original = original; this.field = field; this.selected = selected;
@@ -55,6 +55,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         this.excelQuantity = excelQuantity;
         this.excelReplacementSections = excelReplacementSections;
         this.excelReplacementFamily = excelReplacementFamily;
+        this.excelReplacementTerms = excelReplacementTerms;
         IsCostTabRootText = costTabRootText;
         selectedIds = selected.ToHashSet();
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
@@ -93,6 +94,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.System,entry.Id,"parent_id"),SqlWriteValue.From(entry.ParentId)),
                 new(new(SqlWriteEntity.System,entry.Id,"stage_sys_src"),SqlWriteValue.From(entry.StageSource))
             }));
+        if(excelReplacementTerms is { } replacementTerms)
+            dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,original.Owner.ContractId,"excel_replace_terms"),
+                SqlWriteValue.From(replacementTerms.Digest)));
         if (excelReplacementFamily is { } family)
             dependencies = dependencies.Append(new(Target(selected[0], "excel_replace_family"), SqlWriteValue.From(family.Digest)));
         if (linkedQuantity is not null)
@@ -303,7 +307,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // gesture. Undo owns those exact position IDs/native cells, not a
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
-            excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText);
+            excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText,
+            excelReplacementTerms:excelReplacementTerms);
     }
 
     private void Require(SqlWriteIntent intent)
@@ -317,7 +322,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         if (IsPermanentSectionDelete) return SectionDeleteScope();
         if (resize is not null) return new(original.Owner.IdentityScopes(exclusiveContract:true)
             .Concat(resize.Systems.Select(id=>new SqlWriteScopeRequest(
-                new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive))),false,financialSelection:true);
+                new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive)))
+            .Concat(ExcelReplacementLegalScopes()),false,financialSelection:true);
         var fields = before.Values.SelectMany(row => EvidenceFields(row.Id).Select(f =>
             SqlPlainPositionRead.FieldScope(Target(row.Id, f),
                 OwnedFields(row.Id).Contains(f) || IsExcelReplacement && f=="catalog_item_id" && GeneratedExcelCatalog(row.Id) || selectedIds.Contains(row.Id) && field is ("name" or "unit") && f == "catalog_item_id"
@@ -328,7 +334,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             SqlPlainPositionRead.FieldScope(Target(id, "formulas"), SqlWriteLockMode.Exclusive)) : [];
         return new(original.Owner.IdentityScopes(exclusiveContract: excelQuantity is not null || IsExcelReplacement).Concat(fields)
             .Concat(linkedQuantity?.Scopes(selected[0]) ?? [])
-            .Concat(IsExcelReplacement ? ExcelReplacementCatalogScopes() : []).Concat(membership).Concat(formulaLocks).Concat(
+            .Concat(IsExcelReplacement ? ExcelReplacementCatalogScopes() : []).Concat(ExcelReplacementLegalScopes()).Concat(membership).Concat(formulaLocks).Concat(
             before.Keys.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
                 .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, id, role),
                     selectedIds.Contains(id) && field is ("name" or "unit") && role is (SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership)

@@ -2130,6 +2130,7 @@ public partial class EstimateView : UserControl
                     _scopedPositionInsertOriginals = loaded.PositionInsertOriginals;
                     _scopedFirstSectionOriginal = loaded.FirstSectionOriginal;
                     _scopedSystemCreateOriginal = loaded.SystemCreateOriginal;
+                    _scopedSectionDeleteOriginal = loaded.SectionDeleteOriginal;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
                     // A private Summary identity can include a numbered stage parent outside

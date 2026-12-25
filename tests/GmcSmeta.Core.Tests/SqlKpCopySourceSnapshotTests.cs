@@ -22,7 +22,10 @@ public sealed class SqlKpCopySourceSnapshotTests
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0", file);
         Assert.Contains("c.base_contract_id IS NULL AND c.agreement_id IS NULL", file);
         Assert.Contains("FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id", file);
-        Assert.DoesNotContain("c.locked=0", file); // locked source may be copied; destination is unsigned
+        // Ordinary locked source and verified locked remainder retain their old read-only copy branches.
+        Assert.Contains("(@parent IS NULL AND c.stage_of IS NULL AND c.stage_rest=0 AND (c.stage_no IS NULL OR c.stage_no=0))",file);
+        Assert.Contains("(@regularStage=0 AND c.stage_rest=1 AND c.locked=1)",file);
+        Assert.Contains("(@regularStage=1 AND c.stage_rest=0 AND c.locked=0)",file);
 
         Assert.Contains("c.stage_no IS NULL OR c.stage_no=0", file);
         Assert.Contains("c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0", file);
@@ -73,6 +76,55 @@ public sealed class SqlKpCopySourceSnapshotTests
         Assert.Throws<SqlWriteDependencyException>(() => Read(data));
         data.Tables[0].Rows.Clear();
         Assert.Throws<SqlWriteDependencyException>(() => Read(data));
+    }
+
+    [Fact]
+    public void RegularStageOwnerAndParentAreExactAndItsNativeStageNumberIsInTheSnapshot()
+    {
+        var epoch=Guid.NewGuid();
+        var parent=new SqlSectionIdentity(11,77,epoch,"","kp",6,null,null,"",null,"",null,false,true);
+        var stage=parent with {ContractId=42,StageOf=11,ParentKind="kp"};
+        SqlKpCopySourceSnapshot.RequireRegularStageOwner(stage,parent,77,42,11);
+        foreach(var changed in new[]{stage with {Locked=true},stage with {ObjectId=88},stage with {StageOf=90},
+            stage with {CompanyId=null},stage with {AgreementId=9},stage with {ParentKind="main"},
+            stage with {ProtocolEpoch=Guid.NewGuid()}})
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopySourceSnapshot.RequireRegularStageOwner(changed,parent,77,42,11));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopySourceSnapshot.RequireRegularStageOwner(stage,parent with {Locked=true},77,42,11));
+        using var data=Projection();
+        var old=Read(data);
+        var header=data.Tables[0];
+        header.Columns.Add("stage_no",typeof(int)); header.Columns.Add("stage_rest",typeof(bool)); header.Columns.Add("stage_sum",typeof(double));
+        header.Rows[0][22]=2; header.Rows[0][23]=false; header.Rows[0][24]=DBNull.Value;
+        string StageDigest() {using var reader=data.CreateDataReader();return SqlKpCopySourceSnapshot.ReadDigest(reader,42,regularStage:true);}
+        var current=StageDigest();
+        Assert.NotEqual(old,current);
+        header.Rows[0][22]=3; Assert.NotEqual(current,StageDigest());
+        header.Rows[0][22]=2; header.Rows[0][24]=0d; Assert.NotEqual(current,StageDigest());
+        header.Rows[0][24]=DBNull.Value; Assert.Equal(current,StageDigest());
+        using var wrongShape=data.CreateDataReader();
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopySourceSnapshot.ReadDigest(wrongShape,42));
+    }
+
+    [Fact]
+    public void RegularStageReusesNativeAllocationReadAndChecksTheActualStageId()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core"))) root=root.Parent;
+        Assert.NotNull(root);
+        var dir=Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db");
+        var file=File.ReadAllText(Path.Combine(dir,"SqlKpCopySourceSnapshot.cs"));
+        Assert.Contains("SqlSystemCopyCommand.AppendAllocationsRead(cmd,stage)",file);
+        Assert.Contains("ReadRegularStageIdentity(conn,tx,sourceId,token)",file);
+        Assert.Contains("ReadRegularStageIdentity(conn,tx,fullId,token)",file);
+        Assert.Contains("expected.SourceId, token, expected.FullId, expected.RegularStage",file);
+        Assert.Contains("SqlStageCreationCommand.ReadRestDigestResults(reader,token)",file);
+        Assert.Contains("SqlSectionOrderOriginal.OwnedIdentitySql",file);
+        Assert.Contains("SqlSectionIdentity.ReadOwned(reader,id,token)",file);
+        Assert.Contains("tx.IsolationLevel!=IsolationLevel.Serializable",file);
+        var common=File.ReadAllText(Path.Combine(dir,"SqlSystemCopyCommand.Allocations.cs"));
+        Assert.Contains("var full = owner.StageOf ?? owner.ContractId", common);
+        Assert.Contains("id=@stage AND full_id=@full",common);
+        Assert.Contains("cmd.Parameters.Add(\"@stage\", SqlDbType.BigInt).Value = owner.StageOf.HasValue ? (object)owner.ContractId : DBNull.Value;",common);
     }
 
     private static string Read(DataSet data, long id = 42)

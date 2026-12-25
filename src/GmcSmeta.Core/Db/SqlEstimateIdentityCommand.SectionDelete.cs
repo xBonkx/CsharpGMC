@@ -17,9 +17,15 @@ internal sealed partial class SqlEstimateIdentityCommand
     private readonly SectionDeletion? sectionDeletion;
     internal bool IsPermanentSectionDelete => sectionDeletion is not null;
 
+    // The old irreversible delete was not a create-system capability.
+    // The strict SQL owner proof still gates legal/base ownership and acts.
+    internal static bool SupportsSectionDeletion(SqlSectionIdentity owner) =>
+        owner is { Schema32Fixture:true,Locked:false,StageOf:null,Kind:"kp" or "main" or "dop",ContractId:>0,ObjectId:>0 } &&
+        owner.ProtocolEpoch!=Guid.Empty;
+
     internal static long[]? SectionDeletionClosure(SqlSectionCreateCommand.Original basis,long id)
     {
-        if(id<=0 || !SqlSectionCreateCommand.Supports(basis.Identity) ||
+        if(id<=0 || !SupportsSectionDeletion(basis.Identity) ||
             basis.Sections.Count is <1 or >SqlSectionOrderOriginal.MaxSections ||
             basis.Sections.Any(s=>s.Native is null || s.Native.StageSource.HasValue)) return null;
         var entries=basis.Sections.Select(s=>new SqlSectionOrderOriginal.Entry(s.Id,s.ParentId,s.Order)).ToArray();
@@ -50,7 +56,8 @@ internal sealed partial class SqlEstimateIdentityCommand
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || owner.Owner!=basis.Identity ||
                 owner.Owner.ProtocolEpoch!=shown.ProtocolEpoch || SectionDeletionClosure(basis,id) is not {} systems ||
                 !SqlKpCopyUndoSql.IsSystemSchemaEligible(conn,tx,ct) ||
-                !SqlSectionCreateCommand.SameSections(SqlSectionCreateCommand.Read(conn,tx,owner.Owner.ContractId,ct,owner.Owner),basis))
+                !SqlSectionCreateCommand.SameSections(SqlSectionCreateCommand.Read(conn,tx,owner.Owner.ContractId,ct,owner.Owner,
+                    sectionDelete:true),basis))
                 throw ResizeConflict();
             var set=systems.ToHashSet();
             var ids=owner.Rows.Values.Where(r=>set.Contains(r.System)).Select(r=>r.Id).Order().ToArray();
@@ -71,7 +78,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         var plan=sectionDeletion!;
         var contract=original.Owner.ContractId;
-        if(!SqlSectionCreateCommand.SameSections(SqlSectionCreateCommand.Read(conn,tx,contract,default),plan.Basis) ||
+        if(!SqlSectionCreateCommand.SameSections(SqlSectionCreateCommand.Read(conn,tx,contract,default,sectionDelete:true),plan.Basis) ||
             ReadResize(conn,tx,original,plan.Systems,plan.Positions,[],default,sectionDelete:true).Digest!=plan.SourceDigest)
             throw ResizeConflict();
         SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,plan.Positions,plan.Systems,
@@ -82,7 +89,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             {GeneratedIdentity=SqlWriteGeneratedIds.Encode(Intent,Nonce,plan.RetiredIds,firstNamespaceCount:plan.Systems.Length)};
         SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
         terminal();
-        if(SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract)!=original.Owner) throw ResizeConflict();
+        if(!SqlSectionCreateCommand.SameSections(SqlSectionCreateCommand.Read(conn,tx,contract,default,sectionDelete:true),
+            plan.Basis with { Sections=plan.Remaining })) throw ResizeConflict();
         SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,plan.Positions,plan.Systems,
             allowOwnedAreaOrigins:false,requireSchema:true,default,verifyRetiredPositions:true);
         return receipt;
@@ -96,8 +104,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(SqlWriteGeneratedIds.Read(conn,tx,Intent,retired.Length,token) is not { } payload ||
             !SqlWriteGeneratedIds.Decode(payload,new SqlWriteGeneratedIds.RequestIdentity(Intent),Nonce,retired.Length,
                 firstNamespaceCount:plan.Systems.Length).SequenceEqual(retired) ||
-            SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token)!=original.Owner ||
-            !SqlSectionCreateCommand.Read(conn,tx,contract,token,original.Owner).Sections.SequenceEqual(plan.Remaining))
+            !SqlSectionCreateCommand.SameSections(SqlSectionCreateCommand.Read(conn,tx,contract,token,original.Owner,sectionDelete:true),
+                plan.Basis with { Sections=plan.Remaining }))
             return null;
         SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,contract,plan.Systems,plan.Positions,token);
         return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);

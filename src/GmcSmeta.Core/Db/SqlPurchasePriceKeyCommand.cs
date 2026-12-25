@@ -887,20 +887,36 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsOwnedSummarySupplierWorkCost => displayGroup?.IsOwnedSummarySupplierWorkCost == true;
 
     internal bool MatchesSummarySupplierWorkCostReadback(SqlConnection conn, SqlTransaction tx,
-        SqlWriteReceipt receipt, CancellationToken token)
+        SqlWriteReceipt receipt, CancellationToken token) => MatchesSummarySupplierWorkCostReadback(conn,tx,receipt,token,out _);
+
+    internal bool MatchesSummarySupplierWorkCostReadback(SqlConnection conn, SqlTransaction tx,SqlWriteReceipt receipt,
+        CancellationToken token,out IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native)
     {
+        native=null;
         if (!IsOwnedSummarySupplierWorkCost) return false;
         try
         {
             displayGroup!.RequireCurrent(conn, tx);
             var cells = ReadCurrentSummarySupplierWork(conn, tx, token, readback: true)
                 .ToDictionary(row => (row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From);
-            return MatchesOwnedReadback(receipt, cells);
+            if(!MatchesOwnedReadback(receipt,cells))return false;
+            native=cells;
+            return true;
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
         {
             return false;
         }
+    }
+
+    internal bool MatchesOrdinarySummaryWorkReadback(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers,CancellationToken token)
+    {
+        if(Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
+            !RequiresOwnedSummaryWorkJournalProof && !RequiresOwnedSummarySaleJournalProof)return false;
+        token.ThrowIfCancellationRequested();
+        try { displayGroup?.RequireCurrent(conn,tx);return MatchesOwnedReadback(receipt,numbers); }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException){return false;}
     }
 
     private IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSummarySupplierWork(

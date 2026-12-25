@@ -7,7 +7,7 @@ using Contract = GmcSmeta.Core.Db.SqlServerWorkspace.NewContractData;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Copy a standalone KP or a verified stage remainder inside its owner. No legacy save
+/// <summary>Copy a standalone KP, verified regular stage or stage remainder inside its owner. No legacy save
 /// or generic inverse. The optional kind must be explicitly installed.</summary>
 internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
 {
@@ -34,7 +34,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
     private readonly long nextOrder;
 
     internal static Task<Basis> CaptureAsync(string connection, string nonce, long objectId, long sourceId,
-        SqlWriteFeedCursor displayed, CancellationToken token = default, int? expectedFullId = null)
+        SqlWriteFeedCursor displayed, CancellationToken token = default, int? expectedFullId = null, bool regularStage = false)
     {
         if (objectId is <= 0 or > int.MaxValue || sourceId is <= 0 or > int.MaxValue || displayed.IsPartial)
             throw Changed();
@@ -45,7 +45,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)) throw Changed();
             if (!SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(FixtureKind))
                 throw new SqlWriteDependencyException("Копирование ещё не включено для этой тестовой базы.");
-            var source = SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn, tx, nonce, objectId, sourceId, cursor, ct, expectedFullId);
+            var source = SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn, tx, nonce, objectId, sourceId, cursor, ct, expectedFullId, regularStage);
             // CopyContractInTransaction inherits the source document form, not the
             // folder's default. Still fence the exact folder form with its membership.
             var destination = SqlEmptyKpCreateCommand.Read(conn, tx, objectId, cursor, locked: false, ct, allowTaggedFolder: true);
@@ -119,7 +119,12 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)
         ];
         if (basis.Source.FullId is int full)
+        {
             requests.Add(new(new(SqlWriteEntity.Contract, full, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Shared));
+            if(basis.Source.RegularStage)
+                foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership})
+                    requests.Add(new(new(SqlWriteEntity.Contract,full,role),SqlWriteLockMode.Shared));
+        }
         return new(requests);
     }
 
@@ -238,11 +243,16 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
             BaseContractId: null, IsKpArchived: false, LegalIdentity: { AgreementId: null, AnnexNumber: "" } }
         && document.StageOf != document.Id;
 
+    internal static bool IsRegularStageSource(DocRow? document) =>
+        document is { Kind:"kp", StageOf:>0, StageRest:false, StageNo:>0, Locked:false,
+            BaseContractId:null, IsKpArchived:false, LegalIdentity:{ AgreementId:null, AnnexNumber:"" } } &&
+        document.StageOf!=document.Id;
+
     private static bool MatchesSource(DocRow? document, SqlKpCopySourceSnapshot.Evidence source) =>
         source.FullId is int full
-            ? IsRemainderSource(document) && document!.StageOf == full && document.Id == source.SourceId &&
-                document.ObjectId == source.ObjectId
-            : IsStandalone(document, source.ObjectId, source.SourceId);
+            ? (source.RegularStage ? IsRegularStageSource(document) : IsRemainderSource(document)) &&
+                document!.StageOf == full && document.Id == source.SourceId && document.ObjectId == source.ObjectId
+            : !source.RegularStage && IsStandalone(document, source.ObjectId, source.SourceId);
 
     private static bool IsStandalone(DocRow? document, long objectId, long id) =>
         document is { Kind: "kp", IsStage: false, StageRest: false, StageNo: 0, BaseContractId: null, IsKpArchived: false,

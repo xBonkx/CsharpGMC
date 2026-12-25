@@ -94,8 +94,9 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains(": Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document)", menu);
         Assert.Contains("main.OwnedKpCopyUnavailableReason(document)", menu);
         var shell = Source("MainWindow.KpCopy.cs");
-        Assert.Contains("!OrdinaryCopyKp(doc) && !SqlKpCopyCommand.IsRemainderSource(doc)", shell);
-        Assert.Contains("expectedFullId: doc.StageOf", shell);
+        Assert.Contains("!OrdinaryCopyKp(doc) && !SqlKpCopyCommand.IsRemainderSource(doc) && !SqlKpCopyCommand.IsRegularStageSource(doc)", shell);
+        Assert.Contains("expectedFullId: doc.StageOf, regularStage: SqlKpCopyCommand.IsRegularStageSource(doc)", shell);
+        Assert.Contains("kp || _scopedReadNonce is not null && SqlKpCopyCommand.IsRegularStageSource(document)",Source("EstimateView.DocumentActions.cs"));
         Assert.Contains("CanOfferOwnedKpCopy(DocRow doc) => OwnedKpCopyUnavailableReason(doc) is null", shell);
     }
 

@@ -235,12 +235,30 @@ public sealed class SqlKpCopyCommandTests
         Assert.Throws<SqlWriteDependencyException>(() => Sample(doc => Rest(doc) with { StageOf = 77 }, fullId: 77));
     }
 
+    [Fact]
+    public void RegularStageSingleCopyPinsParentWithoutOwningItsDistributionOrChangingTheTargetKind()
+    {
+        static DocRow Stage(DocRow doc)=>doc with {StageOf=12,StageNo=2,StageRest=false,Locked=false};
+        var command=Sample(Stage,fullId:12,regularStage:true);
+        var scope=command.PrepareScope(command.Intent).Requests;
+        foreach(var role in new[]{SqlWriteScopeRole.Aggregate,SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership})
+            Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,12,role),SqlWriteLockMode.Shared),scope);
+        Assert.Single(scope.Where(s=>s.Mode==SqlWriteLockMode.Exclusive));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(Stage,fullId:12));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(Stage,regularStage:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(Stage,fullId:13,regularStage:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {Locked=true},fullId:12,regularStage:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageRest=true},fullId:12,regularStage:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageNo=0},fullId:12,regularStage:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageOf=77},fullId:77,regularStage:true));
+    }
+
     private static SqlKpCopyCommand Sample(Func<DocRow, DocRow>? shape = null, long? sourceCompany = null,
-        long? selectedCompany = null, IReadOnlyList<SqlServerWorkspace.NativeCompany>? directory = null, string? destinationForm = "", int? fullId = null)
+        long? selectedCompany = null, IReadOnlyList<SqlServerWorkspace.NativeCompany>? directory = null, string? destinationForm = "", int? fullId = null,bool regularStage=false)
     {
         var nonce = Guid.NewGuid().ToString("N");
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 5, 1, 12);
-        var source = new SqlKpCopySourceSnapshot.Evidence(nonce, 9, 77, cursor, "source-proof", fullId);
+        var source = new SqlKpCopySourceSnapshot.Evidence(nonce, 9, 77, cursor, "source-proof", fullId,regularStage);
         var destination = new SqlEmptyKpCreateCommand.Basis(9, "Object", destinationForm, [new(77, 1, sourceCompany)], directory ?? [], cursor);
         var doc = new DocRow(77, 9, "kp", "КП", "Источник", "Источник", "", "", true, 0m, 0m, 0m, 0)
             { CompanyId = sourceCompany, LegalIdentity = new(null, false, "", "", null, "") };

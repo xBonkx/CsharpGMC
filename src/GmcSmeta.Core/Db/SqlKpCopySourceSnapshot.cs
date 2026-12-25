@@ -14,7 +14,7 @@ internal static class SqlKpCopySourceSnapshot
     internal const long MaxNativeTextBytes = 16 * 1024 * 1024;
 
     internal sealed record Evidence(string Nonce, long ObjectId, long SourceId,
-        SqlWriteFeedCursor Cursor, string NativeDigest, int? FullId = null);
+        SqlWriteFeedCursor Cursor, string NativeDigest, int? FullId = null, bool RegularStage = false);
 
     internal static Task<Evidence> CaptureAsync(string connection, string nonce, long objectId, long sourceId,
         SqlWriteFeedCursor displayed, CancellationToken token = default)
@@ -39,28 +39,78 @@ internal static class SqlKpCopySourceSnapshot
             !StringComparer.Ordinal.Equals(expected.Nonce, nonce) || expected.Cursor.IsPartial ||
             expected.ObjectId <= 0 || expected.SourceId <= 0 ||
             !StringComparer.Ordinal.Equals(expected.NativeDigest,
-                Read(conn, tx, expected.ObjectId, expected.SourceId, token, expected.FullId)))
+                Read(conn, tx, expected.ObjectId, expected.SourceId, token, expected.FullId, expected.RegularStage)))
             throw Changed();
     }
 
     internal static Evidence CaptureWithinSnapshot(SqlConnection conn, SqlTransaction tx, string nonce,
-        long objectId, long sourceId, SqlWriteFeedCursor cursor, CancellationToken token, int? fullId = null)
+        long objectId, long sourceId, SqlWriteFeedCursor cursor, CancellationToken token, int? fullId = null, bool regularStage = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (objectId <= 0 || sourceId <= 0 || cursor.IsPartial) throw Changed();
-        return new(nonce, objectId, sourceId, cursor, Read(conn, tx, objectId, sourceId, token, fullId), fullId);
+        if (objectId <= 0 || sourceId <= 0 || cursor.IsPartial || regularStage && fullId is not > 0) throw Changed();
+        return new(nonce, objectId, sourceId, cursor, Read(conn, tx, objectId, sourceId, token, fullId, regularStage), fullId, regularStage);
     }
 
-    private static string Read(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId, CancellationToken token, int? fullId)
+    private static string Read(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId, CancellationToken token, int? fullId, bool regularStage)
     {
-        var native = ReadNative(conn, tx, objectId, sourceId, token, fullId);
+        if(regularStage && fullId is not >0) throw Changed();
+        var native = ReadNative(conn, tx, objectId, sourceId, token, fullId, regularStage);
         if (fullId is not int full) return native;
-        var allocation = SqlServerStages.RestCopyDigest(conn, tx, full, sourceId, token);
+        var allocation = regularStage ? ReadRegularStageProof(conn,tx,objectId,sourceId,full,token) :
+            SqlServerStages.RestCopyDigest(conn, tx, full, sourceId, token);
         return SqlActSignatureCommand.Digest(new { native, full, allocation });
     }
 
+    // A regular stage is its saved physical copy, not a recalculated remainder.
+    // Reuse the same native owner and allocation witness as stage section copy;
+    // prove the complete parent's allocation cohort both before and after the
+    // existing copy journal. The new KP never acquires these source links.
+    private static string ReadRegularStageProof(SqlConnection conn,SqlTransaction tx,long objectId,
+        long sourceId,long fullId,CancellationToken token)
+    {
+        var stage=ReadRegularStageIdentity(conn,tx,sourceId,token);
+        var parent=ReadRegularStageIdentity(conn,tx,fullId,token);
+        RequireRegularStageOwner(stage,parent,objectId,sourceId,fullId);
+        using var cmd=new SqlCommand("""
+            SELECT id,object_id,company_id,stage_of,stage_no,stage_rest,locked,stage_sum,form,smr_mode,smr_percent,
+                smr_amount,transport_amount,pnr_amount,vat_rate,discount_percent
+            FROM dbo.contracts WHERE id=@full OR stage_of=@full ORDER BY id;
+            """,conn,tx);
+        SqlSystemCopyCommand.AppendAllocationsRead(cmd,stage);
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var allocations=SqlStageCreationCommand.ReadRestDigestResults(reader,token);
+        return SqlActSignatureCommand.Digest(new {stage,parent,allocations});
+    }
+
+    // The existing original-read API is Snapshot/ReadCommitted-only. Reuse
+    // its actual guarded SQL and decoder in the copy's already authorized
+    // Serializable transaction instead of relaxing that API or its shape.
+    private static SqlSectionIdentity ReadRegularStageIdentity(SqlConnection conn,SqlTransaction tx,long id,CancellationToken token)
+    {
+        if(tx.IsolationLevel!=IsolationLevel.Serializable)
+            return SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,id,token);
+        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql,conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var identity=SqlSectionIdentity.ReadOwned(reader,id,token);
+        if(identity.Locked || reader.NextResult()) throw Changed();
+        return identity;
+    }
+
+    internal static void RequireRegularStageOwner(SqlSectionIdentity stage,SqlSectionIdentity parent,long objectId,long sourceId,long fullId)
+    {
+        if(fullId<=0 || sourceId==fullId || stage.ContractId!=sourceId || parent.ContractId!=fullId ||
+            stage.ObjectId!=objectId || parent.ObjectId!=objectId || stage.StageOf!=fullId ||
+            stage.ProtocolEpoch!=parent.ProtocolEpoch || stage.CompanyId!=parent.CompanyId ||
+            stage is not {Schema32Fixture:true,Kind:"kp",Locked:false,BaseContractId:null,AgreementId:null,AnnexNumber:"",ParentKind:"kp",ParentBaseId:null} ||
+            parent is not {Schema32Fixture:true,Kind:"kp",Locked:false,StageOf:null,BaseContractId:null,AgreementId:null,AnnexNumber:""})
+            throw Changed();
+    }
+
     private static string ReadNative(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId,
-        CancellationToken token, int? fullId)
+        CancellationToken token, int? fullId,bool regularStage)
     {
         // TOP is inside each range read, before the presentation order. FORCESEEK
         // rejects a missing usable range access path instead of broadening the writer.
@@ -72,13 +122,16 @@ internal static class SqlKpCopySourceSnapshot
                 o.name,c.object_id,c.company_id,c.vat_rate,c.kind,c.number,c.[date],c.name,c.smr_mode,
                 c.smr_percent,c.smr_amount,c.transport_amount,c.m2_mode,c.pnr_amount,c.transport_cost,
                 c.transport_note,c.ks_site_part,c.form,c.discount_percent,c.locked
+            """ + (regularStage ? ",c.stage_no,c.stage_rest,c.stage_sum\n" : "\n") + """
             FROM dbo.contracts c WITH (FORCESEEK)
             JOIN dbo.objects o WITH (FORCESEEK) ON o.id=c.object_id
             WHERE c.id=@source AND o.id=@object AND o.archived=0
                 AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')
                 AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
                 AND ((@parent IS NULL AND c.stage_of IS NULL AND c.stage_rest=0 AND (c.stage_no IS NULL OR c.stage_no=0))
-                    OR (c.stage_of=@parent AND c.stage_rest=1 AND c.stage_no>0 AND c.locked=1 AND c.stage_sum IS NULL))
+                    OR (c.stage_of=@parent AND c.stage_no>0 AND c.stage_sum IS NULL AND
+                        ((@regularStage=0 AND c.stage_rest=1 AND c.locked=1) OR
+                         (@regularStage=1 AND c.stage_rest=0 AND c.locked=0))))
                 AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
                 -- A migration-era agreement edge still makes the KP non-standalone.
                 AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id)
@@ -105,13 +158,14 @@ internal static class SqlKpCopySourceSnapshot
             ) bounded ORDER BY bounded.id OPTION (FORCE ORDER, LOOP JOIN);
             """, conn, tx);
         cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)fullId ?? DBNull.Value;
+        cmd.Parameters.Add("@regularStage",SqlDbType.Bit).Value=regularStage;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
         cmd.Parameters.Add("@systems", SqlDbType.Int).Value = MaxSystems + 1;
         cmd.Parameters.Add("@positions", SqlDbType.Int).Value = MaxPositions + 1;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token, CommandBehavior.SequentialAccess);
-        try { return ReadDigest(reader, sourceId, token); }
+        try { return ReadDigest(reader, sourceId, token,regularStage); }
         catch
         {
             // Do not drain a potentially oversized sequential result after a
@@ -122,13 +176,13 @@ internal static class SqlKpCopySourceSnapshot
         }
     }
 
-    internal static string ReadDigest(DbDataReader reader, long sourceId, CancellationToken token = default)
+    internal static string ReadDigest(DbDataReader reader, long sourceId, CancellationToken token = default,bool regularStage=false)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
         writer.Write(1); // shape version, distinct from the SQL write protocol version
         long textBytes = 0;
-        if (ReadRows(22, 1, sourceId) != 1 || !reader.NextResult())
+        if (ReadRows(regularStage ? 25 : 22, 1, sourceId) != 1 || !reader.NextResult())
             throw Changed();
         ReadRows(8, MaxSystems);
         if (!reader.NextResult()) throw Changed();

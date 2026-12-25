@@ -222,7 +222,13 @@ public sealed class PendingEstimatePriceTests
         var financial = File.ReadAllText(Path.Combine(app, "EstimateView.FinancialGraph.cs"));
         var price = financial.Split("private async Task SubmitFinancialInputAsync(", StringSplitOptions.None)[1]
             .Split("private async Task SubmitFinancialSummaryMarkupInputAsync(", StringSplitOptions.None)[0];
-        Assert.Contains("row.IsGroup && field == \"work_price\"", price);
+        Assert.Contains("var groupWork = row.IsGroup;", price);
+        Assert.Contains("financial.PreparedEstimateGroupPreview(basis.Original,document,ids,field,input)",price);
+        Assert.Contains("command.Adapter is SqlFinancialGraphCommand ? graph?.Edits",price);
+        Assert.Contains("command.Adapter is SqlFinancialGraphCommand ? graph?.ProjectionChanges",price);
+        var groupDisplay=File.ReadAllText(Path.Combine(app,"EstimateView.PricePreview.cs")).Split("private Task SubmitScopedGroupedPriceAsync(")[1];
+        Assert.Contains("return SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,",groupDisplay);
+        Assert.Contains("displayAccepted: () =>",groupDisplay);
         Assert.Contains("if (!groupWork)", price);
         Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney);", price);
         var queue = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
