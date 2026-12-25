@@ -151,6 +151,8 @@ public sealed class SqlKpCopyCommandTests
         var reset = guard.Split("(beforeCommit ? \" AND c.declared_material")[1].Split(" : \"\"")[0];
         Assert.Contains("c.declared_total IS NULL AND c.pnr_cost IS NULL", reset);
         Assert.Contains("c.consumables_cost IS NULL AND c.other_cost IS NULL AND c.reserve_cost IS NULL", reset);
+        Assert.Contains("WHERE d.base_contract_id=c.id", reset);
+        Assert.Contains("WHERE d.stage_of=c.id", reset);
         Assert.DoesNotContain("c.transport_cost IS NULL", guard);
     }
 
@@ -254,6 +256,20 @@ public sealed class SqlKpCopyCommandTests
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageRest=true},fullId:12,regularStage:true));
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageNo=0},fullId:12,regularStage:true));
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageOf=77},fullId:77,regularStage:true));
+    }
+
+    [Fact]
+    public void LinkedAppendixAndEitherDsCannotBeCopiedAsAnIndependentKp()
+    {
+        foreach (var locked in new[] { false, true })
+        foreach (var shape in new (string Kind, int? Base, string Number)[]
+            { ("main", null, "A-01"), ("dop", 42, "DS-1"), ("dop", 42, "DS-2"), ("kp", 42, "") })
+        {
+            Assert.Throws<SqlWriteDependencyException>(() => Sample(d => d with
+                { Kind = shape.Kind, Locked = locked, BaseContractId = shape.Base,
+                  LegalIdentity = d.LegalIdentity! with { AgreementId = 12L, AnnexNumber = shape.Number } }));
+        }
+        Assert.Throws<SqlWriteDependencyException>(() => Sample(d => d with { ObjectId = 99 }));
     }
 
     private static SqlKpCopyCommand Sample(Func<DocRow, DocRow>? shape = null, long? sourceCompany = null,

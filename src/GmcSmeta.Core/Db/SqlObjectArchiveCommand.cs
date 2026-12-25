@@ -157,7 +157,8 @@ public static partial class SqlServerWorkspace
         {
             using var cmd = new SqlCommand("""
                 SELECT TOP(@take) id,kind,name,number,[date],base_contract_id,stage_of,stage_no,stage_rest,locked,
-                    agreement_id,annex_number
+                    agreement_id,annex_number,company_id,form,ks_site_part,declared_material,declared_total,stage_sum,
+                    locked_by,locked_at
                 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_object_docs(object_id))
                 """ + (locked ? ",HOLDLOCK" : "") + ") WHERE object_id=@owner ORDER BY kind,id;", conn, tx);
             cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = owner;

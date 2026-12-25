@@ -231,7 +231,12 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
             """ + "\n" + SqlServerWorkspace.KpArchiveExistsInSnapshotSql +
             (beforeCommit ? " AND c.declared_material IS NULL AND c.declared_total IS NULL AND c.pnr_cost IS NULL" +
                 " AND c.consumables_cost IS NULL AND c.other_cost IS NULL AND c.reserve_cost IS NULL" +
-                " AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id)" : "") +
+                " AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id)" +
+                // A journal trigger could attach an existing DS or stage to the new ID. Its
+                // order, company and the target's own header would still match. Fail before
+                // commit, not on normal publication of an already committed, later-used KP.
+                " AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WITH(FORCESEEK) WHERE d.base_contract_id=c.id)" +
+                " AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WITH(FORCESEEK) WHERE d.stage_of=c.id)" : "") +
             ") THEN 1 ELSE 0 END);", conn, tx);
         cmd.Parameters.Add("@target", SqlDbType.BigInt).Value = id;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;

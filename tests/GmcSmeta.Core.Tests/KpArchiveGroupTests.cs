@@ -54,6 +54,7 @@ public sealed class KpArchiveGroupTests
             [root, stage, Root(33) with { BaseContractId = stage.Id }]));
         Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
             [root, stage, Root(33) with { BaseContractId = root.Id }]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root with { StageNo = 5 }, [root, stage]));
         Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, stage, stage]));
         Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
             Enumerable.Range(1, SqlServerWorkspace.SqlKpArchiveCommand.MaxStages + 1).Select(i => Stage(i))));

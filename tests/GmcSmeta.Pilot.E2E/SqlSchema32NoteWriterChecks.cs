@@ -89,13 +89,16 @@ internal static class SqlSchema32NoteWriterChecks
             {
                 objectArchiveSeed = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
                 using var family = new SqlCommand("""
-                    UPDATE dbo.contracts SET locked=1 WHERE object_id=@owner AND kind=N'main';
+                    INSERT dbo.tags([key],name,rules) VALUES(N'qa_archive_form',N'QA archive special',N'{"vat_top":true,"round_rows":true}');
+                    UPDATE dbo.contracts SET locked=1,locked_by=N'S-01 signer',locked_at=SYSUTCDATETIME(),
+                        form=N'qa_archive_form',ks_site_part=N'Site A',declared_total=1234.125,annex_number=N'A-01'
+                    WHERE object_id=@owner AND kind=N'main';
                     INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
                         source_file,source_sheet,[order],created_at,company_id,base_contract_id,smr_mode,smr_percent,
                         note,kp_phase,stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
-                    SELECT object_id,N'dop',N'QA child',N'',N'QA-DS',N'',vat_rate,0,0,
-                        N'',N'',2,SYSUTCDATETIME(),company_id,id,N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',agreement_id,N''
-                    FROM dbo.contracts WHERE object_id=@owner AND kind=N'main';
+                    SELECT object_id,N'dop',N'QA child',N'',CONCAT(N'QA-DS-',v.n),N'',vat_rate,0,0,
+                        N'',N'',v.n+1,SYSUTCDATETIME(),company_id,id,N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',agreement_id,N''
+                    FROM dbo.contracts CROSS JOIN (VALUES(1),(2)) v(n) WHERE object_id=@owner AND kind=N'main';
                     """, conn, tx);
                 family.Parameters.Add("@owner", SqlDbType.BigInt).Value = objectArchiveSeed.ObjectId;
                 family.ExecuteNonQuery();
@@ -900,13 +903,18 @@ internal static class SqlSchema32NoteWriterChecks
             }
 
             var before = Read();
-            Check(before.Documents.Any(d => d.Locked && d.Kind == "main") &&
-                before.Documents.Any(d => d.Kind == "dop" && d.BaseContractId.HasValue), "Missing signed/child fixture.");
+            var annex = before.Documents.Single(d => d.Kind == "main");
+            var ds = before.Documents.Where(d => d.Kind == "dop").ToArray();
+            Check(annex.Locked && annex.LegalIdentity is { AgreementId: > 0, AnnexNumber: "A-01" } &&
+                ds.Length == 2 && ds.All(d => d.BaseContractId == annex.Id &&
+                    d.LegalIdentity?.AgreementId == annex.LegalIdentity?.AgreementId), "Missing signed appendix/DS pair.");
             Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'" + kind + "';");
             try
             {
                 var archive = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Archive);
                 var staleObjectArchive = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Archive);
+                SqlObjectArchiveFamilyChecks.RequireTerminalRollback(conn, nonce, archive, annex.Id);
+                Pass("s1_schema32_object_archive_signed_special_annex_terminal_rollback");
                 var archived = SqlWriteExecutor.Execute(cs, archive.Intent, archive);
                 _ = SqlWriteReceipt.RequireConfirmed(owner, archive.Intent, archived);
                 Check(Read().Object.Archived && Read().Documents.SequenceEqual(before.Documents),
@@ -929,6 +937,7 @@ internal static class SqlSchema32NoteWriterChecks
                     restoredObjectArchive.Documents.SequenceEqual(before.Documents) && SqlServerDatabase.Revision(conn) == rev,
                     "Object restore changed document data or the legacy revision.");
                 Pass("s1_schema32_object_archive_year_restore_signed_child_and_journal");
+                Pass("s1_schema32_object_archive_signed_special_annex_paired_ds_preserved");
             }
             finally { Exec("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind=N'" + kind + "';"); }
             return results.ToArray();

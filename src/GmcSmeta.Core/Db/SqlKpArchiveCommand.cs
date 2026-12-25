@@ -63,7 +63,7 @@ public static partial class SqlServerWorkspace
         {
             if (archive)
             {
-                if (before.Marker is not null || before.Header[^2].Value is not null)
+                if (before.Marker is not null || before.Header[^2].Value is not null || before.Header[^1].Value is not (null or ""))
                     throw new SqlWriteDependencyException("КП уже в архиве или связано с договором.");
             }
             else if (!before.MarkerExists || before.Marker is null)
@@ -82,7 +82,7 @@ public static partial class SqlServerWorkspace
                 d.LegalIdentity is { AgreementId: null, AnnexNumber: "" } &&
                 (d.Id != root.Id && historical ? !d.IsKpArchived :
                     d.IsKpArchived == root.IsKpArchived && d.KpArchivedOn == root.KpArchivedOn);
-            return stages.Length <= MaxStages && root.StageOf is null && !root.StageRest && Eligible(root) &&
+            return stages.Length <= MaxStages && root.StageOf is null && root.StageNo == 0 && !root.StageRest && Eligible(root) &&
                 stages.Count(d => d.StageRest) <= 1 &&
                 stages.All(d => d.Id != root.Id && d.StageNo > 0 && Eligible(d)) &&
                 stages.Select(d => d.Id).Distinct().Count() == stages.Length &&
@@ -180,7 +180,8 @@ public static partial class SqlServerWorkspace
                 ReadKpArchiveState(conn, tx, id, KpArchiveKey(id), archive: archive, legalEnabled: true,
                     snapshot: snapshot, groupRoot: group ? root : null));
             var owner = states[root];
-            if (owner.Locked != false || owner.StageRest != false || owner.Header[20].Value is not null)
+            if (owner.Locked != false || owner.StageRest != false || owner.Header[20].Value is not null ||
+                owner.Header[4].Value is not (null or 0))
                 throw new SqlWriteDependencyException("Подписанное или заблокированное КП не переносится в архив или обратно.");
             if (group)
             {
