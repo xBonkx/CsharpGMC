@@ -2795,3 +2795,23 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1637"></a>
 
 - [ ] **A1637 - Combined verification.** Build0 errors/532 warnings; final test-only correction 0 errors/355 warnings. Core375/389, 14 exact old baseline source assertions; WPF addressed5/5 (letter editor, shared grid, Summary exchange, Materials suffix, raw native). Broad Materials scoped Enter old note tab-switch failure independently reproduced in detached c642 baseline; not claimed passing. Prod +783/-175, tests +1350/-21, no whole parent transfer, 43 open/13. No production data, version or release.
+
+<a id="s01-accept-a1638"></a>
+
+- [x] **A1638 - 01.3/01.6 - Ordinary company Summary SMR, two unit-rate fields, one exact native root FIFO.** Existing FinancialRootSeries one-cell work_cost/work_sell, native SQL NULL distinct from zero, appended operands in existing selected/point/parent packets and Materials existing columns, no new SQL request/resultset. Shared typed reservation/ProjectCell, existing WriteSummaryWorkCore/RestoreChanges, no fake formula target, existing scope and independent company membership/absence, identity/qty/sale/plan/map, signed/link checks retained. Actual WorkCompany doc37 616 roots: 30 distinct native sealed UI reservations during first real held writer (actual prepared head 1, tail not falsely claimed sent), row/group/total/all six tiles exact before ACK, 120 individual native own receipts and Undo/Redo/restore, all native fields restored. First Enter69.5ms, warm max36.3, next max31.1, strict first50 FAIL; no seconds wait. Combined held render16.0ms. No full parent transfer.
+
+<a id="s01-accept-a1639"></a>
+
+- [x] **A1639 - 01.3/01.6 - Ordinary no-company Summary both planning rates, 30 real native editors.** WorkSummaryD doc30072 47 rows, actual positive and NULL original operands, 30 independently routed commands while writer held, one FIFO, all exact rows/groups/total/six tiles before ACK, combined render14.8ms. 120 native own receipts and Undo/Redo/restore, all47 raw rows restored. First Enter88.6ms, warm max40.8ms, next max25.6, strict first50 FAIL. Existing shared scalar write semantics retained, plural ordered selected ACK, same raw selected fields rather than per-row reread. No full parent transfer.
+
+<a id="s01-accept-a1640"></a>
+
+- [x] **A1640 - 01.6 - Actual company work two-client exact independent and conflicting native writes.** Separate WorkCompanyPeer fresh fixture, independent B15867 committed while A15866 actually held (SQL API424-426/75.2ms including deliberate hold, not UI). Same original snapshot disjoint same-root work_sell after peer work_cost retained selected receipts; same-field stale refusal; foreign and unknown Undo denied; exactly fingerprint recovered lost ACK without replay; own inverse preserves both peer values, both peers restored full exact authoritative graph. Native row predicates and domain scope retained, no production DB.
+
+<a id="s01-accept-a1641"></a>
+
+- [ ] **A1641 - 01.3/01.7 - Shared indexed amount frame and selected planning ACK.** Exact same-opening-snapshot row index retains DTOs and authoritative amount fold; no second amount fold. Common group/missing/total delta advances only changed native rows, separate work-only parent keeps exact document/identity/client sums without extra sparse client row SQL, one selected Summary packet and separate work_sell transfer SHA once per series; ordinary plural receipt readback same mapper, other guards/fallback unchanged. Actual A1638/A1639 functional and warm50 PASS. Trace selected terminal activation/SQL counts separately (clean normal run without trace); cold first Enter >50 and further linked/supplier/other modes remain. No whole transfer. 07.5 Open protected archive read-only path diagnosed but not activated, no partial code.
+
+<a id="s01-accept-a1642"></a>
+
+- [ ] **A1642 - Combined verification.** First build one exact scoped-cell identity epoch accessor error; corrected shared Release 0 errors/171 warnings; final test-only source fixture correction 0 errors/355 warnings. Core269/287 (18 exact old base source assertions, including 4 FinancialRootFifoAdmissionTests verified at 1c3cd6510; one stale cross assertion strengthened to require real note-only/full receipt continuation). WPF4/4, actual both30/30 and native two-client PASS, zero lost XE in both WPF/SQL runs. Prod +572/-168, tests +535/-51, 43 open/13. No work DB/version/release.

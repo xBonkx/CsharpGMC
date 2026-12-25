@@ -37,6 +37,7 @@ public partial class EstimateView
     private static readonly ConditionalWeakTable<SummaryRow, SummaryRow> SummaryAggregateLabels = new();
     private readonly List<SummaryRow> _summaryPaintedGroups = new();
     private SummaryProjection? _summaryAggregateBaseline;
+    private SummaryFixedWorkFrame? _summaryFixedWorkFrame;
     private CostMissingPriceIndex? _summaryDisplayMissing;
 
     private List<SummaryRow>? _summaryConfirmedOrder;
@@ -352,6 +353,7 @@ public partial class EstimateView
         _summaryMoneyDrafts.Clear();
         _summaryCombinedPrices.Clear();
         _summaryAggregateBaseline = null;
+        _summaryFixedWorkFrame = null;
         foreach (var owner in owners) owner.SetBurstPriceMoney(null);
         _summaryConfirmedOrder = null;
         _summaryPreFilterSelection = null;

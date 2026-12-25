@@ -20,9 +20,9 @@ internal sealed partial class SqlFinancialGraphCommand
     // write and after the journal (including inverse and no-op).
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
         int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0, int lockedPositionsCount = 0, bool standaloneWorkbook = false,
-        bool workbookPlanFacts = false, bool companyFamilyWorkbook = false,bool summaryQuantity=false)
+        bool workbookPlanFacts = false, bool companyFamilyWorkbook = false,bool summaryQuantity=false,bool summaryWork=false)
     {
-        if(summaryQuantity && !summaryOperands)throw new ArgumentException("Summary quantity needs its native operand packet.");
+        if((summaryQuantity || summaryWork) && !summaryOperands)throw new ArgumentException("Summary quantity/work needs its native operand packet.");
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         if(snapshotPositionsCount is <0 or >SqlWriteQueueMode.MaxPendingCommands || snapshotPositionsCount!=0 &&
@@ -67,7 +67,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var procurementAbsence=workbookPlanFacts ? "" :
             $"AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id{otherProcurement})";
         var columns = summaryOperands ? "@epoch," + SqlMaterialMarkupOriginal.OperandFields +
-            "CAST(NULL AS bigint),CAST(NULL AS float),p.id,p.extra_json" + (summaryQuantity?",p.qty":"") :
+            "CAST(NULL AS bigint),CAST(NULL AS float),p.id,p.extra_json" + (summaryQuantity?",p.qty":"") + (summaryWork?",p.work_cost,p.work_sell":"") :
             rootIdentity ? "p.system_id,p.name,p.unit,c.form" :
             workbookPlanFacts ? "p.id,p.extra_json,p.catalog_item_id,"+SummaryPlanFactColumns(includeSupplier:true) : "p.id,p.extra_json";
         return $"""
@@ -98,7 +98,7 @@ internal sealed partial class SqlFinancialGraphCommand
     private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false,
         IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null,IReadOnlyList<long>? snapshotPositions=null,
         IReadOnlyList<long>? lockedPositions=null,bool standaloneWorkbook=false,bool workbookPlanFacts=false,
-        bool companyFamilyWorkbook=false,bool summaryQuantity=false)
+        bool companyFamilyWorkbook=false,bool summaryQuantity=false,bool summaryWork=false)
     {
         if(retainedRootPlan is <=0 || knownChildren is not null && (knownChildren.Count>SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Count==0 && retainedRootPlan is null || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
@@ -121,7 +121,7 @@ internal sealed partial class SqlFinancialGraphCommand
             summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0,
             companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue,snapshotPositionsCount:snapshotPositions?.Count??0,
             lockedPositionsCount:lockedPositions?.Count??0,standaloneWorkbook:standaloneWorkbook,workbookPlanFacts:workbookPlanFacts,
-            companyFamilyWorkbook:companyFamilyWorkbook,summaryQuantity:summaryQuantity),conn,tx);
+            companyFamilyWorkbook:companyFamilyWorkbook,summaryQuantity:summaryQuantity,summaryWork:summaryWork),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         if(!companyFreeFamily && !standaloneWorkbook) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
@@ -239,7 +239,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var found = joined ? new Dictionary<long, SqlMaterialMarkupOriginal>() : null;
         var operands = joined ? new SqlMaterialMarkupOriginal.OperandReader(identity.ContractId) : null;
         using var cmd=CompanyQuantityCommand(conn,tx,identity,null,independentOperands,
-            summaryQuantity:independentOperands && plans!.IncludeQuantity);
+            summaryQuantity:independentOperands && plans!.IncludeQuantity,summaryWork:independentOperands && plans!.IncludeWork);
         if (joined) plans!.AppendPurchased(cmd);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
@@ -485,27 +485,27 @@ internal sealed partial class SqlFinancialGraphCommand
     // locked native absence proof and raw operands before DML and after the
     // journal. Preserve their order inside one command, with the point read
     // sharing parameters and transaction rather than issuing three RPCs.
-    internal static string AddressedFinancialRootProofSql(string guard,bool estimateCells,bool includeQuantity) =>
+    internal static string AddressedFinancialRootProofSql(string guard,bool estimateCells,bool includeQuantity,bool includeWork=false) =>
         (estimateCells ? SqlSectionOrderOriginal.EstimateCellIdentitySql : SqlFinancialGraphOriginal.IdentitySql) +
         "\nIF @@ROWCOUNT <> 1 RETURN;\n" + guard +
-        "\nIF @@ROWCOUNT <> 1 RETURN;\n" + SqlMaterialMarkupOriginal.PointOperandSql(includeQuantity);
+        "\nIF @@ROWCOUNT <> 1 RETURN;\n" + SqlMaterialMarkupOriginal.PointOperandSql(includeQuantity,includeWork);
 
     private static SqlMaterialMarkupOriginal RequireAddressedFinancialRootCurrent(SqlConnection conn,SqlTransaction tx,
-        SqlFinancialGraphOriginal basis,long position,long? procurement,bool includeQuantity)
+        SqlFinancialGraphOriginal basis,long position,long? procurement,bool includeQuantity,bool includeWork=false)
     {
         var owner=basis.Identity;
         if(!IsIndependentCompanyQuantityOwner(owner) || basis.SummaryLink is not null || position<=0 || procurement is <=0 ||
             !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw InvalidRoot();
         using var cmd=CompanyQuantityCommand(conn,tx,owner,position,retainedRootPlan:procurement);
-        cmd.CommandText=AddressedFinancialRootProofSql(cmd.CommandText,basis.EstimateCells,includeQuantity);
+        cmd.CommandText=AddressedFinancialRootProofSql(cmd.CommandText,basis.EstimateCells,includeQuantity,includeWork);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=owner.ContractId;
         using var reader=cmd.ExecuteReader();
         if(SqlSectionIdentity.ReadOwned(reader,owner.ContractId,default)!=owner || !reader.NextResult())
             throw InvalidRoot();
         RequireIndependentCompanyRow(reader,position);
         if(!reader.NextResult())throw InvalidRoot();
-        var actual=SqlMaterialMarkupOriginal.DecodePointOperand(reader,owner.ContractId,position,includeQuantity);
+        var actual=SqlMaterialMarkupOriginal.DecodePointOperand(reader,owner.ContractId,position,includeQuantity,includeWork);
         if(reader.NextResult())throw InvalidRoot();
         return actual;
     }

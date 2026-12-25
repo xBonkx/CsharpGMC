@@ -62,12 +62,12 @@ public partial class EstimateView
         native is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} &&
         !identity.HasChildren(id) && !SqlEstimateIdentityOriginal.Summary(native) &&
         basis.FinancialRoots!.CanReserve(basis.Original,id,field) &&
-        SameFinancialRootNativeParent(basis,id) &&
+        SameFinancialRootNativeParent(basis,id,field is "work_cost" or "work_sell") &&
         CompanyRowAvailable(id,mode,addressed:false,financialRoot:FinancialRootCommandBasis(basis));
 
     // Materials and its parent may be separate Snapshot transactions. A
     // matching watermark alone never substitutes a different native operand.
-    private bool SameFinancialRootNativeParent(ScopedFinancialBasis tab,long id)
+    private bool SameFinancialRootNativeParent(ScopedFinancialBasis tab,long id,bool workRates=false)
     {
         if(_scopedEstimateFinancial is not {} parent) return false;
         if(ReferenceEquals(parent,tab)) return true;
@@ -78,6 +78,18 @@ public partial class EstimateView
             var target=new SqlWriteTarget(SqlWriteEntity.Position,id,field);
             if(!left.TryGetValue(target,out var value) || !right.TryGetValue(target,out var other) || !value.Equals(other))
                 return false;
+        }
+        if(workRates)
+        {
+            if(parent.FinancialRoots?.Operands.TryGetValue(id,out var parentRow)!=true ||
+                tab.FinancialRoots?.Operands.TryGetValue(id,out var tabRow)!=true ||
+                parentRow.WorkCost is null || parentRow.WorkSell is null ||
+                !SqlFinancialGraphCommand.SameFinancialRootOperands(parentRow,tabRow))return false;
+            foreach(var field in new[]{"work_cost","work_sell"})
+            {
+                var target=new SqlWriteTarget(SqlWriteEntity.Position,id,field);
+                if(!left.TryGetValue(target,out var value) || !right.TryGetValue(target,out var other) || !value.Equals(other))return false;
+            }
         }
         return true;
     }
@@ -656,6 +668,8 @@ public partial class EstimateView
             "qty"=>row.Quantity,
             "price"=>row.Sale.Price,
             "purchase_price"=>row.Plan.Price,
+            "work_cost"=>row.WorkCost,
+            "work_sell"=>row.WorkSell,
             _=>null
         };
         if(amount is null)return false;

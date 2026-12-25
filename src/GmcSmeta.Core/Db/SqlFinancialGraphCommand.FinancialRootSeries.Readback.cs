@@ -12,7 +12,7 @@ internal sealed partial class SqlFinancialGraphCommand
             receipt.ClientSessionId!=session || Intent.ClientSessionId!=session ||
             receipt.OperationId!=Intent.OperationId || receipt.RequestFingerprint!=Intent.RequestFingerprint ||
             receipt.GeneratedIdentity is not null || Intent.AtomicGroupId is not null ||
-            receipt.Changes.Count!=2 || Intent.Changes.Count!=2)return null;
+            receipt.Changes.Count!=(AddressedFinancialRoot.IsWorkField(proof.Field)?1:2) || Intent.Changes.Count!=receipt.Changes.Count)return null;
         for(int i=0;i<receipt.Changes.Count;i++)
         {
             var a=receipt.Changes[i];var w=Intent.Changes[i];
@@ -21,6 +21,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var target=new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,proof.Field);
         var map=new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,"formulas");
         var amount=receipt.Changes.SingleOrDefault(c=>c.Target==target);
+        if(AddressedFinancialRoot.IsWorkField(proof.Field))return amount is not null && !amount.Before.Equals(amount.After)?amount:null;
         var formula=receipt.Changes.SingleOrDefault(c=>c.Target==map);
         return amount is not null && formula is not null &&
             (proof.Field=="qty" ? !amount.Before.Equals(amount.After) || !formula.Before.Equals(formula.After) :
@@ -79,7 +80,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var terminal=last.Original with {Graph=last.ExpectedGraph};
         foreach(var (id,reservation) in latest)
             if(!currentOperands.TryGetValue(id,out var row) ||
-                !SameFinancialRootOperands(reservation.After,row,allowAdditionalQuantity:true) ||
+                !SameFinancialRootOperands(reservation.After,row,allowAdditionalQuantity:true,allowAdditionalWork:true) ||
                 !AddressedFinancialRoot.MatchesGraph(terminal,row))return false;
         return true;
     }
@@ -236,7 +237,7 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static bool MatchesFinancialRootNoteOperands(SqlFinancialGraphOriginal proofBasis,FinancialRootSeries series,
         IReadOnlyCollection<long> ids,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? operands) =>
         operands is not null && operands.Count==ids.Count && ids.All(id=>series.Operands.TryGetValue(id,out var before) &&
-            operands.TryGetValue(id,out var current) && SameFinancialRootOperands(before,current,allowAdditionalQuantity:true) &&
+            operands.TryGetValue(id,out var current) && SameFinancialRootOperands(before,current,allowAdditionalQuantity:true,allowAdditionalWork:true) &&
             AddressedFinancialRoot.MatchesGraph(proofBasis,current));
 
     internal static bool MatchesFinancialRootNotes(SqlFinancialGraphOriginal displayed,FinancialRootSeries series,
@@ -299,7 +300,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 terminal=RebaseOperandIdentity(token.After,beforeText,after);
                 var delta=label.Receipt.Changes[0];graph=number.ExpectedGraph.ProjectCell(new(delta.Target,delta.Before,delta.After));
             }
-            return SameFinancialRootOperands(terminal,actual,allowAdditionalQuantity:true) && AddressedFinancialRoot.MatchesGraph(current,actual) &&
+            return SameFinancialRootOperands(terminal,actual,allowAdditionalQuantity:true,allowAdditionalWork:true) && AddressedFinancialRoot.MatchesGraph(current,actual) &&
                 SqlLinkedFinancialGraph.Same(graph,current.Graph)?window.Select(w=>w.Receipt.OperationId).ToHashSet():null;
         }
         catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or InvalidDataException or OverflowException){return null;}
@@ -381,7 +382,7 @@ internal sealed partial class SqlFinancialGraphCommand
             {
                 var old=source.Rows[id];
                 var rebased=RebaseOperandIdentity(prior,old,after);
-                if(!SameFinancialRootOperands(rebased,actual,allowAdditionalQuantity:true) || !AddressedFinancialRoot.MatchesGraph(current,actual))return null;
+                if(!SameFinancialRootOperands(rebased,actual,allowAdditionalQuantity:true,allowAdditionalWork:true) || !AddressedFinancialRoot.MatchesGraph(current,actual))return null;
                 var delta=receipt.Changes[0];
                 graph=graph.ProjectCell(new(delta.Target,delta.Before,delta.After));
             }

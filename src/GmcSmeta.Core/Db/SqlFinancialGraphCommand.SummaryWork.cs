@@ -115,16 +115,27 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     internal static SqlFinancialGraphCommand CreateSummaryWork(SqlFinancialGraphOriginal original, long position,
-        string field, string input, Guid operation, Guid session)
+        string field, string input, Guid operation, Guid session) =>
+        CreateSummaryWorkCore(original,position,field,input,operation,session,null);
+
+    private static (string Input,decimal? Value,SqlWriteValue Native) PrepareSummaryWorkInput(string input)
+    {
+        var error = SqlServerCostSummary.ValidatePlanningInput(input, out var trimmed, out var value);
+        if (error is not null) throw new ArgumentException(error);
+        return (trimmed,value,SqlWriteValue.From(value is null ? null : (object)(double)value.Value));
+    }
+
+    private static SqlFinancialGraphCommand CreateSummaryWorkCore(SqlFinancialGraphOriginal original,long position,
+        string field,string input,Guid operation,Guid session,AddressedFinancialRoot? addressed)
     {
         if (!SupportsSummaryWork(original, position, field))
             throw new SqlWriteDependencyException("Недоступна исходная цена СМР.");
-        var error = SqlServerCostSummary.ValidatePlanningInput(input, out var trimmed, out var value);
-        if (error is not null) throw new ArgumentException(error);
+        var (trimmed,value,native)=PrepareSummaryWorkInput(input);
         var target = new SqlWriteTarget(SqlWriteEntity.Position, position, field);
-        var change = new SqlWriteChange(target, original.Graph.Cells[target],
-            SqlWriteValue.From(value is null ? null : (object)(double)value.Value));
-        var expected = new SqlLinkedFinancialGraph.Snapshot(original.Graph.OwnerId,
+        var change = new SqlWriteChange(target, original.Graph.Cells[target],native);
+        // The addressed route has one exact scalar and the unchanged graph
+        // backing; preserve the old full graph command for other owners.
+        var expected = addressed is not null ? original.Graph.ProjectCell(change) : new SqlLinkedFinancialGraph.Snapshot(original.Graph.OwnerId,
             original.Graph.Cells.ToDictionary(p => p.Key, p => p.Key == target ? change.Desired : p.Value));
         return new(original, expected, operation, session, (conn, tx, _) =>
         {
@@ -132,6 +143,6 @@ internal sealed partial class SqlFinancialGraphCommand
                 if (!SqlServerCostSummary.WriteSummaryWorkCore(conn, tx, checked((int)original.Identity.ContractId),
                     position, field, trimmed, value))
                     throw new SqlWriteDependencyException("Позиция не принадлежит этому договору.");
-        }, witnesses: [change]);
+        }, witnesses: [change],addressedFinancialRoot:addressed);
     }
 }

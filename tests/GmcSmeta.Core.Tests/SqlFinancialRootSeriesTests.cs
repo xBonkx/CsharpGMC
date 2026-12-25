@@ -1238,6 +1238,120 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Fact]
+    public void CompanyWorkUsesOneNativeFieldInTheSameSealedFifoAndIndependentInverse()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var cells=basis.Graph.Cells.ToDictionary();
+        foreach(var id in new[]{3L,4L,5L})
+        {
+            cells[P(id,"work_cost")]=V(null);cells[P(id,"work_sell")]=V(0d);
+            operands[id]=operands[id] with {Quantity=V(8d),WorkCost=V(null),WorkSell=V(0d),
+                ProcurementId=id==5?operands[id].ProcurementId:null};
+        }
+        basis=basis with {Graph=new(10,cells),IndependentCompanyQuantities=new HashSet<long>{3L,4L}};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.True(series.CanReserve(basis,3,"work_cost"));Assert.True(series.CanReserve(basis,3,"work_sell"));
+        Assert.True(series.CanReserve(basis,3,"price"));Assert.True(series.CanReserve(basis,3,"qty"));
+        Assert.False(series.CanReserve(basis,5,"work_cost")); // retained procurement is not the independent absence lane
+        var noWork=operands.ToDictionary();noWork[3]=operands[3] with {WorkCost=null,WorkSell=null};
+        var missing=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,noWork)!;
+        Assert.True(missing.CanReserve(basis,3,"price"));Assert.False(missing.CanReserve(basis,3,"work_cost"));
+        var bad=operands.ToDictionary();bad[3]=operands[3] with {WorkCost=V(0d)};
+        Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,bad)!.CanReserve(basis,3,"work_cost"));
+        var absentNotProved=basis with {IndependentCompanyQuantities=new HashSet<long>{4L}};
+        Assert.False(SqlFinancialGraphCommand.FinancialRootSeries.Capture(absentNotProved,operands)!.CanReserve(absentNotProved,3,"work_sell"));
+
+        // All three reservations exist before the first receipt. SQL NULL is
+        // distinct from 0, and a same-root other column uses the sealed postimage.
+        Assert.True(series.TryProject(basis,3,"work_cost","0",null,out var a));
+        Assert.Equal(V(null),a!.Change.Expected);Assert.Equal(V(0d),a.Change.Desired);
+        Assert.True(series.TryProject(basis,3,"work_sell","17",a,out var b));
+        Assert.True(series.TryProject(basis,4,"work_sell","6",null,out var other));
+        Assert.Same(a.After,b!.Before);Assert.Equal(V(0d),b.After.WorkCost);Assert.Equal(V(17d),b.After.WorkSell);
+        Assert.Same(a.Before.Plan,a.After.Plan);Assert.Equal(V(Raw),b.After.Plan.Formulas);
+        Assert.False(series.TryProject(basis,3,"work_cost","0",a,out _));
+        Assert.False(series.TryProject(basis,3,"work_sell","=2*3",a,out _));
+        Assert.False(series.TryProject(basis,4,"work_cost","8",a,out _));
+        Assert.False(series.OwnsReservation(basis,b,null));
+        var first=series.Prepare(basis,a,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,b,Guid.NewGuid(),session,first,new(SqlWriteExecutionState.Unconfirmed)));
+        var side=series.Prepare(basis,other!,Guid.NewGuid(),session,first,Confirm(first));
+        var second=series.Prepare(basis,b,Guid.NewGuid(),session,side,Confirm(side));
+        SqlFinancialGraphCommand[] commands=[first,side,second];
+        foreach(var (command,reservation) in commands.Zip(new[]{a,other!,b}))
+        {
+            Assert.Equal(reservation.Change,Assert.Single(command.Intent.Changes));
+            Assert.Equal(reservation.Change.Target,command.OwnFinancialRootValue(Receipt(command),session)!.Target);
+            Assert.Equal(V(Raw),command.ExpectedGraph.Cells[P(reservation.Position,"formulas")]);
+            Assert.Contains(command.Intent.Expectations,e=>e.Target==P(reservation.Position,"formulas")&&e.Expected.Equals(V(Raw)));
+            Assert.DoesNotContain(command.Intent.Expectations,e=>e.Target==P(reservation.Position,reservation.Field=="work_cost"?"work_sell":"work_cost"));
+            Assert.DoesNotContain(command.Intent.Expectations,e=>e.Target.Field=="financial_graph");
+        }
+        // Two independent actual field scopes, even on the same row. The
+        // unchanged formula/map, identity, absence and quantity remain guards.
+        var firstScope=first.PrepareScope(first.Intent);
+        var secondScope=second.PrepareScope(second.Intent);
+        Assert.False(firstScope.ConflictsWith(secondScope));
+        Assert.False(firstScope.ConflictsWith(side.PrepareScope(side.Intent)));
+        var staleSame=series.Prepare(basis,3,"work_cost","8",Guid.NewGuid(),Guid.NewGuid());
+        Assert.True(firstScope.ConflictsWith(staleSame.PrepareScope(staleSame.Intent)));
+        Assert.True(firstScope.ConflictsWith(new SqlWriteScopePlan([new(new(SqlWriteEntity.Position,3,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)])));
+
+        var writes=commands.Select(c=>(c,Receipt(c))).ToArray();
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,13,1,7);
+        var events=writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(w.Item2,epoch),
+            w.Item2.OperationId,session,epoch,w.Item2.RequestFingerprint,11+i)).ToArray();
+        var page=new SqlWriteFeedPage(end,events);
+        var changed=new Dictionary<long,SqlMaterialMarkupOriginal>{{3,b.After},{4,other!.After}};
+        SqlFinancialGraphOriginal? Read(SqlWriteFeedPage actual)=>SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,actual,end,
+            ()=>true,roots=>roots.ToHashSet().SetEquals(new[]{(3L,(long?)null),(4L,(long?)null)}));
+        var terminal=Read(page);Assert.NotNull(terminal);Assert.Same(second.ExpectedGraph,terminal.Graph);
+        var advanced=series.AdvanceOwn(terminal,writes,changed,session);Assert.NotNull(advanced);
+        Assert.Equal(V(0d),advanced.Operands[3].WorkCost);Assert.Equal(V(17d),advanced.Operands[3].WorkSell);
+        Assert.Equal(V(null),series.Operands[3].WorkCost);Assert.True(advanced.CanReserve(terminal,3,"work_cost"));
+        changed[3]=b.After with {WorkCost=V(null)};Assert.Null(Read(page));
+        changed[3]=b.After with {WorkSell=V(18d)};Assert.Null(Read(page));
+        changed[3]=b.After with {WorkCost=null,WorkSell=null};Assert.Null(Read(page));
+        changed[3]=b.After;Assert.Null(Read(new(end,events.Reverse())));
+        Assert.Null(Read(new(end,events,silentJournalEntries:true)));
+
+        // An older own inverse restores only its selected field, even when
+        // another committed work value on that same root now differs.
+        var inverse=first.CreateInverse(session,Confirm(first),Guid.NewGuid());
+        Assert.Equal(P(3,"work_cost"),Assert.Single(inverse.Intent.Changes).Target);
+        Assert.Equal(V(null),inverse.Intent.Changes[0].Desired);
+        var observed=basis with {Graph=terminal.Graph.ProjectCells(inverse.Intent.Changes)};
+        var inverseOperand=b.After with {WorkCost=V(null)};
+        var latest=new Dictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>{{3L,(inverse,Receipt(inverse))}};
+        var actualOperands=new Dictionary<long,SqlMaterialMarkupOriginal>{{3L,inverseOperand}};
+        Assert.True(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,actualOperands,latest,session,
+            roots=>roots.SequenceEqual(new[]{(3L,(long?)null)})));
+        Assert.Equal(V(17d),observed.Graph.Cells[P(3,"work_sell")]);
+        actualOperands[3]=inverseOperand with {WorkCost=V(0d)};Assert.False(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,actualOperands,latest,session,_=>true));
+    }
+
+    [Fact]
+    public void TypedWorkOperandsExtendExistingExactPacketsWithoutChangingOrdinaryOrdinals()
+    {
+        var (basis,_)=Basis();var epoch=basis.Identity.ProtocolEpoch;
+        string[] names=["epoch","system_id","object_id","name","unit","catalog_item_id","price","contract_name","system_name","form",
+            "purchase_price","formulas","procurement_id","fact","id","qty","work_cost","work_sell"];
+        object?[] row=[epoch,22L,19L,"root3","m",null,12d,"KP","system","",4d,Raw,null,null,3L,8d,null,0d];
+        using(var reader=ScriptedReader.Of((names,[row])))
+        {
+            var actual=SqlMaterialMarkupOriginal.DecodePointOperand(reader,10,3,includeQuantity:true,includeWork:true);
+            Assert.Equal(V(8d),actual.Quantity);Assert.Equal(V(null),actual.WorkCost);Assert.Equal(V(0d),actual.WorkSell);
+            Assert.Null(actual.ProcurementId);Assert.Equal(V(Raw),actual.Plan.Formulas);
+        }
+        using var invalid=ScriptedReader.Of((names[..^1],[row[..^1]]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMaterialMarkupOriginal.DecodePointOperand(invalid,10,3,true,true));
+        Assert.Contains("pr.id,pr.cost_price,p.id,p.qty,p.work_cost,p.work_sell",SqlMaterialMarkupOriginal.MaterialOperandSql(true,true,true));
+        Assert.DoesNotContain("p.work_cost",SqlMaterialMarkupOriginal.MaterialOperandSql(true,true));
+        Assert.Contains("p.id,p.extra_json,p.qty,p.work_cost,p.work_sell",SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,summaryOperands:true,summaryQuantity:true,summaryWork:true));
+        Assert.DoesNotContain("p.work_cost",SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,summaryOperands:true,summaryQuantity:true));
+    }
+
+    [Fact]
     public void FullMixedWindowStillValidatesOrderedReceiptsAndNetNativeCellsBeforeOneRangeRead()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);

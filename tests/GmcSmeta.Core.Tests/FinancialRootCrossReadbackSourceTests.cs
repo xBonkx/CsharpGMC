@@ -33,11 +33,13 @@ public sealed class FinancialRootCrossReadbackSourceTests
         Assert.Contains("!ReferenceEquals(read.Writes[1].Receipt,target.ConfirmedReceipt)",cost);
         Assert.Contains("!ExactFinancialRootPrefix(burst)",cost);
         Assert.Contains("source.CrossTab?source.Parent.Original:source.Tab.Original",cost);
-        Assert.Contains("oldSeries!.AdvanceOwn(advanced.Original,financialRead!.Writes,financialRead.Operands,source.Session)",cost);
+        Assert.Contains("financialRead!.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?",cost);
+        Assert.Contains("oldSeries!.RetainAfterOwnNotes(advanced.Original,noteOnly):oldSeries!.AdvanceOwn(advanced.Original,financialRead.Writes,financialRead.Operands,source.Session)",cost);
+        Assert.Contains("return next is not null?advanced with {FinancialRoots=next}",cost);
         Assert.Contains("!readback.Source.ViewCurrent()",cost);
         Assert.Contains("!ReferenceEquals(readback.Parent.Original.Graph,_scopedEstimateFinancial?.Original.Graph)",cost);
         Assert.Contains("financial_root_cross_cost_prepared_exact",parent);
-        Assert.Contains("PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified)",parent);
+        Assert.Contains("PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified,conn:conn,tx:tx)",parent);
         Assert.Contains("!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent)",nav);
         Assert.Contains("!PassiveFinancialCovered(_visibleEstimateMode)",nav);
     }

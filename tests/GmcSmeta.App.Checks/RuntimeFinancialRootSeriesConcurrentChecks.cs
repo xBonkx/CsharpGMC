@@ -31,13 +31,21 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             var document=int.Parse(Env("GMC_COST_DOCUMENT"),CultureInfo.InvariantCulture);
-            var absenceMode=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_ABSENT")=="1";
+            var workMode=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WORK")=="1";
+            var absenceMode=workMode||Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_ABSENT")=="1";
+            if(workMode&&(builder.InitialCatalog!="GmcSmetaPilot_Test_Dot_WorkCompanyPeer_20261225"||
+                target.DatabaseGuid!=Guid.Parse("c7b49836-cc9c-4d3a-94ca-80869b8bff46")||
+                deployment!="6c4a433ad90443629092646bb0adf64b"||
+                epoch!=Guid.Parse("3149bbdf-72a6-4bc2-b557-b97d0da12660")||document!=37))
+                throw new InvalidOperationException("Exact fresh company work peer fixture only");
             if(absenceMode ? document is not (37 or 38) : document!=20066)
                 throw new InvalidOperationException("This reviewed test is only on disposable ordinary KP 20066, or explicit absent-mode 37/38");
             var positions=Env("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS").Split(',').Select(s=>long.Parse(s,CultureInfo.InvariantCulture)).ToArray();
             if(positions.Length!=2 || positions.Any(id=>id<=0) || positions.Distinct().Count()!=2)
                 throw new InvalidOperationException("Exactly two distinct ordinary physical roots required");
             long aId=positions[0],bId=positions[1];
+            if(workMode&&!positions.SequenceEqual(new long[]{15866,15867}))
+                throw new InvalidOperationException("Exact two selected company work roots required");
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
             if(!lease.Documents.Any(d=>d.Id==document&&d.Kind=="kp"&&!d.IsStage&&!d.StageRest))
                 throw new InvalidOperationException("Exact ordinary full KP required");
@@ -60,7 +68,7 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
                         (absenceMode && row.ProcurementId is not null) ||
                         (row.ProcurementId is null && basis.IndependentCompanyQuantities?.Contains(id)!=true) ||
                         row.Fact.Value is not null || row.Quantity is null ||
-                        new[]{"qty","price","purchase_price"}.Any(f=>!roots.CanReserve(basis,id,f)))
+                        (workMode?new[]{"work_cost","work_sell"}:new[]{"qty","price","purchase_price"}).Any(f=>!roots.CanReserve(basis,id,f)))
                         throw new InvalidOperationException($"Root {id} outside the exact captured procurement/absence literal scope");
                     SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,basis.Identity,id,
                         retainedRootPlan:row.ProcurementId);
@@ -72,6 +80,7 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             string Input(SqlMaterialMarkupOriginal row,string field,decimal delta)
             {
                 var old=field switch {"qty"=>row.Quantity!,"price"=>row.Sale.Price,"purchase_price"=>row.Plan.Price,
+                    "work_cost"=>row.WorkCost!,"work_sell"=>row.WorkSell!,
                     _=>throw new ArgumentException(field)};
                 if(old.Value is not (null or double))throw new InvalidOperationException("Native float required");
                 var value=old.Value is double d?Convert.ToDecimal(d):0m;
@@ -95,7 +104,7 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
                 var command=basis.Roots.Prepare(basis.Original,reservation,Guid.NewGuid(),session,predecessor,confirmation);
                 if(!command.IsAddressedFinancialRoot || !basis.Roots.OwnsCommand(command,basis.Original,reservation.Position,
                     reservation.Field,reservation) ||
-                    command.Intent.Changes.Count!=2 || !command.Intent.Changes.Contains(reservation.Change))
+                    command.Intent.Changes.Count!=(reservation.Field is "work_cost" or "work_sell"?1:2) || !command.Intent.Changes.Contains(reservation.Change))
                     throw new InvalidOperationException("Reservation did not produce the exact native root writer");
                 return command;
             }
@@ -248,6 +257,62 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             // Preflight both real rows and project all three edits BEFORE
             // submitting any work. The queue is one series, not three writers.
             var baseline=Read();
+            if(workMode)
+            {
+                if(positions.Any(id=>baseline.Roots.Operands[id] is not {WorkCost:{Value:null},WorkSell:{Value:null},ProcurementId:null}))
+                    throw new InvalidOperationException("Unexpected original work values: stop before any DML");
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce))
+                using(var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn))
+                    if(Convert.ToInt64(count.ExecuteScalar())!=0)
+                        throw new InvalidOperationException("Work peer fixture is not fresh: no replay");
+
+                void Terminal(params (SqlFinancialGraphCommand Command,SqlWriteExecutionResult Result,Guid Session)[] receipts)
+                {
+                    using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                    using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+                    var current=SqlFinancialGraphOriginal.Capture(conn,tx,document,lease.Nonce,estimateCells:true);
+                    var native=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,document,positions,
+                        snapshotRead:true,includeQuantity:true,includeWork:true).ToDictionary(r=>r.PositionId);
+                    foreach(var (cmd,result,session) in receipts)
+                    {
+                        var id=cmd.Intent.Changes.Single().Target.Id;
+                        if(!cmd.MatchesAddressedFinancialRootReceipt(conn,tx,current,native[id],result.Receipt!,session))
+                            throw new InvalidOperationException("Missing exact selected work terminal proof");
+                    }
+                    tx.Commit();
+                }
+
+                var workA=Prepare(baseline,Reserve(baseline,aId,"work_cost",7m),sessionA);
+                var workB=Prepare(baseline,Reserve(baseline,bId,"work_sell",8m),sessionB);
+                var sameRowB=Prepare(baseline,Reserve(baseline,aId,"work_sell",9m),sessionB);
+                var staleA=Prepare(baseline,Reserve(baseline,aId,"work_cost",11m),sessionB);
+                if(workA.PrepareScope(workA.Intent).ConflictsWith(sameRowB.PrepareScope(sameRowB.Intent))||
+                    !workA.PrepareScope(workA.Intent).ConflictsWith(staleA.PrepareScope(staleA.Intent)))
+                    throw new InvalidOperationException("Disjoint same-root work scope/overlap not correctly distinguished");
+                var both=Concurrent(baseline,workA,workB);
+                var initial=Project(baseline.Original.Graph,workA,workB);
+                Same(initial,"Independent real held work writes");
+                Terminal((workA,both.A,sessionA),(workB,both.B,sessionB));
+                var other=Execute(sameRowB,sessionB,"peer disjoint same-root work_sell from original snapshot");
+                var workChanged=Project(initial,sameRowB);
+                Same(workChanged,"Disjoint work fields of the same root retained native values");
+                Terminal((workA,both.A,sessionA),(workB,both.B,sessionB),(sameRowB,other,sessionB));
+                _=Refuse(staleA,sessionB,"stale overlapping work_cost");
+                Same(workChanged,"Stale work_cost refused without overwriting peer");
+                Denied(()=>{_=workA.CreateInverse(sessionB,both.A,Guid.NewGuid());},"Foreign own work Undo");
+                var workUnknown=new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed);
+                Denied(()=>{_=workA.CreateInverse(sessionA,workUnknown,Guid.NewGuid());},"Unknown work Undo");
+                var confirmed=Confirm(workA,SqlWriteExecutor.ReconcileOwnedSchema32(cs,lease.Nonce,workA.Intent),
+                    sessionA,"work lost ACK recovery");
+                Undo(workA,confirmed,sessionA,"own work_cost inverse, preserve peer work_sell");
+                Same(Project(baseline.Original.Graph,workB,sameRowB),"Own inverse preserved both peer values");
+                Terminal((workB,both.B,sessionB),(sameRowB,other,sessionB));
+                Undo(sameRowB,other,sessionB,"peer same-root work_sell inverse");
+                Undo(workB,both.B,sessionB,"peer independent work_sell inverse");
+                Same(baseline.Original.Graph,"All own work inverses fully restored exact authoritative graph");
+                Console.WriteLine("PASS WORK company same FIFO native root: real independent held writers, distinct same-root work fields, stale overlap, own inverse preserves peer, unknown reconciled without replay");
+                return 0;
+            }
             var qty=Reserve(baseline,aId,"qty",1m);
             var sale=Reserve(baseline,aId,"price",1.25m,qty);
             var purchase=Reserve(baseline,aId,"purchase_price",2.25m,sale);

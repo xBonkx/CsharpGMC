@@ -22,7 +22,7 @@ public partial class EstimateView
     private CrossSummaryFinancialFrame? _crossSummaryFinancialFrame;
 
     private bool PublishCrossSummaryMoney(SummaryProjection projection,CostMissingPriceIndex missing,
-        IReadOnlyDictionary<SummaryRow,SummaryRow> labels,ContractTotals contract,Func<bool> owner)
+        IReadOnlyDictionary<SummaryRow,SummaryRow> labels,ContractTotals? contract,Func<bool> owner)
     {
         if(!owner())return false;
         ClearSummaryAggregateLabels();
@@ -276,14 +276,15 @@ public partial class EstimateView
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
         CostSummaryData Data,CostSummaryRow Native,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous);
 
-    // One ordinary physical row, an existing procurement ID and SQL NULL fact.
+    // One ordinary physical row with an exact procurement witness and SQL NULL fact.
     // The financial graph, typed plan operand and displayed cost row must all
     // belong to the same current publication. Group selectors are not roots.
     private SummaryFinancialRootOffer? SummaryFinancialRoot(SummaryRow row,string column,EstimateDocument estimate)
     {
         bool label=column is "name" or "unit";
+        bool workRate=column is "w_ucost" or "w_usell";
         var field=label?column:ScopedSummaryNumericField(column);
-        if(column is not ("m_ucost" or "m_uprice" or "qty" or "name" or "unit") || estimate.Locked ||
+        if(column is not ("m_ucost" or "m_uprice" or "qty" or "name" or "unit" or "w_ucost" or "w_usell") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
             _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
             _summaryReadOnlyShape || !SummaryDisplayOwnerCurrent || _summarySupplierDialogOpen ||
@@ -299,7 +300,10 @@ public partial class EstimateView
                 _scopedSummaryNumbers?.Numbers.ContainsKey((id,field))==true || !FinancialRootAvailable(id,"summary",basis,field)) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
-            _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var native) ||
+            _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(
+                workRate && _summaryAggregateBaseline is {IndexedAmounts:{} seed} aggregate &&
+                ReferenceEquals(aggregate.AmountSnapshot.Data,data) ? seed.Data.Rows : data.Rows,
+                id,SqlServerCostSummary.PreviewRowId,out var native) ||
             native is not {ProcurementIdentityKnown:true,FactPrice:null,Fact:false,Kids:false,Work:false} ||
             native.NativeProcurementId!=operand.ProcurementId || operand.Fact.Value is not null ||
             native.SystemId!=row.SystemId || native.Name!=row.Name || native.Unit!=row.Unit || row.SupplierRaw!=native.Supplier ||
@@ -316,6 +320,21 @@ public partial class EstimateView
         if(!Match("system_id",native.SystemId) || !Match("name",operand.Plan.Identity.Name.Value) ||
             !Match("unit",operand.Plan.Identity.Unit.Value) || !Number("qty",native.Qty) || !Number("price",native.UPrice))
             return null;
+        // These planning rates do not own contractual SMR. Require native
+        // absence and *both* raw planning operands from the same publication,
+        // never infer NULL, work price, supplier or membership from the label.
+        if(workRate && (operand.ProcurementId is not null || native.Supplier.Length!=0 ||
+            native.NativeCostValues is not {SupplierKnown:true,SupplierId:null} costs ||
+            operand.WorkCost is not {} workCost || operand.WorkSell is not {} workSell ||
+            !costs.MatchesBefore("work_cost",workCost) || !costs.MatchesBefore("work_sell",workSell) ||
+            !cells.TryGetValue(new(SqlWriteEntity.Position,id,"work_cost"),out var graphCost) || !graphCost.Equals(workCost) ||
+            !cells.TryGetValue(new(SqlWriteEntity.Position,id,"work_sell"),out var graphSell) || !graphSell.Equals(workSell) ||
+            !CrossFinancialAmountMatches(workCost,native.UWcost,false) || !CrossFinancialAmountMatches(workSell,native.UWsell,false) ||
+            row.WorkCostRaw!=SummaryMoneyDisplay.Unit(native.UWcost,false,false).Raw ||
+            row.WorkSellRaw!=SummaryMoneyDisplay.Unit(native.UWsell,false,false).Raw ||
+            _summaryAggregateBaseline is not {IndexedAmounts:not null} ||
+            CaptureCrossSummaryHeader(row,CaptureSummaryProjectionOptions())?.Delta?.Contains(native)!=true ||
+            CrossFinancialRootOffer("summary",basis) is not null))return null;
         if(label)return new(basis,plans,operand,data,native,null);
         if(CrossFinancialRootOffer("summary",basis) is {} cross &&
             (_crossSummaryFinancialFrame is not {} borrowed || !ReferenceEquals(borrowed.Source.Burst,cross) ||
@@ -352,6 +371,7 @@ public partial class EstimateView
         var generation=_summaryViewRestoreGeneration;var filter=_summaryTransportFilterVersion;
         var id=native.Id;
         var qtyRaw=row.QtyRaw;var saleRaw=row.PriceUnitRaw;var costRaw=row.CostUnitRaw;
+        var workCostRaw=row.WorkCostRaw;var workSellRaw=row.WorkSellRaw;
         // This continuation belongs to the immutable native owner and the
         // mounted collection, not the editor in focus. Other own row paints
         // may coexist; a replaced view/native proof cannot inherit this lease.
@@ -373,6 +393,7 @@ public partial class EstimateView
             row.MemberIds is [var member] && member==id && row.PositionId==id && row.SystemId==native.SystemId &&
             row.Name==native.Name && row.Unit==native.Unit && row.SupplierRaw==native.Supplier &&
             row.QtyRaw==qtyRaw && row.PriceUnitRaw==saleRaw && row.CostUnitRaw==costRaw &&
+            (field is not ("work_cost" or "work_sell") || row.WorkCostRaw==workCostRaw && row.WorkSellRaw==workSellRaw) &&
             !row.IsFact && !row.SupplierMixed && row.SupplierGroupKey is null && !row.HasKids;
         if(label)
         {

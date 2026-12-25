@@ -11,6 +11,10 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
 {
     // Null reference means quantity was not requested. A captured SQL NULL is a value.
     internal SqlWriteValue? Quantity { get; init; }
+    // These optional native planning operands follow the same convention:
+    // a present SqlWriteValue can contain SQL NULL, not a missing column.
+    internal SqlWriteValue? WorkCost { get; init; }
+    internal SqlWriteValue? WorkSell { get; init; }
     internal long PositionId => Sale.PositionId;
     internal SqlPurchasePriceOriginal Target(bool priceFromCost) => priceFromCost ? Sale : Plan;
 
@@ -84,50 +88,51 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
               AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
             """ + "\n" + XmlOperandOrder;
 
-    internal static string MaterialOperandSql(bool snapshotRead,bool includeQuantity=false)
+    internal static string MaterialOperandSql(bool snapshotRead,bool includeQuantity=false,bool includeWork=false)
     {
         var sql=snapshotRead ? MaterialOperandsCommand.Replace("LEFT JOIN dbo.procurement pr WITH (HOLDLOCK)",
             "LEFT JOIN dbo.procurement pr", StringComparison.Ordinal) : MaterialOperandsCommand;
         // The ordinary markup/shared prefix is unchanged; only the typed financial-root
         // read requests the existing native qty column as an additional operand.
-        return includeQuantity?sql.Replace("pr.id,pr.cost_price,p.id ","pr.id,pr.cost_price,p.id,p.qty ",StringComparison.Ordinal):sql;
+        return includeQuantity || includeWork ? sql.Replace("pr.id,pr.cost_price,p.id ",
+            "pr.id,pr.cost_price,p.id"+(includeQuantity?",p.qty":"")+(includeWork?",p.work_cost,p.work_sell":"")+" ",StringComparison.Ordinal):sql;
     }
 
     // One retained-plan financial-root proof already pins an exact @position
     // and @owner. Reuse the same native projection and procurement range lock
     // without materializing an XML selection for that one physical root.
-    internal static string PointOperandSql(bool includeQuantity) =>
-        MaterialOperandSql(snapshotRead:false,includeQuantity:includeQuantity)
+    internal static string PointOperandSql(bool includeQuantity,bool includeWork=false) =>
+        MaterialOperandSql(snapshotRead:false,includeQuantity:includeQuantity,includeWork:includeWork)
             .Replace(XmlOperandSelection,"FROM dbo.positions p",StringComparison.Ordinal)
             .Replace("c.id=@contract","c.id=@owner AND p.id=@position",StringComparison.Ordinal)
             .Replace(XmlOperandOrder,"",StringComparison.Ordinal);
 
     internal static SqlMaterialMarkupOriginal DecodePointOperand(System.Data.Common.DbDataReader reader,
-        long contractId,long position,bool includeQuantity)
+        long contractId,long position,bool includeQuantity,bool includeWork=false)
     {
-        if(reader.FieldCount!=OperandColumns+(includeQuantity?1:0))
+        if(reader.FieldCount!=OperandColumns+(includeQuantity?1:0)+(includeWork?2:0))
             throw new SqlWriteDependencyException("Exact native material operand shape required.");
-        return ReadOperands(reader,[position],new OperandReader(contractId),default,includeQuantity).Single();
+        return ReadOperands(reader,[position],new OperandReader(contractId),default,includeQuantity,includeWork).Single();
     }
 
     internal static IReadOnlyList<SqlMaterialMarkupOriginal> ReadCurrent(SqlConnection connection,
         SqlTransaction transaction, long contractId, IReadOnlyList<long> ids, bool snapshotRead = false,
-        CancellationToken token = default,bool includeQuantity=false)
+        CancellationToken token = default,bool includeQuantity=false,bool includeWork=false)
     {
         if (snapshotRead && (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot))
             throw new InvalidOperationException("Снимок исходных закупок требует активный SNAPSHOT.");
         if (contractId <= 0 || ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count)
             throw new ArgumentException("Exact bounded material selection required.");
-        using var command = CreateOperandCommand(connection,transaction,contractId,ids,snapshotRead,includeQuantity);
+        using var command = CreateOperandCommand(connection,transaction,contractId,ids,snapshotRead,includeQuantity,includeWork);
         using var cancellation=SqlReadCancellation.Register(command,token);
         using var reader=SqlReadCancellation.ExecuteReader(command,token);
-        return ReadOperands(reader, ids, new OperandReader(contractId), token,includeQuantity);
+        return ReadOperands(reader, ids, new OperandReader(contractId), token,includeQuantity,includeWork);
     }
 
     private static SqlCommand CreateOperandCommand(SqlConnection connection,SqlTransaction transaction,long contractId,
-        IReadOnlyList<long> ids,bool snapshotRead,bool includeQuantity=false)
+        IReadOnlyList<long> ids,bool snapshotRead,bool includeQuantity=false,bool includeWork=false)
     {
-        var command=new SqlCommand(MaterialOperandSql(snapshotRead,includeQuantity),connection,transaction);
+        var command=new SqlCommand(MaterialOperandSql(snapshotRead,includeQuantity,includeWork),connection,transaction);
         try { BindOperands(command,contractId,ids); return command; }
         catch { command.Dispose(); throw; }
     }
@@ -141,10 +146,11 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
     }
 
     private static IReadOnlyList<SqlMaterialMarkupOriginal> ReadOperands(System.Data.Common.DbDataReader reader,
-        IReadOnlyList<long> ids, OperandReader operands, CancellationToken token,bool includeQuantity=false)
+        IReadOnlyList<long> ids, OperandReader operands, CancellationToken token,bool includeQuantity=false,bool includeWork=false)
     {
-        if(includeQuantity && reader.FieldCount!=OperandColumns+1)
-            throw new SqlWriteDependencyException("Exact native material quantity column required.");
+        if((includeQuantity || includeWork) && reader.FieldCount!=OperandColumns+(includeQuantity?1:0)+(includeWork?2:0))
+            throw new SqlWriteDependencyException("Exact native material operand columns required.");
+        int workOrdinal=OperandColumns+(includeQuantity?1:0);
         var result = new List<SqlMaterialMarkupOriginal>(ids.Count);
         while (reader.Read())
         {
@@ -152,7 +158,8 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             if (result.Count >= ids.Count) throw new SqlWriteDependencyException("Duplicate material procurement membership.");
             if (SqlInteger.ReadInt64(reader, 14) != ids[result.Count])
                 throw new SqlWriteDependencyException("Material selection changed order or membership.");
-            result.Add(operands.Read(reader,ids[result.Count],includeQuantity?OperandColumns:null));
+            result.Add(operands.Read(reader,ids[result.Count],includeQuantity?OperandColumns:null,
+                includeWork?workOrdinal:null,includeWork?workOrdinal+1:null));
         }
         if (result.Count != ids.Count) throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
         return result;
@@ -166,8 +173,9 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         private long bytes;
         private readonly SqlFeedProjectionBudget textBudget = new();
 
-        internal SqlMaterialMarkupOriginal Read(IDataRecord reader, long positionId,int? quantityOrdinal=null)
+        internal SqlMaterialMarkupOriginal Read(IDataRecord reader, long positionId,int? quantityOrdinal=null,int? workCostOrdinal=null,int? workSellOrdinal=null)
         {
+            if(workCostOrdinal.HasValue!=workSellOrdinal.HasValue)throw new SqlWriteDependencyException("Exact native work pair required.");
             textBudget.ChargeIdentity(reader);
             var formulaLength = reader.IsDBNull(11) ? 0 : reader.GetChars(11, 0, null, 0, 0);
             if (formulaLength > SqlWriteBinaryCodec.MaxTextLength || formulaLength * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
@@ -180,14 +188,15 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             return new(new(identity, Number(6), formulas, SqlPositionNumericField.SalePrice),
                 new(identity, Number(10), formulas, SqlPositionNumericField.PurchasePrice),
                 reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12), Number(13))
-                {Quantity=quantityOrdinal is int qty?Number(qty):null};
+                {Quantity=quantityOrdinal is int qty?Number(qty):null,
+                    WorkCost=workCostOrdinal is int cost?Number(cost):null,WorkSell=workSellOrdinal is int sell?Number(sell):null};
         }
     }
 
     // A one-call handoff, never a cross-transaction cache. An unproved or
     // incomplete selection falls back to ReadCurrent for the entire display order.
     internal sealed class SummarySelection(SqlTransaction tx, long contract, long[] ids,
-        IReadOnlyDictionary<long, long>? procurements = null,bool includeQuantity=false)
+        IReadOnlyDictionary<long, long>? procurements = null,bool includeQuantity=false,bool includeWork=false)
     {
         private readonly long[] purchased = ids.Where(id => procurements?.ContainsKey(id) == true).ToArray();
         private IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? partial;
@@ -196,6 +205,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         internal HashSet<long> Wanted { get; } = ids.ToHashSet();
         internal bool IncludesIndependent => purchased.Length < ids.Length;
         internal bool IncludeQuantity => includeQuantity;
+        internal bool IncludeWork => includeWork;
         internal IReadOnlyList<SqlMaterialMarkupOriginal>? Complete { get; private set; }
 
         // The handoff can only complete the exact displayed selection that
@@ -227,7 +237,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         internal void AppendPurchased(SqlCommand command)
         {
             if (purchased.Length == 0) return;
-            command.CommandText += "\n" + MaterialOperandSql(snapshotRead:true,includeQuantity:includeQuantity);
+            command.CommandText += "\n" + MaterialOperandSql(snapshotRead:true,includeQuantity:includeQuantity,includeWork:includeWork);
             BindOperands(command, contract, purchased);
         }
 
@@ -235,9 +245,10 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         // existing ordinary-area decoder retains its exact operand ordinal.
         internal SqlMaterialMarkupOriginal ReadIndependent(IDataRecord reader,long id,OperandReader operands)
         {
-            if(reader.FieldCount!=OperandColumns+1+(includeQuantity?1:0))
+            if(reader.FieldCount!=OperandColumns+1+(includeQuantity?1:0)+(includeWork?2:0))
                 throw new SqlWriteDependencyException("Exact independent Summary operand shape required.");
-            return operands.Read(reader,id,includeQuantity?OperandColumns+1:null);
+            int workOrdinal=OperandColumns+1+(includeQuantity?1:0);
+            return operands.Read(reader,id,includeQuantity?OperandColumns+1:null,includeWork?workOrdinal:null,includeWork?workOrdinal+1:null);
         }
 
         internal bool ReadPurchased(System.Data.Common.DbDataReader reader, Dictionary<long, SqlMaterialMarkupOriginal>? found,
@@ -245,7 +256,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         {
             if (purchased.Length == 0) return true;
             if (!reader.NextResult() || found is null) return false;
-            foreach (var row in ReadOperands(reader,purchased,operands,token,includeQuantity))
+            foreach (var row in ReadOperands(reader,purchased,operands,token,includeQuantity,includeWork))
                 if (!found.TryAdd(row.PositionId, row)) return false;
             return true;
         }
@@ -263,7 +274,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             Reset();
             if(found is null || epoch==Guid.Empty || found.Count==0 || found.Count>ids.Length ||
                 !found.All(p=>Wanted.Contains(p.Key) && MatchesRow(p.Key,p.Value,procurements) &&
-                    (!includeQuantity || p.Value.Quantity is not null) &&
+                    (!includeQuantity || p.Value.Quantity is not null) && (!includeWork || p.Value is {WorkCost:not null,WorkSell:not null}) &&
                     p.Value.Sale.ContractId==contract && p.Value.Plan.ContractId==contract &&
                     p.Value.Sale.ProtocolEpoch==epoch && p.Value.Plan.ProtocolEpoch==epoch)) return;
             captureEpoch=epoch;
@@ -290,7 +301,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             // canonical operands query reads just the missing positions.
             try
             {
-                using var cmd=CreateOperandCommand(connection,current,owner,missing,snapshotRead:true,includeQuantity:includeQuantity);
+                using var cmd=CreateOperandCommand(connection,current,owner,missing,snapshotRead:true,includeQuantity:includeQuantity,includeWork:includeWork);
                 using var cancellation=SqlReadCancellation.Register(cmd,token);
                 using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
                 return DecodeMissing(reader,missing,epoch,token);
@@ -306,7 +317,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             var operands=partialOperands!;
             // One-use handoff: a rejected suffix must not lend its budget again.
             partial=null; partialOperands=null;
-            foreach(var row in ReadOperands(reader,missing,operands,token,includeQuantity))
+            foreach(var row in ReadOperands(reader,missing,operands,token,includeQuantity,includeWork))
             {
                 if(!MatchesRow(row.PositionId,row,procurements) || row.Sale.ContractId!=contract || row.Plan.ContractId!=contract ||
                     row.Sale.ProtocolEpoch!=epoch || row.Plan.ProtocolEpoch!=epoch || !found.TryAdd(row.PositionId,row)) return null;

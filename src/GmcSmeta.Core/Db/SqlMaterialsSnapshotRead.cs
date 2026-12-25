@@ -331,7 +331,7 @@ internal static class SqlMaterialsSnapshotRead
             }
             try
             {
-                var operand=operandReader.Read(row,position.Id,quantityOrdinal:18);
+                var operand=operandReader.Read(row,position.Id,quantityOrdinal:18,workCostOrdinal:21,workSellOrdinal:20);
                 operands.Add(position.Id,operand);
                 if(extras is not null && !position.Work && !position.IsAreaSummary)
                 {

@@ -75,6 +75,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? KpGroups = null)
     {
         internal CostSummaryAmounts Amounts => AmountSnapshot.Amounts;
+        internal CostSummaryAmounts.Snapshot? IndexedAmounts { get; init; }
         // Physical native rows, separate from Shown (all filter matches, including folded sections).
         internal int? FoldedVisible { get; init; }
         internal SummaryKpMembership? KpMembership { get; init; }
@@ -680,6 +681,8 @@ public partial class EstimateView
         var groupsResult = (IReadOnlyDictionary<long, SummaryKpGroupProjection>?)kpGroups ?? retained?.Groups;
         return new(built, totMCost, totMSell, totWCost, totWSell, filtered, shown, amountSnapshot, groupsResult)
         {
+            IndexedAmounts = !filtered && input.Mode=="kp" && input.Sort=="kp" ?
+                CostSummaryAmounts.TryPrepareIndexedSnapshot(amountSnapshot,token):null,
             FoldedVisible = input.Mode == "kp" && filtered && input.CollapsedSystems.Count != 0 ? stripe : null,
             KpMembership = groupsResult is null ? null : ReferenceEquals(groupsResult, retained?.Groups)
                 ? retained : new(input, shown, groupsResult),

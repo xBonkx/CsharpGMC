@@ -74,6 +74,24 @@ public sealed record CostSummaryAmounts(decimal MaterialCost, decimal MaterialSe
         return new(data, amounts, exact, noCost);
     }
 
+    // Reuse the one completed amount fold with a private immutable row index.
+    // Native opening rows retain their actual DTO owner. The indexed image
+    // is a display/verified delta source only; every row is the same reference
+    // and no second arithmetic traversal is required.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Snapshot,Snapshot> indexedSnapshots=new();
+    internal static Snapshot? TryPrepareIndexedSnapshot(Snapshot source,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!source.Exact)return null;
+        var data=source.Data;
+        if(CostRowPreview.HasMatchingIndex(data.Rows,SqlServerCostSummary.PreviewRowId))return source;
+        if(data.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(data))return null;
+        if(indexedSnapshots.TryGetValue(source,out var cached))return cached;
+        var indexed=data with {Rows=SqlServerCostSummary.OwnFinancialRows(data.Rows,token)};
+        var prepared=new Snapshot(indexed,source.Amounts,source.Exact,source.NoCost);
+        return indexedSnapshots.GetValue(source,_=>prepared);
+    }
+
     // Only a proven direct predecessor can avoid the ordered full row sum.
     // Small non-position article lists can also be updated exactly; the
     // authoritative document totals are scalar inputs, not recalculated here.

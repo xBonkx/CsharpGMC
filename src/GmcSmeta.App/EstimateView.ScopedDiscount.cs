@@ -184,8 +184,9 @@ public partial class EstimateView
             .Select(w => ((SqlEstimateIdentityCommand)w.Adapter, w.Receipt)).ToArray();
         var companyGraphs = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlFinancialGraphCommand)
             .Select(w => ((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
-        var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
-            w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
+        var planningReceipts = (pendingReadback is null && capturedSummaryPlanning is {} planningSeries
+                ? planningSeries.Readback.Writes.AsEnumerable() : _scopedCellReadbacks.Values)
+            .Where(w=>w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
         var componentReadbacks = MaterialsComponentReadbackIds(_scopedCellReadbacks.Values);
         var firstSupplierReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlMaterialSupplierCreateCommand)
             .Select(w => ((SqlMaterialSupplierCreateCommand)w.Adapter, w.Receipt)).ToArray();
@@ -386,7 +387,7 @@ public partial class EstimateView
                     rootRead,displayedIdentity,rootBasis,verified,ct) is {} projected)
                 {
                     companySparse=projected.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=projected.Cells;
-                    addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified);
+                    addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified,conn:conn,tx:tx);
                     if(capturedCost is not null)StartupTrace.Mark(capturedCost.CrossTab?
                         addressedCost is not null?"financial_root_cross_cost_prepared_exact":"financial_root_cross_cost_prepared_refused":
                         addressedCost is not null?"financial_root_cost_prepared_exact":"financial_root_cost_prepared_refused");
@@ -930,7 +931,7 @@ public partial class EstimateView
                     ? stageOffer:null,linkedDocument:document);
             if(addressedCost is null && capturedSummaryPlanning is {} summaryPlanning && financialBasis is {} planningTerminal &&
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=summaryPlanning.Parent.Cursor.Version && enabled.SetEquals(summaryPlanning.Kinds) &&
-                pendingReadback is {Command.Adapter:{} planningWriter})
+                (pendingReadback?.Command.Adapter ?? summaryPlanning.Readback.Writes[0].Adapter) is {} planningWriter)
             {
                 try
                 {

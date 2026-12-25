@@ -2143,7 +2143,7 @@ public partial class EstimateView
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
             singlePlan is not null ? _scopedSummaryFinancial :
-                column=="m_uprice" && root is not null ? root.Basis :
+                root is not null && column is ("m_uprice" or "w_ucost" or "w_usell") ? root.Basis :
                 _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) ??
                     ScopedSummarySingleWorkBasis(row, column, estimate) : null, singlePlan, costTabIdentity)
         {

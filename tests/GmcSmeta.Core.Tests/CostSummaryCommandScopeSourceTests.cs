@@ -461,11 +461,18 @@ public sealed class CostSummaryCommandScopeSourceTests
     {
         var src=Source("EstimateView.ScopedSummaryAckReadback.cs");
         var proof=src.Split("private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(")[1].Split("// WPF's row transaction")[0];
-        foreach(var fragment in new[]{"page.ProvesCellWrites(source.Parent.Cursor,[receipt],exactFifo:true)",
+        foreach(var fragment in new[]{"page.ProvesCellWrites(source.Parent.Cursor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true)",
             "SqlServerCostSummary.ReadFinancialRootRows","SqlServerCostSummary.TryPatchPlanningRows",
-            "updatedNumbers[(id,column)]=now","var transfer=old.Transfer","NativeComponents:{Complete:true,Count:0}",
-            "changes.Keys.Any","!before.Graph.Cells.ContainsKey(t)","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document)"})
+            "updatedNumbers[(id,column)]=now","var transfer=old.Transfer","SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:true)",
+            "SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:false)","!before.Graph.Cells.ContainsKey(delta.Target)",
+            "!fields.TryAdd(delta.Target.Id,mask)","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document)"})
             Assert.Contains(fragment,proof);
+        var core=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db","SqlServerCostSummary.Delta.cs"));
+        Assert.Contains("NativeComponents:{Complete:true,Count:0}",core);
+        Assert.Contains("native.MatchesBefore(change.Target.Field,before?change.Before:change.After)",core);
+        Assert.Contains("!OwnCellReceipt(burst,item)",src);
+        Assert.Contains("ReferenceEquals(burst.Cursor,floor)",src);
+        Assert.Contains("writes[i]=(writer,receipt)",src);
         Assert.Contains("!ReferenceEquals(old.Financial,source.Tab)",src);
         Assert.DoesNotContain("EnqueueScoped",proof);
         var parent=Source("EstimateView.ScopedDiscount.cs");

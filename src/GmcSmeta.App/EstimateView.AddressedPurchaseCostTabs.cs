@@ -92,7 +92,7 @@ public partial class EstimateView
         var chain=new List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>(latest.Depth);
         for(var next=latest;next is not null;next=next.Previous)
         {
-            if(next.Position!=latest.Position || next.Field is not ("qty" or "price" or "purchase_price") ||
+            if(next.Position!=latest.Position || next.Field is not ("qty" or "price" or "purchase_price" or "work_cost" or "work_sell") ||
                 next.Depth!=latest.Depth-chain.Count || chain.Count==SqlWriteQueueMode.MaxPendingCommands)return null;
             chain.Add(next);
         }
@@ -335,6 +335,9 @@ public partial class EstimateView
 
         if(MountedSummaryHeaders(baseline,grid,groups,generation) is not {} headers)return false;
 
+        if(_summaryMoneyDrafts.Values.Any(d=>d.RootReservation?.Field is "work_cost" or "work_sell"))
+            return TryPaintFixedSummaryWorkDrafts(baseline,grid,options,Current,()=>version=++_summaryDraftGeneration,complete);
+
         // Every draft must be from this exact addressed literal path, with a
         // distinct physical root and unchanged filter/missing-price flags.
         // The global exact decimal certificate also proves every group subset.
@@ -404,6 +407,87 @@ public partial class EstimateView
         return painted;
     }
 
+    private sealed record SummaryFixedWorkFrame(SummaryProjection Baseline,CostMissingPriceIndex InitialMissing,
+        CrossSummarySparse Result,IReadOnlyDictionary<long,SqlFinancialGraphCommand.FinancialRootSeries.Reservation> Latest,
+        IReadOnlyDictionary<long,CrossSummaryHeader> Scopes);
+
+    // Reuse the same native group/missing/total delta used by the warm joint
+    // price/quantity route. The separate indexed seed never replaces the
+    // mounted authoritative Summary; only its unchanged native row refs are
+    // retained. Extend an already painted reservation prefix, not every row
+    // or all previous accepted work changes on each Enter.
+    private bool TryPaintFixedSummaryWorkDrafts(SummaryProjection baseline,DataGrid grid,SummaryProjectionOptions options,
+        Func<bool> current,Action advanceGeneration,Action<CostSummaryAmounts>? complete)
+    {
+        if(baseline.IndexedAmounts is not {Exact:true} seed ||
+            !CostRowPreview.HasMatchingIndex(seed.Data.Rows,SqlServerCostSummary.PreviewRowId) ||
+            !ReferenceEquals(seed.Amounts,baseline.AmountSnapshot.Amounts) ||
+            seed.NoCost!=baseline.AmountSnapshot.NoCost ||
+            seed.Data.DocumentTotals!=baseline.AmountSnapshot.Data.DocumentTotals ||
+            _summaryMoneyDrafts.Count==0 || !current())return false;
+        var drafts=_summaryMoneyDrafts.Values.ToArray();
+        if(drafts.Any(d=>!d.Complete || !d.FixedDocument || d.Text || d.PriceOwner is null ||
+            d.RootReservation is not {Field:"work_cost" or "work_sell"} ticket ||
+            !_addressedSummaryBefore.TryGetValue(d,out var old) || old.Id!=ticket.Position ||
+            d.Inputs is not [var change] || !change.Equals(ticket.Change) ||
+            old.NativeProcurementId is not null || !old.ProcurementIdentityKnown ||
+            !CostRowPreview.TryGetUniqueById(seed.Data.Rows,old.Id,SqlServerCostSummary.PreviewRowId,out var seeded) ||
+            !ReferenceEquals(old,seeded) || !GridSelectionScope.IsCurrentRow(grid,d.PriceOwner)))return false;
+
+        var latest=new Dictionary<long,SqlFinancialGraphCommand.FinancialRootSeries.Reservation>();
+        var posts=new Dictionary<long,(CostSummaryRow Row,SummaryRow Mounted)>();
+        foreach(var root in drafts.GroupBy(d=>d.RootReservation!.Position))
+        {
+            if(FinancialRootSummaryDraft(root.ToArray()) is not {} draft ||
+                draft.RootReservation is not {} ticket || draft.PriceOwner is not {} row ||
+                draft.RootCombined?.GetValueOrDefault(root.Key) is not {} post ||
+                !ReferenceEquals(row.ShownMoney.Value,draft.RootDisplay) || post.Id!=root.Key || post.SystemId!=row.SystemId)
+                return false;
+            latest.Add(root.Key,ticket);posts.Add(root.Key,(post,row));
+        }
+        var missing=_summaryMissingIndex;
+        var prior=_summaryFixedWorkFrame;
+        bool reuse=prior is not null && ReferenceEquals(prior.Baseline,baseline) &&
+            ReferenceEquals(prior.InitialMissing,missing) && prior.Scopes.Values.All(s=>CrossSummaryHeaderCurrent(s,grid)) &&
+            prior.Latest.All(p=>latest.TryGetValue(p.Key,out var now) &&
+                FinancialRootDisplayChain(now)?.Any(t=>ReferenceEquals(t,p.Value))==true);
+        var candidate=reuse?prior!.Result:null;
+        var scopes=reuse?new Dictionary<long,CrossSummaryHeader>(prior!.Scopes):new();
+        foreach(var (id,ticket) in latest)
+        {
+            if(reuse && prior!.Latest.TryGetValue(id,out var before) && ReferenceEquals(before,ticket))continue;
+            var (post,row)=posts[id];
+            if(!scopes.TryGetValue(row.SystemId,out var scope))
+            {
+                if(CaptureCrossSummaryHeader(row,options) is not {Delta:not null} captured)return false;
+                scopes.Add(row.SystemId,scope=captured);
+            }
+            if(!CrossSummaryHeaderCurrent(scope,grid))return false;
+            var projection=candidate?.Projection ?? (baseline with {AmountSnapshot=seed});
+            var data=projection.AmountSnapshot.Data;
+            if(!CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var original) ||
+                original is null || original.SystemId!=post.SystemId || original.Work || original.Kids || original.Fact ||
+                original.Qty!=post.Qty || original.UPrice!=post.UPrice || original.Plan!=post.Plan ||
+                original.MCost!=post.MCost || original.MSell!=post.MSell || original.Supplier!=post.Supplier)
+                return false;
+            var next=data with {Rows=CostRowPreview.MapSelectedById(data.Rows,new HashSet<long>{id},
+                SqlServerCostSummary.PreviewRowId,_=>post),Origin=null};
+            if(PrepareCrossSummarySparse(projection,next,scope,candidate?.Labels,candidate?.Missing??missing,
+                candidate?.Deltas,default) is not {} advanced)return false;
+            candidate=advanced;
+        }
+        if(candidate is null || !current() || !scopes.Values.All(s=>CrossSummaryHeaderCurrent(s,grid)))return false;
+        advanceGeneration();
+        bool Owns()=>current() && ReferenceEquals(_summaryMissingIndex,missing) &&
+            scopes.Values.All(s=>CrossSummaryHeaderCurrent(s,grid));
+        if(!PublishCrossSummaryMoney(candidate.Projection,candidate.Missing,candidate.Labels,null,Owns))return false;
+        if(!Owns())return false;
+        _summaryFixedWorkFrame=new(baseline,missing,candidate,latest,scopes);
+        complete?.Invoke(candidate.Projection.Amounts);
+        StartupTrace.Mark("summary_financial_work_sparse_immediate");
+        return true;
+    }
+
     private CostPurchaseEdit? CaptureSummaryPurchase(DataGridBeginningEditEventArgs e)
     {
         // During an addressed read the exact owner is still mounted. CaptureCostPurchase
@@ -445,7 +529,7 @@ public partial class EstimateView
     {
         var id=native.Id;
         var field=change.Target.Field;
-        var column=field switch {"purchase_price"=>"m_ucost","price"=>"m_uprice","qty"=>"qty",_=>null};
+        var column=field switch {"purchase_price"=>"m_ucost","price"=>"m_uprice","qty"=>"qty","work_cost"=>"w_ucost","work_sell"=>"w_usell",_=>null};
         if(column is null || change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,id,field))return null;
         // Use the reader's rounding and fact/plan rules, on one already
         // proven row. A repeat folds to the initial native before-image, not
@@ -537,8 +621,10 @@ public partial class EstimateView
             var token=_summarySalePreviewOwner ??= new([]);
             var complete=field=="qty"
                 ? BeginCostTabIdentityPreview(row,"qty",shown.QtyRaw,new(()=>shown))
-                : row.BeginSalePricePreview(field=="price"?shown.PriceUnitText:shown.CostUnitText,column,
-                    marked:field=="price"?shown.PriceMark:shown.CostMark,money:new(()=>shown));
+                : row.BeginSalePricePreview(field switch {"price"=>shown.PriceUnitText,"work_cost"=>shown.WorkCostText,
+                        "work_sell"=>shown.WorkSellText,_=>shown.CostUnitText},column,
+                    marked:field switch {"price"=>shown.PriceMark,"work_cost"=>shown.WorkCostMark,
+                        "work_sell"=>shown.WorkSellMark,_=>shown.CostMark},money:new(()=>shown));
             if (!owns() || !ReferenceEquals(token,_summarySalePreviewOwner)) { complete(PendingCellOutcome.Rejected); return null; }
             token.Cells.Add(complete);
             if((reservation is not null || field=="purchase_price") && _summaryAggregateBaseline is {} baseline &&
@@ -547,7 +633,7 @@ public partial class EstimateView
                 // A provisional display key remains local; SQL creates the
                 // real operation only after this synchronous paint returns.
                 aggregate=baseline; displayKey=Guid.NewGuid();
-                early=new(money,true,field=="purchase_price",PriceOwner:reservation is null?null:row,Inputs:[change],
+                early=new(money,true,field is ("purchase_price" or "work_cost" or "work_sell"),PriceOwner:reservation is null?null:row,Inputs:[change],
                     RootReservation:reservation,RootCombined:reservation is null?null:combined,RootDisplay:reservation is null?null:combinedLabel);
                 _addressedSummaryBefore.Add(early,native);
                 _summaryMoneyDrafts.Add(displayKey,early);
@@ -568,7 +654,8 @@ public partial class EstimateView
                         StartupTrace.Mark("cross_financial_summary_joint_exact");
                         return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
                     }
-                    if(field=="purchase_price" && reservation.Previous is null && TryPaintAddressedSummaryDrafts(baseline,amounts=>earlyAmounts=amounts))
+                    if((field=="purchase_price" && reservation.Previous is null || field is ("work_cost" or "work_sell")) &&
+                        TryPaintAddressedSummaryDrafts(baseline,amounts=>earlyAmounts=amounts))
                     {
                         paintedEarly=true;
                         StartupTrace.Mark("summary_addressed_group_immediate");

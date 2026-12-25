@@ -1347,3 +1347,6 @@
 - 13.1.5.1 Explicit false exact raw row cents normal, all three views; absent remains open. - [A1634](S1_ACCEPT_A1000.md#s01-accept-a1634)
 - 01.3/01.6/01.7 Ordinary Summary SMR 7/7; strict first Enter and company pending. - [A1635](S1_ACCEPT_A1000.md#s01-accept-a1635)
 - 07.3 Existing GUID History details actual read-only, new draft remaining. - [A1636](S1_ACCEPT_A1000.md#s01-accept-a1636)
+
+- 01.3/01.6 Company Summary both SMR rates actual30/30 held and120 own receipts; ordinary same30/30. - [A1638](S1_ACCEPT_A1000.md#s01-accept-a1638), [A1639](S1_ACCEPT_A1000.md#s01-accept-a1639)
+- 01.6 Real company distinct work-field two-client proof. - [A1640](S1_ACCEPT_A1000.md#s01-accept-a1640)

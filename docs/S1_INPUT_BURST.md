@@ -226,3 +226,7 @@ Old stage40 five orphan refs remains refused/untouched. New isolated stage fixtu
 ### 25.12.2026 23:21 - A1635
 
 Actual ordinary Summary work_cost/work_sell WorkSummaryC 7/7 independent editors before held first SQL ACK; immediate row/group/total/six tiles, combined render8.7ms, next max7.7ms, hot Enter7-13.4ms, first Enter123.1ms strict50 FAIL. Exact 28 native own receipts with Undo/Redo/restore of all47 rows; company 616-root SMR old heavy path P0 next. No SQL API time substituted for UI.
+
+### 25.12.2026 23:39 - A1638/A1639/A1640
+
+Actual clean no-trace held Summary work_cost/work_sell 30/30 company616 and ordinary47. Company immediate all rows, groups, total, six tiles, warm Enter max36.3ms, next max31.1ms, first Enter69.5ms; ordinary warm40.8ms, next25.6ms, first88.6ms. Warm <=50 PASS, strict cold overall FAIL. 120 actual receipts incl own Undo/Redo/restoration each, both native full baseline restored; zero XE dropped. Company own true sealed reservations30, actual prepared head1 before ACK. Two SQL sessions real B committed while A held (426/75.2ms including intentional hold, not UI), disjoint same root work fields retained, stale rejected, peer-preserving own inverse and unknown fingerprint no replay. Next limited first cold preparation and trace selected terminal, other routes remain.

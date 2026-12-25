@@ -27,6 +27,12 @@ internal static class RuntimeSummaryWorkBurstChecks
     private const string Deployment="2fb940e1e99f46469ff2bd0ca9b9fd9e";
     private const int Document=30072;
     private static readonly long[] Ids=[71124,71125,71126,71127,71128,71129,71130];
+    private const string CompanyDatabase="GmcSmetaPilot_Test_Dot_WorkCompany_20261225";
+    private static readonly Guid CompanyDatabaseGuid=Guid.Parse("4854bb84-6816-4ce0-9bc9-819bb14a143b");
+    private static readonly Guid CompanyEpoch=Guid.Parse("da96404f-08f1-47d6-bf39-d87414c7ec54");
+    private const string CompanyDeployment="26eb5cb22e2e412c866bbc8bfcfefb2d";
+    private const int CompanyDocument=37;
+    private static readonly long[] CompanyIds=Enumerable.Range(15866,30).Select(id=>(long)id).ToArray();
     private sealed record Edit(long Id,string Field,double After)
     {
         internal SqlWriteTarget Target=>new(SqlWriteEntity.Position,Id,Field);
@@ -46,20 +52,30 @@ internal static class RuntimeSummaryWorkBurstChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        bool company=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1";
+        bool ordinary30=RuntimeOrdinarySummaryWorkBurst30Checks.Enabled;
+        Need(!company||!ordinary30,"select only one reviewed work burst fixture");
+        string database=company?CompanyDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
+        Guid databaseGuid=company?CompanyDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
+        Guid epoch=company?CompanyEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
+        string deployment=company?CompanyDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
+        int expectedDocument=company?CompanyDocument:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
+        long[] ids=company?CompanyIds:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1" &&
-            new SqlConnectionStringBuilder(connection).InitialCatalog==Database && document==Document &&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==DatabaseGuid &&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment &&
-            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only the reviewed untouched WorkSummaryC fixture");
+            new SqlConnectionStringBuilder(connection).InitialCatalog==database && document==expectedDocument &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==databaseGuid &&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==deployment &&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only the reviewed untouched work burst fixture");
         object? State(string name)=>Member(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null||State("_saveError") is not null||State("_serverConflict") is true;
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string name)=>
             State(name) is IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)> h?h.ToArray():[];
-        Need(Idle()&&!Unsafe()&&State("_estimate") is EstimateDocument {ContractId:Document,SmrMode:"pos",Locked:false} &&
-            State("_scopedCursor") is SqlWriteFeedCursor floor&&floor.ProtocolEpoch==Epoch&&!floor.IsPartial &&
-            History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&JournalCount()==0,"fresh exact pos-mode owner/history required");
+        Need(Idle()&&!Unsafe()&&State("_estimate") is EstimateDocument {Locked:false} documentOwner &&
+            documentOwner.ContractId==expectedDocument&&documentOwner.SmrMode==(company?"sum":"pos")&&(!company||documentOwner.VatRate==22m)&&
+            State("_scopedCursor") is SqlWriteFeedCursor floor&&floor.ProtocolEpoch==epoch&&!floor.IsPartial &&
+            History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&JournalCount()==0,"fresh exact owner/history required");
         var session=(Guid)(State("_scopedSession")??throw new InvalidOperationException("Missing real session"));
         ((RadioButton)page.FindName("SummaryModeTab")).IsChecked=true;
         Program.PumpUntil(()=>Unsafe()||Idle()&&State("_costSummaryData") is CostSummaryData&&Equals(State("_visibleEstimateMode"),"summary"),"native Summary opening");
@@ -70,13 +86,37 @@ internal static class RuntimeSummaryWorkBurstChecks
         var warm=(CostSummaryData)State("_costSummaryData")!;
         grid.UpdateLayout();
         EstimateView.SummaryRow Row(long id)=>grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsPositionRow&&r.PositionId==id);
+        Dictionary<string,SqlWriteValue>? nativeOwner=null;
         var original=ReadRows();
-        var edits=Ids.Select((id,i)=>new Edit(id,i%2==0?"work_cost":"work_sell",7d+i)).ToArray();
-        Need(original.Keys.Select(k=>k.Item1).Distinct().Count()==47 && Ids.All(id=>
-            original[(id,"parent_id")].Value is null&&original[(id,"work_cost")].Value is null&&original[(id,"work_sell")].Value is null&&
-            original[(id,"procurement_count")].MatchesNative(0L)&&original[(id,"qty")].Value is double q&&q>0&&
-            Row(id) is {Kind:"pos",IsFact:false,IsWork:false,HasKids:false,IsTransport:false,MemberIds:[var physical]}&&physical==id),
-            "seed or singleton native work row changed; no retry/replay");
+        Need(original.Keys.Select(k=>k.Item1).Distinct().Count()==(company?616:47)&&ids.All(id=>
+            original[(id,"parent_id")].Value is null&&original[(id,"stage_src")].Value is null&&original[(id,"out_of_kp")].MatchesNative(false)&&
+            (ordinary30||original[(id,"work_cost")].Value is null&&original[(id,"work_sell")].Value is null)&&
+            original[(id,"procurement_count")].MatchesNative(0L)&&original[(id,"child_count")].MatchesNative(0L)&&
+            original[(id,"linked_count")].MatchesNative(0L)&&original[(id,"act_count")].MatchesNative(0L)&&
+            original[(id,"qty")].Value is double q&&q>0&&
+            Row(id) is {Kind:"pos",IsFact:false,HasKids:false,IsTransport:false,SupplierGroupKey:null,MemberIds:[var physical]}&&physical==id&&
+            (ordinary30||!Row(id).IsWork)),"seed or singleton native work row changed; no retry/replay");
+        Need(nativeOwner is not null&&nativeOwner["kind"].MatchesNative("kp")&&nativeOwner["locked"].MatchesNative(false)&&
+            nativeOwner["stage_of"].Value is null&&nativeOwner["agreement_id"].Value is null&&nativeOwner["base_contract_id"].Value is null&&
+            nativeOwner["linked_count"].MatchesNative(0L)&&nativeOwner["act_count"].MatchesNative(0L)&&
+            (company?Convert.ToInt64(nativeOwner["company_id"].Value,CultureInfo.InvariantCulture)==2&&nativeOwner["vat_rate"].MatchesNative(22d)&&
+                nativeOwner["form"].MatchesNative("")&&nativeOwner["smr_amount"].MatchesNative(0d)&&nativeOwner["smr_mode"].MatchesNative("sum"):nativeOwner["company_id"].Value is null),
+            "native contract ownership/terms changed");
+        if(company)Need(ids.All(id=>original[(id,"qty")].MatchesNative(1d)&&original[(id,"system_id")].MatchesNative(1640L))&&
+            Enumerable.Range(15866,616).All(key=>
+            original.TryGetValue((key,"qty"),out var qty)&&qty.Value is double q&&q>0&&original[(key,"price")].MatchesNative(0d)&&
+            original[(key,"work_cost")].Value is null&&original[(key,"work_sell")].Value is null&&
+            original[(key,"parent_id")].Value is null&&original[(key,"stage_src")].Value is null&&original[(key,"out_of_kp")].MatchesNative(false)&&
+            original[(key,"system_id")].MatchesNative(1640L)&&original[(key,"procurement_count")].MatchesNative(0L)&&
+            original[(key,"child_count")].MatchesNative(0L)&&original[(key,"linked_count")].MatchesNative(0L)&&original[(key,"act_count")].MatchesNative(0L)),
+            "exact 616 company leaves changed");
+        if(ordinary30)Need(RuntimeOrdinarySummaryWorkBurst30Checks.MatchesSeed(original),"exact ordinary thirty-leaf input seed changed");
+        var edits=ids.Select((id,i)=>
+        {
+            string field=i%2==0?"work_cost":"work_sell";double after=7d+i;
+            if(original[(id,field)].MatchesNative(after))after+=0.25d;
+            return new Edit(id,field,after);
+        }).ToArray();
         var source=grid.ItemsSource;
         var chosenMarks=(State("_summaryMissingChecked") as HashSet<string>)?.ToHashSet(StringComparer.Ordinal);
         Need(State("_summaryMissingOn") is false&&chosenMarks is not null&&chosenMarks.Contains("nowcost")&&chosenMarks.Contains("nowsell"),
@@ -87,9 +127,9 @@ internal static class RuntimeSummaryWorkBurstChecks
         (string Cost,string Sell) Units(CostSummaryRow native,bool heldRow)=>
             (SummaryMoneyDisplay.Unit(native.UWcost,false,false,markMissing:heldRow&&chosenMarks!.Contains("nowcost")&&native.NowCost).Text,
              SummaryMoneyDisplay.Unit(native.UWsell,false,false,markMissing:heldRow&&chosenMarks!.Contains("nowsell")&&native.NowSell).Text);
-        var groupMembers=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.IsSystemHeader&&r.MemberIds.Any(Ids.Contains))
+        var groupMembers=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.IsSystemHeader&&r.MemberIds.Any(ids.Contains))
             .ToDictionary(r=>r.SystemId,r=>r.MemberIds.ToHashSet());
-        Need(groupMembers.Count>0&&Ids.All(id=>groupMembers.Values.Count(g=>g.Contains(id))==1),"reviewed system groups not mounted");
+        Need(groupMembers.Count>0&&ids.All(id=>groupMembers.Values.Count(g=>g.Contains(id))==1),"reviewed system groups not mounted");
         DataGridColumn Column(string key)=>grid.Columns.Single(c=>c.SortMemberPath==key&&c.Visibility==Visibility.Visible);
         Need(!Column("w_ucost").IsReadOnly&&!Column("w_usell").IsReadOnly,"both actual work unit editors must be visible");
         // Precompute independent expected images from exact native seed only. They
@@ -163,19 +203,79 @@ internal static class RuntimeSummaryWorkBurstChecks
         }
         if(!ExactPaint(0)){ReportPaint(0,"opening");Need(false,"opening row/group/total/six tile comparison is not exact");}
         object? burst=null,queue=null;
-        SqlWritePreparedCommand[] HeldCommands(int count)
+        SqlFinancialGraphCommand.FinancialRootSeries? companySeries=null;
+        SqlFinancialGraphOriginal? companyBasis=null;
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation[] reserved=[];
+        var reservedScopes=new List<SqlWriteScopePlan>();
+        bool ExactCommand(SqlWritePreparedCommand command,Edit e)=>
+            (company?command.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true}:
+                command.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true,IsIndependentLiteralPrice:true})&&
+            command.Intent.AtomicGroupId is null&&command.Intent.Changes is [var change]&&change.Target==e.Target&&
+            change.Expected.Equals(original[(e.Id,e.Field)])&&change.Desired.MatchesNative(e.After);
+        bool CompanyHeadPending()=>!company||Member(burst,"Accepted") is ICollection {Count:>0}&&queue is ContractCellSaveQueue {PendingCount:>0};
+        SqlWritePreparedCommand[] HeldCommands(int count,bool requireHead=false)
         {
             Need(burst is not null&&ReferenceEquals(burst,State("_scopedCellBurst"))&&ReferenceEquals(queue,State("_scopedQueue"))&&
-                queue is ContractCellSaveQueue {PendingCount:>0,Blocked:false}&&!Unsafe()&&History("_scopedUndo").Length==0&&
+                queue is ContractCellSaveQueue {Blocked:false}&&!Unsafe()&&History("_scopedUndo").Length==0&&
                 ReferenceEquals(source,grid.ItemsSource),"not the same unpublished native FIFO after gesture "+count);
             var accepted=((IEnumerable)Member(burst,"Accepted")!).Cast<object>().ToArray();
-            Need(accepted.Length==count&&accepted.All(x=>Member(x,"Completion") is Task {IsCompleted:false}),"not all exact commands pending before first ACK");
+            Need(accepted.All(x=>Member(x,"Completion") is Task {IsCompleted:false}),"a held native ACK escaped");
             var commands=accepted.Select(x=>(SqlWritePreparedCommand)Member(x,"Command")!).ToArray();
-            for(int i=0;i<commands.Length;i++)
-                Need(commands[i].Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true,IsIndependentLiteralPrice:true} &&
-                    commands[i].Intent.Changes is [var change]&&change.Target==edits[i].Target&&change.Expected.Value is null&&change.Desired.MatchesNative(edits[i].After)&&
-                    commands.Take(i).All(c=>!c.DomainScope.ConflictsWith(commands[i].DomainScope)),"not exact disjoint common work command "+i);
-            Need(commands.Select(c=>c.Intent.OperationId).Distinct().Count()==count,"native command IDs not unique");
+            if(company)
+            {
+                // The shared company FIFO prepares each actual command only
+                // after its authenticated predecessor ACK. Synchronously issued
+                // sealed reservations are the real UI admission for the tail.
+                // Do not call them SQL tickets or invent an operation ID.
+                var basis=Member(burst,"FinancialRootBasis");
+                var series=Member(basis,"FinancialRoots") as SqlFinancialGraphCommand.FinancialRootSeries;
+                var originalGraph=Member(basis,"Original") as SqlFinancialGraphOriginal;
+                companySeries??=series;companyBasis??=originalGraph;
+                Need(series is not null&&originalGraph is not null&&ReferenceEquals(series,companySeries)&&ReferenceEquals(originalGraph,companyBasis),
+                    "not the common company financial owner and reservation series");
+                var slots=(Member(burst,"FinancialReservations") as IEnumerable<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>)?.ToArray()??[];
+                var pending=Member(burst,"Pending") as ISet<(long,string)>;
+                var rowIds=Member(burst,"CompanyRows") as ISet<long>;
+                Need(slots.Length==count&&pending is not null&&pending.SetEquals(edits.Take(count).Select(e=>(e.Id,e.Field)))&&
+                    rowIds is not null&&rowIds.SetEquals(edits.Take(count).Select(e=>e.Id))&&
+                    Member(burst,"Preparation") is Task preparation&&(!preparation.IsCompleted||preparation.IsCompletedSuccessfully&&commands.Length==count)&&
+                    commands.Length<=count&&(!requireHead||CompanyHeadPending()),
+                    "not all exact independent company reservations held before ACK");
+                for(int i=0;i<slots.Length;i++)
+                {
+                    var slot=slots[i];var e=edits[i];
+                    bool NativeOperand(SqlMaterialMarkupOriginal operand,bool changed)=>operand.PositionId==e.Id&&
+                        operand.ProcurementId is null&&operand.Fact.Value is null&&operand.Quantity?.Equals(original[(e.Id,"qty")])==true&&
+                        operand.Sale.Price.Equals(original[(e.Id,"price")])&&operand.Plan.Price.Equals(original[(e.Id,"purchase_price")])&&
+                        operand.Sale.Formulas.Equals(original[(e.Id,"formulas")])&&operand.Plan.Formulas.Equals(original[(e.Id,"formulas")])&&
+                        operand.WorkCost?.Equals(changed&&e.Field=="work_cost"?SqlWriteValue.From(e.After):original[(e.Id,"work_cost")])==true&&
+                        operand.WorkSell?.Equals(changed&&e.Field=="work_sell"?SqlWriteValue.From(e.After):original[(e.Id,"work_sell")])==true;
+                    Need(slot.Position==e.Id&&slot.Field==e.Field&&slot.Previous is null&&slot.Depth==1&&slot.Change.Target==e.Target&&
+                        slot.Change.Expected.Equals(original[(e.Id,e.Field)])&&slot.Change.Desired.MatchesNative(e.After)&&
+                        NativeOperand(slot.Before,false)&&NativeOperand(slot.After,true)&&
+                        (i>=reserved.Length||ReferenceEquals(slot,reserved[i])),"wrong immutable physical work reservation "+i);
+                    if(i>=reservedScopes.Count)
+                    {
+                        var scope=series!.ReservationScope(originalGraph!,slot);
+                        Need(scope is not null&&reservedScopes.All(p=>!p.ConflictsWith(scope)),"company reservation scopes not independent "+i);
+                        reservedScopes.Add(scope!);
+                    }
+                }
+                reserved=slots;
+                for(int i=0;i<commands.Length;i++)
+                    Need(ExactCommand(commands[i],edits[i])&&commands[i].Adapter is SqlFinancialGraphCommand graph&&
+                        series!.OwnsCommand(graph,originalGraph!,edits[i].Id,edits[i].Field,slots[i])&&
+                        commands[i].DomainScope.Requests.SequenceEqual(reservedScopes[i].Requests)&&
+                        commands.Take(i).All(c=>!c.DomainScope.ConflictsWith(commands[i].DomainScope)),"wrong prepared company work command "+i);
+            }
+            else
+            {
+                Need(queue is ContractCellSaveQueue {PendingCount:>0}&&accepted.Length==count,"not all exact ordinary commands pending before first ACK");
+                for(int i=0;i<commands.Length;i++)
+                    Need(ExactCommand(commands[i],edits[i])&&commands.Take(i).All(c=>!c.DomainScope.ConflictsWith(commands[i].DomainScope)),
+                        "not exact disjoint common work command "+i);
+            }
+            Need(commands.Select(c=>c.Intent.OperationId).Distinct().Count()==commands.Length,"native command IDs not unique");
             return commands;
         }
         var times=new List<(double Next,double Enter,bool RowPaint)>();var nextClock=Stopwatch.StartNew();SqlWritePreparedCommand[] held=[];
@@ -184,8 +284,11 @@ internal static class RuntimeSummaryWorkBurstChecks
         {
             try
             {
-                using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL AND p.work_cost IS NULL AND p.work_sell IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id)",conn,tx);
-                hold.Parameters.AddWithValue("@id",edits[0].Id);hold.Parameters.AddWithValue("@doc",document);hold.CommandTimeout=5;
+                using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0 AND (p.work_cost=@cost OR (p.work_cost IS NULL AND @cost IS NULL)) AND (p.work_sell=@sell OR (p.work_sell IS NULL AND @sell IS NULL)) AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id)",conn,tx);
+                hold.Parameters.AddWithValue("@id",edits[0].Id);hold.Parameters.AddWithValue("@doc",document);
+                hold.Parameters.Add("@cost",SqlDbType.Float).Value=original[(edits[0].Id,"work_cost")].Value??DBNull.Value;
+                hold.Parameters.Add("@sell",SqlDbType.Float).Value=original[(edits[0].Id,"work_sell")].Value??DBNull.Value;
+                hold.CommandTimeout=5;
                 Need(Convert.ToInt64(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==edits[0].Id,"first exact writer row not locked");
                 nextClock.Restart();
                 for(int i=0;i<edits.Length;i++)
@@ -195,11 +298,11 @@ internal static class RuntimeSummaryWorkBurstChecks
                     held=HeldCommands(i+1);
                 }
                 var paintClock=Stopwatch.StartNew();
-                Program.PumpUntil(()=>Unsafe()||ExactPaint(edits.Length,pending:true)||paintClock.Elapsed>TimeSpan.FromSeconds(3),"combined visible native work sums before SQL release");
+                Program.PumpUntil(()=>Unsafe()||ExactPaint(edits.Length,pending:true)&&CompanyHeadPending()||paintClock.Elapsed>TimeSpan.FromSeconds(3),"combined visible native work sums before SQL release");
                 ReportPaint(edits.Length,"held");
                 Need(ExactPaint(edits.Length,pending:true),"combined row/group/total/six tiles missing before ACK");
-                held=HeldCommands(edits.Length);
-                Console.WriteLine($"SUMMARY_WORK_BURST_PENDING edits={edits.Length} one_fifo=true all_no_ack=true exact_row_group_total_six_tiles=true combined_render_ms={paintClock.Elapsed.TotalMilliseconds:F1}");
+                held=HeldCommands(edits.Length,requireHead:true);
+                Console.WriteLine($"SUMMARY_WORK_BURST_PENDING edits={edits.Length} company={company} reserved_company={reserved.Length} actual_prepared_before_ack={held.Length} one_fifo=true all_no_ack=true exact_row_group_total_six_tiles=true combined_render_ms={paintClock.Elapsed.TotalMilliseconds:F1}");
                 foreach(var e in edits)
                 {
                     var row=Row(e.Id);var col=Column(e.Column);grid.ScrollIntoView(row,col);grid.UpdateLayout();
@@ -208,12 +311,12 @@ internal static class RuntimeSummaryWorkBurstChecks
                     var sumCol=Column(e.SumColumn);grid.ScrollIntoView(row,sumCol);grid.UpdateLayout();
                     Need(VisibleText(ScopedEnterHarness.VisibleCell(grid,row,sumCol)).Contains(money),"actual work amount template missing value "+e.Id);
                 }
-                held=HeldCommands(edits.Length);
+                held=HeldCommands(edits.Length,requireHead:true);
             }
             catch
             {
                 ReportInputs();
-                Console.WriteLine($"SUMMARY_WORK_BURST_PARTIAL committed_gestures={times.Count} pending_commands={(Member(burst,"Accepted") as ICollection)?.Count} queue_pending={(queue as ContractCellSaveQueue)?.PendingCount} unsafe={Unsafe()} no_retry=true");
+                Console.WriteLine($"SUMMARY_WORK_BURST_PARTIAL committed_gestures={times.Count} reserved_company={(Member(burst,"FinancialReservations") as ICollection)?.Count} pending_commands={(Member(burst,"Accepted") as ICollection)?.Count} queue_pending={(queue as ContractCellSaveQueue)?.PendingCount} unsafe={Unsafe()} no_retry=true");
                 throw;
             }
             finally{tx.Rollback();}
@@ -222,23 +325,31 @@ internal static class RuntimeSummaryWorkBurstChecks
         // released; the disposable fixture is inspected by the coordinator.
         Program.PumpUntil(()=>Unsafe()||Idle(),"work FIFO native settle");
         var confirmed=History("_scopedUndo");var opIds=new HashSet<Guid>();
-        Need(!Unsafe()&&confirmed.Length==edits.Length&&History("_scopedRedo").Length==0,"seven individual confirmed undo steps missing");
+        Need(!Unsafe()&&confirmed.Length==edits.Length&&History("_scopedRedo").Length==0,"individual confirmed undo steps missing");
         var desired=new Dictionary<(long,string),SqlWriteValue>(original);
         for(int i=0;i<edits.Length;i++)
         {
-            Need(confirmed[i].Command.Intent.OperationId==held[i].Intent.OperationId,"receipt not from held ticket");
-            VerifyReceipt(confirmed[i],edits[i],false);desired[(edits[i].Id,edits[i].Field)]=SqlWriteValue.From(edits[i].After);
+            var cmd=confirmed[i].Command;var e=edits[i];
+            Need(ExactCommand(cmd,e)&&(i>=held.Length||cmd.Intent.OperationId==held[i].Intent.OperationId)&&
+                confirmed.Take(i).All(c=>!c.Command.DomainScope.ConflictsWith(cmd.DomainScope)),"confirmed native command not from exact disjoint held input");
+            if(company)Need(companySeries is not null&&companyBasis is not null&&reserved.Length==edits.Length&&
+                cmd.Adapter is SqlFinancialGraphCommand graph&&companySeries.OwnsCommand(graph,companyBasis,e.Id,e.Field,reserved[i])&&
+                reservedScopes.Count==edits.Length&&cmd.DomainScope.Requests.SequenceEqual(reservedScopes[i].Requests),
+                "company terminal command did not consume its actual UI reservation");
+            VerifyReceipt(confirmed[i],e,false);desired[(e.Id,e.Field)]=SqlWriteValue.From(e.After);
         }
         Confirm(desired);Need(ExactPaint(edits.Length),"settled native work paint differs");
         for(int i=edits.Length-1;i>=0;i--)HistoryAction(true,i,i);
         for(int i=0;i<edits.Length;i++)HistoryAction(false,i,i+1);
         for(int i=edits.Length-1;i>=0;i--)HistoryAction(true,i,i);
         Confirm(original);
-        Need(opIds.Count==edits.Length*4&&JournalCount()==opIds.Count&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==edits.Length,"exact 28 individual journal receipts and restore required");
+        Need(opIds.Count==edits.Length*4&&JournalCount()==opIds.Count&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==edits.Length,"exact individual journal receipts and restore required");
         ReportInputs();
         double maxEnter=times.Max(t=>t.Enter),maxNext=times.Skip(1).Max(t=>t.Next);
-        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT edits={edits.Length} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true enter_max_ms={maxEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} pass={maxEnter<500&&maxNext<500}");
-        return maxEnter<500&&maxNext<500?0:1;
+        double warmEnter=times.Skip(1).Max(t=>t.Enter);bool immediate=times.All(t=>t.RowPaint);
+        bool pass=immediate&&maxEnter<500&&maxNext<500;
+        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT edits={edits.Length} company={company} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} pass={pass}");
+        return pass?0:1;
 
         void ReportInputs()
         {
@@ -269,8 +380,12 @@ internal static class RuntimeSummaryWorkBurstChecks
         void VerifyReceipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,Edit e,bool inverse)
         {
             var cmd=step.Command;var receipt=step.Result.Receipt;
-            Need(cmd.Adapter is SqlPurchasePriceKeyCommand&&opIds.Add(cmd.Intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&receipt is not null&&
-                receipt.Changes is [var change]&&change.Target==e.Target&&change.Before.MatchesNative(inverse?e.After:null)&&change.After.MatchesNative(inverse?null:e.After),"exact own work receipt mismatch "+e.Id);
+            var before=original[(e.Id,e.Field)];var after=SqlWriteValue.From(e.After);
+            Need((company?cmd.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true}:cmd.Adapter is SqlPurchasePriceKeyCommand)&&
+                opIds.Add(cmd.Intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&receipt is not null&&
+                receipt.Changes is [var change]&&change.Target==e.Target&&change.Before.Equals(inverse?after:before)&&change.After.Equals(inverse?before:after),"exact own work receipt mismatch "+e.Id);
+            if(company)Need(cmd.Adapter is SqlFinancialGraphCommand graph&&graph.OwnFinancialRootValue(receipt!,session) is {} scalar&&
+                scalar.Target==e.Target&&scalar.Before.Equals(inverse?after:before)&&scalar.After.Equals(inverse?before:after),"company addressed native receipt proof mismatch");
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var sql=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
             sql.Parameters.AddWithValue("@op",cmd.Intent.OperationId);sql.Parameters.AddWithValue("@session",session);
@@ -285,7 +400,7 @@ internal static class RuntimeSummaryWorkBurstChecks
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.PumpUntil(()=>Unsafe()||Idle()&&History(from).Length==n-1,"real own "+(undo?"Undo":"Redo"));
             Need(!Unsafe()&&History(from).Length==n-1&&History(to).Length==m+1,"own history not moved exactly once");
-            var e=edits[index];VerifyReceipt(History(to)[^1],e,undo);desired[(e.Id,e.Field)]=SqlWriteValue.From(undo?null:e.After);
+            var e=edits[index];VerifyReceipt(History(to)[^1],e,undo);desired[(e.Id,e.Field)]=undo?original[(e.Id,e.Field)]:SqlWriteValue.From(e.After);
             Confirm(desired);Need(ExactPaint(prefix),"exact own inverse dependent paint mismatch "+e.Id);
         }
         void Confirm(IReadOnlyDictionary<(long,string),SqlWriteValue> expected)
@@ -302,12 +417,39 @@ internal static class RuntimeSummaryWorkBurstChecks
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
-            using var sql=new SqlCommand("SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,p.qty,p.price,p.purchase_price,p.work_price,p.work_cost,p.work_sell,p.formulas,(SELECT COUNT_BIG(*) FROM dbo.procurement pr WHERE pr.position_id=p.id) procurement_count FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY p.id",conn,tx);
+            // All native columns in the reviewed positions table, plus the
+            // protected dependency counts and unchanged contract terms.
+            using var sql=new SqlCommand("""
+                SELECT p.id,p.system_id,p.parent_id,p.catalog_item_id,p.num,p.name,p.unit,p.qty,p.price,p.purchase_price,
+                    p.note,p.extra_json,p.source_row,p.[order],p.out_of_kp,p.formulas,p.stage_src,p.area_manual,p.work_price,
+                    p.cost_note,p.cost_color,p.work_sell,p.work_cost,p.basis,
+                    (SELECT COUNT_BIG(*) FROM dbo.procurement pr WHERE pr.position_id=p.id) procurement_count,
+                    (SELECT COUNT_BIG(*) FROM dbo.positions child WHERE child.parent_id=p.id) child_count,
+                    (SELECT COUNT_BIG(*) FROM dbo.positions linked WHERE linked.stage_src=p.id) linked_count,
+                    (SELECT COUNT_BIG(*) FROM dbo.act_lines al WHERE al.position_id=p.id) act_count,
+                    (SELECT COUNT_BIG(*) FROM dbo.shipment_lines sl WHERE sl.position_id=p.id) shipment_count,
+                    (SELECT COUNT_BIG(*) FROM dbo.movements m WHERE m.position_id=p.id) movement_count
+                FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY p.id;
+                SELECT c.id,c.object_id,c.company_id,c.kind,c.form,c.stage_of,c.agreement_id,c.base_contract_id,c.smr_mode,c.vat_rate,
+                    c.locked,c.smr_amount,c.smr_percent,c.transport_amount,c.pnr_amount,c.discount_percent,
+                    (SELECT COUNT_BIG(*) FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id) linked_count,
+                    (SELECT COUNT_BIG(*) FROM dbo.acts a WHERE a.contract_id=c.id) act_count
+                FROM dbo.contracts c WHERE c.id=@doc;
+                """,conn,tx);
             sql.Parameters.AddWithValue("@doc",document);var rows=new Dictionary<(long,string),SqlWriteValue>();
-            using(var r=sql.ExecuteReader())while(r.Read())
+            using(var r=sql.ExecuteReader())
             {
-                var id=Convert.ToInt64(r.GetValue(0),CultureInfo.InvariantCulture);
-                for(int i=1;i<r.FieldCount;i++)rows.Add((id,r.GetName(i)),SqlWriteValue.From(r.IsDBNull(i)?null:r.GetValue(i)));
+                while(r.Read())
+                {
+                    var id=Convert.ToInt64(r.GetValue(0),CultureInfo.InvariantCulture);
+                    for(int i=1;i<r.FieldCount;i++)rows.Add((id,r.GetName(i)),SqlWriteValue.From(r.IsDBNull(i)?null:r.GetValue(i)));
+                }
+                Need(r.NextResult()&&r.Read(),"native owner missing from exact read");
+                var currentOwner=new Dictionary<string,SqlWriteValue>();
+                for(int i=0;i<r.FieldCount;i++)currentOwner.Add(r.GetName(i),SqlWriteValue.From(r.IsDBNull(i)?null:r.GetValue(i)));
+                Need(!r.Read()&&!r.NextResult(),"unexpected native owner/image");
+                if(nativeOwner is null)nativeOwner=currentOwner;
+                else Need(currentOwner.Count==nativeOwner.Count&&nativeOwner.All(x=>currentOwner.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"native contract terms changed by planning edit");
             }
             tx.Commit();return rows;
         }

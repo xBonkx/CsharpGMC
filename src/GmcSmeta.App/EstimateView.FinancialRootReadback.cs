@@ -27,9 +27,15 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             if(!command.IsAddressedFinancialRoot || command.OwnFinancialRootValue(receipt,session) is not {} delta ||
-                delta.Target.Field is not ("price" or "purchase_price" or "qty") || !operations.Add(receipt.OperationId) ||
-                receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,delta.Target.Id,"formulas")) is not {} map ||
-                !Fold(values,delta.Target,delta) || !Fold(formulas,delta.Target.Id,map))return null;
+                delta.Target.Field is not ("price" or "purchase_price" or "qty" or "work_cost" or "work_sell") ||
+                !operations.Add(receipt.OperationId) || !Fold(values,delta.Target,delta))return null;
+            if(IsFinancialPlanningField(delta.Target.Field))
+            {
+                // Work planning is a physical scalar, never a fabricated formula-map change.
+                if(receipt.Changes.Count!=1)return null;
+            }
+            else if(receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,delta.Target.Id,"formulas")) is not {} map ||
+                !Fold(formulas,delta.Target.Id,map))return null;
             last[delta.Target.Id]=(command,receipt);
         }
         return new(values,formulas,last,operations);
@@ -46,9 +52,12 @@ public partial class EstimateView
         }
     }
 
+    private static bool IsFinancialPlanningField(string field)=>field is "work_cost" or "work_sell";
+
     private static SqlWriteValue? FinancialRootOperand(SqlMaterialMarkupOriginal operand,string field)=>field switch
     {
-        "qty"=>operand.Quantity,"price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,"formulas"=>operand.Plan.Formulas,_=>null
+        "qty"=>operand.Quantity,"price"=>operand.Sale.Price,"purchase_price"=>operand.Plan.Price,
+        "work_cost"=>operand.WorkCost,"work_sell"=>operand.WorkSell,"formulas"=>operand.Plan.Formulas,_=>null
     };
 
     // The collector holds only the latest receipt for each target's first
@@ -136,9 +145,12 @@ public partial class EstimateView
             // native operands in this same Snapshot. Reuse those operands
             // when complete; otherwise read just the affected roots together.
             var operands=current.FinancialRoots?.Operands;
-            if(operands is null || ids.Any(id=>!operands.ContainsKey(id)))
+            var includeWork=values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
+                operands?.Values.Any(o=>o.WorkCost is not null || o.WorkSell is not null)==true;
+            if(operands is null || ids.Any(id=>!operands.TryGetValue(id,out var operand) ||
+                includeWork && (operand.WorkCost is null || operand.WorkSell is null)))
                 operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,current.Original.Identity.ContractId,ids.ToArray(),
-                    snapshotRead:true,token:token,includeQuantity:true).ToDictionary(o=>o.PositionId);
+                    snapshotRead:true,token:token,includeQuantity:true,includeWork:includeWork).ToDictionary(o=>o.PositionId);
             // Earlier receipts may have changed another field of this same
             // root; the complete current root must match every net terminal
             // operand and its exact last receipt. Do not compare intermediate
@@ -195,8 +207,10 @@ public partial class EstimateView
             // the guarded qty raw-formula target (not the older scalar mask).
             var noteIds=sparse.FinancialNoteOriginals?.Keys.ToArray()??[];
             var ids=effects.Last.Keys.Concat(noteIds).Distinct().ToArray();
+            var includeWork=effects.Values.Keys.Any(t=>IsFinancialPlanningField(t.Field)) ||
+                prior.FinancialRoots?.Operands.Values.Any(o=>o.WorkCost is not null || o.WorkSell is not null)==true;
             var allOperands=ids.Length==0?new Dictionary<long,SqlMaterialMarkupOriginal>():SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,ids,
-                snapshotRead:true,token:token,includeQuantity:true).ToDictionary(o=>o.PositionId);
+                snapshotRead:true,token:token,includeQuantity:true,includeWork:includeWork).ToDictionary(o=>o.PositionId);
             var operands=allOperands.Where(p=>effects.Last.ContainsKey(p.Key)).ToDictionary(p=>p.Key,p=>p.Value);
             if(writes.Length!=sparse.Writes.Length)
             {
@@ -391,21 +405,71 @@ public partial class EstimateView
                 foreach(var (id,note) in materialNotes)text[(id,note.Field)]=note;
                 return cells with {AdditionalText=text};
             }
-            // Purchase-only is the same existing no-client-sum projection as
-            // addressed linked purchase. No totals or whole graph SQL here.
-            if(verified.Values.Values.All(v=>v.Target.Field=="purchase_price"))
+            // All native target postimages are exact before any retained client
+            // display or sparse row decoder can be reused.
+            foreach(var value in verified.Values.Values)
+                if(!prior.Original.Graph.Cells.TryGetValue(value.Target,out var original) || !original.Equals(value.Before) ||
+                    !verified.Financial.Original.Graph.Cells.TryGetValue(value.Target,out var terminal) || !terminal.Equals(value.After) ||
+                    FinancialRootOperand(verified.Operands[value.Target.Id],value.Target.Field) is not {} actual ||
+                    !actual.Equals(value.After))return null;
+
+            var numericIds=verified.Values.Keys.Where(t=>!IsFinancialPlanningField(t.Field)).Select(t=>t.Id).ToHashSet();
+            var workOnly=verified.Effects.Last.Keys.Where(id=>!numericIds.Contains(id)).ToHashSet();
+            var workSeen=new HashSet<long>();
+            if(workOnly.Count!=0)
+            foreach(var row in CostRowPreview.IndexedCandidatesOrAll(document.PositionsInOrder,workOnly,r=>r.Id))
+            {
+                token.ThrowIfCancellationRequested();
+                if(!workOnly.Contains(row.Id))continue;
+                if(!workSeen.Add(row.Id) || !identity.Rows.TryGetValue(row.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
+                    row.IsSub || row.OutOfKp || row.IsAreaSummary || row.SystemId!=native.System || row.ParentPositionId is not null ||
+                    !MatchesRow(row,native) || verified.FormulaMaps.ContainsKey(row.Id) ||
+                    row.PurchasePrice!=(verified.Operands[row.Id].Plan.Price.Value is double plan?Money.FromDouble(plan):(decimal?)null))return null;
+                foreach(var field in new[]{"qty","price","purchase_price","formulas"})
+                {
+                    var key=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field);
+                    if(!prior.Original.Graph.Cells.TryGetValue(key,out var before) ||
+                        !verified.Financial.Original.Graph.Cells.TryGetValue(key,out var after) || !before.Equals(after) ||
+                        FinancialRootOperand(verified.Operands[row.Id],field) is not {} exact || !exact.Equals(after))return null;
+                }
+            }
+            if(!workSeen.SetEquals(workOnly))return null;
+            ScopedCells? AdvanceWork(ScopedCells cells)
+            {
+                Dictionary<(long,string),SqlScopedNumericCell>? numbers=null;
+                foreach(var delta in verified.Values.Values.Where(d=>IsFinancialPlanningField(d.Target.Field)))
+                {
+                    if(!cells.Numbers.TryGetValue((delta.Target.Id,delta.Target.Field),out var cell))continue;
+                    var field=delta.Target.Field=="work_cost"?SqlPositionNumericField.WorkCost:SqlPositionNumericField.WorkSell;
+                    if(cell.Field!=field || cell.ContractId!=contract || cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
+                        cell.PositionId!=delta.Target.Id || cell.FormulaEvidence.Value is not null || !cell.Value.Equals(delta.Before) ||
+                        !SqlPlainPositionRead.SameIdentity(cell.Identity,verified.Operands[delta.Target.Id].Plan.Identity))return null;
+                    (numbers??=new(cells.Numbers))[(delta.Target.Id,delta.Target.Field)]=new(cell.Identity,field,delta.After,cell.FormulaEvidence);
+                }
+                return numbers is null?cells:cells with {Numbers=numbers};
+            }
+            // Work is private planning only. Preserve the exact parent document,
+            // rows and identity; no client sparse SQL or sums are necessary.
+            if(workOnly.Count!=0 && numericIds.Count==0 && estimateNotes is not {Count:>0})
+            {
+                var cells=AdvanceWork(WithMaterialNotes(sparse.Cells));
+                return cells is null?null:(new(document,metadata,identity,verified.Financial,verified.Operations),cells);
+            }
+            // Purchase-only (with an independent planning tail) keeps the same
+            // existing no-client-sum projection as addressed linked purchase.
+            if(verified.Values.Values.All(v=>v.Target.Field=="purchase_price" || IsFinancialPlanningField(v.Target.Field)))
             {
                 var purchase=ProjectOwnPurchaseReadback(sparse,identity,prior,metadata,cursor,verified.Financial.Original,
-                    verified.Values.Values.ToDictionary(v=>v.Target.Id),verified.Operations,estimateNotes,MatchesRow,token,
+                    verified.Values.Values.Where(v=>v.Target.Field=="purchase_price").ToDictionary(v=>v.Target.Id),verified.Operations,estimateNotes,MatchesRow,token,
                     noteNative:estimateNotes is null?null:(id,note)=>prior.FinancialRoots?.MatchesNoteNative(prior.Original,id,note)==true);
-                return purchase is {} result?(result.Sparse,WithMaterialNotes(result.Cells)):null;
+                if(purchase is not {} result || AdvanceWork(WithMaterialNotes(result.Cells)) is not {} cells)return null;
+                return (result.Sparse,cells);
             }
 
             // Sale prices and quantity affect client sums and system headers. Use the
             // existing canonical sparse row/totals reader once for the WHOLE
             // affected set; do not calculate percentages or rounding here.
-            var numericIds=verified.Effects.Last.Keys.ToArray();
-            var ids=numericIds.Concat(estimateNotes?.Keys??Enumerable.Empty<long>()).ToArray();
+            var ids=numericIds.Concat(estimateNotes?.Keys??Enumerable.Empty<long>()).Distinct().ToArray();
             var nativeRows=new Dictionary<long,(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Sale)>(ids.Length);
             var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,
                 identityReady:(row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
@@ -432,13 +496,6 @@ public partial class EstimateView
                     quantities.Add((native.Row,qty,rawMap));
                 else if(old!=native.Row || !rawMap.Before.Equals(rawMap.After))return null;
             }
-            // All native target postimages, including exact zero-net repeated
-            // fields, must agree with the confirmed graph and typed operands.
-            foreach(var value in verified.Values.Values)
-                if(!prior.Original.Graph.Cells.TryGetValue(value.Target,out var original) || !original.Equals(value.Before) ||
-                    !verified.Financial.Original.Graph.Cells.TryGetValue(value.Target,out var terminal) || !terminal.Equals(value.After) ||
-                    FinancialRootOperand(verified.Operands[value.Target.Id],value.Target.Field) is not {} actual ||
-                    !actual.Equals(value.After))return null;
             var advancedIdentity=quantities.Count==0?identity:identity.AfterOwnFinancialRootQuantities(nonce,identity.Owner,quantities);
             if(advancedIdentity is null)return null;
             // The projected rows are still based on the exact retained layout.
@@ -447,7 +504,7 @@ public partial class EstimateView
             foreach(var row in projected.PositionsInOrder)
             {
                 token.ThrowIfCancellationRequested();
-                if(!verified.Effects.Last.ContainsKey(row.Id))continue;
+                if(!numericIds.Contains(row.Id))continue;
                 var native=nativeRows[row.Id].Row;
                 var operand=verified.Operands[row.Id];
                 if(row.IsSub || row.OutOfKp || row.IsAreaSummary || row.ParentPositionId is not null ||
@@ -456,12 +513,13 @@ public partial class EstimateView
                     return null;
                 count++;
             }
-            if(count!=numericIds.Length)return null;
+            if(count!=numericIds.Count)return null;
             // Do not retain any stale numeric original if another admitted
             // editing route also reads this native column.
             Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
             foreach(var value in verified.Values.Values)
             {
+                if(IsFinancialPlanningField(value.Target.Field))continue;
                 var id=value.Target.Id;
                 if(!sparse.Cells.Numbers.TryGetValue((id,value.Target.Field),out var cell))continue;
                 var field=value.Target.Field switch {
@@ -492,8 +550,9 @@ public partial class EstimateView
                     (notes??=new(sparse.Cells.Notes))[id]=note;
                 }
             }
-            return (new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),
-                WithMaterialNotes(numbers is null && notes is null?sparse.Cells:sparse.Cells with {Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes}));
+            var advancedCells=AdvanceWork(WithMaterialNotes(numbers is null && notes is null?sparse.Cells:sparse.Cells with
+                {Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes}));
+            return advancedCells is null?null:(new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),advancedCells);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
         {return null;}

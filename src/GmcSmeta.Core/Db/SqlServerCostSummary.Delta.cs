@@ -96,6 +96,16 @@ public static partial class SqlServerCostSummary
         return normalized == previous;
     }
 
+    // The existing planning readback owns actual selected SQL rows, not a
+    // display clone. A work receipt can change exactly one native operand;
+    // missing raw cost or component proof is not equivalent to a zero value.
+    internal static bool MatchesNativeSummaryWork(CostSummaryRow row,SqlWriteAppliedChange change,bool before) =>
+        change.Target.Entity==SqlWriteEntity.Position && change.Target.Id==row.Id &&
+        change.Target.Field is ("work_cost" or "work_sell") &&
+        row is {ProcurementIdentityKnown:true,Work:false,Kids:false,NativeComponents:{Complete:true,Count:0},
+            NativeCostValues:{SupplierKnown:true} native,NativeSaleValues:not null} &&
+        native.MatchesBefore(change.Target.Field,before?change.Before:change.After);
+
     internal static CostSummaryData? TryPatchPlanningRows(CostSummaryData baseline,
         IReadOnlyDictionary<long, SqlPositionFeedFields> fields, IReadOnlyList<CostSummaryRow> observed,
         out int missingCostDelta, CancellationToken token = default,
