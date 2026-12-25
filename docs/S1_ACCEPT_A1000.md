@@ -2422,3 +2422,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1551 — №11.3.3/4 — ordinary acknowledged work scalar/group Summary — CODE READY (узкий набор).** Actual same-checkpoint own receipt and native original number map from existing supplier/ordinary proof, selected native root read A1545 and common immutable group projection/publication. Unchanged supplier/plan/eligibility; exact WorkSell transfer source refreshed via existing reader when necessary. No extra full Summary; actual supplier/fact/create/delete still authoritative fallback until map proof.
 
 Общая проверка A1547–A1551: App.Checks Release (cross-target) 0 ошибок; Core.Tests 493/501, все 8 прежних source failures воспроизведены на прежнем main (точные имена совпали). Все новые runtime tests прошли. Working DB untouched; WPF/SQL отдельно. 13.8.2 не передавался: неподтверждённое прогнозирование parent/rest не принято, защита сохранена. 57/14, целых подпунктов не закрыто.
+
+<a id="s01-accept-a1552"></a>
+
+- [ ] **A1552 — №06.6 — fixed/signed regular stage as read-only source → new unsigned standalone KP — CODE READY (весь прежний штатный сценарий).** Existing copy target writer/physical ID map and own target inverse; source-only native stage/parent exact fixed sum, lock/acts/lines/group allocation and physical bytes before/after sole copy journal. Reuse shared native act and structural owner projections, no mutation admission/source DML or recalculation of signed documents. Unknown/foreign/orphan entry refused. Previously supported unsigned A1547 plus actual old fixed/locked source read-only branch complete; whole linked group copy remains new F03, live WPF/SQL separately.
+
+<a id="s01-accept-a1553"></a>
+
+- [ ] **A1553 — №14.1.3.1 — native KP quantity/price/work input transport — CODE READY (весь критерий переноса данных).** Actual identity quantity exclusive/company and retained component numeric direct after Materials use same prepared native selected scalar/map and admitted callback, exact native source, owner/physical order/receipt, own inverse. Component only quantity label not dependent monetary forecast, own rejected/unknown typed text restored to authoritative value without replacing successor. Together with A1542/A1543/A1550 full/sparse/confirmation and actual ordinary/financial/linked/group typed paths. Source-free new drafts are not SQL originals. Active cent policy 14.1.5.1 separate, no eligibility or rounding changed.
+
+<a id="s01-accept-a1554"></a>
+
+- [ ] **A1554 — №12.6.4 — retained dependent owner replacement and own unsigned draft prices — CODE READY (узкий набор).** Existing same-count/resize exact selected forest in dependent legal owner, complete retained peer native graph and actual receipt-proven IDs; own unsigned draft sale propagation via canonical graph/markup/payable projection and exact act changes in same receipt/inverse, existing SyncActWork canonical recalculation. Incoming stage selected, foreign/selected resize act, unproved old noncanonical draft corrections stay protected.
+
+<a id="s01-accept-a1555"></a>
+
+- [ ] **A1555 — №12.7.3 — parent with direct mapped DS/regular physical stages, independent section deletion — CODE READY (узкий набор).** Existing operation-only native tree reader carries bounded direct peers; exact shown root graph expected only removes doomed IDs and rejects incoming position/system/act refs, retained native signed/unsigned peer header/act/line/tag/storage proof, same irreversible confirmation/typed receipt and postjournal terminal. Ordinary previously admitted unchanged. Computed rest/unmapped/no-company/nested/unknown peer scope still protected.
+
+<a id="s01-accept-a1556"></a>
+
+- [ ] **A1556 — №11.3.3/4 — existing procurement supplier regroup native maps — CODE READY (узкий набор).** Actual existing supplier typed before/after receipt, same own journal and unchanged parent graph, exact selected native root read, shared immutable Summary projection; one common old/new complete global no-fact-first supplier-work candidate selection and exact complete bounded native work pairs, missing/truncated fallback. Preserve unchanged plan/numbered/transfer/header roles; no new supplier/fact/create/delete.
+
+<a id="s01-accept-a1557"></a>
+
+- [ ] **A1557 — №11.5.2 — linked parent ordinary root quantity retention — CODE READY (узкий набор).** Existing full linked root qty/own inverse and exact journal, only physical root qty/formula terminal and native terms, no repeated full graph read; four SMR modes and signed peers unchanged. Stage allocation/KS/mixed untouched fallback.
+
+Общая проверка A1552–A1557: финальная App.Checks Release (cross-target) 0 ошибок; Core.Tests 543/557, все 14 прежних source failures воспроизведены на прежнем main (точные имена совпали). Исправлены обнаруженные сборочные/строковые проверки, все новые runtime tests прошли. Целиком 06.6 / 14.1.3.1 переданы в приёмку; 57→55 открытых подпунктов, 14 родительских. Живая WPF/SQL отдельно, working DB untouched.

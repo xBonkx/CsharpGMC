@@ -26,7 +26,7 @@ public static class EstimateEditPreview
     internal sealed record PreparedNumberMoney(SqlNoteWriteBaseline? Identity,SqlWriteChange Change,SqlWriteChange Formula)
     {
         internal SqlFinancialGraphOriginal? Graph { get; init; }
-        internal bool MatchesBefore(EstimateDocument source,EstimateRow row,PreparedNumberMoney? previous=null)
+        internal bool MatchesBefore(EstimateDocument source,EstimateRow row,PreparedNumberMoney? previous=null,bool componentDisplayOnly=false)
         {
             var field=Change.Target.Field;
             // Exclusive graph groups have no provisional predecessor; the existing
@@ -44,7 +44,10 @@ public static class EstimateEditPreview
                     row.MatchesNativeNumber(operand,value);
                 if(!SameRaw("qty") || !SameRaw("price") || !SameRaw("work_price"))return false;
             }
-            if(row.IsSystem || row.IsSub || row.ParentPositionId is not null || row.OutOfKp || row.IsAreaSummary ||
+            if(componentDisplayOnly && (field!="qty" || previous is not null || Identity is not {ComponentNumeric:true,ParentId:>0} child ||
+                !row.IsSub || (long?)row.ParentPositionId!=child.ParentId || row.NativeReadValues is null ||
+                row.SortKey<0 || row.SortKey>=source.Rows.Count || !ReferenceEquals(source.Rows[row.SortKey],row)))return false;
+            if(row.IsSystem || !componentDisplayOnly && (row.IsSub || row.ParentPositionId is not null) || row.OutOfKp || row.IsAreaSummary ||
                 Change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field) ||
                 Formula.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"formula_"+field) ||
                 !ReaderNumber(Change.Expected,out var old) || !ReaderNumber(Change.Desired,out _)) return false;

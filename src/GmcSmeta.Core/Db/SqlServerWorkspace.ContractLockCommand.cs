@@ -181,6 +181,29 @@ public static partial class SqlServerWorkspace
                 owner.Kind != kind || state.Locked != locked || locked && (state.LockedAt is null ||
                 string.IsNullOrEmpty(state.LockedBy)) || state.Content.Length != 64)
                 throw new SqlWriteDependencyException("Не подтверждены реквизиты или подпись сохраняемого документа.");
+            return RetainedContentDigest(state);
+        }
+
+        // Read-only preservation of a direct physical stage; not a new
+        // signature or stage writer. Use the same native content reader and
+        // signature evidence as a retained legal MAIN/DS.
+        internal static string ReadRetainedStageContent(SqlConnection conn,SqlTransaction tx,long id,
+            SqlSectionIdentity parent,bool locked,CancellationToken token)
+        {
+            var state=Read(conn,tx,id,parent.ProtocolEpoch,token,includeContent:true,retainReadLocks:true);
+            var owner=state.Identity;
+            if(state.Epoch==Guid.Empty || id<=0 || parent.ContractId<=0 ||
+                state.ContractId!=id || owner.Kind!="kp" || owner.StageOf!=parent.ContractId || owner.BaseId is not null ||
+                owner.ObjectId!=parent.ObjectId || owner.AgreementId!=parent.AgreementId || owner.CompanyId!=parent.CompanyId ||
+                state.Locked!=locked || locked && (state.LockedAt is null || string.IsNullOrEmpty(state.LockedBy)) ||
+                state.Content.Length!=64)
+                throw new SqlWriteDependencyException("Изменился исходный сохраняемый этап.");
+            return RetainedContentDigest(state);
+        }
+
+        private static string RetainedContentDigest(Original state)
+        {
+            var owner=state.Identity;
             // The common Content already hashes all native signed client
             // fields/rows. Include its exact identity and signature fields too,
             // using the same scalar codec (NULL, UTF-16, datetime precision).

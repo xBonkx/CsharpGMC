@@ -50,7 +50,7 @@ internal sealed partial class SqlFinancialGraphCommand
             SqlServerKsContractScope.MatchesGroupWrite(a,b);
 
     internal static LinkedSaleBasis ReadLinkedSaleBasis(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
-        CancellationToken token,IReadOnlyList<long>? companyFamilyRoots=null,CompanyFamilySaleBasis? retainedCompanyFamily=null)
+        CancellationToken token,IReadOnlyList<long>? companyFamilyRoots=null,CompanyFamilySaleBasis? retainedCompanyFamily=null,bool estimateReplacement=false)
     {
         var owner=original.Identity;
         // A company-backed standalone component book needs the same
@@ -63,7 +63,7 @@ internal sealed partial class SqlFinancialGraphCommand
             company=CaptureCompanyFamilySaleBasis(conn,tx,original,companyFamilyRoots,token);
         }
         else company?.RequireCurrent(conn,tx,owner,token);
-        if(SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(original) && company is null)
+        if(!estimateReplacement && SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(original) && company is null)
             throw InvalidSaleExchange();
         // Exact current source/link reader, not the broad price editor.
         if(original.SummaryLink is { } link)
@@ -72,7 +72,8 @@ internal sealed partial class SqlFinancialGraphCommand
             if(fresh.Identity!=owner || fresh.Link!=link)
                 throw new SqlWriteDependencyException("Изменилось юридическое основание цен книги.");
         }
-        else if(SqlFinancialGraphOriginal.ReadIdentity(conn,tx,owner.ContractId)!=owner)
+        else if((estimateReplacement && original.EstimateCells?SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,owner.ContractId,token):
+            SqlFinancialGraphOriginal.ReadIdentity(conn,tx,owner.ContractId))!=owner)
             throw new SqlWriteDependencyException("Изменился исходный владелец цен книги.");
         var legalOwner=owner.StageOf is long full && owner.ParentKind is "main" or "dop"
             ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,full,token) : owner;
@@ -85,6 +86,13 @@ internal sealed partial class SqlFinancialGraphCommand
             if(scope.Storage is null || scope.LegalAgreementId!=legalOwner.AgreementId ||
                 scope.AgreementNumber!=(legalOwner.BaseNumber??legalOwner.Number)?.Trim())
                 throw new SqlWriteDependencyException("Не подтверждён юридический состав КС-3.");
+        }
+        else if(estimateReplacement)
+        {
+            // Legacy independent MAIN/DS and KP use their actual native act
+            // document scope; do not infer a modern legal agreement.
+            scope=SqlServerKsContractScope.Read(conn,owner.ContractId,32,token,tx);
+            if(!scope.Documents.Any(d=>d.Id==owner.ContractId))throw InvalidSaleExchange();
         }
         var sections=ReadLinkedSaleSections(conn,tx,original.Graph,token);
         var absent=SqlWriteValue.From(null);

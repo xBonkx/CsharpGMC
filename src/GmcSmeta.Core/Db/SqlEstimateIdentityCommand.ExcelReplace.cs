@@ -149,7 +149,6 @@ internal sealed partial class SqlEstimateIdentityCommand
                 !SupportsExcelReplacement(original,ids))
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав выбранных строк сметы.");
             RequireExcelReplacementOrder(original,replacements,sections);
-            var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct);
             SqlWriteValue Native(long id,string field) => financial.Graph.Cells.TryGetValue(Target(id,field),out var value)
                 ?value:throw new SqlWriteDependencyException("Нет исходных финансовых значений выбранных строк.");
             var before=new Dictionary<long,Row>(); var after=new Dictionary<long,Row>();
@@ -161,6 +160,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                     throw new SqlWriteDependencyException("Порядок или снимок цен не соответствует смете.");
                 before.Add(old.Id,old); after.Add(old.Id,PlanExcelReplacement(old,input));
             }
+            var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct,before,after);
             var retarget=after.Values.Where(row=>!row.Name.Equals(before[row.Id].Name) ||
                 !row.Unit.Equals(before[row.Id].Unit)).ToArray();
             var keys=ReadExcelReplacementCatalog(conn,tx,retarget.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),ct,pin:false,allowMissing:true);
@@ -379,7 +379,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 BindExcelReplacementIds(cmd,family.Children.Select(r=>r.Id).ToArray(),prefix:"child")+")";
             cmd.CommandText="SELECT p.id,p.note,p.source_row FROM dbo.positions p WHERE p.id IN ("+ids+") "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.positions q"+hold+" WHERE (q.parent_id=p.id"+knownChildren+") OR q.stage_src=p.id) "+
-                "AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a"+hold+" WHERE a.position_id=p.id) "+
+                (excelReplacementTerms is {Dependent:true}?"":"AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a"+hold+" WHERE a.position_id=p.id) ")+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.procurement q"+hold+" WHERE q.position_id=p.id) "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.movements m"+hold+" WHERE m.position_id=p.id) "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s"+hold+" WHERE s.position_id=p.id) ORDER BY p.id;";
@@ -455,7 +455,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 sample.Unit.Value as string??"",owned:true);
             foreach(var row in group) catalogs[row.Id]=catalogs[row.Id] with {After=catalogId};
         }
-        var effects=intent.Changes.Where(change=>!change.Expected.Equals(change.Desired))
+        var effects=intent.Changes.Where(change=>change.Target.Entity==SqlWriteEntity.Position && !change.Expected.Equals(change.Desired))
             .Concat(selected.Where(GeneratedExcelCatalog).Select(id=>new SqlWriteChange(Target(id,"catalog_item_id"),
                 SqlWriteValue.From(catalogs[id].Before),SqlWriteValue.From(catalogs[id].After)))).ToArray();
         foreach(var group in effects.GroupBy(c=>c.Target.Id).GroupBy(row=>string.Join(",",row.Select(c=>c.Target.Field))))
@@ -486,6 +486,13 @@ internal sealed partial class SqlEstimateIdentityCommand
                 if(SqlDmlCount.Execute(cmd)!=rows.Length) throw new SqlWriteDependencyException("Замена строк записана не полностью.");
             }
         }
+        if(excelReplacementTerms is {Terminal:{} terminal} terms)
+        {
+            // Same typed raw price effect for forward/own inverse. Never
+            // replay a displayed position price into historical draft lines.
+            SqlLinkedFinancialGraph.RestoreChanges(conn,tx,terminal,terms.Graph);
+            if(previous is null)SqlServerDatabase.SyncActWork(conn,tx,terms.RecalculateActs??[]);
+        }
         SqlServerDatabase.LogPositionChanges(conn,tx,original.Owner.ContractId,original.Owner.ObjectId,"update",
             effects.GroupBy(c=>c.Target.Id).Select(row=>(row.Key,
                 (previous is null?"Замена из Excel: ":"История замены из Excel: ")+string.Join("; ",row.Select(c=>
@@ -495,7 +502,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             {GeneratedIdentity=EncodeProof(catalogs)};
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         RequireExcelReplacementSections(conn,tx,default);
-        RequireExcelReplacementTerms(conn,tx,default);
+        RequireExcelReplacementTerms(conn,tx,default,terminal:true);
         RequireCurrent(conn,tx,after,catalogs.ToDictionary(p=>p.Key,p=>p.Value.After),default);
         RequireExcelReplacementFamily(conn,tx,default,pin:true);
         var proof=ReadProof(conn,tx,new(intent),default);

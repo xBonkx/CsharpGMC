@@ -191,9 +191,11 @@ public sealed class CostSummaryCommandScopeSourceTests
     public void ProcurementBackedSupplierWorkScalarsKeepExactMembersAcrossCaptureWriteAndReadback()
     {
         var feed = Source("EstimateView.ScopedSummaryFeed.cs");
-        Assert.Contains("summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))", feed);
-        Assert.Contains("group.All(row => !row.Kids && suppliers.TryGetValue(row.Id, out var witness)", feed);
-        Assert.Contains("witness.NativeInvoiceFact.HasValue == row.Fact", feed);
+        var selection=Source("Db/SqlServerCostSummary.Read.cs","GmcSmeta.Core");
+        Assert.Contains("SummarySupplierWorkTargets(summary,suppliers,contract,locked,enabledKinds)",feed);
+        Assert.Contains("summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))",selection);
+        Assert.Contains("group.All(row => !row.Kids && suppliers.TryGetValue(row.Id, out var witness)",selection);
+        Assert.Contains("witness.NativeInvoiceFact.HasValue == row.Fact",selection);
         Assert.Contains("ReadSummarySupplierWork(conn, tx,", feed);
         var ui = Source("EstimateView.CostSummary.cs");
         Assert.Contains("FromOwnedSummarySupplierWorkCost(rows, singleSupplier ?? row.SupplierGroupKey!, supplierMembers)", ui);
@@ -422,12 +424,30 @@ public sealed class CostSummaryCommandScopeSourceTests
         foreach(var fragment in new[]{"page.ProvesCellWrites(source.Parent.Cursor,[receipt],exactFifo:true)",
             "SqlServerCostSummary.ReadFinancialRootRows","SqlServerCostSummary.TryPatchPlanningRows",
             "updatedNumbers[(id,column)]=now","var transfer=old.Transfer","NativeComponents:{Complete:true,Count:0}",
-            "changes.Keys.Any","!before.Graph.Cells.ContainsKey(t)","!ReferenceEquals(old.Financial,source.Tab)"})
+            "changes.Keys.Any","!before.Graph.Cells.ContainsKey(t)","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document)"})
+            Assert.Contains(fragment,proof);
+        Assert.Contains("!ReferenceEquals(old.Financial,source.Tab)",src);
+        Assert.DoesNotContain("EnqueueScoped",proof);
+        var parent=Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("CaptureConfirmedSummaryPlanningRead(displayedFinancial,requiredDisplayed,pendingReadback)",parent);
+        Assert.Contains("workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers",parent);
+    }
+
+    [Fact]
+    public void ConfirmedSummarySupplierRegroupRebuildsTheCompleteCurrentNativeWorkMap()
+    {
+        var src=Source("EstimateView.ScopedSummaryAckReadback.cs");
+        var proof=src.Split("private static AddressedCostReadback? PrepareConfirmedSummarySupplierRead(")[1].Split("// WPF's row transaction")[0];
+        foreach(var fragment in new[]{"IsOwnedSummarySupplier:true","page.HasSilentJournalEntries","notification.RequestFingerprint!=receipt.RequestFingerprint",
+            "witness.Matches(before","next.Matches(after","SqlServerCostSummary.ReadFinancialRootRows","SqlServerCostSummary.TryPatchPlanningRows",
+            "SummarySupplierWorkTargets(old.Data,originalSuppliers","SummarySupplierWorkTargets(projected,suppliers",
+            "oldTargets.Contains(key.Id)","ReadSummarySupplierWorkOpening(conn,tx,nextTargets.Keys,nextTargets.FactKeys,token)",
+            "SqlServerCostSummary.AppendSupplierWorkNumbers","Suppliers=suppliers","SqlLinkedFinancialGraph.Same(source.Parent.Original.Graph,terminal.Original.Graph)"})
             Assert.Contains(fragment,proof);
         Assert.DoesNotContain("EnqueueScoped",proof);
         var parent=Source("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("CaptureConfirmedSummaryWorkRead(displayedFinancial,requiredDisplayed,pendingReadback)",parent);
-        Assert.Contains("workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers",parent);
+        Assert.Contains("materialAck.Receipt, ct,out summarySupplierNative",parent);
+        Assert.Contains("PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct)",parent);
     }
 
 }

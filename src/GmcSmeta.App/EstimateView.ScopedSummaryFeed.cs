@@ -77,32 +77,7 @@ public partial class EstimateView
         displayReady?.Invoke(summary, borrowedAmounts);
         // Plan the same supplier groups first so a no-fact group can share
         // the ordinary large opening proof's single SQL round trip.
-        (long ContractId,long PositionId)[] keys=[],factKeys=[];
-        if (!locked && suppliers is { Count: > 0 } && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
-        {
-            var groups = summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))
-                .GroupBy(row => row.Supplier, StringComparer.Ordinal)
-                .Where(group => group.Count() <= SqlPurchasePriceWriteCommand.MaxPositions &&
-                    group.All(row => !row.Kids && suppliers.TryGetValue(row.Id, out var witness) &&
-                        !witness.IsProcurementAbsent && witness.SupplierId is > 0 &&
-                        witness.NativeInvoiceFact.HasValue == row.Fact))
-                .ToArray();
-            const int limit = SqlNoteWriteBaseline.MaxRefreshPositions;
-            keys = groups.Where(group => group.All(row => !row.Fact))
-                .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
-                .Take(limit + 1).ToArray();
-            if (keys.Length <= limit)
-            {
-                // Optional fact-bearing groups cannot consume the old supplier
-                // capture budget. Either their full set fits or omit that route.
-                var remaining = SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length;
-                factKeys = groups.Where(group => group.Any(row => row.Fact))
-                    .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
-                    .Take(remaining + 1).ToArray();
-                if (factKeys.Length > remaining) factKeys = [];
-            }
-            else keys=[];
-        }
+        var (keys,factKeys)=SqlServerCostSummary.SummarySupplierWorkTargets(summary,suppliers,contract,locked,enabledKinds);
         IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier=null;
         var supplierTargets=factKeys.Length==0 ? keys : keys.Concat(factKeys).ToArray();
         var supplierRaw=supplierTargets.Length!=0 && suppliers is not null
@@ -118,21 +93,7 @@ public partial class EstimateView
             : null;
         if(supplierTargets.Length!=0)
         {
-            IReadOnlyList<SqlPurchasePriceOriginal> native;
-            try
-            {
-                native=openedSupplier ?? SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
-                    supplierTargets, token,
-                    new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0,
-                    strictOpeningPrefix: keys.Length != 0 && factKeys.Length != 0 ? keys.Length : null);
-            }
-            catch (SqlWriteDependencyException) when (factKeys.Length != 0)
-            {
-                // This remains the same Snapshot and the original
-                // no-fact read. Never publish partial optional evidence.
-                native = keys.Length == 0 ? [] : SqlPlainPositionRead.ReadSummarySupplierWork(
-                    conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);
-            }
+            var native=ReadSummarySupplierWorkOpening(conn,tx,keys,factKeys,token,openedSupplier);
             stagedNumbers ??= new();
             SqlServerCostSummary.AppendSupplierWorkNumbers(stagedNumbers,native,contract,cursor.ProtocolEpoch,token);
         }
@@ -248,6 +209,30 @@ public partial class EstimateView
             NumberedPlan = numberedPlan,
             Plans = plans
         };
+    }
+
+    private static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWorkOpening(SqlConnection conn,SqlTransaction tx,
+        (long ContractId,long PositionId)[] keys,(long ContractId,long PositionId)[] factKeys,CancellationToken token,
+        IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier=null)
+    {
+        var supplierTargets=factKeys.Length==0?keys:keys.Concat(factKeys).ToArray();
+        if(supplierTargets.Length==0)return [];
+        IReadOnlyList<SqlPurchasePriceOriginal> native;
+        try
+        {
+            native=openedSupplier ?? SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
+                supplierTargets, token,
+                new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0,
+                strictOpeningPrefix: keys.Length != 0 && factKeys.Length != 0 ? keys.Length : null);
+        }
+        catch (SqlWriteDependencyException) when (factKeys.Length != 0)
+        {
+            // This remains the same Snapshot and the original
+            // no-fact read. Never publish partial optional evidence.
+            native = keys.Length == 0 ? [] : SqlPlainPositionRead.ReadSummarySupplierWork(
+                conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);
+        }
+        return native;
     }
 
     private static Dictionary<(long,string),SqlScopedNumericCell>? ReadScopedSummaryNumbers(SqlConnection conn, SqlTransaction tx, string nonce,

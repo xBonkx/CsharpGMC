@@ -28,20 +28,34 @@ internal sealed partial class SqlEstimateIdentityCommand
                 owner.BaseContractId is >0 && !string.IsNullOrWhiteSpace(owner.BaseNumber));
     }
 
-    // A broad estimate-cell identity alone is not financial admission.
-    // The menu can check the same complete independent native graph without
-    // opening another reader; exact cells/terms are captured on confirmation.
-    internal static bool SupportsExcelReplacementFinancial(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal financial) =>
-        LegacyExcelReplacementOwner(original.Owner) || SupportsExcelReplacementOwner(original) &&
-        financial.HistoricalSale is null && financial.EstimateCells && financial.Identity==original.Owner &&
-        financial.FixtureNonce==original.Nonce && financial.Graph.OwnerId==original.Owner.ContractId &&
-        !financial.Graph.HasOtherContract &&
-        !financial.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine);
+    private static bool DependentReplacement(SqlLinkedFinancialGraph.Snapshot graph) => graph.HasOtherContract ||
+        graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine);
 
-    private sealed record ExcelReplacementTerms(SqlLinkedFinancialGraph.Snapshot Graph,string PeerDigest)
+    // The unrelated stages/acts case must have the complete actual native
+    // graph. A partial/synthetic map or historical projected sale is not proof.
+    internal static bool SupportsExcelReplacementFinancial(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal financial) =>
+        LegacyExcelReplacementOwner(original.Owner) && !DependentReplacement(financial.Graph) ||
+        SupportsExcelReplacementOwner(original) && financial.HistoricalSale is null && financial.EstimateCells &&
+        original.EstimateCells && financial.Identity==original.Owner && financial.FixtureNonce==original.Nonce &&
+        financial.Graph.OwnerId==original.Owner.ContractId &&
+        (!DependentReplacement(financial.Graph) || financial.Graph.HasCompleteNativeSnapshot);
+
+    private sealed record ExcelReplacementTerms(SqlLinkedFinancialGraph.Snapshot Graph,string PeerDigest,bool Dependent=false,
+        SqlLinkedFinancialGraph.Snapshot? Terminal=null,long[]? RecalculateActs=null,
+        SqlServerKsContractScope.Scope? LegalBefore=null,SqlServerKsContractScope.Scope? LegalAfter=null)
     {
-        internal string Digest=>SqlActSignatureCommand.Digest(new {Terms=SqlLinkedFinancialGraph.Digest(Graph),PeerDigest});
+        internal string Digest=>SqlActSignatureCommand.Digest(new {Terms=SqlLinkedFinancialGraph.Digest(Graph),PeerDigest,
+            Terminal=Terminal is null?null:SqlLinkedFinancialGraph.Digest(Terminal),RecalculateActs,LegalBefore,LegalAfter});
+        internal ExcelReplacementTerms Reverse()=>Terminal is null?this:this with {Graph=Terminal,Terminal=Graph,
+            LegalBefore=LegalAfter,LegalAfter=LegalBefore};
+        internal IReadOnlyList<SqlWriteChange> ActChanges=>Terminal is null?[]:SqlLinkedFinancialGraph.Changes(Graph,Terminal);
     }
+
+    // Retain every canonical peer, stage allocation, signed act and amount.
+    // Only the exact forest covered by its own row/ledger witness is omitted.
+    internal static SqlLinkedFinancialGraph.Snapshot RetainReplacementPeers(SqlLinkedFinancialGraph.Snapshot graph,
+        IReadOnlySet<long> physicalIds)=>new(graph.OwnerId,graph.Cells.Where(p=>
+            p.Key.Entity!=SqlWriteEntity.Position || !physicalIds.Contains(p.Key.Id)).ToDictionary(p=>p.Key,p=>p.Value));
 
     private readonly ExcelReplacementTerms? excelReplacementTerms;
     private static SqlWriteDependencyException InvalidReplacementTerms() =>
@@ -49,15 +63,18 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private static ExcelReplacementTerms? CaptureExcelReplacementTerms(SqlConnection conn,SqlTransaction tx,
         SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal? financial,IReadOnlyList<long> ids,
-        SqlWriteFeedCursor shown,SqlWriteFeedCursor current,CancellationToken token)
+        SqlWriteFeedCursor shown,SqlWriteFeedCursor current,CancellationToken token,
+        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row>? before=null,
+        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row>? after=null)
     {
-        if(LegacyExcelReplacementOwner(original.Owner))return null;
+        if(LegacyExcelReplacementOwner(original.Owner) && (financial is null || !DependentReplacement(financial.Graph)))return null;
         if(financial is null || !SupportsExcelReplacementFinancial(original,financial) ||
             current.Version!=shown.Version)throw InvalidReplacementTerms();
         // Exact financial operands are from the same displayed canonical
         // snapshot, not from a freshly adopted price in the resized forest.
         var family=ReplacementFamily(original,ids)??throw InvalidReplacementTerms();
-        foreach(var id in ids.Concat(family.Select(r=>r.Id)))
+        var physicalIds=ids.Concat(family.Select(r=>r.Id)).ToHashSet();
+        foreach(var id in physicalIds)
         {
             var row=original.Rows[id];
             bool Equal(string field,SqlWriteValue wanted)=>financial.Graph.Cells.TryGetValue(Target(id,field),out var actual) && actual.Equals(wanted);
@@ -66,6 +83,29 @@ internal sealed partial class SqlEstimateIdentityCommand
                 !Equal("name",row.Name) || !Equal("unit",row.Unit) || !Equal("qty",row.Quantity) || !Equal("formulas",row.Formulas))
                 throw InvalidReplacementTerms();
         }
+        if(DependentReplacement(financial.Graph))
+        {
+            // For a same-count replacement the exact selected position values
+            // have their own proof. Resize also owns its generated/restored IDs.
+            var retained=RetainReplacementPeers(financial.Graph,physicalIds);
+            var terminal=before is null || after is null ? null : ProjectReplacementActs(financial.Graph,before,after,physicalIds);
+            var acts=terminal?.Acts;
+            var expected=terminal is null?null:RetainReplacementPeers(terminal.Graph,physicalIds);
+            IReadOnlyList<SqlWriteChange> changes=expected is null?[]:SqlLinkedFinancialGraph.Changes(retained,expected);
+            if(changes.Any(c=>c.Target.Entity!=SqlWriteEntity.ActLine))throw InvalidReplacementTerms();
+            SqlServerKsContractScope.Scope? legalBefore=null,legalAfter=null;
+            if(changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine))
+            {
+                // The shared payable projection validates every actual draft
+                // line and signed group. It has no proof for correcting an old
+                // noncanonical payable header simultaneously with a sale.
+                var basis=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,financial,token,estimateReplacement:true);
+                legalBefore=basis.Legal??throw InvalidReplacementTerms();
+                legalAfter=SqlFinancialGraphCommand.ProjectLinkedSaleLegal(basis,terminal!.Graph)??throw InvalidReplacementTerms();
+            }
+            return new(retained,ReadDependentReplacementTerms(conn,tx,original.Owner,retained,physicalIds,token,
+                exactActChanges:changes),true,expected,acts,legalBefore,legalAfter);
+        }
         // Keep only native header/section/tag operands, unchanged by Replace.
         // The existing selected-row/family or resize witnesses own position
         // values; an unrelated legal peer is read-only, not a second writer.
@@ -73,6 +113,29 @@ internal sealed partial class SqlEstimateIdentityCommand
             p.Key.Entity is SqlWriteEntity.Contract or SqlWriteEntity.System or SqlWriteEntity.Tag)
             .ToDictionary(p=>p.Key,p=>p.Value));
         return new(graph,ReadExcelReplacementTerms(conn,tx,original.Owner,graph,token));
+    }
+
+    internal sealed record ReplacementActProjection(SqlLinkedFinancialGraph.Snapshot Graph,long[] Acts);
+    internal static ReplacementActProjection ProjectReplacementActs(SqlLinkedFinancialGraph.Snapshot graph,
+        IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> before,IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row> after,
+        IReadOnlySet<long> physicalIds)
+    {
+        var price=before.Values.Where(row=>!row.Price.Equals(after[row.Id].Price)).Select(row=>
+            new SqlWriteChange(Target(row.Id,"price"),row.Price,after[row.Id].Price)).ToArray();
+        var changed=price.Select(c=>c.Target.Id).ToHashSet();
+        var cells=graph.Cells;
+        SqlWriteValue Field(SqlWriteEntity entity,long id,string field)=>cells.GetValueOrDefault(new(entity,id,field))??throw InvalidReplacementTerms();
+        foreach(var edge in cells.Where(p=>p.Key is {Entity:SqlWriteEntity.ActLine,Field:"position_id"} &&
+            p.Value.Value is long id && physicalIds.Contains(id)))
+        {
+            var position=(long)edge.Value.Value!;
+            var act=SqlInteger.RequireInt64(Field(SqlWriteEntity.ActLine,edge.Key.Id,"act_id").Value);
+            if(!before.ContainsKey(position) || changed.Contains(position) &&
+                !Field(SqlWriteEntity.Act,act,"contract_id").MatchesNative(graph.OwnerId))throw InvalidReplacementTerms();
+        }
+        var projected=SqlLinkedFinancialGraph.Project(graph,price,true,false,[]);
+        var (terminal,acts)=SqlLinkedFinancialGraph.ProjectMarkupActs(projected,changed);
+        return new(terminal,acts);
     }
 
     private static string ReadExcelReplacementTerms(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
@@ -103,18 +166,52 @@ internal sealed partial class SqlEstimateIdentityCommand
         return SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.ContractId,owner,[],token,preserveDirectTransportPeers:true);
     }
 
-    private void RequireExcelReplacementTerms(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    private static string ReadDependentReplacementTerms(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        SqlLinkedFinancialGraph.Snapshot graph,IReadOnlySet<long> physicalIds,CancellationToken token,
+        IReadOnlyList<SqlWriteChange> exactActChanges)
+    {
+        if(tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
+            !SqlLinkedFinancialGraph.Same(graph,RetainReplacementPeers(SqlLinkedFinancialGraph.Read(conn,tx,owner.ContractId),physicalIds)))
+            throw InvalidReplacementTerms();
+        return SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,owner.ContractId,owner,[],token,
+            preserveDirectTransportPeers:true,replacementActChanges:exactActChanges);
+    }
+
+    private void RequireExcelReplacementTerms(SqlConnection conn,SqlTransaction tx,CancellationToken token,
+        bool terminal=false,IReadOnlyList<long>? physicalIds=null)
     {
         if(excelReplacementTerms is {} terms)
         {
-            if(ReadExcelReplacementTerms(conn,tx,original.Owner,terms.Graph,token)!=terms.PeerDigest)
-                throw InvalidReplacementTerms();
+            var digest=terms.Dependent ? ReadDependentReplacementTerms(conn,tx,original.Owner,
+                terminal?terms.Terminal??terms.Graph:terms.Graph,
+                physicalIds?.ToHashSet()??selected.Concat(excelReplacementFamily?.Children.Select(r=>r.Id)??[]).ToHashSet(),
+                token,terms.ActChanges) : ReadExcelReplacementTerms(conn,tx,original.Owner,terms.Graph,token);
+            if(digest!=terms.PeerDigest)throw InvalidReplacementTerms();
+            var legal=terminal?terms.LegalAfter:terms.LegalBefore;
+            if(legal is not null && !SqlServerKsContractScope.MatchesGroupWrite(legal,SqlServerKsContractScope.Read(conn,
+                original.Owner.ContractId,32,token,tx,requireOverview:original.Owner.AgreementId is not null)))throw InvalidReplacementTerms();
         }
         else if((IsExcelReplacement || resize is not null) && !LegacyExcelReplacementOwner(original.Owner))
             throw InvalidReplacementTerms();
     }
 
-    private IEnumerable<SqlWriteScopeRequest> ExcelReplacementLegalScopes() =>
-        excelReplacementTerms is not null && original.Owner.AgreementId is long agreement ?
-            [new(new(SqlWriteEntity.Agreement,agreement,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)] : [];
+    private IEnumerable<SqlWriteScopeRequest> ExcelReplacementLegalScopes()
+    {
+        if(excelReplacementTerms is not {} terms)yield break;
+        if(original.Owner.AgreementId is long agreement)
+            yield return new(new(SqlWriteEntity.Agreement,agreement,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive);
+        if(terms.Dependent)
+            foreach(var stage in terms.Graph.Cells.Keys.Where(k=>k is {Entity:SqlWriteEntity.Contract,Field:"stage_of"} &&
+                k.Id!=original.Owner.ContractId).Select(k=>k.Id))
+                foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership})
+                    yield return new(new(SqlWriteEntity.Contract,stage,role),SqlWriteLockMode.Shared);
+        foreach(var change in terms.ActChanges)
+        {
+            yield return SqlPlainPositionRead.FieldScope(change.Target,SqlWriteLockMode.Exclusive);
+            foreach(var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership})
+                yield return new(new(change.Target.Entity,change.Target.Id,role),SqlWriteLockMode.Shared);
+        }
+        foreach(var act in terms.RecalculateActs??[])
+            yield return SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Act,act,"smr_amount"),SqlWriteLockMode.Exclusive);
+    }
 }

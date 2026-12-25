@@ -45,7 +45,7 @@ public partial class MainWindow
         if (_kpCopyPending is not null) return "Сначала нажмите F5 для сверки предыдущей операции с копией КП.";
         if (CurrentMode != NavigationMode.Kp) return "Откройте это КП в разделе КП.";
         if (!OrdinaryCopyKp(doc) && !SqlKpCopyCommand.IsRemainderSource(doc) && !SqlKpCopyCommand.IsRegularStageSource(doc))
-            return "Для копирования выберите самостоятельное КП, неподписанный этап или расчётный остаток.";
+            return "Для копирования выберите самостоятельное КП, этап или расчётный остаток.";
         if (KpCopyCapabilityIssue(doc) is { } issue) return issue;
         if (!DocumentLocallyCurrent(doc) || !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
             return "КП или его объект изменились. Обновите список (F5).";

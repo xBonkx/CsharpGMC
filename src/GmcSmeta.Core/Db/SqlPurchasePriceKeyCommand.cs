@@ -516,13 +516,22 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     // Display-only native inputs of this already prepared estimate command.
     // Never use this projection to admit a writer, advance a cursor or create Undo.
-    internal EstimateEditPreview.Edit? PreparedEstimatePreviewEdit(long id,string field,string input)
+    internal EstimateEditPreview.Edit? PreparedEstimatePreviewEdit(long id,string field,string input) =>
+        PreparedEstimatePreviewEditCore(id,field,input,componentDisplayOnly:false);
+
+    internal SqlWriteChange? PreparedEstimateComponentQuantity(EstimateDocument source,EstimateRow row,string input) =>
+        PreparedEstimatePreviewEditCore(row.Id,"qty",input,componentDisplayOnly:true)?.PreparedNumber is {} native &&
+        native.MatchesBefore(source,row,componentDisplayOnly:true) ? native.Change : null;
+
+    private EstimateEditPreview.Edit? PreparedEstimatePreviewEditCore(long id,string field,string input,bool componentDisplayOnly)
     {
         var i=MemberIndex(id);
         if(FixtureNonce is null || !RequiresInEstimate || markup || materialsPriceClear || clipboardTargets is not null ||
             HasMaterialFactMarkupDependency || MaterialPlan is not null || field is not ("qty" or "price" or "work_price" or "purchase_price") ||
             field!=SqlPositionNumericPolicy.Column(Field) || id is <=0 or >int.MaxValue || i<0 ||
-            originals[i].Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} identity ||
+            originals[i].Identity is not {Schema32Fixture:true,StageSourceId:null} identity ||
+            (componentDisplayOnly ? field!="qty" || displayGroup is not null ||
+                identity is not {ComponentNumeric:true,ParentId:>0} : identity is not {ComponentNumeric:false,ParentId:null}) ||
             (displayGroup is null ? originals.Length!=1 || Intent.AtomicGroupId is not null : displayGroup.Mode!=SqlCostGroupMode.EstimateSame) ||
             Changes(i) is not {Formula:{} formula,Price:{} scalar} ||
             scalar.Expected.Value is not (null or double) || scalar.Desired.Value is not (null or double)) return null;

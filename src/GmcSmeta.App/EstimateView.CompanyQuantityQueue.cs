@@ -138,6 +138,9 @@ public partial class EstimateView
                 !linkedPrice.TryLiteral(basis.Original,doc,linked.Source,input,out linkedPriceAmount))) return false;
         var linkedRow=linkedPrice is not null ? ((EditableEstimateRow)row).Source : null;
         var financialRow=financialRoot && row is EditableEstimateRow estimateRow ? estimateRow.Source : null;
+        var identityRow=mode=="estimate" && !addressedLane && linkedPrice is null && !financialRoot && row is EditableEstimateRow identityKp
+            ? identityKp.Source : null;
+        var identityVisit=_scopedEstimateVisit;
         var session = _scopedSession;
         var identity = _scopedEstimateIdentity;
         var grid = row is MaterialsRow ? MaterialsGrid : row is SummaryRow ? SummaryGrid : EstimateGrid;
@@ -337,11 +340,23 @@ public partial class EstimateView
                     var graph = SqlFinancialGraphCommand.CreateDirectCompanyQuantity(original,id,input,Guid.NewGuid(),session);
                     return SqlWriteExecutor.Prepare(graph.Intent,graph);
                 });
+                Action<PendingCellOutcome> BeginAdmitted()
+                {
+                    // EnqueueScopedBurstInput calls this only after transferring
+                    // the actual ticket and appending its immutable command.
+                    if(identityRow is not null && row is EditableEstimateRow kp && identity is not null && prepared.Adapter is SqlEstimateIdentityCommand)
+                    {
+                        var tentative=preview;preview=null;
+                        preview=BeginAdmittedIdentityQuantityPreview(kp,doc,identityRow,identity,prepared,input,tentative,
+                            ()=>Owner() && identityVisit==_scopedEstimateVisit && ScopedCellBurstCurrent(burst,reserved:true));
+                    }
+                    return outcome=>NotifyPendingCellOutcome(preview,outcome);
+                }
                 if (!Owner() || !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode, reserved:true) ||
                     !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch) ||
                     addressedLane && mode=="estimate" && burst.SupersededOwnRead is null && !CanAppendAddressedInputs(burst,prepared) ||
                     financialRoot && !CanAppendFinancialRootInputs(burst,prepared,id,field) ||
-                    !EnqueueScopedBurstInput(burst,id,field,input,name,prepared,() => outcome => NotifyPendingCellOutcome(preview,outcome),
+                    !EnqueueScopedBurstInput(burst,id,field,input,name,prepared,BeginAdmitted,
                         mode=="estimate" ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
                 // The preceding KP command now has its exact prepared intent.

@@ -1531,6 +1531,26 @@ public partial class EstimateView
             else if(estimateRow is not null && directNativeCovered)
                 accepted.PricePreview=directEdit?.PreparedNumber is {} directNative ?
                     BeginScopedPricePreview(estimateRow,field,input,nativeChange:directNative.Change):null;
+            else if(estimateRow is {IsSub:true} child && field=="qty" && prepared.Adapter is SqlPurchasePriceKeyCommand component)
+            {
+                // A Materials readback can retain a physical component's
+                // numeric original in KP. Paint just that actual scalar; the
+                // above root-only monetary admission remains false.
+                if(component.PreparedEstimateComponentQuantity(burst.Document,child.Source,input) is {} quantity)
+                {
+                    var selectedSource=child.Source;var selectedVisit=_scopedEstimateVisit;
+                    var settle=BeginScopedPricePreview(child,field,input,nativeChange:quantity);
+                    accepted.PricePreview=outcome=>
+                    {
+                        NotifyPendingCellOutcome(settle,outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
+                        if(outcome!=PendingCellOutcome.Confirmed && selectedVisit==_scopedEstimateVisit &&
+                            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+                            ReferenceEquals(child.Source,selectedSource) && _rows.Contains(child) &&
+                            !ReferenceEquals(GridEditInteraction.EditingCellContent(EstimateGrid)?.DataContext,child))
+                            child.RestoreRejectedNumericText("qty",input);
+                    };
+                }
+            }
             else accepted.PricePreview = beginPreview();
             if (_acceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst)) ArmAcceptedPairReturn(tab);
             afterPreview?.Invoke();

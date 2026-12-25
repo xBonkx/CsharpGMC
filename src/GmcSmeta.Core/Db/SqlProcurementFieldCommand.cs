@@ -459,11 +459,21 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.PositionId);
+    // Explicit native existing-procurement Summary assignment only. A Materials
+    // group transition, first INSERT, directory creation or invoice has a different proof.
+    internal bool IsOwnedSummarySupplier => FixtureNonce is not null && materialSupplier && summaryLeaves &&
+        supplierTransition is null && Field==SqlProcurementField.Supplier;
     // Only the procurement fields that this request/material command wrote
     // are read for the estimate owner's ACK. Native ownership remains exact.
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues(
-        SqlConnection connection, SqlTransaction transaction, long contractId, CancellationToken token)
+        SqlConnection connection, SqlTransaction transaction, long contractId, CancellationToken token) =>
+        ReadRequestReceiptValues(connection,transaction,contractId,token,out _);
+
+    private IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> ReadRequestReceiptValues(
+        SqlConnection connection,SqlTransaction transaction,long contractId,CancellationToken token,
+        out IReadOnlyList<SqlProcurementFieldOriginal>? native)
     {
+        native=null;
         if (!(requestProof.Length != 0 && Field == SqlProcurementField.OrderRef ||
                 materialSupplier && Field == SqlProcurementField.Supplier || materialInvoiceFact) ||
             ContractId != contractId || FixtureNonce is null)
@@ -495,6 +505,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 actual.Add(now.Target(companion), now.Companion ??
                     throw new SqlWriteDependencyException("Не подтверждён связанный реквизит закупки."));
         }
+        native=current;
         return actual;
     }
 
@@ -503,12 +514,23 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     // the current procurement owner, membership or terminal NULL/zero value.
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialReceiptValues(
         SqlConnection connection, SqlTransaction transaction, long contractId, string nonce, Guid epoch,
-        Guid session, SqlWriteReceipt receipt, CancellationToken token)
+        Guid session, SqlWriteReceipt receipt, CancellationToken token) =>
+        ReadOwnedMaterialReceiptValues(connection,transaction,contractId,nonce,epoch,session,receipt,token,out _);
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadOwnedMaterialReceiptValues(
+        SqlConnection connection,SqlTransaction transaction,long contractId,string nonce,Guid epoch,Guid session,
+        SqlWriteReceipt receipt,CancellationToken token,
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative)
     {
+        summaryNative=null;
         try
         {
-            return MatchOwnedMaterialReceipt(contractId, nonce, epoch, session, receipt,
-                () => ReadRequestReceiptValues(connection, transaction, contractId, token));
+            IReadOnlyList<SqlProcurementFieldOriginal>? actual=null;
+            var verified=MatchOwnedMaterialReceipt(contractId,nonce,epoch,session,receipt,
+                ()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual));
+            if(verified is not null && IsOwnedSummarySupplier && actual is not null && actual.Count==originals.Length)
+                summaryNative=originals.Zip(actual,(before,after)=>(Before:before,After:after)).ToArray();
+            return verified;
         }
         catch (SqlWriteDependencyException) { return null; }
     }

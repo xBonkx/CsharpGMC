@@ -10,8 +10,14 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_system_create";
     internal const string CreationField = "system_creation";
+    internal sealed record DeletionDependent(long Id,bool Stage,bool Locked);
     internal sealed record Original(SqlSectionIdentity Identity,
-        SqlServerDatabase.SectionAuditTitleBasis Title, IReadOnlyList<Entry> Sections);
+        SqlServerDatabase.SectionAuditTitleBasis Title, IReadOnlyList<Entry> Sections)
+    {
+        // Only the irreversible section-delete reader captures these actual
+        // direct native dependents. Creation and copy still require absence.
+        internal IReadOnlyList<DeletionDependent> DeletionDependents { get; init; }=[];
+    }
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     internal long? CreatedParentId => plan.ParentId;
@@ -26,7 +32,8 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
           BaseContractId: null, Form: "", AnnexNumber: "" };
 
     internal static bool SameSections(Original current,Original expected) =>
-        current.Identity==expected.Identity && current.Title==expected.Title && current.Sections.SequenceEqual(expected.Sections);
+        current.Identity==expected.Identity && current.Title==expected.Title && current.Sections.SequenceEqual(expected.Sections) &&
+        current.DeletionDependents.SequenceEqual(expected.DeletionDependents);
 
     internal SqlSectionCreateCommand(string nonce, Original baseline, Guid operation, Guid session,
         string name, long? anchor, bool subsection = false)
@@ -95,17 +102,25 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
             throw new InvalidOperationException("The exact displayed snapshot identity is required.");
         var locks = writing ? "WITH (UPDLOCK,HOLDLOCK)" : "";
         var linkedLocks = writing ? "WITH (HOLDLOCK)" : "";
+        // Keep the original creation/copy gate intact. Only a section-delete
+        // read replaces the absence gate with a complete direct owner set.
+        var dependentGuard=sectionDelete?"":$" AND NOT EXISTS(SELECT 1 FROM dbo.contracts d {linkedLocks} "+
+            $"WHERE {(systemCopy ? "" : "d.stage_of=@id OR ")}d.base_contract_id=@id)";
+        var dependentSql=sectionDelete?$"""
+            SELECT TOP(@peerLimit) id,object_id,kind,agreement_id,company_id,base_contract_id,stage_of,stage_rest,locked,annex_number,form,number
+            FROM dbo.contracts {linkedLocks} WHERE stage_of=@id OR base_contract_id=@id ORDER BY id;
+            """:"";
         using var cmd = new SqlCommand((writing ? SqlWriteGeneratedIds.RequireFixtureColumnSql : "") +
             (readIdentity ? sectionDelete ? SqlSectionOrderOriginal.SectionDeletionIdentitySql :
                 SqlSectionOrderOriginal.OwnedIdentitySql : "") + $"""
             SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts c {locks}
-            WHERE c.id=@id AND NOT EXISTS(SELECT 1 FROM dbo.contracts d {linkedLocks}
-                 WHERE {(systemCopy ? "" : "d.stage_of=@id OR ")}d.base_contract_id=@id);
+            WHERE c.id=@id{dependentGuard};
             SELECT TOP(@limit) id,parent_id,[order],name,smr_amount,heading,source_num,stage_sys_src
             FROM dbo.systems {locks} WHERE contract_id=@id ORDER BY [order],id;
-            """, conn, tx);
+            """+"\n"+dependentSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
         cmd.Parameters.Add("@limit", SqlDbType.Int).Value = SqlSectionOrderOriginal.MaxSections + 1;
+        if(sectionDelete) cmd.Parameters.Add("@peerLimit",SqlDbType.Int).Value=SqlActChargeOriginal.MaxNativePeerActs+1;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         var owner = readIdentity ? SqlSectionIdentity.ReadOwned(r,contract,token) : snapshotIdentity!;
@@ -126,8 +141,39 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Исходный состав систем неполон или связан с этапами.");
             rows.Add(row);
         }
+        var dependents=new List<DeletionDependent>();
+        if(sectionDelete)
+        {
+            if(!r.NextResult()) throw new InvalidDataException("Missing section deletion dependents.");
+            while(r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if(dependents.Count==SqlActChargeOriginal.MaxNativePeerActs)
+                    throw new SqlWriteDependencyException("Состав связанных документов слишком велик.");
+                dependents.Add(ReadDeletionDependent(r,owner));
+            }
+            if(dependents.Select(d=>d.Id).Distinct().Count()!=dependents.Count)
+                throw new SqlWriteDependencyException("Неоднозначные связанные документы.");
+        }
         if (r.NextResult()) throw new InvalidDataException("Unexpected system creation original.");
-        return new(owner, title, rows.AsReadOnly());
+        return dependents.Count==0 ? new(owner,title,rows.AsReadOnly()) :
+            new Original(owner,title,rows.AsReadOnly()) { DeletionDependents=dependents.AsReadOnly() };
+    }
+
+    internal static DeletionDependent ReadDeletionDependent(IDataRecord r,SqlSectionIdentity owner)
+    {
+        if(r.FieldCount!=12) throw new InvalidDataException("Unexpected retained section owner.");
+        long? Id(int i)=>r.IsDBNull(i)?null:SqlInteger.ReadInt64(r,i);
+        string? Text(int i)=>r.IsDBNull(i)?null:r.GetString(i);
+        var id=Id(0);var stage=Id(6)==owner.ContractId;
+        if(id is not >0 || id==owner.ContractId || Id(1)!=owner.ObjectId ||
+            Id(3)!=owner.AgreementId || Id(4)!=owner.CompanyId || r.IsDBNull(7) || SqlFlag.Read(r,7) ||
+            r.IsDBNull(8) || Text(9) is null || Text(10) is null ||
+            !(stage ? Text(2)=="kp" && Id(5) is null && Text(9)=="" :
+                owner.Kind=="main" && owner.AgreementId is >0 && owner.CompanyId is >0 && Text(2)=="dop" &&
+                Id(5)==owner.ContractId && Id(6) is null && !string.IsNullOrWhiteSpace(Text(11))))
+            throw new SqlWriteDependencyException("Не подтверждён сохраняемый зависимый документ.");
+        return new(id.Value,stage,SqlFlag.Read(r,8));
     }
 
     internal static bool MatchesDisplayed(Original basis, EstimateDocument document)

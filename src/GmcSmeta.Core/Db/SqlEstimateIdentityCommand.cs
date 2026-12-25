@@ -37,6 +37,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
     private readonly ScopedExcelQuantityBatchEvidence? excelQuantity;
     private bool IsExcelReplacement => this.field == ExcelReplaceKind;
+    internal bool IsExcelReplacementHistory => IsExcelReplacement || resize is not null;
+    internal bool MatchesExcelReplacementOwner(SqlEstimateIdentityOriginal current) => IsExcelReplacementHistory &&
+        current.Nonce==original.Nonce && current.Owner==original.Owner;
     private readonly SqlSectionOrderOriginal? excelReplacementSections;
     private readonly ExcelReplacementFamily? excelReplacementFamily;
 
@@ -61,7 +64,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
             .Where(id => SqlEstimateIdentityOriginal.Summary(before[id])).ToHashSet();
         var changes = before.Values.SelectMany(row => OwnedFields(row.Id).Select(f =>
-            new SqlWriteChange(Target(row.Id, f), Value(row, f), Value(after[row.Id], f)))).ToArray();
+            new SqlWriteChange(Target(row.Id, f), Value(row, f), Value(after[row.Id], f))))
+            .Concat(excelReplacementTerms?.ActChanges??[]).ToArray();
         var dependencies = original.Owner.Dependencies().Concat(before.Values.SelectMany(row =>
             EvidenceFields(row.Id).Where(f => !OwnedFields(row.Id).Contains(f) &&
                 !(f == "catalog_item_id" && previous is not null && selectedIds.Contains(row.Id)))
@@ -186,6 +190,34 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey = null) =>
         CreateCore(original, field, targets, input, operation, session, groupKey, costTabRootText: false);
 
+    // Selected-cell presentation only. The same identity command may also
+    // own an area parent's quantity; never project that or advance Undo from
+    // this display token. A forward literal/formula is the real intent.
+    internal SqlWriteChange? PreparedEstimateQuantity(SqlEstimateIdentityOriginal displayed,EstimateDocument source,EstimateRow row)
+    {
+        if(field!="qty" || previous is not null || ForwardQuantityInput is null || excelQuantity is not null ||
+            !ReferenceEquals(displayed,original) || selected is not [var id] || id!=row.Id || groupKey is not null ||
+            Intent.AtomicGroupId is not null || source.ContractId!=original.Owner.ContractId || source.Locked || original.Owner.Locked ||
+            row.IsSystem || row.OutOfKp || row.IsAreaSummary || row.SortKey<0 || row.SortKey>=source.Rows.Count ||
+            !ReferenceEquals(source.Rows[row.SortKey],row) ||
+            !original.Rows.TryGetValue(id,out var native) || native!=before[id] ||
+            row.SystemId!=native.System || row.IsSub!=native.Parent.HasValue || (long?)row.ParentPositionId!=native.Parent ||
+            row.Name!=(native.Name.Value as string??"") || row.Unit!=(native.Unit.Value as string??"") ||
+            Intent.Changes.SingleOrDefault(c=>c.Target==Target(id,"qty")) is not {} quantity ||
+            Intent.Changes.SingleOrDefault(c=>c.Target==Target(id,"formula_qty")) is not {} formula ||
+            !quantity.Expected.Equals(native.Quantity) || !quantity.Desired.Equals(after[id].Quantity) ||
+            row.NativeReadValues is not {} raw || !raw.MatchesSaleBefore("qty",quantity.Expected) ||
+            quantity.Expected.Value is not (null or double) || quantity.Desired.Value is not (null or double) ||
+            (quantity.Expected.Value is double old ? Money.FromDouble(old) : 0m)!=row.Qty)return null;
+        try
+        {
+            return SqlFormulaKeyEvidence.Read(native.Formulas,"qty").Equals(formula.Expected) &&
+                SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas),"qty").Equals(formula.Expected) &&
+                SqlFormulaKeyEvidence.Read(after[id].Formulas,"qty").Equals(formula.Desired) ? quantity : null;
+        }
+        catch(InvalidDataException) { return null; }
+    }
+
     internal static bool SupportsCostTabRootText(SqlEstimateIdentityOriginal original, long position, string field) =>
         field is ("name" or "unit") &&
         original.Owner is { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null,
@@ -308,7 +340,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
             excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText,
-            excelReplacementTerms:excelReplacementTerms);
+            excelReplacementTerms:excelReplacementTerms?.Reverse());
     }
 
     private void Require(SqlWriteIntent intent)

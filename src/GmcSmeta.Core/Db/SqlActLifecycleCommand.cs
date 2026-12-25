@@ -397,10 +397,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
 
     internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
         CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null,
-        bool signedPeersOnly=false,bool boundByCapturedCount=false)
+        bool signedPeersOnly=false,bool boundByCapturedCount=false,long? stageFullId=null)
     {
+        var peerScope=agreementId.HasValue || stageFullId.HasValue;
         using var cmd=BuildNativeDeletionRead(conn,tx,actId,expectedCount,agreementId,expectedPeerActs,
-            signedPeersOnly,boundByCapturedCount);
+            signedPeersOnly,boundByCapturedCount,stageFullId);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token,CommandBehavior.SequentialAccess);
         var count=0;
@@ -408,12 +409,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         {
             var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
             {
-                SqlWriteBinaryCodec.Text(writer,"act-deletion-native-lines-v2");
+                SqlWriteBinaryCodec.Text(writer,stageFullId.HasValue ? "stage-copy-native-act-lines-v1" : "act-deletion-native-lines-v2");
                 // Agreement witnesses describe the remaining native rows, not
                 // the excluded act. Creation compares before ID allocation to after it.
-                writer.Write(agreementId.HasValue?0L:actId);
-                writer.Write(agreementId.HasValue);
-                if(agreementId.HasValue) writer.Write(agreementId.Value);
+                writer.Write(peerScope?0L:actId);
+                writer.Write(peerScope);
+                if(peerScope) writer.Write((agreementId??stageFullId)!.Value);
                 writer.Write(expectedCount);
                 while(reader.Read())
                 {
@@ -424,13 +425,13 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     writer.Write(SqlInteger.ReadInt64(reader,1));
                     for(var column=2;column<6;column++)
                         SqlNativeValueWitness.WriteEvidence(writer,reader,column,token);
-                    if(agreementId.HasValue) writer.Write(SqlInteger.ReadInt64(reader,6));
+                    if(peerScope) writer.Write(SqlInteger.ReadInt64(reader,6));
                 }
                 if(expectedPeerActs is int expectedHeaders)
                 {
                     if(count!=expectedCount || !reader.NextResult() || reader.FieldCount!=22)
                         throw new SqlWriteDependencyException("Изменился исходный состав соседних КС-2.");
-                    SqlWriteBinaryCodec.Text(writer,"act-creation-peer-headers-v2");
+                    SqlWriteBinaryCodec.Text(writer,stageFullId.HasValue ? "stage-copy-native-act-headers-v1" : "act-creation-peer-headers-v2");
                     writer.Write(expectedHeaders);
                     var headers=0;
                     while(reader.Read())
@@ -457,19 +458,25 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     }
 
     internal static SqlCommand BuildNativeDeletionRead(SqlConnection conn,SqlTransaction? tx,long actId,int expectedCount,
-        long? agreementId=null,int? expectedPeerActs=null,bool signedPeersOnly=false,bool boundByCapturedCount=false)
+        long? agreementId=null,int? expectedPeerActs=null,bool signedPeersOnly=false,bool boundByCapturedCount=false,long? stageFullId=null)
     {
-        if((expectedPeerActs.HasValue || signedPeersOnly) && !agreementId.HasValue)
-            throw new ArgumentException("Native peer headers require an agreement scope.");
+        var peerScope=agreementId.HasValue || stageFullId.HasValue;
+        if(stageFullId.HasValue && (stageFullId<=0 || agreementId.HasValue || signedPeersOnly ||
+            !boundByCapturedCount || !expectedPeerActs.HasValue || actId!=0))
+            throw new ArgumentException("One complete bounded native stage-copy cohort required.");
+        if((expectedPeerActs.HasValue || signedPeersOnly) && !peerScope)
+            throw new ArgumentException("Native peer headers require an agreement or stage-copy scope.");
         if(boundByCapturedCount && (expectedCount is <0 or >SqlActChargeOriginal.MaxNativeActLines ||
             expectedPeerActs is <0 or >SqlActChargeOriginal.MaxNativePeerActs))
             throw new SqlWriteDependencyException("Состав КС приложения превышает допустимый объём.");
-        var lines=agreementId.HasValue ? """
+        var peerOwner=stageFullId.HasValue ?
+            "WHERE (c.id=@stageFull OR c.stage_of=@stageFull) AND c.kind=N'kp' AND a.id<>@act" :
+            "WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act";
+        var lines=peerScope ? """
             SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
             FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
             JOIN dbo.contracts c ON c.id=a.contract_id
-            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
-            """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY l.id" : """
+            """+"\n"+peerOwner+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY l.id" : """
             SELECT id,position_id,qty,qty_formula,price,work_price
             FROM dbo.act_lines WHERE act_id=@act ORDER BY id
             """;
@@ -487,20 +494,57 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
                     a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
                 FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
-                WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
-                """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY a.id";
+                """+"\n"+peerOwner+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY a.id";
             cmd.CommandText+=";\n"+BoundSelect(peers,"@nativeHeaderLimit");
             if(boundByCapturedCount)
                 cmd.Parameters.Add("@nativeHeaderLimit",SqlDbType.Int).Value=headers+1;
         }
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         if(agreementId.HasValue) cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId.Value;
+        if(stageFullId.HasValue) cmd.Parameters.Add("@stageFull",SqlDbType.BigInt).Value=stageFullId.Value;
         return cmd;
 
         // Both existing statement literals start with SELECT. Keep the same
         // projection and ORDER BY, and retain one sentinel even for count zero.
         string BoundSelect(string sql,string limit) => boundByCapturedCount
             ? "SELECT TOP ("+limit+")"+sql["SELECT".Length..] : sql;
+    }
+
+    // Read-only native act witness for a physical KP stage copy. All local
+    // signed/draft acts of the parent/cohort are preserved, not re-calculated
+    // or copied. Foreign or orphan line ownership remains closed.
+    internal static string ReadNativeStageCopyActs(SqlConnection conn,SqlTransaction tx,long full,CancellationToken token)
+    {
+        if(full<=0 || !ReferenceEquals(conn,tx.Connection) || tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.Serializable))
+            throw new SqlWriteDependencyException("Не подтверждён состав КС исходного этапа.");
+        using var cmd=new SqlCommand($"""
+            SELECT (SELECT COUNT(*) FROM (SELECT TOP({SqlActChargeOriginal.MaxNativePeerActs+1}) a.id
+                  FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                  WHERE c.id=@full OR c.stage_of=@full) a0),
+                (SELECT COUNT(*) FROM (SELECT TOP({SqlActChargeOriginal.MaxNativeActLines+1}) l.id
+                  FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id JOIN dbo.contracts c ON c.id=a.contract_id
+                  WHERE c.id=@full OR c.stage_of=@full) l0),
+                CONVERT(bit,CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                    WHERE (c.id=@full OR c.stage_of=@full) AND (a.signed IS NULL OR c.kind<>N'kp'))
+                AND NOT EXISTS(SELECT 1 FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
+                    JOIN dbo.contracts c ON c.id=a.contract_id LEFT JOIN dbo.positions p ON p.id=l.position_id
+                    LEFT JOIN dbo.systems sy ON sy.id=p.system_id WHERE (c.id=@full OR c.stage_of=@full)
+                    AND (sy.contract_id IS NULL OR sy.contract_id<>a.contract_id)) THEN 1 ELSE 0 END);
+            """,conn,tx);
+        cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=full;
+        int acts,lines;
+        using(var cancel=SqlReadCancellation.Register(cmd,token))
+        using(var reader=SqlReadCancellation.ExecuteReader(cmd,token))
+        {
+            if(!reader.Read()) throw new SqlWriteDependencyException("Не подтверждён состав КС исходного этапа.");
+            acts=reader.GetInt32(0); lines=reader.GetInt32(1);
+            if(!SqlFlag.Read(reader,2) || acts>SqlActChargeOriginal.MaxNativePeerActs ||
+                lines>SqlActChargeOriginal.MaxNativeActLines || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Не подтверждён полный местный состав КС исходного этапа.");
+        }
+        // Even a zero count has an exact sentinel read in the common witness.
+        return ReadNativeDeletionLines(conn,tx,0,lines,token,expectedPeerActs:acts,
+            boundByCapturedCount:true,stageFullId:full);
     }
 
     internal static string? ReadOrdinaryInitialSignedPeer(SqlConnection conn,SqlTransaction tx,

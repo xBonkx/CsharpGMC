@@ -46,7 +46,8 @@ internal sealed partial class SqlStageTargetCommand
     internal static string ReadArticleFinancialWitness(SqlConnection conn, SqlTransaction tx, long fullId,
         SqlSectionIdentity owner, IReadOnlyList<SqlWriteChange> changes, CancellationToken token = default,
         bool preserveDirectTransportPeers=false,SqlLinkedFinancialGraph.Snapshot? saleGraph=null,
-        IDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>? saleCharges=null)
+        IDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>? saleCharges=null,
+        IReadOnlyList<SqlWriteChange>? replacementActChanges=null)
     {
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
         var hint = writing ? " WITH (HOLDLOCK)" : "";
@@ -57,7 +58,10 @@ internal sealed partial class SqlStageTargetCommand
         // of every graph-owned price and stage money value. Preserve ALL
         // other native legal/header/line fields, including foreign peers.
         var sale=saleGraph is not null;
-        var saleInput=sale ? """
+        var replacement=replacementActChanges is {Count:>0};
+        if(replacement && (sale || replacementActChanges!.Any(c=>c.Target is not {Entity:SqlWriteEntity.ActLine,Field:"price"})))
+            throw new SqlWriteDependencyException("Недопустимый финансовый свидетель замены.");
+        var saleInput=sale || replacement ? """
             DECLARE @saleLines TABLE(id bigint PRIMARY KEY);
             DECLARE @saleOwners TABLE(id bigint PRIMARY KEY);
             INSERT @saleLines SELECT n.value('(@id)[1]','bigint') FROM @saleLineIds.nodes('/ids/i') AS x(n);
@@ -65,7 +69,7 @@ internal sealed partial class SqlStageTargetCommand
             INSERT @saleOwners SELECT n.value('(@id)[1]','bigint') FROM @saleOwnerIds.nodes('/ids/i') AS x(n);
             IF @@ROWCOUNT<>@saleOwnerCount THROW 51007,'Incomplete sale owner witness',1;
             """ : "";
-        var linePrice=sale ? "CASE WHEN EXISTS(SELECT 1 FROM @saleLines x WHERE x.id=l.id) THEN NULL ELSE l.price END" : "l.price";
+        var linePrice=sale || replacement ? "CASE WHEN EXISTS(SELECT 1 FROM @saleLines x WHERE x.id=l.id) THEN NULL ELSE l.price END" : "l.price";
         var directClientFields=sale ? """
             ,c.smr_mode,c.smr_percent,
             CASE WHEN EXISTS(SELECT 1 FROM @saleOwners x WHERE x.id=c.id) THEN NULL ELSE c.smr_amount END,
@@ -121,7 +125,7 @@ internal sealed partial class SqlStageTargetCommand
                 .Select(c => (long?)c.Target.Id).SingleOrDefault() ?? DBNull.Value;
         if(preserveDirectTransportPeers && !sale)
             cmd.Parameters.Add("@transportAmount",SqlDbType.BigInt).Value=owner.ContractId;
-        if(saleGraph is not null)
+        if(saleGraph is not null || replacement)
         {
             void Bind(string parameter,string count,IEnumerable<long> keys)
             {
@@ -132,11 +136,19 @@ internal sealed partial class SqlStageTargetCommand
             }
             // Only graph-owned native keys can be masked; signed act rows
             // and all foreign rows outside this complete graph remain raw.
-            var cells=saleGraph.Cells;
+            if(replacement)
+            {
+                Bind("@saleLineIds","@saleLineCount",replacementActChanges!.Select(c=>c.Target.Id));
+                Bind("@saleOwnerIds","@saleOwnerCount",[]);
+            }
+            else
+            {
+            var cells=saleGraph!.Cells;
             Bind("@saleLineIds","@saleLineCount",cells.Where(p=>p.Key is {Entity:SqlWriteEntity.ActLine,Field:"act_id"} &&
                 p.Value.Value is long act && cells.GetValueOrDefault(new(SqlWriteEntity.Act,act,"signed"))?.MatchesNative(false)==true)
                 .Select(p=>p.Key.Id));
             Bind("@saleOwnerIds","@saleOwnerCount",cells.Keys.Where(k=>k is {Entity:SqlWriteEntity.Contract,Field:"object_id"}).Select(k=>k.Id));
+            }
         }
         if (owner.AgreementId is not null) SqlTotalsArticleCommand.BindLegalStorage(cmd, owner);
         using var cancel = SqlReadCancellation.Register(cmd, token);

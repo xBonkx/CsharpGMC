@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -74,6 +75,38 @@ public sealed class SqlScopedFormulaPostJournalTests
         var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
         Assert.True(redo.RequiresOwnedFormulaCreationJournalProof);
         Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
+    [Fact]
+    public void ReadbackRetainedComponentQuantityHasASelectedNativeDisplayButNoStandaloneMoneyToken()
+    {
+        const double raw=6.000000000000001d;
+        var original=Original(null,value:raw,component:true);var owner=Guid.NewGuid();
+        var command=SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"),original,Guid.NewGuid(),owner,"9",
+            requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var section=new EstimateRow(RowKind.System,0,0,0,false,"1","Раздел","",0m,0m,0m,null,false,""){SystemId=14};
+        var root=new EstimateRow(RowKind.Position,1,1,16,false,"1","Родитель","шт",1m,20m,20m,null,false,""){SystemId=14};
+        EstimateRow Child(double qty,int parent=16)=>new EstimateRow(RowKind.Position,2,2,15,true,"","Фланец","шт",Money.FromDouble(qty),0m,0m,null,false,"")
+            {SystemId=14,ParentPositionId=parent}.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(qty,0d,null));
+        EstimateDocument Document(EstimateRow child)
+        {
+            var doc=new EstimateDocument(12,"","","","","",0m,false,false,"",1,2,[section,root,child],[root,child],
+                new ContractTotals(12,"kp","",0m,0m,0m,0m,0m,0m,2)){RoundRows=true,SmrMode="sum"};
+            return EstimateDeletePreview.Calculate(doc,doc.Rows,true);
+        }
+        var child=Child(raw);var doc=Document(child);
+        var change=Assert.IsType<SqlWriteChange>(command.PreparedEstimateComponentQuantity(doc,child,"NOT A NUMBER"));
+        Assert.Equal(SqlWriteValue.From(raw),change.Expected);Assert.Equal(SqlWriteValue.From(9d),change.Desired);
+        Assert.Null(command.PreparedEstimatePreviewEdit(15,"qty","9"));
+        Assert.Null(command.PreparedEstimatePreviewEdits("qty","9"));
+        var stale=Child(6d);Assert.Equal(child.Qty,stale.Qty);Assert.Null(command.PreparedEstimateComponentQuantity(Document(stale),stale,"9"));
+        var foreign=Child(raw,17);Assert.Null(command.PreparedEstimateComponentQuantity(Document(foreign),foreign,"9"));
+        Assert.Equal(20m,doc.PositionsInOrder[0].Amount);
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(command.Intent,
+            command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        var undo=command.CreateInverse(owner,result,Guid.NewGuid());
+        Assert.All(undo.Intent.Changes,c=>Assert.Equal(15L,c.Target.Id));
+        Assert.Equal(SqlWriteValue.From(raw),undo.Intent.Changes.Single(c=>c.Target.Field=="qty").Desired);
     }
 
     [Theory]

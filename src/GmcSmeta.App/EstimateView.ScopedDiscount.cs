@@ -137,7 +137,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
-        var capturedSummaryWork=CaptureConfirmedSummaryWorkRead(displayedFinancial,requiredDisplayed,pendingReadback);
+        var capturedSummaryPlanning=CaptureConfirmedSummaryPlanningRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var systemReadbackKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand} &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var markupReadbackKinds = pendingReadback is { HistoryOwnerCurrent:true,
@@ -680,6 +680,7 @@ public partial class EstimateView
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             long? createdPosition = null;
             SqlSystemSmrTransferOriginal? systemTerminal = null;
+            IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summarySupplierNative=null;
             var structural = pending?.Adapter is SqlEstimateIdentityCommand identity
                 ? companySparse?.StructuralReceipt ?? identity.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialComponentUnitCommand unit
@@ -689,7 +690,7 @@ public partial class EstimateView
                 : pendingReadback is { Command.Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: null } procurement } materialAck &&
                     (procurement.IsMaterialInvoiceFact || procurement.IsMaterialSupplier)
                 ? enabled.Contains(SqlProcurementFieldCommand.FixtureKind)
-                    ? procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct)
+                    ? procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct,out summarySupplierNative)
                     : null
                 : pending is null or { Adapter: SqlSectionCreateCommand or SqlAreaBySystemCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                     ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,
@@ -846,10 +847,11 @@ public partial class EstimateView
                     {
                         var linkedPage=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,linkedFloor,token:ct);
                         if(linkedPage.Cursor.IsSameCompletedCheckpoint(cursor) &&
-                            fullSale.ReadOwnLinkedSalePublication(conn,tx,nonce,linkedBefore.Original,linkedOwner,linkedFloor,
+                            fullSale.ReadOwnLinkedRootPublication(conn,tx,nonce,linkedBefore.Original,linkedOwner,linkedFloor,
                                 linkedPage,ownSale.Receipt,literalSession,ct) is {} retainedLinked)
                         {
-                            StartupTrace.Mark("estimate_scoped_full_linked_sale_graph_retained");
+                            StartupTrace.Mark(fullSale.Intent.Changes.Any(c=>c.Target.Field=="qty") ?
+                                "estimate_scoped_full_linked_quantity_graph_retained" : "estimate_scoped_full_linked_sale_graph_retained");
                             return new(cursor,retainedLinked);
                         }
                     }
@@ -857,15 +859,21 @@ public partial class EstimateView
                     { /* existing complete native reader remains authoritative */ }
                     return null;
                 });
-            if(addressedCost is null && capturedSummaryWork is {} work && financialBasis is {} workTerminal &&
-                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=work.Parent.Cursor.Version && enabled.SetEquals(work.Kinds) &&
-                pendingReadback is {Command.Adapter:SqlPurchasePriceKeyCommand workWriter})
+            if(addressedCost is null && capturedSummaryPlanning is {} summaryPlanning && financialBasis is {} planningTerminal &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=summaryPlanning.Parent.Cursor.Version && enabled.SetEquals(summaryPlanning.Kinds) &&
+                pendingReadback is {Command.Adapter:{} planningWriter})
             {
                 try
                 {
-                    var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,work.Parent.Cursor,token:ct);
-                    addressedCost=PrepareConfirmedSummaryWorkRead(conn,tx,nonce,work,workTerminal,document,page,enabled,
-                        workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers,ct);
+                    var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,summaryPlanning.Parent.Cursor,token:ct);
+                    addressedCost=planningWriter switch
+                    {
+                        SqlPurchasePriceKeyCommand workWriter=>PrepareConfirmedSummaryWorkRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,
+                            workWriter.IsOwnedSummarySupplierWorkCost?supplierWorkNative:cells?.Numbers,ct),
+                        SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} when structural is not null=>
+                            PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
+                        _=>null
+                    };
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
                 { /* authoritative complete Summary fallback */ }
@@ -1419,6 +1427,7 @@ public partial class EstimateView
             if (await TryRunScopedAreaHistoryAsync(undo, previous)) return;
             if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
             if (await TryRunScopedExcelQuantityHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedExcelReplacementHistoryAsync(undo, previous)) return;
             Func<bool>? identityOwner = null;
             if (previous.Command.Adapter is SqlEstimateIdentityCommand identityHistory &&
                 previous.Command.Intent.AtomicGroupId is null &&

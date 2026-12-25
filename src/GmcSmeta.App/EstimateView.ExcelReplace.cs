@@ -1,4 +1,5 @@
 using System.Windows;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -11,8 +12,8 @@ public partial class EstimateView
         original.Owner.ObjectId==_objectId && original.Nonce==_scopedReadNonce &&
         original.Owner.ProtocolEpoch==_scopedCursor?.ProtocolEpoch &&
         (_scopedStructureIdentity==original.Owner || _scopedStructureIdentity is null &&
-            original.EstimateCells && (original.Owner.Kind!="kp" || original.Owner.Form!="")) &&
-        !snapshot.Locked && !snapshot.MoneyFromStages && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
+            original.EstimateCells && (original.Owner.Kind!="kp" || original.Owner.Form!="" || snapshot.MoneyFromStages)) &&
+        !snapshot.Locked && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
         _visibleEstimateMode=="estimate" && !HasActiveEstimateEdit() && !_inlineStagesOn;
 
     private bool CanStartScopedExcelReplacement(IReadOnlyList<EditableEstimateRow> selection) =>
@@ -22,8 +23,20 @@ public partial class EstimateView
         _scopedEstimateIdentity is { } original && original.Owner.ProtocolEpoch==_scopedCursor?.ProtocolEpoch &&
         _scopedEstimateFinancial is {} financial && FinancialBasisCurrent(financial,_scopedCursor) &&
         SqlEstimateIdentityCommand.SupportsExcelReplacementFinancial(original,financial.Original) &&
-        selection.All(row=>!row.IsSystem && !row.IsSub && !row.Source.OutOfKp) &&
+        selection.All(row=>!row.IsSystem && !row.IsSub && !row.Source.OutOfKp &&
+            (!snapshot.MoneyFromStages || ReplacementShownPriceCurrent(row,financial.Original))) &&
         SqlEstimateIdentityCommand.SupportsExcelReplacement(original,selection.Select(row=>(long)row.Id).ToArray());
+
+    private static bool ReplacementShownPriceCurrent(EditableEstimateRow row,SqlFinancialGraphOriginal financial)
+    {
+        var cells=financial.Graph.Cells;
+        bool Number(string field,decimal shown)=>cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,field),out var value) &&
+            (value.Value is double native && double.IsFinite(native) ? Money.FromDouble(native)==shown : value.Value is null && shown==0m);
+        return Number("price",row.Source.Price) && Number("qty",row.Source.Qty) &&
+            cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,"purchase_price"),out var purchase) &&
+            (purchase.Value is double value && double.IsFinite(value) ? Money.FromDouble(value)==row.Source.PurchasePrice :
+                purchase.Value is null && row.Source.PurchasePrice is null);
+    }
 
     private async Task ReplaceScopedExcelRowsAsync(ClipboardMenuAvailability? menu)
     {
@@ -103,4 +116,31 @@ public partial class EstimateView
         }
         catch(Exception error) { if(Current()) SetStatus("Замена из Excel: "+error.Message,true); }
     }
+    private async Task<bool> TryRunScopedExcelReplacementHistoryAsync(bool undo,
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
+    {
+        if(previous.Command.Adapter is not SqlEstimateIdentityCommand {IsExcelReplacementHistory:true} command)return false;
+        if(_estimate is not { } snapshot || _scopedCursor is not {IsPartial:false} cursor ||
+            _scopedEstimateIdentity is not {} identity || !command.MatchesExcelReplacementOwner(identity) ||
+            !ScopedExcelReplacementContextReady(snapshot) || !EstimateTablePanel.IsVisible)
+            throw new SqlWriteDependencyException("Вернитесь в исходную смету и дождитесь сверки замены Excel.");
+        var owner=Window.GetWindow(this);var visit=_scopedEstimateVisit;var session=_scopedSession;
+        var nonce=_scopedReadNonce;var connection=_sqlConnectionString;var steps=undo?_scopedUndo:_scopedRedo;
+        bool Current()=>steps.Count!=0 && ReferenceEquals(steps[^1].Command,previous.Command) &&
+            ReferenceEquals(steps[^1].Result,previous.Result) && ReferenceEquals(snapshot,_estimate) &&
+            ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+            ReferenceEquals(owner,Window.GetWindow(this)) && visit==_scopedEstimateVisit && session==_scopedSession &&
+            nonce==_scopedReadNonce && connection==_sqlConnectionString && !_inlineStagesOn &&
+            _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && !snapshot.Locked &&
+            ScopedIdentityHandoffReady() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity && _publishedEstimateRevision==_serverRevision &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true && _scopedFeedKinds?.Contains(command.Kind)==true;
+        var inverse=await Task.Run(()=>command.CreateInverse(session,previous.Result,Guid.NewGuid()));
+        if(!Current() || !ScopedExcelReplacementContextReady(snapshot))return true;
+        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse),undo?"Отмена замены Excel":"Повтор замены Excel",
+            "excel_replace","Подтверждённая замена Excel",undo?-1:1,ownerBeforeAdmission:Current,
+            recoveryPositions:inverse.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct().ToArray());
+        return true;
+    }
+
 }

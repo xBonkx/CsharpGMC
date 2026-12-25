@@ -69,7 +69,8 @@ public partial class EstimateView
     {
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") ||
-            row.IsVirtual && !row.IsGroup || row.IsGroup && !IsScopedGroupPreviewPrice(field) || row.IsSystem || row.IsSub ||
+            row.IsVirtual && !row.IsGroup || row.IsGroup && !IsScopedGroupPreviewPrice(field) || row.IsSystem ||
+            row.IsSub && (field!="qty" || nativeChange is null) ||
             _detached || !EstimateTablePanel.IsVisible || !RowCurrent())return null;
         decimal? value;
         if(nativeChange is not null)

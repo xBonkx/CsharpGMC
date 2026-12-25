@@ -11,6 +11,37 @@ public sealed class CostSummaryDeltaTests
         5m, 10m, 3m, 4m, false, 5m, true, false);
 
     [Fact]
+    public void ExistingSupplierRegroupRecomputesGlobalNoFactPriorityAndWholeFactGroups()
+    {
+        var rows=Enumerable.Range(1,259).Select(i=>Row() with {Id=i,Kids=false,Work=false,
+            Supplier=i<=257?"S"+i:"Fact",Fact=i>257,FactPrice=i>257?1m:null}).ToArray();
+        var suppliers=rows.ToDictionary(r=>r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(r.Id+1000,
+            r.Id<=257?r.Id:300,"src",r.Supplier,r.SystemId,9,r.Name,r.Unit,"kp",null){NativeInvoiceFact=r.Fact?1d:null});
+        IReadOnlySet<string> kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+        var before=new CostSummaryData([],rows,[],[],0m);
+        var first=SqlServerCostSummary.SummarySupplierWorkTargets(before,suppliers,10,false,kinds);
+        Assert.Empty(first.Keys);Assert.Empty(first.FactKeys);
+        // Clear three existing assignments; an unrelated complete fact group
+        // must regain eligibility, not just the edited supplier groups.
+        var projected=rows.Select(r=>r.Id<=3?r with {Supplier=""}:r).ToArray();
+        foreach(var id in new long[]{1,2,3})suppliers[id]=suppliers[id] with {SupplierId=null,SupplierName=null};
+        var second=SqlServerCostSummary.SummarySupplierWorkTargets(before with {Rows=projected},suppliers,10,false,kinds);
+        Assert.Equal(254,second.Keys.Length);Assert.Equal(new long[]{258,259},second.FactKeys.Select(x=>x.PositionId));
+        Assert.DoesNotContain(second.Keys,x=>x.PositionId<=3);
+        suppliers.Remove(259);
+        var missing=SqlServerCostSummary.SummarySupplierWorkTargets(before with {Rows=projected},suppliers,10,false,kinds);
+        Assert.Equal(second.Keys,missing.Keys);Assert.Empty(missing.FactKeys);
+        var expected=second.Keys.Concat(second.FactKeys).Select(x=>x.PositionId).ToHashSet();
+        var pairs=expected.SelectMany(id=>new[]{(id,SqlPositionNumericField.WorkCost),(id,SqlPositionNumericField.WorkSell)}).ToArray();
+        Assert.True(SqlServerCostSummary.CompleteSummarySupplierWorkPairs(expected,pairs));
+        Assert.False(SqlServerCostSummary.CompleteSummarySupplierWorkPairs(expected,pairs.SkipLast(1)));
+        Assert.False(SqlServerCostSummary.CompleteSummarySupplierWorkPairs(expected,pairs.SkipLast(1).Append(pairs[0])));
+        Assert.False(SqlServerCostSummary.CompleteSummarySupplierWorkPairs(expected,pairs.Append((1L,SqlPositionNumericField.WorkCost))));
+        Assert.True(SqlServerCostSummary.CompleteSummarySupplierWorkPairs(new HashSet<long>(),[]));
+        Assert.False(SqlServerCostSummary.CompleteSummarySupplierWorkPairs(expected,[]));
+    }
+
+    [Fact]
     public void OnlyDeclaredFieldsMayChange()
     {
         var row = Row();

@@ -309,6 +309,54 @@ public static partial class SqlServerCostSummary
         }
     }
 
+    // The full opening and an exact own supplier regroup use the SAME complete
+    // old/new candidate selection, including the global no-fact-first budget.
+    internal static ((long ContractId,long PositionId)[] Keys,(long ContractId,long PositionId)[] FactKeys) SummarySupplierWorkTargets(
+        CostSummaryData summary,IReadOnlyDictionary<long,SummarySupplierWitness>? suppliers,int contract,bool locked,IReadOnlySet<string> enabledKinds)
+    {
+        (long ContractId,long PositionId)[] keys=[],factKeys=[];
+        if (!locked && suppliers is { Count: > 0 } && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
+        {
+            var groups = summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))
+                .GroupBy(row => row.Supplier, StringComparer.Ordinal)
+                .Where(group => group.Count() <= SqlPurchasePriceWriteCommand.MaxPositions &&
+                    group.All(row => !row.Kids && suppliers.TryGetValue(row.Id, out var witness) &&
+                        !witness.IsProcurementAbsent && witness.SupplierId is > 0 &&
+                        witness.NativeInvoiceFact.HasValue == row.Fact))
+                .ToArray();
+            const int limit = SqlNoteWriteBaseline.MaxRefreshPositions;
+            keys = groups.Where(group => group.All(row => !row.Fact))
+                .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
+                .Take(limit + 1).ToArray();
+            if (keys.Length <= limit)
+            {
+                // Optional fact-bearing groups cannot consume the old supplier
+                // capture budget. Either their full set fits or omit that route.
+                var remaining = SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length;
+                factKeys = groups.Where(group => group.Any(row => row.Fact))
+                    .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
+                    .Take(remaining + 1).ToArray();
+                if (factKeys.Length > remaining) factKeys = [];
+            }
+            else keys=[];
+        }
+        return (keys,factKeys);
+    }
+
+    // A sparse supplier regroup is stricter than a cold opening's optional
+    // admission. If even one requested native work pair was omitted (including
+    // a budget-truncated fact suffix), fall back to the full opening, rather
+    // than publishing a partial regenerated capability map.
+    internal static bool CompleteSummarySupplierWorkPairs(IReadOnlySet<long> expected,
+        IEnumerable<(long PositionId,SqlPositionNumericField Field)> native)
+    {
+        var seen=new HashSet<(long,SqlPositionNumericField)>();
+        foreach(var cell in native)
+            if(!expected.Contains(cell.PositionId) || cell.Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
+                !seen.Add(cell))return false;
+        return seen.Count==2*expected.Count;
+    }
+
     internal sealed record SummarySupplierWitness(long ProcurementId, long? SupplierId, string Source,
         string? SupplierName, long SystemId, long ObjectId, string? PositionName, string? Unit, string? Form, long? CatalogId)
     {

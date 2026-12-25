@@ -220,7 +220,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
                 JOIN dbo.objects o WITH (FORCESEEK) ON o.id=c.object_id
                 WHERE c.id=@target AND o.id=@object AND o.archived=0
                     AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')
-                    AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0
+                    AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0 AND c.stage_sum IS NULL
                     AND c.base_contract_id IS NULL AND c.agreement_id IS NULL AND c.locked=0
                     AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
                     -- A migration-era agreement edge still makes the KP non-standalone.
@@ -230,7 +230,8 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
                     AND NOT
             """ + "\n" + SqlServerWorkspace.KpArchiveExistsInSnapshotSql +
             (beforeCommit ? " AND c.declared_material IS NULL AND c.declared_total IS NULL AND c.pnr_cost IS NULL" +
-                " AND c.consumables_cost IS NULL AND c.other_cost IS NULL AND c.reserve_cost IS NULL" : "") +
+                " AND c.consumables_cost IS NULL AND c.other_cost IS NULL AND c.reserve_cost IS NULL" +
+                " AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id)" : "") +
             ") THEN 1 ELSE 0 END);", conn, tx);
         cmd.Parameters.Add("@target", SqlDbType.BigInt).Value = id;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
@@ -244,7 +245,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
         && document.StageOf != document.Id;
 
     internal static bool IsRegularStageSource(DocRow? document) =>
-        document is { Kind:"kp", StageOf:>0, StageRest:false, StageNo:>0, Locked:false,
+        document is { Kind:"kp", StageOf:>0, StageRest:false, StageNo:>0,
             BaseContractId:null, IsKpArchived:false, LegalIdentity:{ AgreementId:null, AnnexNumber:"" } } &&
         document.StageOf!=document.Id;
 

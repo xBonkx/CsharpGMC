@@ -254,7 +254,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         var source=plan.Source;
         var contract=original.Owner.ContractId;
         RequireExcelReplacementSections(conn,tx,default);
-        RequireExcelReplacementTerms(conn,tx,default);
+        RequireExcelReplacementTerms(conn,tx,default,physicalIds:source.Ids);
         if(previous is {} history)
             RequireResizeReceipt(conn,tx,history,source,default,plan.Restore!.Ids);
         else if(ReadResize(conn,tx,original,plan.Systems,source.Ids,[],default).Digest!=source.Digest)
@@ -344,7 +344,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,length+32,ct)??throw ResizeConflict();
         VerifyResizeProof(bytes,request,Nonce,state.Ids,state.Digest);
         RequireExcelReplacementSections(conn,tx,ct);
-        RequireExcelReplacementTerms(conn,tx,ct);
+        RequireExcelReplacementTerms(conn,tx,ct,terminal:true,physicalIds:state.Ids);
         if(ReadResize(conn,tx,original,resize!.Systems,state.Ids,absent??resize.Source.Ids,ct).Digest!=state.Digest)
             throw ResizeConflict();
     }

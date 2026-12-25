@@ -4,10 +4,10 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    // Full (non-addressed) single-root linked sale already verifies its
+    // Full (non-addressed) linked root sale/quantity already verifies its
     // entire native graph AFTER the journal. Only its exact own event can
     // retain that terminal graph; no new writer or linked authority.
-    internal SqlFinancialGraphOriginal? AdvanceOwnLinkedSalePublication(string nonce,SqlFinancialGraphOriginal displayed,
+    internal SqlFinancialGraphOriginal? AdvanceOwnLinkedRootPublication(string nonce,SqlFinancialGraphOriginal displayed,
         SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteReceipt own,Guid session,
         Func<SqlLinkedFinancialGraph.Snapshot,IReadOnlySet<long>,bool> terminalCurrent)
     {
@@ -17,8 +17,10 @@ internal sealed partial class SqlFinancialGraphCommand
             nonce!=FixtureNonce || displayed.FixtureNonce!=nonce || displayed.SummaryLink is not null || original.SummaryLink is not null ||
             displayed.IndependentCompanyQuantities is not null || displayed.AddressedPurchases is not null ||
             historical is not null || addressedPurchase is not null || addressedLinkedSale is not null ||
-            addressedFinancialRoot is not null || linkedSale is not null || group is not null || externalGuard is not null ||
-            extraDependencies.Length!=0 || estimateRootQuantity is not null || materialMarkup is not null || PriceDiscountSmrMode is not null ||
+            addressedFinancialRoot is not null || linkedSale is not null || group is not null ||
+            (estimateRootQuantity is null ? externalGuard is not null || extraDependencies.Length!=0 :
+                directCompanyQuantity || externalGuard is null || extraDependencies.Length!=2) ||
+            materialMarkup is not null || PriceDiscountSmrMode is not null ||
             !displayed.Graph.HasOtherContract || displayed.Graph.OwnerId!=owner.ContractId ||
             !SqlLinkedFinancialGraph.Same(displayed.Graph,original.Graph) ||
             floor.IsPartial || page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(floor) ||
@@ -35,6 +37,27 @@ internal sealed partial class SqlFinancialGraphCommand
         long? PositionOwner(long id)=>V(SqlWriteEntity.Position,id,"system_id") is long system?SystemOwner(system):null;
         var changes=own.Changes.Where(c=>!c.Before.Equals(c.After)).ToArray();
         if(changes.Length==0 || !changes.Select(c=>c.Target).SequenceEqual(notification.Targets))return null;
+        if(estimateRootQuantity is long quantityRoot)
+        {
+            // The existing full-KP root quantity writer guards manual-area
+            // membership, and has no stage/allocation/act DML. Its exact full
+            // postjournal graph (also for own inverse) already proves that.
+            // Retain every other native member, but reread this physical row.
+            if(!SupportsEstimateRootQuantity(original,quantityRoot) ||
+                !extraDependencies.SequenceEqual(new SqlWriteExpectation[]
+                {
+                    new(new(SqlWriteEntity.Position,quantityRoot,"area_summary"),SqlWriteValue.From(false)),
+                    new(new(SqlWriteEntity.Contract,owner.ContractId,"locked"),SqlWriteValue.From(false))
+                }) ||
+                own.Changes.Count!=2 ||
+                !own.Changes.Select(c=>c.Target).ToHashSet().SetEquals(new SqlWriteTarget[]
+                {
+                    new(SqlWriteEntity.Position,quantityRoot,"qty"),
+                    new(SqlWriteEntity.Position,quantityRoot,"formulas")
+                }) ||
+                !terminalCurrent(expected,new HashSet<long>{quantityRoot})) return null;
+            return displayed with {Graph=expected};
+        }
         var roots=changes.Where(c=>c.Target is {Entity:SqlWriteEntity.Position,Field:"price"} && PositionOwner(c.Target.Id)==owner.ContractId).ToArray();
         if(roots is not [var root] || V(SqlWriteEntity.Position,root.Target.Id,"parent_id") is not null ||
             V(SqlWriteEntity.Position,root.Target.Id,"stage_src") is not null ||
@@ -65,10 +88,10 @@ internal sealed partial class SqlFinancialGraphCommand
         return displayed with {Graph=expected};
     }
 
-    internal SqlFinancialGraphOriginal? ReadOwnLinkedSalePublication(SqlConnection conn,SqlTransaction tx,string nonce,
+    internal SqlFinancialGraphOriginal? ReadOwnLinkedRootPublication(SqlConnection conn,SqlTransaction tx,string nonce,
         SqlFinancialGraphOriginal displayed,SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteReceipt own,Guid session,CancellationToken token) =>
-        AdvanceOwnLinkedSalePublication(nonce,displayed,current,floor,page,own,session,
+        AdvanceOwnLinkedRootPublication(nonce,displayed,current,floor,page,own,session,
             (graph,ids)=>
                 SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token));
 }

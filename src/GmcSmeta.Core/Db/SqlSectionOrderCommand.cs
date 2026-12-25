@@ -207,6 +207,17 @@ internal sealed class SqlSectionOrderOriginal
     internal static readonly string OwnedIdentitySql = "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom +
         UnsignedStructureOwner + "\n" + OwnedStructureGraphSql;
 
+    // Source-only authority for copying physical stage values into a NEW unsigned
+    // standalone KP. A fixed target or a signed local act must not be edited or
+    // re-valued. The copy separately proves their immutable native contents.
+    // Keep every structural/foreign check; only this read-only route admits a
+    // protected document/parent. OwnedIdentitySql remains the mutating guard.
+    internal static readonly string RegularStageCopyIdentitySql = "SELECT " + OwnedIdentityColumns + " " +
+        OwnedIdentityFrom.Replace("AND r.locked=0", "AND r.locked IN (0,1)", StringComparison.Ordinal) + """
+          AND c.kind=N'kp' AND r.kind=N'kp' AND c.agreement_id IS NULL AND r.agreement_id IS NULL
+          AND c.locked IN (0,1) AND r.locked IN (0,1) AND (c.stage_of IS NULL OR c.stage_no>0)
+        """ + "\n" + OwnedStructureGraphBeforeAct + OwnedStructureGraphAfterAct;
+
     // Read-only witness for a retained signed ordinary DS. No writer
     // consumes this identity, and local signed acts remain allowed. The
     // normal graph's exact legal owner and foreign-stage/act guards stay.

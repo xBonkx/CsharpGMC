@@ -16,6 +16,8 @@ public sealed class SqlKpCopyCommandTests
         Assert.Contains("SqlEmptyKpCreateCommand.Read(", source);
         Assert.Contains("SqlEmptyKpCreateCommand.RequireSelectedCompany(", source);
         Assert.Contains("verifiedOrder: nextOrder, beforeStructure: () =>", source);
+        Assert.Contains("c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0 AND c.stage_sum IS NULL",source);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id)",source);
         var shared = File.ReadAllText(Path.Combine(CoreSources(), "SqlServerWorkspace.cs"))
             .Split("internal static long CopyContractInTransaction(")[1];
         Assert.True(shared.IndexOf("beforeStructure?.Invoke();", StringComparison.Ordinal) <
@@ -247,7 +249,8 @@ public sealed class SqlKpCopyCommandTests
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(Stage,fullId:12));
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(Stage,regularStage:true));
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(Stage,fullId:13,regularStage:true));
-        Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {Locked=true},fullId:12,regularStage:true));
+        var signed=Sample(doc=>Stage(doc) with {Locked=true},fullId:12,regularStage:true);
+        Assert.Equal(scope,signed.PrepareScope(signed.Intent).Requests);
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageRest=true},fullId:12,regularStage:true));
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageNo=0},fullId:12,regularStage:true));
         Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>Stage(doc) with {StageOf=77},fullId:77,regularStage:true));

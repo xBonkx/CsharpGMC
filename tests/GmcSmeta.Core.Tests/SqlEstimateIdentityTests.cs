@@ -474,8 +474,12 @@ public sealed class SqlEstimateIdentityTests
         var guard = route.IndexOf("visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible", StringComparison.Ordinal);
         var prepare = route.IndexOf("await Task.Run(", StringComparison.Ordinal);
         var recheck = route.IndexOf("if (!Current())", prepare, StringComparison.Ordinal);
-        var handoff = route.IndexOf("ordinaryHandoff || contractHandoff ? HandoffCurrent : Current, inputPreview);", StringComparison.Ordinal);
+        var handoff = route.IndexOf("ordinaryHandoff || contractHandoff ? HandoffCurrent : Current,", StringComparison.Ordinal);
         Assert.True(capture >= 0 && capture < guard && guard < prepare && prepare < recheck && recheck < handoff);
+        var paint=route.IndexOf("""displayAccepted:field!="qty" ? null""",handoff,StringComparison.Ordinal);
+        Assert.True(paint>handoff);
+        Assert.Contains("""field=="qty" ? outcome=>NotifyPendingCellOutcome(inputPreview,outcome) : inputPreview""",route[handoff..paint]);
+        Assert.Contains("BeginAdmittedIdentityQuantityPreview(row,document,source,original,prepared,input,tentative,OwnerCurrent)",route[paint..]);
         Assert.Contains("field is (\"qty\" or \"area_manual\")", route[..prepare]);
         Assert.Contains("rootManualArea ||", route[..prepare]);
         Assert.Contains("cells?.AdditionalText.ContainsKey((row.Id, field)) == true", route[..prepare]);
@@ -972,6 +976,58 @@ public sealed class SqlEstimateIdentityTests
         payload[^1] = 255;
         Assert.Throws<InvalidDataException>(() => command.DecodeProof(payload, new(command.Intent)));
         Assert.Throws<InvalidDataException>(() => command.EncodeProof(new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta> { [1] = new(-1, after) }));
+    }
+
+    [Theory]
+    [InlineData("kp",false,false)]
+    [InlineData("kp",true,false)]
+    [InlineData("kp",false,true)]
+    [InlineData("main",false,false)]
+    [InlineData("dop",false,false)]
+    public void ActualPreparedEstimateQuantityUsesExactSelectedBitsAndLogicalFormula(string kind,bool child,bool company)
+    {
+        double raw=0.12345678901234567;
+        const string oldMap="""{"qty":"=1/8","price":"=7*2"}""";
+        long id=child?2:1;
+        var native=R(id,parent:child?1:null,quantity:raw,formulas:oldMap);
+        var parent=R(1,"Сводная","м²",quantity:99,extra:"""{"m2":true}""");
+        var owner=Owner(kind) with {CompanyId=company?55L:null};
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,child?[parent,native]:[native]){EstimateCells=true};
+        var section=new EstimateRow(RowKind.System,0,0,0,false,"1","Раздел","",0m,0m,0m,null,false,""){SystemId=11};
+        EstimateRow Row(double qty=0.12345678901234567,string formulas=oldMap)
+        {
+            var row=new EstimateRow(RowKind.Position,child?2:1,child?2:1,(int)id,child,"",native.Name.Value as string??"",native.Unit.Value as string??"",
+                Money.FromDouble(qty),child?0m:7m,child?0m:Money.Amount(Money.FromDouble(qty),7m),null,false,"")
+                {SystemId=11,ParentPositionId=child?1:null,Formulas=formulas};
+            return row.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(qty,child?0d:7d,null));
+        }
+        EstimateDocument Document(EstimateRow row)
+        {
+            var parentRow=new EstimateRow(RowKind.Position,1,1,1,false,"","Сводная","м²",99m,0m,0m,null,false,""){SystemId=11,IsAreaSummary=true};
+            EstimateRow[] rows=child?[parentRow,row]:[row];
+            return new(12,"","","","",owner.Form,0m,false,false,"",1,rows.Length,[section,..rows],rows,
+                new ContractTotals(12,kind,owner.Form,0m,0m,0m,0m,0m,0m,rows.Length)){RoundRows=true,SmrMode="sum"};
+        }
+        var mounted=Row();var document=Document(mounted);var session=Guid.NewGuid();
+        var input=child?"=3*1.25":"0.123456789012346";
+        var command=SqlEstimateIdentityCommand.Create(original,"qty",[id],input,Guid.NewGuid(),session);
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        var display=Assert.IsType<SqlWriteChange>(command.PreparedEstimateQuantity(original,document,mounted));
+        Assert.Same(Change(command,id,"qty"),display);
+        Assert.Equal(V(raw),display.Expected);Assert.Equal(V(child?3.75d:raw),display.Desired);
+        Assert.Equal(SqlFormulaKeyEvidence.FromInput("qty",input),Change(command,id,"formula_qty").Desired);
+        if(child)Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,1,"qty"));
+        var stale=Row(Math.BitIncrement(raw));Assert.Equal(mounted.Qty,stale.Qty);
+        Assert.Null(command.PreparedEstimateQuantity(original,Document(stale),stale));
+        Assert.Null(command.PreparedEstimateQuantity(original,document,mounted with{}));
+        var formulaChanged=Row(formulas:"""{"qty":"=999"}""");
+        Assert.Null(command.PreparedEstimateQuantity(original,Document(formulaChanged),formulaChanged));
+        Assert.Null(command.PreparedEstimateQuantity(new(Nonce,owner,original.Rows.Values){EstimateCells=true},document,mounted));
+        var undo=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.Null(undo.PreparedEstimateQuantity(original,document,mounted));
+        Assert.Equal(display.Expected,Change(undo,id,"qty").Desired);
+        Assert.Equal(Change(command,id,"formula_qty").Expected,Change(undo,id,"formula_qty").Desired);
+        Assert.Same(command.Intent,prepared.Intent);
     }
 
     [Fact]

@@ -216,6 +216,26 @@ public sealed class PendingEstimatePriceTests
     }
 
     [Fact]
+    public void TheTwoIdentityQuantityRoutesPaintTheActualAdmittedIntentAndNotAPreparedTextCopy()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var identity=File.ReadAllText(Path.Combine(app,"EstimateView.IdentityCells.cs"));
+        var company=File.ReadAllText(Path.Combine(app,"EstimateView.CompanyQuantityQueue.cs"));
+        var cells=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedCells.cs"));
+        Assert.Contains("command.PreparedEstimateQuantity(original,document,source)",identity);
+        Assert.Contains("""BeginScopedPricePreview(row,"qty",input,nativeChange:quantity)""",identity);
+        Assert.Contains("""displayAccepted:field!="qty" ? null""",identity);
+        Assert.Contains("BeginAdmittedIdentityQuantityPreview(kp,doc,identityRow,identity,prepared,input,tentative",company);
+        Assert.Contains("prepared,BeginAdmitted,",company);
+        Assert.Contains("identityVisit==_scopedEstimateVisit",company);
+        var reserve=cells.IndexOf("queue.EnqueueScoped(prepared, reservation)",StringComparison.Ordinal);
+        var add=cells.IndexOf("burst.Accepted.Add(accepted)",reserve,StringComparison.Ordinal);
+        var paint=cells.IndexOf("else accepted.PricePreview = beginPreview();",add,StringComparison.Ordinal);
+        Assert.True(reserve>=0 && add>reserve && paint>add);
+        Assert.Contains("outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome",identity);
+    }
+
+    [Fact]
     public void LinkedGroupedWorkPriceWaitsForAdmissionNotForSql()
     {
         var app = AppResourceSource.AppDirectory();

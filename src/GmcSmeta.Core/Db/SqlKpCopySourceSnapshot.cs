@@ -80,22 +80,24 @@ internal static class SqlKpCopySourceSnapshot
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         var allocations=SqlStageCreationCommand.ReadRestDigestResults(reader,token);
-        return SqlActSignatureCommand.Digest(new {stage,parent,allocations});
+        reader.Close();
+        var acts=SqlActLifecycleCommand.ReadNativeStageCopyActs(conn,tx,fullId,token);
+        return SqlActSignatureCommand.Digest(new {stage,parent,allocations,acts});
     }
 
-    // The existing original-read API is Snapshot/ReadCommitted-only. Reuse
-    // its actual guarded SQL and decoder in the copy's already authorized
-    // Serializable transaction instead of relaxing that API or its shape.
+    // Read-only identity has the same owner/structure/foreign-link guard,
+    // but deliberately not the mutating signed-state gate. No structural
+    // writer can acquire that permission by reading a protected source.
     private static SqlSectionIdentity ReadRegularStageIdentity(SqlConnection conn,SqlTransaction tx,long id,CancellationToken token)
     {
-        if(tx.IsolationLevel!=IsolationLevel.Serializable)
-            return SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,id,token);
-        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql,conn,tx);
+        if(!ReferenceEquals(conn,tx.Connection) || tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.Serializable))
+            throw Changed();
+        using var cmd=new SqlCommand(SqlSectionOrderOriginal.RegularStageCopyIdentitySql,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         var identity=SqlSectionIdentity.ReadOwned(reader,id,token);
-        if(identity.Locked || reader.NextResult()) throw Changed();
+        if(reader.NextResult()) throw Changed();
         return identity;
     }
 
@@ -104,8 +106,8 @@ internal static class SqlKpCopySourceSnapshot
         if(fullId<=0 || sourceId==fullId || stage.ContractId!=sourceId || parent.ContractId!=fullId ||
             stage.ObjectId!=objectId || parent.ObjectId!=objectId || stage.StageOf!=fullId ||
             stage.ProtocolEpoch!=parent.ProtocolEpoch || stage.CompanyId!=parent.CompanyId ||
-            stage is not {Schema32Fixture:true,Kind:"kp",Locked:false,BaseContractId:null,AgreementId:null,AnnexNumber:"",ParentKind:"kp",ParentBaseId:null} ||
-            parent is not {Schema32Fixture:true,Kind:"kp",Locked:false,StageOf:null,BaseContractId:null,AgreementId:null,AnnexNumber:""})
+            stage is not {Schema32Fixture:true,Kind:"kp",BaseContractId:null,AgreementId:null,AnnexNumber:"",ParentKind:"kp",ParentBaseId:null} ||
+            parent is not {Schema32Fixture:true,Kind:"kp",StageOf:null,BaseContractId:null,AgreementId:null,AnnexNumber:""})
             throw Changed();
     }
 
@@ -129,9 +131,9 @@ internal static class SqlKpCopySourceSnapshot
                 AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')
                 AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
                 AND ((@parent IS NULL AND c.stage_of IS NULL AND c.stage_rest=0 AND (c.stage_no IS NULL OR c.stage_no=0))
-                    OR (c.stage_of=@parent AND c.stage_no>0 AND c.stage_sum IS NULL AND
-                        ((@regularStage=0 AND c.stage_rest=1 AND c.locked=1) OR
-                         (@regularStage=1 AND c.stage_rest=0 AND c.locked=0))))
+                    OR (c.stage_of=@parent AND c.stage_no>0 AND
+                        ((@regularStage=0 AND c.stage_rest=1 AND c.locked=1 AND c.stage_sum IS NULL) OR
+                         (@regularStage=1 AND c.stage_rest=0 AND c.locked IN (0,1)))))
                 AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
                 -- A migration-era agreement edge still makes the KP non-standalone.
                 AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id)

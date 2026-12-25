@@ -43,10 +43,42 @@ public partial class EstimateView
         !_serverConflict && _saveError is null && !_saveAwaitingReadback && !_refreshing && _reloadCancellation is null &&
         _scopedUnresolved is null && _scopedCellBurst is null && _scopedQueue?.Blocked != true && ScopedQueuePending == 0;
 
+    // Replace the tentative editor label only after the actual command owns
+    // its existing FIFO slot. Both exclusive and company identity quantities
+    // use this same selected-cell display, never the derived family quantity.
+    private Action<PendingCellOutcome>? BeginAdmittedIdentityQuantityPreview(EditableEstimateRow row,EstimateDocument document,
+        EstimateRow source,SqlEstimateIdentityOriginal original,SqlWritePreparedCommand prepared,string input,
+        Action<PendingCellOutcome>? tentative,Func<bool> ownerCurrent)
+    {
+        var cursor=_scopedCursor;var visit=_scopedEstimateVisit;var session=_scopedSession;
+        bool SameRow()=>!_detached && ReferenceEquals(document,_estimate) && ReferenceEquals(source,row.Source) &&
+            ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(original,_scopedEstimateIdentity) &&
+            visit==_scopedEstimateVisit && session==_scopedSession && _visibleEstimateMode=="estimate" && _rows.Contains(row);
+        void RestoreOwnText()
+        {
+            // Never replace a different unfinished editor. The recovery ledger
+            // still owns our typed input; the displayed number awaits readback.
+            if(SameRow() && !ReferenceEquals(GridEditInteraction.EditingCellContent(EstimateGrid)?.DataContext,row))
+                row.RestoreRejectedNumericText("qty",input);
+        }
+        NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected);
+        if(!SameRow() || !ownerCurrent())return null;
+        if(prepared.Adapter is not SqlEstimateIdentityCommand command || !ReferenceEquals(prepared.Intent,command.Intent) ||
+            command.PreparedEstimateQuantity(original,document,source) is not {} quantity)
+        { RestoreOwnText(); return null; }
+        var complete=BeginScopedPricePreview(row,"qty",input,nativeChange:quantity);
+        return outcome=>
+        {
+            NotifyPendingCellOutcome(complete,outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome);
+            if(outcome!=PendingCellOutcome.Confirmed)RestoreOwnText();
+        };
+    }
+
     private async Task SubmitIdentityInputAsync(EditableEstimateRow row, string field, string input,
         Func<bool>? editorCurrent)
     {
         var original = _scopedEstimateIdentity; var document = _estimate; var cursor = _scopedCursor;
+        var source=row.Source;
         var connection = _sqlConnectionString; var session = _scopedSession;
         var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
         var groupKey = row.IsGroup ? row.GroupKey : null;
@@ -105,7 +137,14 @@ public partial class EstimateView
             _scopedWritePending = false; preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные КП изменились во время подготовки; ввод сохранён.");
             await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,
-                ordinaryHandoff || contractHandoff ? HandoffCurrent : Current, inputPreview);
+                ordinaryHandoff || contractHandoff ? HandoffCurrent : Current,
+                field=="qty" ? outcome=>NotifyPendingCellOutcome(inputPreview,outcome) : inputPreview,displayAccepted:field!="qty" ? null : ()=>
+                {
+                    var tentative=inputPreview;inputPreview=null;
+                    if(document is not null && original is not null)
+                        inputPreview=BeginAdmittedIdentityQuantityPreview(row,document,source,original,prepared,input,tentative,OwnerCurrent);
+                    else NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected);
+                });
         }
         catch (Exception ex)
         {
