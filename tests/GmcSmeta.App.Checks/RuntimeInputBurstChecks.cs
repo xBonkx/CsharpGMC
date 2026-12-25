@@ -97,6 +97,7 @@ internal static class RuntimeInputBurstChecks
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_PURCHASE_ONLY")=="1") return RuntimeAddressedCostPurchaseChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")=="1") return RuntimeLinkedPriceSeriesChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_FULL_SALE_READBACK_ONLY")=="1") return RuntimeLinkedFullSaleReadbackChecks.Run(page,cs,lease.Nonce,document);
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_HELD_INPUT_ONLY")=="1") return RuntimeLinkedHeldInputChecks.Run(page,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_COMPANY_TEXT_ONLY")=="1") return RuntimeLinkedCompanyTextChecks.Run(page,cs,lease.Nonce);
             object? Field(string n)=>typeof(EstimateView).GetField(n,Private)!.GetValue(page);
             bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;

@@ -10,6 +10,7 @@ namespace GmcSmeta.Core.Db;
 public sealed class SqlSmrModeOriginal
 {
     internal SqlTotalsArticleOriginal Identity { get; }
+    internal SqlTotalsArticleOriginal? OrdinaryDirectArticle { get; private init; }
     internal SqlServerSmrMode.ModeEvidence Evidence { get; }
     public long ContractId => Identity.ContractId;
     public Guid ProtocolEpoch => Identity.ProtocolEpoch;
@@ -47,7 +48,15 @@ public sealed class SqlSmrModeOriginal
             evidence.RawMode.Value is not string)
             throw new SqlWriteDependencyException("Exact SMR identity or raw mode unavailable.");
         if(reusedOwner)StartupTrace.Mark("estimate_scoped_summary_work_smr_owner_reused");
-        return new(identity, evidence, schema32Fixture && captureCollateral && tx.IsolationLevel==IsolationLevel.ReadCommitted ? tx : null);
+        return new(identity, evidence, schema32Fixture && captureCollateral && tx.IsolationLevel==IsolationLevel.ReadCommitted ? tx : null)
+        {
+            // ReadScopedEvidence acquired this exact extended owner and mode
+            // packet in THIS active transaction (including any verified transfer
+            // reuse). No detached preview or write/terminal original can lend it.
+            OrdinaryDirectArticle=schema32Fixture && !captureCollateral && terminalRootSource is null &&
+                ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Snapshot
+                ? identity.DirectOrdinarySumFromMode(evidence) : null
+        };
     }
 
     public static SqlSmrModeOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,

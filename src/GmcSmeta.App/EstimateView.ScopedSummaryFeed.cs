@@ -550,7 +550,7 @@ public partial class EstimateView
         _estimate is { } estimate && !_scopedWritePending && ScopedEstimateReady(estimate) && SummaryGrid is not null &&
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
-        !_reloadTimer.IsEnabled && CanTransferDocument && _summarySearchDebounce?.IsEnabled != true &&
+        !_reloadTimer.IsEnabled && CanReadSettledEstimate && ScopedPeerRecoveryReadReady() && _summarySearchDebounce?.IsEnabled != true &&
         _summaryExcelCancellation is null && !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
         !_summarySupplierReadPending && !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && (foreground || Mouse.LeftButton == MouseButtonState.Released) &&

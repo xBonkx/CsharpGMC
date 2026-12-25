@@ -664,13 +664,17 @@ public partial class EstimateView
 
     // These are the three independent, typed КП footer boxes; the ruble SMR row
     // on Итоги never becomes a percentage editor. Other cells keep their own gates.
-    private bool EnqueuePercentHeader(HeaderTotalsInput header, string field, decimal? amount, string input, string caption)
+    private bool EnqueueHeaderArticle(HeaderTotalsInput header, string field, decimal? amount, string input, string caption)
     {
         if (!OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || !header.Current() ||
-            _estimate is not { SmrMode:"percent" } doc || _scopedCursor is not { IsPartial:false } floor ||
+            _estimate is not { SmrMode:"percent" or "sum" } doc || _scopedCursor is not { IsPartial:false } floor ||
             _scopedReadNonce is not { } nonce || _scopedCells is not {} cells ||
             !ScopedArticleAvailable(header.Original,header.Article)) return false;
         var active = _scopedCellBurst;
+        // Sum is one exact idle fixed-amount header; no additional mixed or
+        // repeated pending command is admitted by this existing FIFO route.
+        var sumHeader=doc.SmrMode=="sum";
+        if (sumHeader && (header.Article!=SqlTotalsArticle.SmrAmount || field!="smr_amount" || active is not null)) return false;
         var visit = _scopedEstimateVisit;
         bool Owner() => visit==_scopedEstimateVisit && TotalsFooterPanel.IsVisible &&
             ReferenceEquals(header.Original,_scopedArticleOriginal);
@@ -703,19 +707,36 @@ public partial class EstimateView
         var change=command.Intent.Changes.Single();
         if (change.Expected.Equals(change.Desired)) return true;
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-        if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,floor.ProtocolEpoch) ||
-            header.Original.ProjectPercentHeader(rootImage ?? doc,footer is null ?
-                burst.Accepted.Select(i => i.Command.Intent.Changes[0]).Append(change) : [change]) is not { } next)
-            return false;
+        if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,floor.ProtocolEpoch)) return false;
+        // The fixed amount already has the common authoritative article reducer.
+        // Carry its very same image to the passive tabs rather than calculating
+        // an independent footer then rebuilding the article snapshot again.
+        var sumImage=sumHeader ? AcceptedMoneyImage.FromArticles(doc,header.Original,[change]) : null;
+        var next=sumHeader ? sumImage?.Document : header.Original.ProjectPercentHeader(rootImage ?? doc,footer is null ?
+            burst.Accepted.Select(i => i.Command.Intent.Changes[0]).Append(change) : [change]);
+        if (next is null) return false;
         return EnqueueScopedBurstInput(burst,doc.ContractId,field,input,caption,prepared,() =>
         {
             burst.HeaderPreview=next;
             PublishEstimateMoney(next,preserveEditor:true);
-            SmrHintText.Text=$"= {N2(next.Totals.Smr)} ₽";
-            SmrEdit.ToolTip=$"Процент от материалов (Enter — сохранить): {NumberText.QtyText(next.SmrPercent)}% = {N2(next.Totals.Smr)} ₽";
+            if (sumHeader) SetSmrControls(next);
+            else
+            {
+                SmrHintText.Text=$"= {N2(next.Totals.Smr)} ₽";
+                SmrEdit.ToolTip=$"Процент от материалов (Enter — сохранить): {NumberText.QtyText(next.SmrPercent)}% = {N2(next.Totals.Smr)} ₽";
+            }
             if (_acceptedCellTab is {} accepted && ReferenceEquals(accepted.Burst,burst))
             {
-                if (footer is {} joined && rootImage is {} rootModel)
+                if (sumImage is {} exactSum && burst.Accepted is [var firstSum] && ReferenceEquals(firstSum.Command,prepared))
+                {
+                    accepted.Image=exactSum.Document;
+                    accepted.Delta=Task.FromResult<AcceptedMoneyImage?>(exactSum);
+                    accepted.ImageCurrent=()=>ReferenceEquals(burst.HeaderPreview,exactSum.Document) &&
+                        ReferenceEquals(burst.HeaderOriginal,header.Original) && ReferenceEquals(_scopedArticleOriginal,header.Original) && ReferenceEquals(burst.Document,doc) &&
+                        ReferenceEquals(burst.Cursor,floor) && burst.Accepted is [var only] && ReferenceEquals(only,firstSum) &&
+                        ReferenceEquals(only.Command,prepared) && PendingOrConfirmedPrice(only);
+                }
+                else if (footer is {} joined && rootImage is {} rootModel)
                 {
                     accepted.Image=next;
                     accepted.Delta=Task.Run(()=>AcceptedMoneyImage.Create(doc,rootModel,[joined.First.Command.Intent.Changes],CancellationToken.None)
@@ -813,7 +834,7 @@ public partial class EstimateView
     {
         if (GridEditInteraction.ConsumeDiscardedTabText(box) || _estimate is not { } snapshot || snapshot.Locked || box.IsReadOnly) return;
         if (CurrentHeaderPreview is { } preview)
-            current = field switch { "smr_percent" => preview.SmrPercent, "transport_amount" => preview.Totals.Transport,
+            current = field switch { "smr_percent" => preview.SmrPercent, "smr_amount" => preview.Statistics.Smr, "transport_amount" => preview.Totals.Transport,
                 "pnr_amount" => preview.Totals.Pnr, _ => current };
         var displayedRevision = _publishedEstimateRevision;
         var text = box.Text.Trim();
@@ -845,7 +866,7 @@ public partial class EstimateView
             }
             try
             {
-                if (EnqueuePercentHeader(header,field,value,box.Text,caption)) return;
+                if (EnqueueHeaderArticle(header,field,value,box.Text,caption)) return;
             }
             catch (Exception ex) when (ex is SqlWriteDependencyException or ArgumentException or OverflowException)
             {

@@ -18,18 +18,30 @@ namespace GmcSmeta.App.Checks;
 // lane. After A's real ACK the independent work rate has its ordinary route.
 internal static class RuntimePercentHeaderSummaryWorkChecks
 {
-    internal static bool Enabled=>Environment.GetEnvironmentVariable("GMC_INPUT_PERCENT_HEADER_SUMMARY_WORK")=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_WorkSummaryPercentHeaderD_20261226",Deployment="85820ccb32ca42d9b6a3774e11962055";
-    private static readonly Guid Id=Guid.Parse("a5a950aa-d58b-485a-9b44-1bcede32f480"),Epoch=Guid.Parse("7e23c356-ece5-499c-9cec-b1d24f3bad51");
+    private static bool SumMode=>Environment.GetEnvironmentVariable("GMC_INPUT_SUM_HEADER_SUMMARY_WORK")=="1";
+    private static bool PercentMode=>Environment.GetEnvironmentVariable("GMC_INPUT_PERCENT_HEADER_SUMMARY_WORK")=="1";
+    internal static bool Enabled=>SumMode||PercentMode;
+    private static string Database=>SumMode?"GmcSmetaPilot_Test_Dot_WorkSummarySumHeader_20261226":"GmcSmetaPilot_Test_Dot_WorkSummaryPercentHeaderD_20261226";
+    private static string Deployment=>SumMode?"c5e13e0c9fc94ef7872f5fb86c35ecaf":"85820ccb32ca42d9b6a3774e11962055";
+    private static Guid Id=>Guid.Parse(SumMode?"8b852106-4820-47f8-8e4e-3f6f4839fb93":"a5a950aa-d58b-485a-9b44-1bcede32f480");
+    private static Guid Epoch=>Guid.Parse(SumMode?"52a25a64-90bc-4273-919a-091b8f6be579":"7e23c356-ece5-499c-9cec-b1d24f3bad51");
     private const int Document=30072,Position=71132;
-    private const decimal OldPercent=7.5m,NewPercent=11.25m,OldWork=312312m,NewWork=312313.25m;
+    private static decimal OldHeader=>SumMode?138.2m:7.5m;
+    private static decimal NewHeader=>SumMode?177.25m:11.25m;
+    private static long OtherHeaderBits=>SumMode?0L:0x4061466666666666L;
+    private const decimal OldWork=312312m,NewWork=312313.25m;
+    private static string Mode=>SumMode?"sum":"percent";
+    private static string Marker=>SumMode?"SUM_HEADER":"PERCENT_HEADER";
+    private static SqlTotalsArticle HeaderArticle=>SumMode?SqlTotalsArticle.SmrAmount:SqlTotalsArticle.SmrPercent;
+    private static string HeaderField=>SqlTotalsArticlePolicy.Column(HeaderArticle);
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
-    private static readonly SqlWriteTarget HeaderTarget=new(SqlWriteEntity.Contract,Document,"smr_percent"),WorkTarget=new(SqlWriteEntity.Position,Position,"work_sell");
+    private static SqlWriteTarget HeaderTarget=>new(SqlWriteEntity.Contract,Document,HeaderField);
+    private static readonly SqlWriteTarget WorkTarget=new(SqlWriteEntity.Position,Position,"work_sell");
     private static object? Get(object? o,string name)=>o?.GetType().GetField(name,Members)?.GetValue(o)??o?.GetType().GetProperty(name,Members)?.GetValue(o);
-    private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("PERCENT_HEADER_SUMMARY_WORK: "+why);}
+    private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException(Marker+"_SUMMARY_WORK: "+why);}
     private static SqlWriteValue V(decimal amount)=>SqlWriteValue.From((double)amount);
     private sealed record NativeImage(SqlWriteFeedCursor Cursor,EstimateDocument Parent,CostSummaryData Summary,
-        SqlWriteValue Percent,SqlWriteValue Work,string Collateral,long Journal);
+        SqlWriteValue Header,SqlWriteValue Work,string Collateral,long Journal);
 
     private static NativeImage Read(string connection,string nonce)
     {
@@ -40,18 +52,18 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         var summary=SqlServerCostSummary.Summary(conn,Document,out _,out _,transaction:tx,rehearsalSchema:32,includeProcurementIdentity:true,openingSummary:true);
         using var cmd=new SqlCommand("""
             SELECT c.* FROM dbo.contracts c WHERE c.id=@doc AND c.kind=N'kp' AND c.company_id IS NULL AND c.locked=0
-                AND c.smr_mode=N'percent' AND c.stage_of IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
+                AND c.smr_mode=@mode AND c.stage_of IS NULL AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
                 AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
                 AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id);
             SELECT sy.* FROM dbo.systems sy WHERE sy.contract_id=@doc ORDER BY sy.id;
             SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@doc ORDER BY p.id;
-            SELECT c.smr_percent,p.work_sell,p.qty,p.work_cost,p.work_price,c.smr_amount,
+            SELECT CASE WHEN @sum=1 THEN c.smr_amount ELSE c.smr_percent END,p.work_sell,p.qty,p.work_cost,p.work_price,CASE WHEN @sum=1 THEN c.smr_percent ELSE c.smr_amount END,
                 (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)
             FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id JOIN dbo.positions p ON p.system_id=s.id
             WHERE c.id=@doc AND p.id=@position AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
                 AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id);
             """,conn,tx);
-        cmd.Parameters.AddWithValue("@doc",Document);cmd.Parameters.AddWithValue("@position",Position);using var r=cmd.ExecuteReader();
+        cmd.Parameters.AddWithValue("@doc",Document);cmd.Parameters.AddWithValue("@position",Position);cmd.Parameters.AddWithValue("@mode",Mode);cmd.Parameters.AddWithValue("@sum",SumMode);using var r=cmd.ExecuteReader();
         var collateral=SqlWriteFingerprint.ComputeEvidence(writer=>
         {
             for(int set=0;set<3;set++)
@@ -63,24 +75,24 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
                     for(int i=0;i<r.FieldCount;i++)
                     {
                         string name=r.GetName(i);writer.Write(name);
-                        if(!(set==0&&name=="smr_percent"||set==2&&id==Position&&name=="work_sell"))SqlNativeValueWitness.WriteEvidence(writer,r,i);
+                        if(!(set==0&&name==HeaderField||set==2&&id==Position&&name=="work_sell"))SqlNativeValueWitness.WriteEvidence(writer,r,i);
                     }
                 }
                 writer.Write(false);Need(count==(set==0?1:set==1?20:47)&&r.NextResult(),"exact owner/system/position count changed");
             }
         });
         Need(r.Read()&&r.GetDouble(2)==8.6d&&r.GetDouble(3)==321d&&r.IsDBNull(4)&&
-            BitConverter.DoubleToInt64Bits(r.GetDouble(5))==0x4061466666666666L,"exact independent work and stored SMR operands changed");
-        var percent=SqlWriteValue.From(r.GetDouble(0));var work=SqlWriteValue.From(r.GetDouble(1));long journal=r.GetInt64(6);
-        Need(!r.Read()&&!r.NextResult(),"ambiguous native snapshot");r.Close();tx.Commit();return new(cursor,parent,summary,percent,work,collateral,journal);
+            BitConverter.DoubleToInt64Bits(r.GetDouble(5))==OtherHeaderBits,"exact independent work and stored SMR operands changed");
+        var headerValue=SqlWriteValue.From(r.GetDouble(0));var work=SqlWriteValue.From(r.GetDouble(1));long journal=r.GetInt64(6);
+        Need(!r.Read()&&!r.NextResult(),"ambiguous native snapshot");r.Close();tx.Commit();return new(cursor,parent,summary,headerValue,work,collateral,journal);
     }
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
-        Need(Enabled&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
+        Need(Enabled&&SumMode!=PercentMode&&Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1"&&new SqlConnectionStringBuilder(connection).InitialCatalog==Database&&
             document==Document&&Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==Id&&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only exact untouched percent fixture");
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment&&SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only exact untouched header fixture");
         object? S(string name)=>Get(page,name);
         T Control<T>(string name) where T:class=>(T)page.FindName(name);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
@@ -88,12 +100,12 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(bool undo=true)=>
             ((IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)>)S(undo?"_scopedUndo":"_scopedRedo")!).ToArray();
         var before=Read(connection,nonce);var session=(Guid)S("_scopedSession")!;
-        Need(Idle()&&!Unsafe()&&History().Length==0&&History(false).Length==0&&before.Journal==0&&before.Percent.Equals(V(OldPercent))&&before.Work.Equals(V(OldWork))&&
-            before.Parent.SmrMode=="percent"&&before.Parent.SmrPercent==OldPercent&&before.Summary.DocumentTotals==before.Parent.Totals&&
-            S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor),"fresh exact native percent owner required");
+        Need(Idle()&&!Unsafe()&&History().Length==0&&History(false).Length==0&&before.Journal==0&&before.Header.Equals(V(OldHeader))&&before.Work.Equals(V(OldWork))&&
+            before.Parent.SmrMode==Mode&&before.Parent.SmrPercent==(SumMode?0m:OldHeader)&&before.Summary.DocumentTotals==before.Parent.Totals&&
+            S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor),"fresh exact native header owner required");
         ContractTotals ExpectedParent(bool changed)=>changed?Totals.WithClientArticles(before.Parent.Totals with {
-            Smr=Totals.PercentSmr(before.Parent.Totals.Materials,NewPercent)},before.Parent.VatTop,before.Parent.Totals.Transport,before.Parent.Totals.Pnr):before.Parent.Totals;
-        var changedParent=ExpectedParent(true);Need(changedParent.Smr!=before.Parent.Totals.Smr,"percent edit must change canonical contract SMR");
+            Smr=SumMode?NewHeader:Totals.PercentSmr(before.Parent.Totals.Materials,NewHeader)},before.Parent.VatTop,before.Parent.Totals.Transport,before.Parent.Totals.Pnr):before.Parent.Totals;
+        var changedParent=ExpectedParent(true);Need(changedParent.Smr!=before.Parent.Totals.Smr,"header edit must change canonical contract SMR");
         void OpenSummary()
         {
             Control<RadioButton>("SummaryModeTab").IsChecked=true;
@@ -135,8 +147,8 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         }
         OpenEstimate();var header=Control<TextBox>("SmrEdit");var eg=Control<DataGrid>("EstimateGrid");
         Window.GetWindow(page)!.Activate();page.UpdateLayout();
-        Need(header.IsVisible&&!header.IsReadOnly&&header.IsEnabled&&NumberText.Parse(header.Text)==OldPercent,
-            $"real percentage editor unavailable: visible={header.IsVisible} read_only={header.IsReadOnly} enabled={header.IsEnabled} text={header.Text} footer={Control<DockPanel>("TotalsFooterPanel").Visibility} cards={Control<ScrollViewer>("TotalsCardsViewport").Visibility} article={S("_scopedArticleOriginal") is not null}");
+        Need(header.IsVisible&&!header.IsReadOnly&&header.IsEnabled&&NumberText.Parse(header.Text)==OldHeader,
+            $"real SMR header editor unavailable: visible={header.IsVisible} read_only={header.IsReadOnly} enabled={header.IsEnabled} text={header.Text} footer={Control<DockPanel>("TotalsFooterPanel").Visibility} cards={Control<ScrollViewer>("TotalsCardsViewport").Visibility} article={S("_scopedArticleOriginal") is not null}");
         // Observe the actual fast-path inputs before the native gesture. These
         // are read-only owner checks and pure projection, not a second write.
         int AcceptedCount()=>((System.Collections.ICollection?)Get(S("_scopedCellBurst"),"Accepted"))?.Count??0;
@@ -145,34 +157,38 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         {
             var doc=(EstimateDocument)S("_estimate")!;
             var original=S("_scopedArticleOriginal") as SqlTotalsArticleOriginal;
-            var capture=Call("CaptureHeaderTotalsInput",header,"smr_percent");
+            var capture=Call("CaptureHeaderTotalsInput",header,HeaderField);
             var current=Get(capture,"Current") as Func<bool>;
             // Regression: a real provider-owned native mode is not the CLR's
             // interned literal, but has the same exact ordinal value and must
             // enter the already-protected header route (not the fallback).
-            Need(original?.SmrMode.Value is string mode&&mode=="percent"&&!ReferenceEquals(mode,"percent")&&
-                capture is not null&&current?.Invoke()==true,"actual non-interned native percent mode did not enter the protected header path");
+            Need(original?.SmrMode.Value is string mode&&mode==Mode&&!ReferenceEquals(mode,Mode)&&
+                capture is not null&&current?.Invoke()==true,"actual non-interned native mode did not enter the protected header path");
+            if(SumMode)
+                Need(S("_scopedModeOriginal") is SqlSmrModeOriginal { Identity.LegalOwner:not null,OrdinaryDirectArticle:{LegalOwner:null} direct } modeOwner&&
+                    ReferenceEquals(direct,original)&&SqlTotalsArticlePolicy.Articles.All(a=>direct.Value(a).Equals(modeOwner.Identity.Value(a))),
+                    "exact current mode Snapshot did not supply the ordinary native article image");
             bool ready=Call("ScopedEstimateReady",doc) is true;
-            bool articleReady=Call("ScopedArticleAvailable",original,SqlTotalsArticle.SmrPercent) is true;
+            bool articleReady=Call("ScopedArticleAvailable",original,HeaderArticle) is true;
             bool projection=false, projectedTotal=false, articleImage=false, independent=false, intentCurrent=false;
             string? refusal=null;
             try
             {
                 if(original is not null)
                 {
-                    var proposed=new SqlWriteChange(original.Target(SqlTotalsArticle.SmrPercent),original.Value(SqlTotalsArticle.SmrPercent),V(NewPercent));
-                    var projected=original.ProjectPercentHeader(doc,[proposed]);
+                    var proposed=new SqlWriteChange(original.Target(HeaderArticle),original.Value(HeaderArticle),V(NewHeader));
+                    var projected=SumMode?AcceptedMoneyImage.FromArticles(doc,original,[proposed])?.Document:original.ProjectPercentHeader(doc,[proposed]);
                     projection=projected is not null;projectedTotal=projected?.Totals==changedParent;
                     articleImage=projected is not null&&AcceptedMoneyImage.FromArticles(doc,original,[proposed],projected) is not null;
                     var command=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,
-                        new Dictionary<SqlTotalsArticle,decimal?>{{SqlTotalsArticle.SmrPercent,NewPercent}});
-                    independent=command.IsIndependentArticle("smr_percent");
+                        new Dictionary<SqlTotalsArticle,decimal?>{{HeaderArticle,NewHeader}});
+                    independent=command.IsIndependentArticle(HeaderField);
                     var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
                     intentCurrent=Call("ScopedQueueIntentCurrent",prepared,connection,nonce,Epoch) is true;
                 }
             }
             catch(Exception ex){refusal=ex.GetBaseException().Message;}
-            Console.WriteLine($"PERCENT_HEADER_READINESS ordinary={S("OrdinaryEstimateMoneyOwner")} header={capture is not null} owner_current={current?.Invoke()} document_ready={ready} group_ready={S("PreparedGroupMoneyReady")} article_ready={articleReady} cells={S("_scopedCells") is not null} burst={S("_scopedCellBurst") is not null} raw_round={doc.RoundRows} tag_rule={doc.RowRounding} stats_equal={doc.Statistics==EstimateReader.Statistics(doc.Totals)} model_exact={doc.Totals==before.Parent.Totals} projection={projection} projected_total={projectedTotal} article_image={articleImage} independent={independent} intent_current={intentCurrent} refusal={refusal}");
+            Console.WriteLine($"{Marker}_READINESS ordinary={S("OrdinaryEstimateMoneyOwner")} header={capture is not null} owner_current={current?.Invoke()} document_ready={ready} group_ready={S("PreparedGroupMoneyReady")} article_ready={articleReady} cells={S("_scopedCells") is not null} burst={S("_scopedCellBurst") is not null} raw_round={doc.RoundRows} tag_rule={doc.RowRounding} stats_equal={doc.Statistics==EstimateReader.Statistics(doc.Totals)} model_exact={doc.Totals==before.Parent.Totals} projection={projection} projected_total={projectedTotal} article_image={articleImage} independent={independent} intent_current={intentCurrent} refusal={refusal}");
         }
         ProbeAdmission();
         var pending=before.Summary with {DocumentTotals=changedParent,SmrContract=changedParent.Smr};
@@ -182,17 +198,17 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         {
             try
             {
-                using var lockRow=new SqlCommand("SELECT id FROM dbo.contracts WITH(UPDLOCK,HOLDLOCK) WHERE id=@doc AND company_id IS NULL AND smr_mode=N'percent' AND smr_percent=7.5 AND locked=0",blocker,hold){CommandTimeout=5};
-                lockRow.Parameters.AddWithValue("@doc",Document);Need(Convert.ToInt64(lockRow.ExecuteScalar())==Document,"failed to hold exact typed header SQL");
-                Need(header.Focus(),"actual header focus failed");header.SelectAll();TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,header,"11.25"));
-                Need(NumberText.Parse(header.Text)==NewPercent,"actual percentage input differs");
+                using var lockRow=new SqlCommand("SELECT id FROM dbo.contracts WITH(UPDLOCK,HOLDLOCK) WHERE id=@doc AND company_id IS NULL AND smr_mode=@mode AND CASE WHEN @sum=1 THEN smr_amount ELSE smr_percent END=@old AND locked=0",blocker,hold){CommandTimeout=5};
+                lockRow.Parameters.AddWithValue("@doc",Document);lockRow.Parameters.AddWithValue("@mode",Mode);lockRow.Parameters.AddWithValue("@sum",SumMode);lockRow.Parameters.AddWithValue("@old",(double)OldHeader);Need(Convert.ToInt64(lockRow.ExecuteScalar())==Document,"failed to hold exact typed header SQL");
+                Need(header.Focus(),"actual header focus failed");header.SelectAll();TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,header,NewHeader.ToString(CultureInfo.InvariantCulture)));
+                Need(NumberText.Parse(header.Text)==NewHeader,"actual header input differs");
                 var source=PresentationSource.FromVisual(header)!;var key=new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent};
                 var timer=Stopwatch.StartNew();header.RaiseEvent(key);if(!key.Handled){key.RoutedEvent=Keyboard.KeyDownEvent;header.RaiseEvent(key);}enterMs=timer.Elapsed.TotalMilliseconds;
                 if(header.IsKeyboardFocusWithin)eg.Focus();
                 int Count()=>AcceptedCount();
                 // Before any navigation, record ownership and the actual
                 // footer, not a reconstruction made after the tab switch.
-                Console.WriteLine($"PERCENT_HEADER_ENTERED accepted={Count()} burst={S("_scopedCellBurst") is not null} header_preview={S("CurrentHeaderPreview") is EstimateDocument} accepted_tab={S("NavigableCellTab") is not null} standalone_pending={S("_scopedWritePending")} order_pending={S("ScopedQueuePending")} pending_readback={S("_saveAwaitingReadback")} actual_total={Control<TextBlock>("TotalText").Text} expected_total={changedParent.Total}");
+                Console.WriteLine($"{Marker}_ENTERED accepted={Count()} burst={S("_scopedCellBurst") is not null} header_preview={S("CurrentHeaderPreview") is EstimateDocument} accepted_tab={S("NavigableCellTab") is not null} standalone_pending={S("_scopedWritePending")} order_pending={S("ScopedQueuePending")} pending_readback={S("_saveAwaitingReadback")} actual_total={Control<TextBlock>("TotalText").Text} expected_total={changedParent.Total}");
                 string N2(decimal n)=>n.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));
                 footerExact=Control<TextBlock>("TotalText").Text==N2(changedParent.Total)&&Count()==1;
                 timer.Restart();Control<RadioButton>("SummaryModeTab").IsChecked=true;navMs=timer.Elapsed.TotalMilliseconds;
@@ -213,14 +229,14 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
                     }
                 }
                 using var ro=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);using var rt=ro.BeginTransaction(IsolationLevel.Snapshot);
-                using var query=new SqlCommand("SELECT c.smr_percent,p.work_sell,(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations) FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id JOIN dbo.positions p ON p.system_id=s.id WHERE c.id=@doc AND p.id=@pos;",ro,rt);
-                query.Parameters.AddWithValue("@doc",Document);query.Parameters.AddWithValue("@pos",Position);using var r=query.ExecuteReader();
-                heldNative=r.Read()&&r.GetDouble(0)==(double)OldPercent&&r.GetDouble(1)==(double)OldWork&&r.GetInt64(2)==0&&!r.Read();r.Close();rt.Commit();accepted=Count();
-                Console.WriteLine($"PERCENT_HEADER_HELD enter_ms={enterMs:F2} tab_ms={navMs:F2} painted_ms={paintMs:F2} footer_exact={footerExact} passive_summary_exact={pendingExact} work_editor_refused={blocked} accepted={accepted} journal0_native_held={heldNative}");
+                using var query=new SqlCommand("SELECT CASE WHEN @sum=1 THEN c.smr_amount ELSE c.smr_percent END,p.work_sell,(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations) FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id JOIN dbo.positions p ON p.system_id=s.id WHERE c.id=@doc AND p.id=@pos;",ro,rt);
+                query.Parameters.AddWithValue("@doc",Document);query.Parameters.AddWithValue("@pos",Position);query.Parameters.AddWithValue("@sum",SumMode);using var r=query.ExecuteReader();
+                heldNative=r.Read()&&r.GetDouble(0)==(double)OldHeader&&r.GetDouble(1)==(double)OldWork&&r.GetInt64(2)==0&&!r.Read();r.Close();rt.Commit();accepted=Count();
+                Console.WriteLine($"{Marker}_HELD enter_ms={enterMs:F2} tab_ms={navMs:F2} painted_ms={paintMs:F2} footer_exact={footerExact} passive_summary_exact={pendingExact} work_editor_refused={blocked} accepted={accepted} journal0_native_held={heldNative}");
             }
             finally { if(hold.Connection is not null)hold.Rollback(); }
         }
-        Program.PumpUntil(()=>Unsafe()||Idle()&&History().Length==1,"confirm actual percent header");
+        Program.PumpUntil(()=>Unsafe()||Idle()&&History().Length==1,"confirm actual SMR header");
         Need(!Unsafe()&&History().Length==1,"header confirmation missing; no replay");
         var opIds=new HashSet<Guid>();
         void VerifyReceipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,SqlWriteTarget target,decimal old,decimal next)
@@ -236,14 +252,14 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         NativeImage VerifyNative(bool headerChanged,bool workChanged,int journal)
         {
             var native=Read(connection,nonce);var totals=ExpectedParent(headerChanged);
-            Need(native.Journal==journal&&native.Collateral==before.Collateral&&native.Percent.Equals(V(headerChanged?NewPercent:OldPercent))&&
+            Need(native.Journal==journal&&native.Collateral==before.Collateral&&native.Header.Equals(V(headerChanged?NewHeader:OldHeader))&&
                 native.Work.Equals(V(workChanged?NewWork:OldWork))&&native.Parent.Totals==totals&&native.Summary.DocumentTotals==totals&&
                 native.Summary.SmrContract==totals.Smr&&S("_scopedCursor") is SqlWriteFeedCursor current&&current.IsSameCompletedCheckpoint(native.Cursor),"native independent header/work/untouched fields or canonical terms changed");
             var work=native.Summary.Rows.Single(r=>r.Id==Position);
             Need(work.UWsell==(workChanged?NewWork:OldWork)&&work.WSell==Money.Amount(8.6m,workChanged?NewWork:OldWork,MidpointRounding.ToEven),"independent summary work amount differs");
             return native;
         }
-        VerifyReceipt(History()[^1],HeaderTarget,OldPercent,NewPercent);var afterHeader=VerifyNative(true,false,1);OpenSummary();Need(ExactSummary(afterHeader.Summary),"authoritative header Summary figures differ");
+        VerifyReceipt(History()[^1],HeaderTarget,OldHeader,NewHeader);var afterHeader=VerifyNative(true,false,1);OpenSummary();Need(ExactSummary(afterHeader.Summary),"authoritative header Summary figures differ");
         var workRow=Row();var workCell=ScopedEnterHarness.VisibleCell(sg,workRow,workColumn);
         if(workCell is null){sg.ScrollIntoView(workRow,workColumn);sg.UpdateLayout();workCell=ScopedEnterHarness.VisibleCell(sg,workRow,workColumn);}
         Need(workCell is not null,"actual work editor absent after header confirmation");
@@ -252,7 +268,7 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,"12313.25"));Need(NumberText.Parse(editor!.Text)==NewWork,"actual work value differs");ScopedEnterHarness.Enter(sg);
         Program.PumpUntil(()=>Unsafe()||Idle()&&History().Length==2,"confirm independent Summary work after header ACK");
         Need(!Unsafe()&&History().Length==2,"work confirmation missing; no replay");VerifyReceipt(History()[^1],WorkTarget,OldWork,NewWork);
-        Need(ExactSummary(VerifyNative(true,true,2).Summary),"actual work figures or percent contract differ");
+        Need(ExactSummary(VerifyNative(true,true,2).Summary),"actual work figures or header contract differ");
         void Undo(int count){var button=Control<Button>("UndoButton");Need(button.IsEnabled&&button.IsVisible,"own Undo unavailable");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Program.PumpUntil(()=>Unsafe()||Idle()&&History().Length==count,"confirm own Undo");Need(!Unsafe()&&History().Length==count,"Undo refused; no replay");}
         Undo(1);VerifyReceipt(History(false)[^1],WorkTarget,NewWork,OldWork);Need(ExactSummary(VerifyNative(true,false,3).Summary),"own independent work inverse differs");
         OpenEstimate();
@@ -266,14 +282,14 @@ internal static class RuntimePercentHeaderSummaryWorkChecks
         var idleProof=Get(witness,"Idle") as Func<bool>;var admissionProof=Get(witness,"BeforeAdmission") as Func<bool>;
         var currentOriginal=(SqlTotalsArticleOriginal)S("_scopedArticleOriginal")!;
         var wrong=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,currentOriginal,Guid.NewGuid(),session,
-            new Dictionary<SqlTotalsArticle,decimal?>{{SqlTotalsArticle.SmrPercent,NewPercent+1m}});
+            new Dictionary<SqlTotalsArticle,decimal?>{{HeaderArticle,NewHeader+1m}});
         var wrongProbe=SqlWriteExecutor.Prepare(wrong.Intent,wrong);
         Need(witness is not null&&idleProof?.Invoke()==true&&admissionProof?.Invoke()==false&&
             Call("CaptureHeaderTotalsHistoryOwner",true,headerStep,wrongProbe) is null,"header history lost exact idle/admission or wrong-command authority");
-        Console.WriteLine("PERCENT_HEADER_HISTORY_OWNER idle_exact=true pre_dispatch_refused=true wrong_inverse_refused=true");
-        Undo(0);VerifyReceipt(History(false)[^1],HeaderTarget,NewPercent,OldPercent);VerifyNative(false,false,4);OpenSummary();Need(ExactSummary(before.Summary),"restored Summary differs");
+        Console.WriteLine($"{Marker}_HISTORY_OWNER idle_exact=true pre_dispatch_refused=true wrong_inverse_refused=true");
+        Undo(0);VerifyReceipt(History(false)[^1],HeaderTarget,NewHeader,OldHeader);VerifyNative(false,false,4);OpenSummary();Need(ExactSummary(before.Summary),"restored Summary differs");
         Need(opIds.Count==4&&footerExact&&pendingExact&&blocked&&heldNative&&accepted==1,"pending passive display/refusal evidence not complete (all confirmed own values restored)");
-        Console.WriteLine("PERCENT_HEADER_SUMMARY_WORK_RESULT actual_held_header=true passive_summary_exact=true protected_work_before_ack_refused=true work_after_ack=true native_receipts=4 exact_native_restore=true separate_roles=true mixed_admission=false");
+        Console.WriteLine($"{Marker}_SUMMARY_WORK_RESULT actual_held_header=true passive_summary_exact=true protected_work_before_ack_refused=true work_after_ack=true native_receipts=4 exact_native_restore=true separate_roles=true mixed_admission=false");
         return 0;
     }
 }

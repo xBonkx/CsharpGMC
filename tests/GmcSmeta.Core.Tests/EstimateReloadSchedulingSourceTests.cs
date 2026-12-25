@@ -326,9 +326,26 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("!CacheReadOrWriteInProgress", settled);
         Assert.Contains("!HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm)", settled);
         var idleContext = feed.Split("private bool ScopedEstimateFeedContextCurrent() =>")[1].Split(';')[0];
-        Assert.Contains("!_cellRecoveryDialogOpen", idleContext);
-        Assert.Contains("(!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&", idleContext);
-        Assert.Contains("!HasScopedCloseBarrier && _cellRecovery.ReportVersion == _lastPresentedCellRecovery", idleContext);
+        Assert.Contains("ScopedPeerRecoveryReadReady()", idleContext);
+        var peerRecovery = feed.Split("private bool ScopedPeerRecoveryReadReady() =>")[1].Split(';')[0];
+        Assert.Contains("!_cellRecoveryDialogOpen", peerRecovery);
+        Assert.Contains("(!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&", peerRecovery);
+        Assert.Contains("!HasScopedCloseBarrier && _cellRecovery.ReportVersion == _lastPresentedCellRecovery", peerRecovery);
+        Assert.Contains("!_cellRecovery.Snapshot().Any(f=>f.UnknownCommit)", peerRecovery);
+        foreach(var (file,gate,next,grid) in new[]{
+            ("EstimateView.ScopedSummaryFeed.cs","private bool CanPollScopedSummary(","private async Task PollScopedSummaryAsync(","!HasGridEdit(SummaryGrid)"),
+            ("EstimateView.ScopedMaterialsFeed.cs","private bool CanPollScopedMaterials(","private async Task PollScopedMaterialsAsync(","!HasGridEdit(MaterialsGrid)"),
+            ("EstimateView.CostTotals.cs","private bool CanPollScopedTotals(","private async Task PollScopedTotalsAsync(","!HasGridEdit(grid)")})
+        {
+            var cost=ReadApp(file);var guard=cost[cost.IndexOf(gate,StringComparison.Ordinal)..cost.IndexOf(next,StringComparison.Ordinal)];
+            Assert.Contains("CanReadSettledEstimate && ScopedPeerRecoveryReadReady()", guard);
+            Assert.DoesNotContain("CanTransferDocument", guard);
+            Assert.Contains("ScopedEstimateReady(estimate)", guard);
+            Assert.Contains("Window.GetWindow(this) is { IsActive: true }", guard);
+            Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", guard);
+            Assert.Contains(grid, guard);
+            Assert.DoesNotContain("_cellRecovery.Acknowledge(", guard);
+        }
         var report = ReadApp("EstimateView.CellRecovery.cs");
         Assert.Contains("dialog.ShowDialog();\n            _lastPresentedCellRecovery = shownVersion;", report);
         Assert.DoesNotContain("_cellRecovery.Acknowledge(", report.Split("dialog.ShowDialog();")[1]);

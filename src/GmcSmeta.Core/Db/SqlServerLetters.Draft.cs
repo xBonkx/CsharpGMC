@@ -233,12 +233,22 @@ public sealed partial class SqlServerLetters
             string? field=null,original=null,changed=null;
             if(!numberingChanged)
             {
-                if(old.Subject!=next.Subject && old.Recipient==next.Recipient)
-                    (field,original,changed)=(nameof(LetterDocument.Subject),old.Subject,next.Subject);
-                else if(old.Recipient!=next.Recipient && old.Subject==next.Subject)
-                    (field,original,changed)=(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
-                else if(old.Body!=next.Body)
-                    (field,original,changed)=(nameof(LetterDocument.Body),old.Body,next.Body);
+                // The old single-field header/Body editor and the other
+                // ordinary header literals use one retained byte proof. No
+                // combined edit (including the company picker) gains a chain.
+                bool multiple=false;
+                void Consider(string member,string beforeText,string afterText)
+                {
+                    if(beforeText==afterText || multiple)return;
+                    if(field is null)(field,original,changed)=(member,beforeText,afterText);
+                    else{multiple=true;field=original=changed=null;}
+                }
+                Consider(nameof(LetterDocument.Subject),old.Subject,next.Subject);
+                Consider(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
+                Consider(nameof(LetterDocument.Sender),old.Sender,next.Sender);
+                Consider(nameof(LetterDocument.Greeting),old.Greeting,next.Greeting);
+                Consider(nameof(LetterDocument.Signer),old.Signer,next.Signer);
+                Consider(nameof(LetterDocument.Body),old.Body,next.Body);
             }
             // Retain a single manual date OR number literal through the same
             // exact contiguous own history. Allocated/auto, combined fields,
@@ -389,11 +399,12 @@ public sealed partial class SqlServerLetters
             private const int MaxRetainedLiteralChars=16*1024;
             internal static PayloadDelta? Capture(string beforeRaw,string afterRaw,string field,string beforeText,string afterText,SqlWriteChange proof)
             {
-                bool body=field==nameof(LetterDocument.Body);
-                if(body && beforeText.Length+afterText.Length>MaxRetainedLiteralChars)return null;
+                bool bounded=field is nameof(LetterDocument.Body) or nameof(LetterDocument.Sender) or
+                    nameof(LetterDocument.Greeting) or nameof(LetterDocument.Signer);
+                if(bounded && beforeText.Length+afterText.Length>MaxRetainedLiteralChars)return null;
                 var original=JsonSerializer.Serialize(beforeText,LettersRules.Json);
                 var changed=JsonSerializer.Serialize(afterText,LettersRules.Json);
-                if(body && original.Length+changed.Length>MaxRetainedLiteralChars)return null;
+                if(bounded && original.Length+changed.Length>MaxRetainedLiteralChars)return null;
                 return CaptureMember(beforeRaw,afterRaw,field,original,changed,JsonValueKind.String,proof);
             }
             internal static PayloadDelta? CaptureFiles(string beforeRaw,string afterRaw,IReadOnlyList<LetterAttachment> old,IReadOnlyList<LetterAttachment> next,SqlWriteChange proof)

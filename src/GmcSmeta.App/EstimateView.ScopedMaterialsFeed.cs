@@ -287,7 +287,7 @@ public partial class EstimateView
         _estimate is { } estimate && ScopedEstimateReady(estimate) &&
         MaterialsPanel.IsVisible && _visibleEstimateMode == "materials" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
-        !_reloadTimer.IsEnabled && CanTransferDocument && !_serverConflict &&
+        !_reloadTimer.IsEnabled && CanReadSettledEstimate && ScopedPeerRecoveryReadReady() && !_serverConflict &&
         _materialsExcelCancellation is null && !_materialsLoading && !_materialsBusy &&
         !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
         !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&

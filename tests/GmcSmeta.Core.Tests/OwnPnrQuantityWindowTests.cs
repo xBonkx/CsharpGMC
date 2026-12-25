@@ -40,10 +40,11 @@ public sealed class OwnPnrQuantityWindowTests
     public void StandaloneClientArticleInverseRequiresItsOwnNativeArticleAndCannotChangeTheEditorOwner()
     {
         var app=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
-        var mode=app.IndexOf("if (mode is not null && !transportReadback) articles = mode.Identity;",StringComparison.Ordinal);
+        var mode=app.IndexOf("if (mode is not null && !transportReadback)",StringComparison.Ordinal);
+        var ordinary=app.IndexOf("articles = document.SmrMode==\"sum\" ? mode.OrdinaryDirectArticle ?? mode.Identity : mode.Identity;",StringComparison.Ordinal);
         var capture=app.IndexOf("Guid? directArticleInverseOperation = null;",StringComparison.Ordinal);
         var end=app.IndexOf("// Section identity is independent",capture,StringComparison.Ordinal);
-        Assert.True(mode>=0 && capture>mode && end>capture);
+        Assert.True(mode>=0 && ordinary>mode && capture>ordinary && end>capture);
         var proof=app[capture..end];
         var optIn=proof.IndexOf("SqlTotalsArticlePolicy.TryFindMixedRootArticle(inverseChange.Target.Field",StringComparison.Ordinal);
         var mismatch=proof.IndexOf("direct is null || !directArticle.MatchesReadbackOwner(direct)",StringComparison.Ordinal);

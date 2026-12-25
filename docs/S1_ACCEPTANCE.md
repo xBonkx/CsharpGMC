@@ -1440,3 +1440,9 @@
 - 13.4.4.2 common checked structural cardinalities in projected linked graph. - [A1755](S1_ACCEPT_A1000.md#s01-accept-a1755)
 - 04.5.2 actual manual direct retained family and surplus child with independent qty. - [A1756](S1_ACCEPT_A1000.md#s01-accept-a1756)
 - 07.6 actual bound gen2 History writer-disabled read-only capability. - [A1757](S1_ACCEPT_A1000.md#s01-accept-a1757)
+
+- 01.6 P0 same-target company stale peer restore with retained recovery. - [A1760](S1_ACCEPT_A1000.md#s01-accept-a1760)
+- 11.5.2 fixed-sum SMR header exact shared display and own inverse. - [A1761](S1_ACCEPT_A1000.md#s01-accept-a1761)
+- 13.4.4.1 standalone system-mode terminal sparse projection. - [A1762](S1_ACCEPT_A1000.md#s01-accept-a1762)
+- 07.3 exact bound single-literal Sender/Greeting/Signer history. - [A1763](S1_ACCEPT_A1000.md#s01-accept-a1763)
+- 04.5.2 actual retained ordinary arithmetic formula family. - [A1764](S1_ACCEPT_A1000.md#s01-accept-a1764)

@@ -39,8 +39,37 @@ internal static partial class SqlLinkedFinancialGraph
         // Freeze the exact bounded edge, not two weak intermediate snapshots.
         internal Snapshot ProjectCells(IReadOnlyList<SqlWriteChange> changes)
         {
-            if (changes.Count is <1 or >2 || changes.Select(c=>c.Target).Distinct().Count()!=changes.Count)
+            if (changes.Count is <1 or >2)
                 throw new ArgumentException("Exact one- or two-cell financial projection required.");
+            return ProjectCheckedCells(changes);
+        }
+
+        // Called only after the standalone system receipt has checked exact
+        // current owner, membership and native pre/postimages. A transfer may
+        // actually change more than two amounts, but can never alter membership.
+        internal Snapshot ProjectSystemAmounts(IReadOnlyList<SqlWriteChange> changes)
+        {
+            if(changes.Count<1 || changes.Count>SqlSystemSmrTransfer.MaxAmountWitnessSystems+1 ||
+                changes.Any(c=>c.Target switch
+                {
+                    {Entity:SqlWriteEntity.System,Field:"smr_amount"} =>
+                        c.Expected.Value is not (null or double) || c.Desired.Value is not (null or double) ||
+                        Cells.GetValueOrDefault(new(SqlWriteEntity.System,c.Target.Id,"contract_id"))?.MatchesNative(OwnerId)!=true ||
+                        Cells.GetValueOrDefault(new(SqlWriteEntity.System,c.Target.Id,"stage_sys_src"))?.MatchesNative(null)!=true,
+                    {Entity:SqlWriteEntity.Contract,Field:"smr_mode"} =>
+                        c.Target.Id!=OwnerId || c.Expected.Value is not ("systems" or "sum" or "pos" or "percent") ||
+                        c.Desired.Value is not ("systems" or "sum" or "pos" or "percent") ||
+                        !c.Expected.MatchesNative("systems") && !c.Desired.MatchesNative("systems"),
+                    _ => true
+                }))
+                throw new ArgumentException("Exact bounded standalone system projection required.");
+            return ProjectCheckedCells(changes);
+        }
+
+        private Snapshot ProjectCheckedCells(IReadOnlyList<SqlWriteChange> changes)
+        {
+            if(changes.Select(c=>c.Target).Distinct().Count()!=changes.Count)
+                throw new ArgumentException("Distinct financial projection targets required.");
             var frozen=new SqlWriteChange[changes.Count];
             for(int i=0;i<changes.Count;i++)
             {
@@ -53,7 +82,7 @@ internal static partial class SqlLinkedFinancialGraph
         }
     }
 
-    // Only Snapshot.ProjectCells can publish this map. The original, privately frozen map is
+    // Only Snapshot's checked projections can publish this map. The original, privately frozen map is
     // shared; a persistent index for edited values avoids a lookup/enumeration chain in a burst.
     private sealed class AddressedCells : IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>
     {

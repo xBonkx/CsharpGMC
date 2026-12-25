@@ -90,7 +90,8 @@ public sealed class ParentTotalsExpenseReadbackTests
         var cells = app.IndexOf("sparseCells = sparse.Cells", reuse, StringComparison.Ordinal);
         var fallback = app.IndexOf("EstimateReader.ReadSqlDocumentAsync", cells, StringComparison.Ordinal);
         Assert.True(start > 0 && metadata > start && reuse > metadata && cells > reuse && fallback > cells);
-        Assert.Contains("if (mode is not null && !transportReadback) articles = mode.Identity;", app);
+        Assert.Contains("if (mode is not null && !transportReadback)", app);
+        Assert.Contains("articles = document.SmrMode==\"sum\" ? mode.OrdinaryDirectArticle ?? mode.Identity : mode.Identity;", app);
         Assert.Contains("parent.Writes.Length == _scopedCellReadbacks.Count", app);
         Assert.Contains("ReferenceEquals(w.Adapter,cell.Adapter) && ReferenceEquals(w.Receipt,cell.Receipt)", app);
         Assert.Contains("article.MatchesIndependentArticle(cell.Receipt, observed)", app);

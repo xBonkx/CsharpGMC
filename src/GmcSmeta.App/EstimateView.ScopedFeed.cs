@@ -125,13 +125,19 @@ public partial class EstimateView
 
     private bool CanPollScopedEstimate() => CanReadSettledEstimate && ScopedEstimateFeedContextCurrent();
 
+    // A postponed copyable report still prevents leaving (CanTransferDocument),
+    // not reading peer edits. Every foreground table uses this same read-only
+    // recovery proof; never acknowledge the report or authorize a writer here.
+    private bool ScopedPeerRecoveryReadReady() =>
+        !_cellRecoveryDialogOpen &&
+        (!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&
+            !HasScopedCloseBarrier && _cellRecovery.ReportVersion == _lastPresentedCellRecovery &&
+            !_cellRecovery.Snapshot().Any(f=>f.UnknownCommit)));
+
     // Also used during reload: CanTransferDocument is false while this read owns the gate.
     private bool ScopedEstimateFeedContextCurrent() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
-        // A postponed copyable report still prevents leaving (CanTransferDocument), not reading peer edits.
-        !_cellRecoveryDialogOpen &&
-        (!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&
-            !HasScopedCloseBarrier && _cellRecovery.ReportVersion == _lastPresentedCellRecovery)) &&
+        ScopedPeerRecoveryReadReady() &&
         EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
         (!_inlineStagesOn || (!_inlineStagesLoading && !_inlineStageCommandBusy &&
             _stageEditSession is null && !_stageReadbackRequired)) &&

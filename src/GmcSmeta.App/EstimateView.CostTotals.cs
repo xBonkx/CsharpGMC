@@ -533,7 +533,7 @@ public partial class EstimateView
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
         _estimate is { } estimate && ScopedEstimateReady(estimate) &&
         TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && Window.GetWindow(this) is { IsActive: true } &&
-        !_reloadAfterAttach && !_reloadTimer.IsEnabled && CanTransferDocument && !_totalsLoading &&
+        !_reloadAfterAttach && !_reloadTimer.IsEnabled && CanReadSettledEstimate && ScopedPeerRecoveryReadReady() && !_totalsLoading &&
         _totalsPendingDisplay is not { Outcome: null } &&
         _costTabSavingMode is null && !_totalsProjection.IsPending && TotalsGrid is { } grid && !HasGridEdit(grid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&

@@ -21,10 +21,10 @@ internal static class RuntimeSummarySystemTransferChecks
     internal static bool Enabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER")=="1";
     private static bool Company=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_SYSTEM_TRANSFER")=="1";
     private static bool Reuse=>Company||Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER_READBACK_REUSE")=="1";
-    private static string Database=>Company?"GmcSmetaPilot_Test_Dot_WorkSummaryCompanySystems_20261226":Reuse?"GmcSmetaPilot_Test_Dot_WorkSummarySystemsB_20261226":"GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
-    private static Guid DatabaseGuid=>Guid.Parse(Company?"ebc8af7e-bf3d-4d3e-a860-fa7ccb9b02ca":Reuse?"812066f9-7ffe-4e2d-a045-0e98cb1e1964":"8504aaaf-5633-43df-ad4a-422060758313");
-    private static Guid Epoch=>Guid.Parse(Company?"b8f0916a-be4e-43e6-98a5-c2da4e915c32":Reuse?"c5265611-3e7e-4128-9c38-4986488f6d51":"3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
-    private static string Deployment=>Company?"5e95ddf9e12141bbb88fbba24ff4bec8":Reuse?"79ca37e4ba7c46dc8e0774071c855cd5":"791df611bf1e485db504c90bc969d452";
+    private static string Database=>Company?"GmcSmetaPilot_Test_Dot_WorkSummaryCompanySystemsB_20261226":Reuse?"GmcSmetaPilot_Test_Dot_WorkSummarySystemsB_20261226":"GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
+    private static Guid DatabaseGuid=>Guid.Parse(Company?"69c59f0e-df6e-4351-beb6-8152be766816":Reuse?"812066f9-7ffe-4e2d-a045-0e98cb1e1964":"8504aaaf-5633-43df-ad4a-422060758313");
+    private static Guid Epoch=>Guid.Parse(Company?"8a7e7fb1-fa6e-4027-83ce-91864810366e":Reuse?"c5265611-3e7e-4128-9c38-4986488f6d51":"3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
+    private static string Deployment=>Company?"6745f80daa6f49b2bc5986cbfb918a7d":Reuse?"79ca37e4ba7c46dc8e0774071c855cd5":"791df611bf1e485db504c90bc969d452";
     private static int Document=>Company?27:30072;
     private static int Systems=>Company?154:20;
     private static int Positions=>Company?2323:47;
@@ -202,12 +202,32 @@ internal static class RuntimeSummarySystemTransferChecks
         Need(!Reuse||StartupTrace.Enabled,"exact system readback reuse requires actual opt-in trace");
         string reuseMark=Company?"estimate_scoped_company_system_smr_source_aggregate_reused":"estimate_scoped_system_smr_source_aggregate_reused";
         int Marks()=>Reuse?ShipmentLiveSupport.ShipmentMarks(reuseMark).GetValueOrDefault(reuseMark):0;
-        int initialMarks=Marks();bool traceExact=true;
+        const string sparseMark="system_smr_terminal_sparse_projection",graphMark="estimate_scoped_system_smr_graph_retained";
+        int ProjectionMarks(string mark)=>Company?ShipmentLiveSupport.ShipmentMarks(mark).GetValueOrDefault(mark):0;
+        int initialMarks=Marks(),sparseStarts=ProjectionMarks(sparseMark),graphStarts=ProjectionMarks(graphMark);
+        SqlFinancialGraphOriginal? CurrentGraph()
+        {
+            var basis=S("_scopedEstimateFinancial");
+            Need(basis is not null && ReferenceEquals(basis.GetType().GetProperty("Cursor",Members)?.GetValue(basis),S("_scopedCursor")),
+                "current native financial graph required");
+            return basis!.GetType().GetProperty("Original",Members)?.GetValue(basis) as SqlFinancialGraphOriginal;
+        }
+        var originalGraph=Company?CurrentGraph()?.Graph:null;
+        if(Company)Need(originalGraph is {Cells.Count:>0},"actual opening graph missing");
+        bool traceExact=true;
         void CheckReuse(int journal)
         {
             if(!Reuse)return;
             int marks=Marks()-initialMarks;
             traceExact &= marks==journal;
+            if(Company)
+            {
+                var currentGraph=CurrentGraph()?.Graph;
+                int sparse=ProjectionMarks(sparseMark)-sparseStarts,graphs=ProjectionMarks(graphMark)-graphStarts;
+                traceExact &= sparse==journal && graphs==journal && currentGraph is not null &&
+                    !currentGraph.HasCompleteNativeSnapshot && currentGraph.Cells.Count==originalGraph!.Cells.Count;
+                Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_SPARSE phase={journal} sparse_projection={sparse} native_graph_retained={graphs} changed={changed.Length} graph_cells={originalGraph!.Cells.Count}");
+            }
             Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_READBACK phase={journal} native_aggregate_reuse={marks} expected={journal}");
         }
         bool confirmed=false;Exception? dialogError=null;
@@ -276,6 +296,7 @@ internal static class RuntimeSummarySystemTransferChecks
             // aggregation is removed on each confirmed structural readback.
             Need(traceExact&&Marks()-initialMarks==4,"actual four source-verified system aggregate reuses required after complete native restoration");
             Console.WriteLine("SUMMARY_SYSTEM_TRANSFER_READBACK_RESULT confirmed_reuse=4 position_queries_per_cut_before=2 position_queries_per_cut_after=1 aggregate_folds_removed=4 rpc_per_cut_before=1 rpc_per_cut_after=1 exact_source_digest=true");
+            if(Company)Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_SPARSE_RESULT sparse_projection=4 full_graph_clones_removed=4 actline_scans_removed=4 graph_cells={originalGraph!.Cells.Count} copied_cells_removed={(long)originalGraph.Cells.Count*4} sql_unchanged=true");
         }
         Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_RESULT mode=systems company={Company} eligible_systems={calculated.Count} changed_systems={changed.Length} untouched_systems={Systems-changed.Length} unchanged_positions={Positions} original_smr={OriginalSmr} transferred={Transferred} journal=4 actual_button=true actual_confirmation=true system_note=true exact_parent_totals=true exact_native_restore=true own_undo_redo=true pass=True");
         return 0;

@@ -1,4 +1,4 @@
-﻿using Microsoft.Data.SqlClient;
+using Microsoft.Data.SqlClient;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
@@ -503,7 +503,13 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             if(!delta.Before.Equals(delta.After))changes.Add(new(delta.Target,delta.Before,delta.After));
         }
         if(changes.Count==0 || !changes.Select(c=>c.Target).SequenceEqual(notification.Targets))return null;
+        // The standalone guard above already excluded acts/linked owners and
+        // collected the exact system targets. These receipt changes have no
+        // sale/work effects to compute. Keep the same immutable graph cells,
+        // not a full clone and a needless ActLine lookup for a bulk transfer.
+        bool sparseSystems=!linked && changes.Count>2;
         var projected=changes.Count<=2 ? graph.ProjectCells(changes) :
+            sparseSystems ? graph.ProjectSystemAmounts(changes) :
             SqlLinkedFinancialGraph.Project(graph,changes,false,false,[]);
         if(!projected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner.ContractId,"smr_mode"),out var mode) ||
             !mode.MatchesNative(fresh.SmrMode))return null;
@@ -527,12 +533,17 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             !currentSystem.Identity.SmrMode.MatchesNative(fresh.SmrMode) ||
             !MatchesInverseClientTotals(projected,currentSystem.Identity,fresh,sum))return null;
         if(!termsCurrent(projected))return null;
-        if(!company) return retained with {Graph=projected};
+        if(!company)
+        {
+            if(sparseSystems)StartupTrace.Mark("system_smr_terminal_sparse_projection");
+            return retained with {Graph=projected};
+        }
         var freshQuantities=companyQuantitiesCurrent!();
         // The native graph alone cannot authorize company quantity/plan writes.
         // Match the exact same independent membership using its existing reader.
-        return freshQuantities is not null && retained.IndependentCompanyQuantities!.SetEquals(freshQuantities)
-            ? retained with {Graph=projected,IndependentCompanyQuantities=freshQuantities} : null;
+        if(freshQuantities is null || !retained.IndependentCompanyQuantities!.SetEquals(freshQuantities))return null;
+        if(sparseSystems)StartupTrace.Mark("system_smr_terminal_sparse_projection");
+        return retained with {Graph=projected,IndependentCompanyQuantities=freshQuantities};
     }
 
     // Undo of an aggregate transfer can restore a non-system SMR mode. The

@@ -32,6 +32,9 @@ internal static class RuntimeExcelQuantityReviewChecks
     private static readonly Guid MixedDatabaseId=Guid.Parse("108014f6-b45f-4f8f-ac01-dc1247d0cfec");
     private const string FamilyDatabase="GmcSmetaPilot_Test_Dot_PosPairExcelFamily_20261226";
     private static readonly Guid FamilyDatabaseId=Guid.Parse("6cf47234-3ed9-44a0-91e1-8b906e4646b2");
+    private const string FormulaFamilyDatabase="GmcSmetaPilot_Test_Dot_PosPairExcelFormulaFamily_20261226";
+    private static readonly Guid FormulaFamilyDatabaseId=Guid.Parse("933e296d-6db4-40c6-ae8f-fbefeafc2743");
+    private const string ParentFormulaMap="""{"qty":"=1.5*2","price":"=79*2","purchase_price":"=32*2"}""",ChildFormulaMap="""{"qty":"=2*5","purchase_price":"=343*2"}""";
     private const long FamilyParent=71149,FamilyChild=71150,FamilySystem=42959;
     private const string FamilyParentSource="S01 QA Family Parent",FamilyChildSource="S01 QA Family Child",FamilySectionHash="4313FD38EA6713E309A1E69C82FA9F318D2042EB15F85F3579A687963018789A",
         FamilyParentExtraHash="07C6433E0A6C1F80EE3866C4AC745C743B069C97136174EE0568833078F1ED0A",FamilyChildExtraHash="F2C02975EC1405C9E6EF8348ACA38DCC2FA98FFCA0C00547802839D1B7CD9D64";
@@ -369,12 +372,13 @@ internal static class RuntimeExcelQuantityReviewChecks
         },0);
         return body.ToString();
     }
-    internal static int Run(bool mixed=false,bool family=false)
+    internal static int Run(bool mixed=false,bool family=false,bool formulaFamily=false)
     {
         Application? app=null;MainWindow? window=null;string? path=null;
         try
         {
-            Need(!family||mixed,"family uses only the existing mixed packet");string database=family?FamilyDatabase:mixed?MixedDatabase:Database,deployment=Env("GMC_COST_DEPLOYMENT");Guid databaseId=family?FamilyDatabaseId:mixed?MixedDatabaseId:DatabaseId,epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
+            Need((!family||mixed)&&(!formulaFamily||family),"formula family uses only the existing mixed packet");
+            string database=formulaFamily?FormulaFamilyDatabase:family?FamilyDatabase:mixed?MixedDatabase:Database,deployment=Env("GMC_COST_DEPLOYMENT");Guid databaseId=formulaFamily?FormulaFamilyDatabaseId:family?FamilyDatabaseId:mixed?MixedDatabaseId:DatabaseId,epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             // MixedH is pinned to the exact fresh database GUID/name before
             // setup. Its official installation generates deployment and epoch
             // after the shared build. The real runtime launch below verifies
@@ -415,6 +419,13 @@ internal static class RuntimeExcelQuantityReviewChecks
                     Equals(NativeFamily(FamilyParent,"qty"),3d)&&Equals(NativeFamily(FamilyChild,"qty"),10d)&&Convert.ToInt32(NativeFamily(FamilyParent,"order"))==3&&Convert.ToInt32(NativeFamily(FamilyChild,"order"))==4&&
                     ExcelSourceIdentity.FirstName(parentExtra)==FamilyParentSource&&ExcelSourceIdentity.FirstName(childExtra)==FamilyChildSource&&
                     Convert.ToInt64(NativeFamily(FamilyParent,"qa_links"))==1&&Convert.ToInt64(NativeFamily(FamilyChild,"qa_links"))==0,"exact synthetic retained direct family not present");
+                if(formulaFamily)
+                {
+                    Need(Equals(NativeFamily(FamilyParent,"formulas"),ParentFormulaMap)&&Equals(NativeFamily(FamilyChild,"formulas"),ChildFormulaMap)&&
+                        Equals(NativeFamily(FamilyParent,"price"),158d)&&Equals(NativeFamily(FamilyParent,"purchase_price"),64d)&&Equals(NativeFamily(FamilyChild,"price"),1200d)&&Equals(NativeFamily(FamilyChild,"purchase_price"),686d)&&
+                        SqlSystemCopyCommand.CopyFormulaValuesMatch(ParentFormulaMap,true,3d,158d,64d)&&SqlSystemCopyCommand.CopyFormulaValuesMatch(ChildFormulaMap,true,10d,null,686d),"exact retained arithmetic formula maps/native values not present");
+                    Console.WriteLine("EXCEL_FORMULA_FAMILY_UI pinned_parent_formula_sha="+Hash(ParentFormulaMap)+" pinned_child_formula_sha="+Hash(ChildFormulaMap)+" raw_parent=3,158,64 raw_child=10,1200,686");
+                }
                 familyWorkbook=new(familySection,(string)NativeFamily(FamilyParent,"unit")!,(string)NativeFamily(FamilyChild,"unit")!);
             }
             path=Path.Combine(Path.GetTempPath(),"gmc-s01-excel-qty-"+Guid.NewGuid().ToString("N")+".xlsx");string fingerprint=WriteWorkbook(path,section,name,unit,append,familyWorkbook);
@@ -496,6 +507,12 @@ internal static class RuntimeExcelQuantityReviewChecks
                             Need(reviewRow.Source.SourceRow==5&&reviewRow.Source.Name==FamilyParentSource&&parent.SystemId==FamilySystem&&parent.OrdinaryFamilyChildCount==1&&
                                 childOffer is {AllowsNewChildren:true,Rows.Count:2}&&childOffer.RequiredNativeChildren!.SequenceEqual(new[]{FamilyChild})&&childOffer.Rows[0].Source.SourceRow==6&&childOffer.Rows[1].Source.SourceRow==7&&childOffer.Rows[0].Candidates.Any(c=>c.Id==FamilyChild)&&
                                 Member(Field<ComboBox>(preview,"_blocks").SelectedItem,"Block") is ExcelImportBlock,"exact expanded family source/native choice missing; no DML");
+                            if(formulaFamily)
+                            {
+                                var child=childOffer!.Rows[0].Candidates.Single(c=>c.Id==FamilyChild);
+                                Need(parent.Formulas==ParentFormulaMap&&child.Formulas==ChildFormulaMap&&parent.Quantity==3m&&parent.Price==158m&&parent.PurchasePrice==64m&&child.Quantity==10m&&child.Price==1200m&&child.PurchasePrice==686m&&
+                                    ExcelExistingUpdatePlan.RetainedFamilyFormula(parent)&&ExcelExistingUpdatePlan.RetainedFamilyFormula(child),"actual native reviewed family lost exact arithmetic formula/value witness; no DML");
+                            }
                             actualReviewBlock=(ExcelImportBlock)Member(Field<ComboBox>(preview,"_blocks").SelectedItem,"Block")!;
                             var familyGrid=Field<DataGrid>(preview,"_grid");familyGrid.SelectedItem=comparison.Differences.Single(d=>d.Source==reviewRow.Source);
                             Need(Field<Button>(preview,"_resolve").IsEnabled&&!Field<Button>(preview,"_confirm").IsEnabled,"actual family review button unavailable or unreviewed apply enabled");
@@ -512,7 +529,11 @@ internal static class RuntimeExcelQuantityReviewChecks
                                 packet.Intent.Changes.Count==3&&packet.Intent.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Id==Position&&c.Target.Field=="qty"&&c.Expected.MatchesNative(1d)&&c.Desired.MatchesNative(2d))&&
                                 packet.Intent.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Id==Position&&c.Target.Field=="extra_json"&&c.Expected.MatchesNative(originalExtra)&&c.Desired.MatchesNative(newExtra))&&
                                 Field<DataGrid>(preview,"_grid").IsReadOnly&&Field<Button>(preview,"_confirm").IsEnabled&&JournalCount(cs,nonce)==0,"whole approved packet not exact two source rows, native qty/provenance, one new root; no DML");
-                            mixedDescription=packet.SectionDescription;Console.WriteLine(family?"EXCEL_FAMILY_UI exact_whole_packet=true existing_id=71136 retained_parent=71149 retained_child=71150 source_rows=3,5,6,7 new_child_catalog_id=1":"EXCEL_MIXED_UI exact_whole_packet=true existing_id=71136 source_rows=3,4 append_catalog_id=1 no_separate_quantity=true");
+                            if(formulaFamily)
+                                Need(roots[1].Existing!.Formulas==ParentFormulaMap&&roots[2].Existing!.Formulas==ChildFormulaMap&&
+                                    roots[1].Existing.Quantity==3m&&roots[2].Existing.Quantity==10m&&
+                                    packet.Intent.Changes.All(c=>c.Target.Entity!=SqlWriteEntity.Position||c.Target.Id==Position),"reviewed formula family became a write target or lost read-only formula witness; no DML");
+                            mixedDescription=packet.SectionDescription;Console.WriteLine(family?"EXCEL_FAMILY_UI exact_whole_packet=true existing_id=71136 retained_parent=71149 retained_child=71150 source_rows=3,5,6,7 new_child_catalog_id=1 retained_formula="+formulaFamily:"EXCEL_MIXED_UI exact_whole_packet=true existing_id=71136 source_rows=3,4 append_catalog_id=1 no_separate_quantity=true");
                             stage=3;preview.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>Click(Field<Button>(preview,"_confirm"))));return;
                         }
                         Need(comparison is {ApplyEvidence:not null,NewSection:null,Mapping:null},"native quantity-only comparison refused; no DML: "+comparison?.ApplyUnavailableReason);
@@ -592,6 +613,14 @@ internal static class RuntimeExcelQuantityReviewChecks
                 // single new direct child adds one own edge only on Apply/Redo.
                 if(family&&changed)expected[("p",FamilyParent,"qa_links")]=SqlWriteValue.From(2L);
                 var actual=ReadImage(cs,nonce);Need(expected.All(x=>actual.TryGetValue(x.Key,out var value)&&value.Equals(x.Value)),"native field outside own qty/provenance changed");
+                if(formulaFamily)
+                {
+                    // The entire p.* image (including raw FLOAT bits, provenance,
+                    // formula text/coefficients, native parent/order) was just
+                    // compared. Only the diagnostic edge count changes on append.
+                    Need(actual[("p",FamilyParent,"formulas")].MatchesNative(ParentFormulaMap)&&actual[("p",FamilyChild,"formulas")].MatchesNative(ChildFormulaMap),"retained formula was altered by own packet/history");
+                    Console.WriteLine($"EXCEL_FORMULA_FAMILY_UI receipt={count} changed={changed} exact_parent_child_native_formula=true");
+                }
                 if(mixed)
                 {
                     Need(proof is not null&&step.Command.Adapter is SqlExcelAppendCommand command&&command.RemovesSection!=changed,"own generated graph receipt has wrong direction");
@@ -665,7 +694,7 @@ internal static class RuntimeExcelQuantityReviewChecks
                 Confirm(!undo,History(to)[^1],count);
             }
             Move(true,2);Move(false,3);Move(true,4);
-            Console.WriteLine(mixed?(family?"EXCEL_FAMILY_REVIEW_UI_RESULT retained_parent=71149 retained_child=71150 ":"EXCEL_MIXED_REVIEW_UI_RESULT ")+" actual_standard_menu=true actual_whole_packet_confirmation=true typed_receipts=4 existing_position=71136 generated_ids="+string.Join(",",generatedIds)+" qty=1->2->1->2->1 exact_native_restore=true own_history=true no_other_fields=true":"EXCEL_QTY_REVIEW_UI_RESULT actual_standard_menu=true actual_file_compare_checkbox_confirmation=true typed_receipts=4 position=71136 qty=1->2->1->2->1 exact_native_restore=true own_history=true no_other_fields=true");
+            Console.WriteLine(mixed?(formulaFamily?"EXCEL_FORMULA_FAMILY_REVIEW_UI_RESULT retained_parent=71149 retained_child=71150 exact_formula_maps=true ":family?"EXCEL_FAMILY_REVIEW_UI_RESULT retained_parent=71149 retained_child=71150 ":"EXCEL_MIXED_REVIEW_UI_RESULT ")+" actual_standard_menu=true actual_whole_packet_confirmation=true typed_receipts=4 existing_position=71136 generated_ids="+string.Join(",",generatedIds)+" qty=1->2->1->2->1 exact_native_restore=true own_history=true no_other_fields=true":"EXCEL_QTY_REVIEW_UI_RESULT actual_standard_menu=true actual_file_compare_checkbox_confirmation=true typed_receipts=4 position=71136 qty=1->2->1->2->1 exact_native_restore=true own_history=true no_other_fields=true");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

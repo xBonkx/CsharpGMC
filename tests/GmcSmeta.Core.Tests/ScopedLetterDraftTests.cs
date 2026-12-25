@@ -490,6 +490,58 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Theory]
+    [InlineData(false)] // actual Subject -> Greeting -> Signer editor sequence
+    [InlineData(true)] // same exact history also retains a separate Sender literal
+    public void OrdinaryGreetingSignerAndSenderUseCommonExactOwnLiteralHistory(bool sender)
+    {
+        var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();long id=8;
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction)
+        {
+            Assert.False(command.RequiresNumberAllocation);Assert.Equal(2,command.Intent.Changes.Count);
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest"&&c.Expected.MatchesNative(current.Digest)&&c.Desired.MatchesNative(Hash(raw)));
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="history_digest"&&e.Expected.MatchesNative(current.HistoryDigest));
+            var observed=ConfirmHeaderCommand(command,current,raw,++id);
+            history.Accept(current,observed,direction);Assert.Same(observed,history.LastAccepted);
+            Assert.Equal(current.History,observed.Basis.History.Take(current.History.Count));current=observed.Basis;
+            Assert.Equal(initial.Header.Number,current.Header.Number);Assert.Equal(initial.Header.Date,current.Header.Date);
+            Assert.Equal(initial.Document().Files.Select(f=>(f.Id,f.Title,f.Path,f.Sha256,f.Included)),
+                current.Document().Files.Select(f=>(f.Id,f.Title,f.Path,f.Sha256,f.Included)));
+        }
+        string Save(Action<LetterDocument> edit)
+        {var doc=current.Document();edit(doc);var raw=JsonSerializer.Serialize(doc,LettersRules.Json);Apply(SqlServerLetters.DraftCommand.Create(current,doc,Guid.NewGuid(),session)!,raw,0);return raw;}
+        void Move(bool undo,string raw)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1);
+        var raws=new List<string>{initial.Raw,Save(d=>d.Subject="next topic")};
+        if(sender)raws.Add(Save(d=>d.Sender="one sender"));
+        raws.Add(Save(d=>d.Greeting="one greeting"));raws.Add(Save(d=>d.Signer="one signer"));
+        foreach(var raw in raws.Take(raws.Count-1).Reverse())Move(true,raw);
+        Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        foreach(var raw in raws.Skip(1))Move(false,raw);
+        Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        foreach(var raw in raws.Take(raws.Count-1).Reverse())Move(true,raw);
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+(raws.Count-1)*4,current.Key.Revision);
+        Assert.Equal(initial.History.Count+(raws.Count-1)*4,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    [Theory]
+    [InlineData(false)] // company picker-like combined Sender/Signer
+    [InlineData(true)] // escape-expanded Sender exceeds retained literal bound
+    public void CombinedOrOversizedOrdinaryHeaderKeepsOnlyExistingSingleInverse(bool oversized)
+    {
+        var initial=ManualNumberingHistoryBasis();var session=Guid.NewGuid();var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        var doc=initial.Document();doc.Subject="retained subject";
+        var first=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(initial,doc,Guid.NewGuid(),session)!,initial,JsonSerializer.Serialize(doc,LettersRules.Json),9);
+        history.Accept(initial,first,0);
+        var next=first.Basis.Document();next.Sender=oversized?new string('\u0001',4000):"company sender";
+        if(!oversized)next.Signer="company signer";
+        var second=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(first.Basis,next,Guid.NewGuid(),session)!,first.Basis,JsonSerializer.Serialize(next,LettersRules.Json),10);
+        history.Accept(first.Basis,second,0);
+        var undo=Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(second.Basis,true,Guid.NewGuid()));
+        var restored=ConfirmHeaderCommand(undo,second.Basis,first.Basis.Raw,11);history.Accept(second.Basis,restored,-1);
+        Assert.False(history.CanUndo);Assert.True(history.CanRedo);Assert.Null(history.CreateInverse(restored.Basis,true,Guid.NewGuid()));
+    }
+
+    [Theory]
     [InlineData("combined")]
     [InlineData("large before serialization")]
     [InlineData("escape-expanded")]

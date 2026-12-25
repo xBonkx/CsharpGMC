@@ -178,6 +178,23 @@ public sealed partial class SqlTotalsArticleOriginal
             legalOwner:LegalOwner,legalHasActs:LegalHasActs,stageGroup:StageGroup,
             stageGroupAllocated:StageGroupAllocated,stageHasTarget:StageHasTarget);
 
+    // SmrOwnerSql's OwnedIdentityFrom already proves active object/contract,
+    // non-archived KP, no agreement mapping or base-child of KP. Its explicit
+    // StageGroup bit proves absence of both incoming and outgoing stages.
+    // Only the fresh mode reader may publish this narrower exact ordinary
+    // article projection; the full identity stays with the mode operation.
+    internal SqlTotalsArticleOriginal? DirectOrdinarySumFromMode(SqlServerSmrMode.ModeEvidence evidence) =>
+        Schema32Fixture && ContractId>0 && ObjectId>0 && ProtocolEpoch!=Guid.Empty &&
+        Form.Value is string form && form is ("" or "kp") && Locked.Value is false && SmrMode.Value is "sum" &&
+        LegalOwner is { Schema32Fixture:true,Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,
+            StageOf:null,AnnexNumber:"",AgreementVersion:null,BaseNumber:null,ParentKind:null,ParentBaseId:null,Locked:false } owner &&
+        owner.ContractId==ContractId && owner.ObjectId==ObjectId && owner.ProtocolEpoch==ProtocolEpoch && owner.Form==form &&
+        !LegalHasActs && !StageGroup && !StageGroupAllocated && !StageHasTarget && TransportNote is null &&
+        evidence.ObjectId==ObjectId && evidence.RawMode.Equals(SmrMode) && evidence.RawStored.Equals(Value(SqlTotalsArticle.SmrAmount)) &&
+        evidence.Snapshot is { CurrentMode:"sum",Locked:false,IsStageChild:false,StageMoney:false,
+            HasActsOrPostedQuantities:false,HasLinkedSupplementaryAgreements:false } && evidence.NativeRootProof is not null
+        ? new(ContractId,ObjectId,ProtocolEpoch,Form,values,Locked,SmrMode,Schema32Fixture) : null;
+
     public SqlWriteValue Value(SqlTotalsArticle article)
     {
         _ = SqlTotalsArticlePolicy.Column(article);

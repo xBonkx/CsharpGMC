@@ -19,7 +19,7 @@ internal sealed class RuntimeCompanySummaryTwoWpfClientsChecks
     private readonly HashSet<string> marks;
     private readonly long[] members;
     internal DataGrid Grid { get; }
-    internal RuntimeCompanySummaryTwoWpfClientsChecks(EstimateView page,CostSummaryData native,HashSet<string> chosen,bool sameRoot=false)
+    internal RuntimeCompanySummaryTwoWpfClientsChecks(EstimateView page,CostSummaryData native,HashSet<string> chosen,bool sameRoot=false,bool stale=false)
     {
         sellRoot=sameRoot?A:B;
         panel=(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child;
@@ -39,7 +39,9 @@ internal sealed class RuntimeCompanySummaryTwoWpfClientsChecks
         Need(members.Length==616&&members.Distinct().Count()==616&&members.Contains(A)&&members.Contains(B),"exact company system group");
         Need(!Grid.Columns.Single(c=>c.SortMemberPath=="w_ucost").IsReadOnly&&!Grid.Columns.Single(c=>c.SortMemberPath=="w_usell").IsReadOnly,
             "actual work unit editors not available");
-        frames=new (decimal?,decimal?)[]{(null,null),(7m,null),(null,8m),(7m,8m)}.ToDictionary(x=>x,x=>Frame(x.Item1,x.Item2));
+        var values=stale?new (decimal?,decimal?)[]{(null,null),(7m,null),(8m,null)}:
+            new (decimal?,decimal?)[]{(null,null),(7m,null),(null,8m),(7m,8m)};
+        frames=values.ToDictionary(x=>x,x=>Frame(x.Item1,x.Item2));
     }
     private static void Need(bool condition,string error)
     {if(!condition)throw new InvalidOperationException("COMPANY_SUMMARY_PEER: "+error);}

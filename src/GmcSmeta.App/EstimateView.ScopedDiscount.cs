@@ -325,7 +325,7 @@ public partial class EstimateView
                 }
             }
             SqlTotalsArticleOriginal? verifiedHeader = null;
-            if (checkCells && pending is null && sparse is {MixedTotals:null,HeaderOriginal:{ } headerNativeBase, ParentFifo:{ } headerFifo} &&
+            if (checkCells && pending is null && sparse is {Document.SmrMode:"percent",MixedTotals:null,HeaderOriginal:{ } headerNativeBase, ParentFifo:{ } headerFifo} &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlTotalsArticleCommand.FixtureKind) &&
                 checkpoint.Window?.ProvesCellWrites(requiredDisplayed!,headerFifo.Select(p => p.Receipt).ToArray(),
                     articles:headerFifo.Select(p => SqlTotalsArticlePolicy.TryFind(p.Receipt.Changes[0].Target.Field,out var a) ? a :
@@ -579,7 +579,8 @@ public partial class EstimateView
             using var nativeArticlesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_articles") : null;
             var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
                 pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
-            if (mode is not null && !transportReadback) articles = mode.Identity;
+            if (mode is not null && !transportReadback)
+                articles = document.SmrMode=="sum" ? mode.OrdinaryDirectArticle ?? mode.Identity : mode.Identity;
             else if (articles is null && !metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
                 try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,
                     includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages,
