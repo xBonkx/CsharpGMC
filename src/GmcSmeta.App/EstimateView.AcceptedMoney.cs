@@ -637,7 +637,7 @@ public partial class EstimateView
             _summaryPublishedAmounts is not {} amounts || !ReferenceEquals(amounts,baseline.AmountSnapshot) ||
             !SameSummarySalePeer(prefix.Source.Source,prior.Burst,native,kp)) return null;
         var money=row.OwnMoney;
-        if(ReferenceEquals(money,row) || money.MSellText!=SumText(post.MSell)) return null;
+        if(ReferenceEquals(money,row) || money.MSellText!=SummaryExpectedSaleText(_costSummaryData,post.Id,post,first.Command)) return null;
         CostTabIdentityPreview? qty=null;
         PendingCellDisplay.Edit? sale=null;
         if(first.Field=="qty")
@@ -1065,6 +1065,7 @@ public partial class EstimateView
     {
         var mode = _visibleEstimateMode;
         var burst = tab.Burst;
+        var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,burst.Document.ContractId,burst.Document.MoneyFromStages);
         if(tab.CompanySummaryTotals is {} company)
         {
             // Return uses the already mounted source frame. No numeric
@@ -1201,21 +1202,49 @@ public partial class EstimateView
                 {
                     // A distinct tab visit verifies the same completed SQL
                     // watermark again. Reuse its native data, not an old loan.
+                    var oldSales=tab.ColdMaterialsOrdinarySales;
                     var read = await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
                     {
                         var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
-                        return Checked(checkpoint) ? new { checkpoint,
-                            Data = cached ?? SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false).Data } : null;
+                        if(!Checked(checkpoint))return null;
+                        var native=cached ?? SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false,
+                            openingSales:SqlOrdinarySaleOpening.Begin(tx,image.ContractId,burst.Nonce,checkpoint.Cursor,ordinaryHint)).Data;
+                        var sales=cached is not null ? oldSales?.Publication.RebindSameCompletedCheckpoint(cached,checkpoint.Cursor,burst.Nonce) :
+                            OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(native,checkpoint.Cursor);
+                        return new { checkpoint, Data=native, ordinarySales=sales };
                     }, token);
                     if (!ColdCurrent()) return;
                     if (read is null) { PendingCold(); return; }
                     tab.ColdMaterialsRead = (read.checkpoint,visit);
                     tab.ColdMaterials = data = read.Data;
+                    tab.ColdMaterialsOrdinarySales=read.ordinarySales is {} sales ? (sales,read.checkpoint.Cursor) : null;
                 }
+                var raw=tab.ColdMaterialsOrdinarySales;
+                var rawCommands=raw is not null && Same(raw.Value.Cursor) ? burst.Accepted.ToLookup(a=>a.Id,a=>a.Command) : null;
                 var prepared = await Task.Run(() =>
                 {
                     if (delta.Materials(data, token) is not { } next) return null;
-                    var result = PrepareMaterialsProjection(next, options, token, filter);
+                    Func<CostMaterialsPosition,OrdinarySaleEvidence?>? originalSales=null;
+                    Func<CostMaterialsPosition,OrdinarySaleForecast?>? projectedSales=null;
+                    if(raw is {} held && rawCommands is not null)
+                    {
+                        var commands=rawCommands.Where(g=>g.Any(c=>c.Intent.Changes.Any(change=>change.Target.Field is "qty" or "price"))).ToArray();
+                        var forecasts=new Dictionary<CostMaterialsPosition,OrdinarySaleForecast>(ReferenceEqualityComparer.Instance);
+                        foreach(var group in commands)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if(!CostRowPreview.TryGetUniqueById(data.Positions,group.Key,p=>p.Id,out var original) || original is null ||
+                                !CostRowPreview.TryGetUniqueById(next.Positions,group.Key,p=>p.Id,out var projected) || projected is null)return null;
+                            if(held.Publication.For(data,held.Cursor,original) is null)continue;
+                            if(held.Publication.Forecast(data,held.Cursor,original,group.ToArray()) is not {} forecast ||
+                                projected.SystemId!=original.SystemId || projected.Qty!=Money.FromDouble(forecast.NativeQty) ||
+                                projected.Price!=Money.FromDouble(forecast.NativePrice))return null;
+                            forecasts.Add(projected,forecast);
+                        }
+                        originalSales=p=>held.Publication.For(data,held.Cursor,p);
+                        projectedSales=p=>forecasts.GetValueOrDefault(p);
+                    }
+                    var result = PrepareMaterialsProjection(next, options, token, filter,ordinarySaleOverride:originalSales,ordinaryForecast:projectedSales);
                     var visible = result.InitialVisibility!.FilterCurrent(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId);
                     return new { visible, result.Counts, Data=next, original = MaterialsTileTotals.CountSnapshot(data.Positions, token).Total };
                 }, token);
@@ -1391,6 +1420,9 @@ public partial class EstimateView
                 var thirdPair=WarmPairThirdOwner(tab,mode);
                 MaterialMoneyBatch? discountBatch=null;
                 CostMaterialsData? nativeImage=null;
+                var materialFloor=_scopedMaterialsCursor;
+                var rawMaterials=materialFloor is not null ? OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(materials,materialFloor) : null;
+                var materialCommands=rawMaterials is null ? null : burst.Accepted.ToLookup(a=>a.Id,a=>a.Command);
                 var patch = await Task.Run(() =>
                 {
                     if ((checkedMaterials ?? delta.Materials(materials, token)) is not { } updated) return null;
@@ -1406,7 +1438,22 @@ public partial class EstimateView
                         token.ThrowIfCancellationRequested();
                         if (!row.IsGroup && !row.IsSystemHeader && after.TryGetValue(row.PositionId, out var value) &&
                             ReferenceEquals(row.Source, before[row.PositionId]))
-                            aggregate.Headers[row] = MaterialsPositionRow(value, row.Num);
+                        {
+                            var original=before[row.PositionId];
+                            OrdinarySaleForecast? forecast=null;
+                            if(rawMaterials is not null && materialFloor is not null && materialCommands is not null &&
+                                rawMaterials.For(materials,materialFloor,original) is not null)
+                            {
+                                var commands=materialCommands[row.PositionId].ToArray();
+                                if(commands.Any(c=>c.Intent.Changes.Any(change=>change.Target.Field is "qty" or "price")))
+                                {
+                                    forecast=rawMaterials.Forecast(materials,materialFloor,original,commands);
+                                    if(forecast is null || value.Id!=original.Id || value.SystemId!=original.SystemId ||
+                                        value.Qty!=Money.FromDouble(forecast.NativeQty) || value.Price!=Money.FromDouble(forecast.NativePrice))return null;
+                                }
+                            }
+                            aggregate.Headers[row] = MaterialsPositionRow(value, row.Num,ordinaryForecast:forecast);
+                        }
                     }
                     return aggregate;
                 }, token);
@@ -1508,6 +1555,16 @@ public partial class EstimateView
                 var prior = companyCold?.Amounts ?? ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
                 var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
+                SummaryRawProjection? RawSource(CostSummaryData? data)
+                {
+                    if(data is null)return null;
+                    if(ReferenceEquals(data,_costSummaryData) && SummaryCurrent() && CaptureSummaryRawProjection(data) is {} live)return live;
+                    if(ReferenceEquals(data,tab.ColdSummary) && tab.ColdSummaryOrdinarySales is {} coldSales && Same(coldSales.Cursor))
+                        return new(data,data,coldSales.Cursor,coldSales.Publication);
+                    if(ReferenceEquals(data,opening?.Data) && TotalsCurrent() && opening?.OrdinarySales is {} sales && _totalsPublishedCursor is {} floor)
+                        return new(data,data,floor,sales);
+                    return null;
+                }
                 if ((delta.HasMaterialFacts || delta.HasCompanyArticles) && !ReferenceEquals(tab.AcceptedSummarySource,source))
                 {
                     tab.SummaryAmounts=null; // only the very same native source may retain derived costs
@@ -1529,6 +1586,7 @@ public partial class EstimateView
                     var retainedTotals = coldTotals && tab.ColdTotalsRead is { } savedTotals &&
                         savedTotals.Checkpoint.MatchesDisplayFloor(burst.Cursor,kinds) && ReferenceEquals(source,tab.ColdSummary)
                         ? tab.ColdTotals : null;
+                    var retainedRaw=RawSource(source);
                     var read = await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
                     {
                         var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
@@ -1537,17 +1595,22 @@ public partial class EstimateView
                         var tags = borrowed?.Rules ?? rules;
                         var capture = source is null && coldTotals ? new SqlServerCostTotals.DisplayMetadataCapture() : null;
                         var baseline = source ?? borrowed?.Data ?? SqlServerCostSummary.Summary(conn, image.ContractId, out _, out tags, ct,
-                            transaction: tx, rehearsalSchema: 32, totalsMetadata: capture, includeProcurementIdentity: true, openingSummary: true);
+                            transaction: tx, rehearsalSchema: 32, totalsMetadata: capture, includeProcurementIdentity: true, openingSummary: true,
+                            openingSales:SqlOrdinarySaleOpening.Begin(tx,image.ContractId,burst.Nonce,checkpoint.Cursor,ordinaryHint));
+                        var ordinarySales=borrowed?.OrdinarySales ?? (source is not null
+                            ? retainedRaw?.Publication.RebindSameCompletedCheckpoint(source,checkpoint.Cursor,burst.Nonce)
+                            : OrdinarySalePublication<CostSummaryRow>.OpeningPublicationFor(baseline,checkpoint.Cursor));
                         if (tags is null || baseline.DocumentTotals != burst.Document.Totals ||
                             !CostSummaryOrigin.Matches(baseline,conn,image.ContractId)) return null;
                         var articles = retainedTotals ?? (capture?.Value is { } metadata ? SqlServerCostTotals.BuildTotalsFromMetadata(baseline, baseline.DocumentTotals, tags, metadata, ct) : coldTotals ? SqlServerCostTotals.BuildTotals(conn, image.ContractId, baseline,
                             baseline.DocumentTotals, tags, ct, tx, prior) : null);
-                        return new { baseline, tags, articles, checkpoint };
+                        return new { baseline, tags, articles, checkpoint, ordinarySales };
                     }, token);
                     if (!Current() || cold is not null && !ColdCurrent() || borrowedWarm is not null &&
                         (!SummaryCurrent() || !ReferenceEquals(borrowedWarm,_costSummaryData))) return;
                     if (read is null) { PendingCold(); return; }
                     tab.ColdSummary = source = read.baseline;
+                    tab.ColdSummaryOrdinarySales=read.ordinarySales is {} sales ? (sales,read.checkpoint.Cursor) : null;
                     tab.ColdRules = read.tags;
                     if (coldSummary) tab.ColdSummaryRead = (read.checkpoint,coldVisit);
                     if (coldTotals)
@@ -1580,7 +1643,10 @@ public partial class EstimateView
                 {
                     var options = sumOptions;
                     var cache = CaptureSummaryPreparationCache() with { Amounts = totals };
-                    var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
+                    var raw=RawSource(source);
+                    var commands=raw is null ? null : burst.Accepted.Select(a=>a.Command).ToArray();
+                    var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache,
+                        rawSales:raw is not null && commands is not null ? SummaryRawForecastProjection(raw.Source,totals.Data,raw.Publication,raw.Cursor,commands,token) : null), token);
                     if (!ColdCurrent() || !cold.Empty) return;
                     if (source is null) return;
                     var before = ReferenceEquals(prior?.Data,source) ? prior! : await Task.Run(() => CostSummaryAmounts.PrepareSnapshot(source, token), token);
@@ -1659,7 +1725,10 @@ public partial class EstimateView
                     }
                     var options = CaptureSummaryProjectionOptions();
                     var cache = CaptureSummaryPreparationCache() with { Amounts = totals };
-                    var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
+                    var raw=RawSource(source);
+                    var commands=raw is null ? null : burst.Accepted.Select(a=>a.Command).ToArray();
+                    var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache,
+                        rawSales:raw is not null && commands is not null ? SummaryRawForecastProjection(raw.Source,totals.Data,raw.Publication,raw.Cursor,commands,token) : null), token);
                     if (!Owns() || HasGridEdit(SummaryGrid) || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
                     if (delta.HasMaterialFacts)
                     {

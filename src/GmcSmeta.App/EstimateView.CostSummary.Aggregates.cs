@@ -24,6 +24,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long,CostSummaryRow>? RootCombined = null, SummaryRow? RootDisplay = null, SummaryMoneyDraft? TextBase = null)
     {
         internal bool AwaitStandaloneGroup { get; init; }
+        internal SqlWritePreparedCommand? DisplayWriter { get; init; }
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
     }
     private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
@@ -210,7 +211,12 @@ public partial class EstimateView
         }
         // Do not fall through to the first scalar’s money as if it represented an
         // invalid/incomplete multi-price series. Native business fields on owner are untouched.
-        owner.SetBurstPriceMoney(native is null ? drafts.Length > 0 ? owner : null : SummaryRowFromRec(ToRec(native), SummaryMissingSelected(), owner.IsOdd, owner.IsIndented));
+        if(native is null){owner.SetBurstPriceMoney(drafts.Length>0?owner:null);return;}
+        var display=ToRec(native);
+        var writers=drafts.Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>().ToArray();
+        display.OrdinarySaleCents=SummaryDisplayRawCents(data,id,native,writers,out var required);
+        if(required && display.OrdinarySaleCents is null){owner.SetBurstPriceMoney(owner);return;}
+        owner.SetBurstPriceMoney(SummaryRowFromRec(display,SummaryMissingSelected(),owner.IsOdd,owner.IsIndented));
     }
 
     private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
@@ -299,7 +305,7 @@ public partial class EstimateView
         // worker exactly once there, rather than computing a second group frame.
         var awaitingStandalone=cell is not null && _scopedCellBurst is null && _scopedWritePending &&
             _visibleEstimateMode=="summary" && StandaloneSummaryGroupWriter(prepared);
-        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone })) return cell;
+        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline),AwaitStandaloneGroup=awaitingStandalone,DisplayWriter=prepared })) return cell;
         if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data, preparedPaint);
         if(!deferRefresh && !awaitingStandalone) RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
@@ -516,7 +522,9 @@ public partial class EstimateView
             var detachedTextOwner=CaptureMixedTextNumberProjection("summary",writer);
             if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
                 SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
-                drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id))?.Result;
+                drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id,writer))?.Result;
+            var raw=CaptureSummaryRawProjection(data);
+            var rawWriters=drafts.Select(d=>d.DisplayWriter).OfType<SqlWritePreparedCommand>().ToArray();
             var projectData=prefixAmounts?.Data ?? data;
             var projectDocument=frozen?.Image ?? arrival?.Image ?? estimate;
             EstimateDocument? image = null;
@@ -552,7 +560,8 @@ public partial class EstimateView
                 }
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
-                var projected = PrepareSummaryProjection(next, options, token, cache);
+                var rawDisplay=raw is null?null:SummaryRawForecastProjection(data,next,raw.Publication,raw.Cursor,rawWriters,token);
+                var projected = PrepareSummaryProjection(next, options, token, cache,rawSales:rawDisplay);
                 // Only monetary labels from the detached projection; never publish its editors, positions or cursors.
                 var touched = rowImages.SelectMany(rows => rows.Keys).ToHashSet();
                 if(touchedWarm is not null) touched.UnionWith(touchedWarm);

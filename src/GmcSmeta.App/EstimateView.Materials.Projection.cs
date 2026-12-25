@@ -39,7 +39,9 @@ public partial class EstimateView
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
         MaterialsPreparationCounts? previousCounts = null,
         int openingRows = 0,
-        Action<MaterialsRow[]>? gridOpening = null, bool regroupPublished = false)
+        Action<MaterialsRow[]>? gridOpening = null, bool regroupPublished = false,
+        Func<CostMaterialsPosition,OrdinarySaleEvidence?>? ordinarySaleOverride=null,
+        Func<CostMaterialsPosition,OrdinarySaleForecast?>? ordinaryForecast=null)
     {
         token.ThrowIfCancellationRequested();
         var bands = options.Mode == "kp" && options.Sort == "kp" ? new MaterialsProjection.KpBands() : null;
@@ -74,7 +76,7 @@ public partial class EstimateView
             MaterialsTileTotals.GroupedCounts ExactCounts() =>
                 grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token, retainedTotal: previousCounts?.Total);
             var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingRows, bands, stream ? gridOpening : null,
-                nativeFilter, initialFilter?.SystemId);
+                nativeFilter, initialFilter?.SystemId,ordinarySaleOverride,ordinaryForecast);
             var exact = ExactCounts();
             return new(data, top, byId, topIndices, labels, exact.Total, rows, options, exact,
                 InitialVisibility: PrepareVisibility(rows));
@@ -86,7 +88,8 @@ public partial class EstimateView
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token,
             regroupPublished: regroupPublished && initialFilter is null && gridOpening is null,
             openingRows: openingRows, gridOpening: stream ? gridOpening : null, openingLeafFilter: leafFilter,
-            openingNativeFilter: nativeFilter,ordinarySale:OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data));
+            openingNativeFilter: nativeFilter,ordinarySale:ordinarySaleOverride??OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data),
+            ordinaryForecast:ordinaryForecast);
         token.ThrowIfCancellationRequested();
         return new(data, top, byId, topIndices, labels, counts.Total, built, options, OrderedCounts: counts,
             InitialVisibility: PrepareVisibility(built));

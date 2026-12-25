@@ -117,7 +117,7 @@ public partial class EstimateView
         if (row is SummaryRow summary && _costSummaryData is { } data)
         {
             var money = SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes);
-            return WithSummaryAggregate(BeginCostTabIdentityPreview(row, "qty", text, SummaryMoneyForDisplay(summary, money)), prepared, money);
+            return WithSummaryAggregate(BeginCostTabIdentityPreview(row, "qty", text, SummaryMoneyForDisplay(summary, money,prepared)), prepared, money);
         }
         var quantity = BeginCostTabIdentityPreview(row, "qty", text);
         if (row is not MaterialsRow material || BeginMaterialQuantityMoney(material, ids, prepared) is not { } moneyPreview) return quantity;

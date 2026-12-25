@@ -65,7 +65,7 @@ public partial class EstimateView
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
-        decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null)
+        decimal? preparedPrice = null, decimal? groupAmount = null, SqlWriteChange? nativeChange=null, OrdinarySaleForecast? ordinarySale=null)
     {
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") ||
@@ -97,7 +97,7 @@ public partial class EstimateView
         // The authoritative sale column renders its formatted zero as a dash;
         // keep the unrounded native decimal for the independent row amount below.
         if (field is ("price" or "work_price") && preparedPrice.HasValue && text == EstimateVisualPolicy.Money(0m)) text = "—";
-        var complete = row.BeginNumericPreview(field, text, native);
+        var complete = row.BeginNumericPreview(field, text, native, ordinarySale);
         // Expanded members bind their own rows. Mark those same bounded originals
         // too, without enumerating the grid or treating a preview as a receipt.
         var rows = _rows;
@@ -125,10 +125,23 @@ public partial class EstimateView
         _temporarySort == EstimateViewProjection.DocumentOrder && !_flatTemporaryView &&
         !_noPriceTemporaryView && string.IsNullOrWhiteSpace(EstimateSearch.Text);
 
-    private SaleCalculation? BeginSaleCalculation(EstimateDocument basis, long id) =>
+    private SaleCalculation? BeginSaleCalculation(EstimateDocument basis, long id, SqlWritePreparedCommand? command = null) =>
         id is > 0 and <= int.MaxValue && _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) &&
         index.MountedPosition((int)id)?.Source is { } row && index.FindSection(row.SystemId)?.Source is { } section
-            ? new(basis, row, section) : null;
+            ? new(basis, row, section, command is not null && ReferenceEquals(basis,_estimate) && _scopedCursor is {} floor
+                ? OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(basis,floor)?.Forecast(basis,floor,row,command) : null) : null;
+
+    private OrdinarySaleForecast? AcceptedEstimateOrdinaryForecast(ScopedCellBurst burst,ScopedCellInput accepted,EditableEstimateRow row)
+    {
+        if (accepted.Field is not ("qty" or "price") || accepted.Id!=row.Id ||
+            !ReferenceEquals(burst.Document,_estimate) || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
+            OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(burst.Document,burst.Cursor) is not {} publication)
+            return null;
+        // Same raw prepared command(s) already accepted by the single SQL FIFO.
+        // Only this particular physical row needs a display forecast.
+        return burst.Accepted.Count==1 ? publication.Forecast(burst.Document,burst.Cursor,row.Source,accepted.Command) :
+            publication.Forecast(burst.Document,burst.Cursor,row.Source,burst.Accepted.Where(a=>a.Id==row.Id).Select(a=>a.Command).ToArray());
+    }
 
     private (long Estimate,int Source) CostToEstimateVisit(string source) =>
         (_scopedEstimateVisit,source=="materials" ? _materialsFeedVisit : _summaryFeedVisit);
@@ -276,7 +289,7 @@ public partial class EstimateView
             if (sale && (frame is null || !ReferenceEquals(frame.Basis, burst.Document) || frame.Before != target.Source ||
                 frame.After.Price != value || summaryAmount.HasValue && frame.After.Amount != summaryAmount ||
                 section?.Source != frame.SectionBefore)) return;
-            var release = target.ShareCostPrice(token, Current, frame?.After);
+            var release = target.ShareCostPrice(token, Current, frame?.After, frame?.OrdinarySale);
             if (!Current()) { TraceShare("retired_during_paint"); release(); return; }
             if (frame is not null && section is not null)
             {

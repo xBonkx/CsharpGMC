@@ -119,6 +119,7 @@ public partial class EstimateView
         SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null,
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null)
     {
+        var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,_estimate?.MoneyFromStages==true);
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
         var linkedOpening=_linkedStageOpening;
         _linkedStageOpening=null; // one attach, never a global or retry cache
@@ -451,12 +452,26 @@ public partial class EstimateView
                     document = display is not null ? display.Complete(conn,tx,sparse.Document,ids,
                         sparse.Structure!.Identity.Owner,requiredDisplayed!,checkpoint.Window!,ct,saleRead) : EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx,saleRead)
                         .GetAwaiter().GetResult();
+                if (document is not null && OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(sparse.Document,requiredDisplayed!) is {} saleOpening)
+                {
+                    // ReadCellOriginals and the complete own-window above already
+                    // verified these native writes. The existing sparse row and
+                    // raw header readers supply all remaining display evidence.
+                    // Bind before openingReady/reconcile, never stamp a draft.
+                    if (saleRead.HasExactZeroTerms(tx,_contractId) &&
+                        EstimateReader.SameFinancialReuseTerms(sparse.Document,document) &&
+                        saleOpening.AdvanceConfirmed(sparse.Document,requiredDisplayed!,document,cursor,
+                            sparse.Document.PositionsInOrder,document.PositionsInOrder,
+                            r=>(r.SystemId,r.Id,r.NativeSaleValues),sparse.Writes,checkpoint.Window!,literalSession,ct) is {} nextSale)
+                        OrdinarySalePublication<EstimateRow>.RetainOpening(nextSale);
+                    else document=null; // existing complete native reader, not a stale or partial row proof
+                }
                 if (document is null) { sparseCells = null; materialNoteReadback = null; literalNative = null; }
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
             }
             if (document is null)
             {
-                var openingSales=!checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,_contractId,nonce,cursor):null;
+                var openingSales=!checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,_contractId,nonce,cursor,ordinaryHint):null;
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
                     includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,
                     identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult();
@@ -1049,7 +1064,8 @@ public partial class EstimateView
                 }
             }
             if (financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) &&
-                saleRead.Complete(tx,document,metadata,financialBasis.Original,cursor,ct) is { } sales)
+                (OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(document,cursor) ??
+                    saleRead.Complete(tx,document,metadata,financialBasis.Original,cursor,ct)) is { } sales)
                 financialBasis = financialBasis with { EstimateSales = sales };
             Guid? linkedSaleHistoryOperation=null;
             // A proved local inverse can be older than the displayed graph of

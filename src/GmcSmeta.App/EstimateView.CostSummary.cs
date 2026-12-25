@@ -119,7 +119,7 @@ public partial class EstimateView
         public string Unit = "";
         public decimal Qty;
         public decimal MCost, MSell, WCost, WSell;
-        internal OrdinarySaleEvidence? OrdinarySaleDisplay;
+        internal decimal? OrdinarySaleCents;
         public decimal? UCost; public bool UCostDiff;
         public decimal? UPrice; public bool UPriceDiff;
         public decimal? UWcost; public bool UWcostDiff;
@@ -314,6 +314,7 @@ public partial class EstimateView
         if (nonce is not null && ReferenceEquals(_scopedEstimatePollOwner, SummaryPanel))
             _scopedEstimatePollCancellation?.Cancel();
         var locked = _estimate?.Locked != false;
+        var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,document?.MoneyFromStages==true);
         var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, force) : null;
         var ownRevision = _costSummaryData is not null && _summaryCellBaseline is not null &&
             _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
@@ -386,20 +387,20 @@ public partial class EstimateView
                         scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                         {
                             var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed);
-                            void StartProjection(CostSummaryData data, CostSummaryAmounts.Snapshot? borrowedAmounts)
+                            void StartProjection(CostSummaryData data, CostSummaryAmounts.Snapshot? borrowedAmounts,SummaryRawProjection? raw)
                             {
                                 if (data.Rows.Count <= firstPaintRows || checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;
                                 early = Task.Run(() =>
                                 {
                                     var exactCache = borrowedAmounts is null ? cache : cache with { Amounts = borrowedAmounts };
                                     var projection = PrepareSummaryProjection(data, options, previewToken, exactCache,
-                                        rows => offer.TrySetResult((data, checkpoint.Cursor, rows)), firstPaintRows, openingPicker: true);
+                                        rows => offer.TrySetResult((data, checkpoint.Cursor, rows)), firstPaintRows, openingPicker: true,rawSales:raw);
                                     formatted.TrySetResult(projection.Result.Rows);
                                     return projection;
                                 }, previewToken);
                             }
                             var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,
-                                canPreview ? StartProjection : null, retainedTotals, retainedFinancial);
+                                canPreview ? StartProjection : null, retainedTotals, retainedFinancial,ordinaryHint);
                             return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                         }, token);
                     }
@@ -416,7 +417,9 @@ public partial class EstimateView
                     {
                         var exactCache = scopedData.Owned.BorrowedAmounts is { } amounts
                             ? cache with { Amounts = amounts } : cache;
-                        scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, exactCache, openingPicker: previewView is not null);
+                        var raw=scopedData.Owned.OrdinarySales is {} sales
+                            ? new SummaryRawProjection(scopedData.Data,scopedData.Data,scopedData.Cursor,sales.Publication):null;
+                        scopedPrepared = PrepareSummaryProjection(scopedData.Data,options,token,exactCache,openingPicker:previewView is not null,rawSales:raw);
                     }
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
@@ -632,8 +635,10 @@ public partial class EstimateView
 
     private void SummaryRebuildCurrent(CostSummaryData data, bool forceRebind, Func<bool, bool>? continuePublication)
     {
+        var raw=_summaryPreparedProjection is {} opening && ReferenceEquals(opening.Input.Data,data)
+            ? opening.Input.RawSales : CaptureSummaryRawProjection(data);
         if (continuePublication?.Invoke(true) == false || TryPublishPreparedSummary(data, forceRebind, continuePublication)) return;
-        var input = CaptureSummaryProjection(data);
+        var input = CaptureSummaryProjection(data) with {RawSales=raw};
         using var timing = StartupTrace.Measure("embedded_summary_filter_group_format");
         PublishSummaryProjection(input, BuildSummaryProjection(input, CancellationToken.None), forceRebind, continuePublication);
     }
@@ -1534,8 +1539,11 @@ public partial class EstimateView
                 }
                 if(field=="qty")
                 {
-                    var joint=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),edit.Row.IsOdd,edit.Row.IsIndented);
-                    var completion=WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,"qty",joint.QtyText,new(()=>joint)),
+                    var rec=ToRec(post);
+                    rec.OrdinarySaleCents=SummaryDisplayRawCents(edit.Data,id,post,[warm.First.Command,prepared],out var rawRequired);
+                    var joint=SummaryRowFromRec(rec,SummaryMissingSelected(),edit.Row.IsOdd,edit.Row.IsIndented);
+                    var completion=WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,"qty",joint.QtyText,
+                        rawRequired && rec.OrdinarySaleCents is null?null:new(()=>joint)),
                         prepared,money,deferRefresh:true);
                     if(completion is not null) warm.RetainQuantity(this,burst.Accepted[^1],edit.Row);
                     return completion;
@@ -1569,15 +1577,17 @@ public partial class EstimateView
         var text = native switch { null => "", double v when double.IsFinite(v) => Money.Format(Money.FromDouble(v)), _ => null };
         if (text is null) return null;
         var money = alreadyPrepared ?? SqlServerCostSummary.PreparedMoneyRows(edit.Data!, edit.MemberIds, prepared.Intent.Changes);
+        var series=burst.Accepted.Where(a=>edit.MemberIds.Contains(a.Id)).Select(a=>a.Command).Append(prepared)
+            .Distinct<SqlWritePreparedCommand>(ReferenceEqualityComparer.Instance).ToArray();
         if (burst.SummaryPrices is not { } token)
         {
-            if (BeginSummaryDisplay(edit, edit.Field, text, money) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
+            if (BeginSummaryDisplay(edit,edit.Field,text,money,prepared,series) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
             return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null);
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
-        var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplay(edit.Row, money));
+        var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplaySeries(edit.Row,money,series));
         if (!ReferenceEquals(token, _summarySalePreviewOwner) || !ScopedSummaryInlineAdmissionCurrent(edit))
         {
             complete(PendingCellOutcome.Rejected);
@@ -2004,7 +2014,7 @@ public partial class EstimateView
                         var tentative=pricePreview;pricePreview=null;
                         NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected);
                         if(!Current())return;
-                        var exact=BeginAdmittedSummarySingleRate(edit,rates,money);
+                        var exact=BeginAdmittedSummarySingleRate(edit,rates,money,prepared);
                         if(!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected);return; }
                         pricePreview=WithSummaryAggregate(exact,prepared,exact is null ? null : money);
                     });

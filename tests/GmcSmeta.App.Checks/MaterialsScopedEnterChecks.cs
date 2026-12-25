@@ -60,6 +60,89 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,planPair:true,planWork:true,reverse:true); Scenario(true,planPair:true,planWork:true,reverse:true);
     }
 
+    internal static void RunNativeRaw()
+    {
+        OrdinaryNativeSale(false); OrdinaryNativeSale(true);
+    }
+
+    // Real Materials editor, native prepared adapter, FIFO and existing token.
+    // The local harness holds only the transport; live SQL acceptance is separate.
+    private static void OrdinaryNativeSale(bool unknown)
+    {
+        const int contract=41,obj=14,system=7;
+        const double lower=2.67499951,higher=2.67500049;
+        var rule=new TagRules.RoundRowsDecision(TagRules.RoundRowsRule.Disabled,false);
+        var roots=Enumerable.Range(1,2).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
+            id.ToString(),"Raw row "+id,"u",1m,2.675m,2.67m,null,false,""){SystemId=system}).ToArray();
+        var doc=new EstimateDocument(contract,"KP","KP","","","kp",0,false,false,"",1,2,roots,roots,
+            new(contract,"kp","kp",0,5.35m,0,5.35m,5.35m,0,2))
+            {RoundRows=false,RowRounding=rule,SmrMode="sum",Statistics=new(5.35m,0,0)};
+        using var h=new ScopedEnterHarness(doc);
+        void Need(bool condition,string detail){if(!condition)throw new InvalidOperationException("RAW MATERIALS: "+detail);}
+        void Call(string method,params object?[] args) =>
+            typeof(EstimateView).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,args);
+        CostMaterialsPosition Native(EstimateRow row,double price)
+        {
+            using var table=new DataTable();for(int i=0;i<15;i++)table.Columns.Add("c"+i,typeof(object));
+            table.Rows.Add((long)row.Id,(long)system,DBNull.Value,row.Name,row.Unit,1d,price,DBNull.Value,
+                DBNull.Value,"","","","",DBNull.Value,DBNull.Value);
+            using var r=table.CreateDataReader();r.Read();
+            return SqlServerCostSummary.ReadMaterialsPosition(r,new(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14),true);
+        }
+        var data=new CostMaterialsData([(system,"Raw system",false,null)],roots.Select(r=>Native(r,lower)).ToArray(),0,null,false)
+            {NativeRowRounding=new("kp",rule)};
+        void Retain(CostMaterialsData image,SqlWriteFeedCursor floor)
+        {
+            var proof=SqlOrdinarySaleOpening.PrepareRows(contract,floor,rule,image,image.Positions,
+                r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default,
+                new OrdinarySaleOpeningOwner(contract,obj,"kp",h.Nonce,rule))!;
+            OrdinarySalePublication<CostMaterialsPosition>.RetainOpening(proof);
+            Need(ReferenceEquals(OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(image,floor),proof),"native fixture proof missing");
+        }
+        Retain(data,h.Cursor);
+        var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var row in roots)
+        {
+            using var table=new DataTable();object[] native=[h.Cursor.ProtocolEpoch,(long)system,(long)obj,row.Name,row.Unit,
+                (long)row.Id+100,"","","","kp"];
+            foreach(var value in native)table.Columns.Add("c"+table.Columns.Count,value.GetType());
+            table.Rows.Add(native);using var r=table.CreateDataReader();r.Read();
+            var identity=new SqlNoteWriteBaseline(r,contract,row.Id,true);
+            numbers.Add((row.Id,"price"),new(identity,SqlPositionNumericField.SalePrice,SqlWriteValue.From(lower),SqlWriteValue.From(null)));
+            numbers.Add((row.Id,"qty"),new(identity,SqlPositionNumericField.Quantity,SqlWriteValue.From(1d),SqlWriteValue.From(null)));
+        }
+        var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
+            .GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)
+            .Single(c=>c.GetParameters().Length==3).Invoke([new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()]);
+        Call("EnsureMaterialsView");h.Set("_estimate",null);h.Page.RetentionCostMode("materials");h.Set("_estimate",doc);
+        h.Set("_scopedCells",cells);h.Set("_scopedMaterialsCells",cells);
+        h.Set("_scopedMaterialsCursor",h.Cursor);h.Set("_materialsFeedBasis",h.Cursor);h.Set("_materialsFeedObserved",h.Cursor);
+        h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_materialsRevision",h.Get("_serverRevision"));
+        h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",false);
+        var grid=((EstimateMaterialsPanel)((Border)h.Page.FindName("MaterialsPanel")).Child).MaterialsGrid;
+        var rows=grid.Items.OfType<EstimateView.MaterialsRow>().Where(r=>!r.IsSystemHeader).OrderBy(r=>r.PositionId).ToArray();
+        h.Window.Activate();h.Window.UpdateLayout();
+        Need(rows.Length==2&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m))&&doc.Totals.Total==5.35m,"opening row cents/contract differ");
+        var column=grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="price");
+        var editor=ScopedEnterHarness.Begin(grid,rows[0],column)??throw new InvalidOperationException("RAW Materials editor refused");
+        editor.Text="2.67500049";ScopedEnterHarness.Enter(grid);
+        Need(rows[0].PendingAmountText==Money.Format(2.68m)&&rows[1].PendingAmountText==Money.Format(2.67m),"exact cents were not shown before held SQL");
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"raw Materials native write");
+        var intent=h.Submitted.Single().Intent;
+        Need(intent.Changes.Any(c=>c.Target.Id==1&&c.Target.Field=="price"&&c.Expected.MatchesNative(lower)&&c.Desired.MatchesNative(higher)),"equal decimals lost native intent");
+        h.RejectNext(unknown);
+        ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"raw Materials rejection/unknown");
+        Need(rows.All(r=>r.PendingAmountText==Money.Format(2.67m))&&h.Submitted.Length==1,"failure exposed guessed cents or replayed");
+        // Separately check the actual authoritative sparse renderer (not a fabricated
+        // write receipt). Equal decimal A is rebound, untouched B retains its raw value.
+        var next=MaterialsProjection.PreviewRows(data,new HashSet<long>{1},_=>Native(roots[0],higher));
+        Retain(next,h.Cursor);
+        h.Set("_materialsData",next);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
+        Need(ReferenceEquals(rows[0].Source,next.Positions[0])&&rows[0].PendingAmountText==Money.Format(2.68m)&&
+            rows[1].PendingAmountText==Money.Format(2.67m),"equal decimal authoritative patch lost proof");
+        h.Set("_materialsData",data);Call("MaterialsPrepareCache");Call("MaterialsRebuild",true);
+        Need(ReferenceEquals(rows[0].Source,data.Positions[0])&&rows.All(r=>r.PendingAmountText==Money.Format(2.67m)),"exact reverse display did not restore native cents");
+    }
     private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false)
     {
         const int contract=41, obj=14, system=7;

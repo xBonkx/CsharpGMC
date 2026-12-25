@@ -33,7 +33,8 @@ public partial class EstimateView
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
-        CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint, Action<CostMaterialsData>? displayReady = null)
+        CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint, Action<CostMaterialsData>? displayReady = null,
+        bool ordinaryHint=false)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -44,7 +45,7 @@ public partial class EstimateView
             captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind),
             graphAndMarkup: financial, displayReady: displayReady,
             captureRootExtras: financial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind),
-            openingSales:financial && !checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor):null);
+            openingSales:financial && !checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor,ordinaryHint):null);
         var data = common.Data;
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
@@ -67,6 +68,8 @@ public partial class EstimateView
         if(snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
             ReferenceEquals(graph.Cursor,plans.Cursor))
             snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token)};
+        if (OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(data,cursor) is {} opening)
+            return snapshot with { OrdinarySales=opening };
         if (snapshot.HistoryLost || snapshot.Financial is not { } financialBasis ||
             !ReferenceEquals(financialBasis.Original.Graph, common.Graph) ||
             SqlLinkedFinancialGraph.OrdinarySaleSource(tx, financialBasis.Original) is not { } source)
@@ -320,6 +323,7 @@ public partial class EstimateView
         var contract = _contractId;
         var kind = _doc.Kind;
         var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);
+        var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,stageGroupHint.MoneyFromStages);
         var version = _materialsLoadVersion;
         var visit = _materialsFeedVisit;
         var viewAtStart = (_materialsMode, _materialsSort, _materialsOrderVersion);
@@ -347,7 +351,7 @@ public partial class EstimateView
                     : CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, basis, observed);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
-                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint) : null;
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,ordinaryHint:ordinaryHint) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;
@@ -373,9 +377,23 @@ public partial class EstimateView
                 var options = CaptureMaterialsProjectionOptions();
                 // Equal data may not represent the temporary order on screen.
                 var orderPreviewDisplayed = _materialsPendingOrder is { IsDisplayed: true };
+                var counts=CaptureMaterialsPreparationCounts();
                 var prepared = await Task.Run(() =>
-                    published && !orderPreviewDisplayed && previous is not null && MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null
-                        ? null : PrepareMaterialsProjection(snapshot.Data, options, token), token);
+                {
+                    var equal=published && !orderPreviewDisplayed && previous is not null &&
+                        MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null;
+                    if(equal && OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(previous!) is null &&
+                        OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(snapshot.Data) is null)return null;
+                    // A distinct native proof publication must mount its actual source even
+                    // at record equality. The existing exact equality check also proves the
+                    // former canonical counts; rebind those without summing a second time.
+                    var retained=equal?new MaterialsPreparationCounts(
+                        counts.Grouped is {} groups && ReferenceEquals(groups.Source,previous!.Positions)
+                            ?groups with {Source=snapshot.Data.Positions}:null,
+                        counts.Total is {} total && ReferenceEquals(total.Source,previous!.Positions)
+                            ?new MaterialsTileTotals.TotalCounts(total.Total,snapshot.Data.Positions,total.ExactDeltaSafe):null):null;
+                    return PrepareMaterialsProjection(snapshot.Data,options,token,previousCounts:retained);
+                },token);
                 if (MaterialsView is null)
                 {
                     if (!Current()) return;

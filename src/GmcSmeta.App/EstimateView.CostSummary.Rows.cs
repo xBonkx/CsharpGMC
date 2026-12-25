@@ -60,12 +60,17 @@ public partial class EstimateView
             WorkCostMark = workCost.Marked,
             WorkSellMark = workSell.Marked,
         }, r.MCost, r.MSell, r.WCost, r.WSell);
-        if(r.Ids.Count==1 && r.OrdinarySaleDisplay is {} ordinary)
+        return ApplySummaryRawSaleLabel(display,r.Ids.Count==1?r.OrdinarySaleCents:null,r.WSell);
+    }
+
+    // The one leaf formatter for actual and pending raw cents. Never change
+    // canonical MSell, group/margin/contract calculations or editor originals.
+    private static SummaryRow ApplySummaryRawSaleLabel(SummaryRow display,decimal? cents,decimal workSell)
+    {
+        if(cents is decimal amount)
         {
-            // Raw row label only. Numeric group/contract/material margins above
-            // retain the established canonical calculation and 2.68 total.
-            display.MSellText=SumText(ordinary.Amount);
-            if(r.WSell==0m)display.TotalSellText=display.MSellText;
+            display.MSellText=SumText(amount);
+            if(workSell==0m)display.TotalSellText=display.MSellText;
         }
         return display;
     }

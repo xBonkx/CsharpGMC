@@ -17,6 +17,8 @@ public partial class EstimateView
     private readonly GridSearchRequestSlot _cellMoneyCalculation = new();
     private bool _cellMoneyPreviewActive, _cellMoneyUnknown, _cellMoneyWorkerRunning;
     private bool _cellMoneyWaiting;
+    private sealed record ExactUnchangedMoney(EstimateDocument Source,EstimateDocument Result,ScopedCellBurst Burst,ScopedCellInput Input);
+    private (long Generation,ExactUnchangedMoney Ready)? _cellMoneyReady;
     // A display-only accumulator for this exact ordinary financial-root owner.
     // The full canonical proof runs once, never once per reserved qty/price.
     private bool _rootSaleMode;
@@ -156,11 +158,28 @@ public partial class EstimateView
         }
     }
 
-    private void TrackCellMoneyEdit(int rowId, string field, string input, EstimateEditPreview.Edit? prepared=null)
+    private void TrackCellMoneyEdit(int rowId, string field, string input, EstimateEditPreview.Edit? prepared=null,OrdinarySaleForecast? ordinarySale=null)
     {
         if (_estimate is not {} snapshot || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
+            // An admitted native change can differ in row cents while every
+            // canonical monetary contribution stays the same. For a tiny
+            // complete document only, prove both canonical folds with the
+            // existing planner and reuse its result. Large documents still
+            // prepare their canonical frame on the normal background worker.
+            ExactUnchangedMoney? ready=null;
+            if(field=="price" && ordinarySale is {} sale && prepared is {PreparedNumber:not null} exact &&
+                snapshot.Rows.Count<=8 && PreparedGroupMoneyReady && OrdinaryCellMoneyView && OrdinaryEstimateMoneyOwner &&
+                _scopedCellBurst is {Accepted:[var accepted],CostTabOwner:null,FinancialRootBasis:null,LinkedPriceSeries:null} burst &&
+                ReferenceEquals(snapshot,burst.Document) && ReferenceEquals(burst.Cursor,_scopedCursor) && ScopedCellBurstCurrent(burst) &&
+                accepted.Id==rowId && accepted.Field==field && CurrentMoneyRowIndex?.MountedPosition(rowId)?.Source is {} row &&
+                (uint)row.SortKey<snapshot.Rows.Count && ReferenceEquals(snapshot.Rows[row.SortKey],row) && row.NativeSaleValues?.SalePair is {} raw &&
+                sale.Source.MatchesRaw(snapshot.ContractId,row.SystemId,row.Id,raw.Qty,raw.Price) &&
+                Money.FromDouble(sale.NativeQty)==row.Qty && Money.FromDouble(sale.NativePrice)==row.Price &&
+                EstimateEditPreview.TryCreate(snapshot,[exact]) is {} result && result.Totals==snapshot.Totals && result.Statistics==snapshot.Statistics &&
+                result.Rows.Count==snapshot.Rows.Count && snapshot.Rows.Zip(result.Rows).All(p=>!p.First.IsSystem || p.First==p.Second))
+                ready=new(snapshot,result,burst,accepted);
             var rootEdit=(_cellMoneyEdits.Count==0||_rootSaleMode)?CaptureRootMoneyEdit(snapshot,rowId,field,input):null;
             if(rootEdit is null)AbandonRootSaleMoney();
             else
@@ -180,7 +199,7 @@ public partial class EstimateView
             }
             _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn ||
                 _deletePreview is not null || _moveReadbackPending;
-            RequestCellMoneyPreview();
+            RequestCellMoneyPreview(ready);
         }
         catch (Exception)
         {
@@ -279,9 +298,10 @@ public partial class EstimateView
         catch (Exception) { StartupTrace.Mark("estimate_edit_preview_failed"); }
     }
 
-    private void RequestCellMoneyPreview()
+    private void RequestCellMoneyPreview(ExactUnchangedMoney? ready=null)
     {
         ++_cellMoneyGeneration;
+        _cellMoneyReady=ready is not null && !_cellMoneyUnknown ? (_cellMoneyGeneration,ready) : null;
         _cellMoneyCalculation.Cancel();
         _cellMoneyPreviewActive = true;
         if(_rootSaleMode && (_estimate is not {} snapshot || !RootSaleOwner(snapshot)))
@@ -307,7 +327,7 @@ public partial class EstimateView
                 _cellMoneyWaiting=true;
             }
         }
-        if (!_rootSaleMode && !_cellMoneyWaiting)
+        if (!_rootSaleMode && !_cellMoneyWaiting && _cellMoneyReady is null)
         {
             _cellMoneyWaiting = true;
             PublishCellMoneyWaiting();
@@ -349,7 +369,17 @@ public partial class EstimateView
                 var deletedDraftIds = _draftDeleteHiddenIds.ToHashSet();
                 using var request = _cellMoneyCalculation.Begin();
                 var token = request.Token;
-                EstimateDocument? result=null;
+                var held=_cellMoneyReady;_cellMoneyReady=null;
+                EstimateDocument? result=held is {} ready && ready.Generation==generation &&
+                    ReferenceEquals(ready.Ready.Source,snapshot) && ReferenceEquals(ready.Ready.Burst,_scopedCellBurst) &&
+                    ReferenceEquals(ready.Ready.Burst.Cursor,_scopedCursor) && ScopedCellBurstCurrent(ready.Ready.Burst) &&
+                    ready.Ready.Input.PricePreview is not null && PendingOrConfirmedPrice(ready.Ready.Input)
+                    ? ready.Ready.Result:null;
+                if(held is not null && result is null && !_cellMoneyWaiting)
+                {
+                    _cellMoneyWaiting=true;
+                    PublishCellMoneyWaiting();
+                }
                 EstimateDeletePreview.RootSaleProjection? rootMoney=null;
                 try
                 {
@@ -556,6 +586,7 @@ public partial class EstimateView
     {
         _clearScopedDiscountDisplay?.Invoke();
         ++_cellMoneyGeneration;
+        _cellMoneyReady=null;
         _cellMoneyCalculation.Cancel();
         if (_cellMoneyPreviewActive && !_preparedSaleViewportOnly)
         {

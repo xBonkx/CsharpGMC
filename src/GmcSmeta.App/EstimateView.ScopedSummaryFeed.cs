@@ -43,8 +43,8 @@ public partial class EstimateView
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token,
-        Action<CostSummaryData, CostSummaryAmounts.Snapshot?>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null,
-        SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null)
+        Action<CostSummaryData, CostSummaryAmounts.Snapshot?,SummaryRawProjection?>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null,
+        SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null,bool ordinaryHint=false)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -70,13 +70,15 @@ public partial class EstimateView
             includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
             openingSummary: true, plainProbe: plainProbe,clientCapture:clientCapture,
             openingSales:!locked && !cursor.IsPartial && !checkpoint.HistoryLost && plainProbe is not null
-                ? SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor):null);
+                ? SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor,ordinaryHint):null);
         if (document is null || document.Id != contract || rules is null)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // The display projection is now complete and immutable. Edit witnesses below are
         // read-only consumers of it; they (and COMMIT) still gate the editable grid.
         var borrowedAmounts = source?.SameOpeningAmounts;
-        displayReady?.Invoke(summary, borrowedAmounts);
+        var openingSales=source?.OrdinarySales ?? OrdinarySalePublication<CostSummaryRow>.OpeningPublicationFor(summary,cursor);
+        var raw=openingSales is null?null:new SummaryRawProjection(summary,summary,cursor,openingSales);
+        displayReady?.Invoke(summary,borrowedAmounts,raw);
         // Plan the same supplier groups first so a no-fact group can share
         // the ordinary large opening proof's single SQL round trip.
         var (keys,factKeys)=SqlServerCostSummary.SummarySupplierWorkTargets(summary,suppliers,contract,locked,enabledKinds);
@@ -200,10 +202,9 @@ public partial class EstimateView
             BorrowedAmounts = borrowedAmounts,
             ClientBasis=clientCapture?.Basis,
             Financial = financial,
-            OrdinarySales = source is null && !locked && !checkpoint.HistoryLost && plainProbe is not null &&
-                financial is not null && ReferenceEquals(financial.Cursor,cursor) &&
-                SqlServerCostSummary.CaptureOrdinarySales(conn,tx,contract,nonce,cursor,summary,rules,plainProbe,financial.Original,token) is { } sales
-                ? (nonce,sales) : null,
+            // Same native first-frame proof, not another late graph pair
+            // and not the former cursor's cached DTO on a different cut.
+            OrdinarySales=openingSales is null?null:(nonce,openingSales),
             NumberedPlan = numberedPlan,
             Plans = plans
         };
@@ -413,7 +414,7 @@ public partial class EstimateView
             ? (owned.Data,cursor,nonce,exact) : null;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryFinancial = owned?.Financial;
-        _summaryOrdinarySales = owned?.OrdinarySales;
+        _summaryOrdinarySales = owned is not null && ReferenceEquals(owned.Data,_costSummaryData) && owned.OrdinarySales is {} raw && raw.Nonce==_scopedReadNonce ? raw : null;
         _scopedSummaryNumberedPlan = owned?.NumberedPlan;
         _scopedSummaryPlans = owned?.Plans;
         _scopedSummarySuppliers = owned?.Suppliers;
@@ -537,6 +538,7 @@ public partial class EstimateView
         var displayed = _scopedSummaryCursor;
         var basis = _summaryFeedBasis;
         var previous = _costSummaryData;
+        var previousRaw=_summaryOrdinarySales;
         var canProbe = SummarySnapshotReady && previous is not null && ReferenceEquals(basis, displayed);
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(SummaryPanel, cancellation);
@@ -545,6 +547,7 @@ public partial class EstimateView
         var version = _summaryLoadVersion;
         var contract = _contractId;
         var locked = document.Locked;
+        var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,document.MoneyFromStages);
         var visit = _summaryFeedVisit;
         var revision = _serverRevision;
         var initialRevision = _summaryRevision;
@@ -559,7 +562,7 @@ public partial class EstimateView
         bool OriginalCurrent() => OwnerCurrent() && _summaryLoadVersion == version &&
             _summaryFeedVisit == visit && _serverRevision == revision && _summaryRevision == initialRevision &&
             ReferenceEquals(basis, _summaryFeedBasis) && ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(previous, _costSummaryData) &&
-            ReferenceEquals(retained, _summaryFeedObserved);
+            ReferenceEquals(retained, _summaryFeedObserved) && ReferenceEquals(previousRaw?.Publication,_summaryOrdinarySales?.Publication);
         try
         {
             var observed = retained ?? displayed ?? owner;
@@ -575,7 +578,7 @@ public partial class EstimateView
                     : CaptureSummaryRecoveryCheckpoint(conn, tx, ct, owner, basis, retained);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(observed)
-                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct) : null;
+                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,ordinaryHint:ordinaryHint) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!OriginalCurrent()) return;
@@ -589,9 +592,14 @@ public partial class EstimateView
             if (result.Snapshot is { } snapshot)
             {
                 var data = snapshot.Data;
+                var raw=snapshot.OrdinarySales is {} sales
+                    ? new SummaryRawProjection(data,data,result.Checkpoint.Cursor,sales.Publication):null;
                 var prepared = await Task.Run(() =>
-                    published && previous is not null && SqlServerCostSummary.TryReuseEqualReadback(previous, data, token) is not null
-                        ? null : PrepareSummaryProjection(data, options, token, cache), token);
+                    // Equal decimal DTOs do not prove the same displayed raw
+                    // row or owner/cursor. A new complete native frame wins.
+                    published && previous is not null && previousRaw is null && raw is null &&
+                    SqlServerCostSummary.TryReuseEqualReadback(previous, data, token) is not null
+                        ? null : PrepareSummaryProjection(data, options, token, cache,rawSales:raw), token);
                 if (!OriginalCurrent() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
                 if (prepared is null)
                 {

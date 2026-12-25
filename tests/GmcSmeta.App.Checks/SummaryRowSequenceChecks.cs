@@ -28,9 +28,53 @@ internal static class SummaryRowSequenceChecks
             "Ambiguous owners must not enter a provisional layout.");
     }
 
+    private static void CheckRawLeafLabels()
+    {
+        const double low=2.67499951d,high=2.67500049d;
+        var a=new CostSummaryRow(1,3,"A","pc",1m,"",0m,2.68m,0m,0m,false,false,true,true,
+            null,GmcSmeta.Core.Money.FromDouble(low),null,null,false,null,false,false){ProcurementIdentityKnown=true};
+        var b=a with {Id=2,Name="B"};
+        var data=new CostSummaryData([(3L,"System",false)],[a,b],[],[],0m) {
+            DocumentTotals=new(12,"kp","kp",0m,5.35m,0m,5.35m,5.35m,0m,2) };
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),7,1,1);
+        OrdinarySaleEvidence Proof(long id,double price)=>OrdinarySaleEvidence.Capture(12,3,id,false,1d,price)!;
+        var lowA=Proof(1,low);var lowB=Proof(2,low);var highA=Proof(1,high);
+        var publication=new OrdinarySalePublication<CostSummaryRow>(data,cursor,[(a,lowA),(b,lowB)]);
+        var labels=SummarySystemSelection.Labels(data.Systems.Select(s=>(s.Id,s.Label)),data.SystemParents);
+        EstimateView.SummaryProjectionInput Input(CostSummaryData image,EstimateView.SummaryRawProjection raw)=>
+            new(image,new CostSummarySearchIndex(image.Rows,labels),labels,null,"","kp","kp",false,
+                CostMissingPrice.None,new(),new(),new(),RawSales:raw);
+        var input=Input(data,new(data,data,cursor,publication));
+        var first=EstimateView.BuildSummaryProjection(input,default);
+        string Text(decimal amount)=>GmcSmeta.Core.Money.Format(amount);
+        Row Leaf(EstimateView.SummaryProjection frame,long id)=>frame.Rows.Single(r=>r.IsPositionRow && r.PositionId==id);
+        Require(Leaf(first,1).MSellText==Text(2.67m) && Leaf(first,1).TotalSellText==Text(2.67m) &&
+            Leaf(first,2).MSellText==Text(2.67m) && first.MSell==5.36m && data.DocumentTotals.Materials==5.35m,
+            "Raw leaf cents must never replace canonical group/contract money.");
+        var after=a with { UPrice=GmcSmeta.Core.Money.FromDouble(high) };
+        Require(a.UPrice==after.UPrice,"Reviewed raw pair must collapse to the same displayed price.");
+        var next=data with {Rows=[after,b]};
+        var terminal=new SqlWriteFeedCursor(cursor.ProtocolEpoch,8,1,1);
+        var confirmed=new OrdinarySalePublication<CostSummaryRow>(next,terminal,[(after,highA),(b,lowB)]);
+        var second=EstimateView.BuildSummaryProjection(Input(next,new(next,next,terminal,confirmed)) with
+            {CachedKpGroups=first.KpGroups,CachedKpMembership=first.KpMembership},default);
+        Require(Leaf(second,1).MSellText==Text(2.68m) && Leaf(second,2).MSellText==Text(2.67m) &&
+            second.MSell==first.MSell && second.AmountSnapshot.Data.DocumentTotals==data.DocumentTotals,
+            "An equal decimal postimage must update only the raw leaf label.");
+        var stale=EstimateView.BuildSummaryProjection(input with {
+            RawSales=new(data,data,terminal,publication),CachedKpGroups=first.KpGroups,CachedKpMembership=first.KpMembership},default);
+        Require(Leaf(stale,1).MSellText==Text(2.68m) && Leaf(stale,2).MSellText==Text(2.68m),
+            "Wrong cursor cannot inherit raw leaf labels or earlier raw templates.");
+        var money=new Dictionary<long,CostSummaryRow>{{1,after},{2,b}};
+        Require(EstimateView.PreparedSummaryMoneyLabel(Leaf(first,1),money,highA.Amount)?.MSellText==Text(2.68m) &&
+            EstimateView.PreparedSummaryMoneyLabel(first.Rows.Single(r=>r.IsSystemHeader),money,lowA.Amount)?.MSellText==Text(5.36m),
+            "The same leaf formatter must not overwrite a group.");
+    }
+
     internal static void Run()
     {
         CheckPendingOrder();
+        CheckRawLeafLabels();
         var original = Enumerable.Range(1, 25000).Select(i => new Row
         {
             PositionId = i, MemberIds = new long[] { i }, Name = "Позиция",

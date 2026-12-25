@@ -53,7 +53,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("_materialsFeedKinds = scoped.EnabledKinds;", route);
         Assert.Contains("MinimumValidVersion = checkpoint.MinimumValidVersion",route);
         Assert.Contains("RequestExpiredParentReadback(parent,scoped.Cursor,scoped.MinimumValidVersion)",route);
-        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint)", route);
+        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,ordinaryHint:ordinaryHint)", route);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", route);
         Assert.Contains("token), checkpoint.HistoryLost)", route);
         // Таблица, операнды наценки и граф читают позиции одним пакетом; без допуска графа

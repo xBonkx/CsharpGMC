@@ -1,3 +1,4 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -442,27 +443,35 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 // The reader assigns each row its document ordinal (SortKey). Verify the actual
 // rows at both ordinals rather than scanning the estimate again to extract them.
 internal sealed record SharedSaleFrame(EstimateDocument Basis, EstimateDocument Header, EstimateRow Before,
-    EstimateRow After, EstimateRow SectionBefore, EstimateRow SectionAfter)
+    EstimateRow After, EstimateRow SectionBefore, EstimateRow SectionAfter, OrdinarySaleForecast? OrdinarySale = null)
 {
-    internal static SharedSaleFrame? Capture(EstimateDocument basis, EstimateDocument image, EstimateRow row, EstimateRow section)
+    internal static SharedSaleFrame? Capture(EstimateDocument basis, EstimateDocument image, EstimateRow row, EstimateRow section, OrdinarySaleForecast? ordinarySale = null)
     {
         if (basis.ContractId != image.ContractId || basis.Rows.Count != image.Rows.Count || row.IsSystem || row.IsSub ||
             row.ParentPositionId is not null || row.OutOfKp || row.IsAreaSummary || !section.IsSystem || section.ParentSystemId is not null ||
             section.SystemId != row.SystemId || (uint)row.SortKey >= basis.Rows.Count || (uint)section.SortKey >= basis.Rows.Count ||
             basis.Rows[row.SortKey] != row || basis.Rows[section.SortKey] != section) return null;
         var after = image.Rows[row.SortKey]; var nextSection = image.Rows[section.SortKey];
-        if (after.Price == row.Price || after != (row with { Price = after.Price, Amount = after.Amount }) ||
+        // A display-equal FLOAT is a different price only when the exact
+        // admitted raw pair proves it. Canonical decimal amounts are unchanged.
+        var native=ordinarySale is {} sale && ReferenceEquals(basis.Rows[row.SortKey],row) &&
+            ReferenceEquals(basis.Rows[section.SortKey],section) && row.NativeSaleValues?.SalePair is {} raw &&
+            sale.Source.MatchesRaw(basis.ContractId,row.SystemId,row.Id,raw.Qty,raw.Price) &&
+            BitConverter.DoubleToInt64Bits(sale.NativeQty)==BitConverter.DoubleToInt64Bits(raw.Qty) &&
+            BitConverter.DoubleToInt64Bits(sale.NativePrice)!=BitConverter.DoubleToInt64Bits(raw.Price) &&
+            Money.FromDouble(sale.NativePrice)==after.Price ? sale : null;
+        if (after.Price == row.Price && native is null || after != (row with { Price = after.Price, Amount = after.Amount }) ||
             nextSection != (section with { Amount = nextSection.Amount })) return null;
-        return new(basis, basis with { Totals = image.Totals, Statistics = image.Statistics }, row, after, section, nextSection);
+        return new(basis, basis with { Totals = image.Totals, Statistics = image.Statistics }, row, after, section, nextSection,native);
     }
 }
 
 // Capture mounted sources on the dispatcher. The worker borrows only the immutable rows.
-internal sealed class SaleCalculation(EstimateDocument basis, EstimateRow row, EstimateRow section)
+internal sealed class SaleCalculation(EstimateDocument basis, EstimateRow row, EstimateRow section, OrdinarySaleForecast? ordinarySale = null)
 {
     private readonly TaskCompletionSource<SharedSaleFrame?> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SharedSaleFrame? _frame;
     internal Task<SharedSaleFrame?> Result => _ready.Task;
-    internal void Capture(EstimateDocument image) => _frame = SharedSaleFrame.Capture(basis, image, row, section);
+    internal void Capture(EstimateDocument image) => _frame = SharedSaleFrame.Capture(basis, image, row, section, ordinarySale);
     internal void Complete(bool current) => _ready.TrySetResult(current ? _frame : null);
 }

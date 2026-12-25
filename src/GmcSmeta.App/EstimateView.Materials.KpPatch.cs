@@ -36,7 +36,8 @@ public partial class EstimateView
             return false;
         if (_materialsOrderedIndex?.Matches(_materialsBuilt) != true)
             _materialsOrderedIndex = new MaterialsKpRowIndex(_materialsBuilt);
-        var patches = PrepareMaterialsOrderedPatch(plan, _materialsOrderedIndex, _materialsById, _materialsLabels);
+        var ordinary=OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data);
+        var patches = PrepareMaterialsOrderedPatch(plan, _materialsOrderedIndex, _materialsById, _materialsLabels, ordinarySale:ordinary);
         if (patches is null) return false;
         // Exact original totals, including hidden component rows. The
         // bounded decimal proof permits subtraction/addition of changed
@@ -45,6 +46,7 @@ public partial class EstimateView
             MaterialsTileTotals.CountSnapshot(data.Positions);
         counts = totals.Total;
         foreach (var (row, next) in patches) row.ApplyPresentation(next);
+        RebindSparseMaterialsOrdinarySales(previous.Data,data,ordinary);
         _materialsVisibleRows = _materialsVisibleRows.RefreshPatchedRows(_materialsBuilt, patches.Select(p => p.Row));
         RememberMaterialsOrdered(data, totals);
         return true;
@@ -55,7 +57,8 @@ public partial class EstimateView
     // Large group edits fall back to the existing full projection.
     internal static List<(MaterialsRow Row, MaterialsRow Next)>? PrepareMaterialsOrderedPatch(
         MaterialsKpPatchPlan plan, MaterialsKpRowIndex index,
-        IReadOnlyDictionary<long, CostMaterialsPosition> byId, Dictionary<long, string> labels, int budget = 2048, CancellationToken token = default)
+        IReadOnlyDictionary<long, CostMaterialsPosition> byId, Dictionary<long, string> labels, int budget = 2048, CancellationToken token = default,
+        Func<CostMaterialsPosition,OrdinarySaleEvidence?>? ordinarySale=null)
     {
         var patches = new List<(MaterialsRow Row, MaterialsRow Next)>();
         var groups = new HashSet<MaterialsRow>();
@@ -68,7 +71,7 @@ public partial class EstimateView
                 old.Id != id || old.SystemId != position.SystemId || old.ParentId != position.ParentId ||
                 !byId.TryGetValue(id, out var current) || !ReferenceEquals(current, position))
                 return null;
-            patches.Add((row, MaterialsPositionRow(position, row.Num, row.SystemLabel, row.Parent)));
+            patches.Add((row, MaterialsPositionRow(position, row.Num, row.SystemLabel, row.Parent,ordinarySale?.Invoke(position))));
             for (var parent = row.Parent; parent is not null; parent = parent.Parent)
             {
                 if (!parent.IsGroup) return null;
@@ -97,6 +100,27 @@ public partial class EstimateView
             patches.Add((group, next));
         }
         return patches;
+    }
+
+    // The canonical financial delta skips record-equal peers. On the active native
+    // display lane, both their actual source and proof must still belong to the new
+    // publication. No group/tile total or SQL amount is recalculated by this pass.
+    private void RebindSparseMaterialsOrdinarySales(CostMaterialsData previous,CostMaterialsData current,
+        Func<CostMaterialsPosition,OrdinarySaleEvidence?>? ordinary)
+    {
+        if(ReferenceEquals(previous,current) || ordinary is null &&
+            OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(previous) is null)return;
+        foreach(var row in _materialsBuilt)
+        {
+            if(row.IsGroup || row.IsSystemHeader || row.Source is not {} old)continue;
+            if(_materialsById.TryGetValue(row.PositionId,out var source) &&
+                (ReferenceEquals(old,source) || old==source && old.SameNativeInputs(source)))
+            {
+                row.Source=source;
+                row.RebindOrdinarySaleDisplay(ordinary?.Invoke(source));
+            }
+            else row.RebindOrdinarySaleDisplay(null);
+        }
     }
 
     private CostMaterialsData? _materialsKpPublished;
@@ -151,12 +175,13 @@ public partial class EstimateView
         var index = _materialsKpRowIndex;
         var patches = new List<(MaterialsRow Row, MaterialsRow Next)>();
         var headers = new Dictionary<long, MaterialsRow>();
+        var ordinary=OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data);
         foreach (var (id, position) in plan.Changed)
         {
             if (index.Position(id) is not { } row || row.PositionId != id || row.Source is not { } old ||
                 old.Id != position.Id || old.SystemId != position.SystemId || old.ParentId != position.ParentId)
                 return false;
-            patches.Add((row, MaterialsPositionRow(position, row.Num, row.SystemLabel, row.Parent)));
+            patches.Add((row, MaterialsPositionRow(position, row.Num, row.SystemLabel, row.Parent,ordinary?.Invoke(position))));
         }
         foreach (var id in plan.FinancialSystems)
         {
@@ -174,6 +199,7 @@ public partial class EstimateView
                     isSub, totals.BySystem.GetValueOrDefault(id))));
         foreach (var (row, next) in patches)
             row.ApplyPresentation(next);
+        RebindSparseMaterialsOrdinarySales(previous,data,ordinary);
         _materialsVisibleRows = _materialsVisibleRows.RefreshPatchedRows(_materialsBuilt, patches.Select(p => p.Row));
         RememberMaterialsKp(data, totals);
         counts = totals.Total;

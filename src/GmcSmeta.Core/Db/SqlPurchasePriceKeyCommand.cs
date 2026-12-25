@@ -60,6 +60,17 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         (IsIndependentLiteralPrice || Field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice &&
             Changes(0) is { Formula: { Expected.Value:null, Desired.Value:null }, Price.Desired.Value:double });
 
+    // Display-only native literal operand for the common ordinary sale proof.
+    // This does not admit a writer, group or a new protected history route.
+    internal EstimateEditPreview.PreparedNumberMoney? OrdinarySaleLiteral()
+    {
+        if(!OrdinaryRootNumber || Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+            Intent.Changes.Count!=2 || Changes(0) is not
+                {Formula:{Expected.Value:null,Desired.Value:null} formula,Price:{Expected.Value:double before,Desired.Value:double after} price} ||
+            !double.IsFinite(before) || !double.IsFinite(after) || price.Expected.Equals(price.Desired))return null;
+        return new(originals[0].Identity,price,formula);
+    }
+
     // Only the confirmed mixed text/number lane consumes this broader shape. Formula
     // creation must use its already protected terminal journal writer; generic
     // grouping and the older literal FIFO classification are unchanged.

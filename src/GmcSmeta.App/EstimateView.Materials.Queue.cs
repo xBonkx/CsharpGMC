@@ -201,9 +201,20 @@ public partial class EstimateView
             var renumbered = Num != placement.Num;
             Parent = placement.Parent;
             Num = placement.Num;
+            RebindOrdinarySaleDisplay(placement.OrdinarySaleDisplay);
             if (moved) PropertyChanged?.Invoke(this, new(nameof(NameIndent)));
             if (renumbered) NotifyOrderNumber();
             return true;
+        }
+
+        internal void RebindOrdinarySaleDisplay(OrdinarySaleEvidence? evidence)
+        {
+            var previous=OrdinarySaleDisplay;
+            var wasLoan=OrdinarySaleForecast is not null;
+            OrdinarySaleForecast=null;
+            OrdinarySaleDisplay=evidence;
+            // The exact proof can change even when every public decimal and string is equal.
+            if(wasLoan || !ReferenceEquals(previous,evidence)) PropertyChanged?.Invoke(this,new(nameof(PendingAmountText)));
         }
 
         private static readonly PropertyInfo[] PresentationProperties = typeof(MaterialsRow).GetProperties()
@@ -217,9 +228,11 @@ public partial class EstimateView
                 // Equal values can come from a new authoritative Snapshot.
                 // Keep its exact source instance for the inline editor's owner proof.
                 Source = next.Source;
+                RebindOrdinarySaleDisplay(next.OrdinarySaleDisplay);
                 return;
             }
             Source = next.Source;
+            RebindOrdinarySaleDisplay(next.OrdinarySaleDisplay);
             GridPresentationPatch.Apply(this, next, PresentationProperties,
                 property => PropertyChanged?.Invoke(this, new(property)),
                 beforeSet: () => Parent = next.Parent);

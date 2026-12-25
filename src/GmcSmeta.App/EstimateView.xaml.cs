@@ -780,7 +780,9 @@ public partial class EstimateView : UserControl
         internal CostSummaryAmounts.Snapshot? SummaryAmounts;
         internal CostSummaryData? AcceptedSummarySource;
         internal CostMaterialsData? ColdMaterials;
+        internal (OrdinarySalePublication<CostMaterialsPosition> Publication,SqlWriteFeedCursor Cursor)? ColdMaterialsOrdinarySales;
         internal CostSummaryData? ColdSummary;
+        internal (OrdinarySalePublication<CostSummaryRow> Publication,SqlWriteFeedCursor Cursor)? ColdSummaryOrdinarySales;
         internal TagRules? ColdRules;
         internal CostTotalsData? ColdTotals;
         internal (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint,long Visit)? ColdMaterialsRead, ColdSummaryRead, ColdTotalsRead;

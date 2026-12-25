@@ -415,7 +415,7 @@ public partial class EstimateView
             var sale = !repeatedRoot && pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&
                 SqlServerCostSummary.LiteralRootPrice(writerForSale) is { Target.Field: "price" } ? onePrice : null;
             if (sale is not null && projectContract)
-                sale.EstimateSale = (ready = BeginSaleCalculation(estimate!, sale.Batch!.Before.Keys.Single()))?.Result;
+                sale.EstimateSale = (ready = BeginSaleCalculation(estimate!, sale.Batch!.Before.Keys.Single(), sale.Batch.NativeWriter))?.Result;
             var groupInput = tab is { StandaloneCurrent:not null, Burst.Accepted:[var entry] } && batches is [var oneBatch] &&
                 ReferenceEquals(oneBatch.Inputs,entry.Command.Intent.Changes) ? entry.Command.Intent.Changes : null;
             EstimateDocument? image = null;

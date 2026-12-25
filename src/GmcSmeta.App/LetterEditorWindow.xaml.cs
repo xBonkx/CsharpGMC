@@ -671,7 +671,7 @@ public partial class LetterEditorWindow : Window
                     $"Отправитель: {d.Sender}\nПодписант: {d.Signer}\n\n" +
                     $"Текст письма:\n{LettersPdf.SnapshotBodyText(d.Body).Trim()}\n\n" +
                     "Файлы:\n" + string.Join("\n", d.Files.Select(file =>
-                        $"{file.Kind}: {file.Title} ({file.Pages} стр., SHA-256 {file.Sha256})")) +
+                        $"{file.Kind}: {file.Title} ({file.Pages} стр., {(file.Included?"включён":"исключён")}, SHA-256 {file.Sha256})")) +
                     "\n\nВыпуски:\n" + string.Join("\n", d.Releases);
     }
 

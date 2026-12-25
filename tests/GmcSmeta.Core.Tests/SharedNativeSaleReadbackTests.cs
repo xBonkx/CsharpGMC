@@ -10,20 +10,20 @@ public sealed class SharedNativeSaleReadbackTests
     private const int Contract=41,System=7,Id=1;
     private const double Lower=2.67499951d,Higher=2.67500049d;
     private static readonly SqlServerCostSummary.MaterialsPositionOrdinals Shape=new(0,1,2,3,4,5,6,7,8,9,10,11,12,13);
-    private static CostMaterialsPosition Material(object? qty,object? price)
+    private static CostMaterialsPosition Material(object? qty,object? price,int id=Id)
     {
         using var table=new DataTable();for(var i=0;i<14;i++)table.Columns.Add($"c{i}",typeof(object));
-        table.Rows.Add((long)Id,(long)System,DBNull.Value,"Клапан","шт",qty??DBNull.Value,price??DBNull.Value,
+        table.Rows.Add((long)id,(long)System,DBNull.Value,"Клапан","шт",qty??DBNull.Value,price??DBNull.Value,
             DBNull.Value,DBNull.Value,"","","","",DBNull.Value);
         using var reader=table.CreateDataReader();Assert.True(reader.Read());
         return SqlServerCostSummary.ReadMaterialsPosition(reader,Shape,false);
     }
-    private static CostSummaryRow Summary(object? qty,object? price)=>SqlServerCostSummary.FinalizeRow(
-        SqlServerCostSummary.MapNativeSummaryPosition(Id,System,"Клапан","шт",qty,price,null,null,null,null,"","","",true,null));
-    private static EstimateRow Position(object? qty,object? price)
+    private static CostSummaryRow Summary(object? qty,object? price,int id=Id)=>SqlServerCostSummary.FinalizeRow(
+        SqlServerCostSummary.MapNativeSummaryPosition(id,System,"Клапан","шт",qty,price,null,null,null,null,"","","",true,null));
+    private static EstimateRow Position(object? qty,object? price,int id=Id)
     {
         decimal Dec(object? x)=>x is double d?Money.FromDouble(d):0m;
-        return new EstimateRow(RowKind.Position,1,1,Id,false,"1","Клапан","шт",Dec(qty),Dec(price),
+        return new EstimateRow(RowKind.Position,id,id,id,false,"1","Клапан","шт",Dec(qty),Dec(price),
             Money.Amount(Dec(qty),Dec(price)),null,false,""){SystemId=System,WorkPrice=0m}
             .CaptureNativeSaleInputs(Totals.NativeClientValues.Read(qty,price,null));
     }
@@ -265,12 +265,13 @@ public sealed class SharedNativeSaleReadbackTests
         var md=new CostMaterialsData([], [material],0m,null,false);
         var sd=new CostSummaryData([], [summary],[],[],total.Smr){DocumentTotals=total,RowRounding=rule};
         var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),3,1,7);
+        var owner=new OrdinarySaleOpeningOwner(Contract,9,"kp",Guid.NewGuid().ToString("N"),rule);
         var kpProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,doc,doc.PositionsInOrder,
-            r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default);
+            r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default,owner);
         var materialProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,md,md.Positions,
-            r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default);
+            r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default,owner);
         var summaryProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,sd,sd.Rows,
-            r=>(r.SystemId,r.Id,r.Qty,r.UPrice,r.NativeSaleValues),default);
+            r=>(r.SystemId,r.Id,r.Qty,r.UPrice,r.NativeSaleValues),default,owner);
         Assert.Equal(2.68m,total.Materials);Assert.Equal(2.68m,kp.Amount);
         if(rule.Effective)
         {
@@ -309,6 +310,106 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.Null(OrdinarySalePublication<CostSummaryRow>.OpeningFor(sd,cursor,summary,pending:true));
     }
 
+    [Fact]
+    public void OneActiveRawSaleTransitionForecastAndOwnReceiptUndoForAllThreeNativeRows()
+    {
+        var epoch=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
+        var floor=new SqlWriteFeedCursor(epoch,3,1,7);var terminal=new SqlWriteFeedCursor(epoch,4,1,7);
+        var restored=new SqlWriteFeedCursor(epoch,5,1,7);
+        var rule=SqlOrdinarySaleOpening.ReadRule("kp","kp","{\"round_rows\":false}",false)!.Value;
+        var owner=new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,rule);
+        SqlNoteWriteBaseline Identity(long id=Id,long objectId=9)
+        {
+            using var table=new DataTable();for(int i=0;i<10;i++)table.Columns.Add("c"+i,typeof(object));
+            var sample=Position(1d,Lower);
+            table.Rows.Add(epoch,(long)System,objectId,sample.Name,sample.Unit,DBNull.Value,DBNull.Value,"KP","System","kp");
+            using var reader=table.CreateDataReader();Assert.True(reader.Read());return new(reader,Contract,id,schema32Fixture:true);
+        }
+        SqlPurchasePriceKeyCommand Writer(double original,string input,long id=Id,long objectId=9,bool directCost=false)
+        {
+            var cell=new SqlScopedNumericCell(Identity(id,objectId),SqlPositionNumericField.SalePrice,SqlWriteValue.From(original),SqlWriteValue.From(null));
+            return directCost?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,Guid.NewGuid(),session,input):
+                SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,input,requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        }
+        var writer=Writer(Lower,"2.67500049");var costWriter=Writer(Lower,"2.67500049",directCost:true);
+        Assert.NotNull(writer.OrdinarySaleLiteral());Assert.NotNull(costWriter.OrdinarySaleLiteral());
+        var prepared=SqlWriteExecutor.Prepare(writer.Intent,writer);var preparedCost=SqlWriteExecutor.Prepare(costWriter.Intent,costWriter);
+        var receipt=new SqlWriteReceipt(writer.Intent,writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlWriteNotification Event(SqlWriteReceipt r,long version)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(r,epoch),
+            r.OperationId,r.ClientSessionId,epoch,r.RequestFingerprint,version);
+        var page=new SqlWriteFeedPage(terminal,[Event(receipt,4)]);
+        var undo=writer.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var undoReceipt=new SqlWriteReceipt(undo.Intent,undo.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undoPage=new SqlWriteFeedPage(restored,[Event(undoReceipt,5)]);
+        Assert.Equal(Lower,undoReceipt.Changes.Single(c=>c.Target.Field=="price").After.Value);
+        var kpA=Position(1d,Lower);var kpB=Position(1d,Lower,2);var kpHigh=Position(1d,Higher);var kpBack=Position(1d,Lower);
+        var matA=Material(1d,Lower);var matB=Material(1d,Lower,2);var matHigh=Material(1d,Higher);var matBack=Material(1d,Lower);
+        var sumA=Summary(1d,Lower);var sumB=Summary(1d,Lower,2);var sumHigh=Summary(1d,Higher);var sumBack=Summary(1d,Lower);
+
+        Assert.Equal(2.675m,kpA.Price);Assert.Equal(kpA.Price,kpHigh.Price);
+        Assert.Equal(matA.Price,matHigh.Price);Assert.Equal(sumA.UPrice,sumHigh.UPrice);
+        Assert.Equal(kpA.Amount,kpHigh.Amount);Assert.Equal(sumA.MSell,sumHigh.MSell);
+        using var settings=new DataTable();settings.Columns.Add("key");settings.Columns.Add("rules");settings.Rows.Add("kp","{\"round_rows\":false}");
+        using var tagReader=settings.CreateDataReader();var tags=TagRules.Read(tagReader);
+        var terms=new TotalsContract(Contract,"kp","kp",0m,"sum",0m,0m,0m,0m,0m);
+        var total=Totals.CalculateOne(tags,terms,[new(System,0m)],
+            [new(System,1m,kpA.Price,0m,false,false),new(System,1m,kpB.Price,0m,false,false)],2);
+        Assert.Equal(5.35m,total.Materials);
+        Check(kpA,kpB,kpHigh,kpBack,r=>(r.SystemId,r.Id,r.NativeSaleValues),r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),
+            rows=>new EstimateDocument(Contract,"","","","","kp",0m,false,false,"",1,2,rows,rows,total){RoundRows=false,RowRounding=rule});
+        Check(matA,matB,matHigh,matBack,r=>(r.SystemId,r.Id,r.NativeSaleValues),r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),
+            rows=>new CostMaterialsData([],rows,0m,null,false){NativeRowRounding=new("kp",rule)});
+        Check(sumA,sumB,sumHigh,sumBack,r=>(r.SystemId,r.Id,r.NativeSaleValues),r=>(r.SystemId,r.Id,r.Qty,r.UPrice,r.NativeSaleValues),
+            rows=>new CostSummaryData([],rows,[],[],total.Smr){DocumentTotals=total,RowRounding=rule});
+
+        void Check<T>(T a,T b,T high,T back,Func<T,(long System,long Id,Totals.NativeClientValues? Raw)> read,
+            Func<T,(long System,long Id,decimal Qty,decimal Price,Totals.NativeClientValues? Raw)> open,Func<T[],object> imageFor) where T:class
+        {
+            T[] oldRows=[a,b],newRows=[high,b],undoRows=[back,b];
+            var image=imageFor(oldRows);var nextImage=imageFor(newRows);var undoImage=imageFor(undoRows);
+            var prior=SqlOrdinarySaleOpening.PrepareRows(Contract,floor,rule,image,oldRows,open,default,owner)!;
+            OrdinarySalePublication<T>.RetainOpening(prior);
+            Assert.Same(prior,OrdinarySalePublication<T>.OpeningPublicationFor(image,floor));
+            var priorA=prior.For(image,floor,a)!;var priorB=prior.For(image,floor,b)!;
+            Assert.Equal(2.67m,priorA.Amount);Assert.Equal(2.67m,priorB.Amount);
+            var forecast=prior.Forecast(image,floor,a,prepared)!;
+            Assert.Same(priorA,forecast.Source);Assert.Equal(2.68m,forecast.Amount);Assert.Equal(Higher,forecast.NativePrice);
+            Assert.Equal(2.68m,prior.Forecast(image,floor,a,preparedCost)!.Amount);
+            Assert.Equal(2.67m,prior.For(image,floor,a)!.Amount); // pending never mutates authoritative proof
+            Assert.Null(prior.Forecast(image,floor,b,prepared));Assert.Null(prior.Forecast(nextImage,floor,a,prepared));
+            var stale=Writer(Higher,"3");var later=SqlWriteExecutor.Prepare(stale.Intent,stale);
+            Assert.Null(prior.Forecast(image,floor,a,later));
+            Assert.Equal(3m,prior.Forecast(image,floor,a,[prepared,later])!.Amount);
+            Assert.Null(prior.Forecast(image,floor,a,[later,prepared]));
+            Assert.Null(prior.Forecast(image,floor,a,[prepared,preparedCost]));
+            var foreign=Writer(Lower,"3",objectId:99);Assert.Null(prior.Forecast(image,floor,a,SqlWriteExecutor.Prepare(foreign.Intent,foreign)));
+            var equalCursor=new SqlWriteFeedCursor(epoch,3,1,7);
+            Assert.Null(prior.Forecast(image,equalCursor,a,prepared));
+            var rebound=prior.RebindSameCompletedCheckpoint(image,equalCursor,nonce)!;
+            Assert.Equal(2.68m,rebound.Forecast(image,equalCursor,a,prepared)!.Amount);
+            Assert.Null(OrdinarySalePublication<T>.OpeningPublicationFor(image,equalCursor));
+            Assert.Null(prior.RebindSameCompletedCheckpoint(image,terminal,nonce));
+            Assert.Null(prior.RebindSameCompletedCheckpoint(image,equalCursor,Guid.NewGuid().ToString("N")));
+            var lateImage=imageFor(oldRows);var late=new OrdinarySalePublication<T>(lateImage,floor,[(a,priorA),(b,priorB)]);
+            OrdinarySalePublication<T>.RetainOpening(late);
+            Assert.Null(late.Forecast(lateImage,floor,a,prepared));
+            Assert.Null(OrdinarySalePublication<T>.OpeningPublicationFor(lateImage,floor));
+            var next=prior.AdvanceConfirmed(image,floor,nextImage,terminal,oldRows,newRows,read,[(writer,receipt)],page,session)!;
+            Assert.NotNull(next);
+            OrdinarySalePublication<T>.RetainOpening(next);
+            Assert.Equal(2.68m,OrdinarySalePublication<T>.OpeningFor(nextImage,terminal,high)!.Amount);
+            Assert.Same(priorB,next.For(nextImage,terminal,b));
+            T[] staleRows=[a,b];
+            Assert.Null(prior.AdvanceConfirmed(image,floor,imageFor(staleRows),terminal,oldRows,staleRows,read,[(writer,receipt)],page,session));
+            Assert.Null(prior.AdvanceConfirmed(image,floor,new object(),terminal,oldRows,newRows,read,[(writer,receipt)],page,session));
+            T[] replacedPeer=[high,back];
+            Assert.Null(prior.AdvanceConfirmed(image,floor,imageFor(replacedPeer),terminal,oldRows,replacedPeer,read,[(writer,receipt)],page,session));
+            Assert.Null(prior.AdvanceConfirmed(image,floor,nextImage,terminal,oldRows,newRows,read,[(writer,receipt)],page,Guid.NewGuid()));
+            Assert.Null(prior.AdvanceConfirmed(image,floor,nextImage,terminal,oldRows,newRows,read,[(writer,receipt)],new SqlWriteFeedPage(terminal,[]),session));
+            var final=next.AdvanceConfirmed(nextImage,terminal,undoImage,restored,newRows,undoRows,read,[(undo,undoReceipt)],undoPage,session)!;
+            Assert.NotNull(final);Assert.Equal(2.67m,final.For(undoImage,restored,back)!.Amount);Assert.Same(priorB,final.For(undoImage,restored,b));
+        }
+    }
     [Theory]
     [InlineData("kp",null,null,false,true)]
     [InlineData("",null,null,false,true)]
@@ -321,11 +422,36 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.Equal(accepted,SqlOrdinarySaleOpening.ReadRule(form,key,json,oversized) is not null);
 
     [Fact]
-    public void EarlyOpeningProbeIsAnOptInPackedResultBeforeAllThreeActualFirstFrames()
+    public void NormalRuleIsOnlyExplicitKpAndKnownIneligibleShellOwnersSkipTheProbe()
+    {
+        var disabled=SqlOrdinarySaleOpening.ReadRule("kp","kp","{\"round_rows\":false}",false)!.Value;
+        var absent=SqlOrdinarySaleOpening.ReadRule("kp",null,null,false)!.Value;
+        Assert.True(SqlOrdinarySaleOpening.RuleAllowed("kp",disabled,false));
+        Assert.False(SqlOrdinarySaleOpening.RuleAllowed("",disabled,false));
+        Assert.False(SqlOrdinarySaleOpening.RuleAllowed("kp",absent,false));
+        Assert.True(SqlOrdinarySaleOpening.RuleAllowed("kp",absent,true));
+        Assert.True(SqlOrdinarySaleOpening.RuleAllowed("",absent,true));
+        var doc=new DocRow(7,9,"kp","","","","","",false,0,0,0,0);
+        Assert.True(SqlOrdinarySaleOpening.MayProbe(doc,7));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc,8));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc,7,true));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc with {CompanyId=1},7));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc with {Locked=true},7));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc with {BaseContractId=2},7));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc with {StageOf=2},7));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc with {KpArchivedOn="2026-01-01"},7));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc with {LegalIdentity=new(5,true,"","",null,"")},7));
+        Assert.False(SqlOrdinarySaleOpening.MayProbe(doc with {Kind="main"},7));
+    }
+
+    [Fact]
+    public void EarlyOpeningProbeIsAnOwnerGatedPackedResultBeforeAllThreeActualFirstFrames()
     {
         var core=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core");
         var header=File.ReadAllText(Path.Combine(core,"Db","SqlOrdinarySaleOpening.cs"));
         Assert.Contains("GMC_S01_DIAGNOSTIC_CASE_ID",header);Assert.Contains("ordinary_sale_opening",header);
+        Assert.Contains("(ordinaryHint || diagnostic)",header);
+        Assert.Contains("RuleAllowed(h.Form,h.Rule,diagnostic)",header);
         Assert.Contains("SqlWriteProtocolAdmission.Fixture32SchemaPredicate",header);
         Assert.Contains("c.locked=0 AND o.archived=0",header);
         Assert.Contains("c.vat_rate=0 AND c.discount_percent=0",header);
@@ -352,11 +478,14 @@ public sealed class SharedNativeSaleReadbackTests
         var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
         var summaryLabel=AppResourceSource.ReadSource("EstimateView.CostSummary.Rows.cs");
         Assert.Contains("OpeningAccessor(initial)",kp);Assert.Contains("offered = new(initial.Rows, prefix, prepareInitialArea,ordinarySale)",kp);
-        Assert.Contains("? ordinary.Amount : OptimisticAmount()",row);
+        Assert.Contains("OrdinarySaleAmountText() ?? N2(OptimisticAmount())",row);
+        Assert.Contains("ForecastOrdinarySale",row);
         Assert.Contains("OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data)",materials);
         Assert.Contains("MatMoney(ordinary.Amount)",materialLabel);
-        Assert.Contains("OrdinarySalePublication<CostSummaryRow>.OpeningAccessor(data)",summary);
-        Assert.Contains("display.MSellText=SumText(ordinary.Amount)",summaryLabel);
+        Assert.Contains("ReferenceEquals(forecast.Source,OrdinarySaleDisplay)",materialLabel);
+        Assert.Contains("ReferenceEquals(input.RawSales?.Target,data)",summary);
+        Assert.Contains("record.OrdinarySaleCents=raw?.AmountFor(row)",summary);
+        Assert.Contains("display.MSellText=SumText(amount)",summaryLabel);
         Assert.Contains("r.MCost, r.MSell, r.WCost, r.WSell",summaryLabel);
     }
 }

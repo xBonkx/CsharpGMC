@@ -47,6 +47,64 @@ public sealed class EstimateOrdinarySalesTests
         shown.QtyText="3";Assert.Null(shown.ConfirmedSaleEvidence(doc,cursor,publication));
     }
 
+    [Fact]
+    public void RawOwnedPendingRowCentsDoNotChangeCanonicalMoneyAndUnknownCannotPaint()
+    {
+        const double lower=2.67499951d,higher=2.67500049d;
+        EstimateRow Native(double price,int id,int sort) => (Row(price) with {Id=id,SortKey=sort})
+            .CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d,price,null));
+        OrdinarySaleEvidence Proof(EstimateRow row,double raw)=>OrdinarySaleEvidence.Capture(3,7,row.Id,false,1d,raw)!;
+        OrdinarySaleForecast Forecast(OrdinarySaleEvidence source,double raw)
+        {
+            Assert.True(Money.TryNativeSaleProduct(1d,raw,out var product));
+            return new(source,1d,raw,product,Money.NativeSaleCents(product));
+        }
+        var a=Native(lower,9,1);var b=Native(lower,10,2);
+        var aProof=Proof(a,lower);var bProof=Proof(b,lower);
+        var shown=new EditableEstimateRow(a,aProof);var untouched=new EditableEstimateRow(b,bProof);
+        var header=Row(lower) with {Kind=RowKind.System,Id=7,SortKey=0,Level=0,Qty=0m,Price=0m,Amount=5.35m};
+        var doc=Document(a) with {Rows=[header,a,b],PositionsInOrder=[a,b],Positions=2,
+            Totals=new(3,"kp","A",0m,5.35m,0m,5.35m,5.35m,0m,2)};
+        string Text(decimal amount)=>EstimateVisualPolicy.AmountText(amount);
+        Assert.Equal(Text(2.67m),shown.DisplayAmountText);
+        var up=Forecast(aProof,higher);
+        shown.PriceText="2.67500049";
+        var first=shown.BeginNumericPreview("price","2,68",2.675m,up);
+        Assert.Equal(Text(2.68m),shown.DisplayAmountText);
+        var later=shown.BeginNumericPreview("price","2,68",2.675m,up);
+        first(PendingCellOutcome.Rejected); // stale token must not erase the accepted successor
+        Assert.Equal(Text(2.68m),shown.DisplayAmountText);
+        later(PendingCellOutcome.Uncertain);
+        Assert.Equal("…",shown.DisplayAmountText);
+        later(PendingCellOutcome.Rejected);
+        shown.RestoreRejectedNumericText("price","2.67500049");
+        Assert.Equal(Text(2.67m),shown.DisplayAmountText);
+        var applied=shown.BeginNumericPreview("price","2,68",2.675m,up);
+        applied(PendingCellOutcome.Confirmed);
+        Assert.Equal(Text(2.68m),shown.DisplayAmountText);
+
+        // Same rendered price and canonical sum, different exact native sale.
+        var higherRow=Native(higher,9,1);
+        Assert.Equal(a,higherRow);
+        var projected=a with {};
+        var image=doc with { Rows=[header,projected,b],PositionsInOrder=[projected,b] };
+        Assert.Null(SharedSaleFrame.Capture(doc,image,a,header));
+        Assert.Same(up,SharedSaleFrame.Capture(doc,image,a,header,up)!.OrdinarySale);
+        Assert.Null(SharedSaleFrame.Capture(doc,image,a,header,Forecast(Proof(a,higher),higher)));
+        var highProof=Proof(higherRow,higher);
+        shown=new EditableEstimateRow(higherRow,highProof);
+        Assert.Equal(Text(2.68m),shown.DisplayAmountText);
+        var inverse=shown.BeginNumericPreview("price","2,68",2.675m,Forecast(highProof,lower));
+        Assert.Equal(Text(2.67m),shown.DisplayAmountText);
+        inverse(PendingCellOutcome.Confirmed);
+        Assert.Equal(Text(2.67m),shown.DisplayAmountText);
+        Assert.Equal(2.68m,shown.DisplayAmount); // canonical calculation was not replaced
+        var restored=Native(lower,9,1);
+        Assert.Equal(Text(2.67m),new EditableEstimateRow(restored,Proof(restored,lower)).DisplayAmountText);
+        Assert.Equal(Text(2.67m),untouched.DisplayAmountText);
+        Assert.Equal(5.35m,image.Totals.Total);
+    }
+
     [Theory]
     [InlineData(0d,0d,true)]
     [InlineData(0.0000001d,0d,false)]

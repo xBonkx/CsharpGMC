@@ -45,14 +45,20 @@ public partial class EstimateView
             MaterialsRow? combined = null)
         {
             var state = new PendingCellDisplay();
-            var token = state.Begin(text);
+            var token = state.Begin(text, ordinarySale:money.OrdinarySaleForecast);
             (_scalarSlots ??= [])[cell] = new(state, money);
             _moneyChanged = true;
             _scalarMoney = _scalarSlots.Count == 1 ? money : combined;
             return token;
         }
-        public string PendingAmountText => AggregateMoney?.AmountText ?? VisibleMoney?.AmountText ??
-            (OrdinarySaleDisplay is {} ordinary && !IsGroup && !IsSystemHeader && !IsSub ? MatMoney(ordinary.Amount) : AmountText);
+        private string ConfirmedAmountText => OrdinarySaleDisplay is {} ordinary && !IsGroup && !IsSystemHeader && !IsSub
+            ? MatMoney(ordinary.Amount) : AmountText;
+        public string PendingAmountText => AggregateMoney?.AmountText ?? (VisibleMoney is {} visible
+            ? visible.OrdinarySaleForecast is {} forecast
+                ? ReferenceEquals(forecast.Source,OrdinarySaleDisplay) ? MatMoney(forecast.Amount) : ConfirmedAmountText
+                : visible.AmountText
+            // Cold accepted loans are privately projected rows, never SQL originals.
+            : OrdinarySaleForecast is {} loan ? MatMoney(loan.Amount) : ConfirmedAmountText);
         public string PendingPurchaseAmount => AggregateMoney?.CostSumText ?? VisibleMoney?.CostSumText ?? CostSumText;
         public string PendingMarginText => AggregateMoney?.MarginText ?? VisibleMoney?.MarginText ?? MarginText;
         public bool PendingMarginNegative => AggregateMoney?.MarginNegative ?? VisibleMoney?.MarginNegative ?? MarginNegative;
@@ -106,7 +112,7 @@ public partial class EstimateView
             _displayCell = cell;
             _moneyChanged |= _markupDisplay is not null || markup is not null;
             _markupDisplay = markup;
-            return (_salePreview ??= new()).Begin(text);
+            return (_salePreview ??= new()).Begin(text, ordinarySale:markup?.OrdinarySaleForecast);
         }
 
         internal void CompleteSalePreview(PendingCellDisplay.Edit edit, PendingCellOutcome outcome)
@@ -445,7 +451,16 @@ public partial class EstimateView
         foreach (var id in ids)
             if (!_materialsById.TryGetValue(id, out var source) || !sources.TryAdd(id, source) ||
                 !row.IsGroup && !ReferenceEquals(row.Source, source)) return null;
-        var result = ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row], prepared).GetValueOrDefault(row);
+        // This is the actual prepared native intent, not formatted input or a later SQL read.
+        OrdinarySaleForecast? forecast=null;
+        if (field is ("qty" or "price") && !row.IsGroup && !row.IsSub && !row.HasChildren &&
+            _materialsData is {} data && _scopedMaterialsCursor is {IsPartial:false} floor &&
+            _scopedCursor is {} owner && floor.IsSameCompletedCheckpoint(owner) &&
+            ReferenceEquals(floor,_materialsFeedBasis) && _materialsFeedObserved?.IsSameCompletedCheckpoint(floor)==true &&
+            row.Source is {} native && OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(data,floor) is {} publication &&
+            ReferenceEquals(publication.For(data,floor,native),row.OrdinarySaleDisplay))
+            forecast=publication.Forecast(data,floor,native,prepared);
+        var result = ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row], prepared, forecast).GetValueOrDefault(row);
         if (!row.IsGroup && !row.IsSub && (!row.HasChildren || prepared.Adapter is SqlFinancialGraphCommand) && result?.PreparedMoneyBatch is { } batch &&
             field is "qty" or "price") batch.NativeWriter = prepared;
         return result;
@@ -643,7 +658,7 @@ public partial class EstimateView
     // inputs remain original; group rounding, actual-vs-plan and effective markup use the normal renderer.
     internal static IReadOnlyDictionary<MaterialsRow, MaterialsRow> ProjectMaterialsMoney(
         IReadOnlyList<SqlWriteChange> changes, string column, IReadOnlyDictionary<long, CostMaterialsPosition> sources,
-        IReadOnlyList<MaterialsRow> displayed, SqlWritePreparedCommand? writer = null)
+        IReadOnlyList<MaterialsRow> displayed, SqlWritePreparedCommand? writer = null, OrdinarySaleForecast? ordinaryForecast=null)
     {
         var result = new Dictionary<MaterialsRow, MaterialsRow>();
         if (column is not ("qty" or "price" or "purchase_price" or "cost_price")) return result;
@@ -699,7 +714,9 @@ public partial class EstimateView
             var next = key switch { "qty" => p with { Qty = value ?? 0m }, "price" => p with { Price = value ?? 0m },
                 "purchase_price" => p with { Plan = value }, _ => p with { Fact = value } };
             projected[source.Id] = next;
-            if (source != next) modified.Add(source.Id);
+            // Equal six-decimal records can still be unequal native operands.
+            if (source != next || key==column && ordinaryForecast is {} rawSale &&
+                rawSale.Source.PositionId==source.Id && !c.Expected.Equals(c.Desired)) modified.Add(source.Id);
         }
         if (modified.Count == 0 || sources.Count != matched.Count) return result;
         // A preview cannot cancel an otherwise valid SQL operation on a rendering overflow.
@@ -715,7 +732,8 @@ public partial class EstimateView
                         result[row] = MaterialsMergedHeader(row.MemberIds.Select(id => projected[id]).ToArray(), labels, parent: null);
                 }
                 else if (modified.Contains(row.PositionId))
-                    result[row] = MaterialsPositionRow(projected[row.PositionId], "");
+                    result[row] = MaterialsPositionRow(projected[row.PositionId], "", ordinaryForecast:
+                        ordinaryForecast is {} rawSale && rawSale.Source.PositionId==row.PositionId ? rawSale : null);
             }
         }
         catch (OverflowException) { result.Clear(); }

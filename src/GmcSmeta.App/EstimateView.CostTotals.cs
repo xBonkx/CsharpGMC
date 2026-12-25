@@ -214,6 +214,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var nonce = _scopedReadNonce;
         var document = _estimate;
+        var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,document?.MoneyFromStages==true);
         var displayed = _scopedCursor;
         var observedHistory = _totalsFeedObserved;
         var published = _totalsPublishedCursor;
@@ -280,7 +281,7 @@ public partial class EstimateView
                     if (probeKinds is not null)
                     {
                         var checkedTotals = await SqlServerCostTotals.PollOwnedTotalsAsync(connection, nonce, contract,
-                            displayed, observedHistory, probeKinds, token, published);
+                            displayed, observedHistory, probeKinds, token, published,ordinaryHint:ordinaryHint);
                         if (!ScopedContextCurrent()) return;
                         if (!checkedTotals.Checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
                             !checkedTotals.Checkpoint.Cursor.IsCompletedContinuationOf(observedHistory!))
@@ -308,7 +309,7 @@ public partial class EstimateView
                             : null;
                         var read = SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract,
                             displayed, token, observedHistory, published, firstSummary, expense,
-                            offer is null ? null : (data, cursor) => offer.TrySetResult((data, cursor)));
+                            offer is null ? null : (data, cursor) => offer.TrySetResult((data, cursor)),ordinaryHint);
                         financial = offer is null ? await read :
                             await ReadTotalsWithOpeningAsync(read, offer.Task, view, ColdOwner, displayed, version, token);
                     }
@@ -544,6 +545,7 @@ public partial class EstimateView
         var token = cancellation.Token;
         var connection = _sqlConnectionString;
         var contract = _contractId;
+        var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,_estimate?.MoneyFromStages==true);
         var version = _totalsLoadVersion;
         var visit = _totalsFeedVisit;
         var revision = _serverRevision;
@@ -571,7 +573,7 @@ public partial class EstimateView
             try
             {
                 result = await SqlServerCostTotals.PollOwnedTotalsAsync(connection, nonce, contract, owner,
-                    observed, canReuse ? _totalsFeedKinds : null, token, published, expense);
+                    observed, canReuse ? _totalsFeedKinds : null, token, published, expense,ordinaryHint);
             }
             finally { _totalsReadGate.Release(); }
             if (!Current()) return;

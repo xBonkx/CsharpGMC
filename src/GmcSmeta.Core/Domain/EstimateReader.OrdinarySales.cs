@@ -14,6 +14,7 @@ public static partial class EstimateReader
         // Missing/SQL NULL and even a tiny FLOAT lost in Money.FromDouble are not zero-rate evidence.
         internal static bool ZeroTerms(object? vat,object? discount) => vat is double v && v == 0d && discount is double d && d == 0d;
         internal bool In(SqlTransaction? tx) => ReferenceEquals(transaction, tx);
+        internal bool HasExactZeroTerms(SqlTransaction tx,int contract) => In(tx) && exactZeroTaxes==contract;
 
         internal void Observe(EstimateRow row, double qty, double price)
         {

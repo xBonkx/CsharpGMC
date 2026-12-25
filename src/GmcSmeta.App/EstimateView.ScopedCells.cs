@@ -1569,6 +1569,8 @@ public partial class EstimateView
             var priorNative=predecessor is not null && predecessor.Field==field && predecessor.Command.Adapter is SqlPurchasePriceKeyCommand priorNumber
                 ? priorNumber.PreparedEstimatePreviewEdit(predecessor.Id,field,predecessor.Recovery.Input)?.PreparedNumber : null;
             if(directEdit?.PreparedNumber is {} native && !native.MatchesBefore(burst.Document,estimateRow!.Source,priorNative))directEdit=null;
+            var ordinarySale=directEdit?.PreparedNumber is not null && estimateRow is not null
+                ? AcceptedEstimateOrdinaryForecast(burst,accepted,estimateRow):null;
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
             if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true &&
@@ -1581,7 +1583,7 @@ public partial class EstimateView
                 if (burst.CanProjectEstimateMoney && groupPrice && pair!.Projection is { } sale)
                     TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),sale.Prepared?.MoneyPreview,sale.Prepared?.IsBulk == true,sale.Command);
                 else if (burst.CanProjectEstimateMoney && (!directNativeCovered || directEdit is not null))
-                    TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input,directEdit);
+                    TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input,directEdit,ordinarySale);
                 else InvalidateScopedBurstMoney(burst);
             }
             if (composedInput is not null && estimateRow is not null)
@@ -1592,7 +1594,8 @@ public partial class EstimateView
                     composed!.Holds(header) && EstimateGrid.ItemContainerGenerator.ContainerFromItem(header) is DataGridRow)
                     header.SetEditAmountPreview(false,composed.Projection!.Amount);
                 accepted.PricePreview = directEdit?.PreparedNumber is {} composedNative ?
-                    BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue,nativeChange:composedNative.Change) :
+                    BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue,nativeChange:composedNative.Change,
+                        ordinarySale:ordinarySale) :
                     directNativeCovered ? null : BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue);
                 if (sameQuantity is {} member && _scopedGroupPricePreview is {} group && composed!.Holds(group))
                 {
@@ -1610,7 +1613,8 @@ public partial class EstimateView
             }
             else if(estimateRow is not null && directNativeCovered)
                 accepted.PricePreview=directEdit?.PreparedNumber is {} directNative ?
-                    BeginScopedPricePreview(estimateRow,field,input,nativeChange:directNative.Change):null;
+                    BeginScopedPricePreview(estimateRow,field,input,nativeChange:directNative.Change,
+                        ordinarySale:ordinarySale):null;
             else if(estimateRow is {IsSub:true} child && field=="qty" && prepared.Adapter is SqlPurchasePriceKeyCommand component)
             {
                 // A Materials readback can retain a physical component's

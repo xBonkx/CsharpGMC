@@ -9,13 +9,62 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private readonly GridSearchRequestSlot _summarySearchProjection = new();
+
+    // Detached display only: the native source/cursor never becomes the
+    // pending image's write authority. Forecasts are keyed by exact projected
+    // row reference, and unchanged members by their proved source references.
+    internal sealed record SummaryRawProjection(CostSummaryData Source,CostSummaryData Target,SqlWriteFeedCursor Cursor,
+        OrdinarySalePublication<CostSummaryRow> Publication,
+        IReadOnlyDictionary<CostSummaryRow,OrdinarySaleForecast>? Forecasts=null,IReadOnlySet<long>? Touched=null)
+    {
+        internal decimal? AmountFor(CostSummaryRow row)=>
+            Forecasts?.GetValueOrDefault(row) is {} next ? next.Amount :
+            Touched?.Contains(row.Id)==true ? null : Publication.For(Source,Cursor,row)?.Amount;
+        internal bool Same(SummaryRawProjection? other)=>other is not null &&
+            ReferenceEquals(Source,other.Source) && ReferenceEquals(Target,other.Target) &&
+            ReferenceEquals(Cursor,other.Cursor) && ReferenceEquals(Publication,other.Publication) &&
+            ReferenceEquals(Forecasts,other.Forecasts) && ReferenceEquals(Touched,other.Touched);
+    }
+
+    private SummaryRawProjection? CaptureSummaryRawProjection(CostSummaryData data)
+    {
+        if(_summaryOrdinarySales is not {} held || held.Nonce!=_scopedReadNonce ||
+            !ReferenceEquals(data,_costSummaryData) || _scopedSummaryCursor is not {IsPartial:false} cursor ||
+            !ReferenceEquals(_summaryFeedBasis,cursor) || !ReferenceEquals(_scopedSummaryOwner,_scopedCursor) ||
+            _serverConflict || _scopedUnresolved is not null || _saveError is not null)return null;
+        return new(data,data,cursor,held.Publication);
+    }
+
+    private static SummaryRawProjection? SummaryRawForecastProjection(CostSummaryData source,CostSummaryData projected,
+        OrdinarySalePublication<CostSummaryRow>? publication,SqlWriteFeedCursor cursor,
+        IReadOnlyList<SqlWritePreparedCommand> prepared,CancellationToken token=default)
+    {
+        if(publication is null || cursor.IsPartial)return null;
+        var forecasts=new Dictionary<CostSummaryRow,OrdinarySaleForecast>(ReferenceEqualityComparer.Instance);
+        var touched=new HashSet<long>();
+        var byId=prepared.SelectMany(op=>op.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
+            c.Target.Field is "qty" or "price").Select(c=>(Id:c.Target.Id,Op:op))).ToLookup(p=>p.Id,p=>p.Op);
+        foreach(var group in byId)
+        {
+            token.ThrowIfCancellationRequested();
+            touched.Add(group.Key);
+            if(!CostRowPreview.TryGetUniqueById(source.Rows,group.Key,SqlServerCostSummary.PreviewRowId,out var before) ||
+                !CostRowPreview.TryGetUniqueById(projected.Rows,group.Key,SqlServerCostSummary.PreviewRowId,out var after) ||
+                before is null || after is null || after.SystemId!=before.SystemId || after.Name!=before.Name ||
+                after.Unit!=before.Unit || after.Work || after.Kids || after.Fact || !after.ProcurementIdentityKnown || after.NativeProcurementId is not null ||
+                publication.Forecast(source,cursor,before,group.Distinct<SqlWritePreparedCommand>(ReferenceEqualityComparer.Instance).ToArray()) is not {} forecast ||
+                after.Qty!=Money.FromDouble(forecast.NativeQty) || after.UPrice!=Money.FromDouble(forecast.NativePrice))continue;
+            forecasts[after]=forecast;
+        }
+        return new(source,projected,cursor,publication,forecasts,touched);
+    }
     internal sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex? SearchIndex,
         Dictionary<long, string> Labels, HashSet<long>? SystemIds, string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
         HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts.Snapshot? CachedAmounts = null,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null,
         CostSummaryAmounts.Snapshot? PreviousAmounts = null, bool CheckedOpeningPicker = false,
-        SummaryKpMembership? CachedKpMembership = null, SummaryIndices? OpeningSource = null)
+        SummaryKpMembership? CachedKpMembership = null, SummaryIndices? OpeningSource = null, SummaryRawProjection? RawSales = null)
     {
         // Document and retail order can open from exact native system ranges before indexing.
         // Text and missing-price filters still require the index.
@@ -38,6 +87,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SummaryKpGroupProjection> groups)
     {
         private readonly CostSummaryData _data = input.Data;
+        private readonly SummaryRawProjection? _rawSales=input.RawSales;
         private readonly CostSummarySearchIndex? _index = input.SearchIndex;
         private readonly Dictionary<long, string> _labels = input.Labels;
         private readonly HashSet<long>? _systems = input.SystemIds is { } ids ? new(ids) : null;
@@ -48,7 +98,9 @@ public partial class EstimateView
         internal readonly int Shown = shown;
         internal readonly IReadOnlyDictionary<long, SummaryKpGroupProjection> Groups = groups;
 
+        internal bool SameRawSales(SummaryRawProjection? next)=>_rawSales is null ? next is null : _rawSales.Same(next);
         internal bool Matches(SummaryProjectionInput next) =>
+            SameRawSales(next.RawSales) &&
             ReferenceEquals(_data, next.Data) && ReferenceEquals(_labels, next.Labels) &&
             (ReferenceEquals(_index, next.SearchIndex) || _index is null && _systems is null &&
                 !_missing && string.IsNullOrWhiteSpace(_query)) &&
@@ -152,6 +204,7 @@ public partial class EstimateView
             CachedKpGroups = _summaryPublishedKpGroups,
             CachedKpMembership = _summaryPublishedKpMembership,
             PreviousAmounts = _summaryPublishedAmounts,
+            RawSales=CaptureSummaryRawProjection(data),
         };
     }
 
@@ -180,7 +233,7 @@ public partial class EstimateView
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
-        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false)
+        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false, SummaryRawProjection? rawSales=null)
     {
         var requested = options;
         var checkedPicker = openingPicker;
@@ -194,6 +247,7 @@ public partial class EstimateView
                 CachedKpMembership = cache?.Membership,
                 PreviousAmounts = previousAmounts,
                 CheckedOpeningPicker = checkedPicker,
+                RawSales=rawSales,
             };
         SummaryProjection? opening = null;
         var early = firstRows is not null && CanOfferSummaryPrefix(options) &&
@@ -227,7 +281,7 @@ public partial class EstimateView
             try
             {
                 var token = request.Token;
-                var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache, openingPicker: true), token);
+                var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache, openingPicker: true,rawSales:original.Input.RawSales), token);
                 if (request.IsCurrent && ownsView() &&
                     SameSummaryProjectionOptions(options, CaptureSummaryProjectionOptions()))
                     return prepared;
@@ -304,12 +358,13 @@ public partial class EstimateView
             // Capture immutable data/caches and detached view options on UI.
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
+            var raw=CaptureSummaryRawProjection(data);
             using var timing = StartupTrace.MeasureElapsed("embedded_summary_search_projection");
-            var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache), token);
+            var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache,rawSales:raw), token);
             if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) ||
                 _detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
                 revision != _summaryRevision ||
-                !ReferenceEquals(data, _costSummaryData) || !_summarySearchDirty ||
+                !ReferenceEquals(data, _costSummaryData) || !(raw is null?CaptureSummaryRawProjection(data) is null:raw.Same(CaptureSummaryRawProjection(data))) || !_summarySearchDirty ||
                 !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options) ||
                 !ReferenceEquals(grid, SummaryGrid) || !ReferenceEquals(itemsSource, grid.ItemsSource) ||
                 viewGeneration != _summaryViewRestoreGeneration ||
@@ -345,16 +400,19 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         var data = input.Data;
         var markKinds = input.MarkKinds;
-        var ordinarySale=OrdinarySalePublication<CostSummaryRow>.OpeningAccessor(data);
+        var raw=ReferenceEquals(input.RawSales?.Target,data)?input.RawSales:null;
         SummaryRec DisplayRec(CostSummaryRow row)
         {
             var record=ToRec(row);
-            record.OrdinarySaleDisplay=ordinarySale?.Invoke(row);
+            record.OrdinarySaleCents=raw?.AmountFor(row);
             return record;
         }
-        // Never reuse previously cached canonical presentation templates for a raw frame.
-        var cacheTemplates = ordinarySale is null && input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
-        var retained = cacheTemplates && firstRows is null && input.CachedKpMembership?.Matches(input) == true
+        // A template's native rows alone no longer prove its display cents.
+        // Keep the existing cached group path only for the exact same raw
+        // publication, or for two entirely canonical frames.
+        var cacheTemplates = input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
+        var cachedGroups=(input.CachedKpMembership?.SameRawSales(raw) ?? raw is null)?input.CachedKpGroups:null;
+        var retained = cacheTemplates && ReferenceEquals(raw,input.RawSales) && firstRows is null && input.CachedKpMembership?.Matches(input) == true
             ? input.CachedKpMembership : null;
         // Each grouping branch consumes the matches exactly once. Count while grouping:
         // a broad active filter must not first allocate/copy a document-sized result list.
@@ -390,7 +448,7 @@ public partial class EstimateView
         // alternate modes require the exact native owner. Group and sort the
         // actual members before emitting any row, never a provisional header.
         var ordinaryKpPrefix = plain && input.Mode == "kp" && input.Sort == "kp" &&
-            input.CollapsedSystems.Count == 0 && input.CachedKpGroups is null;
+            input.CollapsedSystems.Count == 0 && cachedGroups is null;
         // An active filter must consume all real matches before grouping and
         // sorting, but only the first viewport needs row formatting up front.
         var checkedPrefix = native is not null && input.Mode is "kp" or "sup" or "same" &&
@@ -448,7 +506,7 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 if (saleRanges && input.SystemIds is not null && !input.SystemIds.Contains(id)) continue;
                 var collapsed = id != 0 && input.CollapsedSystems.Contains(id);
-                var group = cacheTemplates ? (retained?.Groups ?? input.CachedKpGroups)?.GetValueOrDefault(id) : null;
+                var group = cacheTemplates ? (retained?.Groups ?? cachedGroups)?.GetValueOrDefault(id) : null;
                 if (retained is not null)
                 {
                     if (group is null) continue;

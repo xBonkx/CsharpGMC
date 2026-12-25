@@ -24,11 +24,11 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? BeginAdmittedSummarySingleRate(ScopedSummaryInlineEdit edit,
-        EstimateGroups.PreparedRateFrame? rates,IReadOnlyDictionary<long,CostSummaryRow> money)
+        EstimateGroups.PreparedRateFrame? rates,IReadOnlyDictionary<long,CostSummaryRow> money,SqlWritePreparedCommand prepared)
     {
         if(edit.IsComplexGroup || !ScopedSummaryInlineAdmissionCurrent(edit) ||
             PreparedSummarySingleRateText(edit.Row,edit.MemberIds,edit.Field,rates,money) is not {} text)return null;
-        return BeginSummaryDisplay(edit,edit.Field,text,money);
+        return BeginSummaryDisplay(edit,edit.Field,text,money,prepared);
     }
 
     // Both the rate and dependent money are decoded from the SAME actual
@@ -92,9 +92,9 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? BeginSummaryDisplay(ScopedSummaryInlineEdit edit, string field, string text,
-        IReadOnlyDictionary<long, CostSummaryRow>? money = null) =>
+        IReadOnlyDictionary<long, CostSummaryRow>? money = null,SqlWritePreparedCommand? prepared=null,IReadOnlyList<SqlWritePreparedCommand>? series=null) =>
         BeginSummaryDisplay([edit.Row], row => row.BeginSalePricePreview(text, field,
-            money: SummaryMoneyForDisplay(row, money)), () => ScopedSummaryInlineAdmissionCurrent(edit));
+            money: SummaryMoneyForDisplaySeries(row,money,series??(prepared is null?[]:[prepared]))), () => ScopedSummaryInlineAdmissionCurrent(edit));
 
     private Action<PendingCellOutcome>? BeginSummaryDisplay(SummaryRow[] rows, string field, string text, Func<bool> current) =>
         BeginSummaryDisplay(rows, row => row.BeginSalePricePreview(text, field), current);
@@ -140,11 +140,50 @@ public partial class EstimateView
 
     // A group in a missing-price filter can change membership after this edit.
     // Do not display a recalculated header for a set that may no longer be the group.
-    private Lazy<SummaryRow?>? SummaryMoneyForDisplay(SummaryRow row, IReadOnlyDictionary<long, CostSummaryRow>? rows) =>
-        rows is null || rows.Count == 0 || _summaryMissingOn && (row.Kind == "system" || row.MemberIds.Length != 1) ? null :
-            new(() => PreparedSummaryMoneyLabel(row, rows));
+    // Raw source and admitted native operation, never formatted editor text.
+    // The caller already owns the actual accepted display slot.
+    private decimal? SummaryDisplayRawCents(CostSummaryData? data,long id,CostSummaryRow post,
+        IReadOnlyList<SqlWritePreparedCommand> prepared,out bool rawRequired)
+    {
+        rawRequired=false;
+        if(data is null || CaptureSummaryRawProjection(data) is not {} raw ||
+            !CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var before) ||
+            before is null || raw.Publication.For(data,raw.Cursor,before) is not {} initial)return null;
+        rawRequired=true;
+        if(post.Id!=id || post.SystemId!=before.SystemId || post.Name!=before.Name || post.Unit!=before.Unit ||
+            post.Work || post.Kids || post.Fact || !post.ProcurementIdentityKnown || post.NativeProcurementId is not null)return null;
+        var sale=prepared.Where(p=>p.Intent.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
+            c.Target.Id==id && c.Target.Field is "qty" or "price")).ToArray();
+        if(sale.Length==0)
+            return prepared.Count!=0 && before.Qty==post.Qty && before.UPrice==post.UPrice?initial.Amount:null;
+        return raw.Publication.Forecast(data,raw.Cursor,before,sale) is {} next &&
+            post.Qty==Money.FromDouble(next.NativeQty) && post.UPrice==Money.FromDouble(next.NativePrice)
+            ? next.Amount:null;
+    }
 
-    internal static SummaryRow? PreparedSummaryMoneyLabel(SummaryRow row, IReadOnlyDictionary<long, CostSummaryRow> images)
+    private string? SummaryExpectedSaleText(CostSummaryData? data,long id,CostSummaryRow post,SqlWritePreparedCommand prepared)
+    {
+        var cents=SummaryDisplayRawCents(data,id,post,[prepared],out var required);
+        return cents is decimal exact?SumText(exact):required?null:SumText(post.MSell);
+    }
+
+    private Lazy<SummaryRow?>? SummaryMoneyForDisplay(SummaryRow row,IReadOnlyDictionary<long,CostSummaryRow>? rows,
+        SqlWritePreparedCommand? prepared=null)=>SummaryMoneyForDisplaySeries(row,rows,prepared is null?[]:[prepared]);
+
+    private Lazy<SummaryRow?>? SummaryMoneyForDisplaySeries(SummaryRow row,IReadOnlyDictionary<long,CostSummaryRow>? rows,
+        IReadOnlyList<SqlWritePreparedCommand> prepared)
+    {
+        if(rows is null || rows.Count==0 || _summaryMissingOn && (row.Kind=="system" || row.MemberIds.Length!=1))return null;
+        decimal? rawCents=null;
+        if(row.Kind=="pos" && row.MemberIds is [var id] && row.PositionId==id && rows.TryGetValue(id,out var post))
+        {
+            rawCents=SummaryDisplayRawCents(_costSummaryData,id,post,prepared,out var required);
+            if(required && rawCents is null)return null; // no guessed raw leaf label
+        }
+        return new(()=>PreparedSummaryMoneyLabel(row,rows,rawCents));
+    }
+
+    internal static SummaryRow? PreparedSummaryMoneyLabel(SummaryRow row, IReadOnlyDictionary<long, CostSummaryRow> images,decimal? rawCents=null)
     {
         if (row.Kind is not ("pos" or "system") || row.IsTransport || row.MemberIds.Length == 0 ||
             row.Kind == "pos" && row.MemberIds is [var id] && row.PositionId != id) return null;
@@ -156,7 +195,7 @@ public partial class EstimateView
                 if (!images.TryGetValue(member, out var next)) return null;
                 mCost += next.MCost; mSell += next.MSell; wCost += next.WCost; wSell += next.WSell;
             }
-            return SetSummaryAmounts(new(), mCost, mSell, wCost, wSell);
+            return ApplySummaryRawSaleLabel(SetSummaryAmounts(new(),mCost,mSell,wCost,wSell),row.Kind=="pos" && row.MemberIds.Length==1?rawCents:null,wSell);
         }
         catch (OverflowException) { return null; }
     }

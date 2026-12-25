@@ -33,6 +33,12 @@ internal static class Program
             try{return RuntimeGuidLetterMetadataUiChecks.Run();}
             finally{app.Shutdown();}
         }
+        if (args is ["--runtime-guid-letter-history-ui-check"])
+        {
+            var app=CreateApplication();
+            try{return RuntimeGuidLetterHistoryUiChecks.Run();}
+            finally{app.Shutdown();}
+        }
         if (args is ["--letter-draft-editor-check"])
         {
             var app = CreateApplication();
@@ -288,6 +294,13 @@ internal static class Program
                 var burstApp = CreateApplication();
                 try { GridEditInteraction.Install(); InstantInputBurstChecks.Run(); }
                 finally { burstApp.Shutdown(); }
+                return 0;
+            }
+            if (args is ["--materials-native-raw-check"])
+            {
+                var rawApp = CreateApplication();
+                try { GridEditInteraction.Install(); MaterialsScopedEnterChecks.RunNativeRaw(); }
+                finally { rawApp.Shutdown(); }
                 return 0;
             }
             if (args is ["--scoped-enter-check"] or ["--scoped-enter-check", "kp" or "materials" or "summary" or "totals" or "ks"])

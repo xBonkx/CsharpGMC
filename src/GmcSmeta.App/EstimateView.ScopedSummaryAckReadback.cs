@@ -46,7 +46,10 @@ public partial class EstimateView
     {
         if(source.Summary is not {} summary)return null;
         var old=summary.Original;var before=source.Parent.Original;var after=terminal.Original;var tab=source.Tab.Original;
-        if(!ReferenceEquals(old.Financial,source.Tab) || !rebuildRoles && source.Tab.FinancialRoots is not null || source.Tab.EstimateSales is not null ||
+        // This planning/procurement reader does not reattest the whole
+        // ordinary opening rule (a procurement creation can revoke it).
+        // Keep the canonical full fallback rather than carry a stale raw label.
+        if(old.OrdinarySales is not null || !ReferenceEquals(old.Financial,source.Tab) || !rebuildRoles && source.Tab.FinancialRoots is not null || source.Tab.EstimateSales is not null ||
             source.Tab.LinkedPriceSeries is not null || tab.SummaryLink is not null || tab.HistoricalSale is not null || tab.AddressedPurchases is not null ||
             tab.IndependentCompanyQuantities is not null || before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,StageOf:null,
                 AgreementId:null,BaseContractId:null} owner || tab.Identity!=owner || after.Identity!=owner ||
@@ -423,7 +426,10 @@ public partial class EstimateView
                     SqlLinkedFinancialGraph.OrdinarySaleRows.MatchesRow(financial.Original.Graph,row.SystemId,row.Id,qty,price) &&
                     OrdinarySaleEvidence.Capture(contract,row.SystemId,row.Id,false,qty,price) is not null &&
                     fresh?.For(projected,cursor,row) is null)return null;
-        var sales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,cursor,token,ids,fresh is null?null:(nonce,fresh));
+        // A newly restored literal/procurement-absent row can acquire raw
+        // cents only through the exact current ordinary opening owner.
+        if(fresh is not null)return null;
+        var sales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,cursor,token,ids);
         var snapshot=rebuilt with {OrdinarySales=sales};
         var prepared=PrepareSummaryProjection(projected,summary.Options,token,summary.Cache);
         return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);

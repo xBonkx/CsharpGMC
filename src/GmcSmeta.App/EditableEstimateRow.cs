@@ -361,15 +361,15 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     private Dictionary<string, PendingCellDisplay>? _numericPreviews;
     public string PreviewQtyText => PreviewNumber("qty", Borrowed?.Sale is { } row && row.Qty != Source.Qty ? EstimateVisualPolicy.Quantity(row.Qty) : QtyText);
-    private sealed record BorrowedPrice(PendingCellDisplay.Edit? Token, Func<bool> Current, EstimateRow? Sale);
+    private sealed record BorrowedPrice(PendingCellDisplay.Edit? Token, Func<bool> Current, EstimateRow? Sale, OrdinarySaleForecast? OrdinarySale);
     private BorrowedPrice? _sharedPrice;
     private BorrowedPrice? Borrowed => _sharedPrice is {} p && p.Current() ? p : null;
     public string PreviewPurchaseText => PreviewNumber("purchase_price", Borrowed is { Sale: null, Token: { } purchase } ? purchase.Text : Borrowed?.Sale is { } r && r.PurchasePrice != Source.PurchasePrice ? EstimateVisualPolicy.Money(r.PurchasePrice) : PurchaseText);
 
     // Share the already formatted source token, not another pending edit (or a writable value).
-    internal Action ShareCostPrice(PendingCellDisplay.Edit? token, Func<bool> current, EstimateRow? sale = null)
+    internal Action ShareCostPrice(PendingCellDisplay.Edit? token, Func<bool> current, EstimateRow? sale = null, OrdinarySaleForecast? ordinarySale = null)
     {
-        var display = _sharedPrice = new(token, current, sale);
+        var display = _sharedPrice = new(token, current, sale, ordinarySale);
         NotifySharedPrice(display);
         return () =>
         {
@@ -413,13 +413,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 #endif
     }
 
-    internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text, decimal? number = null)
+    internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text, decimal? number = null, OrdinarySaleForecast? ordinarySale = null)
     {
         using var timing=MeasureEstimateRowInputPhase("estimate_row_numeric_preview");
-        if (field == "price") return BeginPricePreview(text, number);
+        if (field == "price") return BeginPricePreview(text, number, ordinarySale);
         _numericPreviews ??= new();
         if (!_numericPreviews.TryGetValue(field, out var slot)) _numericPreviews[field] = slot = new();
-        var token = slot.Begin(text, number);
+        var token = slot.Begin(text, number, ordinarySale);
         try
         {
             using var notify=MeasureEstimateRowInputPhase("estimate_row_numeric_notify");
@@ -457,11 +457,11 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     }
     public string PreviewPriceStatus => IsGroup ? "" : _pricePreview?.Status ?? "";
 
-    internal Action<PendingCellOutcome> BeginPricePreview(string text, decimal? number = null)
+    internal Action<PendingCellOutcome> BeginPricePreview(string text, decimal? number = null, OrdinarySaleForecast? ordinarySale = null)
     {
         using var timing=MeasureEstimateRowInputPhase("estimate_row_price_preview");
         var preview = _pricePreview ??= new PendingCellDisplay();
-        var edit = preview.Begin(text, number);
+        var edit = preview.Begin(text, number, ordinarySale);
         try
         {
             using var notify=MeasureEstimateRowInputPhase("estimate_row_price_notify");
@@ -522,10 +522,41 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     public string DisplayAmountText => IsSub ? "" : _editAmountPending ? "…" :
         _editSectionAmount is decimal projected ? N2(projected) : IsAmountPending ? "…" :
-        N2(IsGroup || IsSystem ? Source.Amount : _ordinarySaleDisplay is {} ordinary &&
-            !IsVirtual && _sharedPrice is null && (_dirtyText & (DirtyText.Qty|DirtyText.Price))==0 &&
-            _pricePreview?.Current is null && _numericPreviews?.GetValueOrDefault("qty")?.Current is null
-                ? ordinary.Amount : OptimisticAmount());
+        IsGroup || IsSystem ? N2(Source.Amount) : OrdinarySaleAmountText() ?? N2(OptimisticAmount());
+
+    // Row presentation only. The canonical DisplayAmount, section sums and
+    // contract totals continue to use their existing unrounded calculation.
+    private string? OrdinarySaleAmountText()
+    {
+        if (_ordinarySaleDisplay is not {} ordinary || IsVirtual) return null;
+        var qty = _numericPreviews?.GetValueOrDefault("qty");
+        var price = _pricePreview;
+        var qtyEdit = qty?.Current;
+        var priceEdit = price?.Current;
+        if (qtyEdit is null && priceEdit is null)
+        {
+            if ((_dirtyText & (DirtyText.Qty|DirtyText.Price))!=0) return null;
+            if (Borrowed is {} active)
+                return active.OrdinarySale is {} borrowed && ReferenceEquals(borrowed.Source,ordinary) ? N2(borrowed.Amount) : null;
+            return N2(ordinary.Amount);
+        }
+        if (qtyEdit?.OrdinarySale is null && priceEdit?.OrdinarySale is null) return null;
+        // Never reconstruct a pending amount from rounded text, an uncertain
+        // token or a separately admitted operand without the same raw proof.
+        if (Borrowed is not null ||
+            (qtyEdit is null ? (_dirtyText & DirtyText.Qty)!=0 : qty!.ForecastOrdinarySale is null) ||
+            (priceEdit is null ? (_dirtyText & DirtyText.Price)!=0 : price!.ForecastOrdinarySale is null)) return "…";
+        var q = qty?.ForecastOrdinarySale;
+        var p = price?.ForecastOrdinarySale;
+        if (q is not null && !ReferenceEquals(q.Source,ordinary) || p is not null && !ReferenceEquals(p.Source,ordinary)) return "…";
+        if (q is null) return BitConverter.DoubleToInt64Bits(p!.NativeQty)==BitConverter.DoubleToInt64Bits(ordinary.NativeQty) ? N2(p.Amount) : "…";
+        if (p is null) return BitConverter.DoubleToInt64Bits(q.NativePrice)==BitConverter.DoubleToInt64Bits(ordinary.NativePrice) ? N2(q.Amount) : "…";
+        // A later same-root command can carry the exact predecessor's other
+        // operand. Use its already calculated pair, never multiply labels.
+        if (BitConverter.DoubleToInt64Bits(q.NativePrice)==BitConverter.DoubleToInt64Bits(p.NativePrice)) return N2(q.Amount);
+        if (BitConverter.DoubleToInt64Bits(p.NativeQty)==BitConverter.DoubleToInt64Bits(q.NativeQty)) return N2(p.Amount);
+        return "…";
+    }
 
     // Python: money(p.work_price) if p.work_price else "—" (СМР «по поз.»); subs stay empty.
     public bool HasNoWorkPrice => !IsSystem && !IsSub &&

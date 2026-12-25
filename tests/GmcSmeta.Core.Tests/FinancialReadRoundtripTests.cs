@@ -53,8 +53,10 @@ public sealed class FinancialReadRoundtripTests
         Assert.Contains("totalsMetadata: capture", owned);
         Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared ?? openingAmounts)", owned);
         Assert.Contains("new CostSummaryAmounts.Snapshot(summary, prepared.Amounts, prepared.Exact, prepared.NoCost)", owned);
-        Assert.Contains("new(nonce, summary, rules, suppliers) { Amounts = openingAmounts }", owned);
-        Assert.Contains("client.Finish(contractId, header, rules, rows, token, totalsMetadata?.Client)", summary);
+        Assert.Contains("new(nonce, summary, rules, suppliers) { Amounts = openingAmounts,", owned);
+        Assert.Contains("OrdinarySales=OrdinarySalePublication<CostSummaryRow>.OpeningPublicationFor(summary,checkpoint.Cursor)", owned);
+        Assert.Contains("OpeningCapture(clientCapture, totalsMetadata?.Client)", summary);
+        Assert.Contains("client.Finish(contractId, header, rules, rows, token, openingCapture)", summary);
         Assert.DoesNotContain("CaptureOwnedSchema32InSnapshot", owned);
         Assert.DoesNotContain("BuildTotals(conn, contractId", owned);
         Assert.Contains("stageGroupHint: metadata.StageOf is not null || metadata.FromStages", owned);
@@ -196,7 +198,7 @@ public sealed class FinancialReadRoundtripTests
         Assert.True(probe > capture && floor > probe && fast > floor);
         Assert.Contains("retainedDisplayed: displayed", text[probe..floor]);
         Assert.Contains("checkedSummary.Unchanged", text[floor..fast]);
-        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady)", text[fast..]);
+        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce, displayReady,ordinaryHint)", text[fast..]);
     }
 
     [Fact]
@@ -223,9 +225,9 @@ public sealed class FinancialReadRoundtripTests
         Assert.Contains("!checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial", completion[..offered]);
         var capture = text.Split("internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(")[1]
             .Split("internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)>")[0];
-        Assert.Contains("ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce).Data", capture);
+        Assert.Contains("ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce,ordinaryHint).Data", capture);
         Assert.Contains("ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct, nonce, displayReady)", capture);
-        Assert.Contains("return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady)", capture);
+        Assert.Contains("return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce, displayReady,ordinaryHint)", capture);
     }
 
     [Fact]

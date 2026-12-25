@@ -1343,3 +1343,7 @@
 - 04.5.2 Explicit reviewed parent with zero Excel components and independent qty only. - [A1631](S1_ACCEPT_A1000.md#s01-accept-a1631)
 - 11.3.3/11.3.4 Selected Summary invoice fact readback root packet reuse. - [A1632](S1_ACCEPT_A1000.md#s01-accept-a1632)
 - 13.4.4.2 Existing valid direct leaf stage exact retained graph - live acceptance. - [A1633](S1_ACCEPT_A1000.md#s01-accept-a1633)
+
+- 13.1.5.1 Explicit false exact raw row cents normal, all three views; absent remains open. - [A1634](S1_ACCEPT_A1000.md#s01-accept-a1634)
+- 01.3/01.6/01.7 Ordinary Summary SMR 7/7; strict first Enter and company pending. - [A1635](S1_ACCEPT_A1000.md#s01-accept-a1635)
+- 07.3 Existing GUID History details actual read-only, new draft remaining. - [A1636](S1_ACCEPT_A1000.md#s01-accept-a1636)

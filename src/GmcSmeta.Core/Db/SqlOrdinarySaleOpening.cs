@@ -13,18 +13,37 @@ internal sealed class SqlOrdinarySaleOpening
     private readonly SqlTransaction transaction;
     private readonly SqlWriteFeedCursor cursor;
     private readonly int contract;
+    private readonly string nonce;
+    private readonly bool diagnostic;
     private Header? header;
     private sealed record Header(long ObjectId,string Form,TagRules.RoundRowsDecision Rule);
-    private SqlOrdinarySaleOpening(SqlTransaction tx,int contract,SqlWriteFeedCursor cursor) =>
-        (transaction,this.contract,this.cursor)=(tx,contract,cursor);
+    private SqlOrdinarySaleOpening(SqlTransaction tx,int contract,SqlWriteFeedCursor cursor,string nonce,bool diagnostic) =>
+        (transaction,this.contract,this.cursor,this.nonce,this.diagnostic)=(tx,contract,cursor,nonce,diagnostic);
 
-    internal static SqlOrdinarySaleOpening? Begin(SqlTransaction? tx,int contract,string nonce,SqlWriteFeedCursor cursor) =>
-        // Until all three active consumers and pending/ACK/Undo share this
-        // frame, collect it only in an explicitly named existing diagnostic case.
-        Environment.GetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID")=="ordinary_sale_opening" &&
-        tx?.Connection is not null && tx.IsolationLevel==IsolationLevel.Snapshot && contract>0 &&
-        !cursor.IsPartial && cursor.ProtocolEpoch!=Guid.Empty && SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)
-            ? new(tx,contract,cursor) : null;
+    // Negative-only shell hint: skip the extra packed header for owners which
+    // cannot use the ordinary policy. Every positive still needs the exact
+    // native header in THIS Snapshot; never use cached tag or financial terms.
+    internal static bool MayProbe(DocRow? document,int contract,bool moneyFromStages=false) =>
+        !moneyFromStages && document is {Kind:"kp",Locked:false,IsKpArchived:false,IsStage:false,StageRest:false,
+            CompanyId:null,BaseContractId:null,ObjectId:>0} && document.Id==contract && contract>0 &&
+        (document.LegalIdentity is null || document.LegalIdentity is {AgreementId:null,CompanyId:null,AnnexNumber:""});
+
+    internal static SqlOrdinarySaleOpening? Begin(SqlTransaction? tx,int contract,string nonce,SqlWriteFeedCursor cursor,
+        bool ordinaryHint=false)
+    {
+        var diagnostic=Environment.GetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID")=="ordinary_sale_opening";
+        return (ordinaryHint || diagnostic) &&
+            tx?.Connection is not null && tx.IsolationLevel==IsolationLevel.Snapshot && contract>0 &&
+            !cursor.IsPartial && cursor.ProtocolEpoch!=Guid.Empty && SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)
+                ? new(tx,contract,cursor,nonce,diagnostic) : null;
+    }
+
+    // Normal display is enabled only for the jointly accepted explicit rule.
+    // The wider absent-rule branch remains an explicit diagnostic until its
+    // own three-view native acceptance; no legacy contract rule is changed.
+    internal static bool RuleAllowed(string form,TagRules.RoundRowsDecision rule,bool diagnostic) =>
+        !rule.Effective && (form=="kp" && rule.Rule==TagRules.RoundRowsRule.Disabled ||
+            diagnostic && form is ("" or "kp") && rule.Rule is (TagRules.RoundRowsRule.Disabled or TagRules.RoundRowsRule.Absent));
 
     // Existing ordinary graph authority was late because it necessarily read
     // all graph results. This opening admits only a completely flat literal
@@ -101,8 +120,7 @@ internal sealed class SqlOrdinarySaleOpening
 
     private bool Ready(SqlTransaction tx,int owner,string form,TagRules.RoundRowsDecision? rule) =>
         ReferenceEquals(transaction,tx) && tx.Connection is not null && owner==contract &&
-        header is {} h && h.Form==form && rule==h.Rule && !h.Rule.Effective &&
-        h.Rule.Rule is TagRules.RoundRowsRule.Disabled or TagRules.RoundRowsRule.Absent;
+        header is {} h && h.Form==form && rule==h.Rule && RuleAllowed(h.Form,h.Rule,diagnostic);
 
     internal void Bind(SqlTransaction tx,EstimateDocument data,DocRow? metadata,CancellationToken token)
     { if(metadata is not {Kind:"kp",Locked:false,IsKpArchived:false,IsStage:false,StageRest:false,CompanyId:null,BaseContractId:null} ||
@@ -123,15 +141,17 @@ internal sealed class SqlOrdinarySaleOpening
     private void BindRows<T>(object image,IReadOnlyList<T> rows,
         Func<T,(long System,long Id,decimal Qty,decimal Price,Totals.NativeClientValues? Raw)> read,CancellationToken token) where T:class
     {
-        if(PrepareRows(contract,cursor,header!.Rule,image,rows,read,token) is {} publication)
+        var owner=new OrdinarySaleOpeningOwner(contract,header!.ObjectId,header.Form,nonce,header.Rule);
+        if(PrepareRows(contract,cursor,header.Rule,image,rows,read,token,owner) is {} publication)
             OrdinarySalePublication<T>.RetainOpening(publication);
     }
 
     internal static OrdinarySalePublication<T>? PrepareRows<T>(int contract,SqlWriteFeedCursor cursor,
         TagRules.RoundRowsDecision rule,object image,IReadOnlyList<T> rows,
-        Func<T,(long System,long Id,decimal Qty,decimal Price,Totals.NativeClientValues? Raw)> read,CancellationToken token) where T:class
+        Func<T,(long System,long Id,decimal Qty,decimal Price,Totals.NativeClientValues? Raw)> read,CancellationToken token,
+        OrdinarySaleOpeningOwner? owner=null) where T:class
     {
-        if(contract<=0 || cursor.IsPartial || cursor.ProtocolEpoch==Guid.Empty || rule.Effective ||
+        if(owner is not null && (!owner.Valid || owner.ContractId!=contract || owner.Rule!=rule) || contract<=0 || cursor.IsPartial || cursor.ProtocolEpoch==Guid.Empty || rule.Effective ||
             rule.Rule is not (TagRules.RoundRowsRule.Disabled or TagRules.RoundRowsRule.Absent) ||
             rows.Count is 0 or > EstimateDragPlan.MaxPositions)return null;
         IEnumerable<(T,OrdinarySaleEvidence)> Exact()
@@ -146,6 +166,6 @@ internal sealed class SqlOrdinarySaleOpening
                 yield return (row,proof);
             }
         }
-        return new(image,cursor,Exact());
+        return new(image,cursor,Exact(),owner);
     }
 }
