@@ -1,4 +1,6 @@
 
+25.12.2026 · S-01 [A1453–A1460](S1_ACCEPT_A1000.md#s01-accept-a1453): 13.6.3,14.9.1 целиком; 01/02/07/08/10/12 partial. 96→94 open steps, 17 parent tasks. +1102/−374 src, +721/−40 tests; App.Checks 0 errors, 715/719 addressed Core (4 reproduced baseline source). WPF/SQL not run.
+
 25.12.2026 · S-01 [A1447–A1452](S1_ACCEPT_A1000.md#s01-accept-a1447): 03.6,12.7.1/2,14.5.1,16.4.5.1 целиком; 01/13 partial. 101→96 open steps, 17 parent tasks. +881/−140 src, +527/−43 tests; App.Checks 0 errors, 740/749 addressed Core (9 reproduced baseline source). AGR-08.06 P1 card-wide search documented separately. WPF/SQL not run.
 25.12.2026 · S-01 [A1441–A1446](S1_ACCEPT_A1000.md#s01-accept-a1441): 12.3.1,13.6.2,14.7.2 целиком; 01/04/16 partial. 104→101 open steps, 17 parent tasks. +974/−249 src, +437/−44 tests; App.Checks 0 errors, 433/438 addressed Core (5 verified baseline). Live separately.
 

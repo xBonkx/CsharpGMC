@@ -82,9 +82,7 @@ public sealed class SqlWriteReceipt
         {
             var middle = low + (high - low) / 2;
             var candidate = intent.Changes[middle].Target;
-            var order = ((int)candidate.Entity).CompareTo((int)target.Entity);
-            if (order == 0) order = candidate.Id.CompareTo(target.Id);
-            if (order == 0) order = StringComparer.Ordinal.Compare(candidate.Field, target.Field);
+            var order = SqlWriteTarget.CompareCanonical(candidate,target);
             if (order == 0) return middle;
             if (order < 0) low = middle + 1;
             else high = middle - 1;

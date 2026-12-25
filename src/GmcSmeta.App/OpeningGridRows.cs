@@ -99,17 +99,26 @@ internal static class OpeningGridRows
         // Already prepared cold adaptive tables (e.g. accepted price preview)
         // retain the same measured first viewport as the staged producers.
         else if (adaptive && !(grid.RowHeight > 0) && grid.IsVisible && !TryTrimToViewport(grid, visible, Owns)) return false;
-        while (visible.Count < rows.Count && Owns())
+        return await AppendPortions(rows.Count, () => visible.Count, Owns,
+            () => stillOwned is null ? Owns() : stillOwned() && ReferenceEquals(grid.ItemsSource, visible),
+            () => visible.Add(rows[visible.Count]));
+    }
+
+    // Shared continuation for a real list or the actual nested tree. The
+    // producer owns its collection and decides how each next ordinal mounts.
+    internal static async Task<bool> AppendPortions(int total, Func<int> count,
+        Func<bool> current, Func<bool> stillOwned, Action append)
+    {
+        while (count() < total && current())
         {
             await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
-            if (!Owns()) return false;
-            var end = Math.Min(visible.Count + 64, rows.Count);
-            // Each Add can reenter the view. Recheck the visit/source per item, not layout or
-            // the entire folding map. Other callers retain their complete original guard.
-            while (visible.Count < end && (stillOwned is null ? Owns() :
-                stillOwned() && ReferenceEquals(grid.ItemsSource, visible))) visible.Add(rows[visible.Count]);
-            if (visible.Count != end) return false;
+            if (!current()) return false;
+            var end = Math.Min(count() + 64, total);
+            // Each Add can reenter the view. Check this exact source/visit
+            // before each row, and reject an interrupted batch.
+            while (count() < end && stillOwned()) append();
+            if (count() != end) return false;
         }
-        return Owns();
+        return current();
     }
 }

@@ -156,6 +156,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             batch.Skip(1).Any(r=>r.ParentOrdinal is null && r.Row is FirstFormulaCopy {Origin:not null});
         SourceFamily? donor=null;
         int local=0;
+        SourceFamily? linked=null; int linkedOrdinal=0;
         foreach (var (row,id,parentOrdinal) in Copies)
         {
             var suffix=batch is null ? "" : "_" + (ordinal++).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -180,6 +181,14 @@ internal sealed partial class SqlRootPositionInsertCommand
                 yield return Value("clipboard_partial_system",part.System);
                 yield return Value("clipboard_partial_parent",part.PartialParent);
                 yield return Value("clipboard_partial_child",part.Ids[0]);
+            }
+            if(parentOrdinal is null) { linked=(row as FirstFormulaCopy)?.Origin; linkedOrdinal=0; }
+            if(linked is {LinkedFull:long full,LinkedSources:{ } sourceIds})
+            {
+                yield return Value("clipboard_linked_stage",linked.Contract);
+                yield return Value("clipboard_linked_full",full);
+                yield return Value("clipboard_linked_position",linked.Ids[linkedOrdinal]);
+                yield return Value("clipboard_linked_source",sourceIds[linkedOrdinal++]);
             }
             yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
             yield return Value("clipboard_name",row.Name);

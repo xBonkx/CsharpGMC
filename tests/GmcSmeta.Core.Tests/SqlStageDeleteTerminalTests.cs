@@ -8,7 +8,7 @@ public sealed class SqlStageDeleteTerminalTests
 {
     [Theory]
     [InlineData("SqlStageDeleteCommand.cs", "SqlServerStages.DeleteStageCore", "afterRefresh: record", "ReadDeletionProof(conn, tx, default, expectedTrashId: trash)", "stageDeletion.ApplyAndRecord")]
-    [InlineData("SqlStageRestoreCommand.cs", "SqlServerTrash.RestoreCore", "recordStage: record", "restored.Id != ReadRestoredId(conn, tx)", "restoration.ApplyAndRecord")]
+    [InlineData("SqlStageRestoreCommand.cs", "SqlServerTrash.RestoreCore", "recordStage: record", "restored.Id != ReadRestoredId(conn, tx, emitted: recorded.GeneratedIdentity)", "restoration.ApplyAndRecord")]
     [InlineData("SqlStageCreationCommand.cs", "SqlServerStages.ApplyCreateRest", "afterFinalWrite:", "SqlServerStages.VerifyCreatedStage", "stageRest.ApplyAndRecord")]
     public void LifecycleRecordsAtLastBusinessWriteBeforeNativeReadback(
         string file, string mutation, string hook, string proof, string dispatch)
@@ -36,9 +36,40 @@ public sealed class SqlStageDeleteTerminalTests
         var complete = restore.IndexOf("void CompleteRestore()", verify, StringComparison.Ordinal);
         var trash = restore.IndexOf("DELETE dbo.trash WHERE id=@id", complete, StringComparison.Ordinal);
         var audit = restore.IndexOf("auditId = Log(", trash, StringComparison.Ordinal);
-        var record = restore.IndexOf("recordStage?.Invoke();", audit, StringComparison.Ordinal);
+        var record = restore.IndexOf("recordStage?.Invoke(restoredId, RestoredObjectId(), auditId);", audit, StringComparison.Ordinal);
         Assert.True(refresh >= 0 && verify > refresh && complete > verify && trash > complete && audit > trash && record > audit);
         Assert.Contains("if (recordStandalone is not null)\n            recordStandalone(", restore[refresh..verify]);
+    }
+
+    [Fact]
+    public void LinkedStageRestoreBindsGeneratedRootAndAuditToItsOwnReceiptAndCurrentParent()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var op=Guid.NewGuid();
+        var snapshot=new SqlStageRestoreCommand.Snapshot(17,31,20,15,1,"Этап","sum",0,0,new string('D',64),null);
+        var group=new SqlStageCreationCommand.Original(epoch,20,15,null,"КП","header",[],false,null);
+        var stage=new SqlStageRestoreCommand.Original(snapshot,group,
+            new(SqlWriteValue.From("sum"),SqlWriteValue.From(0d),SqlWriteValue.From(0d),[],false),[],
+            "distribution",0,0,[],[],"Этап");
+        var nonce=Guid.NewGuid().ToString("N");
+        var command=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,stage,op,session);
+        var expected=new SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity(40,15,41);
+        var payload=expected.Encode(command.Intent,nonce);
+        Assert.Equal(expected,command.RequireRestoredIdentity(payload,payload));
+        Assert.Throws<InvalidDataException>(()=>command.RequireRestoredIdentity(
+            (expected with{ObjectId=9}).Encode(command.Intent,nonce)));
+        Assert.Throws<InvalidDataException>(()=>command.RequireRestoredIdentity(
+            (expected with{RootId=31}).Encode(command.Intent,nonce)));
+        Assert.Throws<InvalidDataException>(()=>command.RequireRestoredIdentity(payload,
+            (expected with{AuditId=42}).Encode(command.Intent,nonce)));
+        var foreign=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,stage,Guid.NewGuid(),session);
+        Assert.Throws<InvalidDataException>(()=>foreign.RequireRestoredIdentity(payload));
+        var adapter=File.ReadAllText(Path.Combine(Path.GetDirectoryName(Source())!,"SqlStageRestoreCommand.cs"));
+        Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn,tx,Intent,RestoreIdentity.PayloadBytes,token)",adapter);
+        Assert.Contains("l.id=@audit AND c.id=@restored",adapter);
+        Assert.Contains("DATALENGTH(l.details)=DATALENGTH(@details)",adapter);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)",adapter);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@old)",adapter);
+        Assert.DoesNotContain("RIGHT(l.details",adapter);
     }
 
     [Fact]

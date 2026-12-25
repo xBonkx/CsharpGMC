@@ -95,6 +95,25 @@ public static partial class SqlServerDatabase
             throw new SqlWriteDependencyException("Служебный раздел м² занят или изменился.");
     }
 
+    // Only the already verified live sibling summaries of THIS preimage
+    // receive the renewed journal pointer; all physical fields stay native.
+    internal static void RefreshOwnAreaLocators(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long> ids,
+        IReadOnlyList<int> groups,SqlAreaBySystemCommand.Original original,string marker)
+    {
+        if(groups.Count==0)return;
+        // Group scope, exact preimage and generated IDs are already checked by
+        // the adapter. Reuse its native metadata serializer (never name search).
+        using var update=new SqlCommand("""
+            UPDATE p SET extra_json=w.metadata
+            FROM dbo.positions p
+            JOIN OPENJSON(@rows) WITH(id bigint,metadata nvarchar(max)) w ON w.id=p.id
+            WHERE p.parent_id IS NULL;
+            """,conn,tx);
+        update.Parameters.Add("@rows",SqlDbType.NVarChar,-1).Value=System.Text.Json.JsonSerializer.Serialize(
+            groups.Select(group=>new {id=ids[group],metadata=AreaSummaryMetadata(original.Groups[group].Key,marker)}));
+        if(SqlDmlCount.Execute(update)!=groups.Count) throw new DBConcurrencyException("Не подтверждён состав служебных строк м².");
+    }
+
     // Recreating a selected group can append it after its untouched siblings.
     // Restore the exact free slot of the deleted summary to keep their order.
     internal static void RestoreOwnAreaSummaryOrder(SqlConnection conn, SqlTransaction tx, long id, long system, int order)

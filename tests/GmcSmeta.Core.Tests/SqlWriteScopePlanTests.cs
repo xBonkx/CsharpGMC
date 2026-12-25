@@ -49,8 +49,11 @@ public sealed class SqlWriteScopePlanTests
         var protocol = new SqlWriteScopeRequest(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared);
         var mixed = (from entity in Enum.GetValues<SqlWriteEntity>()
                      from role in Enum.GetValues<SqlWriteScopeRole>()
-                     select new SqlWriteScopeRequest(new(entity, 17, role,
-                         role == SqlWriteScopeRole.Field ? "note" : null), SqlWriteLockMode.Shared))
+                     select new SqlWriteScopeRequest(SqlWriteTarget.UsesGuid(entity)
+                         ? new SqlWriteScopeKey(entity, Guid.Parse("01020304-0506-0708-090a-0b0c0d0e0f10"), role,
+                             role == SqlWriteScopeRole.Field ? "note" : null)
+                         : new SqlWriteScopeKey(entity, 17, role,
+                             role == SqlWriteScopeRole.Field ? "note" : null), SqlWriteLockMode.Shared))
             .Append(operation).Append(protocol).ToArray();
         var canonical = new SqlWriteScopePlan(mixed);
         Assert.Equal(operation, canonical.Requests[0]);

@@ -862,7 +862,10 @@ public partial class EstimateView
                         fullRoot.FinancialRoots?.Operands is {} nativeRoots && persistedFinancialText is {} persistedText)
                         identityBurstProof=SqlFinancialGraphCommand.ReadFinancialRootIdentitySeries(conn,tx,firstRoot,identitySeries,
                             identitySource,currentIdentity,fullRoot.Original,fullRead.Writes,nativeRoots,persistedText,
-                            literalSession,fullFloor,fullWindow,cursor,ct);
+                            literalSession,fullFloor,fullWindow,cursor,ct,fullRead.FinancialNoteOriginals,
+                            fullRead.FinancialNoteOriginals?.Where(n=>cells is not null && (n.Value.Field=="note"?cells.Notes.ContainsKey(n.Key):
+                                cells.AdditionalText.ContainsKey((n.Key,"cost_note")))).ToDictionary(n=>n.Key,n=>n.Value.Field=="note"?
+                                    cells!.Notes[n.Key]:cells!.AdditionalText[(n.Key,"cost_note")]));
                     else if(fullRead.FinancialNoteSeries is {} noteSeries && fullRead.FinancialNoteOriginals is {} originalNotes &&
                         displayedFinancial is {} held && held.Original.Identity==firstRoot.Identity && held.Original.FixtureNonce==firstRoot.FixtureNonce &&
                         SqlLinkedFinancialGraph.Same(held.Original.Graph,firstRoot.Graph) && cells is not null &&
@@ -1855,7 +1858,7 @@ public partial class EstimateView
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}
                     ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId || loaded.MaterialNoteBurstProof?.Contains(cell.Receipt.OperationId)==true ||
-                        ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText)
+                        loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId)==true || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText)
                     : cell.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} ? loaded.InvoiceTailReadback==cell.Receipt.OperationId
                     : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
@@ -1864,7 +1867,8 @@ public partial class EstimateView
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
                             ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
-                            : ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
+                            : cell.Adapter is SqlSchema32NoteCommand && loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId)==true ||
+                              ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
                               loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;

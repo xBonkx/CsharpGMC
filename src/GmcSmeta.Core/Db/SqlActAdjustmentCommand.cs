@@ -31,6 +31,10 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
     private readonly ContractBudget? inverseBudget;
     private (Original Basis,ContractBudget Budget)? discountPostimage;
+    // This is the transaction's prior-and-terminal checked peer witness,
+    // not the optimistic editor snapshot or evidence of COMMIT on its own.
+    private sealed record FinancialPostimage(string? Storage,SqlActChargeCommand.LinkedInitialNativeGraph? Peers);
+    private FinancialPostimage? financialPostimage;
     internal bool IsDiscount => discount is not null || IsDiscountInverse;
     internal bool IsDiscountInverse => inverseBudget.HasValue;
 
@@ -366,6 +370,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
+        financialPostimage=null;
         var h=original.Identity; var act=original.ActId;
         var current=IsDiscountInverse ? ReadDiscountInverseBasis(conn,tx,out var initialBudget) :
             Read(conn,tx,h.ContractId,act,out initialBudget);
@@ -420,6 +425,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         RequirePersistedHeader(original.ProtectedHeaderDigest,
             ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget,bySystemOnly:original.BySystemOnly));
         RequirePersistedBudget(initialBudget,persistedBudget);
+        if(record) financialPostimage=new(financialStorage,financialPeers);
         if(record && IsDiscount && receipt.Changes.Any(change=>!change.Before.Equals(change.After)))
         {
             // Terminal proofs above already validated these immutable
@@ -438,18 +444,59 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         Original fresh,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges,SqlActQuantityCommand.Original? freshGraph=null)
     {
         var h=original.Identity;
-        var expected=ExpectedIdentity(h,desired);
-        if(!PlainIdentity(h) || !PlainIdentity(expected) || original.ActId!=act || h.ContractId!=contract ||
-            fresh.ActId!=act || !fresh.Identity.SameNative(expected) || !MatchesNative(desired,fresh.Values) ||
-            fresh.GrossAdjustmentCents!=original.GrossAdjustmentCents || fresh.LineCount!=original.LineCount ||
-            fresh.NativeLinesDigest!=original.NativeLinesDigest || fresh.ProtectedHeaderDigest!=original.ProtectedHeaderDigest ||
-            fresh.ProtectedTagId!=original.ProtectedTagId ||
-            !MatchesPublishedBasis(contract,act,fresh,freshCharges,freshGraph) ||
+        // A stored peer witness cannot disappear into the plain scalar route.
+        return financialPostimage is not {Storage:not null} &&
+            PlainIdentity(h) && PlainIdentity(ExpectedIdentity(h,desired)) &&
+            MatchesCurrentAdjustment(contract,act,receipt,fresh) &&
+            MatchesPublishedBasis(contract,act,fresh,freshCharges,freshGraph);
+    }
+
+    private bool MatchesCurrentAdjustment(long contract,long act,SqlWriteReceipt receipt,Original fresh)
+    {
+        var h=original.Identity;
+        return original.ActId==act && h.ContractId==contract && fresh.ActId==act &&
+            fresh.Identity.SameNative(ExpectedIdentity(h,desired)) && MatchesNative(desired,fresh.Values) &&
+            fresh.GrossAdjustmentCents==original.GrossAdjustmentCents && fresh.LineCount==original.LineCount &&
+            fresh.NativeLinesDigest==original.NativeLinesDigest && fresh.ProtectedHeaderDigest==original.ProtectedHeaderDigest &&
+            fresh.ProtectedTagId==original.ProtectedTagId &&
+            receipt.OperationId==Intent.OperationId && receipt.ClientSessionId==Intent.ClientSessionId &&
+            receipt.RequestFingerprint==Intent.RequestFingerprint && receipt.Changes.Count==Intent.Changes.Count;
+    }
+
+    // Exact linked/special adjustment readback reuses the already observed
+    // all-charge Snapshot. The prior graph was fenced before DML and proved
+    // after the journal by this same adapter. A recovered receipt without
+    // that retained witness still uses the established SQL fallback.
+    internal bool? MatchLinkedAdjustmentReadback(long contract,long act,SqlWriteScopePlan plan,SqlWriteReceipt receipt,
+        Original fresh,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges)
+    {
+        var h=original.Identity;
+        if(financialPostimage is not { } prior || original.ActId!=act || h.ContractId!=contract ||
+            fresh.ActId!=act || fresh.Identity.ContractId!=contract || fresh.Identity.Epoch!=h.Epoch ||
+            fresh.Identity.ObjectId!=h.ObjectId || fresh.Identity.AgreementId!=h.AgreementId ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
-            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=Intent.Changes.Count) return false;
-        // The receipt constructor already requires all exact intent targets
-        // and native before/after values. No second per-field receipt mapping.
-        return true;
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=Intent.Changes.Count ||
+            freshCharges?.Where(c=>c.Field==SqlActChargeField.Pnr).Take(2).ToArray() is not [var owner] ||
+            owner is not {AllowExtras:true,FullRestOnly:false,ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} ||
+            owner.ActId!=act || !owner.Identity.SameNative(fresh.Identity) || !owner.Value.MatchesNative(fresh.Values.Pnr) ||
+            !plan.TryGetMode(new(SqlWriteEntity.Object,h.ObjectId,SqlWriteScopeRole.State),out _) ||
+            !plan.TryGetMode(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.State),out _) ||
+            !plan.TryGetMode(new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.State),out var contractMode) ||
+            contractMode!=SqlWriteLockMode.Exclusive ||
+            !plan.TryGetMode(new(SqlWriteEntity.Act,act,SqlWriteScopeRole.State),out var actMode) ||
+            actMode!=SqlWriteLockMode.Exclusive ||
+            h.BaseContractId is long parent && !plan.TryGetMode(new(SqlWriteEntity.Contract,parent,SqlWriteScopeRole.State),out _) ||
+            h.SpecialForm is { } tag && (!plan.TryGetMode(new(SqlWriteEntity.Tag,tag.Id,SqlWriteScopeRole.Identity),out _) ||
+                !plan.TryGetMode(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.Aggregate),out var aggregate) ||
+                aggregate!=SqlWriteLockMode.Exclusive)) return null;
+
+        var absent=owner is {ChargeFinancialStorageAbsent:true,SpecialFinancialCharge:false,DisplayedOpeningGraph:null};
+        var peers=owner.SpecialFinancialCharge ? owner.DisplayedOpeningGraph?.ForFinancialPeerReadback() : null;
+        if(!absent && peers is null) return null;
+        // Exact current storage/peer mismatch is not missing evidence and
+        // must not be hidden by repeating only the mutable local fields.
+        if(prior.Storage!=peers?.FinancialStorage || prior.Peers!=peers) return false;
+        return MatchesCurrentAdjustment(contract,act,receipt,fresh);
     }
 
     private static bool MatchesPublishedBasis(long contract,long act,Original fresh,

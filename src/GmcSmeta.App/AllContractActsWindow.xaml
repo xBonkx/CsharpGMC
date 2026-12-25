@@ -163,9 +163,6 @@
                       PreviewDragOver="TreeDragOver" DragLeave="TreeDragLeave" PreviewDrop="TreeDrop"
                       PreviewMouseRightButtonUp="TreeContextMenu"/>
             </AdornerDecorator>
-            <ItemsControl x:Name="OpeningTreeRows" Visibility="Collapsed" IsHitTestVisible="False"
-                          Focusable="False" KeyboardNavigation.TabNavigation="None" ClipToBounds="True"
-                          Background="White" Margin="16,0,0,0"/>
             </Grid>
         </Border>
     </Grid>

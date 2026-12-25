@@ -38,13 +38,17 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,saleFirst:true,thirdInput:true,thirdPrepared:true);
         Scenario("kp",true,true,sameRoot:true,thirdInput:true,thirdFault:1);
         Scenario("kp",true,true,saleFirst:true,thirdInput:true,thirdFault:2);
+        Scenario("kp",false,true,sameRoot:true,thirdInput:true,thirdQty:true,fourthInput:true);
+        Scenario("kp",false,true,saleFirst:true,thirdInput:true,thirdQty:true,fourthInput:true,thirdPrepared:true);
+        Scenario("kp",true,true,sameRoot:true,thirdInput:true,thirdQty:true,thirdFault:1);
+        Scenario("kp",true,true,saleFirst:true,thirdInput:true,thirdQty:true,thirdFault:2);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -236,19 +240,34 @@ internal static class SummaryEnterChecks
                 h.Set("_summaryFeedObserved",null);
                 Check(Begin(rows[1],"m_uprice") is null,"foreign feed acquired tail");
                 h.Set("_summaryFeedObserved",h.Cursor);
-                Edit(1,"m_uprice","15");
+                Edit(1,thirdQty?"qty":"m_uprice",thirdQty?"3":"15");
                 Check(h.Submitted.Length==1 && rows[0].ShownMoney.Value.MSellText==Money.Format(36) &&
                     rows[1].ShownMoney.Value.MSellText==Money.Format(30),"independent third native sale waited for preceding receipt");
                 ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+26) &&
                     panel.SummaryTileSellValue.Text==Money.Format(start+26) &&
                     panel.SummaryTileSellDetail.Text.Contains(Money.Format(start+26)),"same-root pair plus independent tail uses cumulative contract");
+                if(fourthInput)
+                {
+                    Check(Begin(rows[1],"qty") is null,"tail repeat cannot borrow its old native original");
+                    Edit(2,"m_uprice","13");
+                    ScopedEnterHarness.Wait(()=>rows[2].ShownMoney.Value.MSellText==Money.Format(26) &&
+                        group.ShownMoney.Value.MSellText==Money.Format(start+32) && panel.SummaryTileSellValue.Text==Money.Format(start+32),
+                        "fourth independent sale and third quantity retain canonical total while first SQL is held");
+                    Check(h.Submitted.Length==1,"fourth writer dispatched before own preceding ACKs");
+                }
                 if(thirdFault==1) {h.FinishCrossTab(1,true,false);return true;}
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered opposing receipt");
                 if(thirdFault==2) {h.FinishCrossTab(2,true,true);return true;}
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"disjoint third sale after both actual ACKs");
-                Check(h.Submitted[2].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field=="price" &&
-                    d.Expected.Value is 10d && d.Desired.Value is 15d),"tail used the pair's native original");
-                h.FinishCrossTab(3,false,false);
+                Check(h.Submitted[2].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field==(thirdQty?"qty":"price") &&
+                    Equals(d.Expected.Value,thirdQty?2d:10d) && Equals(d.Desired.Value,thirdQty?3d:15d)),"tail used the pair's native original");
+                if(fourthInput)
+                {
+                    h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==4,"fourth actual SQL writer after third receipt");
+                    Check(h.Submitted[3].Intent.Changes.Any(d=>d.Target.Id==rows[2].PositionId && d.Target.Field=="price" &&
+                        d.Expected.Value is 10d && d.Desired.Value is 13d),"fourth writer's original");
+                }
+                h.FinishCrossTab(fourthInput?4:3,false,false);
                 h.CheckOpposingPairTailReadback();
                 return true;
             }

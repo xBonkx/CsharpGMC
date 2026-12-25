@@ -23,70 +23,123 @@ internal sealed partial class SqlAreaBySystemCommand
 
     // Only a locator: possessing/copying this text does not grant ownership. The
     // resolved journal request must reproduce its fingerprint with the CURRENT native SID.
-    internal sealed record AreaLocator(Guid Operation, Guid Session, string Hash, int Bytes)
+    internal sealed record AreaLocator(Guid Operation, Guid Session, string Hash, int Bytes,
+        string? BeforeHash=null,int? Group=null,long? Section=null,Guid? Prior=null)
     {
         internal static AreaLocator From(SqlWriteIntent intent, int bytes) =>
             new(intent.OperationId,intent.ClientSessionId,intent.RequestFingerprint,bytes);
-        public override string ToString() => FormattableString.Invariant($"{Operation:N}/{Session:N}/{Hash}/{Bytes}");
+        public override string ToString()
+        {
+            var basic=FormattableString.Invariant($"{Operation:N}/{Session:N}/{Hash}/{Bytes}");
+            // Four-part markers from the first V2 collapse remain valid.
+            return BeforeHash is null ? basic :
+                basic+FormattableString.Invariant($"/{BeforeHash}/{Group??-1}/{Section??0}/{Prior??Guid.Empty:N}");
+        }
 
         internal static AreaLocator? Find(Inspection current)
         {
             if (current.Image.Snapshot.Rows("contract").Single()["m2_mode"] is not ("sys" or "all" or "sys_rect" or "all_rect")) return null;
+            AreaLocator? found=null;
             foreach (var row in current.Image.Snapshot.Rows("positions"))
             {
-                if (row["parent_id"] is not null || row["extra_json"] is not string { Length: > 0 and < 2048 } raw ||
-                    !raw.Contains("\"m2_source\"",StringComparison.Ordinal) || !Area.IsSummary(raw)) continue;
+                if (row["parent_id"] is not null || row["extra_json"] is not string { Length: >0 and <2048 } raw ||
+                    !Area.IsSummary(raw))continue;
                 using var json=JsonDocument.Parse(raw);
-                if (!json.RootElement.TryGetProperty("m2_source",out var field) || field.ValueKind!=JsonValueKind.String) continue;
+                if (!json.RootElement.TryGetProperty("m2_source",out var field) || field.ValueKind!=JsonValueKind.String)
+                    return null; // No mixing unrelated/legacy group origins.
                 var text=field.GetString()!;
-                var parts=text.Split('/');
-                if (parts.Length!=4 || !Guid.TryParseExact(parts[0],"N",out var operation) || operation==Guid.Empty ||
-                    !Guid.TryParseExact(parts[1],"N",out var session) || session==Guid.Empty ||
-                    parts[2].Length!=64 || parts[2].Any(c=>!char.IsAsciiHexDigitUpper(c)) ||
-                    !int.TryParse(parts[3],NumberStyles.None,CultureInfo.InvariantCulture,out var size) ||
-                    size is <=0 or > SqlWriteBinaryCodec.MaxPayloadBytes) return null;
-                var result=new AreaLocator(operation,session,parts[2],size);
-                return text==result.ToString()?result:null;
+                var key=Parse(text);
+                if(key is null || found is not null && key!=found)return null;
+                found=key;
             }
-            return null;
+            return found;
+        }
+
+        private static bool HashText(string s)=>s.Length==64 && s.All(char.IsAsciiHexDigitUpper);
+
+        internal static AreaLocator? Parse(string text)
+        {
+            var parts=text.Split('/');
+            if (parts.Length is not (4 or 8) ||
+                !Guid.TryParseExact(parts[0],"N",out var operation) || operation==Guid.Empty ||
+                !Guid.TryParseExact(parts[1],"N",out var session) || session==Guid.Empty || !HashText(parts[2]) ||
+                !int.TryParse(parts[3],NumberStyles.None,CultureInfo.InvariantCulture,out var size) ||
+                size is <=0 or >SqlWriteBinaryCodec.MaxPayloadBytes)return null;
+            var result=new AreaLocator(operation,session,parts[2],size);
+            if(parts.Length==8)
+            {
+                if(!HashText(parts[4]) || !int.TryParse(parts[5],NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out var group) ||
+                    group< -1 || group>=AreaCollapsePlan.MaxPositions ||
+                    !long.TryParse(parts[6],NumberStyles.None,CultureInfo.InvariantCulture,out var section) ||
+                    section<0 || !Guid.TryParseExact(parts[7],"N",out var prior))return null;
+                result=result with{BeforeHash=parts[4],Group=group<0?null:group,Section=section==0?null:section,
+                    Prior=prior==Guid.Empty?null:prior};
+            }
+            return text==result.ToString()?result:null;
         }
     }
 
     internal sealed class ReopenedSource
     {
-        private readonly SqlAreaBySystemCommand source;
+        private readonly string nonce;
+        private readonly Original original;
+        private readonly ProtectedOriginal protectedOriginal;
+        private readonly SqlWriteGeneratedIds.RequestIdentity source;
         private readonly long[] logicalIds;
         private readonly int[] expanded;
         private readonly Guid visitSession;
-        internal ReopenedSource(SqlAreaBySystemCommand source,long[] ids,int[] expanded,Guid visitSession) =>
-            (this.source,logicalIds,this.expanded,this.visitSession)=(source,ids,expanded,visitSession);
+        private ReopenedSource(string nonce,Original original,ProtectedOriginal proof,SqlWriteGeneratedIds.RequestIdentity source,
+            long[] ids,int[] expanded,Guid visitSession) =>
+            (this.nonce,this.original,protectedOriginal,this.source,logicalIds,this.expanded,this.visitSession)=
+            (nonce,original,proof,source,ids,expanded,visitSession);
 
         internal bool CanExpand(Guid session,long? summary)
         {
             if (session==Guid.Empty || session!=visitSession) return false;
-            if (summary is null) return expanded.Length<source.original.Groups.Count;
-            var index=Array.IndexOf(logicalIds,summary.Value,0,source.original.Groups.Count);
+            if (summary is null) return expanded.Length<original.Groups.Count;
+            var index=Array.IndexOf(logicalIds,summary.Value,0,original.Groups.Count);
             return index>=0 && Array.IndexOf(expanded,index)<0;
         }
 
         internal SqlAreaBySystemCommand Prepare(Guid operation,Guid session,long? summary)
         {
-            if (!CanExpand(session,summary) || operation==source.Intent.OperationId)
+            if (!CanExpand(session,summary) || operation==source.OperationId)
                 throw new SqlWriteDependencyException("Выбранная строка не принадлежит подтверждённой свёртке.");
-            int? index=summary is long id && source.original.Groups.Count>1 ?
-                Array.IndexOf(logicalIds,id,0,source.original.Groups.Count) : null;
+            int? index=summary is long id && original.Groups.Count>1 ?
+                Array.IndexOf(logicalIds,id,0,original.Groups.Count) : null;
             // A new explicit action in the NEW session. Its own Undo is tracked
             // normally; the earlier operation is never inserted into local history.
-            return new(source.FixtureNonce,source.original,operation,session,new(new(source.Intent),logicalIds),
-                index,previouslyExpanded:expanded,retainedOriginal:source.protectedOriginal);
+            return new(nonce,original,operation,session,new(source,logicalIds),
+                index,previouslyExpanded:expanded,retainedOriginal:protectedOriginal);
         }
 
         internal void CheckEdges(SqlConnection conn,SqlTransaction tx,CancellationToken token)
         {
-            if (!source.CreatesWhole) return;
+            if (!original.NewWholeSystemOrder.HasValue) return;
             if (!Original.SupportsWholeCreation(conn,tx,token))
                 throw new SqlWriteDependencyException("Не подтверждена схема собственного раздела м².");
-            source.VerifyWholeEdges(conn,tx,logicalIds,expanded,token);
+            VerifyWholeEdges(conn,tx,logicalIds,expanded,token);
+        }
+
+        internal static ReopenedSource? RequireExact(string nonce,Original original,Inspection observed,
+            Guid session,AreaLocator key,byte[] payload,long[] ids,int[] expanded,string beforeHash)
+        {
+            if(key.Group is int group && (group<0 || group>=original.Groups.Count))return null;
+            var proof=ProtectedOriginal.Capture(original,beforeHash,ids.Length);
+            var expected=BuildIntent(original,key.Operation,key.Session,false,key.Group,key.Section,
+                key.BeforeHash??beforeHash,proof.Digest,key.Prior);
+            // The marker is only a locator, not authority. The CURRENT
+            // native principal and exact request inputs must reproduce the
+            // committed request hash; V2 remains the only source of raw rows.
+            if(expected.RequestFingerprint!=key.Hash)return null;
+            var request=new SqlWriteGeneratedIds.RequestIdentity(expected);
+            var creates=original.NewWholeSystemOrder.HasValue;
+            var wire=proof.Decode(payload,request,nonce,ids.Length,creates);
+            long[] logical=creates?[..wire.Skip(1),wire[0]]:wire;
+            if(!logical.SequenceEqual(ids))return null;
+            var marked=original.WithMarker(key.ToString());
+            if(!Original.MatchesImage(marked.ProjectExpanded(ids,expanded),observed.Image))return null;
+            return new(nonce,marked,proof,request,ids,expanded,session);
         }
     }
 
@@ -166,10 +219,6 @@ internal sealed partial class SqlAreaBySystemCommand
         var selected=mode switch { "all"=>seed.WholeVariant, "sys_rect"=>seed.RectangularVariant,
             "all_rect"=>seed.WholeRectangularVariant, _=>seed };
         if (selected is null) return null;
-        var source=Prepare(nonce,selected,key.Operation,key.Session);
-        if (source.Intent.RequestFingerprint!=key.Hash || source.original.SourceMarker!=key.ToString() ||
-            !source.ReadOwnIds(payload,identity).SequenceEqual(ids) ||
-            !Original.MatchesImage(source.original.ProjectExpanded(ids,expanded),observed.Image)) return null;
-        return new(source,ids,expanded,session);
+        return ReopenedSource.RequireExact(nonce,selected,observed,session,key,payload,ids,expanded,beforeHash);
     }
 }

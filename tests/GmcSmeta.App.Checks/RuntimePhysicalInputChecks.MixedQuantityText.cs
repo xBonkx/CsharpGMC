@@ -32,7 +32,8 @@ internal static partial class RuntimePhysicalInputChecks
         DataGridColumn? Col(string f)=>grid.Columns.FirstOrDefault(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
             (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==f||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==f));
         var noteField=tab=="Materials"?"cost_note":"note";
-        var fields=financialRootNotes?new List<string>{"qty",noteField,"price","purchase_price"}:new List<string>{"qty","name","price","unit","purchase_price"};
+        var fields=financialRootNotes && financialRootIdentity?new List<string>{"qty",noteField,"name","price","unit","purchase_price"}:
+            financialRootNotes?new List<string>{"qty",noteField,"price","purchase_price"}:new List<string>{"qty","name","price","unit","purchase_price"};
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
         bool beforePrepare=company && Environment.GetEnvironmentVariable(financialRootIdentity?"GMC_INPUT_FINANCIAL_ROOT_IDENTITY_UNPREPARED":"GMC_INPUT_FINANCIAL_ROOT_NOTE_UNPREPARED")=="1";
         if(beforePrepare && reverse)throw new InvalidOperationException("The unprepared-head check requires numeric before text.");

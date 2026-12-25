@@ -63,8 +63,10 @@ internal static class SqlActReceiptReadback
             (currentAdjustment.Identity.BaseContractId is not long adjustmentParent ||
                 command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,adjustmentParent,SqlWriteScopeRole.State),out _)) &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),out _) &&
-            adjustmentReadback.ProvesPlainAdjustmentReadback(contractId,actId,receipt,currentAdjustment,freshCharges,freshGraph))
-            return true;
+            (adjustmentReadback.ProvesPlainAdjustmentReadback(contractId,actId,receipt,currentAdjustment,freshCharges,freshGraph)
+                ? true : adjustmentReadback.MatchLinkedAdjustmentReadback(contractId,actId,command.DomainScope,receipt,currentAdjustment,freshCharges))
+                is bool adjustmentMatch)
+            return adjustmentMatch;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;
         // A linked charge can still match its exact amount after the annex is

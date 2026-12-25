@@ -2,6 +2,7 @@ using System.Data;
 using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using RestoreIdentity=GmcSmeta.Core.Db.SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity;
 
 namespace GmcSmeta.Core.Db;
 
@@ -24,7 +25,9 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         SqlStageTargetCommand.NativeMoney Money, IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts,
         string DistributionDigest, decimal ParentSmrAfter, decimal ParentTransportAfter,
         IReadOnlyList<SqlServerStages.ParentMoneyPart> ExpectedParts,
-        IReadOnlyList<SqlStageTargetCommand.TagWitness> MaterialTags);
+        IReadOnlyList<SqlStageTargetCommand.TagWitness> MaterialTags,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? ProtectedTrashTitle=null);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool refreshParent;
@@ -32,7 +35,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
 
     private SqlStageRestoreCommand(string nonce, Original original, Guid operation, Guid session)
     {
-        if (!Guid.TryParseExact(nonce, "N", out _))
+        if (!Guid.TryParseExact(nonce, "N", out _) || original.ProtectedTrashTitle is null)
             throw new ArgumentException("Exact owned fixture nonce required.");
         FixtureNonce = nonce;
         this.original = original;
@@ -203,7 +206,9 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, trashId, token: ct);
             if (displayed is not null && !SqlServerTrash.SameTrashMetadata(record.Entry, displayed))
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
-            var original = Read(conn, tx, trashId, record, ct);
+            if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,ct))
+                throw new SqlWriteDependencyException("Нет защищённого журнала новых ID восстановления этапа.");
+            var original = Read(conn, tx, trashId, record, ct) with{ProtectedTrashTitle=record.Entry.Title};
             if (fullId is long expectedFull && original.Snapshot.FullId != expectedFull ||
                 original.Group.Epoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Запись корзины не относится к открытому КП.");
@@ -213,15 +218,33 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     internal static SqlStageRestoreCommand CreateOwnedSchema32(string nonce, Original original, Guid operation, Guid session) =>
         new(nonce, original, operation, session);
 
-    private string Marker => $" | S1:{Intent.OperationId:N}:trash:{original.Snapshot.TrashId}";
+    private string AuditDetails(RestoreIdentity identity) =>
+        SqlStandaloneTrashRestoreCommand.AuditPrefix(original.ProtectedTrashTitle!,Intent.OperationId,original.Snapshot.TrashId)+
+            FormattableString.Invariant($":root:{identity.RootId}:owner:{identity.ObjectId}");
 
-    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token = default)
+    // The receipt's generated root and audit IDs are the locator. Do not
+    // search for a convenient matching stage or a reusable audit suffix.
+    internal RestoreIdentity RequireRestoredIdentity(byte[] payload,byte[]? emitted=null)
     {
-        var s = original.Snapshot;
+        if(emitted is not null && !emitted.AsSpan().SequenceEqual(payload))
+            throw new InvalidDataException("Изменены точные ID восстановления этапа.");
+        var actual=RestoreIdentity.Decode(payload,Intent,FixtureNonce);
+        if(actual.ObjectId!=original.Snapshot.ObjectId || actual.RootId==original.Snapshot.OldId)
+            throw new InvalidDataException("Квитанция относится к другому этапу или объекту.");
+        return actual;
+    }
+
+    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token=default,byte[]? emitted=null)
+    {
+        var s=original.Snapshot;
+        var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,Intent,RestoreIdentity.PayloadBytes,token)??
+            throw new SqlWriteDependencyException("Нет защищённых ID этапа в журнале.");
+        var actual=RequireRestoredIdentity(payload,emitted);
         using var cmd = new SqlCommand("""
-            SELECT TOP(2) c.id FROM dbo.change_log l JOIN dbo.contracts c ON c.id=l.entity_id
-            WHERE l.entity=N'contract' AND l.action=N'restore' AND l.contract_id=c.id AND c.stage_of=@full
-              AND c.object_id=@object AND c.stage_no=@number AND c.kind=N'kp' AND c.stage_rest=0
+            SELECT c.id FROM dbo.change_log l JOIN dbo.contracts c ON c.id=l.entity_id
+            WHERE l.id=@audit AND c.id=@restored AND l.entity=N'contract' AND l.action=N'restore'
+              AND l.contract_id=c.id AND l.object_id=@object AND c.stage_of=@full AND c.object_id=@object
+              AND c.stage_no=@number AND c.kind=N'kp' AND c.stage_rest=0 AND c.locked=0
               AND (c.agreement_id=@agreement OR (c.agreement_id IS NULL AND @agreement IS NULL))
               AND EXISTS(SELECT 1 FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
                   LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
@@ -229,32 +252,34 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                     AND (f.agreement_id=c.agreement_id OR (f.agreement_id IS NULL AND c.agreement_id IS NULL))
                     AND (f.company_id=c.company_id OR (f.company_id IS NULL AND c.company_id IS NULL))
                     AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0)))
-              AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
+              AND DATALENGTH(l.details)=DATALENGTH(@details) AND CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),@details)
               AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)
-            """, conn, tx);
-        cmd.Parameters.Add("@trash", SqlDbType.BigInt).Value = s.TrashId;
-        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = s.FullId;
-        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = s.ObjectId;
-        cmd.Parameters.Add("@number", SqlDbType.Int).Value = s.Number;
-        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)s.AgreementId ?? DBNull.Value;
-        cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 100).Value = Marker;
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        if (!reader.Read()) throw new SqlWriteDependencyException("Нет подтверждённого ID восстановления.");
-        var id = SqlInteger.ReadInt64(reader, 0);
-        if (id <= 0 || id == s.OldId || reader.Read() || reader.NextResult())
-            throw new InvalidDataException("Неоднозначный ID восстановленного этапа.");
-        return id;
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@old)
+            """,conn,tx);
+        cmd.Parameters.Add("@audit",SqlDbType.BigInt).Value=actual.AuditId;
+        cmd.Parameters.Add("@restored",SqlDbType.BigInt).Value=actual.RootId;
+        cmd.Parameters.Add("@old",SqlDbType.BigInt).Value=s.OldId;
+        cmd.Parameters.Add("@trash",SqlDbType.BigInt).Value=s.TrashId;
+        cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=s.FullId;
+        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=s.ObjectId;
+        cmd.Parameters.Add("@number",SqlDbType.Int).Value=s.Number;
+        cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=(object?)s.AgreementId??DBNull.Value;
+        cmd.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=AuditDetails(actual);
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=actual.RootId || reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Не подтверждён восстановленный этап.");
+        return actual.RootId;
     }
 
     internal Task<long> ReadConfirmedRestoredIdAsync(string cs, Guid owner, SqlWriteExecutionResult result)
     {
-        _ = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        var receipt = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, FixtureNonce, (conn, tx, ct) =>
         {
             if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch != Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола восстановления.");
-            return ReadRestoredId(conn, tx, ct);
+            return ReadRestoredId(conn, tx, ct,receipt.GeneratedIdentity);
         }, default);
     }
 
@@ -265,9 +290,9 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
-        SqlConnection conn, SqlTransaction tx, CancellationToken token, out long restoredId)
+        SqlConnection conn, SqlTransaction tx, CancellationToken token, out long restoredId,byte[]? expectedGenerated=null)
     {
-        restoredId = ReadRestoredId(conn, tx, token);
+        restoredId = ReadRestoredId(conn, tx, token,expectedGenerated);
         var after = refreshParent
             ? SqlStageTargetCommand.ReadNative(conn, tx, original.Snapshot.FullId, restoredId, token)
             : null;
@@ -295,34 +320,33 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
-        ApplyCore(conn, tx, intent, recordTerminal: false);
+        throw new InvalidOperationException("Восстановление этапа требует защищённой терминальной квитанции.");
 
-    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
-        ApplyCore(conn, tx, intent, recordTerminal: true);
-
-    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         var s = original.Snapshot;
         SqlServerTrash.RequireActiveStageAgreement(conn, tx, s.ObjectId, s.AgreementId);
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, s.TrashId, forWrite: true);
-        var current = Read(conn, tx, s.TrashId, record);
+        if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default))
+            throw new SqlWriteDependencyException("Нет защищённого журнала новых ID восстановления этапа.");
+        var current = Read(conn, tx, s.TrashId, record) with{ProtectedTrashTitle=record.Entry.Title};
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
             throw new SqlWriteDependencyException("Корзина или исходное распределение изменились после подтверждения.");
         // Position/section remaps and derived remainder are still read back
         // natively; the journal enters the transaction at the last DML seam.
-        var recorded = false;
-        Action? recordReceipt = recordTerminal ? () =>
+        SqlWriteReceipt? recorded=null;
+        Action<long,long,long> recordReceipt=(root,owner,audit)=>
         {
-            if (recorded) throw new InvalidOperationException("Stage restore receipt already recorded.");
-            SqlWriteReceiptStore.Record(conn, tx, intent, new SqlWriteReceipt(intent, intent.Changes.Select(c =>
-                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
-            recorded = true;
-        } : null;
-        var restored = SqlServerTrash.RestoreCore(conn, tx, record, s.ObjectId, intent.OperationId, recordStage: recordReceipt);
-        if (recordTerminal && !recorded)
-            throw new InvalidOperationException("Stage restore receipt was not recorded before terminal proof.");
-        if (restored.Kind != "contract" || restored.Id != ReadRestoredId(conn, tx))
+            if(recorded is not null)throw new InvalidOperationException("Stage restore receipt already recorded.");
+            var identity=new RestoreIdentity(root,owner,audit);
+            recorded=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=identity.Encode(intent,FixtureNonce)};
+            SqlWriteReceiptStore.Record(conn, tx, intent, recorded);
+        };
+        var restored=SqlServerTrash.RestoreCore(conn, tx, record, s.ObjectId, intent.OperationId, recordStage: recordReceipt);
+        if(recorded is null || restored.Kind!="contract" ||
+            restored.Id != ReadRestoredId(conn, tx, emitted: recorded.GeneratedIdentity))
             throw new InvalidDataException("Не подтверждён восстановленный этап.");
         var group = SqlStageCreationCommand.Read(conn, tx, s.FullId, false, validateCreation: false);
         var created = group.Members.Single(m => m.Id == restored.Id);
@@ -359,6 +383,6 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         // ReadRestoredId already proved absence of this exact trash entry in
         // the same transaction. Use one receipt mapping for Apply and UI readback.
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
-            ReceiptValue(c.Target.Field, after))));
+            ReceiptValue(c.Target.Field, after)))) {GeneratedIdentity=recorded.GeneratedIdentity};
     }
 }

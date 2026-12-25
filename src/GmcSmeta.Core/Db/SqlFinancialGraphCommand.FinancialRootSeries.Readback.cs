@@ -313,19 +313,27 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlEstimateIdentityOriginal source,SqlEstimateIdentityOriginal observed,SqlFinancialGraphOriginal current,
         IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,IReadOnlySet<Guid> persistedTextOperations,
-        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor)
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? originalNotes=null,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? observedNotes=null)
     {
         if(window.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty ||
             floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch || current.Identity!=displayed.Identity ||
             current.FixtureNonce!=displayed.FixtureNonce || observed.Owner!=source.Owner || observed.Nonce!=source.Nonce ||
             !observed.EstimateCells || observed.Owner!=current.Identity)return null;
-        if(window.Count==2 && window.All(w=>w.Receipt.Changes.Count>0) &&
-            window[0].Receipt.Changes[0].Target.Id==window[1].Receipt.Changes[0].Target.Id)
+        bool sameRowPair=window.Count==2 && window.All(w=>w.Receipt.Changes.Count>0) &&
+            window[0].Receipt.Changes[0].Target.Id==window[1].Receipt.Changes[0].Target.Id;
+        bool notePair=sameRowPair && window.Count(w=>w.Adapter is SqlSchema32NoteCommand)==1 &&
+            window.Count(w=>w.Adapter is SqlEstimateIdentityCommand)==1;
+        if(sameRowPair && !notePair)
             return MatchSameRowFinancialIdentityPair(displayed,series,source,observed,current,window,operands,persistedTextOperations,
                 session,floor,page,cursor);
         var ids=new HashSet<long>();var operations=new HashSet<Guid>();
         var numbers=new List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>();
         var texts=new List<(SqlWriteReceipt Receipt,SqlEstimateIdentityOriginal.Row After)>();
+        var notes=new Dictionary<long,(SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)>();
+        bool noteFirst=notePair && window[0].Adapter is SqlSchema32NoteCommand;
+        SqlEstimateIdentityCommand? pairLabel=notePair?(SqlEstimateIdentityCommand)window[noteFirst?1:0].Adapter:null;
+        var pairReceipt=notePair?window[noteFirst?1:0].Receipt:null;
         foreach(var (adapter,receipt) in window)
         {
             if(!operations.Add(receipt.OperationId) || receipt.Changes.Count==0)return null;
@@ -333,12 +341,30 @@ internal sealed partial class SqlFinancialGraphCommand
                 number.OwnFinancialRootValue(receipt,session) is {} scalar && ids.Add(scalar.Target.Id))
                 numbers.Add((number,receipt));
             else if(adapter is SqlEstimateIdentityCommand text && text.CompanyFinancialRootTextAfter(source,receipt,session) is {} terminal &&
-                ids.Add(terminal.Id) && series.MatchesIdentityOriginal(displayed,source,terminal.Id,receipt.Changes[0].Target.Field))
+                (ids.Add(terminal.Id) || notePair && noteFirst) && series.MatchesIdentityOriginal(displayed,source,terminal.Id,receipt.Changes[0].Target.Field))
                 texts.Add((receipt,terminal));
+            else if(adapter is SqlSchema32NoteCommand note && originalNotes?.GetValueOrDefault(receipt.Changes[0].Target.Id) is {} prior &&
+                (ids.Add(prior.PositionId) || notePair && !noteFirst) &&
+                (notePair && !noteFirst?series.OwnNoteAfterLabel(displayed,source,note,receipt,prior,pairLabel!,pairReceipt!,session):
+                    series.OwnNote(displayed,note,receipt,session,originalNotes))?.Target.Id==prior.PositionId &&
+                notes.TryAdd(prior.PositionId,(note,receipt))) { }
             else return null;
         }
+        var materialNotes=notes.Values.Where(w=>w.Command.IsSingleMaterialNote).Select(w=>w.Receipt).ToArray();
         if(texts.Count==0 || !persistedTextOperations.SetEquals(texts.Select(t=>t.Receipt.OperationId)) ||
-            !OwnPage(floor,page,cursor,numbers,window.Select(w=>w.Receipt).ToArray(),identityTexts:texts.Select(t=>t.Receipt).ToArray()))return null;
+            notes.Count!=0 && (originalNotes?.Count!=notes.Count || observedNotes?.Count!=notes.Count) ||
+            !OwnPage(floor,page,cursor,numbers,window.Select(w=>w.Receipt).ToArray(),
+                materialNotes:materialNotes.Length==0?null:materialNotes,identityTexts:texts.Select(t=>t.Receipt).ToArray(),sameRootIdentityPair:notePair))return null;
+        if(notePair)
+        {
+            var (id,write)=notes.Single();var before=originalNotes![id];
+            if(!observedNotes!.TryGetValue(id,out var terminalNote))return null;
+            var rebased=series.NoteAfterLabel(displayed,source,before,pairLabel!,pairReceipt!,session);
+            if(rebased is null || terminalNote.Field!=rebased.Field || !SqlPlainPositionRead.SameIdentity(rebased,terminalNote) ||
+                !terminalNote.OriginalNote.Equals(write.Receipt.Changes[0].After))return null;
+        }
+        else if(notes.Count!=0 && (!MatchesFinancialRootNotes(displayed,series,notes,observedNotes!) ||
+            !MatchesFinancialRootNoteOperands(displayed,series,notes.Keys.ToArray(),operands.Where(p=>notes.ContainsKey(p.Key)).ToDictionary())))return null;
         var graph=displayed.Graph;
         if(numbers.Count!=0)
         {
@@ -369,13 +395,14 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlEstimateIdentityOriginal observed,SqlFinancialGraphOriginal current,
         IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,IReadOnlySet<Guid> persistedTextOperations,
-        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token)
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token,
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? originalNotes=null,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? observedNotes=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         try
         {
             if(MatchFinancialRootIdentitySeries(displayed,series,source,observed,current,window,operands,persistedTextOperations,
-                session,floor,page,cursor) is not {} operations)return null;
+                session,floor,page,cursor,originalNotes,observedNotes) is not {} operations)return null;
             var ids=window.Select(w=>w.Receipt.Changes.First(c=>c.Target.Field!="formulas").Target.Id).Distinct().ToArray();
             return SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,current.Graph,token) &&
                 RequireCurrentFinancialRootRanges(conn,tx,current,operands,ids.Select(id=>(id,operands[id].ProcurementId!.Value)).ToArray(),token)?operations:null;

@@ -6,6 +6,33 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlWriteFingerprintTests
 {
     [Fact]
+    public void SharedTailEvidenceMatchesBothExistingNativeDigestShapesExactly()
+    {
+        const string domain="linked-initial-net-local-headers-v2";
+        void Selected(BinaryWriter writer)
+        {
+            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(7L));
+            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(null));
+            SqlNativeValueWitness.WriteTextEvidence(writer,new StringReader("выбранная КС"));
+        }
+        var sharedReads=0;
+        void Owners(BinaryWriter writer)
+        {
+            sharedReads++;
+            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(BitConverter.Int64BitsToDouble(long.MinValue)));
+            SqlNativeValueWitness.WriteTextEvidence(writer,new StringReader(new string('Ф',5001)));
+            writer.Write(3);
+        }
+        var result=SqlWriteFingerprint.ComputeEvidenceWithSharedTail(domain,Selected,Owners);
+        Assert.Equal(1,sharedReads);
+        Assert.Equal(SqlWriteFingerprint.ComputeEvidence(writer=>{
+            SqlWriteBinaryCodec.Text(writer,domain);Selected(writer);Owners(writer);}),result.Full);
+        Assert.Equal(SqlWriteFingerprint.ComputeEvidence(writer=>{
+            SqlWriteBinaryCodec.Text(writer,domain);Owners(writer);}),result.Shared);
+        Assert.NotEqual(result.Full,result.Shared);
+    }
+
+    [Fact]
     public void NativeTextWitnessStreamsBeyondScalarLimitAndPreservesUtf16AndNull()
     {
         byte[] Encode(TextReader? text)

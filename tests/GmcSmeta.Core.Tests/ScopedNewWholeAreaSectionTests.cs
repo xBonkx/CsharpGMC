@@ -64,6 +64,70 @@ public sealed class ScopedNewWholeAreaSectionTests
     }
 
     [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void ReopenedRenewalAuthenticatesLatestActualGroupAndRetiredIdsAreNotReusable(bool whole,bool selected)
+    {
+        const string sid="010500000000000515000000AAAAAAAA";
+        var seed=Basis(principal:sid);
+        var basis=whole?seed.WholeVariant!:seed;
+        var owner=Guid.NewGuid();
+        var initial=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),owner);
+        var ids=Enumerable.Range(0,basis.Groups.Count).Select(i=>90L+i).ToArray();
+        long[] Wire(long[] summaries,long section)=>whole?[section,..summaries]:summaries;
+        long[] Logical(long[] summaries,long section)=>whole?[..summaries,section]:summaries;
+        var first=Ack(initial,Wire(ids,80));
+        var oldKey=SqlAreaBySystemCommand.AreaLocator.From(initial.Intent,first.Receipt!.GeneratedIdentity!.Length);
+        var initialImage=basis.WithMarker(oldKey.ToString()).ProjectCollapsed(Logical(ids,80));
+        var opened=initial.PrepareOwnExpand(first,Guid.NewGuid(),owner,selected?ids[0]:null);
+        var openAck=Ack(opened,whole?Wire(ids,80):[]);
+        var redo=opened.PrepareOwnRedo(openAck,Guid.NewGuid(),owner);
+        var fresh=ids.Select((id,i)=>!selected||i==0?id+100:id).ToArray();
+        var section=selected?80L:180L;
+        var current=Ack(redo,Wire(fresh,section));
+        var artifact=current.Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(redo.Intent,artifact.Length) with
+        {
+            BeforeHash=(string)redo.Intent.Expectations.Single(x=>x.Target.Field=="m2_document_image").Expected.Value!,
+            Group=selected?0:null,Section=whole?80L:null,Prior=whole?opened.Intent.OperationId:null
+        };
+        var visit=Guid.NewGuid();
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,
+            basis.WithMarker(key.ToString()).ProjectCollapsed(Logical(fresh,section)),sid);
+        Assert.True(redo.MatchesReadback(observed,current));
+        Assert.Equal(key,SqlAreaBySystemCommand.AreaLocator.Find(observed));
+        Assert.Equal(key,SqlAreaBySystemCommand.AreaLocator.Parse(key.ToString()));
+        var reopened=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
+            SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,key,artifact));
+        Assert.False(reopened.CanExpand(owner,null));
+        Assert.False(reopened.CanExpand(visit,ids[0]));
+        Assert.All(fresh,id=>Assert.True(reopened.CanExpand(visit,id)));
+        var expand=reopened.Prepare(Guid.NewGuid(),visit,null);
+        Assert.Equal(visit,expand.Intent.ClientSessionId);
+        Assert.Contains(expand.Intent.Expectations,e=>e.Target.Field=="m2_source_operation"&&Equals(e.Expected.Value,redo.Intent.OperationId));
+        Assert.True(expand.MatchesReadback(new(basis.Identity,basis.Image,sid),Ack(expand,whole?Wire(fresh,section):[])));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed with{Principal="010000FF"},visit,key,artifact));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,key with{BeforeHash=new string('A',64)},artifact));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,key with{Prior=Guid.NewGuid()},artifact));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,new(basis.Identity,initialImage,sid),visit,key,artifact));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,oldKey,first.Receipt.GeneratedIdentity!));
+        if(whole)
+        {
+            var second=basis.WithMarker(key.ToString()).ProjectCollapsed(Logical(fresh,section+1));
+            Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed with{Image=second},visit,key,artifact));
+        }
+        // A left-over or forged sibling marker cannot silently identify a
+        // different operation, even when both service section names agree.
+        var sibling=observed.Image.Snapshot.Rows("positions").Single(r=>Equals(r["id"],fresh[^1]));
+        sibling["extra_json"]=basis.WithMarker(oldKey.ToString()).ProjectCollapsed(Logical(fresh,section))
+            .Snapshot.Rows("positions").Single(r=>Equals(r["id"],fresh[^1]))["extra_json"];
+        Assert.Null(SqlAreaBySystemCommand.AreaLocator.Find(observed));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,key,artifact));
+    }
+
+    [Theory]
     [InlineData(true,false)]
     [InlineData(true,true)]
     [InlineData(false,false)]

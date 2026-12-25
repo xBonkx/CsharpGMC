@@ -277,6 +277,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _readingLaunchCursor = prefetched is null ? launchCursor : null;
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? completed = null;
+        CheckedTreeOpening? retainedOpening = null;
         var incompleteOwnedBind = false;
         // A prefetched idle result keeps the editor/focus/menu gate through synchronous UI callbacks.
         // Our own _loading flag is not an edit; explicit and mandatory reads keep their original gate.
@@ -297,19 +298,19 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             var requiredCursor = RequiredOverviewCursor(displayedCursor,observedCursor,launchCursor);
             var openingVisit = _openingTreeVisit;
             var selection = _selectionVersion;
-            bool MayPreview() => _scopedNonce is not null && prefetched is null && RequestCurrent() &&
+            bool MayPreview() => prefetched is null && RequestCurrent() &&
                 openingVisit == _openingTreeVisit && selection == _selectionVersion && IsLoaded && IsVisible && ActsTree.IsVisible &&
                 CanRead && !IsMutating && _confirmedGroupReadback is null && !_updatingSelection &&
                 _scope is null && _scopedBasis is null && _acts.Count == 0 && _groups.Count == 0 &&
                 _selectedActId == 0 && !_groupSelected && _expansion.Count == 0 && _markedIds.Count == 0 &&
                 ReferenceEquals(displayedCursor,_scopedCursor) && ReferenceEquals(observedCursor,_scopedOverviewFeedCursor);
-            var budget = MayPreview() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActsTree.ActualHeight, chrome: 0, rowHeight: 31) : 0;
-            var opening = budget > 0 ? new TaskCompletionSource<OpeningTree>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            var opening = _scopedNonce is not null && MayPreview()
+                ? new TaskCompletionSource<OpeningTree>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
             var read = prefetched is not null ? Task.FromResult(prefetched) : Task.Run(async () =>
             {
                 if(ownGroupRead is not null) return await ownGroupRead(requiredCursor,token).ConfigureAwait(false);
                 if(_scopedNonce is { } nonce)
-                    return await ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor,budget:budget,opening:opening).ConfigureAwait(false);
+                    return await ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor,opening:opening).ConfigureAwait(false);
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
                     using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
@@ -329,22 +330,37 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             if (opening is not null)
             {
                 await Task.WhenAny(opening.Task,read);
-                if (!read.IsCompleted && opening.Task.IsCompletedSuccessfully && MayPreview())
+                if (opening.Task.IsCompletedSuccessfully && MayPreview())
                 {
                     var view=await opening.Task;
-                    if (view.Scope.SelectedDocumentId == _contractId && !view.Cursor.IsPartial &&
-                        (requiredCursor is null || view.Cursor.IsCompletedContinuationOf(requiredCursor)))
+                    if (view.Scope.SelectedDocumentId == _contractId && view.Cursor is { IsPartial:false } firstCursor &&
+                        (requiredCursor is null || firstCursor.IsCompletedContinuationOf(requiredCursor)))
                     {
-                        OpeningTreeRows.ItemsSource=view.Rows;
-                        if (MayPreview()) OpeningTreeRows.Visibility=Visibility.Visible;
-                        else ClearOpeningTree();
+                        var paint = OfferOpeningTreeAsync(view, () => MayPreview() && !read.IsFaulted && !read.IsCanceled &&
+                            (!read.IsCompletedSuccessfully || ReferenceEquals(read.Result.Scope, view.Scope) &&
+                                ReferenceEquals(read.Result.Cursor, view.Cursor) && ReferenceEquals(read.Result.Views, view.Views)), token);
+                        // A visual callback cannot abandon the native Snapshot worker.
+                        await Task.WhenAll(read, paint);
                     }
                 }
             }
             var loaded=await read;
-            ClearOpeningTree();
+            if (!RequestCurrent()) return;
+            // The legacy read has already verified the full revision. Its exact
+            // tree also uses the actual staged collection once the data are ready.
+            if (_scopedNonce is null && MayPreview() && loaded.Views is { } legacyViews &&
+                loaded.Scope.SelectedDocumentId == _contractId)
+                await OfferOpeningTreeAsync(new(loaded.Scope, null, legacyViews), MayPreview, token);
             if (!RequestCurrent()) return;
             var (scope,groups,views,basis,cursor,editable,kinds) = loaded;
+            if (_openingTree is { Complete: true } held && MountedOpeningTree &&
+                ReferenceEquals(held.Image.Scope, scope) && ReferenceEquals(held.Image.Cursor, cursor) &&
+                ReferenceEquals(held.Image.Views, views))
+            {
+                retainedOpening = held;
+                views = held.Display;
+            }
+            else ClearOpeningTree();
             if (_scopedNonce is not null)
             {
                 if (cursor is not { IsPartial:false } next ||
@@ -388,6 +404,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _scope = scope;
             _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable;
             _scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;
+            if (retainedOpening is not null)
+                retainedOpening.Retain = ReferenceEquals(_openingTree, retainedOpening) &&
+                    ReferenceEquals(ActsTree.ItemsSource, retainedOpening.Groups) && ReferenceEquals(_treeRows, retainedOpening.Display);
             incompleteOwnedBind = false;
             OverviewStatus.Text = CompleteConfirmedGroupReadback(basis,cursor) ?? (acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
@@ -458,7 +477,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     else if (completed is bool success && !token.IsCancellationRequested &&
                         ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke()) &&
                         (prefetched is null || CanPublishIdle()))
+                    {
                         OverviewReadCompleted?.Invoke(this, success);
+                        if (success && retainedOpening is { Retain: true, Requested: { } requested } held &&
+                            version == _requestVersion && CanUseTree && ReferenceEquals(held.Display, _treeRows) &&
+                            ReferenceEquals(ActsTree.ItemsSource, held.Groups) && ReferenceEquals(ActsTree.SelectedItem, requested))
+                            NavigateTreeNode(requested);
+                    }
                 }
             }
         }
@@ -485,11 +510,16 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (publicationCurrent?.Invoke() == false) return;
         _visibleRows = visibleRows;
         _visibleGroups = groups;
-        _updatingSelection = true;
-        try { ActsTree.ItemsSource = _treeRows.Groups; }
-        finally { _updatingSelection = false; }
+        var keepOpening = _openingTree is { Complete: true } opening && MountedOpeningTree &&
+            ReferenceEquals(opening.Display, _treeRows);
+        if (!keepOpening)
+        {
+            _updatingSelection = true;
+            try { ActsTree.ItemsSource = _treeRows.Groups; }
+            finally { _updatingSelection = false; }
+        }
         if (publicationCurrent?.Invoke() == false) return;
-        if (publicationCurrent is null) QueueTreeSelection(restoreExpansion: true);
+        if (publicationCurrent is null && !keepOpening) QueueTreeSelection(restoreExpansion: true);
         UpdateSelectedButtons();
         if (publicationCurrent?.Invoke() == true)
         {
@@ -526,6 +556,11 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private void ActsTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         if (!_initialized || _updatingSelection || _closed || e.NewValue is null) return;
+        if (MountedOpeningTree)
+        {
+            if (Mouse.LeftButton != MouseButtonState.Pressed) NavigateTreeNode(e.NewValue);
+            return;
+        }
         if (Mouse.LeftButton == MouseButtonState.Pressed)
         {
             if (_ignoreMouseSelection) { QueueTreeSelection(); return; }
@@ -537,6 +572,11 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     private void NavigateTreeNode(object node)
     {
+        if (_openingTree is { } opening && MountedOpeningTree)
+        {
+            if (ReferenceEquals(ActsTree.SelectedItem, node)) opening.Requested = node;
+            return;
+        }
         _resumeIdleTreeSelection = null;
         ++_selectionVersion;
         if (!CanUseTree) { QueueTreeSelection(); return; }
@@ -565,7 +605,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             ? $"Объединить ({selected.Length})"
             : "Объединить КС-2…";
         MergePreviewButton.Visibility = selected.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
-        TreePanel.IsEnabled = !_loading && !IsMutating && _confirmedGroupReadback is null;
+        TreePanel.IsEnabled = !IsMutating && _confirmedGroupReadback is null && (!_loading || MountedOpeningTree);
         RecoverGroupButton.Visibility=HasUnsettledScopedGroup ? Visibility.Visible : Visibility.Collapsed;
         RecoverGroupButton.IsEnabled=HasUnsettledScopedGroup && !_loading && !_mutating;
         StateChanged?.Invoke(this, EventArgs.Empty);

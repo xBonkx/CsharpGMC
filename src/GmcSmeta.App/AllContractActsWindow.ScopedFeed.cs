@@ -15,48 +15,29 @@ public partial class AllContractActsWindow
         SqlKsGroupCommand.Original? Basis, SqlWriteFeedCursor? Cursor, bool Editable,
         IReadOnlySet<string>? EnabledKinds);
 
-    private sealed record OpeningTree(SqlServerKsContractScope.Scope Scope, SqlWriteFeedCursor Cursor, object[] Rows);
-    private long _openingTreeVisit;
-    private void ClearOpeningTree()
-    {
-        ++_openingTreeVisit;
-        OpeningTreeRows.Visibility = Visibility.Collapsed;
-        OpeningTreeRows.ItemsSource = null;
-    }
+    private sealed record OpeningTree(SqlServerKsContractScope.Scope Scope, SqlWriteFeedCursor? Cursor, TreeRows Views);
 
-    internal sealed record TreeRows(Ks3GroupVm[] Groups, Dictionary<long,Ks2RowVm> ById)
+    internal sealed record TreeRows(IReadOnlyList<Ks3GroupVm> Groups, Dictionary<long,Ks2RowVm> ById)
     {
-        internal static TreeRows Prepare(IReadOnlyList<KsWorkspaceProjection.Ks3Group> groups, CancellationToken token,
-            int budget = 0, Action<object[]>? show = null)
+        internal static TreeRows Prepare(IReadOnlyList<KsWorkspaceProjection.Ks3Group> groups, CancellationToken token)
         {
             // Insert into ById in displayed group/order, not in raw SQL order:
             // multi-selection operations enumerate this dictionary in tree order.
             var views = new Ks3GroupVm[groups.Count];
             var byId = new Dictionary<long,Ks2RowVm>();
-            List<object>? prefix = budget > 0 && show is not null ? new() : null;
-            void Append(object row)
-            {
-                prefix!.Add(row);
-                if (prefix.Count < budget) return;
-                show!(prefix.ToArray());
-                prefix = null;
-            }
             for (var i = 0; i < groups.Count; i++)
             {
                 var group = groups[i];
                 token.ThrowIfCancellationRequested();
-                if (prefix is not null) Append(new Ks3GroupVm(group, [])); // header only; its amount/count are complete
                 var rows = new Ks2RowVm[group.Acts.Count];
                 for (var j = 0; j < rows.Length; j++)
                 {
                     token.ThrowIfCancellationRequested();
                     var row = rows[j] = new(group.Acts[j]);
                     byId.Add(row.Id, row);
-                    if (prefix is not null) Append(row);
                 }
                 views[i] = new(group, rows);
             }
-            if (prefix is { Count: > 0 }) show!(prefix.ToArray());
             return new(views, byId);
         }
     }
@@ -142,7 +123,7 @@ public partial class AllContractActsWindow
     private async Task<OverviewLoad> ReadScopedOverviewAsync(string nonce,CancellationToken token,
         SqlKsGroupCommand.Original? previous=null,SqlWriteFeedCursor? observed=null,
         IReadOnlySet<string>? kinds=null,SqlWriteFeedCursor? requiredCursor=null,SqlWriteFeedCursor? retainedDisplayed=null,
-        int budget=0, TaskCompletionSource<OpeningTree>? opening=null)
+        TaskCompletionSource<OpeningTree>? opening=null)
     {
         var scopeReady = opening is null ? null :
             new TaskCompletionSource<(SqlServerKsContractScope.Scope Scope, SqlWriteFeedCursor Cursor)>(
@@ -155,16 +136,12 @@ public partial class AllContractActsWindow
         {
             if (scopeReady is not null) await Task.WhenAny(capture,scopeReady.Task).ConfigureAwait(false);
             SqlServerKsContractScope.Scope scope;
-            Action<object[]>? publish=null;
+            SqlWriteFeedCursor? prefixCursor = null;
             if (scopeReady?.Task.IsCompletedSuccessfully == true && !capture.IsFaulted && !capture.IsCanceled)
             {
                 var ready=await scopeReady.Task.ConfigureAwait(false);
                 scope=ready.Scope;
-                publish=rows=>
-                {
-                    if (!capture.IsFaulted && !capture.IsCanceled && !token.IsCancellationRequested)
-                        opening!.TrySetResult(new(scope,ready.Cursor,rows));
-                };
+                prefixCursor = ready.Cursor;
             }
             else
             {
@@ -173,7 +150,9 @@ public partial class AllContractActsWindow
                 scope=full.Basis.Scope;
             }
             var groups=KsWorkspaceProjection.Build(scope.Acts);
-            var views=TreeRows.Prepare(groups,token,budget,publish);
+            var views=TreeRows.Prepare(groups,token);
+            if (prefixCursor is not null && !capture.IsFaulted && !capture.IsCanceled && !token.IsCancellationRequested)
+                opening!.TrySetResult(new(scope,prefixCursor,views));
             return (groups,views);
         }
 

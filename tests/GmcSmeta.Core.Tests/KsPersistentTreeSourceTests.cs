@@ -21,20 +21,31 @@ public sealed class KsPersistentTreeSourceTests
         var ready=sql.IndexOf("displayReady?.Invoke(legal)",check,StringComparison.Ordinal);
         var guard=sql.IndexOf("SqlActChargeCommand.ReadLegalNativeGraph",ready,StringComparison.Ordinal);
         Assert.True(check>=0 && ready>check && guard>ready);
-        var open=ui.IndexOf("OpeningTreeRows.ItemsSource=view.Rows",StringComparison.Ordinal);
+        var tree=Source("AllContractActsWindow.OpeningViewport.cs");
+        var open=ui.IndexOf("var paint = OfferOpeningTreeAsync(view,",StringComparison.Ordinal);
         var full=ui.IndexOf("var loaded=await read;",open,StringComparison.Ordinal);
         var edited=ui.IndexOf("_scopedBasis=basis",full,StringComparison.Ordinal);
         Assert.True(open>=0 && full>open && edited>full);
-        Assert.Contains("view.Scope.SelectedDocumentId == _contractId && !view.Cursor.IsPartial",ui);
-        Assert.Contains("view.Cursor.IsCompletedContinuationOf(requiredCursor)",ui);
+        Assert.Contains("view.Scope.SelectedDocumentId == _contractId && view.Cursor is { IsPartial:false } firstCursor",ui);
+        Assert.Contains("firstCursor.IsCompletedContinuationOf(requiredCursor)",ui);
         Assert.Contains("openingVisit == _openingTreeVisit && selection == _selectionVersion",ui);
-        Assert.Contains("OpeningViewportRowBudget(ActsTree.ActualHeight, chrome: 0, rowHeight: 31)",ui);
+        Assert.Contains("OpeningViewportRowBudget(viewport.ActualHeight, chrome: 0, rowHeight: 31)",tree);
         Assert.Contains("await Task.WhenAll(capture,projection)",feed);
-        var panel=System.Xml.Linq.XDocument.Parse(Source("AllContractActsWindow.xaml")).Descendants()
-            .Single(e=>e.Attributes().Any(a=>a.Name.LocalName=="Name" && a.Value=="OpeningTreeRows"));
-        Assert.Equal("ItemsControl",panel.Name.LocalName);
-        Assert.Equal("False",(string?)panel.Attribute("Focusable"));
-        Assert.Equal("False",(string?)panel.Attribute("IsHitTestVisible"));
+        Assert.Contains("ActsTree.ItemsSource = opening.Groups;",tree);
+        Assert.Contains("OpeningGridRows.AppendPortions(total, () => emitted, Owns, Owns, Append)",tree);
+        Assert.Contains("ReferenceEquals(held.Image.Scope, scope) && ReferenceEquals(held.Image.Cursor, cursor)",ui);
+        Assert.Contains("ReferenceEquals(held.Image.Views, views)",ui);
+        Assert.Contains("views = held.Display;",ui);
+        Assert.Contains("if (!keepOpening)",ui);
+        Assert.Contains("CanUseTree => !_closed && !_loading && !IsMutating",ui);
+        Assert.Contains("if (success && retainedOpening is { Retain: true, Requested: { } requested } held",ui);
+        Assert.DoesNotContain("_scopedBasis=",tree);
+        Assert.DoesNotContain("_scopedCursor=",tree);
+        var markup=Source("AllContractActsWindow.xaml");
+        Assert.DoesNotContain("OpeningTreeRows",markup);
+        var panel=System.Xml.Linq.XDocument.Parse(markup).Descendants()
+            .Single(e=>e.Attributes().Any(a=>a.Name.LocalName=="Name" && a.Value=="ActsTree"));
+        Assert.Equal("TreeView",panel.Name.LocalName);
     }
 
     [Fact]
@@ -136,7 +147,7 @@ public sealed class KsPersistentTreeSourceTests
         var bind = overview[overview.IndexOf("private void PublishTreeRows", StringComparison.Ordinal)..
             overview.IndexOf("private static bool SameVisibleGroups", StringComparison.Ordinal)];
         Assert.Contains("CaptureExpansion();\n        if (publicationCurrent?.Invoke() == false) return;", bind);
-        Assert.Contains("finally { _updatingSelection = false; }\n        if (publicationCurrent?.Invoke() == false) return;", bind);
+        Assert.Contains("try { ActsTree.ItemsSource = _treeRows.Groups; }\n            finally { _updatingSelection = false; }\n        }\n        if (publicationCurrent?.Invoke() == false) return;", bind);
         Assert.Contains("if (publicationCurrent?.Invoke() == false) return;\n            row.Marked = true;", bind);
         Assert.Contains("if (publicationCurrent?.Invoke() == true)\n        {\n            PruneMarks();\n            QueueTreeSelection(restoreExpansion: true, idleRefresh: true);", bind);
     }
@@ -177,7 +188,7 @@ public sealed class KsPersistentTreeSourceTests
         Assert.Contains("ReferenceEquals(_readCancellation, cancellation)",refresh);
         Assert.Contains("if (!RequestCurrent()) return;",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(launchCursor)",refresh);
-        Assert.Contains("ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor,budget:budget,opening:opening)",refresh);
+        Assert.Contains("ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor,opening:opening)",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(displayedCursor)",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(observedCursor)",refresh);
         Assert.Contains("!ReferenceEquals(observedCursor,_scopedOverviewFeedCursor)",refresh);

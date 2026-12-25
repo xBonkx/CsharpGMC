@@ -146,8 +146,10 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("mounted?.Invoke(visible);", grid);
         Assert.Contains("if (!current() || grid.ItemsSource is not null) return false;", grid);
         Assert.Contains("if (!ReferenceEquals(visible[i], rows[i])) return false;", grid);
-        Assert.Contains("while (visible.Count < end && (stillOwned is null ? Owns()", grid);
-        Assert.Contains("stillOwned() && ReferenceEquals(grid.ItemsSource, visible))) visible.Add", grid);
+        Assert.Contains("return await AppendPortions(rows.Count, () => visible.Count, Owns,", grid);
+        Assert.Contains("stillOwned() && ReferenceEquals(grid.ItemsSource, visible)", grid);
+        Assert.Contains("while (count() < end && stillOwned()) append();", grid);
+        Assert.Contains("if (count() != end) return false;", grid);
         Assert.Contains("ReferenceEquals(grid.ItemsSource, visible) && retained?.Invoke() != true", grid);
     }
 

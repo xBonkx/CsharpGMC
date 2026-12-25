@@ -14,6 +14,9 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
     internal static ScrollViewer? FindScrollViewer(DataGrid grid) =>
         grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer ?? FindOuterViewer(grid);
 
+    internal static ScrollViewer? FindScrollViewer(TreeView tree) =>
+        tree.Template?.FindName("PART_ScrollViewer", tree) as ScrollViewer ?? FindOuterViewer(tree);
+
     // Custom themes can omit the standard part name. Never enter data rows,
     // nested grids or cell editors when looking for the outer viewport.
     private static ScrollViewer? FindOuterViewer(DependencyObject root)
@@ -23,6 +26,7 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
             var child = VisualTreeHelper.GetChild(root, i);
             if (child is ScrollViewer viewer) return viewer;
             if (child is DataGrid or DataGridRow or DataGridCell) continue;
+            if (child is TreeView or TreeViewItem) continue;
             if (FindOuterViewer(child) is { } nested) return nested;
         }
         return null;

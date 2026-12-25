@@ -1992,3 +1992,37 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1452 — №16.4.5.1 — reuse ordinary markup basis — CODE READY.** Existing prior graph reused on unchanged history prep or complete own-only ACK journal with matching owner/terms/kind; fresh membership, native price/plan/qty/formula operands, peer/fact checks retained. No full graph repeat in proved case; linked, stage/act, changed/unknown receipt or membership keep full fallback. No new writer admission.
 
 Общая проверка A1447–A1452: App.Checks Release (cross-target) 0 ошибок; Core.Tests 740/749, все 9 исходных сбоев воспроизведены на прежнем main (один дополнительный обновлённый source-assert там тоже старый). Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1453"></a>
+
+- [ ] **A1453 — №01.3/10.3.2 — company note ↔ label after own ACK — CODE READY (узкий набор).** Common two-slot FIFO, exact same ordinary root note/cost_note and name/unit after first own receipt in KP/Materials, distinct independent note+identity+numeric inputs. Typed full native graph, exact persisted catalog/quantity/raw map, retained procurement/fact, own receipt/Undo. Repeated/dependent/linked/cross-tab remains; live Windows separately.
+
+<a id="s01-accept-a1454"></a>
+
+- [ ] **A1454 — №02.4 — renew exact V2 owner locator after Redo — CODE READY (узкий набор).** Existing durable V2 original bytes/fingerprint, actual new generated IDs, initial/full/partial Redo; still collapsed sibling marker updates atomically with unchanged business rows. Personal Windows principal exact SID binds original; shared SQL login only original live session. V1/no locator and no distinct principal remain open 02.4/5.
+
+<a id="s01-accept-a1455"></a>
+
+- [ ] **A1455 — №12.3.3 — actual all-contract KS tree first viewport — CODE READY (узкий набор).** Existing actual group/act VM collections staged by measured viewport with shared background tail; replace temporary flattened overlay, retain same TreeView selection/scroll, navigation only after exact full owner/cursor/revision. Remaining editor search/filters/sort/cache/legacy and auxiliary grids/history.
+
+<a id="s01-accept-a1456"></a>
+
+- [ ] **A1456 — №13.6.3 — linked act corrections exact terminal financial peer witness — CODE READY.** Retain existing before/after transactional peer proof only after journal/header/line/financial verification. Native current charge graph carries same owner/tag-only digest without new query; exact local adjustment and peer keys incl zero-key absence and own inverse. Admitted percent/manual/section/checkbox corrections. If current graph/retained prior proof is absent, use previous full read. Signed/linked/deletion guards unchanged.
+
+<a id="s01-accept-a1457"></a>
+
+- [ ] **A1457 — №14.9.1 — multiple linked stage roots copied to ordinary KP — CODE READY.** Exact read-only captured source stage/full owner/cursor, native position and section source links, complete selected direct families, raw values/maps and actual IDs. Old standalone columns and stage_src NULL at destination, existing typed batch first/existing section, one own receipt/Undo/Redo; source links unchanged, 14.9.2 separate.
+
+<a id="s01-accept-a1458"></a>
+
+- [ ] **A1458 — №08.2 — distinct native GUID representation of letter/file/dispatch — CODE READY (узкий набор).** Use full GUID and distinct entity in common binary intent/receipt/scope ordering; exact historical Int64 bytes preserved. Explicit executor and receipt-store gates reject durable GUID writes until compatible reader rollout and adapter admission. No real write/dispatch enabled; 08.2–6 remain.
+
+<a id="s01-accept-a1459"></a>
+
+- [ ] **A1459 — №07.4 — single linked-stage restore receipt — CODE READY (узкий набор).** Existing RestoreCore captures actual new root/object/audit PK into protected receipt; terminal and late native owner, stage/trash absence, audit bytes and remapped rows checked without text marker search. Multi-root deleted group envelope remains missing. No synthetic Undo.
+
+<a id="s01-accept-a1460"></a>
+
+- [ ] **A1460 — №10.3.2 — longer warm cross-tab opposing pair and distinct roots — CODE READY (узкий набор).** KP→Materials/Summary opposing pair plus independent qty/price tails on untouched roots, both orderings. Shared exact domain-scope checks against all earlier commands, native operands, own quantity paint and receipt window, prior reverse pair preserved. Same-root repeated fields, borrowed reverse KP editor and longer dependent inputs remain. Physical WPF check added, not run.
+
+Общая проверка A1453–A1460: App.Checks Release (cross-target) 0 ошибок; Core.Tests 715/719, 4 исходных проверки воспроизведены на прежнем main. Две изменившиеся проверки обновлены к фактическому защищённому маршруту и прошли. Живой WPF/SQL отдельно.

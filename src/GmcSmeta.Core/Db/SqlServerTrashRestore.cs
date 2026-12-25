@@ -49,7 +49,7 @@ public static partial class SqlServerTrash
         switch (adapter)
         {
             case SqlStageRestoreCommand stageRestore:
-                var stageValues = stageRestore.ReadReceiptValues(conn, tx, token, out var restoredId);
+                var stageValues = stageRestore.ReadReceiptValues(conn, tx, token, out var restoredId,expectedGenerated);
                 restoredIdentity = (stageRestore.ObjectId, restoredId);
                 return stageValues;
             case SqlStandaloneTrashRestoreCommand restore:
@@ -330,14 +330,14 @@ public static partial class SqlServerTrash
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
         long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action? recordStage = null) =>
+        Action<long,long,long>? recordStage = null) =>
         RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
             record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage);
 
     private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         string kind, string title, string objectName, long rowCount, JsonElement root,
         long? intoObjectId, Guid? scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action? recordStage = null)
+        Action<long,long,long>? recordStage = null)
     {
         var scoped = scopedStageOperation is not null;
         if (kind is not ("object" or "contract"))
@@ -545,13 +545,13 @@ public static partial class SqlServerTrash
             del.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
             if (SqlDmlCount.Execute(del) != 1)
                 throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
-            var details = recordStandalone is not null && scopedStageOperation is Guid standalone
+            var details = (recordStandalone is not null || recordStage is not null) && scopedStageOperation is Guid standalone
                 ? SqlStandaloneTrashRestoreCommand.AuditPrefix(title, standalone, trashId) +
                     FormattableString.Invariant($":root:{restoredId}:owner:{RestoredObjectId()}")
                 : $"из корзины: {title}" +
                     (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : "");
-            auditId = Log(conn, tx, kind, restoredId, "restore", details, captureId: recordStandalone is not null);
-            recordStage?.Invoke();
+            auditId = Log(conn, tx, kind, restoredId, "restore", details, captureId: recordStandalone is not null || recordStage is not null);
+            recordStage?.Invoke(restoredId, RestoredObjectId(), auditId);
         }
 
         long RestoredObjectId() => kind == "object" ? restoredId : RequiredId(decoded["contracts"][0], "object_id");

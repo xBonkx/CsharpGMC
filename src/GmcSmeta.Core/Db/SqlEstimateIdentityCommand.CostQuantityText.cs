@@ -137,9 +137,9 @@ internal sealed partial class SqlEstimateIdentityCommand
     // Only the already confirmed same-root typed pair may use this narrow
     // serialized collision exception, shared with ordinary root editing.
     internal static bool SameRootFinancialIdentityScopes(SqlEstimateIdentityOriginal source,
-        SqlWritePreparedCommand first,SqlWritePreparedCommand next,long id,string labelField,bool labelFirst) =>
-        labelFirst?AllowsConfirmedTextBeforeRoot(first,next,source,id,Target(id,labelField),same:true,number:true):
-            AllowsConfirmedRootBeforeText(first,next,source,id,labelField,same:true,number:true);
+        SqlWritePreparedCommand first,SqlWritePreparedCommand next,long id,string labelField,bool labelFirst,bool number=true) =>
+        labelFirst?AllowsConfirmedTextBeforeRoot(first,next,source,id,Target(id,labelField),same:true,number:number):
+            AllowsConfirmedRootBeforeText(first,next,source,id,labelField,same:true,number:number);
 
     internal static bool IsConfirmedPlainRootText(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,
         SqlWriteExecutionResult? result,Guid session) => ConfirmedPlainTextRow(source,prepared,result,session) is not null;

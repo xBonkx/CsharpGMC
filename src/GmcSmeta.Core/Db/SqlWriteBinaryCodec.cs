@@ -11,7 +11,8 @@ internal static class SqlWriteBinaryCodec
     internal const int MaxTextLength = 1_000_000;
     internal const int MaxItems = 100_000;
     internal const int MaxPayloadBytes = 16 * 1024 * 1024;
-    // Entity (int32), ID (int64), field length (int32), at least one UTF-16 code unit.
+    // Minimum: entity (int32), legacy ID (int64), field length (int32), one UTF-16 unit.
+    // Reserved GUID domains use 16 identity bytes instead, never a truncated Int64.
     internal const int MinTargetSize = 4 + 8 + 4 + 2;
 
     // Version + operation + session + optional epoch + SHA-256 + target count.
@@ -88,7 +89,7 @@ internal static class SqlWriteBinaryCodec
         return 4 + text.Length * 2;
     }
 
-    internal static int TargetSize(SqlWriteTarget target) => 12 + TextSize(target.Field);
+    internal static int TargetSize(SqlWriteTarget target) => (target.GuidId.HasValue ? 20 : 12) + TextSize(target.Field);
 
     internal static int ScalarSize(SqlWriteValue value) => 1 + (value.Value switch
     {
@@ -113,16 +114,19 @@ internal static class SqlWriteBinaryCodec
     internal static void Target(BinaryWriter writer, SqlWriteTarget target)
     {
         writer.Write((int)target.Entity);
-        writer.Write(target.Id);
+        if (target.GuidId is Guid guid) WriteGuid(writer,guid);
+        else writer.Write(target.Id);
         Text(writer, target.Field);
     }
 
     internal static SqlWriteTarget Target(BinaryReader reader)
     {
         var entity = (SqlWriteEntity)reader.ReadInt32();
-        var id = reader.ReadInt64();
+        var guid = SqlWriteTarget.UsesGuid(entity);
+        var nativeGuid = guid ? ReadGuid(reader) : Guid.Empty;
+        var id = guid ? 0L : reader.ReadInt64();
         var field = Text(reader, 64);
-        var target = new SqlWriteTarget(entity, id, field);
+        var target = guid ? new SqlWriteTarget(entity,nativeGuid,field) : new SqlWriteTarget(entity,id,field);
         if (!string.Equals(field, target.Field, StringComparison.Ordinal))
             throw new InvalidDataException("Noncanonical target field encoding.");
         return target;

@@ -549,7 +549,7 @@ public partial class EstimateView
         bool WarmMaterialNumber(ScopedCellBurst series,WarmInputPrefix frozen) => field is ("qty" or "price") &&
             WarmSalePeer(series,source.Id,cell) is {} other &&
             other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId &&
-            (WarmOtherRootSale(series,frozen,source.Id,field) && CostRowPriceInputReady(series,cell) ||
+            (WarmOtherRootNumber(series,frozen,source.Id,field) && CostRowPriceInputReady(series,cell) ||
                 ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell));
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
@@ -617,7 +617,7 @@ public partial class EstimateView
                 combined=row.ComposeScalarPrice(firstBatch,incoming);
                 if (combined is null) return false;
             }
-            else if (!WarmOtherRootSale(burst,prefix,id,field)) return false;
+            else if (!WarmOtherRootNumber(burst,prefix,id,field)) return false;
             var adopt=burst.AdoptedPrefix is null;
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,()=>
             {

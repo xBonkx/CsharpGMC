@@ -8,8 +8,8 @@ internal sealed partial class SqlRootPositionInsertCommand
     // FLOATs; each scalar and logical map key must agree with the same native publication.
     // Do not retain the entire opened estimate just to compare Ctrl+C witnesses after switching documents.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EstimateReader.OpeningPositions,object> ClipboardImages=new();
-    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At,int? SectionOrder,int? SectionParent,int? ParentOrder,bool ExactHeader,bool Plain,int PartialParent=0,int ParentCount=0);
-    internal sealed class FirstFormulaOriginal
+    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At,int? SectionOrder,int? SectionParent,int? ParentOrder,bool ExactHeader,bool Plain,int PartialParent=0,int ParentCount=0,long? LinkedFull=null,long[]? LinkedSources=null);
+    internal sealed partial class FirstFormulaOriginal
     {
         private readonly CopiedRow Copy;
         private readonly string Nonce;
@@ -23,7 +23,8 @@ internal sealed partial class SqlRootPositionInsertCommand
 
         internal CopiedRow Verify(string nonce,SqlSectionIdentity target,bool bindPlainFamily=false)
         {
-            if (nonce!=Nonce || Source.ProtocolEpoch!=target.ProtocolEpoch || !Admitted(Source) || !Admitted(target) ||
+            bool linked=Family is {LinkedFull:long full,LinkedSources:{Length:>0}} && Source.StageOf==full && SqlSystemCopyCommand.Supports(Source);
+            if (nonce!=Nonce || Source.ProtocolEpoch!=target.ProtocolEpoch || (!Admitted(Source) && !linked) || !Admitted(target) ||
                 !SqlSystemCopyCommand.CopyFormulaValuesMatch(Copy.Formulas,true,(double)Copy.Qty,(double)Copy.Price,(double?)Copy.PurchasePrice,(double?)Copy.WorkPrice))
                 throw new SqlWriteDependencyException("Исходные значения формул не совпадают со скопированными строками.");
             var keys=SqlFormulaKeyEvidence.ReadSelected(SqlWriteValue.From(Copy.Formulas),["qty","price","purchase_price","work_price"]);

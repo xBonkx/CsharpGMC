@@ -14,6 +14,7 @@ internal static class KsTreeDragChecks
 
     internal static void Run()
     {
+        KsTreeOpeningChecks.Run();
         var date = new DateTime(2026, 12, 4);
         var acts = Enumerable.Range(1, 25).Select(i => new SqlServerActs.ActInfo(
             i, i.ToString(), date.AddDays(-i), date.AddDays(-30), date.AddDays(-i),

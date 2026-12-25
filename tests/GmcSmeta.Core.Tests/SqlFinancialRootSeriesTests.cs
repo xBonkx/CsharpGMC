@@ -143,6 +143,87 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Theory]
+    [InlineData("note","name",true,true)]
+    [InlineData("note","unit",false,true)]
+    [InlineData("note","unit",true,true)]
+    [InlineData("note","name",false,true)]
+    [InlineData("cost_note","name",true,true)]
+    [InlineData("cost_note","unit",false,true)]
+    [InlineData("cost_note","unit",true,true)]
+    [InlineData("cost_note","name",false,true)]
+    [InlineData("note","name",true,false)]
+    [InlineData("note","unit",false,false)]
+    [InlineData("cost_note","name",false,false)]
+    [InlineData("cost_note","unit",true,false)]
+    public void CompanyNotesAndLabelsPreserveExactNativeOwnerAndReceiptWindow(string noteField,string labelField,bool labelFirst,bool sameRow)
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        operands[3]=operands[3] with{Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,22,null,null,false,V("root"+id),V("m"),V(null),V(8d),V(null),V(null),V(Raw));
+        var source=new SqlEstimateIdentityOriginal(basis.FixtureNonce!,basis.Identity,[Row(3),Row(4),Row(5)]){EstimateCells=true};
+        var text=SqlEstimateIdentityCommand.CreateCostTabRootText(source,3,labelField,labelField=="name"?"new root":"шт",Guid.NewGuid(),session);
+        var labelReceipt=new SqlWriteReceipt(text.Intent,text.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=text.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{3,new(null,72)}})};
+        var after=text.CompanyFinancialRootTextAfter(source,labelReceipt,session)!;
+        var noteId=sameRow?3L:4L;var original=CompanyNote(basis,noteId,field:noteField);
+        var originalNotes=new Dictionary<long,SqlNoteWriteBaseline>{{noteId,original}};
+        var rebased=sameRow?series.NoteAfterLabel(basis,source,original,text,labelReceipt,session):original;
+        Assert.NotNull(rebased);
+        if(sameRow){Assert.Equal(V(72L),rebased.CatalogId);Assert.Null(series.NoteAfterLabel(basis,source,original,text,labelReceipt,Guid.NewGuid()));}
+        var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,labelFirst?rebased:original,Guid.NewGuid(),session,"changed");
+        var noteReceipt=new SqlWriteReceipt(note.Intent,note.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var noteWrite=SqlWriteExecutor.Prepare(note.Intent,note);var labelWrite=SqlWriteExecutor.Prepare(text.Intent,text);
+        if(sameRow)
+        {
+            Assert.True(SqlEstimateIdentityCommand.SameRootFinancialIdentityScopes(source,labelFirst?labelWrite:noteWrite,
+                labelFirst?noteWrite:labelWrite,3,labelField,labelFirst,number:false));
+            if(labelFirst)
+            {
+                Assert.Equal(noteId,series.NoteTargetAfterLabel(basis,source,note,original,text,labelReceipt,session));
+                Assert.Null(series.NoteTarget(basis,note,originalNotes));
+            }
+        }
+        else Assert.True(SqlEstimateIdentityCommand.IndependentTextScopes(basis.Identity,noteWrite.DomainScope,labelWrite.DomainScope));
+        var terminalGraph=basis.Graph.ProjectCell(text.Intent.Changes[0]);
+        var terminalNative=Operand(epoch,3,name:after.Name.Value as string,unit:after.Unit.Value as string??"",catalog:72) with{Quantity=after.Quantity};
+        var native=new Dictionary<long,SqlMaterialMarkupOriginal>{{3,terminalNative}};
+        var observed=new SqlEstimateIdentityOriginal(basis.FixtureNonce!,basis.Identity,[after,Row(4),Row(5)]){EstimateCells=true};
+        var writes=new List<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();
+        if(labelFirst){writes.Add((text,labelReceipt));writes.Add((note,noteReceipt));}
+        else {writes.Add((note,noteReceipt));writes.Add((text,labelReceipt));}
+        if(!sameRow)
+        {
+            native[4]=operands[4];
+            var number=series.Prepare(basis,5,"price","19",Guid.NewGuid(),session);
+            writes.Add((number,Receipt(number)));terminalGraph=number.ExpectedGraph.ProjectCell(text.Intent.Changes[0]);
+            native[5]=Operand(epoch,5,sale:19);
+        }
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,10+writes.Count,1,7);
+        SqlWriteNotification Event(SqlWriteReceipt r,long version)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(r,epoch),
+            r.OperationId,session,epoch,r.RequestFingerprint,version);
+        var events=writes.Select((w,i)=>Event(w.Receipt,11+i)).ToArray();var page=new SqlWriteFeedPage(end,events);
+        var terminal=basis with{Graph=terminalGraph};var currentNote=rebased.WithConfirmedValue(V("changed"));
+        IReadOnlySet<Guid>? Read(SqlWriteFeedPage actual,SqlNoteWriteBaseline? noteNative=null,SqlMaterialMarkupOriginal? operand=null,
+            IReadOnlySet<Guid>? persisted=null,Guid? actor=null)=>
+            SqlFinancialGraphCommand.MatchFinancialRootIdentitySeries(basis,series,source,observed,terminal,writes,
+                native.ToDictionary(p=>p.Key,p=>p.Key==3?operand??p.Value:p.Value),persisted??new HashSet<Guid>{labelReceipt.OperationId},actor??session,
+                floor,actual,end,originalNotes,new Dictionary<long,SqlNoteWriteBaseline>{{noteId,noteNative??currentNote}});
+        Assert.Equal(writes.Count,Read(page)!.Count);
+        if(sameRow)Assert.False(page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
+            ownedIdentityTextReceipts:[labelReceipt],ownedMaterialNoteReceipts:noteField=="cost_note"?[noteReceipt]:null));
+        if(noteField=="cost_note")Assert.False(page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
+            ownedIdentityTextReceipts:[labelReceipt],sameRootIdentityPair:sameRow));
+        Assert.Null(Read(new(end,events.Reverse())));Assert.Null(Read(new(end,events,silentJournalEntries:true)));
+        Assert.Null(Read(page,noteNative:rebased.WithConfirmedValue(V("peer"))));Assert.Null(Read(page,operand:terminalNative with{Fact=V(0d)}));
+        Assert.Null(Read(page,operand:terminalNative with{ProcurementId=999}));Assert.Null(Read(page,persisted:new HashSet<Guid>()));
+        Assert.Null(Read(page,actor:Guid.NewGuid()));
+        if(sameRow)Assert.Null(Read(page,noteNative:original.WithConfirmedValue(V("changed"))));
+        var inverse=note.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,noteReceipt),Guid.NewGuid());
+        var delta=Assert.Single(inverse.Intent.Changes);Assert.Equal(P(noteId,noteField),delta.Target);Assert.Equal(V("changed"),delta.Expected);Assert.Equal(V("old"),delta.Desired);
+    }
+
+    [Theory]
     [InlineData("name","qty",false)]
     [InlineData("name","price",true)]
     [InlineData("name","purchase_price",false)]

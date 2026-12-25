@@ -64,7 +64,7 @@
 
 **25.12.2026 12:47 — [A1434](S1_ACCEPT_A1000.md#s01-accept-a1434):** company independent captured numeric→note/cost_note even before preceding Prepared; sealed native reservation scope uses same AddressedFinancialRoot.Scope and typed note scope, actual prepared scope equals reservation, conflicts refused; FIFO actual ACK/reject/unknown unchanged. Complex, same-row and cross-tab remain.
 
-**25.12.2026 13:04 — [A1441](S1_ACCEPT_A1000.md#s01-accept-a1441):** company distinct root name/unit ↔ numeric via existing typed identity+FinancialRootSeries, actual native scope with only serialized membership exception, persistent catalog/incoming proof, retained procurement and exact terminal full financial graph + own text overlay. Full readback preserved; same-row label↔qty/price/purchase pair after first confirmed receipt now ready [A1447](S1_ACCEPT_A1000.md#s01-accept-a1447); note+label, third/dependent/linked/cross-tab and sparse label remain.
+**25.12.2026 13:04 — [A1441](S1_ACCEPT_A1000.md#s01-accept-a1441):** company distinct root name/unit ↔ numeric via existing typed identity+FinancialRootSeries, actual native scope with only serialized membership exception, persistent catalog/incoming proof, retained procurement and exact terminal full financial graph + own text overlay. Full readback preserved; same-row label↔qty/price/purchase pair after first confirmed receipt now ready [A1447](S1_ACCEPT_A1000.md#s01-accept-a1447); note+label two-slot own ACK pair and independent mixed FIFO ready [A1453](S1_ACCEPT_A1000.md#s01-accept-a1453); arbitrary third/dependent/linked/cross-tab and sparse label remain.
 
 - [ ] 01.3 **Единый мгновенный FIFO/UI.** Подключить доказанный writer к существующим `ContractCellSaveQueue`, `OrderedWriteGate`, `ScopedCellBurst`, `AcceptedMoney`/`PendingCellDisplay`, exact owner/checkpoint. На Enter показывать новое число и зависимые видимые суммы до SQL; независимую следующую физическую ячейку и вкладку открывать немедленно без ожидания предыдущей записи. Не добавлять отдельные очереди и не принимать непроверенный overlap/устаревший owner. Критерий: удерживаемый предыдущий writer/readback не блокирует независимый допустимый ввод, квитанции и собственный Undo отдельны, при отказе восстанавливается достоверный снимок, unknown COMMIT не повторяется.
 - [ ] 01.4 **Адресная сверка и общая проекция.** После подтверждения сверять только затронутые native строки/связи/агрегаты на том же owner/checkpoint, переиспользовать готовый авторитетный снимок и общую формулу денег; не пересчитывать и не перечитывать целый граф, когда доказательство достаточно. Пути: `EstimateView.ScopedCells`, `EstimateView.ScopedDiscount`, `EstimateView.AcceptedMoney`, `SqlPositionFeedProjection`, `ReadScopedCellsForIds`, `SqlLinkedFinancialGraph.Read`. Сравнить точные суммы и round_rows/предметные округления; при несовпадении безопасный полный fallback. Критерий: адресные Read/ACK/Undo без повторного полного SQL и лишней UI-публикации для доказанной правки.
@@ -77,7 +77,7 @@
 
 ### 02 · Разворот групп
 
-02.6 передан [A1428](S1_ACCEPT_A1000.md#s01-accept-a1428): exact V2 locator/SID/current bytes before DML; foreign/unproved refused. 02.4–05 remaining shared login across restart, old no locator/V1, changed IDs after Redo.
+02.6 передан [A1428](S1_ACCEPT_A1000.md#s01-accept-a1428): exact V2 locator/SID/current bytes before DML; foreign/unproved refused. 02.4/5: renewed V2 locator after Redo with exact new IDs [A1454](S1_ACCEPT_A1000.md#s01-accept-a1454). Remaining shared SQL login/restart cannot prove personal actor, old no locator/V1 lacks raw preimage.
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-01)
 
@@ -145,7 +145,7 @@
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-06)
 
 - [ ] 07.3 Оставшиеся MAIN подписанные/особые и nonneutral документы, групповая юридическая операция
-- [ ] 07.4 Восстанавливать связанные этапы из корзины
+- [ ] 07.4 Восстанавливать связанные этапы из корзины: single stage exact new native root/audit PK and own receipt ready [A1459](S1_ACCEPT_A1000.md#s01-accept-a1459); multi-root deleted group envelope absent.
 - [ ] 07.5 Окончательное удаление остальных защищённых снимков: locked/special/nonneutral/foreign/multi-root, legacy, nonzero sibling/rest/recomputed/opaque/nested/linked, nonempty company этап; точный пустой с организацией готов [№A1336](S1_ACCEPT_A1000.md#s01-accept-a1336)
 - [ ] 07.6 Копировать связанную группу КП целиком: старый CopyContract копирует один документ; нужна явная семантика группы и единый typed map
 
@@ -158,7 +158,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-07)
 
-- [ ] 08.2 Различать письмо, файл и отправку по идентификаторам
+- [ ] 08.2 Различать письмо, файл и отправку по идентификаторам: GUID domains and exact mixed codec/order ready [A1458](S1_ACCEPT_A1000.md#s01-accept-a1458); durable writer blocked until reader compatibility fence.
 - [ ] 08.3 Сохранять черновик и историю с подтверждением записи и отменой
 - [ ] 08.4 Записывать изменения редактора без старого механизма
 - [ ] 08.5 Сохранять вложения вместе с письмом
@@ -191,7 +191,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-09)
 
-- [ ] 10.3.2 Более длинные смешанные серии, третий qty/повтор поля и reverse в КП; две same-root правки + один независимый sale другой строки в тёплой cost вкладке готовы [№A1338](S1_ACCEPT_A1000.md#s01-accept-a1338)
+- [ ] 10.3.2 Более длинные смешанные серии: shared warm opposing pair plus third qty and fourth independent sale on distinct roots ready [A1460](S1_ACCEPT_A1000.md#s01-accept-a1460); same-root/repeated field/dependent and reverse borrowed КП editor remain. Existing A1338 pair preserved.
 - [ ] 10.4.1 Длинные зависимые серии/cold/linked/Totals, прочие назначения; ordinary warm pair КП/Материалы/Сводная и третий переход в любых этих порядках готовы [№A1330](S1_ACCEPT_A1000.md#s01-accept-a1330)
 - [ ] 10.4.2 Не применять оставшиеся зависимые межвкладочные/длинные серии при конфликте первой
 - [ ] 10.5.1 Пересчитать работы после принятия ввода
@@ -229,7 +229,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-11)
 
-- [ ] 12.3.3 Первый экран прочих вспомогательных окон и оставшихся режимов КС без подмены таблицы, при подключении их нового staged пути сохранить selection/scroll через общий механизм
+- [ ] 12.3.3 Первый экран прочих вспомогательных окон и оставшихся режимов КС: actual AllContractActsWindow tree, viewport staged root/child and shared tail ready [A1455](S1_ACCEPT_A1000.md#s01-accept-a1455). Remaining ActsEditor active search/OnlyAct/OnlyRest/sort/cache/legacy, KsGroupReport grids, HistoryWindow filtered list.
 12.7.1 передан [A1449](S1_ACCEPT_A1000.md#s01-accept-a1449): native contribution calculated once per root, display rounding/order unchanged.
 12.7.2 передан [A1449](S1_ACCEPT_A1000.md#s01-accept-a1449): reuse exact same source grouped sums and same-checkpoint native total snapshot, compute missing sections only.
 - [ ] 12.7.3 Сократить повторную подготовку финансовой модели КС
@@ -254,7 +254,7 @@
 - [ ] 13.4.3 Остальные изменения СМР, multi-article FIFO и non-warm fallback; одиночные ПНР/транспорт/расходы pos/systems готовы
 - [ ] 13.5.1 Подтвердить смешанные пакеты за границами уже проверенных сочетаний
 - [ ] 13.5.2 Проверить загрузку родительского КП при остальных режимах и повторах
-- [ ] 13.6.3 Сверить связанные акты с учётом подписей и КС-3: linked special correction lacks prior peer financial evidence; no fresh legal authority uses old physical/metadata read. Exact current signed/reopen, linked legal properties and grouped deletion metadata with witness ready [A1450](S1_ACCEPT_A1000.md#s01-accept-a1450).
+13.6.3 передан [A1456](S1_ACCEPT_A1000.md#s01-accept-a1456): exact prior/terminal peer financial witness + current native charge graph for admitted corrections/own inverse; missing authority/witness safe full fallback.
 - [ ] 13.7.1 При чужой записи перейти к полной сверке без потери своего ввода
 - [ ] 13.7.2 При неопределённом результате сохранения не подменять расчёт и отмену
 - [ ] 13.7.3 Запросить свежие данные при истёкшей истории
@@ -274,10 +274,10 @@
 
 - [ ] 14.4.2 Вложенные/неподтверждённые семейства, неподдерживаемые ссылки формул; точная обычная внутренняя вставка с отсутствующими ключами, включая КП без формул, готова [№A1292](S1_ACCEPT_A1000.md#s01-accept-a1292)
 14.5.1 передан [A1451](S1_ACCEPT_A1000.md#s01-accept-a1451): explicit partial clipboard child, native parent/family proof, legacy standalone, own inverse.
-- [ ] 14.5.2 Восстановить связи нескольких уровней вложенности
+- [ ] 14.5.2 Восстановить связи нескольких уровней вложенности: current legacy/native UI/clipboard supports section/subsection/root/direct child only; deeper native descendants excluded by exact count/tree proof. No safe arbitrary nested reinsert until common tree/reader model supports it.
 - [ ] 14.8.1 Перенос скрытых/свёрнутых/вложенных групп внутри этапа или между его разделами; плоские mixed и полностью раскрытые direct families в одном разделе Материалов готовы [№A1339](S1_ACCEPT_A1000.md#s01-accept-a1339)
 - [ ] 14.8.2 Перенести позиции между этапами с проверкой обеих сторон
-- [ ] 14.9.1 Вставить несколько исходных позиций связанного документа
+14.9.1 передан [A1457](S1_ACCEPT_A1000.md#s01-accept-a1457): multiple selected linked stage roots/direct families → ordinary KP with exact source links and legacy standalone destination; no stage allocation changes.
 - [ ] 14.9.2 Проверить восстановление исходных связей при отмене
 
 **Условия и подтверждения**

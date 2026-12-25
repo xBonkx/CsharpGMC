@@ -51,19 +51,22 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(rows.Count is 0 or > PastedPositions.MaxRows) return false;
         donors??=[];
         SourceFamily? previous=null;
-        bool hasComponentMap=false,hasPlain=false,hasFormula=false,hasFamily=false,hasLeaf=false,hasPartial=false;
+        bool hasComponentMap=false,hasPlain=false,hasFormula=false,hasFamily=false,hasLeaf=false,hasPartial=false,hasLinked=false;
         foreach(var row in rows)
         {
             var parts=row.Children??[];
             if(row is not FirstFormulaCopy {Origin:{ } origin} proof ||
                 !proof.Unchanged || !firstSection && origin.PartialParent==0 && !HasMaterialClipboardRootShape(proof) ||
                 origin.PartialParent>0 && (parts.Count!=0 || row.Price!=0m || row.WorkPrice.HasValue) ||
+                origin.LinkedFull.HasValue && (origin.LinkedFull<=0 || origin.LinkedSources?.Length!=origin.Ids.Length ||
+                    origin.LinkedSources.Any(id=>id<=0)) ||
                 origin.Ids.Length!=parts.Count+1 || origin.Ids.Length>PastedPositions.MaxRows-donors.Count ||
                 nonce is not null && proof.Nonce!=nonce || epoch.HasValue && proof.Epoch!=epoch ||
                 previous is not null && (!ReferenceEquals(previous.Image,origin.Image) || previous.Contract!=origin.Contract ||
                     origin.At<previous.At+previous.Ids.Length)) return false;
             // Ordinary and formula stamps are both issued only from the same native publication.
             hasPartial|=origin.PartialParent>0;
+            hasLinked|=origin.LinkedFull.HasValue;
             if(parts.Count>0) hasFamily=true; else hasLeaf=true;
             if(origin.Plain) hasPlain=true;
             else {hasFormula=true; hasComponentMap=hasComponentMap || parts.Any(c=>c.Formulas.Length!=0);}
@@ -71,7 +74,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             foreach(var id in origin.Ids) if(id<=0 || !donors.Add(id)) return false;
             previous=origin; nonce??=proof.Nonce; epoch??=proof.Epoch;
         }
-        return firstSection || hasPartial || (hasFamily ? hasComponentMap || hasFormula && (hasPlain || hasLeaf) : rows.Count>1 && hasFormula);
+        return firstSection || hasPartial || hasLinked || (hasFamily ? hasComponentMap || hasFormula && (hasPlain || hasLeaf) : rows.Count>1 && hasFormula);
     }
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
@@ -234,7 +237,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     private static bool MatchesFormulaDonor(SourceFamily origin,Original section,SqlSectionOrderOriginal.Entry root,
         SqlSectionOrderOriginal.Entry[] exact,int end,int imageEnd) =>
-        origin.PartialParent==0 && origin.Contract==section.Identity.ContractId && origin.System==section.SystemId && origin.Ids[0]==root.Id &&
+        origin.PartialParent==0 && !origin.LinkedFull.HasValue && origin.Contract==section.Identity.ContractId && origin.System==section.SystemId && origin.Ids[0]==root.Id &&
         root.Order<=int.MaxValue-1-exact.Length && (end<0 || root.Order>=end && root.Order-end==origin.At-imageEnd) &&
         exact.Select(m=>m.Id).SequenceEqual(origin.Ids.Skip(1).Select(id=>(long)id)) &&
         !exact.Where((m,i)=>m.Order!=root.Order+i+1).Any();

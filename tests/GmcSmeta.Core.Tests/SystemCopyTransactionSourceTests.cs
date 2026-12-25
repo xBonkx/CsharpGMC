@@ -21,7 +21,7 @@ public sealed class SystemCopyTransactionSourceTests
         var large = 1_000_000_000_000_000m;
         Assert.Throws<OverflowException>(() => decimal.Round(large * large, 2));
         var code = Source("GmcSmeta.App", "EstimateView.Clipboard.cs");
-        var copy = code[code.IndexOf("private void CopySelectedRows()", StringComparison.Ordinal)
+        var copy = code[code.IndexOf("private async void CopySelectedRows()", StringComparison.Ordinal)
             ..code.IndexOf("private void CopyRows_Click", StringComparison.Ordinal)];
         var format = copy.IndexOf("decimal.Round(d.Qty * d.Price, 2)", StringComparison.Ordinal);
         var overflow = copy.IndexOf("catch (OverflowException)", StringComparison.Ordinal);

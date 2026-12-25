@@ -102,7 +102,7 @@ public partial class EstimateView
     }
 
     /// <summary>Ctrl+C: запомнить строки и положить таблицу в буфер Windows для Excel.</summary>
-    private void CopySelectedRows()
+    private async void CopySelectedRows()
     {
         if (_estimate?.Locked != false || _detached || !IsLoaded || !IsEnabled) return;
         var picked = BuildClipboardFromSelection();
@@ -121,7 +121,41 @@ public partial class EstimateView
         var familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
         bool needsNativeProof=SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked);
         Dictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? formulas=null;
-        if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoots)
+        if(_scopedReadNonce is { } linkedNonce && _estimate is { } linkedDocument && ordinaryRoots && picked.Count>=2 &&
+            _doc is {Kind:"kp",IsStage:true,StageRest:false,IsKpArchived:false} &&
+            _scopedStructureIdentity is {StageOf:>0} linkedOwner && _scopedCursor is {IsPartial:false} cursor &&
+            ScopedStructureContextReady(linkedDocument) && ScopedOrderViewReady)
+        {
+            var sequence=ClipboardMenuMetadata.Sequence;
+            var visit=_scopedEstimateVisit;
+            var connection=_sqlConnectionString;
+            var session=_scopedSession;
+            bool SameSource()=>!_detached && IsLoaded && IsEnabled && ReferenceEquals(linkedDocument,_estimate) &&
+                ReferenceEquals(cursor,_scopedCursor) && linkedOwner==_scopedStructureIdentity &&
+                _scopedReadNonce==linkedNonce && _scopedEstimateVisit==visit && _sqlConnectionString==connection &&
+                _scopedSession==session && CommandSelectionCurrent(selected) && ClipboardMenuMetadata.Sequence==sequence &&
+                _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true && _scopedFeedCursor.Version==cursor.Version;
+            var chosen=selected.ToHashSet(ReferenceEqualityComparer.Instance);
+            var ordered=_rows.Where(chosen.Contains).ToArray();
+            if(!SameSource() || ordered.Length!=picked.Count) return;
+            try
+            {
+                var verified=await SqlRootPositionInsertCommand.FirstFormulaOriginal.CaptureLinkedAsync(connection,
+                    linkedNonce,linkedOwner,linkedDocument,ordered.Select((r,i)=>(r.Source,picked[i])).ToArray(),cursor);
+                if(!SameSource()) return;
+                formulas=new(verified,ReferenceEqualityComparer.Instance);
+                familyShape=EstimateClipboardProjection.FamilyShape.Complete;
+                needsNativeProof=true;
+            }
+            catch(Exception ex)
+            {
+                // A failed native source read must not acquire an internal
+                // clipboard capability or replace a newer clipboard.
+                if(SameSource()) SetStatus(ex.Message,true);
+                return;
+            }
+        }
+        else if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoots)
         {
             var members=selected.ToHashSet(ReferenceEqualityComparer.Instance);
             var ordered=_rows.Where(members.Contains).ToArray();

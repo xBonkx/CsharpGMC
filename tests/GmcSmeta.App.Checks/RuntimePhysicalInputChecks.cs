@@ -257,6 +257,8 @@ internal static partial class RuntimePhysicalInputChecks
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_SAME_ROW") is {} companyPairTab &&
             companyPairTab is ("Estimate" or "Materials" or "Summary"))
             return RunMixedIdentityMatrix(page,connection,nonce,document,State,Idle,Unsafe,companyPairTab,company:true);
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE_IDENTITY") is {} noteIdentityTab && noteIdentityTab is ("Estimate" or "Materials"))
+            return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,noteIdentityTab,financialRootNotes:true,financialRootIdentity:true);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_IDENTITY") is {} identityTab &&
             identityTab is ("Estimate" or "Materials" or "Summary"))
             return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,identityTab,financialRootIdentity:true);

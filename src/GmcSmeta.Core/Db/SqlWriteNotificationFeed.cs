@@ -100,33 +100,44 @@ public sealed record SqlWriteFeedPage
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         // A mixed material-note slot requires a typed singleton receipt from
         // the exact FIFO, not just a recognized field name in the journal.
-        if(ownedMaterialNoteReceipts is not null && ownedIdentityTextReceipts is not null ||
-            sameRootIdentityPair && ownedIdentityTextReceipts is not {Count:1})return false;
+        if(sameRootIdentityPair && ownedIdentityTextReceipts is not {Count:1})return false;
         HashSet<SqlWriteReceipt>? typedText=null;
-        if((ownedMaterialNoteReceipts??ownedIdentityTextReceipts) is {} textReceipts)
+        if(ownedMaterialNoteReceipts is not null || ownedIdentityTextReceipts is not null)
         {
-            bool identity=ownedIdentityTextReceipts is not null;
-            if(!exactFifo || articles is not null || singleMaterialNote || textReceipts.Count==0)return false;
+            if(!exactFifo || articles is not null || singleMaterialNote)return false;
             typedText=new();var textRoots=new HashSet<long>();
-            foreach(var text in textReceipts)
+            bool AddTyped(IReadOnlyList<SqlWriteReceipt>? values,bool identity)
             {
-                if((text.GeneratedIdentity is not null)!=identity || text.Changes is not [var delta] ||
-                    delta.Target.Entity!=SqlWriteEntity.Position ||
-                    (identity?delta.Target.Field is not ("name" or "unit"):delta.Target.Field!="cost_note") ||
-                    delta.Before.Equals(delta.After) || !textRoots.Add(delta.Target.Id) ||
-                    !typedText.Add(text) || !receipts.Contains(text))return false;
+                if(values is null)return true;
+                if(values.Count==0)return false;
+                foreach(var text in values)
+                {
+                    if((text.GeneratedIdentity is not null)!=identity || text.Changes is not [var delta] ||
+                        delta.Target.Entity!=SqlWriteEntity.Position ||
+                        (identity?delta.Target.Field is not ("name" or "unit"):delta.Target.Field!="cost_note") ||
+                        delta.Before.Equals(delta.After) || !typedText!.Add(text) || !receipts.Contains(text) ||
+                        !textRoots.Add(delta.Target.Id) && !sameRootIdentityPair)return false;
+                }
+                return true;
             }
+            if(!AddTyped(ownedIdentityTextReceipts,true) || !AddTyped(ownedMaterialNoteReceipts,false))return false;
             if(sameRootIdentityPair)
             {
                 // A verified, isolated two-receipt pair, never arbitrary
-                // same-row text overlap. The typed verifier proves both
+                // same-row text overlap. The caller proves both native
                 // postimages and the already confirmed intermediate owner.
-                if(!identity || receipts.Count!=2 || receipts.FirstOrDefault(r=>!typedText.Contains(r)) is not {} numeric ||
-                    numeric.GeneratedIdentity is not null || numeric.Changes.Count!=2 ||
-                    numeric.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) &&
-                        c.Target.Field is ("qty" or "price" or "purchase_price"))!=1 ||
-                    numeric.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) && c.Target.Field=="formulas")!=1)
-                    return false;
+                if(receipts.Count!=2 || textRoots.Count!=1)return false;
+                var label=ownedIdentityTextReceipts![0];
+                if(receipts.Count(r=>ReferenceEquals(r,label))!=1)return false;
+                var other=receipts.Single(r=>!ReferenceEquals(r,label));
+                bool note=other.GeneratedIdentity is null && other.Changes is [var change] &&
+                    change.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(change.Target.Id) &&
+                    (change.Target.Field=="note" || change.Target.Field=="cost_note" && typedText.Contains(other)) && !change.Before.Equals(change.After);
+                bool numeric=other.GeneratedIdentity is null && other.Changes.Count==2 &&
+                    other.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) &&
+                        c.Target.Field is ("qty" or "price" or "purchase_price"))==1 &&
+                    other.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) && c.Target.Field=="formulas")==1;
+                if(!note && !numeric)return false;
             }
             else if(receipts.Any(r=>!typedText.Contains(r) && r.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id))))return false;
         }

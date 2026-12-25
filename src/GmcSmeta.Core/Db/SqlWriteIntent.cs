@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.Json.Serialization;
 
 namespace GmcSmeta.Core.Db;
 
@@ -8,23 +9,70 @@ public enum SqlWriteEntity
     // Values are part of the v1 durable encoding; append new entries without renumbering existing ones.
     Object = 0, Contract = 1, System = 2, Position = 3, Act = 4, ActLine = 5,
     Procurement = 6, Supplier = 7, CatalogItem = 8, Agreement = 9, Attachment = 10, Trash = 11, Tag = 12,
-    Car = 13, Shipment = 14, Company = 15
+    Car = 13, Shipment = 14, Company = 15,
+    // Reserved native GUID domains. Keeping tags disjoint is essential even
+    // when the same GUID is both a letter PK and a sending row's letter_id.
+    // These are not admitted durable v2 writers.
+    Letter = 16, LetterFile = 17, LetterSending = 18
 }
 
 public sealed record SqlWriteTarget
 {
     public SqlWriteEntity Entity { get; }
-    public long Id { get; }
+    private readonly long numericId;
+    public long Id => GuidId is null ? numericId :
+        throw new InvalidOperationException("The target has a native GUID identity, not an Int64 ID.");
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? GuidId { get; }
     public string Field { get; }
 
+    [JsonConstructor]
     public SqlWriteTarget(SqlWriteEntity entity, long id, string field)
     {
-        if (!Enum.IsDefined(entity)) throw new ArgumentOutOfRangeException(nameof(entity));
-        if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
+        RequireLongIdentity(entity, id);
         Entity = entity;
-        Id = id;
+        numericId = id;
         Field = Identifier(field);
     }
+
+    public SqlWriteTarget(SqlWriteEntity entity, Guid id, string field)
+    {
+        RequireGuidIdentity(entity, id);
+        Entity = entity;
+        GuidId = id;
+        Field = Identifier(field);
+    }
+
+    internal static bool UsesGuid(SqlWriteEntity entity) =>
+        entity is SqlWriteEntity.Letter or SqlWriteEntity.LetterFile or SqlWriteEntity.LetterSending;
+
+    internal static void RequireLongIdentity(SqlWriteEntity entity, long id)
+    {
+        if (!Enum.IsDefined(entity) || UsesGuid(entity)) throw new ArgumentOutOfRangeException(nameof(entity));
+        if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
+    }
+
+    internal static void RequireGuidIdentity(SqlWriteEntity entity, Guid id)
+    {
+        if (!UsesGuid(entity)) throw new ArgumentOutOfRangeException(nameof(entity));
+        if (id == Guid.Empty) throw new ArgumentOutOfRangeException(nameof(id));
+    }
+
+    // One order for canonical intents and the receipt's binary search.
+    // For historical targets this is exactly entity, Int64, ordinal field.
+    internal static int CompareCanonical(SqlWriteTarget a, SqlWriteTarget b)
+    {
+        var order = ((int)a.Entity).CompareTo((int)b.Entity);
+        if (order != 0) return order;
+        order = a.GuidId is Guid guid ? guid.CompareTo(b.GuidId!.Value) : a.numericId.CompareTo(b.numericId);
+        return order == 0 ? StringComparer.Ordinal.Compare(a.Field,b.Field) : order;
+    }
+
+    internal static IComparer<SqlWriteTarget> CanonicalOrder { get; } =
+        Comparer<SqlWriteTarget>.Create(CompareCanonical);
+
+    public override string ToString() =>
+        $"SqlWriteTarget {{ Entity = {Entity}, Id = {GuidId?.ToString() ?? numericId.ToString()}, Field = {Field} }}";
 
     internal static string Identifier(string value)
     {
@@ -52,8 +100,18 @@ public sealed class SqlWriteIntent
     public string Kind { get; }
     public string RequestFingerprint { get; }
     internal int EncodedPayloadBytes { get; }
+    internal bool HasGuidTargets { get; }
     public ReadOnlyCollection<SqlWriteChange> Changes { get; }
     public ReadOnlyCollection<SqlWriteExpectation> Expectations { get; }
+
+    // The common binary codecs can represent GUID identities in memory.
+    // Old v2 readers reject the reserved new domains. Until a reviewed
+    // adapter and compatible-reader rollout are admitted, no actual SQL
+    // operation or terminal journal row may carry these targets.
+    internal void RequireDurableTargets()
+    {
+        if (HasGuidTargets) throw new SqlWriteDependencyException("Native GUID addresses are not admitted by the durable v2 protocol.");
+    }
 
     public SqlWriteIntent(Guid operationId, Guid clientSessionId, string kind, IEnumerable<SqlWriteChange> changes,
         IEnumerable<SqlWriteExpectation>? dependencies = null, Guid? atomicGroupId = null, Guid? protocolEpoch = null)
@@ -73,6 +131,7 @@ public sealed class SqlWriteIntent
         // independently enforces the same wire budget.
         var payloadBytes = 1 + 16 + 16 + (ProtocolEpoch.HasValue ? 16 : 0) +
             1 + (AtomicGroupId.HasValue ? 16 : 0) + SqlWriteBinaryCodec.TextSize(Kind) + 4 + 4;
+        var hasGuidTargets = false;
         var submitted = new List<SqlWriteChange>();
         var originals = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         foreach (var change in changes)
@@ -81,6 +140,7 @@ public sealed class SqlWriteIntent
                 throw new ArgumentException("Command target budget exceeded.", nameof(changes));
             if (change is null || change.Target is null || change.Expected is null || change.Desired is null)
                 throw new ArgumentException("Incomplete field change.", nameof(changes));
+            hasGuidTargets |= change.Target.GuidId.HasValue;
             var originalSize = SqlWriteBinaryCodec.TargetSize(change.Target) + SqlWriteBinaryCodec.ScalarSize(change.Expected);
             Charge(2 * originalSize + SqlWriteBinaryCodec.ScalarSize(change.Desired));
             if (!originals.TryAdd(change.Target, change.Expected))
@@ -98,6 +158,7 @@ public sealed class SqlWriteIntent
                 throw new ArgumentException("Supplied dependency budget exceeded.", nameof(dependencies));
             if (dependency is null || dependency.Target is null || dependency.Expected is null)
                 throw new ArgumentException("Incomplete dependency.", nameof(dependencies));
+            hasGuidTargets |= dependency.Target.GuidId.HasValue;
             if (originals.TryGetValue(dependency.Target, out var original))
             {
                 if (!original.Equals(dependency.Expected))
@@ -111,10 +172,10 @@ public sealed class SqlWriteIntent
             }
             originals[dependency.Target] = dependency.Expected;
         }
-        Changes = Array.AsReadOnly(submitted.OrderBy(c => c.Target.Entity).ThenBy(c => c.Target.Id)
-            .ThenBy(c => c.Target.Field, StringComparer.Ordinal).ToArray());
-        Expectations = Array.AsReadOnly(originals.OrderBy(p => p.Key.Entity).ThenBy(p => p.Key.Id)
-            .ThenBy(p => p.Key.Field, StringComparer.Ordinal).Select(p => new SqlWriteExpectation(p.Key, p.Value)).ToArray());
+        HasGuidTargets = hasGuidTargets;
+        Changes = Array.AsReadOnly(submitted.OrderBy(c => c.Target, SqlWriteTarget.CanonicalOrder).ToArray());
+        Expectations = Array.AsReadOnly(originals.OrderBy(p => p.Key, SqlWriteTarget.CanonicalOrder)
+            .Select(p => new SqlWriteExpectation(p.Key, p.Value)).ToArray());
         RequestFingerprint = SqlWriteFingerprint.Compute(this, out var encodedBytes);
         EncodedPayloadBytes = encodedBytes;
 

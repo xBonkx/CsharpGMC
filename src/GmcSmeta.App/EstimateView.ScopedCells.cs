@@ -129,7 +129,7 @@ public partial class EstimateView
         internal Dictionary<long,FinancialReservation>? LastFinancialReservation;
         // Exact prepared non-money originals occupying slots of the same
         // CompanyRows/Preparation FIFO; never a separate execution queue.
-        internal Dictionary<long,(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)>? FinancialTextReservations;
+        internal Dictionary<(long Id,string Field),(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)>? FinancialTextReservations;
         internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -331,7 +331,7 @@ public partial class EstimateView
         // The adopted warm sale and the КП quantity occupy two different
         // physical keys on the same row. The original captured at admission
         // and exact owner ACK are still required; no unordered readback.
-        var crossField=burst.HasCrossTabSale && ExactOpposingPrefix(burst) && ExactIndependentSaleTail(burst) &&
+        var crossField=burst.HasCrossTabSale && ExactOpposingPrefix(burst) && ExactIndependentRootTail(burst) &&
             burst.Accepted.All(a=>OwnCellReceipt(burst,a));
         if (burst.CostTabOwner is not null && !crossField || !OrdinaryEstimateMoneyOwner ||
             burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
@@ -355,19 +355,27 @@ public partial class EstimateView
         warmSaleEntry.Command.Adapter is SqlPurchasePriceKeyCommand firstNumber && warmQtyEntry.Command.Adapter is SqlPurchasePriceKeyCommand secondNumber &&
         secondNumber.FollowsLiteralEstimateField(firstNumber,originalField);
 
-    // The opposing pair keeps two exact same-root receipts. The ordinary
-    // disjoint sale tail keeps each own receipt in that very same FIFO.
-    private static bool ExactIndependentSaleTail(ScopedCellBurst burst)
+    // The opposing pair retains each same-root receipt. Every subsequent
+    // quantity or sale must be from a previously untouched physical root,
+    // with an actual native command and disjoint domain scopes against ALL
+    // earlier slots. The older qty→independent sale route remains unchanged.
+    private static bool ExactIndependentRootTail(ScopedCellBurst burst)
     {
-        if(burst.Accepted.Count==2) return true;
-        if(burst.Arrival is not {} prefix || !ReferenceEquals(prefix.First,burst.Accepted[0]) ||
-            prefix.First.Field=="price" && burst.Accepted.Count!=3) return false;
+        bool opposing=ExactOpposingPrefix(burst);
+        if(burst.Accepted.Count==2 && opposing)return true; // also the existing reverse КП pair
+        if(burst.Arrival is not {} prefix || burst.Accepted.Count<2 || !ReferenceEquals(prefix.First,burst.Accepted[0]))return false;
+        if(!opposing && prefix.First.Field!="qty")return false;
         var ids=new HashSet<long>{prefix.First.Id};
-        return burst.Accepted.Skip(2).All(a=>a.Field=="price" && ids.Add(a.Id) &&
-            a.NumericSuccessor is null && a.OtherFieldOriginal is null && DirectInput(a.Command) &&
-            a.Command.Adapter is SqlPurchasePriceKeyCommand {IsDirectMaterialsSalePrice:true,IsIndependentLiteralPrice:true} &&
-            !a.Command.DomainScope.ConflictsWith(burst.Accepted[0].Command.DomainScope) &&
-            !a.Command.DomainScope.ConflictsWith(burst.Accepted[1].Command.DomainScope));
+        for(int i=opposing?2:1;i<burst.Accepted.Count;i++)
+        {
+            var a=burst.Accepted[i];
+            if(!ids.Add(a.Id) || a.NumericSuccessor is not null || a.OtherFieldOriginal is not null || !DirectInput(a.Command) ||
+                a.Command.Adapter is not SqlPurchasePriceKeyCommand number || !number.PositionIds.SequenceEqual([a.Id]) ||
+                !(a.Field=="price" && number is {IsDirectMaterialsSalePrice:true,IsIndependentLiteralPrice:true} ||
+                  opposing && a.Field=="qty" && number.ProjectLiteralEstimateNumber() is {Field:SqlPositionNumericField.Quantity}) ||
+                burst.Accepted.Take(i).Any(prior=>prior.Command.DomainScope.ConflictsWith(a.Command.DomainScope)))return false;
+        }
+        return true;
     }
 
     private sealed record MixedArticleReceipt(SqlTotalsArticle Kind,SqlTotalsArticleCommand Command,SqlWriteReceipt Receipt);
@@ -606,7 +614,7 @@ public partial class EstimateView
         // Only a carried read-only frame with an actual receipt may still use
         // that exact pending token. The live input gate passes carried=false.
         internal static bool HoldsSettlement(bool painted,bool settled,bool carried) => painted==settled || carried && settled && !painted;
-        internal bool Contains(long id) => id==First.Id || Paints.ContainsKey((id,"price"));
+        internal bool Contains(long id) => id==First.Id || Paints.ContainsKey((id,"price")) || Paints.ContainsKey((id,"qty"));
         internal abstract bool ExactCount(EstimateView view,ScopedCellBurst burst);
     }
 
@@ -619,11 +627,14 @@ public partial class EstimateView
     private EditableEstimateRow? WarmSalePeer(ScopedCellBurst burst,long id,SqlScopedNumericCell original) =>
         id is >0 and <=int.MaxValue && original.FormulaEvidence.Value is null && HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && RowViewIndex.ByPositionId.TryGetValue((int)id,out var peer) &&
-        CanProjectIndependentLeaf(peer.Source,"price",kp) ? peer : null;
+        CanProjectIndependentLeaf(peer.Source,SqlPositionNumericPolicy.Column(original.Field),kp) &&
+        SameWarmRootNumbers(kp,burst.Arrival?.Mode=="summary" || _visibleEstimateMode=="summary"?_scopedSummaryNumbers:_scopedMaterialsCells,
+            id,burst.Cursor.ProtocolEpoch) ? peer : null;
 
-    private static bool WarmOtherRootSale(ScopedCellBurst burst,WarmRootArrival prefix,long id,string? field) =>
-        field=="price" && !prefix.Contains(id) &&
-        (prefix.First.Field=="qty" || burst.Running && burst.Accepted.Count==2 && ExactOpposingPrefix(burst));
+    private static bool WarmOtherRootNumber(ScopedCellBurst burst,WarmRootArrival prefix,long id,string? field) =>
+        field is ("qty" or "price") && !prefix.Contains(id) && !burst.Accepted.Any(a=>a.Id==id) &&
+        (burst.Accepted.Count==1 ? field=="price" && prefix.First.Field=="qty" :
+            ExactIndependentRootTail(burst) && (field=="price" || ExactOpposingPrefix(burst)));
 
     private bool WarmOpposingNumber(ScopedCellBurst burst,WarmRootArrival prefix,long id,SqlScopedNumericCell other)
     {
@@ -660,28 +671,31 @@ public partial class EstimateView
         private SummaryRow? _joint;
         internal override bool ExactCount(EstimateView view,ScopedCellBurst burst) =>
             view._summaryMoneyDrafts.Count==Paints.Count-1 && ReferenceEquals(burst.SummaryPrices,view._summarySalePreviewOwner) &&
-            burst.SummaryPrices?.Cells.Count==view._summaryMoneyDrafts.Count;
+            burst.SummaryPrices?.Cells.Count==Paints.Keys.Count(k=>k.Field=="price");
 
-        internal void RetainQuantity(EstimateView view,ScopedCellInput? accepted=null)
+        internal void RetainQuantity(EstimateView view,ScopedCellInput? accepted=null,SummaryRow? target=null)
         {
-            var input=accepted ?? First;
-            if(QuantityPreviews.TryGetValue(Row,out var slot) && view._costTabPreviews.GetValueOrDefault(slot) is {} owner)
+            var input=accepted ?? First;var row=target ?? Row;
+            if(row.PositionId!=input.Id || !QuantityPreviews.TryGetValue(row,out var slot) ||
+                view._costTabPreviews.GetValueOrDefault(slot) is not {} owner)return;
+            bool firstRoot=input.Id==First.Id;
+            SummaryRow? ownMoney=null;SummaryMoneyDraft? ownDraft=null;
+            if (!ReferenceEquals(input,First))
             {
-                if (!ReferenceEquals(input,First))
-                {
-                    if (input.Field!="qty" || !ReferenceEquals(First.NumericSuccessor,input) ||
-                        !view._summaryMoneyDrafts.TryGetValue(input.Command.Intent.OperationId,out var draft) ||
-                        !draft.Complete || !ReferenceEquals(draft.RootWriter,input.Command) || !ReferenceEquals(draft.Inputs,input.Command.Intent.Changes) ||
-                        !draft.Rows.TryGetValue(input.Id,out var post) || Row.ShownMoney.Value is not {} joint ||
-                        joint.MSellText!=SumText(post.MSell) || joint.QtyText!=Row.PreviewQtyText ||
-                        joint.PriceUnitText!=Money.PriceUnitText) return;
-                    _joint=joint;
-                }
-                Paints.TryAdd((input.Id,"qty"),(Row,(entry,settled,carried)=>ReferenceEquals(entry,input) && ReferenceEquals(owner.Row,Row) &&
-                    ReferenceEquals(owner,view._costTabPreviews.GetValueOrDefault(slot)) && ReferenceEquals(slot.Current,owner.Edit) &&
-                    HoldsSettlement(owner.Settled,settled,carried) && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money) &&
-                    Row.PreviewQtyText==owner.Edit.Text));
+                if(input.Field!="qty" || firstRoot && (!ReferenceEquals(row,Row) || !ReferenceEquals(First.NumericSuccessor,input)) ||
+                    !view._summaryMoneyDrafts.TryGetValue(input.Command.Intent.OperationId,out ownDraft) ||
+                    !ownDraft.Complete || !ReferenceEquals(ownDraft.RootWriter,input.Command) || !ReferenceEquals(ownDraft.Inputs,input.Command.Intent.Changes) ||
+                    !ownDraft.Rows.TryGetValue(input.Id,out var post) || row.ShownMoney.Value is not {} joint ||
+                    joint.MSellText!=SumText(post.MSell) || joint.QtyText!=row.PreviewQtyText ||
+                    joint.PriceUnitText!=(firstRoot?Money.PriceUnitText:row.PriceUnitText)) return;
+                ownMoney=joint;
+                if(firstRoot)_joint=joint;
             }
+            Paints.TryAdd((input.Id,"qty"),(row,(entry,settled,carried)=>ReferenceEquals(entry,input) && ReferenceEquals(owner.Row,row) &&
+                ReferenceEquals(owner,view._costTabPreviews.GetValueOrDefault(slot)) && ReferenceEquals(slot.Current,owner.Edit) &&
+                HoldsSettlement(owner.Settled,settled,carried) && ReferenceEquals(row.ShownMoney.Value,firstRoot?_joint??Money:ownMoney) &&
+                (ownDraft is null || ReferenceEquals(ownDraft,view._summaryMoneyDrafts.GetValueOrDefault(entry.Command.Intent.OperationId))) &&
+                row.PreviewQtyText==owner.Edit.Text));
         }
 
         internal void RetainFirstSale()
@@ -790,7 +804,7 @@ public partial class EstimateView
             !ReferenceEquals(prefix.First,burst.Accepted[0]) || _scopedCellReadbacks.Count!=confirmed ||
             confirmed!=0 && (_scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
                 _scopedAttachFloor is {} floor && !burst.Cursor.IsCompletedContinuationOf(floor)) ||
-            prefix.Paints.Count!=burst.Accepted.Count || !prefix.ExactCount(this,burst)) return false;
+            prefix.Paints.Count!=burst.Accepted.Count || !prefix.ExactCount(this,burst) || !ExactIndependentRootTail(burst)) return false;
         var ordinal=0;
         foreach(var entry in burst.Accepted)
         {
@@ -799,9 +813,8 @@ public partial class EstimateView
             var sameRoot=entry.Id==prefix.First.Id;
             if((settled ? !ExactInputReceipt(burst,entry) : entry.ConfirmedReceipt is not null ||
                 (carried ? !PendingOrConfirmedPrice(entry) : entry.Completion.IsCompleted)) || entry.PricePreview is null ||
-                entry.Field!=(isFirst ? prefix.First.Field : sameRoot && prefix.First.Field=="price" ? "qty" : "price") ||
+                entry.Field is not ("qty" or "price") || isFirst && entry.Field!=prefix.First.Field ||
                 sameRoot && !isFirst && !ReferenceEquals(prefix.First.NumericSuccessor,entry) ||
-                prefix.First.Field=="price" && (!ExactOpposingPrefix(burst) || !ExactIndependentSaleTail(burst)) ||
                 !prefix.Paints.TryGetValue((entry.Id,entry.Field),out var own) || !own.Exact(entry,settled,carried)) return false;
         }
         return ReferenceEquals(tab.Row,prefix.Paints[(burst.Accepted[^1].Id,burst.Accepted[^1].Field)].Row);

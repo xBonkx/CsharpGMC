@@ -152,6 +152,35 @@ internal sealed partial class SqlFinancialGraphCommand
         internal SqlWriteAppliedChange? OwnNote(SqlFinancialGraphOriginal original,SqlSchema32NoteCommand note,SqlWriteReceipt own,
             Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.OwnNote(original,note,own,session,notes,MatchesNoteNative,note.IsSingleMaterialNote?"cost_note":"note");
 
+        // A confirmed company label can advance ONLY the note's original
+        // identity. The numeric/raw-map/procurement proof remains the original
+        // root, and the note value itself is neither inferred nor rewritten.
+        internal SqlNoteWriteBaseline? NoteAfterLabel(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            SqlNoteWriteBaseline note,SqlEstimateIdentityCommand label,SqlWriteReceipt own,Guid session)
+        {
+            if(!MatchesNoteNative(original,note.PositionId,note) || own.Changes is not [var delta] ||
+                delta.Target.Id!=note.PositionId || !MatchesIdentityOriginal(original,source,note.PositionId,delta.Target.Field) ||
+                label.CompanyFinancialRootTextAfter(source,own,session) is not {} after)return null;
+            try { return note.WithConfirmedRootIdentity(source.Rows[after.Id],after,companyFinancialRoot:true); }
+            catch(SqlWriteDependencyException){return null;}
+        }
+
+        internal long? NoteTargetAfterLabel(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            SqlSchema32NoteCommand note,SqlNoteWriteBaseline prior,SqlEstimateIdentityCommand label,SqlWriteReceipt own,Guid session)
+        {
+            if(NoteAfterLabel(original,source,prior,label,own,session) is not {} rebased)return null;
+            return SqlFinancialGraphCommand.NoteTarget(original,note,new Dictionary<long,SqlNoteWriteBaseline>{{rebased.PositionId,rebased}},
+                (_,id,native)=>id==rebased.PositionId && ReferenceEquals(native,rebased),rebased.Field);
+        }
+
+        internal SqlWriteAppliedChange? OwnNoteAfterLabel(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            SqlSchema32NoteCommand note,SqlWriteReceipt receipt,SqlNoteWriteBaseline prior,SqlEstimateIdentityCommand label,SqlWriteReceipt own,Guid session)
+        {
+            if(NoteAfterLabel(original,source,prior,label,own,session) is not {} rebased)return null;
+            return SqlFinancialGraphCommand.OwnNote(original,note,receipt,session,new Dictionary<long,SqlNoteWriteBaseline>{{rebased.PositionId,rebased}},
+                (_,id,native)=>id==rebased.PositionId && ReferenceEquals(native,rebased),rebased.Field);
+        }
+
         // The sealed display reservation retains precisely the native
         // owner/row/procurement identity used by Prepare. Scope keys depend
         // only on that identity and the two exact writer targets, not on ACK.

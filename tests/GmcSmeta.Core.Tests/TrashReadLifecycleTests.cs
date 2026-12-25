@@ -188,7 +188,11 @@ public sealed class TrashReadLifecycleTests
         var structure = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedStructure.cs"));
         Assert.Contains("SqlServerTrash.ReadScopedLifecycleReceipt", structure);
         var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerTrashRestore.cs"));
-        Assert.Contains("stageRestore.ReadReceiptValues(conn, tx, token, out var restoredId)", core);
+        Assert.Contains("stageRestore.ReadReceiptValues(conn, tx, token, out var restoredId,expectedGenerated)", core);
+        var stageProof=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlStageRestoreCommand.cs"));
+        Assert.Contains("restoredId = ReadRestoredId(conn, tx, token,expectedGenerated)",stageProof);
+        Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn,tx,Intent,RestoreIdentity.PayloadBytes,token)",stageProof);
+        Assert.Contains("RequireRestoredIdentity(payload,emitted)",stageProof);
         Assert.Contains("restore.ReadReceiptValues(conn, tx, token, out var objectId, out var documentId)", core);
         var scoped = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedDiscount.cs"));
         Assert.Contains("ReadScopedObjectNavigation", scoped);

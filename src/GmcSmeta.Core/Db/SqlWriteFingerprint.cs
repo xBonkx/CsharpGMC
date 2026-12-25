@@ -70,6 +70,40 @@ internal static class SqlWriteFingerprint
         return buffer.FinishBytes();
     }
 
+    // Two compatible native digests from one sequential reader: the full
+    // projection contains the selected header, while the companion projection
+    // deliberately excludes it. Stream the common owner/tag suffix once.
+    internal static (string Full,string Shared) ComputeEvidenceWithSharedTail(string domain,
+        Action<BinaryWriter> fullOnly,Action<BinaryWriter> shared)
+    {
+        using var full=new BoundedHashStream();
+        using var tail=new BoundedHashStream();
+        using var first=new BinaryWriter(full,System.Text.Encoding.UTF8,leaveOpen:true);
+        using var second=new BinaryWriter(tail,System.Text.Encoding.UTF8,leaveOpen:true);
+        SqlWriteBinaryCodec.Text(first,domain);
+        SqlWriteBinaryCodec.Text(second,domain);
+        fullOnly(first);
+        using(var both=new BinaryWriter(new MirroredEvidenceStream(full,tail),System.Text.Encoding.UTF8))
+            shared(both);
+        return (Convert.ToHexString(full.FinishBytes()),Convert.ToHexString(tail.FinishBytes()));
+    }
+
+    private sealed class MirroredEvidenceStream(Stream first,Stream second):Stream
+    {
+        public override bool CanRead=>false;
+        public override bool CanSeek=>false;
+        public override bool CanWrite=>true;
+        public override long Length=>throw new NotSupportedException();
+        public override long Position {get=>throw new NotSupportedException();set=>throw new NotSupportedException();}
+        public override void Flush() {first.Flush();second.Flush();}
+        public override int Read(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+        public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+        public override void SetLength(long value)=>throw new NotSupportedException();
+        public override void Write(byte[] buffer,int offset,int count)=>Write(buffer.AsSpan(offset,count));
+        public override void Write(ReadOnlySpan<byte> bytes) {first.Write(bytes);second.Write(bytes);}
+        public override void WriteByte(byte value) {first.WriteByte(value);second.WriteByte(value);}
+    }
+
     // BinaryWriter emits the same versioned little-endian bytes as before,
     // but no complete serialized request is retained.
     private sealed class BoundedHashStream : Stream

@@ -1325,7 +1325,17 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     }
 
     internal sealed record LinkedInitialNativeGraph(string LocalFinancialHeaders,string OwnLines,string PeerLinesAndHeaders,
-        string? FinancialStorage=null,string? SelectedHeader=null);
+        string? FinancialStorage=null,string? SelectedHeader=null)
+    {
+        // Same native documents/tag suffix as ReadFinancialPeers. This is
+        // publication-only evidence, not a new serialized journal operand.
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal string? PeerOnlyLocalHeaders {get;init;}
+
+        internal LinkedInitialNativeGraph? ForFinancialPeerReadback() =>
+            PeerOnlyLocalHeaders is { } headers && FinancialStorage is {Length:>0}
+                ? new(headers,"",PeerLinesAndHeaders,FinancialStorage) : null;
+    }
 
     internal bool MatchesFinancialReadback(SqlConnection conn,SqlTransaction tx,CancellationToken token) =>
         !originals[0].SpecialFinancialCharge || originals[0].DisplayedOpeningGraph==ReadLinkedInitialNativeGraph(conn,tx,originals[0],token);
@@ -1419,7 +1429,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         count.Parameters.Add("@main",SqlDbType.BigInt).Value=main??contract;
         int own,peer,acts,documents;
         string localHeaders;
-        string? selectedHeader=null;
+        string? selectedHeader=null,peerOnlyLocalHeaders=null;
         using var cancellation=SqlReadCancellation.Register(count,token);
         using(var reader=SqlReadCancellation.ExecuteReader(count,token,CommandBehavior.SequentialAccess))
         {
@@ -1427,63 +1437,71 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             own=reader.GetInt32(0); peer=reader.GetInt32(1); acts=reader.GetInt32(2); documents=reader.GetInt32(3);
             if((long)own+peer>maxLines || acts>maxPeerActs || documents>maxPeerActs || reader.Read())
                 throw new SqlWriteDependencyException("Состав КС приложения превышает допустимый объём.");
-            localHeaders=SqlWriteFingerprint.ComputeEvidence(writer=>
-            {
-                SqlWriteBinaryCodec.Text(writer,"linked-initial-net-local-headers-v2");
-                ReadHeaders(21,act==0 ? 0 : 1);
-                ReadHeaders(19,financial ? documents : main.HasValue?2:1);
-                if(financial)
+            const string evidenceDomain="linked-initial-net-local-headers-v2";
+            if(financial && !peerOnly)
+                (localHeaders,peerOnlyLocalHeaders)=SqlWriteFingerprint.ComputeEvidenceWithSharedTail(evidenceDomain,
+                    writer=>ReadHeaders(writer,21,act==0 ? 0 : 1),ReadSharedHeaders);
+            else
+                localHeaders=SqlWriteFingerprint.ComputeEvidence(writer=>
                 {
-                    if(!reader.NextResult() || reader.FieldCount!=3)
-                        throw new SqlWriteDependencyException("Нет точных правил связанных форм КС.");
-                    var tags=0;
-                    while(reader.Read())
-                    {
-                        if(++tags>maxPeerActs) throw new SqlWriteDependencyException("Слишком много правил связанных форм КС.");
-                        for(var field=0;field<3;field++)
-                            SqlNativeValueWitness.WriteEvidence(writer,reader,field,token);
-                    }
-                    writer.Write(tags);
-                }
+                    SqlWriteBinaryCodec.Text(writer,evidenceDomain);
+                    ReadHeaders(writer,21,act==0 ? 0 : 1);
+                    ReadSharedHeaders(writer);
+                });
 
-                void ReadHeaders(int fields,int rows)
+            void ReadSharedHeaders(BinaryWriter writer)
+            {
+                ReadHeaders(writer,19,financial ? documents : main.HasValue?2:1);
+                if(!financial) return;
+                if(!reader.NextResult() || reader.FieldCount!=3)
+                    throw new SqlWriteDependencyException("Нет точных правил связанных форм КС.");
+                var tags=0;
+                while(reader.Read())
                 {
-                    if(!reader.NextResult() || reader.FieldCount!=fields)
-                        throw new SqlWriteDependencyException("Нет точных финансовых реквизитов КС приложения.");
-                    // The excluded target may just have been created/deleted.
-                    // Its own writer proves it; only its untouched peers enter
-                    // this witness. Keep at most one matching native target.
-                    if(peerOnly && fields==21)
-                    {
-                        if(preserveSelectedHeader)
-                        {
-                            if(!reader.Read()) throw new SqlWriteDependencyException("Нет целевой КС.");
-                            selectedHeader=SqlWriteFingerprint.ComputeEvidence(target=>
-                            {
-                                for(var column=0;column<fields;column++)
-                                {
-                                    // Signature changes only signed and inherited rate.
-                                    if(column is 6 or 17) continue;
-                                    SqlNativeValueWitness.WriteEvidence(target,reader,column,token);
-                                }
-                            });
-                            if(reader.Read()) throw new SqlWriteDependencyException("Неоднозначная целевая КС.");
-                        }
-                        else if(reader.Read() && reader.Read())
-                            throw new SqlWriteDependencyException("Неоднозначная целевая КС.");
-                        return;
-                    }
-                    for(var row=0;row<rows;row++)
-                    {
-                        if(!reader.Read()) throw new SqlWriteDependencyException("Неполный состав КС приложения.");
-                        for(var field=0;field<fields;field++)
-                        {
-                            SqlNativeValueWitness.WriteEvidence(writer,reader,field,token);
-                        }
-                    }
-                    if(reader.Read()) throw new SqlWriteDependencyException("Неоднозначный состав КС приложения.");
+                    if(++tags>maxPeerActs) throw new SqlWriteDependencyException("Слишком много правил связанных форм КС.");
+                    for(var field=0;field<3;field++)
+                        SqlNativeValueWitness.WriteEvidence(writer,reader,field,token);
                 }
-            });
+                writer.Write(tags);
+            }
+
+            void ReadHeaders(BinaryWriter writer,int fields,int rows)
+            {
+                if(!reader.NextResult() || reader.FieldCount!=fields)
+                    throw new SqlWriteDependencyException("Нет точных финансовых реквизитов КС приложения.");
+                // The excluded target may just have been created/deleted.
+                // Its own writer proves it; only its untouched peers enter
+                // this witness. Keep at most one matching native target.
+                if(peerOnly && fields==21)
+                {
+                    if(preserveSelectedHeader)
+                    {
+                        if(!reader.Read()) throw new SqlWriteDependencyException("Нет целевой КС.");
+                        selectedHeader=SqlWriteFingerprint.ComputeEvidence(target=>
+                        {
+                            for(var column=0;column<fields;column++)
+                            {
+                                // Signature changes only signed and inherited rate.
+                                if(column is 6 or 17) continue;
+                                SqlNativeValueWitness.WriteEvidence(target,reader,column,token);
+                            }
+                        });
+                        if(reader.Read()) throw new SqlWriteDependencyException("Неоднозначная целевая КС.");
+                    }
+                    else if(reader.Read() && reader.Read())
+                        throw new SqlWriteDependencyException("Неоднозначная целевая КС.");
+                    return;
+                }
+                for(var row=0;row<rows;row++)
+                {
+                    if(!reader.Read()) throw new SqlWriteDependencyException("Неполный состав КС приложения.");
+                    for(var field=0;field<fields;field++)
+                    {
+                        SqlNativeValueWitness.WriteEvidence(writer,reader,field,token);
+                    }
+                }
+                if(reader.Read()) throw new SqlWriteDependencyException("Неоднозначный состав КС приложения.");
+            }
             if(reader.NextResult()) throw new SqlWriteDependencyException("Лишний ответ для финансовых реквизитов КС.");
         }
         // A bounded ordinary PNR graph already has exact counts. Also bound
@@ -1500,6 +1518,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                 boundByCapturedCount:boundOrdinaryLinkedPnr),
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,peer,token,
                 agreementId:agreement,expectedPeerActs:acts,boundByCapturedCount:boundOrdinaryLinkedPnr),
-            financial ? capturedFinancialStorage??SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,identity!,token) : null,selectedHeader);
+            financial ? capturedFinancialStorage??SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,identity!,token) : null,selectedHeader)
+            {PeerOnlyLocalHeaders=peerOnlyLocalHeaders};
     }
 }

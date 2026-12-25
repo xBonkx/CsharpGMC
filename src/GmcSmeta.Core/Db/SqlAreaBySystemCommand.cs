@@ -42,42 +42,44 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         before = inverse is not null ? original.ProjectExpanded(inverse.Ids, this.previouslyExpanded) :
             recollapseIds is not null && onlyGroup.HasValue
                 ? original.ProjectExpanded(recollapseIds, ExpandedThroughThisGroup()) : original.Image;
-        var target = new SqlWriteTarget(SqlWriteEntity.Contract, original.Identity.ContractId,
-            onlyGroup.HasValue ? "m2_group" : "m2_mode");
-        // Named group keys may repeat across systems; include the ordered group
-        // ordinal and its original home in the selected-group receipt.
-        var targetSection = original.ExistingWholeSystemId ?? (CreatesWhole ? (inverse ?? renewalSource)?.Ids[^1] : null);
-        var marker = onlyGroup is int group
-            ? FormattableString.Invariant($"{group}/{targetSection ?? original.Groups[group].OriginalSystemId}/{original.Groups[group].Key}")
-            : original.Mode;
-        var empty = onlyGroup.HasValue ? null : "";
-        var beforeFingerprint = before.DocumentFingerprintV1();
-        protectedOriginal = retainedOriginal ?? ProtectedOriginal.Capture(original, beforeFingerprint, GeneratedCount);
-        var dependencies = original.Identity.Dependencies().Append(new(
-            new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_document_image"),
-            SqlWriteValue.From(beforeFingerprint))).Append(new(
-            new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_native_preimage"),
-            SqlWriteValue.From(protectedOriginal.Digest)));
-        if (original.Principal is { } principal)
-            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_owner_sid"),
-                SqlWriteValue.From(principal)));
-        if (CreatesWhole)
+        var targetSection=original.ExistingWholeSystemId ?? (CreatesWhole ? (inverse??renewalSource)?.Ids[^1] : null);
+        var beforeFingerprint=before.DocumentFingerprintV1();
+        protectedOriginal=retainedOriginal??ProtectedOriginal.Capture(original,beforeFingerprint,GeneratedCount);
+        var sourceOperation=(CreatesWhole || original.SourceMarker is not null) ?
+            (inverse??renewalSource)?.Source.OperationId : null;
+        Intent=BuildIntent(original,operation,owner,inverse is not null,onlyGroup,targetSection,beforeFingerprint,
+            protectedOriginal.Digest,sourceOperation);
+        if (original.Principal is not null && inverse is null)
         {
-            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_new_section_order"),
-                SqlWriteValue.From(original.NewWholeSystemOrder)));
+            // A re-collapse may allocate a fresh section and fresh summaries.
+            // Retain the immutable V2 original; renew only the addressed locator.
+            var key=AreaLocator.From(Intent,protectedOriginal.PayloadSize(GeneratedCount));
+            if(original.SourceMarker is not null)
+                key=key with { BeforeHash=beforeFingerprint, Group=onlyGroup, Section=targetSection, Prior=sourceOperation };
+            this.original=original.WithMarker(key.ToString());
         }
-        if (CreatesWhole || original.SourceMarker is not null)
-        {
-            if ((inverse ?? renewalSource) is { } own)
-                dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_source_operation"),
-                    SqlWriteValue.From(own.Source.OperationId)));
-        }
-        Intent = new SqlWriteIntent(operation, owner, FixtureKind,
-            [new(target, SqlWriteValue.From(inverse is null ? empty : marker),
-                SqlWriteValue.From(inverse is null ? marker : empty))],
-            dependencies, protocolEpoch: original.Identity.ProtocolEpoch);
-        if (original.Principal is not null && original.SourceMarker is null)
-            this.original = original.WithMarker(AreaLocator.From(Intent, protectedOriginal.PayloadSize(GeneratedCount)).ToString());
+    }
+
+    private static SqlWriteIntent BuildIntent(Original original,Guid operation,Guid owner,bool expands,
+        int? onlyGroup,long? targetSection,string beforeFingerprint,string originalDigest,Guid? sourceOperation)
+    {
+        var target=new SqlWriteTarget(SqlWriteEntity.Contract,original.Identity.ContractId,onlyGroup.HasValue?"m2_group":"m2_mode");
+        var marker=onlyGroup is int group ?
+            FormattableString.Invariant($"{group}/{targetSection??original.Groups[group].OriginalSystemId}/{original.Groups[group].Key}") :
+            original.Mode;
+        var empty=onlyGroup.HasValue?null:"";
+        var dependencies=original.Identity.Dependencies().Append(new(
+            new(SqlWriteEntity.Contract,original.Identity.ContractId,"m2_document_image"),SqlWriteValue.From(beforeFingerprint))).Append(new(
+            new(SqlWriteEntity.Contract,original.Identity.ContractId,"m2_native_preimage"),SqlWriteValue.From(originalDigest)));
+        if(original.Principal is {} principal)
+            dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"m2_owner_sid"),SqlWriteValue.From(principal)));
+        if(original.NewWholeSystemOrder.HasValue)
+            dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"m2_new_section_order"),SqlWriteValue.From(original.NewWholeSystemOrder)));
+        if(sourceOperation.HasValue)
+            dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"m2_source_operation"),SqlWriteValue.From(sourceOperation.Value)));
+        return new(operation,owner,FixtureKind,
+            [new(target,SqlWriteValue.From(expands?marker:empty),SqlWriteValue.From(expands?empty:marker))],
+            dependencies,protocolEpoch:original.Identity.ProtocolEpoch);
     }
 
     internal static SqlAreaBySystemCommand Prepare(string nonce, Original original, Guid operation, Guid owner) =>
@@ -282,6 +284,12 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
                         SqlInteger.RequireInt64(projected["system_id"]), checked((int)SqlInteger.RequireInt64(projected["order"])));
                 }
             }
+            if(recollapseIds is not null && original.SourceMarker is { } renewed)
+            {
+                var untouched=Enumerable.Range(0,original.Groups.Count)
+                    .Except(affected).Except(previouslyExpanded).ToArray();
+                SqlServerDatabase.RefreshOwnAreaLocators(conn,tx,logicalIds,untouched,original,renewed);
+            }
             created = EncodeProtectedIds(ownedSystem is long made ? [made,..ids] : ids);
         }
         else
@@ -350,9 +358,9 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         VerifyPostEdges(conn,tx,ids,token);
     }
 
-    private void VerifyWholeEdges(SqlConnection conn, SqlTransaction tx, long[] ids, int[] expanded, CancellationToken token)
+    private static void VerifyWholeEdges(SqlConnection conn, SqlTransaction tx, long[] ids, int[] expanded, CancellationToken token)
     {
-        var removedSystem = expanded.Length == original.Groups.Count;
+        var removedSystem = expanded.Length == ids.Length-1;
         SqlServerDatabase.RequireAreaTargetEdges(conn,tx,ids[^1],empty:removedSystem,
             removedSummaries:expanded.Length == 0 ? null : expanded.Select(i => ids[i]).ToArray(),
             removedSystem:removedSystem,token:token);

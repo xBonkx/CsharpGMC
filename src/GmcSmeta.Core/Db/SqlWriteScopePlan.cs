@@ -19,14 +19,34 @@ public sealed record SqlWriteScopeKey
     }
 
     public SqlWriteScopeKey(SqlWriteEntity entity, long id, SqlWriteScopeRole role, string? partition = null)
+        : this(entity, NumericIdentity(entity,id), role, partition) { }
+
+    public SqlWriteScopeKey(SqlWriteEntity entity, Guid id, SqlWriteScopeRole role, string? partition = null)
+        : this(entity, GuidIdentity(entity,id), role, partition) { }
+
+    public static SqlWriteScopeKey ForField(SqlWriteTarget target) =>
+        target.GuidId is Guid id ? new(target.Entity,id,SqlWriteScopeRole.Field,target.Field) :
+            new(target.Entity,target.Id,SqlWriteScopeRole.Field,target.Field);
+
+    private static string NumericIdentity(SqlWriteEntity entity,long id)
     {
-        if (!Enum.IsDefined(entity)) throw new ArgumentOutOfRangeException(nameof(entity));
+        SqlWriteTarget.RequireLongIdentity(entity,id);
+        return id.ToString("D20",System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string GuidIdentity(SqlWriteEntity entity,Guid id)
+    {
+        SqlWriteTarget.RequireGuidIdentity(entity,id);
+        return id.ToString("N");
+    }
+
+    private SqlWriteScopeKey(SqlWriteEntity entity,string id,SqlWriteScopeRole role,string? partition)
+    {
         if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
-        if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
         if (role == SqlWriteScopeRole.Field && partition is null)
             throw new ArgumentException("Field scope requires an exact field.", nameof(partition));
         var suffix = partition is null ? "" : "/" + SqlWriteTarget.Identifier(partition);
-        Resource = "GMC.SqlWrite.v2/" + entity + "/" + id.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + "/" + role + suffix;
+        Resource = "GMC.SqlWrite.v2/" + entity + "/" + id + "/" + role + suffix;
     }
 }
 

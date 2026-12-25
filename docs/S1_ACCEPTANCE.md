@@ -1135,3 +1135,18 @@
 - 13.6.3 linked act exact legal witness · [№A1450](S1_ACCEPT_A1000.md#s01-accept-a1450)
 - 14.5.1 partial family clipboard · [№A1451](S1_ACCEPT_A1000.md#s01-accept-a1451)
 - 16.4.5.1 ordinary markup basis reuse · [№A1452](S1_ACCEPT_A1000.md#s01-accept-a1452)
+
+- 01.3/10.3.2 company note/label · [№A1453](S1_ACCEPT_A1000.md#s01-accept-a1453)
+
+- 02.4 renewed V2 durable locator · [№A1454](S1_ACCEPT_A1000.md#s01-accept-a1454)
+
+- 12.3.3 all-contract KS viewport · [№A1455](S1_ACCEPT_A1000.md#s01-accept-a1455)
+
+- 13.6.3 linked correction peer witness · [№A1456](S1_ACCEPT_A1000.md#s01-accept-a1456)
+
+- 14.9.1 selected linked source roots · [№A1457](S1_ACCEPT_A1000.md#s01-accept-a1457)
+
+- 08.2 reserved native GUID targets · [№A1458](S1_ACCEPT_A1000.md#s01-accept-a1458)
+
+- 07.4 exact new stage/audit receipt · [№A1459](S1_ACCEPT_A1000.md#s01-accept-a1459)
+- 10.3.2 warm distinct root tails · [№A1460](S1_ACCEPT_A1000.md#s01-accept-a1460)

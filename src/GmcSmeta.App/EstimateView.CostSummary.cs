@@ -1382,7 +1382,7 @@ public partial class EstimateView
         // A confirmed but unpublished read can be relinquished only for an exact new row
         // of this same burst. This preflight alone never authorizes editing or enqueue.
         if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||
-            previous.Arrival is not null && column!="m_uprice" || !previous.CostTabOwner() ||
+            previous.Arrival is not null && column is not ("m_uprice" or "qty") || !previous.CostTabOwner() ||
             previous.Accepted.Any(c => c.Id == row.PositionId) && !ConfirmedSummaryWorkOtherColumn(previous,row,column) &&
             !(column is ("name" or "unit") && _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(previous,mixed,row.PositionId,"summary")) &&
             !ConfirmedRootTextsBeforeNumber(previous,row.PositionId,ScopedSummaryNumericField(column),"summary"))) return false;
@@ -1423,7 +1423,7 @@ public partial class EstimateView
             return field is ("price" or "qty") && WarmSiblingInput(transfer,"summary",resumingRead) is WarmSummaryRoot warm &&
                 WarmSalePeer(transfer,id,source) is {} target && SummarySaleLineMatches(row,target.Source) &&
                 SameSummarySalePeer(target.Source,transfer,originals,estimateCells) &&
-                (WarmOtherRootSale(transfer,warm,id,field) && CostRowPriceInputReady(transfer,source) ||
+                (WarmOtherRootNumber(transfer,warm,id,field) && CostRowPriceInputReady(transfer,source) ||
                  ReferenceEquals(warm.Row,row) && WarmOpposingNumber(transfer,warm,id,source));
         return _scopedCellBurst is { } burst
             ? (resumingRead || ScopedCellBurstCurrent(burst, "summary")) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
@@ -1466,7 +1466,7 @@ public partial class EstimateView
                 edit.Data is null || !RowViewIndex.ByPositionId.TryGetValue((int)id,out var other)) return false;
             var dependent=warm.First.Id==id;
             if (field=="price" && (SqlServerCostSummary.LiteralRootPrice(prepared) is not {Target.Field:"price"} literal || literal.Target.Id!=id) ||
-                field=="qty" && (!dependent || prepared.Adapter is not SqlPurchasePriceKeyCommand qty ||
+                field=="qty" && (prepared.Adapter is not SqlPurchasePriceKeyCommand qty ||
                     qty.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity} projected || projected.PositionId!=id)) return false;
             SqlScopedNumericCell? sameField=null; // the other untouched native key, never the borrowed number
             if (dependent)
@@ -1478,7 +1478,7 @@ public partial class EstimateView
                     return false;
                 sameField=native;
             }
-            else if (!WarmOtherRootSale(burst,warm,id,field)) return false;
+            else if (!WarmOtherRootNumber(burst,warm,id,field)) return false;
             // The one shared prefix has prepared its canonical row and contract
             // already. Change only the successor key on that exact warm image.
             var money=SqlServerCostSummary.PreparedMoneyRows(dependent?warm.Amounts.Data:edit.Data,[id],prepared.Intent.Changes);
@@ -1514,7 +1514,7 @@ public partial class EstimateView
                     var joint=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),edit.Row.IsOdd,edit.Row.IsIndented);
                     var completion=WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,"qty",joint.QtyText,new(()=>joint)),
                         prepared,money,deferRefresh:true);
-                    if(completion is not null) warm.RetainQuantity(this,burst.Accepted[^1]);
+                    if(completion is not null) warm.RetainQuantity(this,burst.Accepted[^1],edit.Row);
                     return completion;
                 }
                 var settle=BeginSummaryBurstPrice(burst,edit,prepared,null,money);

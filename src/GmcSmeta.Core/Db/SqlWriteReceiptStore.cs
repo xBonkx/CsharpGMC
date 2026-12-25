@@ -280,6 +280,7 @@ public static class SqlWriteReceiptStore
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentNullException.ThrowIfNull(intent);
+        intent.RequireDurableTargets();
         if (!ReferenceEquals(transaction.Connection, connection)) throw new InvalidOperationException("Active caller transaction required.");
         if (transaction.IsolationLevel != IsolationLevel.ReadCommitted &&
             (kpCopy is null || transaction.IsolationLevel != IsolationLevel.Serializable || !kpCopy.OwnsIntent(intent)))

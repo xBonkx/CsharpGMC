@@ -23,6 +23,124 @@ public sealed class SqlActAdjustmentAggregateProofTests
     }
 
     [Theory]
+    [InlineData("percent",true)]
+    [InlineData("total",true)]
+    [InlineData("flag",true)]
+    [InlineData("sections",true)]
+    [InlineData("percent",false)]
+    [InlineData("total",false)]
+    [InlineData("flag",false)]
+    [InlineData("sections",false)]
+    public void LinkedSpecialCorrectionUsesOnlyItsTerminalPeerProofAndCurrentNativeChargeSnapshot(string mode,bool saved)
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public;
+        var h=PlainScope("sum") with {DocumentKind="dop",BaseContractId=40,BaseNumber="MAIN",
+            DocumentNumber="DS",AnnexNumber="1",Form="custom",
+            SpecialForm=SqlActChargeOriginal.RequireSpecialForm("custom",5,"custom","{}",20d,true),GrossAdjustmentCents=137};
+        var n=new SqlActAdjustmentCommand.Native(false,-1,2.5d,2.5d,25.125d,12.25d,false,"",0d);
+        var original=new SqlActAdjustmentCommand.Original(h,51,n,"projection",1,"exact lines","protected native header",5,137);
+        var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var empty=new KsActAllocation.SectionAmounts(new Dictionary<long,decimal>(),new Dictionary<long,decimal>());
+        var sections=new SqlServerActs.Schema31Sections(51,41,"","sum",false,false,true,25.125m,12.25m,false,"",
+            [new(71,null,100m)],new(100m,100m,new Dictionary<long,decimal>{{71,100m}}),empty,empty);
+        var amounts=new KsActAllocation.SectionAmounts(new Dictionary<long,decimal>{{71,15m}},new Dictionary<long,decimal>{{71,7m}});
+        var validated=SqlServerActs.ValidateSections(sections,amounts);
+        SqlActAdjustmentCommand Prepare()=>mode switch {
+            "flag"=>SqlActAdjustmentCommand.BySystem(nonce,original,true,Guid.NewGuid(),session),
+            "sections"=>SqlActAdjustmentCommand.Sections(nonce,new(original,sections,"exact limits"),amounts,Guid.NewGuid(),session),
+            _=>SqlActAdjustmentCommand.Discount(nonce,original,mode,12.25m,Guid.NewGuid(),session)};
+        SqlWriteReceipt Receipt(SqlActAdjustmentCommand c)=>new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        var command=Prepare();var own=Receipt(command);
+        var plan=command.PrepareScope(command.Intent);
+        var identity=mode switch {
+            "percent"=>h with {DiscountOverride=true,Discount=12.25d},
+            "total"=>h with {DiscountOverride=true,ManualTotalCents=1225,Discount=0d},
+            "sections"=>h with {SmrBySystem=true,SectionJson=validated.Json},
+            _=>h with {SmrBySystem=true}};
+        var after=original with {Identity=identity,Values=n with {
+            Override=identity.DiscountOverride,Cents=identity.ManualTotalCents,Percent=identity.Discount,BySystem=identity.SmrBySystem,
+            Json=identity.SectionJson,Smr=mode=="sections"?15d:n.Smr,Transport=mode=="sections"?7d:n.Transport}};
+        var peer=new SqlActChargeCommand.LinkedInitialNativeGraph("owner/tag suffix","","exact signed and draft peers","five native keys");
+        var graph=new SqlActChargeCommand.LinkedInitialNativeGraph("after local header","own lines",peer.PeerLinesAndHeaders,peer.FinancialStorage)
+        {PeerOnlyLocalHeaders=peer.LocalFinancialHeaders};
+        Assert.Equal(peer,graph.ForFinancialPeerReadback());
+        SqlActChargeOriginal Current(SqlActChargeOriginal.Scope owner, bool hasKeys,
+            SqlActChargeCommand.LinkedInitialNativeGraph? witness,bool absence=true)
+        {
+            var c=Charges(owner)[0];
+            typeof(SqlActChargeOriginal).GetProperty("SpecialFinancialCharge",flags)!.SetValue(c,hasKeys);
+            typeof(SqlActChargeOriginal).GetProperty("DisplayedOpeningGraph",flags)!.SetValue(c,witness);
+            typeof(SqlActChargeOriginal).GetProperty("ChargeFinancialStorageAbsent",flags)!.SetValue(c,!hasKeys && absence);
+            return c;
+        }
+        var published=Current(identity,saved,saved?graph:null);
+        bool? Match(SqlActChargeOriginal? charge=null,SqlActAdjustmentCommand.Original? actual=null,SqlWriteReceipt? evidence=null)=>
+            command.MatchLinkedAdjustmentReadback(41,51,plan,evidence??own,actual??after,[charge??published]);
+
+        // No retained prior transaction proof: an exact fresh graph alone
+        // is not evidence that these were the peers before our write.
+        Assert.Null(Match());
+        void Terminal(SqlActAdjustmentCommand c)
+        {
+            var field=typeof(SqlActAdjustmentCommand).GetField("financialPostimage",flags)!;
+            var constructor=field.FieldType.GetConstructors(flags).Single(x=>x.GetParameters().Length==2);
+            field.SetValue(c,constructor.Invoke([saved?peer.FinancialStorage:null,saved?peer:null]));
+        }
+        Terminal(command);
+        Assert.True(Match());
+        Assert.False(Match(actual:after with {NativeLinesDigest="changed historical line"}));
+        Assert.False(Match(actual:after with {ProtectedHeaderDigest="other exact header"}));
+        Assert.False(Match(actual:after with {Values=after.Values with {Smr=Math.BitIncrement(after.Values.Smr)}}));
+        Assert.Null(Match(evidence:Receipt(Prepare())));
+        Assert.Null(command.MatchLinkedAdjustmentReadback(41,51,plan,own,after,null));
+        Assert.Null(Match(Current(identity,false,null,absence:false)));
+        Assert.False(Match(saved?Current(identity,false,null):Current(identity,true,graph)));
+        Assert.Null(Match(Current(identity,true,graph with {PeerOnlyLocalHeaders=null})));
+        if(saved)
+        {
+            Assert.False(Match(Current(identity,true,graph with {PeerLinesAndHeaders="other signed peer"})));
+            Assert.False(Match(Current(identity,true,graph with {PeerOnlyLocalHeaders="other owner or tag"})));
+            Assert.False(Match(Current(identity,true,graph with {FinancialStorage="changed ledger"})));
+        }
+
+        if(mode is "percent" or "total")
+        {
+            // Own inverse is a new transaction, not authorization borrowed
+            // from the preceding adjustment receipt.
+            typeof(SqlActAdjustmentCommand).GetField("discountPostimage",flags)!.SetValue(command,
+                (after with {Projection=""},new SqlActAdjustmentCommand.ContractBudget(null,null,null)));
+            var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
+            var reverse=Receipt(undo);var reversePlan=undo.PrepareScope(undo.Intent);
+            var priorCharge=Current(h,saved,saved?graph with {LocalFinancialHeaders="restored local header"}:null);
+            Assert.Null(undo.MatchLinkedAdjustmentReadback(41,51,reversePlan,reverse,original,[priorCharge]));
+            Terminal(undo);
+            Assert.True(undo.MatchLinkedAdjustmentReadback(41,51,reversePlan,reverse,original,[priorCharge]));
+            Assert.Null(undo.MatchLinkedAdjustmentReadback(41,51,reversePlan,own,original,[priorCharge]));
+        }
+    }
+
+    [Fact]
+    public void LinkedAdjustmentCannotDowngradeLostFinancialKeysToThePlainScalarPath()
+    {
+        var h=PlainScope("sum") with {DocumentKind="dop",BaseContractId=40,BaseNumber="MAIN"};
+        var n=new SqlActAdjustmentCommand.Native(false,-1,2.5d,2.5d,25.125d,12.25d,false,"",0d);
+        var original=new SqlActAdjustmentCommand.Original(h,51,n,"projection",1,"lines","header",null);
+        var cmd=SqlActAdjustmentCommand.BySystem(Guid.NewGuid().ToString("N"),original,true,Guid.NewGuid(),Guid.NewGuid());
+        var own=new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        var after=original with {Identity=h with {SmrBySystem=true},Values=n with {BySystem=true}};
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public;
+        var field=typeof(SqlActAdjustmentCommand).GetField("financialPostimage",flags)!;
+        field.SetValue(cmd,field.FieldType.GetConstructors(flags).Single(x=>x.GetParameters().Length==2)
+            .Invoke(["exact keys",new SqlActChargeCommand.LinkedInitialNativeGraph("owners","","peers","exact keys")]));
+        var charges=Charges(after.Identity);
+        foreach(var c in charges) typeof(SqlActChargeOriginal).GetProperty("ChargeFinancialStorageAbsent",flags)!.SetValue(c,true);
+        Assert.False(cmd.ProvesPlainAdjustmentReadback(41,51,own,after,charges));
+        Assert.False(cmd.MatchLinkedAdjustmentReadback(41,51,cmd.PrepareScope(cmd.Intent),own,after,charges));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void PublicationReusesWholeNativeActLinesAcrossLifecyclePropertiesAndAdjustment(bool taggedLinked)
@@ -434,6 +552,8 @@ public sealed class SqlActAdjustmentAggregateProofTests
         Assert.Contains("ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget,bySystemOnly:original.BySystemOnly)",route);
         Assert.Contains("column<headerColumns",source);
         Assert.Contains("initialBudget!=reviewedBudget",route);
+        Assert.True(route.IndexOf("if(record) financialPostimage=new(financialStorage,financialPeers)",StringComparison.Ordinal)>proof);
+        Assert.Contains("financialStorage!=afterStorage || financialPeers is not null",route);
         Assert.True(route.IndexOf("discountPostimage=(",StringComparison.Ordinal)>proof);
         Assert.True(route.IndexOf("discountPostimage=(",StringComparison.Ordinal)<receipt);
         Assert.DoesNotContain("ActsOfVersion",route);

@@ -213,13 +213,10 @@ public partial class EstimateView
         {
             try
             {
-                var note=SqlSchema32NoteCommand.Create(nonce,addressedNote!,Guid.NewGuid(),session,input);
+                var currentNote=CompanyNoteBefore(burst,commandBasis!,addressedNote!)??throw new SqlWriteDependencyException("Exact confirmed note identity required.");
+                var note=SqlSchema32NoteCommand.Create(nonce,currentNote,Guid.NewGuid(),session,input);
                 reservedNote=SqlWriteExecutor.Prepare(note.Intent,note);
-                if(commandBasis!.FinancialRoots!.NoteTarget(commandBasis.Original,note,new Dictionary<long,SqlNoteWriteBaseline>{{id,addressedNote!}})!=id ||
-                    !commandBasis.FinancialRoots.CanReserveIndependentNote(commandBasis.Original,addressedNote!,
-                        burst.FinancialReservations!,reservedNote.DomainScope) ||
-                    burst.Accepted.Any(a=>a.Id==id || a.Command.DomainScope.ConflictsWith(reservedNote.DomainScope)) ||
-                    burst.FinancialTextReservations!.Values.Any(a=>a.Command.DomainScope.ConflictsWith(reservedNote.DomainScope)))
+                if(!CanReserveCompanyNote(burst,commandBasis!,addressedNote!,reservedNote))
                     throw new SqlWriteDependencyException("Примечание больше не владеет исходной строкой.");
             }
             catch(Exception ex)
@@ -242,7 +239,7 @@ public partial class EstimateView
                 burst.FinancialReservations!.Add(financialReservation!);
                 burst.LastFinancialReservation![id]=financialReservation!;
             }
-            else burst.FinancialTextReservations!.Add(id,(reservedNote!,addressedNote));
+            else burst.FinancialTextReservations!.Add((id,field),(reservedNote!,addressedNote));
             burst.Pending.Add((id,field));
         }
         if(financialRoot && !nonMoney && row is EditableEstimateRow financialKp && EstimateEditPreview.AffectsMoney(field))
