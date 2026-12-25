@@ -162,14 +162,14 @@
 - [100–499 · Улучшения, аудит, проверки, внедрение](S1_CHECKS.md)
 - [500–999 · Реализации на приёмке](S1_ACCEPTANCE.md) · [Как передавать](S1_HANDOFF.md)
 - [1000+ · Выполненное и доказательства](S1_COMPLETED.md)
-- [История работ](S1_LOG_20261218.md) · [Снимок до разделения](https://github.com/xBonkx/CsharpGMC/blob/e4c5bc03e30a3b493794c50e22cbbc3df6716f02/docs/S1_REMAINING_STEPS_20261214.md)
+- [История работ](https://github.com/xBonkx/CsharpGMC/blob/7e7dab0957a0a60631027af6185f377c9c06a100/docs/S1_LOG_20261218.md) · [Снимок до разделения](https://github.com/xBonkx/CsharpGMC/blob/e4c5bc03e30a3b493794c50e22cbbc3df6716f02/docs/S1_REMAINING_STEPS_20261214.md)
 
 При переносе записи менять ссылки на неё и сохранять её ID. Счётчики вести по исходным записям, без указателя и верхнего списка команд.
 
 <details>
 <summary>Переходы по прежним ссылкам на приёмку и проверки</summary>
 
-- <a id="s01-audit-six-1812"></a>[s01-audit-six-1812](S1_LOG_20261218.md#s01-audit-six-1812)
+- <a id="s01-audit-six-1812"></a>[s01-audit-six-1812](https://github.com/xBonkx/CsharpGMC/blob/7e7dab0957a0a60631027af6185f377c9c06a100/docs/S1_LOG_20261218.md#s01-audit-six-1812)
 - <a id="s01-check-1612-03-00-a"></a>[s01-check-1612-03-00-a](S1_CHECKS.md#s01-check-1612-03-00-a)
 - <a id="s01-check-1612-03-00-b"></a>[s01-check-1612-03-00-b](S1_CHECKS.md#s01-check-1612-03-00-b)
 - <a id="s01-check-1612-03-30-a"></a>[s01-check-1612-03-30-a](S1_CHECKS.md#s01-check-1612-03-30-a)

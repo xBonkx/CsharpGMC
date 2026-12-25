@@ -1,6 +1,6 @@
 # S-1 — потеря подтверждения COMMIT в реальном FIFO и сверка по журналу
 
-13.12.2026 · S-1.15/.39/.44/.46 · PARTIAL. Возобновление после [паузы](S1_HUNDRED_QUEUE_CHECKPOINT_20261213.md): выполнен предложенный там этап «unknown-COMMIT recovery через actual FIFO + durable journal». Очередь, writer и журнал в этом этапе не менялись; добавлены только test component `tests/GmcSmeta.Pilot.E2E/SqlUnknownCommitQueueChecks.cs` и его вызов в `SqlWriteAdmissionChecks`.
+13.12.2026 · S-1.15/.39/.44/.46 · PARTIAL. Возобновление после [паузы](https://github.com/xBonkx/CsharpGMC/blob/7e7dab0957a0a60631027af6185f377c9c06a100/docs/S1_HUNDRED_QUEUE_CHECKPOINT_20261213.md): выполнен предложенный там этап «unknown-COMMIT recovery через actual FIFO + durable journal». Очередь, writer и журнал в этом этапе не менялись; добавлены только test component `tests/GmcSmeta.Pilot.E2E/SqlUnknownCommitQueueChecks.cs` и его вызов в `SqlWriteAdmissionChecks`.
 
 ## Что проверено
 

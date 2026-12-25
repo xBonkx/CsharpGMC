@@ -1,6 +1,6 @@
 # S-1 — ревизия пакетных legacy writers и точных SQL counts
 
-13.12.2026 · PARTIAL. [План](SQL_CONCURRENCY_TODO_20261213.md), [первый проход](S1_RESUME_REVIEW_20261213.md). Счётчики остаются34 PARTIAL/20 NOT STARTED/0 CODE READY/0 DONE.
+13.12.2026 · PARTIAL. [План](SQL_CONCURRENCY_TODO_20261213.md), [первый проход](https://github.com/xBonkx/CsharpGMC/blob/7e7dab0957a0a60631027af6185f377c9c06a100/docs/S1_RESUME_REVIEW_20261213.md). Счётчики остаются34 PARTIAL/20 NOT STARTED/0 CODE READY/0 DONE.
 
 Найден исполняемый дефект новой пакетной реализации: BulkDelete/ordering/copy включали SET NOCOUNT ON на соединении. Следующие общие legacy helpers сверяли ExecuteNonQuery с ожидаемым числом строк; при NOCOUNT оно равно -1 даже при полном INSERT/UPDATE. Удаление последовательно откатывалось сначала в LogPositionChanges, затем в BumpPositionRevision. Это не конфликт данных пользователя.
 

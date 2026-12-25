@@ -37,6 +37,8 @@
 
 26.12.2026: отчёты по полностью принятым задачам, старые версии регламентов и устаревшие исторические планы убраны из рабочей папки. Их полные тексты доступны в [снимке до очистки](https://github.com/xBonkx/CsharpGMC/tree/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs); ссылки из реестров указывают на точную версию. Статусы, ID, открытые критерии и действующие инструкции оставлены.
 
+Дополнение: два прежних журнала S‑01/SQL, устаревшие передачи между агентами и отдельные отчёты завершённых подпунктов перенесены в [следующий исторический снимок](https://github.com/xBonkx/CsharpGMC/tree/7e7dab0957a0a60631027af6185f377c9c06a100/docs). Рабочие карточки, актуальные SQL-критерии и очереди приёмки сохранены.
+
 [Завершённые задачи MASTER](MASTER_DONE.md) · [Приёмка](ACCEPTANCE_DONE.md) · [Пакеты](EXECUTION_DONE.md) · [S‑01 по номеру](S1_COMPLETED.md). Открывать по ID для проверки доказательств, регрессии или пересчёта. [Как переносить](PROJECT_WORKFLOW.md#todo).
 
 [Снимок до сокращения](https://github.com/xBonkx/CsharpGMC/tree/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs). Локально — `git show 7c26a7f06:docs/MASTER_TODO.md` с нужным путём.
@@ -51,7 +53,7 @@
 
 13.12.2026: [PERF-027/028 — выдача: живой WPF, SQL вне UI-потока, кэш по ревизии](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/PERF_027_028_SHIPMENT_LIVE_ACCEPTANCE_20261213.md), DONE.
 
-Исправление 01.12.2026: [STAGE-UNDO-01 — Undo/Redo внутри открытого этапа](STAGE_UNDO_FIX_20261201.md), данные/связи/остаток, SQL и реальный WPF.
+Исправление 01.12.2026: [STAGE-UNDO-01 — Undo/Redo внутри открытого этапа](https://github.com/xBonkx/CsharpGMC/blob/7e7dab0957a0a60631027af6185f377c9c06a100/docs/STAGE_UNDO_FIX_20261201.md), данные/связи/остаток, SQL и реальный WPF.
 
 Приёмка 01.12.2026: [BUG-F33 — цены СМР, Undo/Redo и отказ COMMIT](https://github.com/xBonkx/CsharpGMC/blob/78ead1ca0c815bdba50ec86b5c809ffb1b1e51d2/docs/ACCEPTANCE_BUGF33_20261201.md).
 
