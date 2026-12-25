@@ -63,7 +63,7 @@ public sealed class SpecificationUpdateEntrySourceTests
     public void ScopedSpecificationApprovalRechecksPinnedInputAndNeverReturnsALegacyWritePlan()
     {
         var entry = Source("GmcSmeta.App", "EstimateView.SpecificationUpdate.cs");
-        Assert.Contains("await OpenScopedSpecificationPreviewAsync(snapshot, owner, scopedNonce);\n            return;", entry);
+        Assert.Contains("await OpenScopedSpecificationPreviewAsync(snapshot, owner, scopedNonce);\n            return;", entry.ReplaceLineEndings("\n"));
         Assert.Contains("identity.CompanyId == _doc.CompanyId", entry);
         Assert.Contains("visit == _scopedEstimateVisit && session == _scopedSession", entry);
         Assert.Contains("result.IsCompletedContinuationOf(displayed)", entry);
@@ -214,11 +214,17 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("ownerBeforeAdmission: HandoffCurrent", history);
         Assert.Contains("await SubmitScopedEstimateAsync(prepared", history);
         var readback = Source("GmcSmeta.Core", Path.Combine("Db", "SqlEstimateIdentityCommand.Sql.cs"));
-        var readReceipt = readback[readback.IndexOf("ReadReceiptValues(", StringComparison.Ordinal)..];
+        var first = readback.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(", StringComparison.Ordinal);
+        var end = readback.IndexOf("internal byte[] EncodeProof(", first, StringComparison.Ordinal);
+        Assert.True(first >= 0 && end > first);
+        var readReceipt = readback[first..end];
         Assert.Contains("RequireCurrent(conn, tx, after", readReceipt);
         Assert.Contains("RequireExcelQuantityTargets(conn, tx, token)", readReceipt);
         Assert.Contains("VerifyExcelQuantityAudit(conn, tx, token)", readReceipt);
-        Assert.Contains("catch (SqlWriteDependencyException) when (IsExcelQuantityBatch)", readReceipt);
+        // Shared readback now treats the same superseded receipt as unavailable
+        // for multiple protected write kinds, not only Excel quantity batches.
+        Assert.Matches(@"catch \(SqlWriteDependencyException\) when \([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\) \{ return null; \}", readReceipt);
+        Assert.Matches(@"catch \(SqlException error\) when \(\([^\r\n]*\|\| IsExcelQuantityBatch \|\|[^\r\n]*\) && error.Number is 51007 or 8622\)\s*\{[^}]*return null;\s*\}", readReceipt);
     }
 
     [Fact]
