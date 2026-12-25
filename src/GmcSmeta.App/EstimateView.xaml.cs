@@ -1360,9 +1360,28 @@ public partial class EstimateView : UserControl
 
     internal void FocusPositionFromSearch(int positionId)
     {
+        if (TryFocusMountedSearchPosition(positionId)) return;
         ClearInitialEstimateViewport();
         _positionFromSearch = positionId;
         SelectPositionFromSearch();
+    }
+
+    // Global search may return to the same KP while its native owner is still
+    // loading. A mounted original is already safe for navigation, never editing.
+    private bool TryFocusMountedSearchPosition(int positionId)
+    {
+        if (_initialEstimateOpening is not { ViewChanged: false } opening ||
+            opening.Cursor is not { IsPartial: false } || opening.Document.ContractId != _contractId ||
+            _doc.IsStage || _doc.StageRest || opening.Source is not IReadOnlyList<EditableEstimateRow> mounted)
+            return false;
+        bool Current() => ColdEstimateOpeningCurrent(opening) && !opening.ViewChanged &&
+            CanPrepareInitialEstimateProjection() && EstimateSearch.Text.Length == 0 && _positionFromSearch is null;
+        if (!Current()) return false;
+        var matches = mounted.Where(row => row.Id == positionId && !row.IsSystem && !row.IsVirtual).Take(2).ToArray();
+        if (matches is not [var row] || row.IsSub || row.IsAreaSummary || !EstimateGrid.Items.Contains(row) || !Current())
+            return false;
+        FocusSearchRow(row, Current);
+        return true;
     }
 
     private void SelectPositionFromSearch()
@@ -1408,13 +1427,21 @@ public partial class EstimateView : UserControl
             SetStatus("Не удалось показать найденную позицию в таблице", true);
             return;
         }
+        FocusSearchRow(row);
+    }
+
+    private void FocusSearchRow(EditableEstimateRow row, Func<bool>? current = null)
+    {
+        bool Current() => current?.Invoke() != false;
+        if (!Current()) return;
         EstimateGrid.SelectedItem = row;
+        if (!Current() || !ReferenceEquals(EstimateGrid.SelectedItem, row)) return;
         EstimateGrid.CurrentCell = new DataGridCellInfo(row, NameColumn);
         Dispatcher.BeginInvoke(() =>
         {
-            if (!EstimateGrid.IsVisible || !ReferenceEquals(EstimateGrid.SelectedItem, row)) return;
+            if (!Current() || !EstimateGrid.IsVisible || !ReferenceEquals(EstimateGrid.SelectedItem, row)) return;
             EstimateGrid.ScrollIntoView(row, NameColumn);
-            EstimateGrid.Focus();
+            if (Current() && ReferenceEquals(EstimateGrid.SelectedItem, row)) EstimateGrid.Focus();
         }, DispatcherPriority.Loaded);
     }
 

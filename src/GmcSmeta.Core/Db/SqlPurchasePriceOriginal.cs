@@ -125,7 +125,7 @@ public sealed class SqlPurchasePriceOriginal
             .SelectMany(row => row)
             .ToArray();
 
-    internal static bool IsPlainManualArea(SqlDataReader reader, int extraOrdinal, SqlFeedProjectionBudget budget)
+    internal static bool IsPlainManualArea(IDataRecord reader, int extraOrdinal, SqlFeedProjectionBudget budget)
     {
         budget.Charge(reader, extraOrdinal);
         return !GmcSmeta.Core.Domain.Area.IsSummary(reader.IsDBNull(extraOrdinal) ? null : reader.GetString(extraOrdinal));

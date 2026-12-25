@@ -58,12 +58,25 @@ public partial class MainWindow
         await RunOwnedEmptyKpAsync(target, nonce, fromTree: true);
     }
 
-    private bool EmptyKpPageCurrent(ObjectHeaderContext origin, long visit, object server, long generation) =>
-        DocumentFileRouteCurrent(origin.Route) && _navigationDataGeneration == generation &&
-        ReferenceEquals(server, _serverConn) && CurrentMode == NavigationMode.Kp && !_objectCardTransitionPending &&
-        (PageHost.Content is not EstimateView editor || editor.CanTransferDocument) &&
-        (!origin.Page || visit == _emptyKpPageVisit && ObjectPage.IsVisible && ReferenceEquals(PageHost.Content, ObjectPage) &&
-            _openDocumentId is null && _selectedObject?.Id == origin.Object.Id && _displayedObjectId == origin.Object.Id);
+    private bool EmptyKpPageCurrent(ObjectHeaderContext origin, long visit, object server, long generation)
+    {
+        // The modal picker/form pumps idle work. A read-only hidden prewarm
+        // may have started meanwhile, but only the original route may retire
+        // its exact reader before the normal strict file/transfer guards.
+        var route = origin.Route;
+        if (!_startupClosed && !origin.Page && _navigationDataGeneration == generation &&
+            ReferenceEquals(server, _serverConn) && CurrentMode == NavigationMode.Kp && !_objectCardTransitionPending &&
+            route.ScopedOwner is { } source && ReferenceEquals(PageHost.Content, source) &&
+            route.Connection == _sqlConnectionString && route.Nonce is { } nonce && nonce == ScopedShellNonce &&
+            route.NavigationGeneration == _estimateOpenGeneration && ScopedShellCursor?.IsCompletedContinuationOf(route.Cursor) == true &&
+            !source.CanTransferDocument)
+            source.TryRetireHiddenMaterialsPrewarmForDocumentDeparture(route.Connection, nonce);
+        return DocumentFileRouteCurrent(origin.Route) && _navigationDataGeneration == generation &&
+            ReferenceEquals(server, _serverConn) && CurrentMode == NavigationMode.Kp && !_objectCardTransitionPending &&
+            (PageHost.Content is not EstimateView editor || editor.CanTransferDocument) &&
+            (!origin.Page || visit == _emptyKpPageVisit && ObjectPage.IsVisible && ReferenceEquals(PageHost.Content, ObjectPage) &&
+                _openDocumentId is null && _selectedObject?.Id == origin.Object.Id && _displayedObjectId == origin.Object.Id);
+    }
 
     private void ReportEmptyKp(string message, bool show = true)
     {
@@ -107,6 +120,13 @@ public partial class MainWindow
                 return; // a recovery click never opens a new form or repeats the INSERT
             }
             if (closeRecovery) return;
+            // A picker can admit the ordinary KP while its hidden Materials
+            // prewarm starts. Retire only that current passive read; never
+            // bypass CanLeaveScopedEstimate or CaptureOwnedObjectHeaderContext.
+            if (CanOfferEmptyKp(obj, CurrentMode) && _objects.Any(o => ReferenceEquals(o, obj)) && !_objectCardTransitionPending &&
+                ReferenceEquals(server, _serverConn) && _sqlConnectionString is { } activeConnection && nonce == ScopedShellNonce &&
+                PageHost.Content is EstimateView editor && !editor.CanTransferDocument)
+                editor.TryRetireHiddenMaterialsPrewarmForDocumentDeparture(activeConnection, nonce);
             if (!CanLeaveScopedEstimate())
             {
                 ReportEmptyKp("Завершите текущую правку и сверку, затем повторите создание КП.");

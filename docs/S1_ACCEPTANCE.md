@@ -1370,3 +1370,8 @@
 - 01.4/11.3.3/11.3.4 actual ordinary selected work insertion originals reused 91. - [A1665](S1_ACCEPT_A1000.md#s01-accept-a1665)
 - 09.6.1 actual first visible and native readiness decomposition. - [A1666](S1_ACCEPT_A1000.md#s01-accept-a1666)
 - 07.3 actual company picker literal copy and exact own history4. - [A1667](S1_ACCEPT_A1000.md#s01-accept-a1667)
+
+- 01.4/09.6.1 exact ordinary whole-owner native SQL10→1 (no measured local speed yet). - [A1671](S1_ACCEPT_A1000.md#s01-accept-a1671)
+- 09.6.1 natural mounted search preserves exact source/selection and read-only state. - [A1673](S1_ACCEPT_A1000.md#s01-accept-a1673)
+- New KP actual passive prewarm blocker fixed; generated exact new empty KP. - [A1674](S1_ACCEPT_A1000.md#s01-accept-a1674)
+- 01.6 optional trash shared incoming FK metadata visibility actual rollback-only proof. - [A1675](S1_ACCEPT_A1000.md#s01-accept-a1675)

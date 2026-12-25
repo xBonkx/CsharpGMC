@@ -94,8 +94,19 @@ public static partial class SqlServerWorkspace
             ("price_history", "contract_id")
         ];
 
+        // Negative incoming-FK evidence is stronger than ordinary runtime
+        // table admission: a hidden external-schema cascade can erase data
+        // outside the guarded dbo manifest. Retain the existing DOP-local
+        // catalog proof here, for these optional destructive/absence routes
+        // only. Never join a DENY's object to a potentially hidden sys.objects.
+        internal const string IncomingMetadataVisiblePredicate =
+            "ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)=1 " +
+            "AND NOT EXISTS(SELECT 1 FROM sys.database_permissions denied JOIN sys.user_token tok " +
+            "ON tok.principal_id=denied.grantee_principal_id WHERE denied.state=N'D' " +
+            "AND denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL'))";
+
         internal static readonly string SafeIncomingSchemaPredicate =
-            SqlWriteProtocolAdmission.MetadataVisiblePredicate +
+            SqlWriteProtocolAdmission.MetadataVisiblePredicate + " AND " + IncomingMetadataVisiblePredicate +
             " AND OBJECT_ID(N'dbo.contracts',N'U') IS NOT NULL AND NOT EXISTS (" +
             """
             SELECT 1 FROM sys.foreign_keys f

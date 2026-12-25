@@ -365,15 +365,9 @@ public static partial class SqlServerTrash
                 "NOT EXISTS(SELECT 1 FROM dbo.contracts" + hold + " WHERE id=@id)" +
                 " AND NOT EXISTS(SELECT 1 FROM dbo.meta" + hold +
                 " WHERE [key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),@id) AND [value] IS NOT NULL)";
-            // A catalog view that does not expose constraints on another
-            // owner's tables cannot prove that deleting this key is no-cascade.
-            const string completeMetadata = """
-                HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'VIEW DEFINITION')=1 AND NOT EXISTS (
-                     SELECT 1 FROM sys.database_permissions denied JOIN sys.user_token u
-                         ON u.principal_id=denied.grantee_principal_id
-                     WHERE denied.state=N'D' AND denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL'))
-                """;
-            using var cmd = new SqlCommand("SELECT CONVERT(bit,CASE WHEN " + completeMetadata + " AND " +
+            // The common optional trash predicate also proves full incoming
+            // constraint visibility before relying on the empty native ranges.
+            using var cmd = new SqlCommand("SELECT CONVERT(bit,CASE WHEN " +
                 SqlServerWorkspace.SqlEmptyKpTrashCommand.SafeIncomingSchemaPredicate + " AND " + projection +
                 SqlServerWorkspace.SqlEmptyKpTrashCommand.NoIncomingRanges(hold) + " THEN 1 ELSE 0 END);", conn, tx);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = e.OldId;

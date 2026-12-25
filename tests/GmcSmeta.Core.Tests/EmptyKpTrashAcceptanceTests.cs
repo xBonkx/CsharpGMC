@@ -120,6 +120,7 @@ public sealed class EmptyKpTrashAcceptanceTests
     public void MoveRefusesUnseenOrUnreviewedNativeCascadeInBothProofs(bool present)
     {
         var sql = MoveCommand.ShapeSql(forWrite: true, present: present);
+        Assert.Contains(MoveCommand.IncomingMetadataVisiblePredicate,MoveCommand.ShapeSql(forWrite:false,present:present));
         Assert.Contains("HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION')", sql);
         Assert.Contains("denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL')", sql);
         Assert.Contains("f.delete_referential_action<>0", sql);
@@ -135,6 +136,21 @@ public sealed class EmptyKpTrashAcceptanceTests
         }
     }
 
+    [Fact]
+    public void CompleteIncomingCatalogProofBelongsOnlyToTheSharedOptionalTrashRoute()
+    {
+        Assert.Contains(MoveCommand.IncomingMetadataVisiblePredicate,MoveCommand.SafeIncomingSchemaPredicate);
+        Assert.Contains("sys.user_token tok",MoveCommand.IncomingMetadataVisiblePredicate);
+        Assert.DoesNotContain("JOIN sys.objects",MoveCommand.IncomingMetadataVisiblePredicate);
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME",SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME",SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate);
+        var dop=Source("SqlServerTrash.EmptyDopWrite.cs");
+        var start=dop.IndexOf("internal static void RequireDocumentShape(",StringComparison.Ordinal);
+        var shape=dop[start..dop.IndexOf("cmd.Parameters.Add(\"@id\"",start,StringComparison.Ordinal)];
+        Assert.Contains("SqlEmptyKpTrashCommand.SafeIncomingSchemaPredicate",shape);
+        Assert.Contains("SqlEmptyKpTrashCommand.NoIncomingRanges(hold)",shape);
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME",shape);
+    }
     [Fact]
     public void MoveChecksRestoreDependenciesAfterJournalBeforeReturningReceipt()
     {

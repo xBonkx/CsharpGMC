@@ -2927,3 +2927,27 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1670"></a>
 
 - [ ] **A1670 - Combined verification.** Shared initial Release0 errors/538 warnings; final Release0 errors/369 warnings. Core709/711, 0 skipped incl rollback-only LocalDB index repair. Two existing EmptyKpTrashAcceptance MoveRefusesUnseenOrUnreviewedNativeCascadeInBothProofs(false,true) fail in base32bc: 826fc49cd removed complete metadata predicate; deliberately preserved tests pending common optional trash-specific visibility proof. Registration exact MAX alias and Materials line-ending stale source tests strengthened, pass. WPF6/6. Actual work, letter and J diagnostic complete, New KP refused before native writes. Prod+102/-1 tests+715/-18, 41 open/13 parent queue unchanged. No version/release/work DB.
+
+<a id="s01-accept-a1671"></a>
+
+- [x] **A1671 - Whole-owner native ordinary KP opening.** Actual same isolated 2547 roots: existing 10 keyed RPCs to a single native provider SQL, same exact projection mask/owner/epoch, sorted membership and bounded 256 decode blocks; common raw native decoder, scratch/budget dropped on refusal and old keyed fallback kept. Actual marker2547/2547, zero XE loss; native cell phase7970.3ms vs7801.4 before, OPEN9001.1 vs8805.6. Native roundtrip count improved; local speed not improved. XE actual old total 5,533,976 logical reads, new 5,286,856 (minus247120), wall7.920s CPU7.891s, 40 physical reads. Same complete native authority, no early edit bypass; 11 pure exact and refusal tests.
+
+<a id="s01-accept-a1672"></a>
+
+- [ ] **A1672 - Measured remaining native SQL bottleneck.** Compile-only captured query, exact DB/GUID and representative same local parameters, no actual query or DDL in plan comparison: estimate cost16.1577 repeated clustered child scan alias ch ~23479 rows/read ×153.898 rewinds. Split exact NOT EXISTS(parent_id=p.id OR stage_src=p.id) into two separate negatives, existing ix_positions_parent_id and ix_positions_stage_src seeks each estimated 1 row; estimate cost1.93785; split contracts stage/base too1.9373 using existing IX_s1_subject_stage/base. No schema/index change. Next shared exact eligibility predicate and actual raw comparison/large opening, keep separate protected guards. Estimated plan is not measured latency.
+
+<a id="s01-accept-a1673"></a>
+
+- [x] **A1673 - Natural read-only mounted global search.** Real ordinary large doc30072, first mounted prefix21, physical target71124, actual navigation takes3.0ms diagnostic during natural native read. Same grid source and exact selection/current cell, editor remains read-only refused until final publication, final owner/source/row retained, clean no writes, zero XE loss. Hidden/filtered/unknown and other owner fallback unchanged; no artificial delay/dedicated-account attestation. Earlier dedicated-account delayed test refused as intended, natural path used.
+
+<a id="s01-accept-a1674"></a>
+
+- [x] **A1674 - New KP after passive hidden Materials prewarm.** Exact isolated existing ordinary source, primary actual sidebar button -> parent picker -> passive-only hidden exact native prewarm observed (strict false, relaxed true, no write/recovery/dirty) -> precise owner/version fenced cancellation -> strict actual form ready. Real Create held native object, immutable intent no ACK, released; exact own confirmed receipt, generated new empty KP40075 and audit117194, original folder membership unchanged except new root, original source/new estimate exact, journal1, no DDL. No unsupported creation Undo claimed. Existing 8622 index repair separate and actual DEMO DB unidentified/unchanged.
+
+<a id="s01-accept-a1675"></a>
+
+- [x] **A1675 - Shared optional trash metadata visibility.** Moved existing local full database catalog visibility and effective token DENY VIEW DEFINITION/CONTROL proof to existing shared incoming schema predicate (empty KP and DOP optional trash), no global admission change, no extra SQL. Exact isolated empty fixture transaction-local test: visible known cascade admitted, unknown non-dbo cascade visible rejected, limited and DB-view grant+schema DENY hide unknown and refuse; revocation reveals unknown and refuses, removing unknown restores proof, CONTROL DENY refuses; rollback leaves no table/schema/principal. Both old source guard assertions pass; no optional actual writer enable.
+
+<a id="s01-accept-a1676"></a>
+
+- [ ] **A1676 - Combined verification and rejected experiments.** Actual WorkSummarySlot 30 preACK inputs 120 native receipts/restored, insertion reuse91, area-slot0 because fixture32_area_by_system optional adapter missing. No duplicate probe in active runtime; experiment removed. Actual K exact native A and own original KP Undo restored, B never written; offer/mirror/first key false, journal2, production and variant removed; possible pre-binding gate not live-proven. Final shared Release0 errors354 warnings after test-only raw quoted formula expectation fix, addressed Core748/748 (0 skip), WPF6/6. Native metadata rollback and index8622 LocalDB pass. Prod+294/-80 tests+449/-4; 41 open/13 parent queue unchanged. No version/release/work DB.

@@ -42,7 +42,10 @@ internal static class RuntimeOpeningOverlapChecks
         var firstNode=documentNodes[first.Id];var secondNode=documentNodes[second.Id];
         var release=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         EstimateView? held=null;
-        using var pause=EstimateView.InstallDelayedReadCheck(connection,view=>
+        bool searchFocus=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_SEARCH_FOCUS")=="1";
+        // Search focus uses the natural native opening interval; the existing delayed
+        // retention seam remains restricted to an explicitly isolated Windows account.
+        using var pause=searchFocus?null:EstimateView.InstallDelayedReadCheck(connection,view=>
         {
             if(held is null && view.MatchesDocumentIdentity(first))
             {
@@ -54,6 +57,43 @@ internal static class RuntimeOpeningOverlapChecks
         try
         {
             firstNode.IsSelected=true;
+            if(searchFocus)
+            {
+                static bool Physical(EditableEstimateRow row) =>
+                    !row.IsSystem && !row.IsVirtual && !row.IsSub && !row.IsAreaSummary;
+                Program.PumpUntil(()=>host.Content is EstimateView v && v.MatchesDocumentIdentity(first) &&
+                    (v.CanLeaveCleanOpening && v.FindName("EstimateGrid") is DataGrid g && g.IsReadOnly &&
+                    GridViewportOffsets.VisibleItems(g).OfType<EditableEstimateRow>().Any(Physical) ||
+                    !v.CacheReadOrWriteInProgress && !string.IsNullOrEmpty(v.ServerRevision)),
+                    "natural first native-backed read-only viewport or completed publication");
+                var searchView=(EstimateView)host.Content;
+                var grid=(DataGrid)searchView.FindName("EstimateGrid");
+                if(!searchView.CanLeaveCleanOpening || !grid.IsReadOnly)
+                {
+                    Console.WriteLine("OPENING_SEARCH_FOCUS_NOT_EXERCISED native opening completed before observable prefix");
+                    return 2;
+                }
+                var target=GridViewportOffsets.VisibleItems(grid).OfType<EditableEstimateRow>().First(Physical);
+                var source=grid.ItemsSource;
+                var initialCount=grid.Items.Count;
+                var timer=Stopwatch.StartNew();
+                // This is the exact delegated global-search navigation method, not an edit admission call.
+                searchView.FocusPositionFromSearch(target.Id);
+                var focusElapsed=timer.Elapsed.TotalMilliseconds;
+                var nameColumn=grid.Columns.Single(c=>c.SortMemberPath=="name");
+                bool Selected()=>ReferenceEquals(grid.ItemsSource,source) &&
+                    ReferenceEquals(grid.SelectedItem,target) && ReferenceEquals(grid.CurrentCell.Item,target) &&
+                    ReferenceEquals(grid.CurrentCell.Column,nameColumn);
+                if(!Selected() || !grid.IsReadOnly || grid.BeginEdit() || searchView.HasUnsettledCacheWrites)
+                    throw new InvalidOperationException("Mounted search focus reset the opening or admitted an incomplete editor.");
+                Program.PumpUntil(()=>!searchView.CacheReadOrWriteInProgress && !searchView.HasUnsettledCacheWrites,
+                    "same KP authoritative publication");
+                if(!ReferenceEquals(host.Content,searchView) || !ReferenceEquals(tree.SelectedItem,firstNode) ||
+                    !Selected() || !searchView.MatchesDocumentIdentity(first) || string.IsNullOrEmpty(searchView.ServerRevision))
+                    throw new InvalidOperationException("Authoritative publication did not preserve the exact mounted search row.");
+                Console.WriteLine($"OPENING_SEARCH_FOCUS doc={first.Id} position={target.Id} first_rows={initialCount} same_source=True exact_selection=True readonly_before_publication=True natural_opening=True clean=True focus_ms={focusElapsed:F1}");
+                return 0;
+            }
             Program.PumpUntil(()=>held is not null,"first real KP snapshot held");
             var firstView=held!;
             var firstGrid=(DataGrid)firstView.FindName("EstimateGrid");

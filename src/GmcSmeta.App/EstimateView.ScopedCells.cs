@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
 using GmcSmeta.Core.Domain;
@@ -2138,7 +2139,39 @@ public partial class EstimateView
                     yield return (projection,combinedRoots ? projection.ProjectedRows : batch.Count);
                 }
             }
-            foreach(var (projection,rows) in ReadRootProjections())
+            var wholeEstimateOpening=false;
+            if(ownedRoots==OwnedRootProjection.Estimate && !includeCostNote && captureSingleNative is null && pairNative is null &&
+                materialRootReview is null && materialOpening is null && manualAreaIds is null && literalMasks is null && !literalFinancial &&
+                componentIds.Count==0 && materialIds.Length==0 && costIds.Length==0 && expectedEpoch is Guid openingEpoch &&
+                eligible.Length>SqlNoteWriteBaseline.MaxRefreshPositions && eligible.SequenceEqual(ids))
+            {
+                // The normal full same-Snapshot Estimate read owns these
+                // candidate IDs. Keep this optional whole read private until
+                // its last result/epoch/membership check succeeds. On refusal
+                // drop every copied original and retain the original budget.
+                var wholeBudget=budget.Fork();
+                try
+                {
+                    wholeEstimateOpening=SqlPositionFeedProjection.TryReadEstimateOpening(conn,tx,contractId,eligible,openingEpoch,
+                        wholeBudget,token,projection=>CopyRootProjection(projection,projection.ProjectedRows));
+                }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or FormatException or OverflowException)
+                { token.ThrowIfCancellationRequested(); }
+                if(wholeEstimateOpening)
+                {
+                    budget=wholeBudget;
+                    StartupTrace.Sample("estimate_root_open_whole_native",eligible.Length,notes.Count);
+                }
+                else
+                {
+                    notes.Clear();numbers.Clear();additionalText.Clear();
+                    StartupTrace.Mark("estimate_root_open_whole_refused");
+                }
+            }
+            if(!wholeEstimateOpening)
+                foreach(var (projection,rows) in ReadRootProjections()) CopyRootProjection(projection,rows);
+
+            void CopyRootProjection(SqlPositionFeedProjection.Result projection,int rows)
             {
                 var requiredNumbers = literalMasks is not null ? rows : rows * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                 var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? rows : 0;

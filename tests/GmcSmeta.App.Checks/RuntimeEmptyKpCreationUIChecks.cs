@@ -48,6 +48,37 @@ internal static class RuntimeEmptyKpCreationUIChecks
     private static void Input(TextBox t,string text)
     {Need(t.IsEnabled&&t.IsVisible&&!t.IsReadOnly,"unavailable actual text input "+t.Name);t.Focus();t.Text=text;Need(t.Text==text,"actual field not set");}
     private static long Int(SqlDataReader reader,int ordinal)=>Convert.ToInt64(reader.GetValue(ordinal),CultureInfo.InvariantCulture);
+    private sealed record PageActivity(int Version,bool Strict,bool Relaxed,bool Loading,bool Prewarm,bool RequestPending,bool ExactReader,bool PassiveOnly);
+    private static PageActivity ReportPageActivity(EstimateView page,string phase)
+    {
+        object? S(string key)=>Member(page,key);
+        bool InvokeBool(string method,params object[] args)=>typeof(EstimateView).GetMethod(method,Members)?.Invoke(page,args) is true;
+        int version=(int)(S("_materialsLoadVersion")??-1),visit=(int)(S("_materialsFeedVisit")??-1);
+        bool strict=page.CanTransferDocument,relaxed=InvokeBool("IsSettledForRead",true),loading=S("_materialsLoading") is true,
+            prewarmLoading=S("_materialsLoadingAsPrewarm") is true,request=Member(S("_materialsLoadRequest"),"IsPending") is true;
+        var witness=S("_materialsAcceptedPrewarm");
+        bool exact=witness is not null&&Equals(Member(witness,"Version"),version)&&Equals(Member(witness,"Visit"),visit)&&
+            ReferenceEquals(Member(witness,"Owner"),S("_scopedCursor"))&&ReferenceEquals(Member(witness,"Document"),S("_estimate"))&&
+            Equals(Member(witness,"Contract"),S("_contractId"))&&Equals(Member(witness,"Session"),S("_scopedSession"))&&
+            Equals(Member(witness,"Revision"),S("_serverRevision"))&&Equals(Member(witness,"Nonce"),S("_scopedReadNonce"))&&
+            Equals(Member(witness,"Connection"),S("_sqlConnectionString"))&&Member(witness,"AcceptedFormatterOwner") is null&&
+            Member(witness,"Kinds") is IReadOnlySet<string> expectedKinds&&S("_scopedFeedKinds") is IReadOnlySet<string> currentKinds&&expectedKinds.SetEquals(currentKinds);
+        bool hidden=Equals(S("_visibleEstimateMode"),"estimate")&&Named<FrameworkElement>(page,"EstimateTablePanel").IsVisible&&
+            !Named<FrameworkElement>(page,"MaterialsPanel").IsVisible;
+        bool passive=!strict&&relaxed&&!page.HasCellRecovery&&loading&&prewarmLoading&&request&&exact&&hidden;
+        Console.WriteLine($"EMPTY_KP_UI_ACTIVITY phase={phase} contract={S("_contractId")} strict={strict} relaxed_hidden={relaxed} " +
+            $"cache_rw={page.CacheReadOrWriteInProgress} unsettled={page.HasUnsettledCacheWrites} recovery={page.HasCellRecovery} " +
+            $"nested={page.HasNestedCacheActivity} nested_async={page.NestedCacheAsyncInProgress} estimate_edit={InvokeBool("HasActiveEstimateEdit")} " +
+            $"cost_edit={InvokeBool("HasActiveCostGridEdit")} hidden_estimate={hidden} material_loading={loading} material_prewarm={prewarmLoading} " +
+            $"scheduled={S("_materialsPrewarmScheduled")} load_version={version} visit={visit} pending_request={request} exact_reader={exact} passive_only={passive} " +
+            $"native_task={(Member(witness,"Read") as Task)?.Status} material_busy={S("_materialsBusy")} material_data={S("_materialsData") is not null} " +
+            $"material_grid_source={(Member(page,"MaterialsGrid") as DataGrid)?.ItemsSource is not null} material_supplier={S("_materialsSupplierPublication") is not null} " +
+            $"material_order={S("_materialsPendingOrder") is not null} material_export={S("_materialsExcelCancellation") is not null} " +
+            $"material_view_pending={Member(S("_materialsViewProjection"),"IsPending")} summary_loading={S("_summaryLoading")} totals_loading={S("_totalsLoading")} " +
+            $"inline_loading={S("_inlineStagesLoading")} refreshing={S("_refreshing")} scoped_write={S("_scopedWritePending")} " +
+            $"unresolved={S("_scopedUnresolved") is not null} confirmed_readback={S("_scopedConfirmedReadback") is not null} conflict={S("_serverConflict")}");
+        Console.Out.Flush();return new(version,strict,relaxed,loading,prewarmLoading,request,exact,passive);
+    }
     private sealed record Counts(long Contracts,long Objects,long Systems,long Positions,long Acts,long Agreements,long Audit,long Indexes,long Journal);
     private static Counts ReadCounts(string cs,string nonce)
     {
@@ -155,6 +186,17 @@ internal static class RuntimeEmptyKpCreationUIChecks
             Need(Member(window,"CurrentMode") is NavigationMode.Kp&&Member(window,"ScopedShellNonce") is string nonce&&nonce==lease.Nonce&&
                 Member(window,"ScopedShellCursor") is SqlWriteFeedCursor sealedCursor&&!sealedCursor.IsPartial&&sealedCursor.ProtocolEpoch==Epoch&&
                 Member(window,"_emptyKpPending") is null&&Member(window,"_emptyKpBusy") is false,"actual current scoped KP shell required");
+            var sourcePage=(EstimateView)host.Content;
+            PageActivity? passiveBeforePicker=null;bool passiveRetired=false;
+            PageActivity Observe(string phase)
+            {
+                var activity=ReportPageActivity(sourcePage,phase);
+                if(activity.PassiveOnly)passiveBeforePicker??=activity;
+                if(passiveBeforePicker is {} passive&&activity.Strict&&activity.Version==passive.Version+1&&
+                    !activity.Loading&&!activity.RequestPending&&!activity.ExactReader)passiveRetired=true;
+                return activity;
+            }
+            Observe("source_open");
             var floor=(SqlWriteFeedCursor)Member(window,"ScopedShellCursor")!;
             var basis=Wait(SqlEmptyKpCreateCommand.CaptureAsync(cs,lease.Nonce,obj.Id,floor),"read-only exact native folder basis");
             Need(basis.ObjectId==Owner&&basis.Name==obj.Name&&basis.Form==""&&basis.Members.SequenceEqual(OriginalFolder)&&
@@ -217,6 +259,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
                         {
                             string message=string.Join(" | ",Visuals<TextBlock>(dialog).Select(t=>t.Text).Where(t=>!string.IsNullOrWhiteSpace(t)).Distinct());
                             Console.WriteLine("EMPTY_KP_UI_OWNED_WARNING "+message[..Math.Min(message.Length,500)]);
+                            if(ReferenceEquals(host.Content,sourcePage))Observe("owned_warning");
                         }
                         Console.Out.Flush();
                     }
@@ -227,11 +270,19 @@ internal static class RuntimeEmptyKpCreationUIChecks
                         var combo=Visuals<ComboBox>(picker).Single();
                         combo.SelectedItem=combo.Items.Cast<object>().Single(x=>Member(x,"Id") is long id&&id==obj.Id);
                         Need(picker.SelectedSectionId==obj.Id,"object picker did not select exact native ID");
-                        picked=true;Phase("exact_parent_picker_selected");Click(Visuals<Button>(picker).Single(b=>Equals(b.Content,"Продолжить")));
+                        picked=true;
+                        Observe("before_picker_continue");
+                        Phase("exact_parent_picker_selected");Click(Visuals<Button>(picker).Single(b=>Equals(b.Content,"Продолжить")));
+                        if(ReferenceEquals(host.Content,sourcePage))Observe("after_picker_continue");
                     }
                     else if(owned[0] is ContractDialog form&&!formAccepted)
                     {
-                        Need((!pickerRequired||picked)&&form.Title=="Создание документа"&&Named<TextBlock>(form,"ObjectText").Text==obj.Name&&
+                        Observe("actual_form_visible");
+                        Console.WriteLine($"EMPTY_KP_UI_FORM title={form.Title} exact_owner={Named<TextBlock>(form,"ObjectText").Text==obj.Name} " +
+                            $"kind={Member(Named<ComboBox>(form,"KindCombo").SelectedItem,"Key")} kind_enabled={Named<ComboBox>(form,"KindCombo").IsEnabled} " +
+                            $"empty={Named<RadioButton>(form,"EmptyRadio").IsChecked} copy_enabled={Named<RadioButton>(form,"CopyRadio").IsEnabled} " +
+                            $"import={Named<Button>(form,"ImportExcelButton").Visibility} passive_block_observed={passiveBeforePicker is not null} exact_reader_retired={passiveRetired}");
+                        Need((!pickerRequired||picked)&&form.Title=="Добавить документ"&&Named<TextBlock>(form,"ObjectText").Text==obj.Name&&
                             !Named<ComboBox>(form,"KindCombo").IsEnabled&&Member(Named<ComboBox>(form,"KindCombo").SelectedItem,"Key") is string kind&&kind=="kp"&&
                             Named<RadioButton>(form,"EmptyRadio").IsChecked==true&&!Named<RadioButton>(form,"CopyRadio").IsEnabled&&
                             Named<Button>(form,"ImportExcelButton").Visibility==Visibility.Collapsed,"actual new KP form is not the protected empty route");
@@ -239,6 +290,8 @@ internal static class RuntimeEmptyKpCreationUIChecks
                         var companies=Named<ComboBox>(form,"CompanyCombo");companies.SelectedItem=companies.Items.Cast<object>().Single(c=>Member(c,"Id") is long id&&id==Company);
                         Need(form.SelectedCompanyId==Company,"actual company selection mismatch");
                         var create=Named<Button>(form,"OkButton");Need(Equals(create.Content,"Создать"),"wrong actual form action");
+                        var activity=Observe("actual_form_ready");
+                        Console.WriteLine($"EMPTY_KP_UI_PREWARM passive_block_observed={passiveBeforePicker is not null} exact_reader_retired={passiveRetired} strict_form_ready={activity.Strict}");
                         Phase("exact_empty_form_ready");HoldExactParent();
                         formAccepted=true;Click(create);Phase("actual_create_click_returned");
                         Need(form.Result is {Kind:"kp",CopyFrom:null,BaseContractId:null,AgreementId:null,AnnexNumber:""} result&&
@@ -254,12 +307,14 @@ internal static class RuntimeEmptyKpCreationUIChecks
             {
                 try
                 {
+                    Observe("before_sidebar_click");
                     Phase("actual_sidebar_click picker_required="+pickerRequired);timer.Start();Click(button);
                     Phase("actual_sidebar_click_returned");
                     Program.PumpUntil(()=>formAccepted&&Member(Member(window,"_emptyKpPending"),"Command") is SqlEmptyKpCreateCommand,"actual native command admitted before ACK");
                     Need(heldTx is not null,"actual typed command escaped before the exact writer hold");
                     actual=(SqlEmptyKpCreateCommand)Member(Member(window,"_emptyKpPending"),"Command")!;
                     var intent=actual.Intent;Phase("actual_pending_intent operation="+intent.OperationId);
+                    Observe("after_native_admission");
                     var expected=new SqlEmptyKpCreateCommand(lease.Nonce,basis,input,intent.OperationId,ownSession).Intent;
                     Need(intent.ClientSessionId==ownSession&&intent.Kind==SqlEmptyKpCreateCommand.FixtureKind&&intent.ProtocolEpoch==Epoch&&
                         intent.RequestFingerprint==expected.RequestFingerprint&&intent.Changes is [var change]&&
@@ -292,7 +347,7 @@ internal static class RuntimeEmptyKpCreationUIChecks
                 "new document must not pretend its empty row history supports deleting creation");
             window.Close();window=null;
             Need(ReadCounts(cs,lease.Nonce)==expectedCounts,"normal close repeated or changed native creation");
-            Console.WriteLine($"EMPTY_KP_UI_RESULT owner={obj.Id} source={SourceDocument} created={generated} audit={audit} actual_sidebar=true exact_native_receipt=true exact_generated_id=true folder_index_ready=true exact_empty_open=true journal=1 creation_undo_supported=false no_ddl=true");
+            Console.WriteLine($"EMPTY_KP_UI_RESULT owner={obj.Id} source={SourceDocument} created={generated} audit={audit} actual_sidebar=true exact_native_receipt=true exact_generated_id=true folder_index_ready=true exact_empty_open=true journal=1 creation_undo_supported=false no_ddl=true passive_block_observed={passiveBeforePicker is not null} exact_reader_retired={passiveRetired}");
             return 0;
         }
         catch(Exception ex)

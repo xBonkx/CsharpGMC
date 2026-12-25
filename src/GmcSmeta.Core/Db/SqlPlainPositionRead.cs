@@ -419,7 +419,7 @@ internal static class SqlPlainPositionRead
             field: field, parentOrdinal: 11);
     }
 
-    internal static bool BasisAllowed(SqlDataReader reader, int rulesOrdinal, SqlFeedProjectionBudget budget, int formOrdinal = 9)
+    internal static bool BasisAllowed(IDataRecord reader, int rulesOrdinal, SqlFeedProjectionBudget budget, int formOrdinal = 9)
     {
         budget.Charge(reader, rulesOrdinal);
         return GmcSmeta.Core.Domain.AreaCellPresentation.IsBasisAllowed(reader.IsDBNull(formOrdinal) ? "" : reader.GetString(formOrdinal),
@@ -1179,6 +1179,35 @@ internal static class SqlPlainPositionRead
 
     internal const int ManualAreaProjectionMask = 1 << 30;
 
+    // The full ordinary Estimate opening and the existing keyed reader use
+    // the same native projection columns. Only the exact selection differs.
+    private static string WithProjectionColumns(string template,bool includeEstimateFields,bool includeCostNote,
+        bool includeManualArea,bool allowIneligible,bool literalDisplay,bool literalFinancial) =>
+        template.Replace("{{value}}", literalDisplay ? "p.note" : "CASE WHEN (requested.mask & 1)<>0 THEN p.note END")
+            .Replace("{{extra}}", literalDisplay ? (literalFinancial ? LiteralFinancialDisplayExtra : LiteralDisplayExtra) : """
+                ,CASE WHEN (requested.mask & 2)<>0 THEN p.purchase_price END
+                ,CASE WHEN (requested.mask & 4)<>0 THEN p.qty END
+                ,CASE WHEN (requested.mask & 8)<>0 THEN p.price END
+                ,CASE WHEN (requested.mask & 16)<>0 THEN p.work_price END
+                ,CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END,requested.mask
+                ,CASE WHEN (requested.mask & 32)<>0 THEN p.work_cost END
+                ,CASE WHEN (requested.mask & 64)<>0 THEN p.work_sell END
+                """ + (includeEstimateFields ? ",p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" :
+                    includeManualArea ? ",CASE WHEN (requested.mask & " +
+                        ManualAreaProjectionMask.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")<>0 THEN p.area_manual END" : "") +
+                (includeCostNote ? (includeEstimateFields ? ",p.cost_note" : ",p.cost_note,p.cost_color") : "") +
+                (allowIneligible ? ",p.id" : ""));
+
+    // The existing whole-owner root predicate keeps every ordinary native
+    // relationship and owner check. This mask requires unlocked/in-KP roots
+    // exactly as the keyed Estimate projection does. Stable native ID order
+    // and one sentinel enforce the caller's complete, bounded candidate set.
+    internal static readonly string EstimateOpeningProjectionSql = WholeOwnerRootProof(
+        WithProjectionColumns(CandidateSql,includeEstimateFields:true,includeCostNote:false,includeManualArea:false,
+            allowIneligible:true,literalDisplay:false,literalFinancial:false))
+        .Replace("requested.mask","@mask",StringComparison.Ordinal)
+        .Replace("SELECT pm.epoch,","SELECT TOP (@rootLimit) pm.epoch,",StringComparison.Ordinal);
+
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
@@ -1227,20 +1256,8 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Projection read requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
-        var template = CandidateSql.Replace("{{value}}", literalDisplay ? "p.note" : "CASE WHEN (requested.mask & 1)<>0 THEN p.note END")
-            .Replace("{{extra}}", literalDisplay ? (literalFinancial ? LiteralFinancialDisplayExtra : LiteralDisplayExtra) : """
-                ,CASE WHEN (requested.mask & 2)<>0 THEN p.purchase_price END
-                ,CASE WHEN (requested.mask & 4)<>0 THEN p.qty END
-                ,CASE WHEN (requested.mask & 8)<>0 THEN p.price END
-                ,CASE WHEN (requested.mask & 16)<>0 THEN p.work_price END
-                ,CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END,requested.mask
-                ,CASE WHEN (requested.mask & 32)<>0 THEN p.work_cost END
-                ,CASE WHEN (requested.mask & 64)<>0 THEN p.work_sell END
-                """ + (includeEstimateFields ? ",p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" :
-                    includeManualArea ? ",CASE WHEN (requested.mask & " +
-                        ManualAreaProjectionMask.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")<>0 THEN p.area_manual END" : "") +
-                (includeCostNote ? (includeEstimateFields ? ",p.cost_note" : ",p.cost_note,p.cost_color") : "") +
-                (allowIneligible ? ",p.id" : ""))
+        var template = WithProjectionColumns(CandidateSql,includeEstimateFields,includeCostNote,includeManualArea,
+                allowIneligible,literalDisplay,literalFinancial)
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
                 (includeEstimateFields || includeManualArea ? " AND c.locked=0" : "") +

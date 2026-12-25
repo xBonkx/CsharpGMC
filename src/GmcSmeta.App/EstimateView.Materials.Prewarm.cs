@@ -124,6 +124,38 @@ public partial class EstimateView
         return true;
     }
 
+    // The exact cold read is disposable when this published owner is about
+    // to leave for another document. Never grant a second write/transfer
+    // permission: only retire the hidden passive read and then require the
+    // original strict admission, with the same owner still current.
+    internal bool TryRetireHiddenMaterialsPrewarmForDocumentDeparture(string connection,string nonce)
+    {
+        if(CanTransferDocument || !_isKp || _detached || !IsLoaded || !IsVisible ||
+            _doc is not {Kind:"kp",StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null} ||
+            _estimate is not {Locked:false} document || _inlineStagesOn || _visibleEstimateMode!="estimate" ||
+            !EstimateTablePanel.IsVisible || MaterialsPanel.IsVisible || !_materialsLoading || !_materialsLoadingAsPrewarm ||
+            !_materialsLoadRequest.IsPending || _materialsExcelCancellation is not null || _materialsSupplierPublication is not null ||
+            _materialsPendingOrder is not null || _materialsSalePreviews.Count!=0 ||
+            _materialsSearchDebounce?.IsEnabled==true || _materialsData is not null || _materialsBuilt.Count!=0 ||
+            MaterialsGrid?.ItemsSource is not null || _materialsFeedBasis is not null || _materialsFeedObserved is not null ||
+            _scopedMaterialsCursor is not null || _scopedCellBurst is not null || _scopedConfirmedReadback is not null ||
+            _scopedUnresolved is not null || _scopedWritePending || _serverConflict || HasCellRecovery || HasActiveCostGridEdit() ||
+            !IsSettledForRead(allowHiddenMaterialsPrewarm: true) ||
+            _materialsAcceptedPrewarm is not {AcceptedFormatterOwner:null} prewarm ||
+            _scopedCursor is not {IsPartial:false} owner || _materialsPrewarmEpoch!=owner.ProtocolEpoch ||
+            prewarm.Version!=_materialsLoadVersion || prewarm.Visit!=_materialsFeedVisit ||
+            !ReferenceEquals(prewarm.Document,document) || !ReferenceEquals(prewarm.Owner,owner) ||
+            prewarm.Contract!=_contractId || prewarm.Session!=_scopedSession || prewarm.Revision!=_serverRevision ||
+            prewarm.Nonce!=nonce || _scopedReadNonce!=nonce || prewarm.Connection!=connection || _sqlConnectionString!=connection ||
+            _scopedFeedKinds is not {} kinds || !prewarm.Kinds.SetEquals(kinds) ||
+            Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(_contractId,_objectId,this))return false;
+        CancelMaterialsRead(); // existing request/version fence; never cancel a foreground or accepted writer
+        bool settled=CanTransferDocument && ReferenceEquals(document,_estimate) && ReferenceEquals(owner,_scopedCursor) &&
+            _scopedReadNonce==nonce && _sqlConnectionString==connection && main.IsCurrentEstimatePage(_contractId,_objectId,this);
+        if(settled)StartupTrace.Mark("empty_kp_hidden_materials_prewarm_retired");
+        return settled;
+    }
+
     private bool NeedsMaterialsPrewarm(Guid epoch) => _materialsPrewarmEpoch != epoch &&
         (_materialsFeedBasis is not { IsPartial: false } shown || shown.ProtocolEpoch != epoch);
 

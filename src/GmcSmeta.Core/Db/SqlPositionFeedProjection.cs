@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -95,6 +96,74 @@ internal static class SqlPositionFeedProjection
         return true;
     }
 
+    // Full ordinary Estimate only. The caller has already checked its owned
+    // admission and exact complete display candidates. Read one native SQL
+    // result and copy bounded decode blocks into its unpublished scratch map.
+    // A false/failed proof must discard those blocks and the forked budget.
+    internal static bool TryReadEstimateOpening(SqlConnection conn,SqlTransaction tx,long contract,
+        long[] candidates,Guid epoch,SqlFeedProjectionBudget budget,CancellationToken token,Action<Result> copy)
+    {
+        if(contract<=0 || epoch==Guid.Empty || candidates.Length<=SqlNoteWriteBaseline.MaxRefreshPositions ||
+            candidates.Length>EstimateDragPlan.MaxPositions || candidates.Any(id=>id<=0))return false;
+        var wanted=candidates.ToHashSet();
+        if(wanted.Count!=candidates.Length)return false;
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        token.ThrowIfCancellationRequested();
+        using var timing=GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_root_open_whole_sql");
+        using var command=new SqlCommand(SqlPlainPositionRead.EstimateOpeningProjectionSql,conn,tx);
+        command.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+        command.Parameters.Add("@mask",SqlDbType.Int).Value=(int)EstimateDraftFields;
+        command.Parameters.Add("@rootLimit",SqlDbType.Int).Value=candidates.Length+1;
+        using var cancel=SqlReadCancellation.Register(command,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
+        try
+        {
+            var complete=DecodeEstimateOpening(reader,contract,epoch,wanted,budget,token,copy);
+            if(!complete)CancelRejectedRead();
+            return complete;
+        }
+        catch { CancelRejectedRead();throw; }
+
+        void CancelRejectedRead()
+        {
+            try { command.Cancel(); }
+            catch(SqlException) { /* preserve the original refusal */ }
+            catch(InvalidOperationException) { /* command already completed */ }
+        }
+    }
+
+    internal static bool DecodeEstimateOpening(DbDataReader reader,long contract,Guid epoch,
+        IReadOnlySet<long> wanted,SqlFeedProjectionBudget budget,CancellationToken token,Action<Result> copy)
+    {
+        if(contract<=0 || epoch==Guid.Empty || wanted.Count is <1 or >EstimateDragPlan.MaxPositions || reader.FieldCount!=25)return false;
+        var notes=new List<SqlNoteWriteBaseline>();
+        var numbers=new List<SqlPurchasePriceOriginal>();
+        var text=new List<SqlNoteWriteBaseline>();
+        long previous=0;
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            long id=SqlInteger.ReadInt64(reader,10);
+            if(id<=previous || !wanted.Contains(id) || reader.GetGuid(0)!=epoch)return false;
+            SqlPlainPositionRead.VerifyOwnedRootRow(reader,id,EstimateDraftFields,OwnedRootProjection.Estimate,includeCostNote:false);
+            previous=id;
+            ProjectNativeRow(reader,contract,id,budget,notes,numbers,text,
+                schema32Fixture:true,includeEstimateFields:true,includeCostNote:false,literalFinancial:false);
+            if(notes.Count==SqlNoteWriteBaseline.MaxRefreshPositions)Flush();
+        }
+        token.ThrowIfCancellationRequested();
+        if(reader.NextResult())return false;
+        if(notes.Count!=0)Flush();
+        return true;
+
+        void Flush()
+        {
+            copy(new(notes.AsReadOnly(),numbers.AsReadOnly()){AdditionalText=text.AsReadOnly(),ProjectedRows=notes.Count});
+            notes=new();numbers=new();text=new();
+        }
+    }
+
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
         Array.AsReadOnly(new[] { SqlPositionFeedFields.Note }.Concat(NumericFields.Select(f => f.Group)).ToArray());
 
@@ -139,55 +208,66 @@ internal static class SqlPositionFeedProjection
         bool Project(SqlDataReader reader, long contract, long position)
         {
             projectedRows++;
-            var mask = reader.GetInt32(16);
-            var fields = (SqlPositionFeedFields)(mask & ~SqlPlainPositionRead.ManualAreaProjectionMask);
-            textBudget.ChargeIdentity(reader);
-            textBudget.Charge(reader, 6);
-            textBudget.Charge(reader, 15);
-            if (literalDisplay)
-            {
-                textBudget.Charge(reader,21); textBudget.Charge(reader,25);
-                textBudget.Charge(reader,26); textBudget.Charge(reader,27);
-                if (literalFinancial) textBudget.Charge(reader,28);
-                displays!.Add(position,new(reader,contract,position,tx));
-            }
-            var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
-            if ((fields & SqlPositionFeedFields.Note) != 0) notes.Add(identity);
-            if ((fields & SqlPositionFeedFields.Numeric) == 0 && !includeEstimateFields && !includeCostNote) return true;
-            // Do not keep a potentially large note in the numeric command/history.
-            identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
-            var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
-            foreach (var (group, field, ordinal) in NumericFields)
-                if ((fields & group) != 0)
-                    numbers.Add(Number(identity, field, reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal), map));
-            if ((mask & SqlPlainPositionRead.ManualAreaProjectionMask) != 0 ||
-                includeEstimateFields && SqlPurchasePriceOriginal.IsPlainManualArea(reader, 20, textBudget))
-                numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(19) ? null : reader.GetDouble(19)),
-                    SqlWriteValue.From(null), SqlPositionNumericField.ManualArea));
-            if (includeEstimateFields)
-            {
-                additionalText.Add(identity.WithProjectedIdentityText("name"));
-                additionalText.Add(identity.WithProjectedIdentityText("unit"));
-                textBudget.Charge(reader, 21);
-                additionalText.Add(identity.WithProjectedText(reader, "cost_color", 21));
-                if (SqlPlainPositionRead.BasisAllowed(reader, 23, textBudget))
-                {
-                    textBudget.Charge(reader, 22);
-                    additionalText.Add(identity.WithProjectedText(reader, "basis", 22));
-                }
-            }
-            if (includeCostNote)
-            {
-                var ordinal = includeEstimateFields ? 24 : 19;
-                textBudget.Charge(reader, ordinal);
-                additionalText.Add(identity.WithProjectedText(reader, "cost_note", ordinal));
-                if (!includeEstimateFields)
-                {
-                    textBudget.Charge(reader, ordinal + 1);
-                    additionalText.Add(identity.WithProjectedText(reader, "cost_color", ordinal + 1));
-                }
-            }
-            return true;
+            return ProjectNativeRow(reader,contract,position,textBudget,notes,numbers,additionalText,
+                schema32Fixture,includeEstimateFields,includeCostNote,literalFinancial,displays,tx);
         }
+    }
+
+    // Preserve native NULL, raw FLOAT/formulas, identity, per-field rules and
+    // the same text budget across the point/whole-owner readers.
+    private static bool ProjectNativeRow(DbDataReader reader,long contract,long position,SqlFeedProjectionBudget textBudget,
+        List<SqlNoteWriteBaseline> notes,List<SqlPurchasePriceOriginal> numbers,List<SqlNoteWriteBaseline> additionalText,
+        bool schema32Fixture,bool includeEstimateFields,bool includeCostNote,bool literalFinancial,
+        Dictionary<long,EstimateReader.LiteralDisplayRow>? displays=null,SqlTransaction? tx=null)
+    {
+        var mask = reader.GetInt32(16);
+        var fields = (SqlPositionFeedFields)(mask & ~SqlPlainPositionRead.ManualAreaProjectionMask);
+        textBudget.ChargeIdentity(reader);
+        textBudget.Charge(reader, 6);
+        textBudget.Charge(reader, 15);
+        if (displays is not null)
+        {
+            textBudget.Charge(reader,21); textBudget.Charge(reader,25);
+            textBudget.Charge(reader,26); textBudget.Charge(reader,27);
+            if (literalFinancial) textBudget.Charge(reader,28);
+            displays.Add(position,new(reader,contract,position,tx));
+        }
+        var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
+        if ((fields & SqlPositionFeedFields.Note) != 0) notes.Add(identity);
+        if ((fields & SqlPositionFeedFields.Numeric) == 0 && !includeEstimateFields && !includeCostNote) return true;
+        // Do not keep a potentially large note in the numeric command/history.
+        identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
+        var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
+        foreach (var (group, field, ordinal) in NumericFields)
+            if ((fields & group) != 0)
+                numbers.Add(Number(identity, field, reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal), map));
+        if ((mask & SqlPlainPositionRead.ManualAreaProjectionMask) != 0 ||
+            includeEstimateFields && SqlPurchasePriceOriginal.IsPlainManualArea(reader, 20, textBudget))
+            numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(19) ? null : reader.GetDouble(19)),
+                SqlWriteValue.From(null), SqlPositionNumericField.ManualArea));
+        if (includeEstimateFields)
+        {
+            additionalText.Add(identity.WithProjectedIdentityText("name"));
+            additionalText.Add(identity.WithProjectedIdentityText("unit"));
+            textBudget.Charge(reader, 21);
+            additionalText.Add(identity.WithProjectedText(reader, "cost_color", 21));
+            if (SqlPlainPositionRead.BasisAllowed(reader, 23, textBudget))
+            {
+                textBudget.Charge(reader, 22);
+                additionalText.Add(identity.WithProjectedText(reader, "basis", 22));
+            }
+        }
+        if (includeCostNote)
+        {
+            var ordinal = includeEstimateFields ? 24 : 19;
+            textBudget.Charge(reader, ordinal);
+            additionalText.Add(identity.WithProjectedText(reader, "cost_note", ordinal));
+            if (!includeEstimateFields)
+            {
+                textBudget.Charge(reader, ordinal + 1);
+                additionalText.Add(identity.WithProjectedText(reader, "cost_color", ordinal + 1));
+            }
+        }
+        return true;
     }
 }
