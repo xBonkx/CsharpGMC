@@ -72,7 +72,7 @@ public partial class EstimateView
         {
             var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token);
             MaterialsTileTotals.GroupedCounts ExactCounts() =>
-                grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token);
+                grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token, retainedTotal: previousCounts?.Total);
             var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingRows, bands, stream ? gridOpening : null,
                 nativeFilter, initialFilter?.SystemId);
             var exact = ExactCounts();

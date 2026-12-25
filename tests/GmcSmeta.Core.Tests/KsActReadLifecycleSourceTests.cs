@@ -39,7 +39,8 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("scope.Storage is null || !protectedIdentity",source);
         Assert.Contains("original.Scope.AgreementNumber,default,true,includeGroups:true",source);
         Assert.Contains("RequireCreationMetadata(conn,tx,current);",source);
-        Assert.Contains("after.Storage!=expectedStorage",source);
+        Assert.Contains("after.Storage==expectedStorage",source);
+        Assert.Contains("!MatchesDeletionOverview(before,after,plan,h.ActId,h.Identity.AgreementId)",source);
         var charge=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlActChargeCommand.cs"));
         Assert.Contains("SqlActChargeOriginal.ReadFinancialStorage(conn,tx,identity.Agreement",source);
         Assert.Contains("token,tx.IsolationLevel==IsolationLevel.ReadCommitted,includeGroups:true",source);
@@ -102,7 +103,10 @@ public sealed class KsActReadLifecycleSourceTests
         var legal=properties.IndexOf("var legalAfter=SqlServerKsContractScope.Read",StringComparison.Ordinal);
         Assert.True(audit>=0 && journal>audit && native>journal && legal>native);
         Assert.Contains("!readback.Identity.SameNative(expectedIdentity)",properties);
-        Assert.Contains("legalAfter.Storage!=expectedStorage",properties);
+        Assert.Contains("!MatchesLinkedPropertiesScope(legal,legalAfter)",properties);
+        Assert.Contains("after.Storage==expectedStorage",properties);
+        Assert.Contains("KsExplicitGroups.RequireSignedHistoryUnchanged(before,after)",properties);
+        Assert.Contains("MatchesLinkedPropertiesScope(original.Scope,current)",properties);
         Assert.Contains("!afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts)",properties);
     }
 

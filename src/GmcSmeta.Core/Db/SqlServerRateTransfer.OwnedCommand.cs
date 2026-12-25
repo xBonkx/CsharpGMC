@@ -75,8 +75,22 @@ public static partial class SqlServerRateTransfer
             catch(OverflowException) { return false; }
         }
 
-        private static bool SamePlanDisplay(NativeRateRow native, RateRow shown) => shown.SupplierId == native.Supplier &&
-            (native.RetainedPlan is not { } plan || plan.ItemName == shown.Name);
+        private static bool SamePlanDisplay(NativeRateRow native, RateRow shown)
+        {
+            if (shown.SupplierId!=native.Supplier ||
+                native.RetainedPlan is { } plan && plan.ItemName!=shown.Name) return false;
+            // Production purchase reads always supply this native witness.
+            // Legacy preview deliberately rounds quantities/prices; verify
+            // that projection while retaining the raw values for CAS.
+            if (native.PurchaseQuantityNative is not { } qty) return true;
+            try
+            {
+                return (qty.Value is null ? 0m : Money.FromDouble((double)qty.Value))==shown.Qty &&
+                    (native.PurchasePrice is double price ? Money.FromDouble(price) : (decimal?)null)==shown.Rate(RateFields.PurchasePrice) &&
+                    string.Equals(native.Formulas??"",shown.Formulas,StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is OverflowException or InvalidCastException) { return false; }
+        }
 
         internal bool HasOwnedCustomerPriceFormulaPair(int donorId, int recipientId) =>
             Rows.TryGetValue(donorId,out var donor) && Rows.TryGetValue(recipientId,out var target) &&
@@ -234,7 +248,7 @@ public static partial class SqlServerRateTransfer
                     dependencies.Add(new(new(target.Entity,target.Id,"transfer_supplier_donor"),SqlWriteValue.From(switched.Donor)));
                 }
             var retained=fields is [RateFields.PurchasePrice] ? selection.SelectMany(s=>new[]{s.DonorId,s.RecipientId})
-                .Distinct().Select(id=>Rows[id]).Where(r=>r.RetainedPlan is not null).ToArray() : [];
+                .Distinct().Select(id=>Rows[id]).ToArray() : [];
             dependencies.AddRange(retained.Select(RetainedFactDependency).OfType<SqlWriteExpectation>());
             return new(this, new(operation, session, OwnedCommand.FixtureKind, changes, dependencies,
                 atomicGroupId: operation, protocolEpoch: Epoch), history: false, fromFormula: fromFormula,
@@ -322,8 +336,11 @@ public static partial class SqlServerRateTransfer
 
         private static IEnumerable<SqlWriteScopeRequest> KeepPlanScopes(NativeRateRow row)
         {
-            var procurement = row.ProcurementId!.Value;
+            // Fence absence as well as an existing plan. A concurrent first
+            // assignment must not appear between formula/price validation and
+            // the terminal snapshot of a price-only transfer.
             yield return new(new(SqlWriteEntity.Position,row.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared);
+            if(row.ProcurementId is not long procurement) yield break;
             yield return new(new(SqlWriteEntity.Procurement,procurement,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared);
             yield return SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Procurement,procurement,"supplier_id"),SqlWriteLockMode.Shared);
             if(RetainedFactDependency(row) is { } fact) yield return SqlPlainPositionRead.FieldScope(fact.Target,SqlWriteLockMode.Shared);
@@ -410,7 +427,10 @@ public static partial class SqlServerRateTransfer
 
         private static bool SameNative(IReadOnlyDictionary<long, NativeRateRow> before, IReadOnlyDictionary<long, NativeRateRow> after) =>
             before.Count == after.Count && before.All(pair => after.TryGetValue(pair.Key, out var row) &&
-                SameCoordinates(pair.Value, row) && NativeFields.All(f => SqlWriteValue.From(pair.Value.Value(f)).MatchesNative(row.Value(f))));
+                SameCoordinates(pair.Value, row) && SamePurchaseQuantity(pair.Value,row) && NativeFields.All(f => SqlWriteValue.From(pair.Value.Value(f)).MatchesNative(row.Value(f))));
+
+        private static bool SamePurchaseQuantity(NativeRateRow a,NativeRateRow b) =>
+            Equals(a.PurchaseQuantityNative,b.PurchaseQuantityNative);
 
         private static bool SameCoordinates(NativeRateRow a, NativeRateRow b) => a.Id == b.Id && a.Owner == b.Owner &&
             a.System == b.System && a.Parent == b.Parent && a.StageSource == b.StageSource &&
@@ -480,7 +500,7 @@ public static partial class SqlServerRateTransfer
                 var changes = positions.GetValueOrDefault(id);
                 var formula = changes is null ? null : FormulaChange(changes);
                 var expected=ExpectedSupplierResult(old,touches?.GetValueOrDefault(id));
-                if (!after.Rows.TryGetValue(id, out var row) || !SameCoordinates(expected, row) ||
+                if (!after.Rows.TryGetValue(id, out var row) || !SameCoordinates(expected, row) || !SamePurchaseQuantity(old,row) ||
                     NativeFields.Any(field => !(changes?.TryGetValue(field, out var change) == true
                         ? change.Desired : field=="formulas" && formula is not null ? NextFormulas(old,formula)
                         : SqlWriteValue.From(expected.Value(field))).MatchesNative(row.Value(field))))

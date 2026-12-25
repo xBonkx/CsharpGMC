@@ -1128,3 +1128,10 @@
 - 13.6.2 adjusted/group charge readback · [№A1444](S1_ACCEPT_A1000.md#s01-accept-a1444)
 - 14.7.2 complete child-link section deletion · [№A1445](S1_ACCEPT_A1000.md#s01-accept-a1445)
 - 16.1.3.2 Materials raw equality · [№A1446](S1_ACCEPT_A1000.md#s01-accept-a1446)
+
+- 01.3/01.5 company same-row own ACK pair · [№A1447](S1_ACCEPT_A1000.md#s01-accept-a1447)
+- 03.6 purchase price/formula transfer · [№A1448](S1_ACCEPT_A1000.md#s01-accept-a1448)
+- 12.7.1/2 opening financial sum reuse · [№A1449](S1_ACCEPT_A1000.md#s01-accept-a1449)
+- 13.6.3 linked act exact legal witness · [№A1450](S1_ACCEPT_A1000.md#s01-accept-a1450)
+- 14.5.1 partial family clipboard · [№A1451](S1_ACCEPT_A1000.md#s01-accept-a1451)
+- 16.4.5.1 ordinary markup basis reuse · [№A1452](S1_ACCEPT_A1000.md#s01-accept-a1452)

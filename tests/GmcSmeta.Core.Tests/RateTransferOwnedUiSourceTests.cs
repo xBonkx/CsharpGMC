@@ -40,7 +40,10 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("d.ObjectId == target.ObjectId", shell);
         Assert.Contains("bool allowOtherObjects = false", shell);
         Assert.Contains("o.Id == donor.ObjectId && !o.Archived", shell);
-        Assert.Contains("DocumentLocallyCurrent(donor)", shell);
+        Assert.Contains("DocumentLocallyCurrent(donor) && CanStartDocumentMutation(donor)", shell);
+        Assert.Contains("DocumentLocallyCurrent(d) && CanStartDocumentMutation(d)",shell);
+        var mutation=AppResourceSource.ReadSource("MainWindow.DocumentMutation.cs");
+        Assert.Contains("cached.CanTransferDocument",mutation);
         var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
         Assert.Contains("++_previewGeneration", dialog);
         var capture = dialog.IndexOf("await owned.Capture(sourceId, materials, purchase)", StringComparison.Ordinal);

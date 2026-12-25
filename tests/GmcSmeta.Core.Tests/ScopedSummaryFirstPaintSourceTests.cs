@@ -40,7 +40,7 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         var borrow = read.IndexOf("retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint)", StringComparison.Ordinal);
         var data = read.IndexOf("var summary = source?.Data ?? SqlServerCostSummary.Summary(", StringComparison.Ordinal);
         var owner = read.IndexOf("document.Id != contract", data, StringComparison.Ordinal);
-        var ready = read.IndexOf("displayReady?.Invoke(summary);", owner, StringComparison.Ordinal);
+        var ready = read.IndexOf("displayReady?.Invoke(summary, borrowedAmounts);", owner, StringComparison.Ordinal);
         var proof = read.IndexOf("ReadScopedSummaryNumbers(conn, tx", ready, StringComparison.Ordinal);
         Assert.True(borrow >= 0 && data > borrow && owner > data && ready > owner && proof > ready);
     }

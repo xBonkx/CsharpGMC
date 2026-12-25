@@ -136,6 +136,10 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
+        var markupReadbackKinds = pendingReadback is { HistoryOwnerCurrent:true,
+            Command.Adapter:SqlFinancialGraphCommand {IsMaterialMarkupHistory:true} } &&
+            requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed)
+            ? _scopedFeedKinds : null;
         var areaUndo = CaptureScopedAreaHistoryProbe(undo: true);
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var areaExpand = CaptureScopedAreaExpansionProbe();
@@ -197,10 +201,12 @@ public partial class EstimateView
                 probeKinds is not null && requiredDisplayed is not null &&
                 // Idle polling may replace the cursor instance at the same version.
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
+            var checkMarkup = markupReadbackKinds is not null && requiredDisplayed is not null &&
+                requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                displayed: mayReuse || checkCells ? null : recoveryBasis,
-                probeCursor: checkCells ? requiredDisplayed : mayReuse ? probeCursor : null,
-                probeKinds: mayReuse || checkCells ? probeKinds : null,
+                displayed: mayReuse || checkCells || checkMarkup ? null : recoveryBasis,
+                probeCursor: checkCells || checkMarkup ? requiredDisplayed : mayReuse ? probeCursor : null,
+                probeKinds: checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
                 retainedDisplayed: requiredDisplayed);
             var cursor = checkpoint.Cursor;
             // A full read (including a fallback after lost feed history) must
@@ -693,18 +699,32 @@ public partial class EstimateView
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
                     identityCells?.Owner == structureIdentity && (sparseCells is not null ||
                         !retainedLiteralStructure && companyGraphs.Length == 1 && !checkpoint.HistoryLost &&
-                        probeKinds is not null && enabled.SetEquals(probeKinds)) ? identityCells : null, pairNative, literalSession, sparseCells));
+                        probeKinds is not null && enabled.SetEquals(probeKinds)) ? identityCells : null, pairNative, literalSession, sparseCells),
+                () => checkMarkup && pendingReadback is { HistoryOwnerCurrent:true,
+                    Command.Adapter:SqlFinancialGraphCommand {IsMaterialMarkupHistory:true} ownMarkup } ack &&
+                    displayedFinancial is not null && requiredDisplayed is not null &&
+                    ownMarkup.TryReadOwnMaterialMarkupPublicationGraph(conn,tx,nonce,displayedFinancial.Original,requiredDisplayed,
+                        checkpoint,markupReadbackKinds,ack.Receipt,literalSession,ct) is {} advancedMarkup
+                        ? new(cursor,advancedMarkup) : null);
             var reverseMixedProof=sameRowMixed.TextFirst && sameRowMixed.Number is {} reverseNumber && sameRowMixed.Text is {} reverseText &&
                 !checkpoint.HistoryLost && displayedIdentity is not null && cells?.Numbers.GetValueOrDefault((reverseNumber.Id,reverseNumber.Field)) is {} terminalNumber
                 ? new SqlEstimateIdentityCommand.MixedTextNumberReadback(reverseText.Command,reverseText.Completion.Result.ScopedResult!,sameRowMixed.Basis,
                     reverseNumber.Command,reverseNumber.Completion.Result.ScopedResult!,displayedIdentity,terminalNumber,literalSession):null;
+            SqlFinancialGraphCommand.FinancialIdentityPairReadback? companyIdentityPair=null;
+            if(sparse is {FinancialIdentitySource:{} companySource,FinancialRootOriginal:{} companyOriginal,FinancialNoteSeries:{} companySeries,
+                Writes:[var companyLabel,var companyNumber]} && companyLabel.Adapter is SqlEstimateIdentityCommand companyText &&
+                companyNumber.Adapter is SqlFinancialGraphCommand companyScalar &&
+                companyLabel.Receipt.Changes.Count==1 && companyNumber.Receipt.Changes.Count==2 &&
+                companyLabel.Receipt.Changes[0].Target.Id==companyNumber.Receipt.Changes[0].Target.Id)
+                companyIdentityPair=new(companyOriginal,companySeries,companySource,companyText,companyLabel.Receipt,
+                    companyScalar,companyNumber.Receipt,literalSession);
             IReadOnlySet<Guid>? identityBurstProof = companySparse?.IdentityReceipts ?? (identityReceipts.Length != 0 && identityCells is not null
                 ? identityReceipts.All(w => w.Receipt.Changes.Any(c => c.Target.Field == "qty"))
                     ? identityReceipts.Where(w => w.Item1.ReadReceiptValues(conn,tx,_contractId,ct) is { } values &&
                         w.Receipt.Changes.All(c => values.TryGetValue(c.Target,out var value) && value.Equals(c.After)))
                         .Select(w => w.Receipt.OperationId).ToHashSet()
                     : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
-                        financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null,reverseMixedProof) : null);
+                        financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null,reverseMixedProof,companyIdentityPair) : null);
             // The mixed identity/financial lane must retain this actual
             // persisted catalog/row proof before the numeric collector changes
             // its own acknowledgement mask.

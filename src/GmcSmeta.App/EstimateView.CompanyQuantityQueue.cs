@@ -112,7 +112,7 @@ public partial class EstimateView
                 _scopedMaterialsCells?.AdditionalText.TryGetValue((id,field),out var materialNote)==true &&
                 ReferenceEquals(materialNote,addressedNote) && FinancialRootNoteAvailable(id,mode,basis,addressedNote));
         bool LabelReady()=>financialText?.Adapter is SqlEstimateIdentityCommand text && basis is not null &&
-            !_refreshing && _scopedEstimateIdentity is {} source && text.MatchesCompanyFinancialRootText(source,id,field) &&
+            !_refreshing && _scopedEstimateIdentity is {} source && CompanyLabelCurrent(_scopedCellBurst,basis,source,id,field,text) &&
             (mode=="estimate"?row is EditableEstimateRow label &&
                 FinancialRootIdentityEditorReady(label,field,out var labelBasis,out var labelSource) &&
                 ReferenceEquals(labelBasis,basis) && ReferenceEquals(labelSource,source):
@@ -206,10 +206,7 @@ public partial class EstimateView
         if(financialLabel)
         {
             if(identity is null || !ScopedQueueIntentCurrent(financialText!,burst.Connection,nonce,cursor.ProtocolEpoch) ||
-                !commandBasis!.FinancialRoots!.CanReserveIndependentIdentity(commandBasis.Original,identity,id,field,
-                    burst.FinancialReservations!,financialText) ||
-                burst.Accepted.Any(a=>a.Id==id || !IndependentFinancialRootScopes(commandBasis,a.Command,financialText!)) ||
-                burst.FinancialTextReservations!.Values.Any(a=>!IndependentFinancialRootScopes(commandBasis,a.Command,financialText!)))
+                !CanReserveCompanyLabel(burst,commandBasis!,identity,id,field,financialText!))
             {NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected);return false;}
         }
         if(financialNote)

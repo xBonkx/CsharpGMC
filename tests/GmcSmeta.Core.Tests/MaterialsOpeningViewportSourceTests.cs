@@ -12,7 +12,7 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.True(sums >= 0 && offer > sums);
         Assert.Contains("countsBySystem.GetValueOrDefault(id)", build);
         Assert.Contains("if (first is not null && !position.IsExpanded)", build);
-        Assert.Contains("grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token)",
+        Assert.Contains("grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token, retainedTotal: previousCounts?.Total)",
             AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs"));
     }
 

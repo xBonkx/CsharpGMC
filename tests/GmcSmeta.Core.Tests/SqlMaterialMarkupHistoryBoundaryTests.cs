@@ -12,6 +12,98 @@ public sealed class SqlMaterialMarkupHistoryBoundaryTests
     private static SqlWriteTarget P(long id, string field) => new(SqlWriteEntity.Position, id, field);
     private static SqlWriteValue V(object? value) => SqlWriteValue.From(value);
 
+    [Theory]
+    [InlineData("same",true)]
+    [InlineData("advanced",false)]
+    [InlineData("lost",false)]
+    [InlineData("generation",false)]
+    [InlineData("kinds",false)]
+    [InlineData("missing-kind",false)]
+    [InlineData("nonce",false)]
+    [InlineData("owner",false)]
+    [InlineData("linked-graph",false)]
+    public void OnlyTheSameCompleteDisplayedGraphCanSpareAnUndoPreparationScan(string shape,bool expected)
+    {
+        var (command, _) = Markup();
+        var retained = command.Original with { Graph = command.ExpectedGraph };
+        var epoch = retained.Identity.ProtocolEpoch;
+        var displayed = new SqlWriteFeedCursor(epoch,10,1,7);
+        var kinds = new HashSet<string>{command.Kind};
+        var enabled = shape == "missing-kind" ? new HashSet<string>() : shape == "kinds"
+            ? new HashSet<string>{command.Kind,"other_adapter"} : kinds;
+        var checkpoint = new SqlFeedSnapshot.OwnedProjectionCheckpoint(new(
+            shape == "generation" ? Guid.NewGuid() : epoch,shape == "advanced" ? 11 : 10,1,7),
+            enabled,false,shape == "lost");
+        if (shape == "owner") retained = retained with { Identity = retained.Identity with { ObjectId = 99 } };
+        if (shape == "linked-graph")
+        {
+            var cells = retained.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
+            cells[new(SqlWriteEntity.Contract,18,"object_id")] = V(13L);
+            retained = retained with { Graph = new(retained.Graph.OwnerId,cells) };
+        }
+        Assert.Equal(expected,command.CanReuseMaterialMarkupHistoryGraph(
+            shape == "nonce" ? Guid.NewGuid().ToString("N") : command.FixtureNonce,
+            retained,displayed,checkpoint,kinds));
+    }
+
+    [Theory]
+    [InlineData("same",true)]
+    [InlineData("foreign-session",false)]
+    [InlineData("other-event",false)]
+    [InlineData("other-target",false)]
+    [InlineData("silent",false)]
+    [InlineData("lost",false)]
+    [InlineData("partial",false)]
+    [InlineData("changed-native-basis",false)]
+    [InlineData("acts",false)]
+    public void PostMarkupGraphReuseRequiresTheExactOwnOnlyJournalAndNativeSource(string shape,bool expected)
+    {
+        var (command, _) = Markup(includeAct:shape=="acts");
+        var retained = command.Original with { EstimateCells=true };
+        var receipt = Confirm(command).Receipt!;
+        var epoch = retained.Identity.ProtocolEpoch;
+        var displayed = new SqlWriteFeedCursor(epoch,10,1,7);
+        var end = new SqlWriteFeedCursor(epoch,11,1,7);
+        var kinds = new HashSet<string>{command.Kind};
+        var notification = new SqlWriteNotification(shape=="other-event"?Guid.NewGuid():receipt.OperationId,
+            receipt.ClientSessionId,epoch,receipt.RequestFingerprint,11,
+            shape=="other-target"?[P(99,"price")]:receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray());
+        var page = new SqlWriteFeedPage(end,[notification],more:shape=="partial",silentJournalEntries:shape=="silent");
+        var checkpoint = new SqlFeedSnapshot.OwnedProjectionCheckpoint(end,kinds,false,shape=="lost"){Window=page};
+        if (shape=="changed-native-basis")
+        {
+            var cells = retained.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
+            cells[Peer]=V(999d);
+            retained=retained with {Graph=new(retained.Graph.OwnerId,cells)};
+        }
+        Assert.Equal(expected,command.CanAdvanceMaterialMarkupPublication(command.FixtureNonce,retained,displayed,
+            checkpoint,kinds,receipt,shape=="foreign-session"?Guid.NewGuid():receipt.ClientSessionId));
+    }
+
+    [Fact]
+    public void PostMarkupOperandsIncludeNativeQuantityBothPricesAndExactFormulaMap()
+    {
+        var (command,rows)=Markup(includeAct:false);
+        var graph=command.ExpectedGraph;
+        var current = rows.Select(row =>
+        {
+            SqlWriteValue Field(string name)=>graph.Cells[P(row.PositionId,name)];
+            return row with {Quantity=Field("qty"),
+                Sale=new(row.Sale.Identity,Field("price"),Field("formulas"),row.Sale.Field),
+                Plan=new(row.Plan.Identity,Field("purchase_price"),Field("formulas"),row.Plan.Field)};
+        }).ToArray();
+        Assert.True(SqlFinancialGraphCommand.MatchesMaterialMarkupTerminalOperands(graph,current));
+        var old = current[0];
+        current[0]=old with {Quantity=null};
+        Assert.False(SqlFinancialGraphCommand.MatchesMaterialMarkupTerminalOperands(graph,current));
+        current[0]=old with {Quantity=V(Math.BitIncrement((double)old.Quantity!.Value!))};
+        Assert.False(SqlFinancialGraphCommand.MatchesMaterialMarkupTerminalOperands(graph,current));
+        current[0]=old with {Sale=rows[0].Sale};
+        Assert.False(SqlFinancialGraphCommand.MatchesMaterialMarkupTerminalOperands(graph,current));
+        current[0]=old with {Plan=new(old.Plan.Identity,V(999d),old.Plan.Formulas,old.Plan.Field)};
+        Assert.False(SqlFinancialGraphCommand.MatchesMaterialMarkupTerminalOperands(graph,current));
+    }
+
     [Fact]
     public void OwnUndoAndRedoCarryTheExactIndependentQuantityAndHistoricalActPrice()
     {
@@ -144,6 +236,14 @@ public sealed class SqlMaterialMarkupHistoryBoundaryTests
         Assert.Contains("checkpoint.HistoryLost", prepare);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed), materialsObserved", prepare);
         Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(floor)", prepare);
+        Assert.Contains("basis.Original, displayed, checkpoint, displayedKinds, token",prepare);
+        var history = File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlFinancialGraphCommand.MaterialMarkupHistory.cs"));
+        Assert.Contains("TryReuseMaterialMarkupHistoryGraph(conn, tx, nonce, retained, displayed, checkpoint, displayedKinds, token)",history);
+        Assert.Contains("?? SqlFinancialGraphOriginal.Capture(conn, tx, original.Identity.ContractId, nonce, token: token)",history);
+        Assert.Contains("UnchangedCompanySummaryTermsSql",history);
+        Assert.Contains("MatchesUnchangedCompanySummaryNative(reader, retained, token)",history);
+        Assert.Contains("return new(current, ReadMaterialHistoryOperands(conn, tx, key)",history);
+        Assert.Contains("peer is long id ? ReadMaterialHistoryPeer(conn, tx, id) : null",history);
         Assert.Contains("SqlLinkedFinancialGraph.Same(basis.Original.Graph, fresh.Original.Graph)", prepare);
         Assert.Contains("if (!ScopedHistoryReady(undo) || !Current())", prepare);
         Assert.Contains("handoffOwner(Current)", prepare);
@@ -153,6 +253,14 @@ public sealed class SqlMaterialMarkupHistoryBoundaryTests
         var publish = app[app.IndexOf("private static ScopedFinancialBasis? ReadScopedFinancialBasisForMarkupPublication(", StringComparison.Ordinal)..];
         Assert.Contains("ReadScopedFinancialBasis(connection, transaction", publish);
         Assert.Contains("MatchesMaterialMarkupHistoryReadback(connection, transaction, basis.Original, confirmed.Receipt)", publish);
+        var fast = publish.IndexOf("tryOwnMarkup() is { } ownMarkup",StringComparison.Ordinal);
+        Assert.True(fast>=0 && fast < publish.IndexOf("var basis = ReadScopedFinancialBasis(",StringComparison.Ordinal));
+        var parent = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("probeCursor: checkCells || checkMarkup ? requiredDisplayed",parent);
+        Assert.Contains("ownMarkup.TryReadOwnMaterialMarkupPublicationGraph",parent);
+        Assert.Contains("ReadMaterialHistoryOperands(conn,tx,materialMarkup!,includeQuantity:true,token:token)",history);
+        Assert.Contains("MatchesMaterialMarkupTerminalOperands(expected,rows)",history);
+
     }
 
     private static SqlFinancialGraphCommand.MaterialHistoryBasis Basis(SqlMaterialMarkupOriginal[] rows,
@@ -178,7 +286,7 @@ public sealed class SqlMaterialMarkupHistoryBoundaryTests
             null, null, "", "", "", false))).Rev;
 
     private static (SqlFinancialGraphCommand, SqlMaterialMarkupOriginal[]) Markup(string peerName = "Решётка",
-        string aFormula = " { \"price\" : \"=10+5\" } ", bool bindPeerToAct = false)
+        string aFormula = " { \"price\" : \"=10+5\" } ", bool bindPeerToAct = false, bool includeAct=true)
     {
         var epoch = Guid.NewGuid();
         var nonce = Guid.NewGuid().ToString("N");
@@ -217,11 +325,15 @@ public sealed class SqlMaterialMarkupHistoryBoundaryTests
         }
         Set(SqlWriteEntity.System,14,"contract_id",12L);
         Set(SqlWriteEntity.Contract,12,"object_id",13L);
-        Set(SqlWriteEntity.Act,100,"signed",false);
-        Set(SqlWriteEntity.Act,100,"contract_id",12L);
-        Set(SqlWriteEntity.ActLine,101,"act_id",100L);
-        Set(SqlWriteEntity.ActLine,101,"position_id",bindPeerToAct ? 17L : 15L);
-        Set(SqlWriteEntity.ActLine,101,"price",42.25d);
+        if (includeAct)
+        {
+            Set(SqlWriteEntity.Act,100,"signed",false);
+            Set(SqlWriteEntity.Act,100,"contract_id",12L);
+            Set(SqlWriteEntity.ActLine,101,"act_id",100L);
+            Set(SqlWriteEntity.ActLine,101,"position_id",bindPeerToAct ? 17L : 15L);
+            Set(SqlWriteEntity.ActLine,101,"price",42.25d);
+        }
+        else Set(SqlWriteEntity.Object,13,"archived",false);
         var identity = new SqlSectionIdentity(12,13,epoch,"КП","kp",null,null,null,"",null,null,null,false,true,null);
         var forward = SqlFinancialGraphCommand.CreateMaterialMarkup(new(nonce, identity, new(12,cells)), key);
         return (forward, rows);

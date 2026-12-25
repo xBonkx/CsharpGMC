@@ -149,6 +149,42 @@ public partial class EstimateView
                     (formulas??=new(ReferenceEqualityComparer.Instance)).Add(picked[i],native);
                 }
         }
+        else if(_scopedReadNonce is { } nonce && _scopedStructureIdentity is { } sourceOwner &&
+            _estimate is { } partialDocument && picked.Count==selected.Length && selected.Any(r=>r.IsSub) &&
+            selected.All(r=>!r.IsSystem && !r.IsVirtual && !r.IsAreaSummary && !r.IsGroup && !r.IsTypeHeader && !r.Source.OutOfKp) &&
+            CommandSelectionCurrent(selected))
+        {
+            // The old clipboard flattens individually selected components.
+            // An unselected source parent is not an implicit new parent: retain
+            // its exact native proof, then use the existing independent-row paste.
+            var members=selected.ToHashSet(ReferenceEqualityComparer.Instance);
+            var ordered=_rows.Where(members.Contains).ToArray();
+            if(ordered.Length==picked.Count)
+            {
+                var roots=ordered.Select((r,i)=>(r,i)).Where(x=>!x.r.IsSub).ToArray();
+                var rootIds=roots.Select(x=>x.r.Id).ToHashSet();
+                var displayed=_rows.Where(r=>!r.IsSystem && r.Source.ParentPositionId is int parent && rootIds.Contains(parent))
+                    .ToLookup(r=>r.Source.ParentPositionId!.Value,r=>r.Id);
+                var shape=roots.Length==0?EstimateClipboardProjection.FamilyShape.None:
+                    EstimateClipboardProjection.ClassifyFamilies(roots.Select(x=>new EstimateClipboardProjection.FamilySource(
+                        x.r.Id,x.r.Source.SystemId,picked[x.i].Children?.Count??0,displayed[x.r.Id].ToArray())).ToArray(),
+                        partialDocument.Positions,partialDocument.NativePositionOrders);
+                if(CaptureFormulaSource(partialDocument,shape,bindPlainFamily:true) is { } capture &&
+                    roots.All(x=>SqlRootPositionInsertCommand.HasMaterialClipboardRootShape(picked[x.i])) &&
+                    SqlRootPositionInsertCommand.FirstFormulaOriginal.CapturePartial(nonce,sourceOwner,partialDocument,
+                        ordered.Select((r,i)=>(r,i)).Where(x=>x.r.IsSub).Select(x=>(x.r.Source,picked[x.i])).ToArray()) is { } partial)
+                {
+                    var all=new Dictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>(partial,ReferenceEqualityComparer.Instance);
+                    foreach(var (root,i) in roots)
+                        if(capture(root,picked[i]) is { } original) all.Add(picked[i],original);
+                    if(all.Count==picked.Count)
+                    {
+                        formulas=all; familyShape=EstimateClipboardProjection.FamilyShape.Complete;
+                        needsNativeProof=true;
+                    }
+                }
+            }
+        }
         // Prepare the Windows payload without disturbing the current token/rows.
         string exported;
         try
@@ -186,7 +222,7 @@ public partial class EstimateView
             ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None && !needsNativeProof ? null :
                 new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape!=EstimateClipboardProjection.FamilyShape.Unproven,
                     needsNativeProof,formulas?.Count==picked.Count &&
-                    picked.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape));
+                    (picked.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape) || !ordinaryRoots && needsNativeProof));
             ClipboardIsOurs = true;
         }
         catch

@@ -264,7 +264,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     // own catalog assignments and reverse links together instead of reloading each row.
     internal static IReadOnlySet<Guid> VerifyRootTextBatch(SqlConnection conn, SqlTransaction tx,
         SqlEstimateIdentityOriginal observed, (SqlEstimateIdentityCommand Command, SqlWriteReceipt Receipt)[] writes,
-        CancellationToken token,SqlFinancialGraphOriginal? currentCompany = null,MixedTextNumberReadback? laterNumber=null)
+        CancellationToken token,SqlFinancialGraphOriginal? currentCompany = null,MixedTextNumberReadback? laterNumber=null,
+        SqlFinancialGraphCommand.FinancialIdentityPairReadback? companyPair=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var verified = new HashSet<Guid>();
@@ -293,6 +294,10 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(laterNumber is {} later && ReferenceEquals(later.Text.Adapter,command))
             {
                 if(!ReferenceEquals(later.TextResult.Receipt,receipt) || (ownMap=later.TerminalMap(observed)) is null)continue;
+            }
+            if(companyPair is {} pair && ReferenceEquals(pair.Text,command))
+            {
+                if(!ReferenceEquals(pair.TextReceipt,receipt) || (ownMap=pair.TerminalMap(observed)) is null)continue;
             }
             if(proofs[i] is { } proof && command.MatchesRootTextReceiptCore(receipt,observed,proof.Payload,proof.HasReferences,currentCompany,standaloneProof,ownMap))
                 verified.Add(command.Intent.OperationId);

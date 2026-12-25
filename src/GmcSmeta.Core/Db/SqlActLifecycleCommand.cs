@@ -292,6 +292,57 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         SqlServerKsContractScope.GroupStorage before,IReadOnlySet<long> optional,long id,bool mark) =>
         mark ? before with { OptionalDeductions=JsonSerializer.Serialize(optional.Append(id).Distinct().OrderBy(x=>x).ToArray()) } : before;
 
+    private static bool MatchesDeletionOverview(SqlServerKsContractScope.Scope before,SqlServerKsContractScope.Scope after,
+        SqlServerKsExplicitGroups.DraftDeletionPlan? plan,long actId,long agreement)
+    {
+        if(before.Storage is null || after.Storage is null) return false;
+        var expectedStorage=plan is null ? before.Storage : before.Storage with {
+            Ledger=plan.LedgerJson,Order=plan.OrderAfter(actId).Json,
+            OptionalDeductions=before.OptionalDeductionsActIds.Contains(actId)
+                ? OptionalAfterDeletion(before,actId) : before.Storage.OptionalDeductions };
+        static SqlServerActs.ActInfo NativeAct(SqlServerActs.ActInfo a)=>a with {
+            ExplicitKs3Group=null,ExplicitKs3Date=null,PreviewKs3Group=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
+        return after.LegalAgreementId==agreement && after.AgreementNumber==before.AgreementNumber &&
+            after.Storage==expectedStorage && after.Documents.SequenceEqual(before.Documents) &&
+            after.Acts.Select(NativeAct).OrderBy(a=>a.Id).SequenceEqual(
+                before.Acts.Where(a=>a.Id!=actId).Select(NativeAct).OrderBy(a=>a.Id)) &&
+            after.OptionalDeductionsActIds.SetEquals(before.OptionalDeductionsActIds.Where(id=>id!=actId)) &&
+            after.Opening==before.Opening && after.InitialCosts==before.InitialCosts;
+    }
+
+    // Only the exact saved KS-3 keys can be reused here. A missing act in
+    // this legal scope doesn't prove global physical absence, and a created
+    // act ID still needs its own journal marker. Leave those SQL checks intact.
+    internal bool ProvesLinkedStorageReadback(long contract,long act,long createdActId,SqlWriteReceipt receipt,
+        SqlActSignatureCommand.Original? authority,IReadOnlyCollection<SqlWriteAppliedChange> changes)
+    {
+        if(changes.Count==0 || creation is not null || createdActId!=0 || contract!=ReceiptContractId ||
+            deletion!.Header.ActId!=act || deletion.SignatureLegalScope is not { } before ||
+            authority is not {SignatureLegalScope:{Storage:not null} current} ||
+            current.SelectedDocumentId!=contract || receipt.OperationId!=Intent.OperationId ||
+            receipt.ClientSessionId!=Intent.ClientSessionId || receipt.RequestFingerprint!=Intent.RequestFingerprint ||
+            receipt.Changes.Count!=Intent.Changes.Count) return false;
+        var agreement=deletion.Header.Identity.AgreementId;
+        if(current.LegalAgreementId!=agreement || authority.Header.Identity.AgreementId!=agreement ||
+            authority.Header.Identity.ContractId!=contract || authority.Header.Identity.Epoch!=Intent.ProtocolEpoch ||
+            !MatchesDeletionOverview(before,current,groupedDeletion,act,agreement)) return false;
+        if(groupedDeletion is { } plan)
+            try { SqlServerKsExplicitGroups.VerifyDraftDeletion(plan,act,current); }
+            catch(Exception ex) when(ex is InvalidOperationException or InvalidDataException) { return false; }
+        foreach(var change in changes)
+        {
+            if(change.Target.Entity!=SqlWriteEntity.Agreement || change.Target.Id!=agreement) return false;
+            var raw=change.Target.Field switch {
+                "ks3_explicit"=>current.Storage.Ledger,
+                "ks3_optional_deductions"=>current.Storage.OptionalDeductions,
+                "ks3_act_order"=>current.Storage.Order,
+                _=>null };
+            if(change.Target.Field is not ("ks3_explicit" or "ks3_optional_deductions" or "ks3_act_order") ||
+                !change.After.MatchesNative(raw)) return false;
+        }
+        return true;
+    }
+
     // Keep physical NULL/absence and original key spelling. Reconstructing the
     // other markers from parsed GroupStorage would silently drop a NULL row.
     internal static IReadOnlyDictionary<string,string?> ProjectOptionalStorage(
@@ -931,18 +982,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             RequireDeletionStorage(conn,tx,deletion,holdLock:false);
             var after=SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
             if(plan is not null) SqlServerKsExplicitGroups.VerifyDraftDeletion(plan,h.ActId,after);
-            var expectedStorage=plan is null ? before.Storage : before.Storage! with {
-                Ledger=plan.LedgerJson,Order=plan.OrderAfter(h.ActId).Json,
-                OptionalDeductions=before.OptionalDeductionsActIds.Contains(h.ActId)
-                    ? OptionalAfterDeletion(before,h.ActId) : before.Storage.OptionalDeductions };
-            static SqlServerActs.ActInfo NativeAct(SqlServerActs.ActInfo a)=>a with {
-                ExplicitKs3Group=null,ExplicitKs3Date=null,PreviewKs3Group=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
-            if(after.LegalAgreementId!=h.Identity.AgreementId || after.AgreementNumber!=before.AgreementNumber ||
-                after.Storage!=expectedStorage || !after.Documents.SequenceEqual(before.Documents) ||
-                !after.Acts.Select(NativeAct).OrderBy(a=>a.Id).SequenceEqual(
-                    before.Acts.Where(a=>a.Id!=h.ActId).Select(NativeAct).OrderBy(a=>a.Id)) ||
-                !after.OptionalDeductionsActIds.SetEquals(before.OptionalDeductionsActIds.Where(id=>id!=h.ActId)) ||
-                after.Opening!=before.Opening || after.InitialCosts!=before.InitialCosts)
+            if(!MatchesDeletionOverview(before,after,plan,h.ActId,h.Identity.AgreementId))
                 throw new SqlWriteDependencyException("Удаление КС-2 изменило соседние акты или юридические связи.");
             var applied=new List<SqlWriteAppliedChange>();
             foreach(var item in intent.Changes)

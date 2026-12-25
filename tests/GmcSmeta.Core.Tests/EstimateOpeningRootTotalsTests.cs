@@ -18,14 +18,22 @@ public sealed class EstimateOpeningRootTotalsTests
     }
 
     [Theory]
-    [InlineData("sum")]
-    [InlineData("systems")]
-    [InlineData("percent")]
-    [InlineData("pos")]
-    public void OriginalRootGroupsDoNotRescanChildrenAndPreserveAllCanonicalTotals(string mode)
+    [InlineData("sum", false)]
+    [InlineData("systems", false)]
+    [InlineData("percent", false)]
+    [InlineData("pos", false)]
+    [InlineData("sum", true)]
+    [InlineData("systems", true)]
+    [InlineData("percent", true)]
+    [InlineData("pos", true)]
+    public void OriginalRootGroupsDoNotRescanChildrenAndPreserveAllCanonicalTotals(string mode, bool roundRows)
     {
-        var rules = new TagRules();
-        var terms = new TotalsContract(8, "kp", "", 20m, mode, 11m, 4.5m, 3.125m, -1.11m, 7m);
+        using var ruleTable = new System.Data.DataTable();
+        ruleTable.Columns.Add("key", typeof(string)); ruleTable.Columns.Add("rules", typeof(string));
+        ruleTable.Rows.Add("qa", roundRows ? "{\"round_rows\":true}" : "{\"round_rows\":false}");
+        using var reader = ruleTable.CreateDataReader();
+        var rules = TagRules.Read(reader);
+        var terms = new TotalsContract(8, "kp", "qa", 20m, mode, 11m, 4.5m, 3.125m, -1.11m, 7m);
         TotalsSystem[] systems = [new(4, 8), new(1, -3), new(9, 0), new(3, 5), new(2, 0)];
         TotalsPosition[] roots = [new(1, 1, 0.015m, 2.5m, false, false),
             new(4, 2, 3.123m, 5.005m, false, false), new(3, -1, 8, 41, true, false),
@@ -40,9 +48,10 @@ public sealed class EstimateOpeningRootTotalsTests
             Included, p => p, full.Length, systemMaterials: canonicalSums);
         var source = new CountOnly(full.Length);
         var visited = 0;
+        var prepared = new Dictionary<TotalsPosition, decimal>();
         var actual = Totals.CalculateOneFromRows(rules, terms, systems, source, p => p.SystemId,
             p => { visited++; return Included(p); }, p => p, source.Count, systemMaterials: newSums,
-            ownedCandidates: id => groups.GetValueOrDefault(id));
+            ownedCandidates: id => groups.GetValueOrDefault(id), materialReady: (row, amount) => prepared.Add(row, amount));
         Assert.Equal(expected, actual);
         Assert.Equal(full.Length, actual.Positions);
         Assert.Equal(canonicalSums.ToArray(), newSums.ToArray());
@@ -50,6 +59,14 @@ public sealed class EstimateOpeningRootTotalsTests
         Assert.False(newSums.ContainsKey(2)); // genuinely empty
         Assert.Equal(0m, newSums[9]);         // an included zero retains its entry
         Assert.Equal(roots.Length, visited);
+        Assert.Equal(roots.Count(Included), prepared.Count);
+        foreach (var row in roots.Where(Included))
+        {
+            var raw = row.Qty * row.Price;
+            Assert.Equal(roundRows ? GmcSmeta.Core.Money.Round2(raw) : raw, prepared[row]);
+            Assert.Equal(GmcSmeta.Core.Money.Amount(row.Qty, row.Price),
+                roundRows ? prepared[row] : GmcSmeta.Core.Money.Round2(prepared[row]));
+        }
     }
 
     [Fact]
@@ -76,5 +93,6 @@ public sealed class EstimateOpeningRootTotalsTests
         Assert.Equal(0m, opened.Totals.Materials);
         Assert.Equal(0.4m, opened.Rows[0].Amount);
         Assert.Equal(3, opened.Totals.Positions);
+        Assert.All(opened.PositionsInOrder, row => Assert.Equal(GmcSmeta.Core.Money.Amount(row.Qty, row.Price), row.Amount));
     }
 }

@@ -64,7 +64,7 @@
 
 **25.12.2026 12:47 — [A1434](S1_ACCEPT_A1000.md#s01-accept-a1434):** company independent captured numeric→note/cost_note even before preceding Prepared; sealed native reservation scope uses same AddressedFinancialRoot.Scope and typed note scope, actual prepared scope equals reservation, conflicts refused; FIFO actual ACK/reject/unknown unchanged. Complex, same-row and cross-tab remain.
 
-**25.12.2026 13:04 — [A1441](S1_ACCEPT_A1000.md#s01-accept-a1441):** company distinct root name/unit ↔ numeric via existing typed identity+FinancialRootSeries, actual native scope with only serialized membership exception, persistent catalog/incoming proof, retained procurement and exact terminal full financial graph + own text overlay. Full readback preserved; same-row overlap, note+label, linked/cross-tab and sparse label remain.
+**25.12.2026 13:04 — [A1441](S1_ACCEPT_A1000.md#s01-accept-a1441):** company distinct root name/unit ↔ numeric via existing typed identity+FinancialRootSeries, actual native scope with only serialized membership exception, persistent catalog/incoming proof, retained procurement and exact terminal full financial graph + own text overlay. Full readback preserved; same-row label↔qty/price/purchase pair after first confirmed receipt now ready [A1447](S1_ACCEPT_A1000.md#s01-accept-a1447); note+label, third/dependent/linked/cross-tab and sparse label remain.
 
 - [ ] 01.3 **Единый мгновенный FIFO/UI.** Подключить доказанный writer к существующим `ContractCellSaveQueue`, `OrderedWriteGate`, `ScopedCellBurst`, `AcceptedMoney`/`PendingCellDisplay`, exact owner/checkpoint. На Enter показывать новое число и зависимые видимые суммы до SQL; независимую следующую физическую ячейку и вкладку открывать немедленно без ожидания предыдущей записи. Не добавлять отдельные очереди и не принимать непроверенный overlap/устаревший owner. Критерий: удерживаемый предыдущий writer/readback не блокирует независимый допустимый ввод, квитанции и собственный Undo отдельны, при отказе восстанавливается достоверный снимок, unknown COMMIT не повторяется.
 - [ ] 01.4 **Адресная сверка и общая проекция.** После подтверждения сверять только затронутые native строки/связи/агрегаты на том же owner/checkpoint, переиспользовать готовый авторитетный снимок и общую формулу денег; не пересчитывать и не перечитывать целый граф, когда доказательство достаточно. Пути: `EstimateView.ScopedCells`, `EstimateView.ScopedDiscount`, `EstimateView.AcceptedMoney`, `SqlPositionFeedProjection`, `ReadScopedCellsForIds`, `SqlLinkedFinancialGraph.Read`. Сравнить точные суммы и round_rows/предметные округления; при несовпадении безопасный полный fallback. Критерий: адресные Read/ACK/Undo без повторного полного SQL и лишней UI-публикации для доказанной правки.
@@ -91,7 +91,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-02)
 
-- [ ] 03.6 Сверять закупочную цену и целевую формулу при несохранённом плане
+03.6 передан [A1448](S1_ACCEPT_A1000.md#s01-accept-a1448): сохранённый донор, exact native qty и отсутствие плана, atomic price+formula и собственный Undo.
 - [ ] 03.7 Смена поставщика и неканонические закупки с фактом/счётом/движениями; плановая цена при существующем точном факте и неизменном поставщике готова [№A1304](S1_ACCEPT_A1000.md#s01-accept-a1304)
 
 **Условия и подтверждения**
@@ -230,8 +230,8 @@
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-11)
 
 - [ ] 12.3.3 Первый экран прочих вспомогательных окон и оставшихся режимов КС без подмены таблицы, при подключении их нового staged пути сохранить selection/scroll через общий механизм
-- [ ] 12.7.1 Сократить повторную подготовку сумм при открытии КП
-- [ ] 12.7.2 Повторно использовать подходящие суммы Материалов и Сводной
+12.7.1 передан [A1449](S1_ACCEPT_A1000.md#s01-accept-a1449): native contribution calculated once per root, display rounding/order unchanged.
+12.7.2 передан [A1449](S1_ACCEPT_A1000.md#s01-accept-a1449): reuse exact same source grouped sums and same-checkpoint native total snapshot, compute missing sections only.
 - [ ] 12.7.3 Сократить повторную подготовку финансовой модели КС
 
 **Условия и подтверждения**
@@ -254,7 +254,7 @@
 - [ ] 13.4.3 Остальные изменения СМР, multi-article FIFO и non-warm fallback; одиночные ПНР/транспорт/расходы pos/systems готовы
 - [ ] 13.5.1 Подтвердить смешанные пакеты за границами уже проверенных сочетаний
 - [ ] 13.5.2 Проверить загрузку родительского КП при остальных режимах и повторах
-- [ ] 13.6.3 Сверить связанные акты с учётом подписей и КС-3
+- [ ] 13.6.3 Сверить связанные акты с учётом подписей и КС-3: linked special correction lacks prior peer financial evidence; no fresh legal authority uses old physical/metadata read. Exact current signed/reopen, linked legal properties and grouped deletion metadata with witness ready [A1450](S1_ACCEPT_A1000.md#s01-accept-a1450).
 - [ ] 13.7.1 При чужой записи перейти к полной сверке без потери своего ввода
 - [ ] 13.7.2 При неопределённом результате сохранения не подменять расчёт и отмену
 - [ ] 13.7.3 Запросить свежие данные при истёкшей истории
@@ -273,7 +273,7 @@
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-13)
 
 - [ ] 14.4.2 Вложенные/неподтверждённые семейства, неподдерживаемые ссылки формул; точная обычная внутренняя вставка с отсутствующими ключами, включая КП без формул, готова [№A1292](S1_ACCEPT_A1000.md#s01-accept-a1292)
-- [ ] 14.5.1 Вставить неполную группу с проверкой родителя
+14.5.1 передан [A1451](S1_ACCEPT_A1000.md#s01-accept-a1451): explicit partial clipboard child, native parent/family proof, legacy standalone, own inverse.
 - [ ] 14.5.2 Восстановить связи нескольких уровней вложенности
 - [ ] 14.8.1 Перенос скрытых/свёрнутых/вложенных групп внутри этапа или между его разделами; плоские mixed и полностью раскрытые direct families в одном разделе Материалов готовы [№A1339](S1_ACCEPT_A1000.md#s01-accept-a1339)
 - [ ] 14.8.2 Перенести позиции между этапами с проверкой обеих сторон
@@ -362,7 +362,7 @@
 - [ ] 16.4.3.2 Сверять смешанные пакеты по подтверждённым изменениям; ordinary company qty 1–128 с общим native row и пакетной квитанцией (384→2 commands receipt review) готова [№A1319](S1_ACCEPT_A1000.md#s01-accept-a1319)
 - [ ] 16.4.4.1 Сверить изменения в системном КП
 - [ ] 16.4.4.2 Сверить изменения в связанном КП
-- [ ] 16.4.5.1 Сократить повторную загрузку расчётной базы наценки
+16.4.5.1 передан [A1452](S1_ACCEPT_A1000.md#s01-accept-a1452): exact same-owner, same-terms, own-only ordinary markup reuses graph for ACK and history preparation; linked/acts/changed journal safe full fallback.
 
 **Условия и подтверждения**
 

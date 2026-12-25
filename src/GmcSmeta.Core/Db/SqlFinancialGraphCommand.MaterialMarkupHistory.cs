@@ -16,14 +16,127 @@ internal sealed partial class SqlFinancialGraphCommand
 
     // Call while capturing the same displayed Snapshot/FIFO owner. Do not
     // adopt a newer unshown basis between confirmation and queue admission.
-    internal MaterialHistoryBasis ReadMaterialMarkupHistoryBasis(SqlConnection conn, SqlTransaction tx, string nonce)
+    internal MaterialHistoryBasis ReadMaterialMarkupHistoryBasis(SqlConnection conn, SqlTransaction tx, string nonce,
+        SqlFinancialGraphOriginal retained, SqlWriteFeedCursor displayed, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        IReadOnlySet<string>? displayedKinds, CancellationToken token)
     {
         RequireMaterialSnapshot(conn, tx);
-        var current = SqlFinancialGraphOriginal.Capture(conn, tx, original.Identity.ContractId, nonce);
+        var current = TryReuseMaterialMarkupHistoryGraph(conn, tx, nonce, retained, displayed, checkpoint, displayedKinds, token)
+            ?? SqlFinancialGraphOriginal.Capture(conn, tx, original.Identity.ContractId, nonce, token: token);
         var key = RequireMaterialHistoryOwner(current);
         var peer = IdentifyMaterialHistoryPeer(current.Graph, key);
         return new(current, ReadMaterialHistoryOperands(conn, tx, key),
             peer is long id ? ReadMaterialHistoryPeer(conn, tx, id) : null);
+    }
+
+    // Only the exact retained immutable publication can spare the graph
+    // scan. An advanced observed floor is not the displayed graph's floor.
+    internal bool CanReuseMaterialMarkupHistoryGraph(string nonce, SqlFinancialGraphOriginal retained,
+        SqlWriteFeedCursor displayed, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        IReadOnlySet<string>? displayedKinds) =>
+        materialMarkup is not null && !checkpoint.HistoryLost &&
+        checkpoint.Cursor.IsCompletedContinuationOf(displayed) && checkpoint.Cursor.Version==displayed.Version &&
+        displayedKinds is not null && displayedKinds.SetEquals(checkpoint.EnabledKinds) &&
+        displayedKinds.Contains(Kind) && nonce==FixtureNonce && retained.FixtureNonce==nonce &&
+        SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) &&
+        retained.Identity==original.Identity && retained.Identity.ProtocolEpoch==displayed.ProtocolEpoch &&
+        retained.Identity is { Kind:"kp", Locked:false, StageOf:null, Schema32Fixture:true,
+            AgreementId:null, BaseContractId:null, CompanyId:null } &&
+        retained.SummaryLink is null && retained.Graph.OwnerId==retained.Identity.ContractId && !retained.Graph.HasOtherContract;
+
+    private SqlFinancialGraphOriginal? TryReuseMaterialMarkupHistoryGraph(SqlConnection conn, SqlTransaction tx, string nonce,
+        SqlFinancialGraphOriginal retained, SqlWriteFeedCursor displayed, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        IReadOnlySet<string>? displayedKinds, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!CanReuseMaterialMarkupHistoryGraph(nonce, retained, displayed, checkpoint, displayedKinds)) return null;
+        try
+        {
+            // Same ordinary financial identity and native terms packet as
+            // the unchanged Summary route: the decoder is independent of company.
+            using var cmd = new SqlCommand(SqlFinancialGraphOriginal.UnchangedCompanySummaryTermsSql, conn, tx);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = retained.Identity.ContractId;
+            using var cancel = SqlReadCancellation.Register(cmd, token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            if (!SqlFinancialGraphOriginal.MatchesUnchangedCompanySummaryNative(reader, retained, token)) return null;
+            // Keep the original graph provenance. As before, this is a
+            // regular markup history original, not an EstimateCells lease.
+            return new(nonce, retained.Identity, retained.Graph);
+        }
+        catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException or FormatException or OverflowException)
+        { return null; } // the same full reader still decides admission
+    }
+
+    // The full writer already compared the graph AFTER its provisional journal.
+    // Reuse that exact postimage only for a complete own-only event window of
+    // this ordinary standalone markup, never after a peer or a silent fence.
+    internal bool CanAdvanceMaterialMarkupPublication(string nonce, SqlFinancialGraphOriginal retained,
+        SqlWriteFeedCursor floor, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        IReadOnlySet<string>? previousKinds, SqlWriteReceipt own, Guid session)
+    {
+        if (materialMarkup is not { MaterialMarkupRootMembership:not null } ||
+            checkpoint.HistoryLost || previousKinds is null || !previousKinds.SetEquals(checkpoint.EnabledKinds) ||
+            !previousKinds.Contains(Kind) || nonce!=FixtureNonce || retained.FixtureNonce!=nonce ||
+            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !retained.EstimateCells ||
+            retained.SummaryLink is not null || retained.Identity!=original.Identity ||
+            retained.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
+                AgreementId:null,BaseContractId:null,CompanyId:null} ||
+            retained.Identity.ProtocolEpoch!=floor.ProtocolEpoch || retained.Graph.OwnerId!=retained.Identity.ContractId ||
+            !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(retained.Graph,retained.Identity) ||
+            !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(expected,retained.Identity) ||
+            retained.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
+                (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null) ||
+            !SqlLinkedFinancialGraph.Same(retained.Graph,original.Graph) ||
+            session==Guid.Empty || Intent.ClientSessionId!=session || own.ClientSessionId!=session ||
+            own.OperationId!=Intent.OperationId || own.RequestFingerprint!=Intent.RequestFingerprint || own.GeneratedIdentity is not null ||
+            !own.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
+            checkpoint.Window is not { } page || !ReferenceEquals(checkpoint.Cursor,page.Cursor) ||
+            page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(floor) ||
+            page.Notifications is not [var notification] || !page.ContainsNotificationAfter(floor,notification) ||
+            notification.OperationId!=own.OperationId || notification.ClientSessionId!=session ||
+            notification.RequestFingerprint!=own.RequestFingerprint) return false;
+        // A markup may change several rows and their exact stored formula
+        // maps. Do not extend the scalar FIFO's paired-map whitelist.
+        var changed = own.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray();
+        return changed.Length!=0 && changed.All(t=>t.Entity==SqlWriteEntity.Position &&
+            t.Field is "price" or "purchase_price" or "formulas") && changed.SequenceEqual(notification.Targets);
+    }
+
+    internal SqlFinancialGraphOriginal? TryReadOwnMaterialMarkupPublicationGraph(SqlConnection conn, SqlTransaction tx,
+        string nonce, SqlFinancialGraphOriginal retained, SqlWriteFeedCursor floor, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        IReadOnlySet<string>? previousKinds, SqlWriteReceipt own, Guid session, CancellationToken token)
+    {
+        RequireMaterialSnapshot(conn,tx);
+        if (!CanAdvanceMaterialMarkupPublication(nonce,retained,floor,checkpoint,previousKinds,own,session)) return null;
+        try
+        {
+            // Preserve the estimate-cell role's own native identity predicate.
+            if (SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,retained.Identity.ContractId,token)!=retained.Identity ||
+                !SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,expected,token)) return null;
+            var rows = ReadMaterialHistoryOperands(conn,tx,materialMarkup!,includeQuantity:true,token:token);
+            if (!MatchesMaterialMarkupTerminalOperands(expected,rows) ||
+                materialHistoryPeer is { } peer && ReadMaterialHistoryPeer(conn,tx,peer.Target.Id)!=peer) return null;
+            // Do not recertify the detached expected graph as a native
+            // transaction-bound image or invent new root admission.
+            return new(nonce,retained.Identity,expected) {EstimateCells=true};
+        }
+        catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException or FormatException or OverflowException)
+        { return null; }
+    }
+
+    internal static bool MatchesMaterialMarkupTerminalOperands(SqlLinkedFinancialGraph.Snapshot graph,
+        IReadOnlyList<SqlMaterialMarkupOriginal> rows)
+    {
+        if (rows.Count==0) return false;
+        foreach (var row in rows)
+        {
+            bool Native(string field,SqlWriteValue? value) => value is not null &&
+                graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.PositionId,field),out var actual) && actual.Equals(value);
+            if (!Native("qty",row.Quantity) || !Native("price",row.Sale.Price) ||
+                !Native("purchase_price",row.Plan.Price) || !Native("formulas",row.Sale.Formulas) ||
+                !row.Sale.Formulas.Equals(row.Plan.Formulas)) return false;
+        }
+        return true;
     }
 
     internal SqlFinancialGraphCommand CreateMaterialMarkupHistoryInverse(Guid session,
@@ -149,12 +262,13 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static IReadOnlyList<SqlMaterialMarkupOriginal> ReadMaterialHistoryOperands(SqlConnection conn,
-        SqlTransaction tx, SqlPurchasePriceKeyCommand key)
+        SqlTransaction tx, SqlPurchasePriceKeyCommand key, bool includeQuantity=false, CancellationToken token=default)
     {
         key.RequireMaterialMarkupMembership(conn, tx);
         var rows = key.MaterialMarkupOriginals!;
         var result = SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, rows[0].Sale.ContractId,
-            rows.Select(row => row.PositionId).ToArray(), snapshotRead: tx.IsolationLevel == IsolationLevel.Snapshot);
+            rows.Select(row => row.PositionId).ToArray(), snapshotRead: tx.IsolationLevel == IsolationLevel.Snapshot,
+            token: token, includeQuantity: includeQuantity);
         key.RequireMaterialMarkupDependencies(result);
         return result;
     }

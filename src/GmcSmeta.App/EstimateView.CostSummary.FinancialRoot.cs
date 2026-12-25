@@ -320,8 +320,12 @@ public partial class EstimateView
         if(label)
         {
             if(edit.CostTabIdentity is not {} identity || !ReferenceEquals(identity,SummaryCostTabIdentity(row,field)))return false;
+            // The exact same-kind/area label has no financial effect in
+            // this unfiltered, system-ordered root view. Leave the existing
+            // native money draft alone (including a confirmed same-row number)
+            // and paint only the isolated label until canonical full readback.
             return TryQueueFinancialRootIdentityText(row,id,"Сводная: "+row.Name,field,input,basis,identity,Owns,
-                prepared=>Owns()?WithSummaryText(BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""),prepared):null);
+                prepared=>Owns()?BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""):null);
         }
         // Preserve the established idle-only formula/graph fallback.
         if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out var reservation) || reservation is null)

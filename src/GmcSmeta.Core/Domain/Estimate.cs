@@ -204,6 +204,9 @@ public static partial class EstimateReader
         public string Unit = "";
         public decimal Qty;
         public decimal Price;
+        // Exact contribution from the canonical fold of this private SQL row.
+        // Never copied into a writable original or another document snapshot.
+        public decimal? PreparedMaterial;
         public decimal? PurchasePrice;
         public bool OutOfKp;
         public bool OutOfKpWasNull;
@@ -448,7 +451,7 @@ public static partial class EstimateReader
         // The private sibling lists still preserve native input order here. Totals can
         // consume roots without scanning every child or building another root index.
         var totals = CalculateTotals(head, rules, systems, positions, token, sumBySystem,
-            ownedCandidates: id => siblings.GetValueOrDefault((id, null)));
+            ownedCandidates: id => siblings.GetValueOrDefault((id, null)), retainMaterial: true);
         // Usually input and display order coincide: reuse the exact canonical subtotal.
         // Preserve the previous decimal addition order for groups reordered after NULL normalization.
         foreach (var key in needsSort)
@@ -461,7 +464,7 @@ public static partial class EstimateReader
             {
                 token.ThrowIfCancellationRequested();
                 if (p.OutOfKp) continue;
-                sum += roundRows ? Money.Amount(p.Qty, p.Price) : p.Qty * p.Price;
+                sum += p.PreparedMaterial ?? (roundRows ? Money.Amount(p.Qty, p.Price) : p.Qty * p.Price);
             }
             sumBySystem[key.SystemId] = sum;
         }
@@ -497,7 +500,8 @@ public static partial class EstimateReader
             {
                 token.ThrowIfCancellationRequested();
                 var rowNum = numManual ? p.Num : p.OutOfKp ? "" : (num++).ToString();
-                var row = MakeRow(p, level, sort++, rowNum, workCodes, saleRead);
+                var row = MakeRow(p, level, sort++, rowNum, workCodes, saleRead,
+                    p.PreparedMaterial is decimal material ? roundRows ? material : Money.Round2(material) : null);
                 rows.Add(row);
                 inOrder.Add(row);
                 hasRootPurchase |= row.PurchasePrice.HasValue;
@@ -588,10 +592,11 @@ public static partial class EstimateReader
         children is decimal group && own==0m ? group!=0m ? $"СМР раздела {Money.Format(group)}" : "СМР раздела —" :
         own!=0m ? $"СМР {Money.Format(own)}" : "СМР —";
 
-    private static EstimateRow MakeRow(PositionRow p, int level, int sortKey, string num, bool workCodes = false, OrdinarySalesRead? saleRead = null)
+    private static EstimateRow MakeRow(PositionRow p, int level, int sortKey, string num, bool workCodes = false,
+        OrdinarySalesRead? saleRead = null, decimal? preparedAmount = null)
     {
         // Показ всегда до копеек (как колонка «Сумма» в Python); итоги считает Totals — там точная сумма.
-        var amount = Money.Amount(p.Qty, p.Price);
+        var amount = preparedAmount ?? Money.Amount(p.Qty, p.Price);
         var basis = p.Basis;
         bool summary;
         if (workCodes) basis = AreaCellPresentation.ReadWorkCode(basis, p.ExtraJson, true, out summary);

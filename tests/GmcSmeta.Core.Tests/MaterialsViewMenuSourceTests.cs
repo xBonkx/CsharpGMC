@@ -23,6 +23,10 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("await Task.Run(() => PrepareMaterialsProjection(data, options, token,", projectionSource);
         Assert.Contains("previousCounts: previousCounts), token)", projectionSource);
         Assert.Contains("var previousCounts = CaptureMaterialsPreparationCounts();", projectionSource);
+        var patchSource = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.KpPatch.cs"));
+        Assert.Contains("_materialsKpPublished = data;", patchSource);
+        Assert.Contains("!ReferenceEquals(_materialsKpCounts?.Source, _materialsData?.Positions)", patchSource);
+        Assert.Contains("!ReferenceEquals(_materialsKpCounts?.Source, data.Positions)", patchSource);
         Assert.Contains("MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token)", projectionSource);
         Assert.Contains("MaterialsTileTotals.TryReuseTotal(data.Positions, previousCounts?.Total, previousCounts?.Grouped, token)", projectionSource);
         foreach (var guard in new[] { "!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection)",

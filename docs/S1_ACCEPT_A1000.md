@@ -1966,3 +1966,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1446 — №16.1.3.2 — Materials exact raw FLOAT equality on readback — CODE READY (узкий набор).** Common ordered readback equality predicate exact native presence and bit-pair comparison, record equality unchanged. Equal visible decimal but different raw value requires fresh projection, +0/-0 distinguished, unchanged exact rows reuse. No arithmetic change; whole native policy/preview/Undo remains open.
 
 Общая проверка A1441–A1446: App.Checks Release (cross-target) 0 ошибок; Core.Tests 433/438, 5 старых исходных проверок воспроизведены на прежнем main. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1447"></a>
+
+- [ ] **A1447 — №01.3/01.5 company same-root label ↔ amount pair after own ACK — CODE READY (узкий набор).** KP/Materials/Summary ordinary root exactly two own confirmed operations (name/unit and qty/price/purchase). Reuse sealed FinancialRootSeries reservation, typed identity writer, original native catalog, raw map, actual procurement/peer scopes and full terminal graph plus receipt. No new queue; third edit/dependent linked and note+label not admitted. Physical harness added; Windows/SQL timing separately.
+
+<a id="s01-accept-a1448"></a>
+
+- [ ] **A1448 — №03.6 — reviewed transfer into absent/retained purchase plan — CODE READY.** Exclude unsettled donor in picker and final admission; existing typed snapshot checks raw native quantity, purchase price/formula and missing-plan membership. Atomic price+target formula and explicit own receipt/Undo preserve unrelated peer qty/formula. 03.7 unchanged.
+
+<a id="s01-accept-a1449"></a>
+
+- [ ] **A1449 — №12.7.1/12.7.2 — reuse opening financial sums — CODE READY.** Common native root contribution computed once for KP, preserving row-vs-contract rounding, accumulation order, children and OutOfKp. Materials retains exact grouped cache across view changes and fills only missing section sums; Summary reuses exact same-checkpoint ordered native Totals snapshot. Existing owner/cursor/writer guards remain. Live WPF speed separately.
+
+<a id="s01-accept-a1450"></a>
+
+- [ ] **A1450 — №13.6.3 — linked signature/reopen, properties, deletion metadata — CODE READY (узкий набор).** Exact current native legal snapshot and immutable signed peers/KS-3 ledger, linked legal properties and grouped removal metadata with fresh authority. Existing physical absence, marker and journal proof retained. Remaining linked special correction needs prior peer financial evidence; no fresh legal authority requires old full read.
+
+<a id="s01-accept-a1451"></a>
+
+- [ ] **A1451 — №14.5.1 — partial direct-family clipboard — CODE READY.** Explicit selected children with native parent, full direct family, fixed IDs/values and epoch; preserve old standalone-row semantics, zero client/SMR sale, local supported qty/purchase formulas and plan. Existing typed family batch, first section and own Undo/Redo; nested/external references separately rejected.
+
+<a id="s01-accept-a1452"></a>
+
+- [ ] **A1452 — №16.4.5.1 — reuse ordinary markup basis — CODE READY.** Existing prior graph reused on unchanged history prep or complete own-only ACK journal with matching owner/terms/kind; fresh membership, native price/plan/qty/formula operands, peer/fact checks retained. No full graph repeat in proved case; linked, stage/act, changed/unknown receipt or membership keep full fallback. No new writer admission.
+
+Общая проверка A1447–A1452: App.Checks Release (cross-target) 0 ошибок; Core.Tests 740/749, все 9 исходных сбоев воспроизведены на прежнем main (один дополнительный обновлённый source-assert там тоже старый). Живой WPF/SQL отдельно.

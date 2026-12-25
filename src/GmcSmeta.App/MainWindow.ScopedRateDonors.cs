@@ -10,7 +10,7 @@ public partial class MainWindow
         if (!ScopedRateTargetCurrent(target, page, systemCopy)) return new Dictionary<int, DocRow>();
         var active = allowOtherObjects ? _objects.Where(o => !o.Archived).Select(o => o.Id).ToHashSet() : null;
         return _docs.Where(d => d.Id != target.Id && (d.ObjectId == target.ObjectId || active?.Contains(d.ObjectId) == true) &&
-                SqlServerRateTransfer.IsOwnedOrdinaryRateKp(d))
+                SqlServerRateTransfer.IsOwnedOrdinaryRateKp(d) && DocumentLocallyCurrent(d) && CanStartDocumentMutation(d))
             .OrderByDescending(d => d.Order).ThenByDescending(d => d.Id).ToDictionary(d => d.Id);
     }
 
@@ -24,5 +24,5 @@ public partial class MainWindow
         ScopedRateTargetCurrent(target, page, systemCopy) &&
         donor.Id != target.Id && (donor.ObjectId == target.ObjectId ||
             allowOtherObjects && _objects.Any(o => o.Id == donor.ObjectId && !o.Archived)) &&
-        SqlServerRateTransfer.IsOwnedOrdinaryRateKp(donor) && DocumentLocallyCurrent(donor);
+        SqlServerRateTransfer.IsOwnedOrdinaryRateKp(donor) && DocumentLocallyCurrent(donor) && CanStartDocumentMutation(donor);
 }

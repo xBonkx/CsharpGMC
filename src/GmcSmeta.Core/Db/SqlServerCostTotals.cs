@@ -135,7 +135,12 @@ public static class SqlServerCostTotals
     }
 
     internal sealed record SummaryOpening(string Nonce, CostSummaryData Data, TagRules Rules,
-        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers);
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers)
+    {
+        internal CostSummaryAmounts.Snapshot? Amounts { get; init; }
+        internal CostSummaryAmounts.Snapshot? SameOpeningAmounts =>
+            Amounts is { } held && ReferenceEquals(held.Data, Data) ? held : null;
+    }
 
     internal sealed record OwnedSummarySource(CostSummaryAmounts.Snapshot Summary, TagRules Rules,
         SqlWriteFeedCursor Published, SqlWriteFeedCursor Observed, IReadOnlySet<string> EnabledKinds)
@@ -493,15 +498,24 @@ public static class SqlServerCostTotals
             !metadata.FromStages && summary.Rows is SqlServerCostSummary.OpeningRows rows && rows.IsOwner(summary)
             ? CostSummaryAmounts.PrepareSnapshot(summary with
                 { Rows = SqlServerCostSummary.OwnFinancialRows(summary.Rows, ct) }, ct) : null;
-        var totals = prepared is null ? BuildTotalsFromMetadata(summary, document, rules, metadata, ct)
-            : BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared);
+        // The native opening and its private indexed copy contain precisely
+        // the same ordered row objects and scalar amounts from this read.
+        // Leave the mixed writer's indexed proof untouched. A later Summary
+        // lends only the aggregate bound to the exact original native image.
+        var openingAmounts = prepared is not null
+            ? new CostSummaryAmounts.Snapshot(summary, prepared.Amounts, prepared.Exact, prepared.NoCost)
+            : !checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial && !metadata.Locked &&
+                summary.Rows is SqlServerCostSummary.OpeningRows native && native.IsOwner(summary)
+                ? CostSummaryAmounts.PrepareSnapshot(summary, ct) : null;
+        var totals = BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared ?? openingAmounts);
         if (prepared is not null && totals.Lines is List<CostTotalsLine> lines) totals = totals with { Lines = lines.AsReadOnly() };
         // Keep the existing guard fast path for stages; neither route reuses
         // a writer original from a different tab or older SQL Snapshot.
         var result = CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
             stageGroupHint: metadata.StageOf is not null || metadata.FromStages, displayReady: displayReady) with
         {
-            Opening = checkpoint.HistoryLost || metadata.Locked ? null : new(nonce, summary, rules, suppliers)
+            Opening = checkpoint.HistoryLost || metadata.Locked ? null :
+                new(nonce, summary, rules, suppliers) { Amounts = openingAmounts }
         };
         return prepared is not { Exact: true } || capture.Client?.Basis is not { } basis ? result :
             result with { MixedFinancial = SqlFinancialArticleSnapshot.FromOpening(result, prepared, basis, nonce, ct) };

@@ -80,7 +80,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         var basis = owned.IndexOf("RequireRecoveryBasis(requiredDisplayed, requiredObserved)", StringComparison.Ordinal);
         var floor = owned.IndexOf("RequireRecoveryBasis(attachFloor, cachedBasis)", StringComparison.Ordinal);
         var probe = owned.IndexOf("ReferenceEquals(probeCursor, cachedBasis)", StringComparison.Ordinal);
-        var query = owned.IndexOf("probeCursor: checkCells ? requiredDisplayed : mayReuse ? probeCursor : null", StringComparison.Ordinal);
+        var query = owned.IndexOf("probeCursor: checkCells || checkMarkup ? requiredDisplayed : mayReuse ? probeCursor : null", StringComparison.Ordinal);
         var verifyFloor = owned.IndexOf("!cursor.IsCompletedContinuationOf(recoveryBasis)", StringComparison.Ordinal);
         var noChange = owned.IndexOf("if (mayReuse && checkpoint.Unchanged)", StringComparison.Ordinal);
         Assert.True(basis >= 0 && floor > basis && probe > floor && query > probe &&
@@ -360,13 +360,13 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.True(checkpoint >= 0 && required > checkpoint && reuse > required && full > reuse);
         Assert.Contains("var cachedBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;", read[..checkpoint]);
         Assert.Contains("ReferenceEquals(probeCursor, cachedBasis) && probeKinds is not null", read[..checkpoint]);
-        Assert.Contains("displayed: mayReuse || checkCells ? null : recoveryBasis", read[checkpoint..reuse]);
+        Assert.Contains("displayed: mayReuse || checkCells || checkMarkup ? null : recoveryBasis", read[checkpoint..reuse]);
         Assert.Contains("requiredDisplayed.IsCompletedContinuationOf(recoveryBasis)", read[..checkpoint]);
         Assert.Contains("!checkpoint.HistoryLost && enabled.SetEquals", read[reuse..full]);
         Assert.Contains("checkpoint.Window?.ProvesCellWrites", read[reuse..full]);
         Assert.Contains("ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx,saleRead)", read[reuse..full]);
         Assert.Contains("sparseCells ?? ReadScopedCells", read[full..]);
-        Assert.Contains("probeKinds: mayReuse || checkCells ? probeKinds : null", read[checkpoint..reuse]);
+        Assert.Contains("probeKinds: checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null", read[checkpoint..reuse]);
         Assert.Contains("retainedDisplayed: requiredDisplayed", read[checkpoint..required]);
         Assert.Contains("!cursor.IsCompletedContinuationOf(requiredDisplayed)", read[checkpoint..reuse]);
         Assert.Contains("!cursor.IsCompletedContinuationOf(_scopedLaunchCursor)", read[checkpoint..reuse]);

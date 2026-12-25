@@ -51,8 +51,9 @@ public sealed class FinancialReadRoundtripTests
         var owned = totals[totals.IndexOf("private static OwnedTotals ReadOwnedTotals", StringComparison.Ordinal)..
             totals.IndexOf("// Caller supplies the summary", StringComparison.Ordinal)];
         Assert.Contains("totalsMetadata: capture", owned);
-        Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct)", owned);
-        Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared)", owned);
+        Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared ?? openingAmounts)", owned);
+        Assert.Contains("new CostSummaryAmounts.Snapshot(summary, prepared.Amounts, prepared.Exact, prepared.NoCost)", owned);
+        Assert.Contains("new(nonce, summary, rules, suppliers) { Amounts = openingAmounts }", owned);
         Assert.Contains("client.Finish(contractId, header, rules, rows, token, totalsMetadata?.Client)", summary);
         Assert.DoesNotContain("CaptureOwnedSchema32InSnapshot", owned);
         Assert.DoesNotContain("BuildTotals(conn, contractId", owned);
@@ -242,7 +243,11 @@ public sealed class FinancialReadRoundtripTests
         var ck = new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor, kinds, false, false);
         var rules = new TagRules();
         var suppliers = new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>();
-        var opening = new SqlServerCostTotals.SummaryOpening("owner", data, rules, suppliers);
+        var amounts = CostSummaryAmounts.PrepareSnapshot(data);
+        var opening = new SqlServerCostTotals.SummaryOpening("owner", data, rules, suppliers) { Amounts = amounts };
+        Assert.Same(amounts, opening.SameOpeningAmounts);
+        var otherAmounts = CostSummaryAmounts.PrepareSnapshot(data with { });
+        Assert.Null((opening with { Amounts = otherAmounts }).SameOpeningAmounts);
         var publication = new SqlServerCostTotals.OwnedTotals(new([],0,false,0,0,0,false,true),null,cursor,kinds,false)
             { Document = header, Opening = opening };
         Assert.Same(opening,publication.BorrowSummary(conn,"owner",7,false,ck));

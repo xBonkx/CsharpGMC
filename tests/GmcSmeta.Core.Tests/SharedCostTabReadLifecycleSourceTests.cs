@@ -336,7 +336,8 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.True(projection >= 0);
         var native = scoped.IndexOf("var owned = ReadScopedSummarySnapshot(", projection, StringComparison.Ordinal);
         Assert.True(native > projection);
-        Assert.Contains("PrepareSummaryProjection(data, options, previewToken, cache,",scoped[projection..native]);
+        Assert.Contains("PrepareSummaryProjection(data, options, previewToken, exactCache,",scoped[projection..native]);
+        Assert.Contains("borrowedAmounts is null ? cache : cache with { Amounts = borrowedAmounts }",scoped[projection..native]);
         Assert.Contains("offer.TrySetResult((data, checkpoint.Cursor, rows))",scoped[projection..native]);
         Assert.Contains("formatted.TrySetResult(projection.Result.Rows)",scoped[projection..native]);
         var completed = scoped.IndexOf("}, token);", native, StringComparison.Ordinal);

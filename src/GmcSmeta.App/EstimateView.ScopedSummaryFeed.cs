@@ -31,6 +31,7 @@ public partial class EstimateView
         SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost,
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, TagRules Rules)
     {
+        internal CostSummaryAmounts.Snapshot? BorrowedAmounts { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
         internal (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? OrdinarySales { get; init; }
         internal ScopedFinancialBasis? NumberedPlan { get; init; }
@@ -39,7 +40,7 @@ public partial class EstimateView
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token,
-        Action<CostSummaryData>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null,
+        Action<CostSummaryData, CostSummaryAmounts.Snapshot?>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null,
         SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null)
     {
         var cursor = checkpoint.Cursor;
@@ -64,7 +65,8 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // The display projection is now complete and immutable. Edit witnesses below are
         // read-only consumers of it; they (and COMMIT) still gate the editable grid.
-        displayReady?.Invoke(summary);
+        var borrowedAmounts = source?.SameOpeningAmounts;
+        displayReady?.Invoke(summary, borrowedAmounts);
         // Plan the same supplier groups first so a no-fact group can share
         // the ordinary large opening proof's single SQL round trip.
         (long ContractId,long PositionId)[] keys=[],factKeys=[];
@@ -210,6 +212,7 @@ public partial class EstimateView
             financial = WithFinancialRootSeries(financial, plans, token);
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
+            BorrowedAmounts = borrowedAmounts,
             Financial = financial,
             OrdinarySales = source is null && !locked && !checkpoint.HistoryLost && plainProbe is not null &&
                 financial is not null && ReferenceEquals(financial.Cursor,cursor) &&

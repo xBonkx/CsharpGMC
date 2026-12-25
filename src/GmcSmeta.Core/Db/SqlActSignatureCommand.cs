@@ -212,16 +212,66 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             a with { Signed=signed,DiscountPercent=discount,Total=amounts.Gross,Vat=amounts.Vat,Ks3Net=amounts.Ks3Net }).ToArray() };
     }
 
+    private static bool MatchesLinkedSignatureAfter(SqlServerKsContractScope.Scope before,
+        SqlActChargeOriginal beforeHeader,SqlActChargeOriginal after,
+        SqlServerKsContractScope.Scope current,bool signed,double rate)
+    {
+        if(before.Storage is null || current.Storage is null ||
+            after.ExtraFinancialStorageDigest!=beforeHeader.ExtraFinancialStorageDigest) return false;
+        // Only project the intentional change to the selected act. The other
+        // signed historical ActInfo values are retained exactly, not recalculated.
+        var discount=decimal.Parse(rate.ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,CultureInfo.InvariantCulture);
+        var expected=ProjectLinkedSignature(before,beforeHeader.ActId,signed,discount);
+        return SqlServerKsContractScope.MatchesGroupWrite(expected,current);
+    }
+
     private static void RequireLinkedSignatureAfter(SqlConnection conn,SqlTransaction tx,
         SqlServerKsContractScope.Scope before,SqlActChargeOriginal beforeHeader,SqlActChargeOriginal after,
         bool signed,double rate)
     {
-        // Same native double -> decimal conversion as DiscountPolicy.ReadPercent.
-        var discount=decimal.Parse(rate.ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,CultureInfo.InvariantCulture);
-        var expected=ProjectLinkedSignature(before,beforeHeader.ActId,signed,discount);
-        if(after.ExtraFinancialStorageDigest!=beforeHeader.ExtraFinancialStorageDigest ||
-            !SqlServerKsContractScope.MatchesGroupWrite(expected,ReadLinkedSignatureLegal(conn,tx,after)))
+        if(!MatchesLinkedSignatureAfter(before,beforeHeader,after,ReadLinkedSignatureLegal(conn,tx,after),signed,rate))
             throw new InvalidDataException("После подписи изменился связанный финансовый состав КС-3.");
+    }
+
+    // The publication Snapshot already contains the same native line,
+    // reviewed content, VAT/rounding and legal graph as terminal signing.
+    // A changed signed peer must not be hidden by an equal local flag.
+    // No fresh graph means the existing SQL observation is still required.
+    internal bool? MatchLinkedSignatureReadback(long contract,long act,SqlWriteScopePlan plan,
+        SqlWriteReceipt receipt,Original? fresh)
+    {
+        var h=original.Header; var identity=h.Identity;
+        if(original.SignatureLegalScope is not {Storage:not null} before || original.LegalNativeGraph is null ||
+            fresh is not {SignatureLegalScope:{Storage:not null} current,LegalNativeGraph:not null} ||
+            original.NativeLinesDigest is null || original.ReviewedContentDigest is null ||
+            fresh.NativeLinesDigest is null || fresh.ReviewedContentDigest is null ||
+            h.ActId!=act || identity.ContractId!=contract || fresh.Header.ActId!=act ||
+            fresh.Header.Identity.Epoch!=identity.Epoch || fresh.Header.Identity.ContractId!=contract ||
+            fresh.Header.Identity.AgreementId!=identity.AgreementId || fresh.Header.Identity.ObjectId!=identity.ObjectId ||
+            before.SelectedDocumentId!=contract || current.SelectedDocumentId!=contract ||
+            before.LegalAgreementId!=identity.AgreementId || current.LegalAgreementId!=identity.AgreementId ||
+            receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=Intent.Changes.Count ||
+            !plan.TryGetMode(new(SqlWriteEntity.Object,identity.ObjectId,SqlWriteScopeRole.State),out _) ||
+            !plan.TryGetMode(new(SqlWriteEntity.Agreement,identity.AgreementId,SqlWriteScopeRole.Aggregate),out var aggregate) ||
+            aggregate!=SqlWriteLockMode.Exclusive ||
+            !plan.TryGetMode(new(SqlWriteEntity.Agreement,identity.AgreementId,SqlWriteScopeRole.Membership),out var membership) ||
+            membership!=SqlWriteLockMode.Exclusive ||
+            !plan.TryGetMode(new(SqlWriteEntity.Act,act,SqlWriteScopeRole.State),out var actMode) ||
+            actMode!=SqlWriteLockMode.Exclusive ||
+            before.Documents.Any(d=>!plan.TryGetMode(new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.State),out var mode) ||
+                mode!=SqlWriteLockMode.Exclusive)) return null;
+        var rate=ResultRate(identity,desired);
+        var expected=identity with {Signed=desired,Discount=rate};
+        var after=fresh.Header;
+        return after.Identity.SameNative(expected) && after.Value.Equals(h.Value) &&
+            after.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) &&
+            after.SignatureFinancialSettings==h.SignatureFinancialSettings &&
+            fresh.NativeLinesDigest==original.NativeLinesDigest && fresh.ReviewedContentDigest==original.ReviewedContentDigest &&
+            fresh.HasExtras==original.HasExtras && fresh.LineCount==original.LineCount &&
+            fresh.GrossAdjustmentCents==original.GrossAdjustmentCents &&
+            fresh.LegalNativeGraph==original.LegalNativeGraph &&
+            MatchesLinkedSignatureAfter(before,h,after,current,desired,rate);
     }
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,

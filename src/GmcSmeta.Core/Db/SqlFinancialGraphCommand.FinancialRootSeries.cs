@@ -30,6 +30,9 @@ internal sealed partial class SqlFinancialGraphCommand
         // Pre-ACK preview is an immutable, bounded per-root projection, never
         // native SQL evidence. Only Prepare can bind it to a confirmed command
         // prefix. The private issuing seal prevents a caller manufacturing one.
+        internal sealed record ConfirmedLabel(SqlEstimateIdentityOriginal Source,SqlEstimateIdentityCommand Command,
+            SqlWriteReceipt Receipt,SqlEstimateIdentityOriginal.Row Row,SqlFinancialGraphOriginal Original,SqlMaterialMarkupOriginal Operand);
+
         internal sealed class Reservation
         {
             private readonly object seal;
@@ -42,11 +45,12 @@ internal sealed partial class SqlFinancialGraphCommand
             internal Reservation? Previous {get;}
             internal int Depth {get;}
             internal SqlLinkedFinancialGraph.Snapshot ProjectedGraph {get;}
+            internal ConfirmedLabel? Label {get;}
             internal Reservation(object seal,long position,string field,string input,SqlMaterialMarkupOriginal before,
-                SqlMaterialMarkupOriginal after,SqlWriteChange change,Reservation? previous,SqlLinkedFinancialGraph.Snapshot projectedGraph)
+                SqlMaterialMarkupOriginal after,SqlWriteChange change,Reservation? previous,SqlLinkedFinancialGraph.Snapshot projectedGraph,ConfirmedLabel? label=null)
             {
                 this.seal=seal;Position=position;Field=field;Input=input;Before=before;After=after;Change=change;
-                Previous=previous;ProjectedGraph=projectedGraph;Depth=(previous?.Depth??0)+1;
+                Previous=previous;ProjectedGraph=projectedGraph;Label=label;Depth=(previous?.Depth??0)+1;
             }
             internal bool IssuedBy(object issuer)=>ReferenceEquals(seal,issuer);
         }
@@ -202,6 +206,53 @@ internal sealed partial class SqlFinancialGraphCommand
             catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or OverflowException){return false;}
         }
 
+        // The text writer receives only the exact terminal native amount/raw
+        // map of the already acknowledged financial command. Other identity
+        // values, owner and catalog remain the original physical witness.
+        internal SqlEstimateIdentityOriginal.Row? ConfirmedIdentityAfterNumber(SqlFinancialGraphOriginal original,
+            SqlEstimateIdentityOriginal source,long id,SqlFinancialGraphCommand number,SqlWriteReceipt own,Guid session)
+        {
+            if(!MatchesIdentityOriginal(original,source,id,"name") || number.financialRootReservation is not {} ticket ||
+                ticket.Previous is not null || ticket.Label is not null || !OwnsCommand(number,original,id,ticket.Field,ticket) ||
+                !OwnsReceipt(number,own,session) || !ReferenceEquals(number.Original.Graph,original.Graph) ||
+                !SameFinancialRootOperands(ticket.Before,roots[id].Row))return null;
+            var row=source.Rows[id];
+            return row with {Quantity=ticket.After.Quantity??row.Quantity,Formulas=ticket.After.Plan.Formulas};
+        }
+
+        internal ConfirmedLabel? RebaseConfirmedLabel(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            long id,SqlEstimateIdentityCommand label,SqlWriteReceipt own,Guid session)
+        {
+            if(!MatchesIdentityOriginal(original,source,id,label.Intent.Changes[0].Target.Field) ||
+                label.CompanyFinancialRootTextAfter(source,own,session) is not {} after || after.Id!=id)return null;
+            try
+            {
+                var old=source.Rows[id];var prior=roots[id].Row;
+                var operand=RebaseOperandIdentity(prior,old,after);
+                var delta=own.Changes[0];
+                var terminal=original with{Graph=original.Graph.ProjectCell(new(delta.Target,delta.Before,delta.After))};
+                return AddressedFinancialRoot.MatchesGraph(terminal,operand)?new(source,label,own,after,terminal,operand):null;
+            }
+            catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or InvalidDataException or OverflowException){return null;}
+        }
+
+        internal bool TryProjectAfterConfirmedLabel(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,
+            long position,string field,string input,SqlWritePreparedCommand first,SqlWriteExecutionResult? result,Guid session,
+            [NotNullWhen(true)] out Reservation? reservation)
+        {
+            reservation=null;
+            return first.Adapter is SqlEstimateIdentityCommand text && SqlWriteReceipt.IsConfirmed(session,first.Intent,result) &&
+                ReferenceEquals(text.Intent,first.Intent) &&
+                RebaseConfirmedLabel(original,source,position,text,result.Receipt!,session) is {} label &&
+                TryProjectCore(original,position,field,input,null,label,out reservation);
+        }
+
+        internal bool OwnsConfirmedLabel(Reservation reservation,SqlFinancialGraphOriginal original,
+            SqlEstimateIdentityOriginal source,SqlWritePreparedCommand first,SqlWriteExecutionResult? result,Guid session) =>
+            OwnsReservation(original,reservation,null) && reservation.Label is {} label && ReferenceEquals(label.Source,source) &&
+            ReferenceEquals(label.Command,first.Adapter) && ReferenceEquals(label.Receipt,result?.Receipt) &&
+            SqlWriteReceipt.IsConfirmed(session,first.Intent,result);
+
         internal bool CanReserve(SqlFinancialGraphOriginal original,long position,string field)=>
             ReferenceEquals(basis,original) && roots.TryGetValue(position,out var root) &&
             (field switch {"price"=>root.Sale,"purchase_price"=>root.Purchase,"qty"=>root.Quantity,_=>false});
@@ -216,14 +267,18 @@ internal sealed partial class SqlFinancialGraphCommand
 
         internal bool TryProject(SqlFinancialGraphOriginal original,long position,string field,string input,Reservation? prior,
             [NotNullWhen(true)] out Reservation? reservation)
+        =>TryProjectCore(original,position,field,input,prior,null,out reservation);
+
+        private bool TryProjectCore(SqlFinancialGraphOriginal original,long position,string field,string input,Reservation? prior,
+            ConfirmedLabel? label,[NotNullWhen(true)] out Reservation? reservation)
         {
             reservation=null;
             if(!CanReserve(original,position,field) || string.IsNullOrWhiteSpace(input) || input.Length>32 ||
                 input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null ||
                 prior is not null && (!prior.IssuedBy(reservationSeal) || prior.Position!=position ||
                     prior.Depth>=SqlWriteQueueMode.MaxPendingCommands))return false;
-            var row=prior?.After??roots[position].Row;
-            var graph=prior?.ProjectedGraph??original.Graph;
+            var row=prior?.After??label?.Operand??roots[position].Row;
+            var graph=prior?.ProjectedGraph??label?.Original.Graph??original.Graph;
             var old=field=="qty"?row.Quantity!:field=="price"?row.Sale.Price:row.Plan.Price;
             var raw=row.Plan.Formulas;
             try
@@ -238,7 +293,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 var projected=field=="qty"?graph.ProjectCells([amount,
                     new(new(SqlWriteEntity.Position,position,"formulas"),raw,next.Formulas)]):graph.ProjectCell(amount);
                 var after=new AddressedFinancialRoot(original with {Graph=graph},row,field).Advance(projected).Row;
-                reservation=new(reservationSeal,position,field,input,row,after,amount,prior,projected);
+                reservation=new(reservationSeal,position,field,input,row,after,amount,prior,projected,label);
                 return true;
             }
             catch(Exception ex) when(ex is ArgumentException or OverflowException or InvalidDataException or SqlWriteDependencyException)
@@ -280,12 +335,20 @@ internal sealed partial class SqlFinancialGraphCommand
                 current=predecessor.Advance(session,confirmation);visited=prior;latest=priorRoots;
             }
             else if(confirmation is not null)throw InvalidRoot();
+            if(reservation.Label is {} label)
+            {
+                if(predecessor is not null || label.Receipt.ClientSessionId!=session || label.Receipt.OperationId==operation ||
+                    !ReferenceEquals(basis,original) || RebaseConfirmedLabel(original,label.Source,reservation.Position,label.Command,label.Receipt,session) is not {} exact ||
+                    !SqlLinkedFinancialGraph.Same(exact.Original.Graph,label.Original.Graph) ||
+                    !SameFinancialRootOperands(exact.Operand,label.Operand))throw InvalidRoot();
+                current=label.Original;
+            }
             var position=reservation.Position;var field=reservation.Field;
             if(!OwnsReservation(original,reservation,latest.GetValueOrDefault(position)))throw InvalidRoot();
             // The only rebase is the immutable graph of the positive owned
             // predecessor. The exact native catalog/identity/procurement/fact
             // are retained from capture. Never rebase from displayed text.
-            var row=new AddressedFinancialRoot(original,roots[position].Row,field).Advance(current.Graph).Row;
+            var row=reservation.Label?.Operand??new AddressedFinancialRoot(original,roots[position].Row,field).Advance(current.Graph).Row;
             if(!AddressedFinancialRoot.MatchesGraph(current,row) || !SameFinancialRootOperands(row,reservation.Before) ||
                 !current.Graph.Cells[reservation.Change.Target].Equals(reservation.Change.Expected))throw InvalidRoot();
             var proof=new AddressedFinancialRoot(current,row,field);
@@ -314,6 +377,12 @@ internal sealed partial class SqlFinancialGraphCommand
         // Scope overlap is allowed only after the actual preceding FIFO's
         // positive acknowledgements: do not infer independence from row ids.
         // Caller still validates each completion's confirmed execution state.
+        internal bool FollowsConfirmedIdentityPrefix(SqlFinancialGraphCommand next,SqlEstimateIdentityOriginal source,
+            SqlWritePreparedCommand first,SqlWriteExecutionResult? result,Guid session) =>
+            next.financialRootReservation is {} token && OwnsConfirmedLabel(token,basis,source,first,result,session) &&
+            ExactFinancialRootLink(this,basis,next,token.Label!.Original.Graph,ImmutableDictionary<long,Reservation>.Empty,
+                ImmutableHashSet<Guid>.Empty,null,session);
+
         internal bool FollowsConfirmedPrefix(SqlFinancialGraphCommand next,
             IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> prior,Guid session)
         {
@@ -353,6 +422,11 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(terminal,next);
         }
     }
+
+    private static SqlMaterialMarkupOriginal RebaseOperandIdentity(SqlMaterialMarkupOriginal prior,
+        SqlEstimateIdentityOriginal.Row before,SqlEstimateIdentityOriginal.Row after)=>
+        prior with {Sale=new(prior.Sale.Identity.WithConfirmedRootIdentity(before,after),prior.Sale.Price,prior.Sale.Formulas,prior.Sale.Field),
+            Plan=new(prior.Plan.Identity.WithConfirmedRootIdentity(before,after),prior.Plan.Price,prior.Plan.Formulas,prior.Plan.Field)};
 
     internal static bool SameFinancialRootOperands(SqlMaterialMarkupOriginal left,SqlMaterialMarkupOriginal right,
         bool allowAdditionalQuantity=false)=>

@@ -74,6 +74,55 @@ public sealed class RateTransferOwnedCommandTests
     }
 
     [Fact]
+    public void UnsavedPurchasePlanTransfersExactPriceAndFormulaAndKeepsNativeQuantityOutsideUndo()
+    {
+        var baseline=Example();
+        const string formula="{\"purchase_price\":\"40+1\",\"qty\":\"1+0\"}";
+        var donor=baseline.Rows[11] with {ProcurementId=null,Supplier=null,PlannedPurchaseEligible=true,
+            PurchaseQuantityNative=SqlWriteValue.From(1d)};
+        var target=baseline.Rows[22] with {ProcurementId=null,PurchasePrice=41d,Formulas=formula,
+            PlannedPurchaseEligible=true,PurchaseQuantityNative=SqlWriteValue.From(1d)};
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a,SqlServerRateTransfer.NativeRateRow b,
+            bool mismatchedPreview=false)
+        {
+            RateRow RowFor(SqlServerRateTransfer.NativeRateRow n,decimal price) =>
+                Row((int)n.Id,[null,8,price,null]) with {
+                    Formulas=n.Formulas??"",Qty=n.PurchaseQuantityNative?.Value is double q?Money.FromDouble(q):0m
+                };
+            var source=baseline.Data.Source with{Rows=[RowFor(a,Money.FromDouble(a.PurchasePrice!.Value))]};
+            var destination=baseline.Data.Target with{Rows=[RowFor(b,mismatchedPreview?999m:Money.FromDouble(b.PurchasePrice!.Value))]};
+            return new(baseline.Nonce,baseline.Epoch,new(source,destination,[]),true,[a,b],101,101);
+        }
+        var original=Observe(donor,target);
+        var session=Guid.NewGuid();
+        var command=original.PreparePurchaseRates([new(11,22,[(RateFields.PurchasePrice,40m)])],true,Guid.NewGuid(),session);
+        Assert.True(original.HasTargetRateFormula(22,RateFields.PurchasePrice));
+        Assert.Equal(new[]{"formula_purchase_price","purchase_price"},command.Intent.Changes.Select(x=>x.Target.Field).Order());
+        foreach(long id in new[]{11L,22L})
+            Assert.Contains(command.PrepareScope(command.Intent).Requests,
+                request=>request.Key == new SqlWriteScopeKey(SqlWriteEntity.Position,id,SqlWriteScopeRole.Membership));
+        Assert.Throws<SqlWriteDependencyException>(()=>Observe(donor,target,true)
+            .PreparePurchaseRates([new(11,22,[(RateFields.PurchasePrice,40m)])],true,Guid.NewGuid(),session));
+        var bitChanged=target with {PurchaseQuantityNative=SqlWriteValue.From(Math.BitIncrement(1d))};
+        Assert.Throws<SqlWriteDependencyException>(()=>command.RequireCurrent(Observe(donor,bitChanged)));
+        Assert.Throws<SqlWriteDependencyException>(()=>command.RequireCurrent(Observe(donor,target with{Formulas="{\"purchase_price\":\"41\"}"})));
+        Assert.Throws<SqlWriteDependencyException>(()=>command.RequireCurrent(Observe(donor,target with{UpdatedBy="не сохранено"})));
+        var after=target with {PurchasePrice=40d,Formulas="{\"qty\":\"1+0\"}"};
+        Assert.Throws<SqlWriteDependencyException>(()=>command.RequireResult(original,Observe(donor,after with{PurchaseQuantityNative=bitChanged.PurchaseQuantityNative})));
+        var receipt=new SqlWriteReceipt(command.Intent,command.RequireResult(original,Observe(donor,after)));
+        Assert.True(command.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{22,after}}));
+        Assert.False(command.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{22,after with{Formulas=formula}}}));
+        var undo=command.CreateInverse(Guid.NewGuid(),session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        var peer=after with {PurchaseQuantityNative=SqlWriteValue.From(2d),Formulas="{\"qty\":\"2+0\"}"};
+        // Undo is a price+logical-formula inverse: an independent peer qty
+        // does not become part of it and survives the transaction.
+        undo.RequireCurrent(Observe(donor,peer));
+        var restored=peer with {PurchasePrice=41d,Formulas="{\"qty\":\"2+0\",\"purchase_price\":\"40+1\"}"};
+        var inverse=undo.RequireResult(Observe(donor,peer),Observe(donor,restored));
+        Assert.Equal(2,inverse.Length);
+    }
+
+    [Fact]
     public void PlannedPurchasesReviewEveryPairAndUseOneAtomicIntent()
     {
         var baseline = Example();

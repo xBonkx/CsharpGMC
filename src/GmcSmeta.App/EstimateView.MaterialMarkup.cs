@@ -47,6 +47,7 @@ public partial class EstimateView
         var displayed = materials ? _scopedMaterialsCursor : _scopedCursor;
         var observed = _scopedFeedCursor;
         var materialsObserved = materials ? _materialsFeedObserved : null;
+        var displayedKinds = materials ? _materialsFeedKinds : _scopedFeedKinds;
         var shellCursor = _scopedCursor;
         var nonce = _scopedReadNonce;
         var connection = _sqlConnectionString;
@@ -71,6 +72,8 @@ public partial class EstimateView
             _inlineStagesVersion == stages && ReferenceEquals(basis, materials ? _scopedMaterialsFinancial : _scopedEstimateFinancial) &&
             FinancialBasisCurrent(basis, materials ? _scopedMaterialsCursor : _scopedCursor) &&
             ReferenceEquals(shellCursor, _scopedCursor) && ReferenceEquals(observed, _scopedFeedCursor) &&
+            ReferenceEquals(materialsObserved, materials ? _materialsFeedObserved : null) &&
+            ReferenceEquals(displayedKinds, materials ? _materialsFeedKinds : _scopedFeedKinds) &&
             _scopedFeedKinds?.Contains(markup.Kind) == true && !_detached && IsLoaded && IsVisible && IsEnabled &&
             window is not null && ReferenceEquals(window, Window.GetWindow(this)) && ReferenceEquals(estimate, _estimate) &&
             !_serverConflict && _publishedEstimateRevision == _serverRevision && stack.Count != 0 &&
@@ -89,7 +92,7 @@ public partial class EstimateView
             if (checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(floor) ||
                 !checkpoint.EnabledKinds.Contains(markup.Kind))
                 throw new SqlWriteDependencyException("Изменилось поколение истории наценки.");
-            var fresh = markup.ReadMaterialMarkupHistoryBasis(conn, tx, nonce);
+            var fresh = markup.ReadMaterialMarkupHistoryBasis(conn, tx, nonce, basis.Original, displayed, checkpoint, displayedKinds, token);
             // Do not incorporate a peer change the user has not seen yet.
             if (fresh.Original.Identity != basis.Original.Identity || fresh.Original.FixtureNonce != basis.Original.FixtureNonce ||
                 !SqlLinkedFinancialGraph.Same(basis.Original.Graph, fresh.Original.Graph))
@@ -325,8 +328,11 @@ public partial class EstimateView
         SqlTransaction transaction, string nonce, int contract, SqlWriteFeedCursor cursor,
         IReadOnlySet<string> enabledKinds, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
-        Func<ScopedFinancialBasis?> tryOwnCell)
+        Func<ScopedFinancialBasis?> tryOwnCell, Func<ScopedFinancialBasis?> tryOwnMarkup)
     {
+        if (!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            pending is { HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsMaterialMarkupHistory:true} } &&
+            tryOwnMarkup() is { } ownMarkup) return ownMarkup;
         if (!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             (pending is null || pending.Value.Command.Adapter is SqlPurchasePriceKeyCommand or SqlSchema32NoteCommand))
             try

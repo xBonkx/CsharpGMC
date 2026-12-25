@@ -63,10 +63,14 @@ public static partial class SqlServerRateTransfer
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         RetainedRatePlan? RetainedPlan = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? PlanCreationForm = null)
+        string? PlanCreationForm = null,
+        // A purchase preview captures the exact native qty even when no
+        // procurement row exists. SQL NULL is a value, not missing evidence.
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        SqlWriteValue? PurchaseQuantityNative = null)
     {
         internal bool CanKeepPurchase => PlannedPurchaseEligible == true &&
-            (ProcurementId is null ? Supplier is null && RetainedPlan is null :
+            (ProcurementId is null ? Supplier is null && UpdatedAt is null && UpdatedBy is null && RetainedPlan is null :
              ProcurementId > 0 && UpdatedAt is not null && UpdatedBy is { Length: > 0 and <= 64 } &&
              RetainedPlan is { ItemName.Length: > 0 and <= 256 } plan &&
              (plan.FactPrice is not double fact || double.IsFinite(fact) && fact>=0d) &&
@@ -230,7 +234,7 @@ public static partial class SqlServerRateTransfer
         var nativeSql = $"""
             SELECT TOP (@limit) sy.contract_id,p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,
                 p.formulas,pr.id,pr.supplier_id,pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src,
-                CONVERT(bit,{purchaseEvidence}){(purchase ? PlanNames+", CASE WHEN "+PlanCreationShape+" THEN 1 ELSE 0 END" : "")}
+                CONVERT(bit,{purchaseEvidence}){(purchase ? PlanNames+", CASE WHEN "+PlanCreationShape+" THEN 1 ELSE 0 END,p.qty" : "")}
             FROM dbo.systems sy JOIN dbo.positions p ON p.system_id=sy.id
             LEFT JOIN dbo.procurement pr ON pr.position_id=p.id {(purchase ? PlanSupplierJoin : "")}
             WHERE sy.contract_id IN (@source,@target) ORDER BY sy.contract_id,p.id
@@ -253,7 +257,7 @@ public static partial class SqlServerRateTransfer
                 var creationForm=purchase && SqlFlag.Read(r,18)?owner==sourceId?sourceCreationForm:targetCreationForm:null;
                 rows.Add(new(owner, SqlInteger.ReadInt64(r, 1), Number(2), Number(3), Number(4), Number(5),
                     Text(6), Id(7), Id(8), r.IsDBNull(9) ? null : r.GetDateTime(9), Text(10), SqlInteger.ReadInt64(r, 11), Id(12), Id(13),
-                    eligible, ReadRetainedPlan(r,15,eligible == true,Id(7)),creationForm));
+                    eligible, ReadRetainedPlan(r,15,eligible == true,Id(7)),creationForm,purchase?SqlWriteValue.From(Number(19)):null));
             }
         }
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)

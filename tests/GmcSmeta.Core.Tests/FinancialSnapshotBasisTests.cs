@@ -480,7 +480,7 @@ public sealed class FinancialSnapshotBasisTests
         Assert.NotNull(root);
         string App(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App",file));
         var summary=App("EstimateView.ScopedSummaryFeed.cs");
-        int paint=summary.IndexOf("displayReady?.Invoke(summary)",StringComparison.Ordinal);
+        int paint=summary.IndexOf("displayReady?.Invoke(summary, borrowedAmounts)",StringComparison.Ordinal);
         int warm=summary.IndexOf("TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token)",StringComparison.Ordinal);
         int cold=summary.IndexOf("financial ??= ReadScopedFinancialBasis",StringComparison.Ordinal);
         Assert.True(paint>=0 && warm>paint && cold>warm);

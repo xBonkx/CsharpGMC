@@ -262,6 +262,75 @@ public sealed class FirstClipboardFormulaSectionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndividuallySelectedComponentsHaveExactParentProofButAreIndependentNewRows(bool formula)
+    {
+        var root=Position(18,7,"");
+        var childMap=formula?ChildQtyAndPlan:"";
+        var first=new EstimateRow(RowKind.Position,2,2,19,true,"","Монтаж детали","шт",3,0,0,
+            formula?0.3m:null,false,"часть"){SystemId=7,ParentPositionId=18,Formulas=childMap};
+        var second=first with {Id=20,SortKey=3,Name="Хомут",Qty=2m,PurchasePrice=null,Formulas=""};
+        var third=first with {Id=21,SortKey=4,Name="Не выбрана",Qty=5m,PurchasePrice=null,Formulas=""};
+        var physical=new[]{root,first,second,third};
+        var source=Document(false) with {ContractId=42,Systems=1,Positions=4,Rows=[Header(7),..physical],
+            PositionsInOrder=new EstimateReader.OpeningPositions([..physical],true,
+                formula?new(ReferenceEqualityComparer.Instance){{root,(0,3)}}:null,
+                formula?null:new System.Collections.BitArray(new[]{true,false,false,false})),
+            NativeSectionOrders=new Dictionary<int,int?>{[7]=0},NativeSectionSources=new Dictionary<int,long?>{[7]=null},
+            NativePositionOrders=physical.Select((r,i)=>(r,i)).ToDictionary(x=>x.r.Id,
+                x=>(7,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))};
+        var moneySource=EstimateDeletePreview.Calculate(source with {Totals=source.Totals with {Id=42}},source.Rows,true);
+        source=source with {Totals=moneySource.Totals,Statistics=moneySource.Statistics};
+        CopiedRow Bare(EstimateRow row)=>new(row.Name,row.Unit,row.Qty,0m,null,row.Note,row.Formulas,null);
+        var selected=new[]{(first,Bare(first)),(second,Bare(second))};
+        var captures=Assert.IsAssignableFrom<IReadOnlyDictionary<CopiedRow,Command.FirstFormulaOriginal>>(
+            Command.FirstFormulaOriginal.CapturePartial(Nonce,Source,source,selected));
+        var stamped=selected.Select(r=>captures[r.Item2].Verify(Nonce,Target,bindPlainFamily:true)).ToArray();
+        Assert.Equal(2,stamped.Length);
+        Assert.All(stamped,r=>{Assert.Null(r.Children);Assert.Equal(0m,r.Price);Assert.Null(r.WorkPrice);});
+        Assert.Equal(childMap,stamped[0].Formulas);
+        Assert.Equal(formula?0.3m:(decimal?)null,stamped[0].PurchasePrice);
+        Assert.True(Command.PastedFamilyMoneyBasis(source,stamped));
+        var drafts=stamped.Select((r,i)=>new EstimateRow(RowKind.Position,1,i+1,-2-i,false,"",
+            r.Name,r.Unit,r.Qty,r.Price,0,r.PurchasePrice,false,r.Note)
+            {SystemId=-1,Formulas=r.Formulas}).ToArray();
+        var preview=Assert.IsType<EstimateDocument>(Command.PreviewFirstCatalogMoney(Document(false),Header(-1),stamped,drafts,true));
+        Assert.All(preview.PositionsInOrder,r=>Assert.Null(r.ParentPositionId));
+        Assert.Equal(stamped[0].PurchasePrice,preview.PositionsInOrder[0].PurchasePrice);
+        var target=Empty with {SystemId=8,Name="Цель",Members=[new(50,null,0,null,false)]};
+        Assert.True(Command.SupportsPastedClipboardFamilies(Nonce,target,stamped,50));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,target,selected.Select(x=>x.Item2).ToArray(),50));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,target,[stamped[0],stamped[0]],50));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,target,[stamped[1],stamped[0]],50));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,target,[stamped[0] with {Qty=4},stamped[1]],50));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Guid.NewGuid().ToString("N"),target,stamped,50));
+        var command=Command.CreateOwnedPastedClipboardFamilies(Nonce,target,stamped,[71,90],50,Guid.NewGuid(),Session);
+        Assert.DoesNotContain(command.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_parent_ordinal"));
+        Assert.Equal(18L,Convert.ToInt64(Assert.Single(command.Intent.Expectations,e=>e.Target.Field=="clipboard_partial_parent_0").Expected.Value));
+        Assert.Equal(20L,Convert.ToInt64(Assert.Single(command.Intent.Expectations,e=>e.Target.Field=="clipboard_partial_child_1").Expected.Value));
+        SqlWriteExecutionResult Ack(Command c)=>new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(c.Intent,
+            c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(c.Intent,Nonce,[91,92])});
+        var undo=command.CreateUndo(Session,Ack(command),Guid.NewGuid(),91);
+        Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        Assert.True(undo.CreateRedo(Session,Ack(undo),Guid.NewGuid()).IsClipboardInsert);
+        Assert.True(Command.SupportsFirstClipboard(Empty,stamped));
+        Assert.True(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,stamped));
+        _=Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,stamped,[0,90],Guid.NewGuid(),Session);
+        Assert.Null(Command.FirstFormulaOriginal.CapturePartial(Nonce,Source,source,[(first with {},Bare(first))]));
+        var nested=source.NativePositionOrders!.ToDictionary();
+        nested[21]=(7,19,3,null,false);
+        Assert.Null(Command.FirstFormulaOriginal.CapturePartial(Nonce,Source,source with {NativePositionOrders=nested},selected));
+        Assert.Null(Command.FirstFormulaOriginal.CapturePartial(Nonce,Source,source,[(first,Bare(first) with {Qty=4})]));
+        var badParent=source.NativePositionOrders!.ToDictionary();
+        badParent[18]=(7,null,0,99L,false);
+        Assert.Null(Command.FirstFormulaOriginal.CapturePartial(Nonce,Source,source with {NativePositionOrders=badParent},selected));
+        var ui=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.Contains("FirstFormulaOriginal.CapturePartial(nonce,sourceOwner,partialDocument",ui);
+    }
+
+    [Theory]
     [InlineData(false,false)]
     [InlineData(true,false)]
     [InlineData(true,true)]

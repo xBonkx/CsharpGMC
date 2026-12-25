@@ -97,16 +97,16 @@ internal sealed partial class SqlEstimateIdentityCommand
     // The existing one-root identity writer owns the catalog assignment.
     // Company financial series uses the same native text+raw map route, only
     // for a material root that keeps its kind and derived area unchanged.
-    internal bool MatchesCompanyFinancialRootText(SqlEstimateIdentityOriginal source,long id,string inputField) =>
+    internal bool MatchesCompanyFinancialRootText(SqlEstimateIdentityOriginal source,long id,string inputField,SqlEstimateIdentityOriginal.Row? confirmedBefore=null) =>
         source.Owner.CompanyId is >0 && IsCostTabRootText && MatchesOrdinaryTextQueueOriginal(source,id,inputField) &&
-        IsPlainMixedText(source) && before[id]==source.Rows[id] &&
+        IsPlainMixedText(source) && before[id]==(confirmedBefore??source.Rows[id]) &&
         !EstimateStatistics.IsWorkName(before[id].Name.Value as string??"") && before[id].Manual.Value is null &&
         Area.AutoArea(before[id].Name.Value as string,before[id].Unit.Value as string).Value==
             Area.AutoArea(after[id].Name.Value as string,after[id].Unit.Value as string).Value;
 
-    internal SqlEstimateIdentityOriginal.Row? CompanyFinancialRootTextAfter(SqlEstimateIdentityOriginal source,SqlWriteReceipt own,Guid session)
+    internal SqlEstimateIdentityOriginal.Row? CompanyFinancialRootTextAfter(SqlEstimateIdentityOriginal source,SqlWriteReceipt own,Guid session,SqlEstimateIdentityOriginal.Row? confirmedBefore=null)
     {
-        if(selected is not [var id] || !MatchesCompanyFinancialRootText(source,id,field) || session==Guid.Empty ||
+        if(selected is not [var id] || !MatchesCompanyFinancialRootText(source,id,field,confirmedBefore) || session==Guid.Empty ||
             own.ClientSessionId!=session || Intent.ClientSessionId!=session || own.OperationId!=Intent.OperationId ||
             own.RequestFingerprint!=Intent.RequestFingerprint || own.GeneratedIdentity is not {} payload ||
             own.Changes is not [var delta] || delta.Target!=Intent.Changes[0].Target ||
@@ -119,6 +119,27 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         catch(System.IO.InvalidDataException){return null;}
     }
+
+    internal static SqlEstimateIdentityCommand CreateAfterConfirmedCompanyNumber(SqlEstimateIdentityOriginal source,
+        SqlFinancialGraphOriginal basis,SqlFinancialGraphCommand.FinancialRootSeries series,long id,string field,string input,
+        Guid operation,Guid session,SqlWritePreparedCommand first,SqlWriteExecutionResult result)
+    {
+        if(!SqlWriteReceipt.IsConfirmed(session,first.Intent,result) ||
+            first.Adapter is not SqlFinancialGraphCommand numeric || first.Intent.OperationId==operation ||
+            series.ConfirmedIdentityAfterNumber(basis,source,id,numeric,result.Receipt!,session) is not {} detached)
+            throw new SqlWriteDependencyException("Exact confirmed financial root required.");
+        var text=CreateCore(source,field,[id],input,operation,session,null,costTabRootText:true,confirmedRoot:detached);
+        if(text.Intent.Changes.Any(c=>!c.Expected.Equals(c.Desired)) && !text.MatchesCompanyFinancialRootText(source,id,field,detached))
+            throw new SqlWriteDependencyException("Exact unchanged kind/area required.");
+        return text;
+    }
+
+    // Only the already confirmed same-root typed pair may use this narrow
+    // serialized collision exception, shared with ordinary root editing.
+    internal static bool SameRootFinancialIdentityScopes(SqlEstimateIdentityOriginal source,
+        SqlWritePreparedCommand first,SqlWritePreparedCommand next,long id,string labelField,bool labelFirst) =>
+        labelFirst?AllowsConfirmedTextBeforeRoot(first,next,source,id,Target(id,labelField),same:true,number:true):
+            AllowsConfirmedRootBeforeText(first,next,source,id,labelField,same:true,number:true);
 
     internal static bool IsConfirmedPlainRootText(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,
         SqlWriteExecutionResult? result,Guid session) => ConfirmedPlainTextRow(source,prepared,result,session) is not null;

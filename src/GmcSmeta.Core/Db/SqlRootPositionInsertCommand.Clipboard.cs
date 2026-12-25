@@ -174,6 +174,13 @@ internal sealed partial class SqlRootPositionInsertCommand
                 }
                 yield return Value("clipboard_origin_position",donor!.Ids[local++]);
             }
+            if(row is FirstFormulaCopy {Origin:{PartialParent:>0} part})
+            {
+                yield return Value("clipboard_partial_contract",part.Contract);
+                yield return Value("clipboard_partial_system",part.System);
+                yield return Value("clipboard_partial_parent",part.PartialParent);
+                yield return Value("clipboard_partial_child",part.Ids[0]);
+            }
             yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
             yield return Value("clipboard_name",row.Name);
             yield return Value("clipboard_unit",row.Unit);

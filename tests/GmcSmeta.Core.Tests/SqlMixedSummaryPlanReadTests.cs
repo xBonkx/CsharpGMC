@@ -275,7 +275,7 @@ public sealed class SqlMixedSummaryPlanReadTests
         while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App"))) root=root.Parent;
         Assert.NotNull(root);
         var summary=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedSummaryFeed.cs"));
-        int paint=summary.IndexOf("displayReady?.Invoke(summary)",StringComparison.Ordinal);
+        int paint=summary.IndexOf("displayReady?.Invoke(summary, borrowedAmounts)",StringComparison.Ordinal);
         int shared=summary.IndexOf("shared?.ReadComplete(conn,tx,owner.ContractId,owner.ProtocolEpoch,candidates,token)",StringComparison.Ordinal);
         int fallback=summary.IndexOf("SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId",shared,StringComparison.Ordinal);
         Assert.True(paint>=0 && shared>paint && fallback>shared);

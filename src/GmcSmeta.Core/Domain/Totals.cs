@@ -249,7 +249,8 @@ public static partial class Totals
         Func<TPosition, bool> included, Func<TPosition, TotalsPosition> project,
         int positionCount, CancellationToken token = default, Dictionary<int, decimal>? systemMaterials = null,
         Func<int, List<TPosition>?>? ownedCandidates = null, ClientCapture? clientCapture = null,
-        Func<TPosition, long>? captureId = null, Func<TPosition,NativeClientValues?>? captureNative = null)
+        Func<TPosition, long>? captureId = null, Func<TPosition,NativeClientValues?>? captureNative = null,
+        Action<TPosition, decimal>? materialReady = null)
     {
         token.ThrowIfCancellationRequested();
         if (clientCapture is not null && captureId is null) throw new ArgumentNullException(nameof(captureId));
@@ -301,6 +302,7 @@ public static partial class Totals
                 hasIncluded = true;
                 var p = project(row);
                 var (material, work) = AccumulatePosition(ref systemSum, ref workSum, p.Qty, p.Price, p.WorkPrice, roundRows);
+                materialReady?.Invoke(row, material);
                 if (clientCapture is not null)
                     clientCapture.Add(new(captureId!(row), sys.Id, p.Qty, p.Price, p.WorkPrice)
                         { Native=captureNative?.Invoke(row) }, material, work);

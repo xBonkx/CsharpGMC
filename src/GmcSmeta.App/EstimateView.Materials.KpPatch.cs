@@ -16,6 +16,8 @@ public partial class EstimateView
     {
         _materialsOrderedPublished = data is null || counts is null ? null :
             new(data, _contractId, _materialsMode, _materialsSort, _materialsOrderVersion, _materialsBuilt, counts);
+        if (data is not null && (_materialsKpContract != _contractId ||
+            !ReferenceEquals(_materialsKpCounts?.Source, data.Positions))) _materialsKpCounts = null;
         if (data is null || _materialsOrderedIndex?.Matches(_materialsBuilt) != true)
             _materialsOrderedIndex = null;
     }
@@ -105,7 +107,11 @@ public partial class EstimateView
     private void RememberMaterialsKp(CostMaterialsData? data, MaterialsTileTotals.GroupedCounts? counts)
     {
         _materialsKpPublished = data;
-        _materialsKpCounts = counts;
+        // A grouping-only switch retires the KP row owner, not its exact
+        // immutable sums. A later financial/structural source retires both.
+        if (counts is not null) _materialsKpCounts = counts;
+        else if (_materialsKpContract != _contractId ||
+            !ReferenceEquals(_materialsKpCounts?.Source, _materialsData?.Positions)) _materialsKpCounts = null;
         _materialsKpContract = _contractId;
         if (data is null || _materialsKpRowIndex?.Matches(_materialsBuilt) != true)
             _materialsKpRowIndex = null;

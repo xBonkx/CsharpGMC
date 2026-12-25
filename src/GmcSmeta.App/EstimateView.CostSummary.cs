@@ -380,12 +380,13 @@ public partial class EstimateView
                         scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                         {
                             var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed);
-                            void StartProjection(CostSummaryData data)
+                            void StartProjection(CostSummaryData data, CostSummaryAmounts.Snapshot? borrowedAmounts)
                             {
                                 if (data.Rows.Count <= firstPaintRows || checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;
                                 early = Task.Run(() =>
                                 {
-                                    var projection = PrepareSummaryProjection(data, options, previewToken, cache,
+                                    var exactCache = borrowedAmounts is null ? cache : cache with { Amounts = borrowedAmounts };
+                                    var projection = PrepareSummaryProjection(data, options, previewToken, exactCache,
                                         rows => offer.TrySetResult((data, checkpoint.Cursor, rows)), firstPaintRows, openingPicker: true);
                                     formatted.TrySetResult(projection.Result.Rows);
                                     return projection;
@@ -406,7 +407,11 @@ public partial class EstimateView
                     }
                     var scopedPrepared = early is null ? null : await early.ConfigureAwait(false);
                     if (scopedPrepared is null || !ReferenceEquals(scopedPrepared.Input.Data, scopedData.Data))
-                        scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache, openingPicker: previewView is not null);
+                    {
+                        var exactCache = scopedData.Owned.BorrowedAmounts is { } amounts
+                            ? cache with { Amounts = amounts } : cache;
+                        scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, exactCache, openingPicker: previewView is not null);
+                    }
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
                         Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,

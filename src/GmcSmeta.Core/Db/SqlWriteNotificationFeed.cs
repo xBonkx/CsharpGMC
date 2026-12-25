@@ -80,7 +80,8 @@ public sealed record SqlWriteFeedPage
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
         bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false,
         bool exactFifo = false,IReadOnlySet<SqlWriteTarget>? ownedQtyMaps=null,IReadOnlySet<SqlWriteTarget>? ownedPriceMaps=null,
-        IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null,IReadOnlyList<SqlWriteReceipt>? ownedIdentityTextReceipts=null)
+        IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null,IReadOnlyList<SqlWriteReceipt>? ownedIdentityTextReceipts=null,
+        bool sameRootIdentityPair=false)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -99,7 +100,8 @@ public sealed record SqlWriteFeedPage
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         // A mixed material-note slot requires a typed singleton receipt from
         // the exact FIFO, not just a recognized field name in the journal.
-        if(ownedMaterialNoteReceipts is not null && ownedIdentityTextReceipts is not null)return false;
+        if(ownedMaterialNoteReceipts is not null && ownedIdentityTextReceipts is not null ||
+            sameRootIdentityPair && ownedIdentityTextReceipts is not {Count:1})return false;
         HashSet<SqlWriteReceipt>? typedText=null;
         if((ownedMaterialNoteReceipts??ownedIdentityTextReceipts) is {} textReceipts)
         {
@@ -114,7 +116,19 @@ public sealed record SqlWriteFeedPage
                     delta.Before.Equals(delta.After) || !textRoots.Add(delta.Target.Id) ||
                     !typedText.Add(text) || !receipts.Contains(text))return false;
             }
-            if(receipts.Any(r=>!typedText.Contains(r) && r.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id))))return false;
+            if(sameRootIdentityPair)
+            {
+                // A verified, isolated two-receipt pair, never arbitrary
+                // same-row text overlap. The typed verifier proves both
+                // postimages and the already confirmed intermediate owner.
+                if(!identity || receipts.Count!=2 || receipts.FirstOrDefault(r=>!typedText.Contains(r)) is not {} numeric ||
+                    numeric.GeneratedIdentity is not null || numeric.Changes.Count!=2 ||
+                    numeric.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) &&
+                        c.Target.Field is ("qty" or "price" or "purchase_price"))!=1 ||
+                    numeric.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id) && c.Target.Field=="formulas")!=1)
+                    return false;
+            }
+            else if(receipts.Any(r=>!typedText.Contains(r) && r.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id))))return false;
         }
         if (articles is not null)
         {

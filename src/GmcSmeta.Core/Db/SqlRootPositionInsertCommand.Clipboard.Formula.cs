@@ -8,7 +8,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     // FLOATs; each scalar and logical map key must agree with the same native publication.
     // Do not retain the entire opened estimate just to compare Ctrl+C witnesses after switching documents.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EstimateReader.OpeningPositions,object> ClipboardImages=new();
-    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At,int? SectionOrder,int? SectionParent,int? ParentOrder,bool ExactHeader,bool Plain);
+    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At,int? SectionOrder,int? SectionParent,int? ParentOrder,bool ExactHeader,bool Plain,int PartialParent=0,int ParentCount=0);
     internal sealed class FirstFormulaOriginal
     {
         private readonly CopiedRow Copy;
@@ -27,6 +27,8 @@ internal sealed partial class SqlRootPositionInsertCommand
                 !SqlSystemCopyCommand.CopyFormulaValuesMatch(Copy.Formulas,true,(double)Copy.Qty,(double)Copy.Price,(double?)Copy.PurchasePrice,(double?)Copy.WorkPrice))
                 throw new SqlWriteDependencyException("Исходные значения формул не совпадают со скопированными строками.");
             var keys=SqlFormulaKeyEvidence.ReadSelected(SqlWriteValue.From(Copy.Formulas),["qty","price","purchase_price","work_price"]);
+            if(Family is {PartialParent:>0} && (keys["price"].Value is not null || keys["work_price"].Value is not null))
+                throw new SqlWriteDependencyException("Продажа и СМР не являются формулами комплектующей.");
             bool childFormula=false;
             foreach (var child in Copy.Children??[])
             {
@@ -51,6 +53,59 @@ internal sealed partial class SqlRootPositionInsertCommand
                     !c.Work.Value.MatchesNative((double?)Copy.WorkPrice)) throw new SqlWriteDependencyException("Исходная формула строки изменилась.");
             }
             return new FirstFormulaCopy(Copy,Nonce,Source.ProtocolEpoch,Family){WorkPrice=Copy.WorkPrice};
+        }
+
+        // A selected component is copied as an independent line (the legacy
+        // Ctrl+C projection). Its old parent is evidence, never a new parent ID.
+        // Capture every selected child from the same complete native publication
+        // and prove the ORIGINAL whole direct family once per parent.
+        internal static IReadOnlyDictionary<CopiedRow,FirstFormulaOriginal>? CapturePartial(
+            string nonce,SqlSectionIdentity owner,EstimateDocument source,
+            IReadOnlyList<(EstimateRow Row,CopiedRow Copy)> selected)
+        {
+            if(!Admitted(owner) || !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
+                source is not {Locked:false,MoneyFromStages:false,PositionsInOrder:EstimateReader.OpeningPositions pub} ||
+                source.ContractId!=owner.ContractId || source.Form!=owner.Form || source.NativePositionOrders is not {} native ||
+                native.Count!=source.Positions || pub.Count!=source.Positions || source.NativeSectionSources is not {} systems)
+                return null;
+            var at=pub.Select((r,i)=>(r.Id,i)).ToDictionary(x=>x.Id,x=>x.i);
+            var children=native.Where(x=>x.Value.ParentId.HasValue).ToLookup(x=>x.Value.ParentId!.Value);
+            var result=new Dictionary<CopiedRow,FirstFormulaOriginal>(ReferenceEqualityComparer.Instance);
+            var parents=new Dictionary<int,int>();
+            var chosen=new HashSet<int>();
+            foreach(var (row,copy) in selected)
+            {
+                if(row.ParentPositionId is not int parent || row.Id<=0 || !chosen.Add(row.Id) ||
+                    !at.TryGetValue(row.Id,out var index) || !ReferenceEquals(pub[index],row) ||
+                    !at.TryGetValue(parent,out var rootIndex) || !systems.TryGetValue(row.SystemId,out var stage) || stage.HasValue ||
+                    copy.GetType()!=typeof(CopiedRow) || copy.Children is {Count:>0} || copy.Name!=row.Name ||
+                    copy.Unit!=row.Unit || copy.Qty!=row.Qty || copy.Note!=row.Note || copy.Price!=0 || copy.WorkPrice.HasValue ||
+                    copy.PurchasePrice.HasValue || copy.Formulas!=row.Formulas) return null;
+                if(!parents.TryGetValue(parent,out int count))
+                {
+                    var root=pub[rootIndex];
+                    var parts=children[parent].OrderBy(x=>x.Value.Order).ThenBy(x=>x.Key).ToArray();
+                    count=parts.Length;
+                    if(root.Id!=parent || root.IsSub || root.IsAreaSummary || root.OutOfKp || root.SystemId!=row.SystemId ||
+                        !native.TryGetValue(parent,out var head) || head.ParentId.HasValue || head.StageSource.HasValue ||
+                        head.SystemId!=row.SystemId || head.Outside!=false || !head.Order.HasValue ||
+                        !ExactPublishedFamily(pub,rootIndex,count) ||
+                        parts.Where((p,i)=>p.Key!=pub[rootIndex+i+1].Id || p.Value.SystemId!=root.SystemId ||
+                            p.Value.Outside!=false || p.Value.StageSource.HasValue || !p.Value.Order.HasValue ||
+                            children.Contains(p.Key)).Any()) return null;
+                    parents.Add(parent,count);
+                }
+                if(index<=rootIndex || index>rootIndex+count) return null;
+                // The old standalone component DTO omits purchase; an admitted
+                // local purchase expression must keep its exact planned value.
+                var map=EstimateClipboardProjection.ComponentFormulaMap(row.Formulas);
+                var frozen=copy with {Children=null,Formulas=map,PurchasePrice=row.PurchasePrice};
+                if(!MatchesPublishedSourceRow(source,row,frozen,row.SystemId,parent,projectEmptyComponentMap:true)) return null;
+                result.Add(copy,new(frozen,nonce,owner,null,
+                    new(owner.ContractId,row.SystemId,[row.Id],ClipboardImages.GetOrCreateValue(pub),index,null,null,null,false,
+                        PlainDisplayRoot(frozen),parent,count)));
+            }
+            return result;
         }
 
         internal static FirstFormulaOriginal? Capture(string nonce,SqlSectionIdentity owner,
@@ -137,6 +192,10 @@ internal sealed partial class SqlRootPositionInsertCommand
         }
     }
 
+    private static bool ExactPublishedFamily(EstimateReader.OpeningPositions pub,int at,int count) =>
+        at>=0 && count>=0 && count<pub.Count-at &&
+        (pub.ExactFamilyIndex(pub[at],count,at:at)==at || pub.ExactFamilyIndex(pub[at],count,plain:true,at:at)==at);
+
     internal static bool VerifiedFirstChildMaps(CopiedRow row) => row is FirstFormulaCopy f && f.Unchanged;
 
     private static bool MatchesPublishedSourceRow(EstimateDocument document,EstimateRow row,CopiedRow input,int system,long? parent,
@@ -172,7 +231,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(first.Contract==document.ContractId)
         {
             if(pub is null) return false;
-            starts=copies.ToDictionary(f=>f.Origin!.Ids[0],_=>-1);
+            starts=copies.SelectMany(f=>f.Origin!.PartialParent>0 ?
+                new[]{f.Origin.Ids[0],f.Origin.PartialParent} : new[]{f.Origin.Ids[0]}).Distinct().ToDictionary(id=>id,_=>-1);
             var missing=starts.Count;
             for(int i=0;i<pub.Count && missing>0;i++)
                 if(starts.TryGetValue(pub[i].Id,out var found) && found<0) {starts[pub[i].Id]=i; missing--;}
@@ -186,7 +246,14 @@ internal sealed partial class SqlRootPositionInsertCommand
             if(starts is not null)
             {
                 at=starts[origin.Ids[0]];
-                if(pub is null || at<previousEnd || origin.Ids.Length>pub.Count-at || pub.ExactFamilyIndex(pub[at],origin.Ids.Length-1,origin.Plain,at)!=at) return false;
+                if(pub is null || at<previousEnd || origin.Ids.Length>pub.Count-at) return false;
+                if(origin.PartialParent>0)
+                {
+                    var parentAt=starts[origin.PartialParent];
+                    if(pub[parentAt].SystemId!=origin.System || at<=parentAt || at>parentAt+origin.ParentCount ||
+                        !ExactPublishedFamily(pub,parentAt,origin.ParentCount)) return false;
+                }
+                else if(pub.ExactFamilyIndex(pub[at],origin.Ids.Length-1,origin.Plain,at)!=at) return false;
                 previousEnd=at+origin.Ids.Length;
             }
             int n=0;
@@ -196,7 +263,8 @@ internal sealed partial class SqlRootPositionInsertCommand
                 if(at>=0)
                 {
                     var row=document.PositionsInOrder[at+n];
-                    if(row.Id!=origin.Ids[n] || !MatchesPublishedSourceRow(document,row,input,origin.System,parent is int p ? origin.Ids[p] : null) ||
+                    if(row.Id!=origin.Ids[n] || !MatchesPublishedSourceRow(document,row,input,origin.System,origin.PartialParent>0 ? origin.PartialParent :
+                        parent is int p ? origin.Ids[p] : null,projectEmptyComponentMap:origin.PartialParent>0) ||
                         !maps.TryAdd(row.Id,input.Formulas)) return false;
                 }
                 if(created is not null && !maps.TryAdd(created[nextCreated],input.Formulas)) return false;

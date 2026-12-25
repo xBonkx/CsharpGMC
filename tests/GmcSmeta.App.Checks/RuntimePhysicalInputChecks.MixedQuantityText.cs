@@ -159,17 +159,17 @@ internal static partial class RuntimePhysicalInputChecks
     // Real held acknowledged reader, real routed edits, independent native
     // fields and two own inverse/redo tickets. Only reviewed disposable KP.
     private static int RunMixedIdentityMatrix(EstimateView page,string connection,string nonce,int document,
-        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab)
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab,bool company=false)
     {
-        if(document!=30072 || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
-            throw new InvalidOperationException("Only the reviewed disposable document 30072 is supported.");
+        if(document!=(company?20066:30072) || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
+            throw new InvalidOperationException("Only the reviewed disposable documents 20066/30072 are supported.");
         string number=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_NUMBER")??"qty";
         string text=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_TEXT")??"name";
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
-        bool same=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_SAME_ROW")=="1";
+        bool same=company || Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_SAME_ROW")=="1";
         bool formula=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_FORMULA")=="1";
         bool note=text=="note"&&tab=="Estimate" || text=="cost_note"&&tab=="Materials";
-        if(number is not ("qty" or "price" or "purchase_price") || !note&&text is not ("name" or "unit") || !reverse&&tab=="Estimate"&&number=="purchase_price")
+        if(number is not ("qty" or "price" or "purchase_price") || !note&&text is not ("name" or "unit") || !company&&!reverse&&tab=="Estimate"&&number=="purchase_price" || company && (note || formula))
             throw new InvalidOperationException("Only native literal roots in the proven mixed directions.");
         long a=71124,b=same?a:71125;long control=71126;
         long[] ids=[71124,71125,control];
@@ -179,14 +179,37 @@ internal static partial class RuntimePhysicalInputChecks
         if(tab=="Estimate" && number=="purchase_price" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)purchase.IsChecked=true;
         var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):
             (DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
+        var stamp=Guid.NewGuid().ToString("N")[..8];
+        SqlEstimateIdentityOriginal? companySource=null;SqlFinancialGraphOriginal? companyBasis=null;
+        SqlFinancialGraphCommand.FinancialRootSeries? companySeries=null;
+        if(company)
+        {
+            if(state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal original ||
+                state(tab=="Materials"?"_scopedMaterialsFinancial":tab=="Summary"?"_scopedSummaryFinancial":"_scopedEstimateFinancial") is not {} basis ||
+                Member(basis,"Original") is not SqlFinancialGraphOriginal graph ||
+                Member(basis,"FinancialRoots") is not SqlFinancialGraphCommand.FinancialRootSeries series)return Fail("company source");
+            companySource=original;companyBasis=graph;companySeries=series;
+            bool Target(long id)
+            {
+                if(!series.CanReserve(graph,id,number) || !series.MatchesIdentityOriginal(graph,original,id,text))return false;
+                var row=original.Rows[id];var proposed=InputFor(new(2,text,id,true),text=="name"?row.Name.Value:row.Unit.Value,stamp);
+                return Area.AutoArea(row.Name.Value as string,row.Unit.Value as string).Value==
+                    Area.AutoArea(text=="name"?proposed:row.Name.Value as string,text=="unit"?proposed:row.Unit.Value as string).Value;
+            }
+            var shown=grid.Items.Cast<object>().Select(PhysicalId).Where(id=>id>0).Distinct().ToArray();
+            a=shown.FirstOrDefault(Target);b=a;
+            control=shown.FirstOrDefault(id=>id!=a && series.Operands.ContainsKey(id));
+            if(a<=0 || control<=0)return Fail("same company root/control");
+            ids=[a,control];
+        }
         object Row(long id)=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
         DataGridColumn Col(string f)=>grid.Columns.Single(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
             (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==f||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==f));
-        var before=ReadNative(connection,nonce,document,ids,includeNotes:note);
-        if(before.Count!=ids.Length*(NativeFields.Length+(note?2:0)) || state("_scopedSession") is not Guid session)return Fail("native owner");
+        var before=ReadNative(connection,nonce,document,ids,includeNotes:note,includeCatalog:company);
+        if(before.Count!=ids.Length*(NativeFields.Length+(note?2:0)+(company?1:0)) || state("_scopedSession") is not Guid session)return Fail("native owner");
         var scalar=new Sample(new(1,number,a,true)){Input=InputFor(new(1,number,a,true),before[(a,number)],"mixed")};
         if(formula)scalar.Input="="+scalar.Input+"+0";
-        var label=new Sample(new(2,text,b,true)){Input=InputFor(new(2,text,b,true),before[(b,text)],Guid.NewGuid().ToString("N")[..8])};
+        var label=new Sample(new(2,text,b,true)){Input=InputFor(new(2,text,b,true),before[(b,text)],stamp)};
         var first=reverse?label:scalar;var second=reverse?scalar:label;
         var nativeNumber=(double)NumberText.Parse(scalar.Input)!.Value;
         var rowA=Row(a);var rowB=Row(b);
@@ -221,21 +244,37 @@ internal static partial class RuntimePhysicalInputChecks
         var fifo=state("_scopedCellBurst");var queue=state("_scopedQueue");
         if(History().Length!=count+1 || fifo is null || queue is null)return Fail("first receipt");
         if(!Gesture(grid,reverse?rowA:rowB,Col(second.Slot.Field),second) || !read.IsCancellationRequested ||
-            !ReferenceEquals(fifo,state("_scopedCellBurst")) || !ReferenceEquals(queue,state("_scopedQueue")) || Member(fifo,"Accepted") is not IList entries || entries.Count!=2)
+            !ReferenceEquals(fifo,state("_scopedCellBurst")) || !ReferenceEquals(queue,state("_scopedQueue")) || Member(fifo,"Accepted") is not IList entries ||
+            (company?Member(fifo,"FinancialReservations") is not IList {Count:1} || Member(fifo,"FinancialTextReservations") is not IDictionary {Count:1}:entries.Count!=2))
             return Fail("second editor/FIFO");
         bool money=wanted.Length>0&&Paint().SequenceEqual(wanted);
         Program.PumpUntil(()=>reload.IsCompleted,"obsolete mixed identity read");reload.GetAwaiter().GetResult();
         Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity terminal");
-        var after=ReadNative(connection,nonce,document,ids,includeNotes:note);
+        var after=ReadNative(connection,nonce,document,ids,includeNotes:note,includeCatalog:company);
         var rawMap=SqlWriteValue.From(before[(a,"formulas")]);
         var beforeKey=SqlFormulaKeyEvidence.Read(rawMap,number);var afterKey=SqlFormulaKeyEvidence.FromInput(number,scalar.Input);
         var expectedMap=SqlFormulaKeyEvidence.Patch(rawMap,number,beforeKey,afterKey);
         // The existing logical-key inverse intentionally preserves unrelated
         // current tokens, not the formatting of the original JSON container.
-        var undoMap=SqlFormulaKeyEvidence.Patch(expectedMap,number,afterKey,beforeKey);
+        var undoMap=company?rawMap:SqlFormulaKeyEvidence.Patch(expectedMap,number,afterKey,beforeKey);
+        SqlWriteValue? assignedCatalog=null;
+        if(company)
+        {
+            var steps=History().Skip(count).ToArray();
+            if(steps.Length!=2 || companySource is null || companyBasis is null || companySeries is null ||
+                steps[reverse?0:1].Command.Adapter is not SqlEstimateIdentityCommand actualText ||
+                steps[reverse?0:1].Result.Receipt is not {} ownLabel || steps[reverse?1:0].Command.Adapter is not SqlFinancialGraphCommand actualNumber ||
+                steps[reverse?1:0].Result.Receipt is not {} ownNumber)return Fail("company receipts");
+            var detached=reverse?null:companySeries.ConfirmedIdentityAfterNumber(companyBasis,companySource,a,actualNumber,ownNumber,session);
+            if(!reverse && detached is null || actualText.CompanyFinancialRootTextAfter(companySource,ownLabel,session,detached) is not {} assigned)
+                return Fail("company catalog/identity");
+            assignedCatalog=assigned.Catalog;
+        }
         bool Native(IReadOnlyCollection<Sample> changes,Dictionary<(long Id,string Field),object?> observed)=>
             observed.Count==before.Count && before.All(p=>observed.TryGetValue(p.Key,out var value) &&
-                (p.Key==(a,"formulas")?(changes.Contains(scalar)?expectedMap:undoMap).MatchesNative(value):
+                (company && p.Key==(a,"catalog_item_id")?
+                    (changes.Contains(label)?assignedCatalog!:SqlWriteValue.From(p.Value)).MatchesNative(value):
+                p.Key==(a,"formulas")?(changes.Contains(scalar)?expectedMap:undoMap).MatchesNative(value):
                     changes.SingleOrDefault(sample=>p.Key==(sample.Slot.Id,sample.Slot.Field)) is {} changed?
                         MatchesNative(changed.Slot.Field,value,ReferenceEquals(changed,scalar)?nativeNumber.ToString("R",CultureInfo.InvariantCulture):changed.Input):Equals(value,p.Value)));
         bool receipts=!unsafeState()&&History().Length==count+2&&History().Skip(count).Zip(new[]{first,second}).All(pair=>
@@ -246,9 +285,9 @@ internal static partial class RuntimePhysicalInputChecks
             if(page.FindName(undo?"UndoButton":"RedoButton") is not Button {IsEnabled:true} button)return Fail("history unavailable");
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity history");
-            if(unsafeState()||!Native(expected,ReadNative(connection,nonce,document,ids,includeNotes:note)))return Fail("history native");
+            if(unsafeState()||!Native(expected,ReadNative(connection,nonce,document,ids,includeNotes:note,includeCatalog:company)))return Fail("history native");
         }
-        Console.WriteLine($"PASS MIXED_IDENTITY {tab} {number}/{text} reverse={reverse} same={same} formula={formula} two exact receipts+four history; immediate row money and control exact");
+        Console.WriteLine($"PASS MIXED_IDENTITY {tab} {number}/{text} reverse={reverse} same={same} formula={formula} company={company} two exact receipts+four history; immediate row money and control exact");
         return 0;
     }
 

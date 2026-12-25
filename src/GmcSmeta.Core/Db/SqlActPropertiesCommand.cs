@@ -235,6 +235,84 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         return matches;
     }
 
+    // Linked/adjusted/grouped properties use the same seven native fields
+    // and saved ledger as the writer. Compare the already-read legal graph,
+    // selected lines and signed history before skipping the duplicate SQL.
+    internal bool? MatchLinkedPropertiesReadback(long contract,long act,SqlWriteReceipt receipt,
+        Native fresh,SqlActSignatureCommand.Original? authority)
+    {
+        var before=original.Native; var h=before.Identity;
+        if(before.ActId!=act || h.ContractId!=contract || fresh.ActId!=act ||
+            authority is not {SignatureLegalScope:{Storage:not null} current,LegalNativeGraph:not null,NativeLinesDigest:not null} ||
+            original.Scope.Storage is null || original.LegalNativeGraph is null || original.SelectedLines is null ||
+            authority.Header.ActId!=act || authority.Header.Identity.Epoch!=h.Epoch ||
+            !authority.Header.Identity.SameNative(fresh.Identity) || current.SelectedDocumentId!=contract ||
+            current.LegalAgreementId!=h.AgreementId || receipt.OperationId!=Intent.OperationId ||
+            receipt.ClientSessionId!=Intent.ClientSessionId || receipt.RequestFingerprint!=Intent.RequestFingerprint ||
+            receipt.Changes.Count!=Intent.Changes.Count) return null;
+        var expected=ExpectedIdentity(h);
+        if(edit.GroupTransfer is not null)
+        {
+            var group=current.ExplicitGroups.Groups.SingleOrDefault(g=>g.Members.Any(m=>m.ActId==act));
+            expected=expected with {ExplicitGroup=group?.Number,GroupFingerprint=group is null ? null : SqlActSignatureCommand.Digest(group)};
+        }
+        // A nonstructural DS edit intentionally doesn't own an earlier
+        // amount or peer version. In that case use old SQL if any collateral
+        // differs rather than calling a legitimate independent edit a conflict.
+        if(!fresh.Identity.SameNative(expected) ||
+            before.Adjusted!=fresh.Adjusted || authority.NativeLinesDigest!=original.SelectedLines ||
+            (authority.LegalNativeGraph with {SelectedHeader=null})!=original.LegalNativeGraph ||
+            !MatchesLinkedPropertiesScope(original.Scope,current) || !MatchesSelectedPropertiesProjection(original.Scope,current))
+            return structural ? false : null;
+
+        var observed=Fields(fresh,edit);
+        if(edit.GroupTransfer is not null)
+            observed.Add(new(new(SqlWriteEntity.Agreement,h.AgreementId,"ks3_explicit"),
+                SqlWriteValue.From(current.Storage.Ledger),SqlWriteValue.From(proposedLedger)));
+        if(observed.Count!=receipt.Changes.Count) return null;
+        var correct=true;
+        foreach(var field in observed)
+        {
+            var index=SqlWriteReceipt.FindTarget(Intent,field.Target);
+            if(index<0) return null;
+            correct&=receipt.Changes[index].After.Equals(field.Expected);
+        }
+        return correct;
+    }
+
+    private static SqlServerActs.ActInfo NativeAct(SqlServerActs.ActInfo a)=>a with {
+        ExplicitKs3Group=null,ExplicitKs3Date=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
+
+    private bool MatchesLinkedPropertiesScope(SqlServerKsContractScope.Scope before,SqlServerKsContractScope.Scope after)
+    {
+        if(before.Storage is null || after.Storage is null) return false;
+        // Exact same signed-history policy as the transaction. It sums the
+        // existing captured act amounts; it does not recalculate signed rows.
+        try { KsExplicitGroups.RequireSignedHistoryUnchanged(before,after); }
+        catch(InvalidOperationException) { return false; }
+        var act=original.Native.ActId;
+        var expectedStorage=edit.GroupTransfer is null ? before.Storage : before.Storage with {Ledger=proposedLedger};
+        return after.LegalAgreementId==original.Native.Identity.AgreementId &&
+            after.Documents.SequenceEqual(before.Documents) &&
+            after.Storage==expectedStorage &&
+            after.Acts.Where(a=>a.Id!=act).Select(NativeAct).OrderBy(a=>a.Id).SequenceEqual(
+                before.Acts.Where(a=>a.Id!=act).Select(NativeAct).OrderBy(a=>a.Id)) &&
+            (edit.GroupTransfer is null || after.Acts.Any(a=>a.Id==act && a.ContractId==original.Native.Identity.ContractId &&
+                KsWorkspaceProjection.GroupKey(a)==edit.GroupTransfer.To));
+    }
+
+    private bool MatchesSelectedPropertiesProjection(SqlServerKsContractScope.Scope before,SqlServerKsContractScope.Scope after)
+    {
+        var act=original.Native.ActId;
+        var selected=before.Acts.SingleOrDefault(a=>a.Id==act);
+        var actual=after.Acts.SingleOrDefault(a=>a.Id==act);
+        return after.AgreementNumber==before.AgreementNumber &&
+            after.OptionalDeductionsActIds.SetEquals(before.OptionalDeductionsActIds) &&
+            after.Opening==before.Opening && after.InitialCosts==before.InitialCosts &&
+            selected is not null && actual is not null && NativeAct(actual)==NativeAct(selected with {
+                Number=edit.Number,Date=edit.Date,PeriodFrom=edit.PeriodFrom,PeriodTo=edit.PeriodTo});
+    }
+
     private SqlActChargeOriginal.Scope ExpectedIdentity(SqlActChargeOriginal.Scope h) =>
         h with {ActNumber=edit.Number,Date=edit.Date,From=edit.PeriodFrom,To=edit.PeriodTo};
 
@@ -337,19 +415,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(legal is not null)
         {
             var legalAfter=SqlServerKsContractScope.Read(conn,h.ContractId,32,transaction:tx,requireOverview:true);
-            KsExplicitGroups.RequireSignedHistoryUnchanged(legal,legalAfter);
-            // Only the edited native header may change. Group overlays and
-            // stored-order ranks are projections of the separately checked ledger.
-            static SqlServerActs.ActInfo NativeAct(SqlServerActs.ActInfo a)=>a with {
-                ExplicitKs3Group=null,ExplicitKs3Date=null,Ks3OrderGroup=null,Ks3OrderIndex=null };
-            var expectedStorage=groupPlan is null ? legal.Storage : legal.Storage! with { Ledger=proposedLedger };
-            if(legalAfter.LegalAgreementId!=h.AgreementId ||
-                !legalAfter.Documents.SequenceEqual(legal.Documents) ||
-                !legalAfter.Acts.Where(a=>a.Id!=n.ActId).Select(NativeAct).OrderBy(a=>a.Id).SequenceEqual(
-                    legal.Acts.Where(a=>a.Id!=n.ActId).Select(NativeAct).OrderBy(a=>a.Id)) ||
-                legalAfter.Storage!=expectedStorage ||
-                groupPlan is not null && !legalAfter.Acts.Any(a=>a.Id==n.ActId && a.ContractId==h.ContractId &&
-                    KsWorkspaceProjection.GroupKey(a)==edit.GroupTransfer!.To))
+            if(!MatchesLinkedPropertiesScope(legal,legalAfter))
                 throw new SqlWriteDependencyException("Изменился юридический состав КС-3 после записи реквизитов.");
         }
         return receipt;

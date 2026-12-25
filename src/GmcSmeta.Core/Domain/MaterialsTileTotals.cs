@@ -102,24 +102,31 @@ public static class MaterialsTileTotals
     public static GroupedCounts CountBySystem(IEnumerable<CostMaterialsPosition> positions) =>
         CountBySystem(positions, CancellationToken.None);
 
-    public static GroupedCounts CountBySystem(IEnumerable<CostMaterialsPosition> positions, CancellationToken token)
+    public static GroupedCounts CountBySystem(IEnumerable<CostMaterialsPosition> positions, CancellationToken token,
+        TotalCounts? retainedTotal = null)
     {
         token.ThrowIfCancellationRequested();
+        // Ordered and KP views share this exact original contribution order.
+        // On the same source only the previously missing section sums are needed.
+        var retained = ReferenceEquals(retainedTotal?.Source, positions) ? retainedTotal : null;
         var total = new Accumulator();
         var systems = new Dictionary<long, Accumulator>();
-        var exact = true;
+        var exact = retained?.ExactDeltaSafe ?? true;
         var count = 0;
         foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
             var contribution = Contribution(p);
-            if (exact) exact = ++count <= ExactDecimalSum.MaxContributions && contribution.CanSumExactly;
-            total.Add(contribution);
+            if (retained is null)
+            {
+                if (exact) exact = ++count <= ExactDecimalSum.MaxContributions && contribution.CanSumExactly;
+                total.Add(contribution);
+            }
             systems.TryGetValue(p.SystemId, out var group);
             group.Add(contribution);
             systems[p.SystemId] = group;
         }
-        return new(total.Values, systems.ToDictionary(pair => pair.Key, pair => pair.Value.Values))
+        return new(retained?.Total ?? total.Values, systems.ToDictionary(pair => pair.Key, pair => pair.Value.Values))
         {
             Source = positions,
             ExactDeltaSafe = exact,

@@ -182,11 +182,17 @@ public sealed class MaterialsTileTotalsTests
             MaterialsTileTotals.TryReuseTotal(data.Positions, null, grouped));
         Assert.Equal(MaterialsTileTotals.CountSnapshot(data.Positions).Total, total.Total);
         Assert.Same(total, MaterialsTileTotals.TryReuseTotal(data.Positions, total, grouped));
+        var fromOrdered = MaterialsTileTotals.CountBySystem(data.Positions, default, total);
+        Assert.Equal(grouped.Total, fromOrdered.Total);
+        Assert.Equal(grouped.BySystem.ToArray(), fromOrdered.BySystem.ToArray());
+        Assert.Equal(grouped.ExactDeltaSafe, fromOrdered.ExactDeltaSafe);
         var different = data.Positions.ToArray();
         Assert.Null(MaterialsTileTotals.TryReuseGrouped(different, grouped));
         Assert.Null(MaterialsTileTotals.TryReuseTotal(different, total, grouped));
         var next = data with { Positions = new[] { data.Positions[0] with { Plan = 20m }, data.Positions[1] } };
         var plan = Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(data, next));
+        var changedGroups = MaterialsTileTotals.CountBySystem(next.Positions, default, total);
+        Assert.Equal(MaterialsTileTotals.Count(next.Positions), changedGroups.Total);
         var updated = Assert.IsType<MaterialsTileTotals.TotalCounts>(MaterialsTileTotals.TryApplyExactTotalDelta(total, plan));
         Assert.Equal(MaterialsTileTotals.Count(next.Positions), updated.Total);
     }

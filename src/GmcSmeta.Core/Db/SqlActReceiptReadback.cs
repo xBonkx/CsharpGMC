@@ -14,7 +14,8 @@ internal static class SqlActReceiptReadback
         SqlWritePreparedCommand command, SqlWriteReceipt receipt, long createdActId, long createdPositionId,
         CancellationToken token,IReadOnlyDictionary<long,SqlActQuantityCommand.Original>? freshQuantities=null,
         IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null,
-        SqlActPropertiesCommand.Native? freshProperties=null,SqlActAdjustmentCommand.Original? freshAdjustment=null)
+        SqlActPropertiesCommand.Native? freshProperties=null,SqlActAdjustmentCommand.Original? freshAdjustment=null,
+        SqlActSignatureCommand.Original? freshSignature=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if (receipt.OperationId != command.Intent.OperationId ||
@@ -41,6 +42,9 @@ internal static class SqlActReceiptReadback
                  formulaCoverage is null && freshQuantities is not null &&
                  plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities))) return true;
         }
+        if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActSignatureCommand signatureReadback &&
+            signatureReadback.MatchLinkedSignatureReadback(contractId,actId,command.DomainScope,receipt,freshSignature) is bool signatureMatch)
+            return signatureMatch;
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand chargeReadback &&
             (chargeReadback.MatchPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header) ??
              chargeReadback.MatchLinkedChargeReadback(contractId,actId,command.DomainScope,receipt,freshCharges)) is bool match)
@@ -49,7 +53,8 @@ internal static class SqlActReceiptReadback
             freshProperties is { } currentProperties &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Object,currentProperties.Identity.ObjectId,SqlWriteScopeRole.State),out _) &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,currentProperties.Identity.AgreementId,SqlWriteScopeRole.State),out _) &&
-            properties.MatchPlainPropertiesReadback(contractId,actId,receipt,currentProperties,freshCharges) is bool propertyMatch)
+            (properties.MatchPlainPropertiesReadback(contractId,actId,receipt,currentProperties,freshCharges) ??
+             properties.MatchLinkedPropertiesReadback(contractId,actId,receipt,currentProperties,freshSignature)) is bool propertyMatch)
             return propertyMatch;
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActAdjustmentCommand adjustmentReadback &&
             freshAdjustment is { } currentAdjustment &&
@@ -113,6 +118,9 @@ internal static class SqlActReceiptReadback
                 default: return false;
             }
         }
+        if(command.Adapter is SqlActLifecycleCommand lifecycleReadback &&
+            lifecycleReadback.ProvesLinkedStorageReadback(contractId,actId,createdActId,receipt,freshSignature,storage))
+            storage.Clear();
         // Reuse the journal marker in this very Snapshot, not merely an
         // earlier candidate ID belonging to the same act or document.
         try
