@@ -227,6 +227,40 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void RetiredComplexEditorKeepsExactUnsubmittedInputAndOriginalGroupMembership()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        // Preserve the actual owner's row/column and frozen IDs, not the
+        // new set of visible members or their potentially renamed title.
+        var capture=source[source.IndexOf("private ScopedSummaryInlineEdit? CaptureSummaryEdit",StringComparison.Ordinal)..
+            source.IndexOf("internal void SummaryGrid_PreparingCellForEdit",StringComparison.Ordinal)];
+        Assert.Contains("row.MemberIds.ToArray()",capture);
+        Assert.Contains("IsComplexGroup = row.IsMerged || row.IsSystemHeader",capture);
+        Assert.Contains("RecoveryLabel = row.Name",capture);
+        var recovery=source[source.IndexOf("private bool PreserveRetiredSummaryGroupDraft",StringComparison.Ordinal)..
+            source.IndexOf("private bool ScopedSummaryInlineCurrent",StringComparison.Ordinal)];
+        Assert.Contains("!edit.IsComplexGroup || !ReferenceEquals(edit.Row, row) || !ReferenceEquals(edit.Column, column)",recovery);
+        Assert.Contains("CostEditorUnchanged(edit.NativeLiteral,edit.OriginalText,input)",recovery);
+        Assert.Contains("ScopedSummaryInlinePublicationCurrent(edit,row,column) && ReferenceEquals(edit.Data,_costSummaryData)",recovery);
+        Assert.Contains("ReferenceEquals(edit.NumericOriginals,_scopedSummaryNumbers) && edit.Unfiltered==ScopedSummaryUnfiltered",recovery);
+        Assert.Contains("string.Equals(edit.RecoveredDraft,input,StringComparison.Ordinal)",recovery);
+        Assert.Contains("_cellRecovery.Begin(edit.MemberIds,edit.Field,input,edit.RecoveryLabel)",recovery);
+        Assert.Contains("_cellRecovery.RecordFailure(attempt,false,reason)",recovery);
+        Assert.Contains("ScheduleCellRecoveryReport();",recovery);
+        Assert.DoesNotContain("SubmitScoped",recovery);
+        Assert.DoesNotContain("row.MemberIds",recovery);
+        var ending=source[source.IndexOf("internal void SummaryGrid_CellEditEnding",StringComparison.Ordinal)..];
+        var stale=ending.IndexOf("!ScopedSummaryInlineCurrent(originalEdit, row, e.Column)",StringComparison.Ordinal);
+        var preserve=ending.IndexOf("PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text)",StringComparison.Ordinal);
+        var ready=ending.IndexOf("!SummarySnapshotReady && !SummaryBurstScalarReady(row,column)",StringComparison.Ordinal);
+        Assert.True(stale>=0 && preserve>stale && ready>preserve);
+        Assert.Contains("PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,text)",ending);
+        var cancel=source[source.IndexOf("private void CancelSummaryRead()",StringComparison.Ordinal)..
+            source.IndexOf("private void InvalidateCostSummary()",StringComparison.Ordinal)];
+        Assert.Contains("_summaryDeferredRows = null;",cancel);
+    }
+
+    [Fact]
     public void SummaryStructuralRefreshClearsOldIndicesAndRestoresActualRowsAfterLayout()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");

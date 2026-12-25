@@ -281,7 +281,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
     {
         var old = new KsGroupReport.Prepared(before);
         var next = new KsGroupReport.Prepared(after);
-        foreach (var group in KsWorkspaceProjection.Build(before.Acts).Where(g => g.Acts.Any(a => a.Signed)))
+        foreach (var group in old.Groups.Where(g => g.Acts.Any(a => a.Signed)))
         {
             var a = old.Group(group.Key);
             var b = next.Group(group.Key);

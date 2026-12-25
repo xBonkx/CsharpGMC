@@ -23,6 +23,7 @@ public partial class EstimateView
     private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
         SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds, ScopedMaterialsSupplierBasis? Suppliers, bool HistoryLost)
     {
+        internal long MinimumValidVersion { get; init; }
         internal ScopedMaterialsMarkupBasis? Markup { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
         internal OrdinarySalePublication<CostMaterialsPosition>? OrdinarySales { get; init; }
@@ -54,6 +55,7 @@ public partial class EstimateView
         var snapshot = new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
         {
+            MinimumValidVersion = checkpoint.MinimumValidVersion,
             PlanLeaf = planLeaf,
             Palette = ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
@@ -61,7 +63,7 @@ public partial class EstimateView
         };
         // Bind the new common financial-root lane to the typed plan operands
         // from the SAME Snapshot batch. No SQL or proof from a later UI row.
-        if(!snapshot.HistoryLost && snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
+        if(snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
             ReferenceEquals(graph.Cursor,plans.Cursor))
             snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token)};
         if (snapshot.HistoryLost || snapshot.Financial is not { } financialBasis ||
@@ -152,6 +154,7 @@ public partial class EstimateView
     {
         // A complete reread restores the projection, not the expired journal history.
         if (scoped.HistoryLost) ClearScopedEstimateHistory();
+        var parent = _scopedCursor;
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
@@ -167,6 +170,7 @@ public partial class EstimateView
         _materialsFeedBasis = scoped.Cursor;
         _materialsFeedObserved = scoped.Cursor;
         _materialsFeedKinds = scoped.EnabledKinds;
+        RequestExpiredParentReadback(parent,scoped.Cursor,scoped.MinimumValidVersion);
         _ = ProbeMaterialsCatalogAsync(scoped);
     }
 
@@ -178,8 +182,7 @@ public partial class EstimateView
         // the displayed projection or prove its local Undo history is retained.
         var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);
         var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);
-        var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version
-            ? materialsBasis : owner;
+        var oldestDisplay = SqlFeedSnapshot.OldestDisplayed(owner,materialsBasis);
         return SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
             displayed: oldestDisplay, probeCursor: newest);
     }
@@ -339,7 +342,7 @@ public partial class EstimateView
             {
                 var checkpoint = canProbe
                     ? SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                        probeCursor: probeCursor, probeKinds: probeKinds, retainedDisplayed: displayed)
+                        probeCursor: probeCursor, probeKinds: probeKinds, retainedDisplayed: SqlFeedSnapshot.OldestDisplayed(owner,displayed))
                     : CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, basis, observed);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)

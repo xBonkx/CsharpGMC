@@ -9,7 +9,7 @@ public sealed class SqlActAdjustedDraftAdmissionTests
     public void ReopenedDraftAdjustmentUsesFrozenGrossOperandInSnapshotAndReceipt()
     {
         var adjustment = SqlActAdjustedSignatureAdmissionTests.Source("SqlActAdjustmentCommand");
-        Assert.Contains("ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token)", adjustment);
+        Assert.Contains("ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token,readModel)", adjustment);
         Assert.Contains("current!=original", adjustment);
         Assert.Contains("ReadBasis(conn,tx,h.ContractId,act,original.GrossAdjustmentCents)", adjustment);
         Assert.Contains("expectedGrossAdjustmentCents:grossAdjustmentCents", adjustment);

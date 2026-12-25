@@ -144,6 +144,30 @@ public partial class EstimateView
         !_editAfterReload && _positionFromSearch is null &&
         !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
 
+    // A cost-tab publication is authoritative for that table, not a new
+    // estimate parent. On actual retention expiry carry the confirmed floor
+    // into the existing deferred full read; never repaint/settle another
+    // editor, replay a receipt or turn a fresh read into a local Undo step.
+    private void RequestExpiredParentReadback(SqlWriteFeedCursor? owner,SqlWriteFeedCursor current,long minimum)
+    {
+        if(owner is null || !ReferenceEquals(owner,_scopedCursor) ||
+            !SqlFeedSnapshot.IsExpiredDisplayedHistory(current,owner,minimum))return;
+        if(_scopedFeedCursor is {} observed && !observed.IsCompletedContinuationOf(owner))return;
+        // Defensive against a synchronous edit/write appearing during bind.
+        // Keep its existing draft and receipt owner; the queued full read
+        // can only start after their ordinary gates relinquish the editor.
+        if(HasActiveEstimateEdit() || HasActiveCostGridEdit() || _scopedWritePending || _scopedCellBurst is not null ||
+            _scopedUnresolved is not null || Volatile.Read(ref _pendingWrites)!=0)
+        {
+            RequestRefresh();
+            return;
+        }
+        if(_scopedFeedCursor is null || current.IsCompletedContinuationOf(_scopedFeedCursor))_scopedFeedCursor=current;
+        ClearScopedEstimateHistory();
+        _publishedEstimateRevision=""; // close stale parent and sibling writer admission immediately
+        RequestRefresh(); // the existing gate defers for any active grid edit, writer or read
+    }
+
     private async void PollScopedEstimateAsync(object? sender, EventArgs e)
     {
         if (_scopedEstimatePollCancellation is not null) return;

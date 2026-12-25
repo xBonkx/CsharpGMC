@@ -94,11 +94,11 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     // three native amounts in one row. Do not separately read the same act
     // or omit the unchanged PNR when adjusting discounts or allocations.
     private static (SqlActChargeOriginal.Scope Identity,Native Values) ReadBasis(
-        SqlConnection conn,SqlTransaction tx,long contract,long act,long grossAdjustmentCents,CancellationToken token=default)
+        SqlConnection conn,SqlTransaction tx,long contract,long act,long grossAdjustmentCents,CancellationToken token=default,SqlKsReadModel? readModel=null)
     {
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
             requireUnstaged:false,captureUnselected:true,allowSpecialForms:true,allowExtras:true,
-            expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,allowSpecialFinancialCharges:true).Single();
+            expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,allowSpecialFinancialCharges:true,readModel:readModel).Single();
         var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
         return NativeBasis(header.Identity,field=>field==SqlActChargeField.Pnr
             ? header.Value : header.UnselectedAmounts[Array.IndexOf(fields,field)]);
@@ -250,14 +250,14 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
         SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token=default,
         IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null,
-        SqlActSignatureCommand.Original? freshLines=null,SqlActPropertiesCommand.Native? freshProperties=null)=>
-        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token,freshCharges,freshGraph,freshLines,freshProperties);
+        SqlActSignatureCommand.Original? freshLines=null,SqlActPropertiesCommand.Native? freshProperties=null,SqlKsReadModel? readModel=null)=>
+        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token,freshCharges,freshGraph,freshLines,freshProperties,readModel);
 
     private static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
         SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
         out ContractBudget budget,CancellationToken token,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,
         SqlActQuantityCommand.Original? freshGraph=null,SqlActSignatureCommand.Original? freshLines=null,
-        SqlActPropertiesCommand.Native? freshProperties=null)
+        SqlActPropertiesCommand.Native? freshProperties=null,SqlKsReadModel? readModel=null)
     {
         if(info.Id!=act || info.ContractId!=contract || details.Id!=act || details.ContractId!=contract ||
             details.Signed || details.ContractLocked)
@@ -269,7 +269,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
         var basis=(info.GrossAdjustmentCents==0 && freshCharges is not null
             ? PlainEditableBasis(contract,act,freshCharges,freshGraph) : null) ??
-            ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token);
+            ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token,readModel);
         if(basis.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Форма отображённого акта изменилась.");
         var protectedHeader=ReadProtectedHeader(conn,tx,basis.Identity,act,out var tagId,out budget,token,

@@ -1,4 +1,8 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
+using System.Windows.Data;
+using System.Windows.Threading;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using System.Windows;
@@ -13,7 +17,8 @@ public partial class ActsEditorView
     private sealed record CellKey(RowKey Row, DataGridColumn Column);
     private sealed record KeyedAnchor(RowKey Row, double Y);
     private sealed record ActViewport(double Vertical, double Horizontal, CellKey? Current, CellKey[] Selected,
-        string Search, bool OnlyAct, bool OnlyRest, KeyedAnchor? CurrentAnchor, KeyedAnchor? TopAnchor);
+        string Search, bool OnlyAct, bool OnlyRest, KeyedAnchor? CurrentAnchor, KeyedAnchor? TopAnchor,
+        SortDescription[] Sort);
     private readonly Dictionary<ViewportKey, ActViewport> _actViewports = new();
     private const int ViewportCapacity = 8;
     private const int SelectionCapacity = 4096;
@@ -25,19 +30,57 @@ public partial class ActsEditorView
         _ => null
     };
 
-    private sealed class ActGridOpening(long generation, SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor,
-        Func<bool> visitCurrent)
+    private sealed class ActGridOpening(long generation, SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor? cursor,
+        Func<bool> visitCurrent, string revision, long actId, int contractId)
     {
         internal readonly long Generation = generation;
         internal readonly SqlServerActs.ActSheetData Sheet = sheet;
-        internal readonly SqlWriteFeedCursor Cursor = cursor;
+        internal readonly SqlWriteFeedCursor? Cursor = cursor;
+        internal readonly string Revision = revision;
+        internal readonly long ActId = actId;
+        internal readonly int ContractId = contractId;
         internal readonly Func<bool> VisitCurrent = visitCurrent;
         internal readonly Stack<Action> Undo = new();
         internal ObservableCollection<KsRowVm>? Source;
         internal bool Retain, Closing, Interacted;
+        internal OpeningActView? Projection;
+        internal Func<bool>? PresentationCurrent;
+        internal GridViewportOffsets? InteractionOffsets;
+        internal GridViewportOffsets.ReferenceAnchors? InteractionAnchors;
     }
 
     private ActGridOpening? _openingGrid;
+
+    internal sealed record OpeningActView(int[] Ordinals, Predicate<object> Filter,
+        SortDescription[] Sort, CultureInfo Culture, int Budget)
+    {
+        internal void Configure(ICollectionView view)
+        {
+            using (view.DeferRefresh())
+            {
+                view.Culture = Culture;
+                view.Filter = Filter;
+                view.SortDescriptions.Clear();
+                foreach (var descriptor in Sort) view.SortDescriptions.Add(descriptor);
+            }
+        }
+    }
+
+    private static OpeningActView PrepareOpeningActView(IReadOnlyList<KsRowVm> rows,
+        SqlServerActs.ActSheetData sheet, string[] words, bool onlyAct, bool rest,
+        SortDescription[] sort, CultureInfo culture, int budget, RowKey? savedTop)
+    {
+        var filter = BuildActRowFilter(rows, sheet.Systems, words, onlyAct, rest);
+        // This detached WPF view uses the very same sort semantics as ActGrid.
+        // No financial recalculation or parallel sorting implementation.
+        var indices = rows.Select((row, i) => (row, i)).ToDictionary(x => x.row, x => x.i);
+        var view = new ListCollectionView(rows.Where(row => filter(row)).ToList()) { Culture = culture };
+        using (view.DeferRefresh())
+            foreach (var descriptor in sort) view.SortDescriptions.Add(descriptor);
+        var visible = view.Cast<KsRowVm>().Select(row => indices[row]).ToArray();
+        var start = savedTop is { } top ? Array.FindIndex(visible, i => ViewRowKey(rows[i]) == top) : -1;
+        return new(start > 0 ? visible[start..] : visible, filter, sort, culture, budget);
+    }
 
     private void ClearOpeningActRows()
     {
@@ -57,26 +100,33 @@ public partial class ActsEditorView
     }
 
     internal bool CompleteOpeningActRows(long generation, SqlServerActs.ActSheetData? sheet, SqlWriteFeedCursor? cursor,
-        ObservableCollection<KsRowVm>? source)
+        ObservableCollection<KsRowVm>? source, string revision = "")
     {
         if (_openingGrid is not { } opening || opening.Generation != generation) return false;
         opening.Retain = ReferenceEquals(opening.Sheet, sheet) && ReferenceEquals(opening.Cursor, cursor) &&
-            source is not null && ReferenceEquals(opening.Source, source) && ReferenceEquals(source, ActGrid.ItemsSource);
+            (cursor is not null || !string.IsNullOrEmpty(revision) && opening.Revision == revision) && source is not null && ReferenceEquals(opening.Source, source) && ReferenceEquals(source, ActGrid.ItemsSource);
         var keepLiveView = opening.Retain && opening.Interacted;
         ClearOpeningActRows();
+        if (keepLiveView && opening.InteractionOffsets is { } offsets && opening.InteractionAnchors is { } anchors)
+            offsets.RestoreReferenceAnchorDeferred(ActGrid, anchors, () => generation == _actLoadGeneration &&
+                IsLoaded && IsVisible && ReferenceEquals(_sheet, sheet) && ReferenceEquals(_rows, source) &&
+                ReferenceEquals(ActGrid.ItemsSource, source) && opening.PresentationCurrent?.Invoke() != false);
         return keepLiveView;
     }
 
     internal async Task<ObservableCollection<KsRowVm>?> OfferActGridAsync(long generation,
-        SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor, KsRowVm[] prefix,
-        Func<bool> current, Func<bool> visitCurrent, Func<Task<IReadOnlyList<KsRowVm>>> complete)
+        SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor? cursor, IReadOnlyList<KsRowVm> prefix,
+        Func<bool> current, Func<bool> visitCurrent, Func<Task<IReadOnlyList<KsRowVm>>> complete,
+        string revision = "", long actId = 0, OpeningActView? projected = null, Func<bool>? presentationCurrent = null)
     {
-        if (prefix.Length == 0 || !current() || ActGrid.ItemsSource is not null || _openingGrid is not null) return null;
+        if (prefix.Count == 0 || !current() || ActGrid.ItemsSource is not null || _openingGrid is not null) return null;
         // Only the real table is interactive. The chrome still represents an unpublished
         // act: neither display old labels/tiles nor allow commands through the parent.
         var chrome = EditorRoot.Children.Cast<UIElement>().Where(child => !ReferenceEquals(child, ActGrid)).ToArray();
         if (chrome.Any(child => child.ReadLocalValue(IsEnabledProperty) != DependencyProperty.UnsetValue)) return null;
-        var opening = _openingGrid = new ActGridOpening(generation, sheet, cursor, visitCurrent);
+        var opening = _openingGrid = new ActGridOpening(generation, sheet, cursor, visitCurrent, revision,
+            actId > 0 ? actId : sheet.NativeOwner?.Act ?? 0, _contractId)
+        { Projection = projected, PresentationCurrent = presentationCurrent };
         bool Active() => ReferenceEquals(opening, _openingGrid) && !opening.Closing;
         try
         {
@@ -109,20 +159,54 @@ public partial class ActsEditorView
             async Task<IReadOnlyList<KsRowVm>> Complete()
             {
                 var source = opening.Source!;
-                if (Active() && current())
+                bool Owns() => Active() && current() && ReferenceEquals(ActGrid.ItemsSource, source);
+                if (Owns())
                 {
                     EditorRoot.Visibility = Visibility.Visible;
-                    if (!Active()) return await complete();
+                    if (!Owns()) return await complete();
                     ActLoadingPanel.Visibility = Visibility.Collapsed;
-                    if (!Active()) return await complete();
-                    if (!OpeningGridRows.TryTrimToViewport(ActGrid, source, () => Active() && current()) && Active())
+                    if (!Owns()) return await complete();
+                    if (projected is not null)
+                    {
+                        ActGrid.UpdateLayout();
+                        if (!Owns()) return await complete();
+                        GridViewportOffsets.FindScrollViewer(ActGrid)?.ScrollToVerticalOffset(0);
+                    }
+                    if (source.Count != 0 && !OpeningGridRows.TryTrimToViewport(ActGrid, source,
+                        Owns, displayOrder: projected is not null) && Active())
                         ClearOpeningActRows();
                 }
                 return await complete();
             }
+            void Interacted()
+            {
+                opening.Interacted = true;
+                if (projected is null) return;
+                // Input happens before the next background portion. Remember
+                // the actual anchor after its normal keyboard/mouse handling.
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+                {
+                    if (!Active() || !current() || !ReferenceEquals(ActGrid.ItemsSource, opening.Source)) return;
+                    opening.InteractionOffsets = GridViewportOffsets.Capture(ActGrid);
+                    opening.InteractionAnchors = GridViewportOffsets.CaptureReferenceAnchors(ActGrid,
+                        ActGrid.CurrentCell.IsValid ? ActGrid.CurrentCell.Item : null, item => ViewRowKey(item) is not null);
+                }));
+            }
+            void Configure(ICollectionView view)
+            {
+                projected!.Configure(view);
+                foreach (var column in ActGrid.Columns)
+                {
+                    if (!Active() || !current() || !ReferenceEquals(ActGrid.ItemsSource, opening.Source)) return;
+                    column.SortDirection = projected.Sort.Where(s => s.PropertyName == column.SortMemberPath)
+                        .Select(s => (ListSortDirection?)s.Direction).FirstOrDefault();
+                }
+            }
             if (await OpeningGridRows.Bind(ActGrid, prefix, () => Active() && current(), opening.Undo,
                 Complete, () => opening.Retain, stillOwned: () => Active() && visitCurrent(),
-                mounted: source => opening.Source = source, interacted: () => opening.Interacted = true))
+                measuredPrefix: projected?.Budget, mounted: source => opening.Source = source,
+                interacted: Interacted, projectedOrder: projected?.Ordinals,
+                configure: projected is null ? null : Configure))
                 return opening.Source;
         }
         catch
@@ -143,10 +227,12 @@ public partial class ActsEditorView
         // Switching away during a checked first frame must remember the
         // actual native act ID, not an earlier published/requested selection.
         if (_loadingAct && _sheet is null && _openingGrid is { Closing: false, Source: not null } opening &&
-            opening.Generation == _actLoadGeneration && !opening.Cursor.IsPartial && opening.VisitCurrent() &&
+            opening.Generation == _actLoadGeneration && opening.ContractId == _contractId && opening.VisitCurrent() &&
             ReferenceEquals(ActGrid.ItemsSource, opening.Source) && ActGrid.IsReadOnly &&
-            opening.Sheet.NativeOwner is { } native && native.Contract == _contractId && native.Act > 0)
-            act = native.Act;
+            (opening.Cursor is { IsPartial: false } && opening.Sheet.NativeOwner == ((long)_contractId, opening.ActId) ||
+             opening.Cursor is null && _scopedReadNonce is null && !string.IsNullOrEmpty(opening.Revision)) &&
+            opening.ActId > 0)
+            act = opening.ActId;
         else
         {
             if (_loadingAct || _sheet is null || _rows is null || !ReferenceEquals(ActGrid.ItemsSource, _rows) ||
@@ -173,7 +259,7 @@ public partial class ActsEditorView
         _actViewports[key] = new ActViewport(offsets?.Vertical ?? 0,
             offsets?.Horizontal ?? 0, current, selected, SearchBox.Text,
             OnlyActToggle.IsChecked == true, OnlyRestToggle.IsChecked == true,
-            Keyed(anchors?.Current), Keyed(anchors?.Top));
+            Keyed(anchors?.Current), Keyed(anchors?.Top), ActGrid.Items.SortDescriptions.ToArray());
     }
 
     private void RestoreActViewport(long generation)

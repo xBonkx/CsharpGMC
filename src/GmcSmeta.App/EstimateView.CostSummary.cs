@@ -196,6 +196,9 @@ public partial class EstimateView
         _summarySearchDebounce?.Stop();
         CancelSummarySearchProjection();
         _summaryLoadVersion++;
+        // Deferred rows belong to the previous read/visit; never publish
+        // them from an editor's later CellEditEnding callback.
+        _summaryDeferredRows = null;
         RetireChangedAcceptedColdTarget("summary", changedOnly: false);
         ++_summaryViewRestoreGeneration;
         _summaryLoading = false;
@@ -1800,9 +1803,36 @@ public partial class EstimateView
         internal SummaryFinancialRootOffer? FinancialRoot { get; init; }
         internal string? SingleWorkSupplier { get; init; }
         internal SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier { get; init; }
+        internal bool IsComplexGroup { get; init; }
+        internal string RecoveryLabel { get; init; } = "";
+        internal string? RecoveredDraft { get; set; }
     }
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
+
+    // A group editor is bound to the exact IDs captured at BeginningEdit.
+    // If its native owner is retired, do not send its text to the NEW group,
+    // and don't let a later Cancel/navigation discard an unsubmitted draft.
+    private bool PreserveRetiredSummaryGroupDraft(ScopedSummaryInlineEdit edit, SummaryRow row,
+        DataGridColumn column, string input)
+    {
+        if (!edit.IsComplexGroup || !ReferenceEquals(edit.Row, row) || !ReferenceEquals(edit.Column, column) ||
+            edit.MemberIds.Length == 0 || edit.MemberIds.Any(id => id <= 0) ||
+            CostEditorUnchanged(edit.NativeLiteral,edit.OriginalText,input)) return false;
+        // A temporary write/preview barrier does not retire the displayed
+        // native group. Allow the editor to wait/retry as before.
+        if (ScopedSummaryInlinePublicationCurrent(edit,row,column) && ReferenceEquals(edit.Data,_costSummaryData) &&
+            ReferenceEquals(edit.NumericOriginals,_scopedSummaryNumbers) && edit.Unfiltered==ScopedSummaryUnfiltered)
+            return false;
+        if (string.Equals(edit.RecoveredDraft,input,StringComparison.Ordinal)) return true;
+        const string reason = "Правка не отправлена: исходная группа Сводной изменилась во время ввода.";
+        var attempt = _cellRecovery.Begin(edit.MemberIds,edit.Field,input,edit.RecoveryLabel);
+        _cellRecovery.RecordFailure(attempt,false,reason);
+        edit.RecoveredDraft = input;
+        AttachSaveCloseGuard();
+        ScheduleCellRecoveryReport();
+        return true;
+    }
 
     private bool ScopedSummaryInlineCurrent(ScopedSummaryInlineEdit edit, SummaryRow row, DataGridColumn column) =>
         ScopedSummaryInlinePublicationCurrent(edit, row, column) &&
@@ -2048,7 +2078,9 @@ public partial class EstimateView
                 ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null,
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
-            ScalarSupplier = SummarySupplierScalarLeaf(row, column)
+            ScalarSupplier = SummarySupplierScalarLeaf(row, column),
+            IsComplexGroup = row.IsMerged || row.IsSystemHeader,
+            RecoveryLabel = row.Name
         };
     }
 
@@ -2106,9 +2138,7 @@ public partial class EstimateView
             if (_scopedSummaryInlineEdit is null) { e.Cancel = true; return; }
             _addressedSummaryPurchase = null; // the original scoped editor owns its formula/clear fallback
         }
-        if (e.Row.Item is not SummaryRow row ||
-            !SummarySnapshotReady && !SummaryBurstScalarReady(row, SummaryColumnKey(e.Column)))
-        { e.Cancel = true; return; }
+        if (e.Row.Item is not SummaryRow row) { e.Cancel = true; return; }
         var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
         if (editor is null) { e.Cancel = true; return; }
         var column = SummaryColumnKey(e.Column);
@@ -2120,11 +2150,22 @@ public partial class EstimateView
             if (originalEdit is null || !ScopedSummaryInlineCurrent(originalEdit, row, e.Column))
             {
                 e.Cancel = true;
-                SetStatus("Сводная изменилась во время ввода. Введённое значение не отправлено; отмените ввод и обновите данные.", true);
+                var preserved = originalEdit is not null &&
+                    PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text);
+                SetStatus(preserved
+                    ? "Группа изменилась. Введённое значение сохранено в «Несохранённых правках». Отмените ввод и обновите Сводную."
+                    : "Сводная изменилась во время ввода. Введённое значение не отправлено; отмените ввод и обновите данные.", true);
                 return;
             }
         }
-        if (!SummaryCellAllowed(row, column)) { e.Cancel = true; return; }
+        void RefuseUnsubmittedSummaryInput()
+        {
+            e.Cancel = true;
+            if (originalEdit is not null && PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,editor.Text))
+                SetStatus("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».", true);
+        }
+        if (!SummarySnapshotReady && !SummaryBurstScalarReady(row,column)) { RefuseUnsubmittedSummaryInput(); return; }
+        if (!SummaryCellAllowed(row, column)) { RefuseUnsubmittedSummaryInput(); return; }
         var text = editor.Text;
         if(originalEdit?.FinancialRoot is {} root &&
             (ScopedSummaryNumericField(column) is not {} rootField ||
@@ -2218,7 +2259,12 @@ public partial class EstimateView
             try
             {
                 if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))
+                {
+                    if (originalEdit is not null &&
+                        PreserveRetiredSummaryGroupDraft(originalEdit,row,e.Column,text))
+                        throw new SqlWriteDependencyException("Исходная группа изменилась. Ввод сохранён в «Несохранённых правках».");
                     throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
+                }
                 if (edit.FinancialRoot is not null)
                 {
                     if (TryQueueSummaryFinancialRoot(edit,text) is bool submitted)

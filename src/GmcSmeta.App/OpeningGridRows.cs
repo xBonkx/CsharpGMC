@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.Core.Domain;
@@ -18,7 +20,8 @@ internal static class OpeningGridRows
     // For wrapped rows the minimum height gives only a safe upper bound.
     // Measure the actual realized viewport before first render, retaining the
     // same row objects and four spare rows. Never trim a scrolled/foreign grid.
-    internal static bool TryTrimToViewport<T>(DataGrid grid, ObservableCollection<T> source, Func<bool> current) where T : class
+    internal static bool TryTrimToViewport<T>(DataGrid grid, ObservableCollection<T> source, Func<bool> current,
+        bool displayOrder = false) where T : class
     {
         bool Owns() => current() && ReferenceEquals(grid.ItemsSource, source);
         if (!Owns()) return false;
@@ -26,7 +29,14 @@ internal static class OpeningGridRows
         if (!Owns()) return false;
         int shown = GridViewportOffsets.VisibleItems(grid).Count();
         if (shown == 0 || !Owns() || GridViewportOffsets.FindScrollViewer(grid)?.VerticalOffset != 0) return false;
-        while (Owns() && source.Count > shown + 4) source.RemoveAt(source.Count - 1);
+        while (Owns() && source.Count > shown + 4)
+        {
+            if (displayOrder)
+            {
+                if (grid.Items.Count == 0 || grid.Items[grid.Items.Count - 1] is not T row || !source.Remove(row)) return false;
+            }
+            else source.RemoveAt(source.Count - 1);
+        }
         return Owns();
     }
 
@@ -35,7 +45,8 @@ internal static class OpeningGridRows
     internal static async Task<bool> Bind<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
         Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null,
         Func<IEnumerable<T>, ObservableCollection<T>>? collection = null, Func<bool>? stillOwned = null, Func<double>? height = null,
-        int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null, Action? interacted = null) where T : class
+        int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null, Action? interacted = null,
+        IReadOnlyList<int>? projectedOrder = null, Action<ICollectionView>? configure = null) where T : class
     {
         if (!current() || grid.ItemsSource is not null) return false;
         var adaptive = AdaptiveGridRowHeight.GetEnabled(grid);
@@ -45,11 +56,13 @@ internal static class OpeningGridRows
             return measured > 0 ? measured : EstimateRowViewIndex.OpeningViewportRowBudget(
                 height?.Invoke() ?? grid.ActualHeight, 0, RowHeightBound(grid));
         }
-        int count = completed is not null ? (measuredPrefix ?? rows.Count) : Math.Max(1, adaptive ? AdaptiveBudget() :
-            EstimateRowViewIndex.OpeningViewportRowBudget(height?.Invoke() ?? grid.ActualHeight, 64));
+        int count = measuredPrefix ?? (completed is not null ? rows.Count : Math.Max(1, adaptive ? AdaptiveBudget() :
+            EstimateRowViewIndex.OpeningViewportRowBudget(height?.Invoke() ?? grid.ActualHeight, 64)));
         // A checked producer may offer more canonical rows than fit after a resize. Clip
         // only while creating the final UI collection, not into another prefix array.
-        IEnumerable<T> slice = count >= rows.Count ? rows : rows.Take(count);
+        var selected = projectedOrder?.Take(count).Order().ToArray();
+        IEnumerable<T> slice = selected is not null ? selected.Select(i => rows[i]) :
+            count >= rows.Count ? rows : rows.Take(count);
         var visible = collection?.Invoke(slice) ?? new ObservableCollection<T>(slice);
         // An obsolete tail may still be awaiting its formatter when a new
         // authoritative collection is already mounted. Block only this
@@ -88,20 +101,72 @@ internal static class OpeningGridRows
         if (!current() || grid.ItemsSource is not null) return false;
         grid.ItemsSource = visible;
         bool Owns() => current() && ReferenceEquals(grid.ItemsSource, visible);
+        if (!Owns()) return false;
+        if (configure is not null)
+        {
+            configure(CollectionViewSource.GetDefaultView(visible));
+            if (!Owns()) return false;
+        }
         if (completed is not null)
         {
             if (!Owns()) return false; // ItemsSource notification can replace the grid synchronously.
             rows = await completed();
             if (!Owns() || rows.Count < visible.Count) return false;
-            for (var i = 0; i < visible.Count; i++)
-                if (!ReferenceEquals(visible[i], rows[i])) return false;
+            if (selected is null)
+                for (var i = 0; i < visible.Count; i++)
+                    if (!ReferenceEquals(visible[i], rows[i])) return false;
         }
         // Already prepared cold adaptive tables (e.g. accepted price preview)
         // retain the same measured first viewport as the staged producers.
         else if (adaptive && !(grid.RowHeight > 0) && grid.IsVisible && !TryTrimToViewport(grid, visible, Owns)) return false;
+        if (selected is not null)
+        {
+            // Prefix belongs to the filtered/sorted *view*, but the final
+            // source must keep its original canonical order for later filters.
+            // At ordinal n all earlier canonical rows have been inserted.
+            var present = selected.Where(i => visible.Contains(rows[i])).ToHashSet();
+            var next = 0;
+            return await AppendPortions(rows.Count, () => visible.Count, Owns,
+                () => stillOwned is null ? Owns() : stillOwned() && ReferenceEquals(grid.ItemsSource, visible), () =>
+                {
+                    while (present.Contains(next)) next++;
+                    visible.Insert(next, rows[next]);
+                    next++;
+                });
+        }
         return await AppendPortions(rows.Count, () => visible.Count, Owns,
             () => stillOwned is null ? Owns() : stillOwned() && ReferenceEquals(grid.ItemsSource, visible),
             () => visible.Add(rows[visible.Count]));
+    }
+
+    // Actual read-only grids use the very same staged collection. Suppress
+    // sort changes until all exact rows are present; scrolling/selection stay live.
+    internal static async Task<ObservableCollection<T>?> BindReadOnly<T>(DataGrid grid, IReadOnlyList<T> rows,
+        Func<bool> current, double fallbackHeight, Action<ObservableCollection<T>>? mounted = null) where T : class
+    {
+        if (!current() || grid.ItemsSource is not null) return null;
+        var undo = new Stack<Action>();
+        ObservableCollection<T>? source = null;
+        bool retained = false;
+        void BlockSort(object? sender, DataGridSortingEventArgs args)
+        {
+            if (source is not null && ReferenceEquals(grid.ItemsSource, source)) args.Handled = true;
+        }
+        grid.Sorting += BlockSort;
+        try
+        {
+            var measured = MeasuredViewportBudget(grid);
+            var budget = measured > 0 ? measured : EstimateRowViewIndex.OpeningViewportRowBudget(
+                grid.ActualHeight > 0 ? grid.ActualHeight : fallbackHeight, 0, RowHeightBound(grid));
+            retained = await Bind(grid, rows, current, undo, retained: () => retained,
+                measuredPrefix: budget, mounted: value => { source = value; mounted?.Invoke(value); });
+            return retained ? source : null;
+        }
+        finally
+        {
+            grid.Sorting -= BlockSort;
+            while (undo.TryPop(out var release)) release();
+        }
     }
 
     // Shared continuation for a real list or the actual nested tree. The

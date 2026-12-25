@@ -207,12 +207,23 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             WorkTitleText.Text=string.IsNullOrWhiteSpace(package.Requisites.WorkTitle)
                 ? "Выполненные работы" : package.Requisites.WorkTitle;
             if (IsScopedReadOnly && !CanContinue()) return;
-            ActGrid.ItemsSource=r.Acts;
+            // The read package and owner floor have already been checked. Reveal
+            // only these actual report rows; the package/commands remain unavailable
+            // until both real collections complete and the same floor is rechecked.
+            ActGrid.ItemsSource = null;
             if (!CanContinue()) return;
-            PreviousGrid.ItemsSource=r.Previous;
+            PreviousGrid.ItemsSource = null;
             if (!CanContinue()) return;
             HistoryExpander.Header = $"Предыдущие КС-3 ({r.Previous.Count})";
-            if (IsScopedReadOnly && !CanContinue()) return;
+            if (!SetInitialProjectionVisibility(Visibility.Visible, CanContinue)) return;
+            ReportRowsPanel.UpdateLayout();
+            if (!CanContinue()) return;
+            var actsPaint = OpeningGridRows.BindReadOnly(ActGrid, r.Acts, CanContinue, ReportRowsPanel.ActualHeight);
+            var previousPaint = OpeningGridRows.BindReadOnly(PreviousGrid, r.Previous, CanContinue, ReportRowsPanel.ActualHeight);
+            await Task.WhenAll(actsPaint, previousPaint);
+            var actsSource = await actsPaint;
+            var previousSource = await previousPaint;
+            if (actsSource is null || previousSource is null || !CanContinue()) return;
             if (r.Acts.Count == 1) ActGrid.SelectedItem = r.Acts[0];
             var status=$"Группа из {r.Acts.Count} КС-2, " +
                 $"{package.Scope.Documents.Count} документ(ов) договора. " +
@@ -223,8 +234,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 var applied = initial.ForDate(r.Date);
                 status += $" · Начальная корректировка без НДС: с начала работ +{Money.Format(applied.StartNet)} ₽; с начала года +{Money.Format(applied.YearNet)} ₽.";
             }
-            bool CanPublish() => CanContinue() && ReferenceEquals(ActGrid.ItemsSource, r.Acts) &&
-                ReferenceEquals(PreviousGrid.ItemsSource, r.Previous);
+            bool CanPublish() => CanContinue() && ReferenceEquals(ActGrid.ItemsSource, actsSource) &&
+                ReferenceEquals(PreviousGrid.ItemsSource, previousSource);
             if (IsScopedReadOnly && (!CanPublish() || !SetInitialProjectionVisibility(Visibility.Visible, CanPublish))) return;
             StatusText.Text = status;
             if (IsScopedReadOnly)
@@ -235,7 +246,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 if (!CanPublish()) return;
                 if (!SetExportButtons(true, CanPublish, package) || !CanPublish()) return;
             }
-            else if (!CurrentView()) return;
+            else if (!CanPublish()) return;
             _package=package;
             committed = true;
             if (!IsScopedReadOnly) SetExportButtons(true);

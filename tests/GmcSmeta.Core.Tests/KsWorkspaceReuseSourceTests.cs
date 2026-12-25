@@ -202,17 +202,21 @@ public sealed class KsWorkspaceReuseSourceTests
     public void ColdActNavigationRemembersOnlyTheCurrentlyOwnedNativePrefix()
     {
         var view = Source("ActsEditorView.Viewport.cs");
-        Assert.Contains("opening.Generation == _actLoadGeneration && !opening.Cursor.IsPartial && opening.VisitCurrent()", view);
+        Assert.Contains("opening.Generation == _actLoadGeneration && opening.ContractId == _contractId && opening.VisitCurrent()", view);
         Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, opening.Source) && ActGrid.IsReadOnly", view);
-        Assert.Contains("opening.Sheet.NativeOwner is { } native && native.Contract == _contractId && native.Act > 0", view);
-        Assert.Contains("act = native.Act;", view);
+        Assert.Contains("opening.Cursor is { IsPartial: false } && opening.Sheet.NativeOwner == ((long)_contractId, opening.ActId)", view);
+        Assert.Contains("act = opening.ActId;", view);
         Assert.Contains("new ViewportKey(_connectionString, _contractId, act)", view);
         Assert.Contains("mounted: source => opening.Source = source", view);
         var load = Source("ActsEditorView.Loading.cs");
         Assert.Contains("ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor)", load);
         Assert.Contains("MayShowPrefix, SameVisit, () => preparation", load);
-        Assert.Contains("!_actViewports.ContainsKey(new ViewportKey(connectionString, contractId, loaded.ActId))", load);
+        Assert.Contains("_actViewports.TryGetValue(new ViewportKey(connectionString, contractId, loaded.ActId), out var saved)", load);
+        Assert.Contains("saved!.TopAnchor?.Row", load);
+        Assert.Contains("PrepareOpeningActView(formatted, sheet, words, onlyAct, onlyRest,", load);
+        Assert.Contains("opening.Cursor is null && _scopedReadNonce is null && !string.IsNullOrEmpty(opening.Revision)", view);
         var grid = Source("OpeningGridRows.cs");
+        Assert.Contains("visible.Insert(next, rows[next]);", grid);
         Assert.True(grid.IndexOf("mounted?.Invoke(visible);", StringComparison.Ordinal) <
             grid.IndexOf("grid.ItemsSource = visible;", StringComparison.Ordinal));
     }

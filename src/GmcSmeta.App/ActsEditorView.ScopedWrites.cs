@@ -280,6 +280,10 @@ public partial class ActsEditorView
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token,IReadOnlySet<string> enabled)
     {
+        // The act list already came from the same owned Snapshot. Seed one
+        // read-only native model; the legal readers resolve membership again
+        // only until they possess a complete financial authority.
+        var readModel=new SqlKsReadModel(conn,tx,contractId,acts);
         var extraGrossAdjustment=acts.Single(a=>a.Id==actId).GrossAdjustmentCents;
         var grossAdjustment=sheet.Form.Length!=0 ? extraGrossAdjustment : 0L;
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
@@ -291,7 +295,7 @@ public partial class ActsEditorView
             try
             {
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
-                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,captureSignatureLinkedFinancial:true);
+                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,captureSignatureLinkedFinancial:true,readModel:readModel);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind) &&
                     original is { SignatureLegalScope:not null, LegalNativeGraph:not null } &&
                     (!original.RequiresEditableSpecialDraft ||
@@ -316,7 +320,7 @@ public partial class ActsEditorView
                     try
                     {
                         deletion=SqlActLifecycleCommand.CaptureLinkedDeletionEvidence(conn,tx,contractId,actId,
-                            acts.Single(a=>a.Id==actId),details,sheet,token);
+                            acts.Single(a=>a.Id==actId),details,sheet,token,readModel);
                     }
                     catch(Exception ex) when(ex is InvalidOperationException or System.IO.InvalidDataException or
                         FormatException or OverflowException or System.Text.Json.JsonException or ArgumentException)
@@ -331,7 +335,7 @@ public partial class ActsEditorView
                 try
                 {
                     foreach(var original in SqlActChargeOriginal.ReadEditable(conn,tx,contractId,actId,fields,token,
-                        expectedGrossAdjustmentCents:grossAdjustment,freshLines:signature??deletion))
+                        expectedGrossAdjustmentCents:grossAdjustment,freshLines:signature??deletion,readModel:readModel))
                         charges.Add(Enum.Parse<ActChargeKind>(original.Field.ToString()),original);
                 }
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
@@ -358,7 +362,7 @@ public partial class ActsEditorView
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true,
                         expectedGrossAdjustmentCents:details.SmrMode=="pos" || adjustedExtraGraph ? grossAdjustment : 0L,
                         tryExtraFinancialMetadata:true,
-                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum");
+                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum",readModel:readModel);
                 }
                 catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }
 
@@ -374,7 +378,7 @@ public partial class ActsEditorView
                 try
                 {
                     foreach(var basis in SqlActQuantityCommand.ReadPlainBatches(conn,tx,contractId,actId,ids,token,
-                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum"))
+                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum",readModel:readModel))
                     {
                         var otherByPosition=basis.OtherLines.ToLookup(other=>other.PositionId);
                         foreach(var row in basis.Rows)
@@ -392,7 +396,7 @@ public partial class ActsEditorView
                     fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,
                         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,SqlActQuantityCommand.FullRestFields(graph),token,
                             requireUnstaged:!graph.AllowChildStage,allowExtras:true,allowSpecialForms:true,
-                            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,fullRestGraph:graph));
+                            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,fullRestGraph:graph,readModel:readModel));
                 else if(charges.Count>0)
                     fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values);
             }
@@ -400,12 +404,12 @@ public partial class ActsEditorView
         SqlActPropertiesCommand.Native? properties=null;
         if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind) &&
             acts.SingleOrDefault(a=>a.Id==actId) is { } propertiesAct)
-            try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token,propertiesAct,sheet.Form,signature??deletion); }
+            try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token,propertiesAct,sheet.Form,signature??deletion,readModel); }
             catch(SqlWriteDependencyException) { /* unsupported properties scope */ }
         SqlActAdjustmentCommand.Original? adjustment=null;
         if(!details.Signed && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))
             try { adjustment=SqlActAdjustmentCommand.FromProjection(conn,tx,contractId,actId,
-                acts.Single(a=>a.Id==actId),details,sheet,token,charges.Values,graph,signature??deletion,properties); }
+                acts.Single(a=>a.Id==actId),details,sheet,token,charges.Values,graph,signature??deletion,properties,readModel); }
             catch(SqlWriteDependencyException) { /* unsupported financial shape */ }
         // No per-section SQL reads in the ordinary load. Capture the selected
         // section only when the corresponding modal command is requested.
@@ -451,7 +455,7 @@ public partial class ActsEditorView
                         expectedGrossAdjustmentCents:extraGrossAdjustment,
                         allowAdjustedSpecialForms:extraGrossAdjustment!=0,
                         allowExtraFinancialMetadata:true,captureUnselected:specialEmptyCandidate is not null,
-                        captureNativeRequisites:specialEmptyCandidate is not null).Single();
+                        captureNativeRequisites:specialEmptyCandidate is not null,readModel:readModel).Single();
                 if(specialEmptyCandidate is not null && SqlActExtraCommand.CanDeleteSpecialEmpty(header))
                     specialEmptyDelete=(specialEmptyCandidate.PositionId,header);
                 if(header.ExtraFinancialStorageDigest is not null)
@@ -498,7 +502,7 @@ public partial class ActsEditorView
                         linkedDeletionTarget:first.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
                         capturePayableTag:payable,privatePayableOwners:rows.Length>1 ? rows.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null,
                         payableSystems:nested ? sheet.Systems.Select(s=>s.SystemId).ToHashSet() : null,capturePayableHierarchy:nested,
-                        payablePositionSystems:nested && rows.Length==1 ? new HashSet<long>{first.SystemId} : null);
+                        payablePositionSystems:nested && rows.Length==1 ? new HashSet<long>{first.SystemId} : null,readModel:readModel);
                     if(payable) native=native with {PayableAct=act};
                     if(!native.MatchesPayableHierarchy(sheet) || native.Header.Identity.Form!=sheet.Form || native.Header.Identity.ActNumber!=details.Number ||
                         native.Header.Identity.ManualTotalCents!=details.ManualTotalCents || native.Header.Identity.SmrBySystem!=details.SmrBySystem ||

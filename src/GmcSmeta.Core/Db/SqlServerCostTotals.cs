@@ -112,6 +112,7 @@ public static class SqlServerCostTotals
     internal sealed record OwnedTotals(CostTotalsData Totals, SqlTotalsArticleOriginal? Original,
         SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds, bool HistoryLost)
     {
+        internal long MinimumValidVersion { get; init; }
         internal ContractTotals? Document { get; init; }
         internal EstimateDocument? Parent { get; init; }
         internal SummaryOpening? Opening { get; init; }
@@ -462,11 +463,12 @@ public static class SqlServerCostTotals
                 var read=ReadOwnExpense(conn,tx,contractId,owner,observed!,expense,ct,nonce);
                 return (read.Checkpoint, (OwnedTotals?)read.Data);
             }
-            var canProbe = kinds is not null && observed?.IsCompletedContinuationOf(owner) == true;
+            var canProbe = kinds is not null && observed?.IsCompletedContinuationOf(owner) == true &&
+                (published is null || observed.IsCompletedContinuationOf(published));
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 displayed: canProbe ? null : owner,
                 probeCursor: observed,
-                probeKinds: canProbe ? kinds : null, retainedDisplayed: published ?? owner);
+                probeKinds: canProbe ? kinds : null, retainedDisplayed: canProbe ? SqlFeedSnapshot.OldestDisplayed(owner,published) : published ?? owner);
             var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                 (observed is null || checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 ? ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce) : null;
@@ -556,7 +558,7 @@ public static class SqlServerCostTotals
             catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();
-        return new OwnedTotals(totals, original, checkpoint.Cursor, checkpoint.EnabledKinds, checkpoint.HistoryLost) { Document = document };
+        return new OwnedTotals(totals, original, checkpoint.Cursor, checkpoint.EnabledKinds, checkpoint.HistoryLost) { Document = document, MinimumValidVersion = checkpoint.MinimumValidVersion };
     }
 
     // Caller supplies the summary from the same revision-checked read.

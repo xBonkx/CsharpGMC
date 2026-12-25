@@ -82,16 +82,18 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private readonly HashSet<SqlWriteTarget> presenceTargets = [];
     private readonly OwnedSectionRemoval[] pruneSections;
     private readonly bool preserveClearMembership;
+    private readonly bool stageTransfer;
     private Original? confirmedReadback;
     private long[]? confirmedRemovedSections;
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
         Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null,
-        bool preserveClearMembership = false, bool confirmedHistory = false)
+        bool preserveClearMembership = false, bool confirmedHistory = false,bool stageTransfer=false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _))
             throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
         FixtureNonce = nonce;
+        this.stageTransfer=stageTransfer;
         this.original = original;
         var g = original.Group;
         // Every admitted input emits at least one pair of exact targets.
@@ -199,6 +201,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
                 SqlWriteValue.From(Evidence(original, row, perSource[row.Id], pathDigests))));
         var groupEvidence = GroupEvidence(original, pruneSections);
+        if(stageTransfer) groupEvidence=SqlActSignatureCommand.Digest(new {groupEvidence,StageTransfer=true});
         var materialTags = original.TagsFor(inputs).ToArray();
         if (materialTags.Length != 0)
             groupEvidence = SqlActSignatureCommand.Digest(new { Group = groupEvidence, Tags = materialTags });
@@ -463,6 +466,85 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return new(nonce, original, changes.Select(c =>
             new Input(stages[c.StageIndex], c.PositionId, c.After, Inline: false)), operation, session);
     }
+
+    // Move the entire selected allocated quantity between two normal
+    // stages of the SAME full estimate. This is the existing return/put
+    // quantity operation in one intent, never a physical reparenting.
+    internal static SqlStageAllocationCommand? CreateTransferOwnedSchema32(string nonce,Original original,
+        long from,long to,Guid operation,Guid session)
+    {
+        if(from<=0 || to<=0 || from==to || original.Group.AgreementId.HasValue ||
+            original.TargetStages.Count!=2 || !original.TargetStages.Contains(from) || !original.TargetStages.Contains(to) ||
+            original.Group.Members.Count(m=>(m.Id==from || m.Id==to) && !m.Rest && !m.Locked && !m.HasTarget)!=2)
+            throw TransferChanged();
+        var edits=new List<Input>();
+        foreach(var row in original.Rows)
+        {
+            var source=row.Destination(from);
+            var target=row.Destination(to);
+            if(source.Count==0) continue;
+            var fromQty=ExactTransferQuantity(source[0]);
+            if(fromQty==0) continue;
+            var toQty=target.Count==0?0m:ExactTransferQuantity(target[0]);
+            var amount=checked(fromQty+toQty);
+            if(amount>NumberText.MaxNumber || decimal.Round(amount,6)!=amount || Money.FromDouble((double)amount)!=amount ||
+                row.Source.Count==0) throw TransferChanged();
+            var roots=row.Source.ToDictionary(n=>n.Id);
+            // Deleting an altered physical copy would make the existing
+            // structural inverse impossible. Preserve all unrelated target
+            // metadata; the quantity key cannot be silently discarded.
+            RequireTransferFamily(row,source,roots,from,requireCanonicalCopy:true);
+            if(target.Count!=0) RequireTransferFamily(row,target,roots,to,requireCanonicalCopy:false);
+            var srcById=source.ToDictionary(n=>n.SourceId!.Value);
+            var destById=target.ToDictionary(n=>n.SourceId!.Value);
+            // Stage components are scaled by the canonical legacy 3-decimal
+            // rule. A customised amount or an otherwise lossy merge is not a
+            // move of the original quantities, so refuse instead of rounding it away.
+            foreach(var child in row.Source.Skip(1))
+            {
+                var fullQty=child.Quantity.Value is double q?q:0d;
+                double Scale(decimal qty)=>StageAllocationCommandPolicy.ScaleChild(fullQty,row.Source[0].DisplayQuantity,qty);
+                if(!srcById[child.Id].Quantity.MatchesNative(Scale(fromQty)) ||
+                    (target.Count!=0 && !destById[child.Id].Quantity.MatchesNative(Scale(toQty))) ||
+                    Money.FromDouble(Scale(fromQty))+(target.Count==0?0m:Money.FromDouble(Scale(toQty)))!=Money.FromDouble(Scale(amount)))
+                    throw TransferChanged();
+            }
+            edits.Add(new(from,row.Id,0m,Inline:false));
+            edits.Add(new(to,row.Id,amount,Inline:false));
+        }
+        return edits.Count==0?null:new(nonce,original,edits,operation,session,stageTransfer:true);
+    }
+
+    private static SqlWriteDependencyException TransferChanged() =>
+        new("Перенос между этапами требует точных обычных объёмов, полных комплектующих и неизменённых исходных реквизитов.");
+
+    private static decimal ExactTransferQuantity(Node node)
+    {
+        var qty=node.DisplayQuantity;
+        if(qty<0 || qty>NumberText.MaxNumber || !node.Quantity.MatchesNative((double)qty))
+            throw TransferChanged();
+        return qty;
+    }
+
+    private static void RequireTransferFamily(Row row,IReadOnlyList<Node> nodes,Dictionary<long,Node> source,
+        long stage,bool requireCanonicalCopy)
+    {
+        if(nodes.Count!=source.Count || nodes[0].SourceId!=row.Id || nodes[0].ParentId is not null ||
+            !row.Allocations.Any(a=>a.Stage==stage && a.Id==nodes[0].Id && a.Quantity.Equals(nodes[0].Quantity)) ||
+            nodes.Select(n=>n.SourceId).Distinct().Count()!=nodes.Count) throw TransferChanged();
+        foreach(var node in nodes)
+        {
+            if(node.SourceId is not long id || !source.TryGetValue(id,out var origin) ||
+                node.SourceSystem!=row.Source[0].SystemId || node.SystemId!=nodes[0].SystemId ||
+                (id==row.Id?node.ParentId is not null:node.ParentId!=nodes[0].Id) ||
+                SqlFormulaKeyEvidence.Read(node.Formulas,"qty").Value is not null ||
+                requireCanonicalCopy && (node.HasSourceRow || node.CopyDigest!=origin.CopyDigest ||
+                    SqlServerStages.StageQtyFormulas(node.RawFormulas,null)!=SqlServerStages.StageQtyFormulas(origin.RawFormulas,null)))
+                throw TransferChanged();
+        }
+    }
+
+    internal int TransferPositionCount => stageTransfer?inputs.Select(x=>x.SourceId).Distinct().Count():0;
 
     // Legacy ClearStage removes existing linked allocations, including tiny
     // and zero quantities. Independent stage-only rows are not allocations.
@@ -957,6 +1039,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             recorded = true;
             return true;
         } : null;
+        var retiredSections=pruneSections.Select(s=>s.Section.Id).ToArray();
+        if(stageTransfer && removedPhysicalIds.Length+retiredSections.Length!=0)
+            SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,g.FullId,removedPhysicalIds,retiredSections,
+                allowOwnedAreaOrigins:false,requireSchema:true,default);
         var moneyPlans = SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
             inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections,
             onCreated: (stage, source, physical) =>
@@ -969,7 +1055,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             {
                 if (!createdSections.TryAdd((stage, source), physical))
                     throw new SqlWriteDependencyException("Неоднозначный ID созданного раздела этапа.");
-            });
+            },batchTransferRemovals:stageTransfer);
         if (recordBeforeTerminalProof && !recorded)
             throw new InvalidOperationException("Allocation receipt was not recorded before terminal proof.");
         var afterMoney = new List<SqlStageTargetCommand.StageMoney>();
@@ -1033,6 +1119,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections, createdSections);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
         SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, removedSections);
+        if(stageTransfer && removedPhysicalIds.Length+removedSections.Length!=0)
+            SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,g.FullId,removedPhysicalIds,removedSections,
+                allowOwnedAreaOrigins:false,requireSchema:true,default,verifyRetiredPositions:true);
         if (createdPhysicalIds.Count != 0 || createdSections.Count != 0)
             throw new SqlWriteDependencyException("Не подтверждён полный состав созданных строк и разделов этапа.");
         if (clearBefore is not null &&
@@ -1369,7 +1458,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var touchedRows = request.Select(x => x.SourceId).ToHashSet();
         var command = new SqlStageAllocationCommand(FixtureNonce,
             after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false },
-            request, operation, owner, prune, preserveClearMembership: preserveClearMembership, confirmedHistory: true);
+            request, operation, owner, prune, preserveClearMembership: preserveClearMembership, confirmedHistory: true,
+            stageTransfer:stageTransfer);
         if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
             throw new InvalidOperationException("Точное обратное распределение не подтверждено.");
         return command;

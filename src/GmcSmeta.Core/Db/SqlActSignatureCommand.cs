@@ -93,7 +93,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
         CancellationToken token=default,bool includeAudit=true,bool captureDeletion=true,
-        bool captureSignatureLinkedFinancial=false,bool forDeletion=false)
+        bool captureSignatureLinkedFinancial=false,bool forDeletion=false,SqlKsReadModel? readModel=null)
     {
         if(act.Id!=actId || details.Id!=actId || act.ContractId!=contractId || details.ContractId!=contractId ||
             act.Signed!=details.Signed || details.ContractLocked)
@@ -105,7 +105,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         if(captureSignatureLinkedFinancial && captureDeletion)
             throw new ArgumentException("Linked signature evidence cannot admit deletion.");
         var header=ReadHeader(conn,tx,contractId,actId,act.Signed,hasExtras,act.GrossAdjustmentCents,token,
-            captureSignatureLinkedFinancial);
+            captureSignatureLinkedFinancial,readModel);
         if(header.Identity.ActNumber!=act.Number || header.Identity.Date!=act.Date ||
             header.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Signature projection identity changed.");
@@ -116,11 +116,11 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // Group deletion needs the exact financial overview; ordinary signing
         // and cell writes do not acquire a second financial dependency.
         var legal=!captureSignatureLinkedFinancial && includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
-            ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
+            ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true,readModel:readModel) : null;
         SqlServerKsContractScope.Scope? signatureLegal=null;
         if(captureSignatureLinkedFinancial)
         {
-            signatureLegal=ReadLinkedSignatureLegal(conn,tx,header,token);
+            signatureLegal=ReadLinkedSignatureLegal(conn,tx,header,token,readModel);
             var linkedAct=signatureLegal.Acts.Single(a=>a.Id==actId);
             if((linkedAct with { SourceName="",ExplicitKs3Group=null,ExplicitKs3Date=null,
                 Ks3OrderGroup=null,Ks3OrderIndex=null })!=act)
@@ -152,11 +152,11 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     // including NULL and derived amounts that must not change on signing.
     private static SqlActChargeOriginal ReadHeader(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,bool signed,bool hasExtras,long grossAdjustmentCents,CancellationToken token=default,
-        bool captureSignatureLinkedFinancial=false)=>
+        bool captureSignatureLinkedFinancial=false,SqlKsReadModel? readModel=null)=>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:false,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true,
             allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,
-            captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:captureSignatureLinkedFinancial).Single();
+            captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:captureSignatureLinkedFinancial,readModel:readModel).Single();
 
     // Explicit membership affects the legal report even when there are no
     // opening/deduction keys. The strict header proves the selected membership,
@@ -182,11 +182,11 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     }
 
     private static SqlServerKsContractScope.Scope ReadLinkedSignatureLegal(SqlConnection conn,SqlTransaction tx,
-        SqlActChargeOriginal header,CancellationToken token=default)
+        SqlActChargeOriginal header,CancellationToken token=default,SqlKsReadModel? readModel=null)
     {
         if(header.ExtraFinancialStorageDigest is null)
             throw new SqlWriteDependencyException("Нет точных связанных финансовых данных КС-3.");
-        var scope=SqlServerKsContractScope.Read(conn,header.Identity.ContractId,32,token,tx,requireOverview:true);
+        var scope=SqlServerKsContractScope.Read(conn,header.Identity.ContractId,32,token,tx,requireOverview:true,readModel:readModel);
         if(scope.LegalAgreementId!=header.Identity.AgreementId || scope.Storage is null ||
             scope.AgreementNumber!=(header.Identity.BaseNumber??header.Identity.DocumentNumber).Trim() ||
             scope.Acts.Count(a=>a.Id==header.ActId && a.ContractId==header.Identity.ContractId)!=1)

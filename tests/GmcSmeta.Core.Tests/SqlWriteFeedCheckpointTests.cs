@@ -55,6 +55,33 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.False(SqlFeedSnapshot.CannotRetainHistory(current, displayed, 10));
     }
 
+    [Theory]
+    [InlineData(10,15,11,true,false)] // newer cost page cannot keep expired parent
+    [InlineData(15,10,11,false,true)] // only cost expired: no parent reload
+    [InlineData(10,15,10,false,false)] // exact inclusive retention boundary
+    [InlineData(15,10,16,true,true)]
+    public void CostTabRetainsOldestDisplayAndDistinguishesParentExpiry(long parentVersion,long costVersion,long minimum,
+        bool parentExpired,bool costExpired)
+    {
+        var epoch=Guid.NewGuid();var parent=new SqlWriteFeedCursor(epoch,parentVersion,2,123);
+        var cost=new SqlWriteFeedCursor(epoch,costVersion,2,123);var newest=new SqlWriteFeedCursor(epoch,19,2,123);
+        var current=new SqlWriteFeedCursor(epoch,21,2,123);
+        var oldest=SqlFeedSnapshot.OldestDisplayed(parent,cost);
+        Assert.Same(parentVersion<=costVersion?parent:cost,oldest);
+        Assert.Same(newest,SqlFeedSnapshot.RequireRecoveryBasis(oldest,newest));
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current,newest,minimum));
+        Assert.Equal(parentExpired||costExpired,SqlFeedSnapshot.CannotRetainHistory(current,oldest,minimum));
+        Assert.Equal(parentExpired,SqlFeedSnapshot.IsExpiredDisplayedHistory(current,parent,minimum));
+        Assert.Equal(costExpired,SqlFeedSnapshot.IsExpiredDisplayedHistory(current,cost,minimum));
+        Assert.Same(parent,SqlFeedSnapshot.OldestDisplayed(parent,null));
+        foreach(var bad in new SqlWriteFeedCursor[]{new(Guid.NewGuid(),19,2,123),new(epoch,19,3,123),new(epoch,19,2,124),
+            new(epoch,19,2,123,20,20,Guid.NewGuid())})
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlFeedSnapshot.OldestDisplayed(parent,bad));
+            Assert.False(SqlFeedSnapshot.IsExpiredDisplayedHistory(current,bad,21));
+        }
+    }
+
     [Fact]
     public void CheckpointPreservesCompletedAndPartialWatermarksAndRejectsDamage()
     {

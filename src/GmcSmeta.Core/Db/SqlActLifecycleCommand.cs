@@ -607,9 +607,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // exact legal peers and the existing saved-group cascade plan.
     internal static SqlActSignatureCommand.Original CaptureLinkedDeletionEvidence(
         SqlConnection conn,SqlTransaction tx,long contractId,long actId,SqlServerActs.ActInfo act,
-        SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token)=>
+        SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token,SqlKsReadModel? readModel=null)=>
         CaptureDeletionEvidence(conn,tx,SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
-            act,details,sheet,token,includeAudit:false,captureDeletion:false,captureSignatureLinkedFinancial:true,forDeletion:true),token);
+            act,details,sheet,token,includeAudit:false,captureDeletion:false,captureSignatureLinkedFinancial:true,forDeletion:true,readModel:readModel),token);
 
     private static void RequireDeletionStorage(SqlConnection conn,SqlTransaction tx,
         SqlActSignatureCommand.Original original,bool holdLock)

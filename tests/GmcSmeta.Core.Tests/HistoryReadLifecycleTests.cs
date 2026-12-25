@@ -107,12 +107,12 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("await refresh();", source);
         Assert.Contains("displayed = SqlFeedSnapshot.RequireRecoveryBasis(live, _acceptedHistoryCursor);", source);
         var candidate = source.IndexOf("_all = snapshot.Rows;", StringComparison.Ordinal);
-        var verifyBound = source.IndexOf("if (TryApplyFilter() && PublicationCurrent())", StringComparison.Ordinal);
+        var verifyBound = source.IndexOf("if (applied && PublicationCurrent())", StringComparison.Ordinal);
         var assign = source.IndexOf("_acceptedHistoryCursor = snapshot.Cursor;", StringComparison.Ordinal);
         Assert.True(candidate >= 0 && candidate < verifyBound && verifyBound < assign);
-        var filter = source[source.IndexOf("private bool TryApplyFilter()", StringComparison.Ordinal)..
+        var filter = source[source.IndexOf("private async Task<bool> TryApplyFilterAsync()", StringComparison.Ordinal)..
             source.IndexOf("private async void HistoryWindow_PreviewKeyDown", StringComparison.Ordinal)];
-        Assert.Contains("return Current() && ReferenceEquals(HistoryGrid.ItemsSource, shown);", filter);
+        Assert.Contains("return Current() && ReferenceEquals(HistoryGrid.ItemsSource, visible);", filter);
         var context = source[source.IndexOf("private bool CheckHistoryContext()", StringComparison.Ordinal)..
             source.IndexOf("private void SearchBox_TextChanged", StringComparison.Ordinal)];
         Assert.Contains("if (_initialPublicationCurrent is { } candidate) return candidate();", context);
@@ -165,15 +165,15 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("if (!PublicationCurrent()) return;", source);
         Assert.Contains("_contextRevoked = true;", source);
         Assert.Contains("_all = snapshot.Rows;", source);
-        Assert.Contains("var words = HistoryPresentation.SearchWords(SearchBox.Text);", source);
+        Assert.Contains("var words = HistoryPresentation.SearchWords(query);", source);
         Assert.Contains("HistoryPresentation.MatchesSearchWords(words, row.SearchLine)", source);
         Assert.Contains("words.Length == 0 ? rows", source);
         Assert.Contains("public string SearchLine { get; }", source);
-        var filter = source[source.IndexOf("private void ApplyFilter()", StringComparison.Ordinal)..
+        var filter = source[source.IndexOf("private async void ApplyFilter()", StringComparison.Ordinal)..
             source.IndexOf("private async void HistoryWindow_PreviewKeyDown", StringComparison.Ordinal)];
         Assert.Contains("generation == _filterGeneration", filter);
         Assert.Contains("ReferenceEquals(rows, _all) && CheckHistoryContext()", filter);
-        Assert.Contains("HistoryGrid.ItemsSource = shown;\n        if (!Current()) return false;", filter.Replace("\r\n", "\n"));
+        Assert.Contains("var visible = await OpeningGridRows.BindReadOnly(HistoryGrid, shown, Current, ActualHeight);\n        if (visible is null || !Current()) return false;", filter.Replace("\r\n", "\n"));
         Assert.Contains("if (!Current()) return false;", filter);
         Assert.Contains("if (Current()) EmptyText.Visibility", filter);
     }

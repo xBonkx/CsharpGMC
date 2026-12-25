@@ -196,9 +196,15 @@ public static partial class Totals
             return true;
         }
 
-        internal bool MatchesDisplayed(IReadOnlyList<CostSummaryRow> displayed) =>
-            displayed.Count == rows.Count && displayed.All(row => rows.TryGetValue(row.Id, out var value) &&
-                value.SystemId == row.SystemId && value.Qty == row.Qty && value.Price == row.UPrice);
+        internal bool MatchesDisplayed(IReadOnlyList<CostSummaryRow> displayed)
+        {
+            if(displayed.Count!=rows.Count)return false;
+            var ids=new HashSet<long>(displayed.Count);
+            foreach(var row in displayed)
+                if(!ids.Add(row.Id) || !rows.TryGetValue(row.Id,out var value) ||
+                    value.SystemId!=row.SystemId || value.Qty!=row.Qty || value.Price!=row.UPrice)return false;
+            return true;
+        }
 
         internal bool MatchesChanges(IReadOnlyDictionary<long, SqlPositionFeedFields> fields,
             IReadOnlyDictionary<long, ClientRow> observed, CancellationToken token)

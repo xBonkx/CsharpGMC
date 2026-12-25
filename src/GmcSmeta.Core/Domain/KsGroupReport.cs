@@ -36,6 +36,9 @@ public sealed record KsGroupReport(
         private readonly Dictionary<string, int> _groupIndexes;
         private readonly KsPreviousGroup?[] _previousGroups;
         private readonly Lazy<LocalActs> _local;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Key,bool Local),KsGroupReport> _groupReports=new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<long,KsGroupReport> _singleReports=new();
+        internal IReadOnlyList<KsWorkspaceProjection.Ks3Group> Groups=>_groups;
 
         private sealed record LocalActs(SqlServerActs.ActInfo[] Acts,
             (long Id, string Number, DateTime Date, decimal Total)[] Amounts,
@@ -46,6 +49,11 @@ public sealed record KsGroupReport(
             scope.InitialCosts?.Validate();
             if (scope.InitialCosts is not null && scope.Opening is not null)
                 throw new InvalidOperationException("Нельзя одновременно учитывать ручные суммы без НДС и импортированный остаток с НДС.");
+            // The context owns immutable report inputs. The canonical SQL
+            // Scope already has frozen rows; a local draft gets a fresh copy.
+            scope=scope with {Acts=KsWorkspaceProjection.FreezeActRows(scope.Acts),
+                ExplicitGroups=scope.ExplicitGroups with {Groups=scope.ExplicitGroups.Groups.Select(g=>
+                    g with {Members=g.Members.ToArray()}).ToArray()}};
             _scope = scope;
             _groups = KsWorkspaceProjection.Build(scope.Acts);
             _groupIndexes = _groups.Select((g, i) => (g.Key, Index: i))
@@ -72,35 +80,42 @@ public sealed record KsGroupReport(
 
         public KsGroupReport Group(string groupKey, bool selectedDocumentOnly = false)
         {
+            if(_groupReports.TryGetValue((groupKey,selectedDocumentOnly),out var prepared)) return prepared;
             if (!_groupIndexes.TryGetValue(groupKey, out var index) || _groups[index].Acts.Count == 0)
                 throw new InvalidOperationException("КС-3 № " + groupKey + " не найдена.");
 
             var current = _groups[index];
             IReadOnlyList<SqlServerActs.ActInfo> acts = selectedDocumentOnly
-                ? current.Acts.Where(a => a.ContractId == _scope.SelectedDocumentId).ToArray()
+                ? Array.AsReadOnly(current.Acts.Where(a => a.ContractId == _scope.SelectedDocumentId).ToArray())
                 : current.Acts;
             if (acts.Count == 0)
                 throw new InvalidOperationException("В выбранном документе нет актов этой группы.");
             // Use the same effective closing date as the overview; printed order is irrelevant.
             var end = selectedDocumentOnly ? acts.Max(a => a.ExplicitKs3Date ?? a.Date) : current.Date;
-            var previous = Enumerable.Range(0, index).Select(PreviousGroup).ToArray();
-            var net = acts.Sum(a => a.Ks3Net);
+            var previous = Array.AsReadOnly(Enumerable.Range(0, index).Select(PreviousGroup).ToArray());
+            // The same whole group contributes to both the current report
+            // and later history. Reuse its exact native net/VAT/gross sums.
+            var amounts=selectedDocumentOnly
+                ? new KsPreviousGroup(current.Key,end,acts.Sum(a=>a.Ks3Net),acts.Sum(a=>a.Vat),acts.Sum(a=>a.Total))
+                : PreviousGroup(index);
+            var net = amounts.Net;
             var cumulative = _scope.Opening?.Cumulative(end,
                 _groups.Take(index).SelectMany(g => g.Acts).Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)),
                 acts.Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)));
             var initial = _scope.InitialCosts?.ForDate(end) ?? (StartNet: 0m, YearNet: 0m);
-            return new KsGroupReport(groupKey, _scope.AgreementNumber, end,
+            var report = new KsGroupReport(groupKey, _scope.AgreementNumber, end,
                 acts.Where(a => a.PeriodFrom is not null).Select(a => a.PeriodFrom)
                     .DefaultIfEmpty(null).Min(),
                 acts.Where(a => a.PeriodTo is not null).Select(a => a.PeriodTo)
                     .DefaultIfEmpty(null).Max(),
-                net, acts.Sum(a => a.Vat), selectedDocumentOnly ? acts.Sum(a => a.Total) : current.Total,
+                net, amounts.Vat, amounts.Gross,
                 cumulative?.YearGross ?? (net + previous.Where(p => p.Date.Year == end.Year).Sum(p => p.Net) + initial.YearNet),
                 cumulative?.SinceStartGross ?? (net + previous.Sum(p => p.Net) + initial.StartNet),
                 acts, previous, cumulative is not null)
             {
                 Deductions = selectedDocumentOnly ? null : ExactDeductions(current)
             };
+            return _groupReports.GetOrAdd((groupKey,selectedDocumentOnly),report);
         }
 
         // A report can also be constructed from a draft projection. Do not
@@ -126,6 +141,7 @@ public sealed record KsGroupReport(
         /// gross openings continue to follow legal-agreement group history.</summary>
         public KsGroupReport Single(long actId)
         {
+            if(_singleReports.TryGetValue(actId,out var prepared)) return prepared;
             var local = _local.Value;
             if (!local.Indexes.TryGetValue(actId, out var index))
                 throw new InvalidOperationException("Акт не принадлежит выбранному документу.");
@@ -140,10 +156,11 @@ public sealed record KsGroupReport(
                 _groups.Take(groupIndex).SelectMany(g => g.Acts).Select(a => (a.ExplicitKs3Date ?? a.Date, a.Total)),
                 new[] { (act.Date, act.Total) });
             var initial = _scope.InitialCosts?.ForDate(act.Date) ?? (StartNet: 0m, YearNet: 0m);
-            return new KsGroupReport(act.Number, _scope.AgreementNumber, act.Date,
+            var result = new KsGroupReport(act.Number, _scope.AgreementNumber, act.Date,
                 act.PeriodFrom, act.PeriodTo, report.Period, report.Vat, report.Total,
                 cumulative?.YearGross ?? (report.Year + initial.YearNet), cumulative?.SinceStartGross ?? (report.Start + initial.StartNet),
-                new[] { act }, previous, cumulative is not null);
+                Array.AsReadOnly(new[] { act }), previous.AsReadOnly(), cumulative is not null);
+            return _singleReports.GetOrAdd(actId,result);
         }
     }
 }

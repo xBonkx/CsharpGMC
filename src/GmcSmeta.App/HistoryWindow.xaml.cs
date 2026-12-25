@@ -178,8 +178,16 @@ public partial class HistoryWindow : Window
                 : $"{scope.ObjectName} · всё, что меняли в этом документе (и ведомости объекта), свежее сверху";
             if (_refreshOwnedHistory is not null) _summaryText += " · F5 — обновить";
             _historyLoaded = true;
-            if (nonce is null) { ApplyFilter(); return; }
-            if (TryApplyFilter() && PublicationCurrent())
+            // Search may change while the initial exact snapshot is being
+            // displayed. Reuse that same checked snapshot for the new query.
+            bool applied;
+            string query;
+            do
+            {
+                query = SearchBox.Text;
+                applied = await TryApplyFilterAsync();
+            } while (!applied && PublicationCurrent() && ReferenceEquals(_all, snapshot.Rows) && SearchBox.Text != query);
+            if (applied && PublicationCurrent())
                 _acceptedHistoryCursor = snapshot.Cursor;
             else if (RequestCurrent() && CheckHistoryOwner() && ReferenceEquals(_all, snapshot.Rows))
             {
@@ -270,32 +278,47 @@ public partial class HistoryWindow : Window
         GridSearchDebounce.ClearAndFocus(SearchBox);
     }
 
-    private void ApplyFilter() => _ = TryApplyFilter();
+    private async void ApplyFilter()
+    {
+        // Initial publication owns its authoritative cursor and will retry the
+        // current query itself; a timer cannot publish a competing candidate.
+        if (_initialPublicationCurrent is not null) return;
+        var generation = _filterGeneration + 1;
+        try { await TryApplyFilterAsync(); }
+        catch (Exception ex)
+        {
+            if (generation == _filterGeneration && CheckHistoryContext())
+                SubtitleText.Text = "Не удалось показать историю: " + ex.Message;
+        }
+    }
 
-    private bool TryApplyFilter()
+    private async Task<bool> TryApplyFilterAsync()
     {
         // Если договор не найден, не затираем сообщение о причине пустой истории.
         if (!_historyLoaded || !CheckHistoryContext()) return false;
 
         var generation = ++_filterGeneration;
         var rows = _all;
-        bool Current() => generation == _filterGeneration && _historyLoaded &&
+        var query = SearchBox.Text;
+        bool Current() => generation == _filterGeneration && _historyLoaded && SearchBox.Text == query &&
             ReferenceEquals(rows, _all) && CheckHistoryContext();
         _searchTimer.Stop();
-        var words = HistoryPresentation.SearchWords(SearchBox.Text);
-        IReadOnlyList<Row> shown = words.Length == 0 ? rows : rows
+        var words = HistoryPresentation.SearchWords(query);
+        IReadOnlyList<Row> shown = words.Length == 0 ? rows : await Task.Run(() => rows
             .Where(row => HistoryPresentation.MatchesSearchWords(words, row.SearchLine))
-            .ToList();
+            .ToArray());
         if (!Current()) return false;
-        HistoryGrid.ItemsSource = shown;
+        HistoryGrid.ItemsSource = null;
         if (!Current()) return false;
+        var visible = await OpeningGridRows.BindReadOnly(HistoryGrid, shown, Current, ActualHeight);
+        if (visible is null || !Current()) return false;
         SubtitleText.Text = $"{_summaryText}. Показано: {shown.Count} из {rows.Count}";
         if (!Current()) return false;
         EmptyText.Text = rows.Count == 0
             ? "Пока изменений нет. Всё, что поменяют в документе, появится здесь."
             : "По запросу ничего не найдено.";
         if (Current()) EmptyText.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        return Current() && ReferenceEquals(HistoryGrid.ItemsSource, shown);
+        return Current() && ReferenceEquals(HistoryGrid.ItemsSource, visible);
     }
 
     private async void HistoryWindow_PreviewKeyDown(object sender, KeyEventArgs e)

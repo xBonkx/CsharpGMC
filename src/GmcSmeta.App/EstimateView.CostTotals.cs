@@ -503,6 +503,7 @@ public partial class EstimateView
             _totalsFeedKinds = financial.EnabledKinds;
             _totalsRevision = revision; // local publication generation, not a SQL CAS
             _totalsBindingIncomplete = false;
+            RequestExpiredParentReadback(owner,financial.Cursor,financial.MinimumValidVersion);
             if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);
             if (!PublicationCurrent()) return;
             SyncTotalsEditAvailability();

@@ -145,6 +145,21 @@ public partial class EstimateView
             InlineStagesSelectionButtons.Children.Add(btn);
         }
 
+        if(_scopedReadNonce is not null && _scopedFeedKinds?.Contains(SqlStageAllocationCommand.FixtureKind)==true &&
+            data.Stages.Count(s=>!s.Locked && !s.Rest && s.StageSum is null)>=2)
+        {
+            var transfer=new Button
+            {
+                Content="Между этапами…",IsEnabled=editable,
+                Style=(Style)FindResource("PythonToolbarButton"),
+                MinHeight=28,Margin=LayoutSpacing.Get("LayoutStageBatchActionGap"),
+                Padding=LayoutSpacing.Get("LayoutStageBatchActionPadding"),
+                ToolTip="Перенести весь объём выделенных позиций из одного этапа в другой"
+            };
+            transfer.Click+=async (_,_)=>await TransferScopedStageSelectionAsync();
+            InlineStagesSelectionButtons.Children.Add(transfer);
+        }
+
         var remove = new Button
         {
             Content = "Убрать из этапов",

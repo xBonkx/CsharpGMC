@@ -80,16 +80,14 @@ public static partial class EstimateDeletePreview
                 }
                 else
                 {
-                    if(row.Id<=0||positions.Count>=source.Positions||
-                        !ReferenceEquals(row,source.PositionsInOrder[positions.Count])||
+                    if(row.Id<=0||!MatchesPositionSlot(source,row,positions.Count)||
                         !slots.TryAdd(row.Id,(i,positions.Count)))return null;
                     positions.Add(row);
                 }
             }
             if(positions.Count!=source.Positions||systems.Count!=source.Systems||
                 positions.Any(row=>!sections.ContainsKey(row.SystemId))||
-                systems.Any(row=>row.ParentSystemId is int parent&&
-                    (parent==row.SystemId||!sections.ContainsKey(parent))))return null;
+                systems.Any(row=>!HasKnownSectionParent(row,sections.ContainsKey)))return null;
             try
             {
                 var fold=FoldMoney(source,positions,roundRows,token,certifyExact:true);

@@ -1,5 +1,7 @@
 using System.Collections;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -86,9 +88,81 @@ internal static class KsActGridOpeningChecks
                 finally { window.Close(); }
             }
             CheckRememberColdActViewport(sheet, cursor, dispatcher);
+            CheckFilteredSortedLegacyOpening(sheet, all, dispatcher);
+            CheckReadOnlyOpening(all);
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         Console.WriteLine("КС-2: checked 2601 canonical rows, first viewport +4, selection, cursor and cancellation (no SQL).");
+    }
+
+    private static void CheckFilteredSortedLegacyOpening(SqlServerActs.ActSheetData sheet, List<KsRowVm> all,
+        Dispatcher dispatcher)
+    {
+        var owner = new ActsEditorView();
+        var window = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
+        try
+        {
+            window.Show(); window.UpdateLayout();
+            var grid = (DataGrid)owner.FindName("ActGrid");
+            ((Grid)owner.FindName("EditorRoot")).IsEnabled = false;
+            var method = typeof(ActsEditorView).GetMethod("PrepareOpeningActView", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var projection = (ActsEditorView.OpeningActView)method.Invoke(null, new object?[]
+            {
+                all, sheet, GridSearchQuery.Words("позиция 2"), true, true,
+                new[] { new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending) },
+                CultureInfo.CurrentCulture, 50, null
+            })!;
+            var expected = projection.Ordinals.Select(i => all[i]).ToArray();
+            if (expected.Length <= 100 || !expected.Any(row => row.IsSection) ||
+                expected.Any(row => !row.IsSection && !row.MatchesSearch(GridSearchQuery.Words("позиция 2"))))
+                throw new Exception("КС: projected filter must include exact matching leaves and their ancestor section.");
+            var paint = owner.OfferActGridAsync(11, sheet, null, all, () => true, () => true,
+                () => Task.FromResult<IReadOnlyList<KsRowVm>>(all), "revision-legacy", 10, projection, () => true);
+            if (grid.ItemsSource is not ObservableCollection<KsRowVm> source || source.Count == 0 ||
+                source.Count >= expected.Length || !grid.Items.Cast<KsRowVm>().SequenceEqual(expected.Take(source.Count)) ||
+                !grid.IsReadOnly || grid.CanUserSortColumns)
+                throw new Exception("КС: first sorted and filtered frame differs from the exact complete view.");
+            var selected = grid.Items.Cast<KsRowVm>().First(row => !row.IsSection);
+            var cell = new DataGridCellInfo(selected, grid.Columns[2]);
+            grid.CurrentCell = cell;
+            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+            var frame = new DispatcherFrame();
+            _ = paint.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)), TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+            var mounted = paint.GetAwaiter().GetResult();
+            if (!ReferenceEquals(mounted, source) || !source.SequenceEqual(all) ||
+                !grid.Items.Cast<KsRowVm>().SequenceEqual(expected) || !grid.SelectedCells.Contains(cell))
+                throw new Exception("КС: projection did not retain the canonical complete source and selected row.");
+            owner.CompleteOpeningActRows(11, sheet, null, mounted, "revision-legacy");
+            if (!ReferenceEquals(grid.ItemsSource, source)) throw new Exception("КС: fenced legacy handoff replaced its rows.");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void CheckReadOnlyOpening(List<KsRowVm> all)
+    {
+        foreach (var replace in new[] { false, true })
+        {
+            var grid = new DataGrid { RowHeight = 27, IsReadOnly = true, CanUserAddRows = false };
+            var window = new Window { Width = 800, Height = 500, Content = grid, ShowInTaskbar = false };
+            try
+            {
+                window.Show(); window.UpdateLayout();
+                var paint = OpeningGridRows.BindReadOnly(grid, all, () => true, window.ActualHeight);
+                if (grid.ItemsSource is not ObservableCollection<KsRowVm> source || source.Count == 0 || source.Count > 40)
+                    throw new Exception("Auxiliary read-only grid did not mount a measured actual viewport.");
+                var selected = source[3];
+                grid.SelectedItem = selected;
+                var replacement = new ObservableCollection<KsRowVm>(all.TakeLast(2));
+                if (replace) source.CollectionChanged += (_, _) => grid.ItemsSource = replacement;
+                Program.PumpUntil(() => paint.IsCompleted, "auxiliary exact row handoff");
+                var result = paint.GetAwaiter().GetResult();
+                if (replace ? result is not null || !ReferenceEquals(grid.ItemsSource, replacement) :
+                    !ReferenceEquals(result, source) || !source.SequenceEqual(all) || !ReferenceEquals(grid.SelectedItem, selected))
+                    throw new Exception("Auxiliary read-only opening replaced selection or an obsolete owner's source.");
+            }
+            finally { window.Close(); }
+        }
     }
 
     private static void CheckRememberColdActViewport(SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor,

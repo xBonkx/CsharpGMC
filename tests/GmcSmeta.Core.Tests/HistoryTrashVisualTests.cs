@@ -29,7 +29,7 @@ public sealed class HistoryTrashVisualTests
         var source=AppSource("HistoryWindow.xaml.cs");
         Assert.Contains("GridSearchDebounce.ClearAndFocus(SearchBox);",source);
         Assert.Contains("_searchTimer.Schedule(SearchBox.Text);",source);
-        Assert.Contains("var words = HistoryPresentation.SearchWords(SearchBox.Text);",source);
+        Assert.Contains("var words = HistoryPresentation.SearchWords(query);",source);
         Assert.Contains("HistoryPresentation.MatchesSearchWords(words, row.SearchLine)",source);
         Assert.Contains("SearchBox.SelectAll();",source);
     }

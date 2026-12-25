@@ -90,6 +90,9 @@ internal static class SqlFeedSnapshot
         IReadOnlySet<string> EnabledKinds, bool Unchanged, bool HistoryLost)
     {
         internal SqlWriteFeedPage? Window { get; init; }
+        // Same Snapshot/metadata read as Cursor. Consumers can distinguish
+        // an expired parent publication from a cost tab's older history.
+        internal long MinimumValidVersion { get; init; }
     }
 
     // Reuse the same coherent bootstrap for owners which can prove that an
@@ -120,14 +123,14 @@ internal static class SqlFeedSnapshot
                 return new(page.Cursor, enabled, !historyLost && enabled.SetEquals(probeKinds) &&
                     (SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget) ||
                         canReuseWindow?.Invoke(page) == true),
-                    historyLost) { Window = page };
+                    historyLost) { Window = page, MinimumValidVersion = probeMinimum };
             }
         }
         var cursor = CaptureSchema32ReadCursor(conn, tx, token, recoveryBasis, out var minimum);
         historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
             CannotRetainHistory(cursor, probeCursor, minimum) ||
             CannotRetainHistory(cursor, retainedDisplayed, minimum);
-        return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost);
+        return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost) { MinimumValidVersion = minimum };
     }
 
     // Caller has already captured the fully guarded schema32 cursor in this
@@ -196,6 +199,17 @@ internal static class SqlFeedSnapshot
         if (observed is null || displayed.IsCompletedContinuationOf(observed)) return displayed;
         throw new SqlWriteDependencyException("Изменилось поколение истории S-01.");
     }
+
+    // A cost tab can advance independently of its estimate parent. Neither
+    // its newer display nor no-op observation retires the parent's history.
+    internal static SqlWriteFeedCursor OldestDisplayed(SqlWriteFeedCursor parent,SqlWriteFeedCursor? cost)
+    {
+        _ = RequireRecoveryBasis(parent,cost); // preserve generation/partial refusal
+        return cost is not null && cost.Version<parent.Version?cost:parent;
+    }
+
+    internal static bool IsExpiredDisplayedHistory(SqlWriteFeedCursor current,SqlWriteFeedCursor? displayed,long minimum) =>
+        displayed is not null && current.IsCompletedContinuationOf(displayed) && displayed.Version<minimum;
 
     // A strict displayed cursor can still authorize a full read after retention
     // cleanup. It cannot authorize carrying the old local history forward.

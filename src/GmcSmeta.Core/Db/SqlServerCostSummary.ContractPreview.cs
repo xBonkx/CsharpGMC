@@ -515,9 +515,11 @@ public static partial class SqlServerCostSummary
             if (row.IsSystem) continue;
             if (!graphFamily && row.ParentPositionId is int parent && formulas.ContainsKey(parent)) return null;
             if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
-                (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price) ||
+                (item.SystemId != row.SystemId || item.Name!=row.Name || item.Unit!=row.Unit ||
+                    item.Qty != row.Qty || item.Price != row.Price) ||
                 summaryInputs?.TryGetValue(row.Id, out var summaryRow) == true &&
-                (summaryRow.SystemId != row.SystemId || summaryRow.Qty != row.Qty || summaryRow.UPrice != row.Price)) return null;
+                (summaryRow.SystemId != row.SystemId || summaryRow.Name!=row.Name || summaryRow.Unit!=row.Unit ||
+                    summaryRow.Qty != row.Qty || summaryRow.UPrice != row.Price)) return null;
             if (plans.Remove(row.Id,out var plan))
             {
                 if (!Ordinary(row) || row.PurchasePrice != plan ||

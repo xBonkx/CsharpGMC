@@ -1215,7 +1215,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false,bool captureSpecialEmptyHeader=false,
         bool capturePayableTag=false,IReadOnlyDictionary<long,long>? privatePayableOwners=null,IReadOnlySet<long>? payableSystems=null,
         bool capturePayableHierarchy=false,IReadOnlySet<long>? payablePositionSystems=null,
-        bool requireDeletionHierarchy=false,long? deletionDependencyTarget=null)
+        bool requireDeletionHierarchy=false,long? deletionDependencyTarget=null,SqlKsReadModel? readModel=null)
     {
         var captureLinkedHierarchy=linkedDeletionTarget.HasValue;
         var checkDeletionHierarchy=captureLinkedHierarchy || requireDeletionHierarchy;
@@ -1270,7 +1270,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             allowAdjustedSpecialForms:(protectedEditTarget.HasValue || linkedDeletionTarget.HasValue) && expectedGrossAdjustmentCents!=0,
             allowExtraFinancialMetadata:protectedEditTarget.HasValue || allowDeletionFinancialMetadata,
             captureUnselected:captureSpecialEmptyHeader,captureNativeRequisites:captureSpecialEmptyHeader,
-            captureSignatureFinancialSettings:captureSpecialEmptyHeader && allowDeletionFinancialMetadata).Single();
+            captureSignatureFinancialSettings:captureSpecialEmptyHeader && allowDeletionFinancialMetadata,readModel:readModel).Single();
         if(captureSpecialEmptyHeader && allowDeletionFinancialMetadata &&
             (!IsManualEmptyOwner(h.Identity,capturePayableTag) || !CanDeleteSpecialEmpty(h,capturePayableTag)))
             throw new SqlWriteDependencyException("Изменились ручной итог или допуски удаления пустой доппозиции.");

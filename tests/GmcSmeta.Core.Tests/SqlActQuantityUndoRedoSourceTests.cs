@@ -220,7 +220,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("original.AllowExtraFinancialMetadata || original.AllowChildStage ||",quantity);
         Assert.Contains("extraPlan?.Evidence.ProtectedLinks is {Count:>0};",quantity);
         Assert.Contains("AND p.out_of_kp=0 AND p.stage_src IS NULL",quantity);
-        Assert.Contains("requireUnstaged:true,allowExtras:true,allowSpecialForms:true);",quantity);
+        Assert.Contains("requireUnstaged:true,allowExtras:true,allowSpecialForms:true,readModel:readModel);",quantity);
         var header=Read("GmcSmeta.Core/Db/SqlActChargeCommand.cs");
         Assert.Contains("AND c.stage_of IS NULL AND c.stage_rest=0",header);
         Assert.Contains("OR p.stage_src IS NOT NULL))",header);

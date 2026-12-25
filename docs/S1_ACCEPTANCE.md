@@ -1150,3 +1150,11 @@
 
 - 07.4 exact new stage/audit receipt · [№A1459](S1_ACCEPT_A1000.md#s01-accept-a1459)
 - 10.3.2 warm distinct root tails · [№A1460](S1_ACCEPT_A1000.md#s01-accept-a1460)
+
+- 13.7.3 expired history corrected parent floor · [№A1461](S1_ACCEPT_A1000.md#s01-accept-a1461)
+- 15.4.1/2/3 partial ordinary group money · [№A1462](S1_ACCEPT_A1000.md#s01-accept-a1462)
+- 12.3.3 remaining KS/report/history viewport · [№A1463](S1_ACCEPT_A1000.md#s01-accept-a1463)
+- 12.7.3 same-snapshot KS financial read model · [№A1464](S1_ACCEPT_A1000.md#s01-accept-a1464)
+- 14.8.2 atomic volume move between stages · [№A1465](S1_ACCEPT_A1000.md#s01-accept-a1465)
+- 11.6 stale complex group editor recovery · [№A1466](S1_ACCEPT_A1000.md#s01-accept-a1466)
+- **№12 parent** unified actual viewport cascade · [№A1467](S1_ACCEPT_A1000.md#s01-accept-a1467); live acceptance remains separate.

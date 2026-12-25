@@ -112,7 +112,7 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var app=File.ReadAllText(Path.Combine(root!.FullName,appPath));
         Assert.Contains("original is { SignatureLegalScope:not null, LegalNativeGraph:not null }",app);
         Assert.Contains("signature=original;",app);
-        Assert.Contains("signatureLegal=ReadLinkedSignatureLegal(conn,tx,header,token);",signature);
+        Assert.Contains("signatureLegal=ReadLinkedSignatureLegal(conn,tx,header,token,readModel);",signature);
         Assert.Contains("SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,signatureLegal,actId,token,signature:true)",signature);
     }
 
@@ -196,7 +196,7 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var capture = signature.IndexOf("var header=ReadHeader(conn,tx,contractId,actId,", captureStart, StringComparison.Ordinal);
         var captureEnd = signature.IndexOf("private static SqlActChargeOriginal ReadHeader(", StringComparison.Ordinal);
         Assert.True(captureStart >= 0 && captureEnd > captureStart && capture > captureStart && capture < captureEnd);
-        Assert.Contains("captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:captureSignatureLinkedFinancial).Single()", signature[captureEnd..]);
+        Assert.Contains("captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:captureSignatureLinkedFinancial,readModel:readModel).Single()", signature[captureEnd..]);
         Assert.Contains("c.vat_rate,a.rows_exact", charge);
         Assert.Contains("? SqlActSignatureCommand.ReadNativeFinancialSettingsValues(reader,financial+6+unselected.Length+3) : null;", charge);
         Assert.Contains("result[i].NativeLineCount,result[i].SignatureFinancialSettings", charge);

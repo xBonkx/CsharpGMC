@@ -135,7 +135,12 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("roots.Contains(r.ParentPositionId ?? r.Id)", scoped);
         Assert.Contains("!byId.Remove(row.Id, out var n)", scoped);
         Assert.Contains("return byId.Count == 0;", scoped);
-        Assert.Equal(2, scoped.Split("!MatchesScopedBatchSource(original)").Length - 1);
+        Assert.Equal(3, scoped.Split("!MatchesScopedBatchSource(original)").Length - 1);
+        var transfer=scoped.LastIndexOf("var original=await SqlStageAllocationCommand.CaptureOwnedSelectionAsync",StringComparison.Ordinal);
+        var transferProof=scoped.IndexOf("!MatchesScopedBatchSource(original)",transfer,StringComparison.Ordinal);
+        var transferPrepare=scoped.IndexOf("CreateTransferOwnedSchema32",transferProof,StringComparison.Ordinal);
+        var transferSubmit=scoped.IndexOf("await SubmitScopedEstimateAsync(prepared",transferPrepare,StringComparison.Ordinal);
+        Assert.True(transfer>=0 && transferProof>transfer && transferPrepare>transferProof && transferSubmit>transferPrepare);
         Assert.Contains("data.Cursor.IsCompletedContinuationOf(floor)", scoped);
         Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)", scoped);
         Assert.Contains("shown.PerStage.Length != snapshot.Stages.Count", scoped);
@@ -144,6 +149,7 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("var targetStages = original.TargetStages.ToHashSet()", scoped);
         Assert.Contains("displayed: session.Snapshot.ScopedCursor", scoped);
         Assert.Equal(2, scoped.Split("displayed: snapshot.ScopedCursor").Length - 1);
+        Assert.Contains("displayed:snapshot.ScopedCursor",scoped[transfer..transferProof]);
         var queue=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.InlineStages.Queue.cs"));
         Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)",queue);
         var command=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlStageAllocationCommand.cs"));

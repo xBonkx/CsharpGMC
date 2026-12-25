@@ -156,6 +156,8 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.DoesNotContain("SummaryRebuild", equalBranch);
         Assert.Contains("_scopedSummaryCursor = cursor;", summary);
         Assert.Contains("_scopedSummaryOwner = owner;", summary);
+        Assert.Contains("MinimumValidVersion = checkpoint.MinimumValidVersion",summary);
+        Assert.Contains("RequestExpiredParentReadback(owner,cursor,owned.MinimumValidVersion)",summary);
         Assert.DoesNotContain("SqlServerDatabase.Revision", summary);
     }
 
@@ -170,7 +172,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("!HasGridEdit(SummaryGrid)", gate);
         Assert.Contains("SummaryPanel.IsVisible", gate);
         Assert.Contains("var canProbe = SummarySnapshotReady && previous is not null && ReferenceEquals(basis, displayed);", summary);
-        Assert.Contains("probeCursor: observed, probeKinds: kinds, retainedDisplayed: displayed)", summary);
+        Assert.Contains("probeCursor: observed, probeKinds: kinds, retainedDisplayed: SqlFeedSnapshot.OldestDisplayed(owner,displayed))", summary);
         Assert.Contains(": CaptureSummaryRecoveryCheckpoint(conn, tx, ct, owner, basis, retained);", summary);
         Assert.Contains("ReferenceEquals(document, _estimate)", summary);
         Assert.Contains("_serverRevision == revision && _summaryRevision == initialRevision", summary);
@@ -221,7 +223,7 @@ public sealed class ScopedSummaryFeedSourceTests
             feed.IndexOf("private void PublishLoadedSummary", StringComparison.Ordinal)];
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(displayed, summaryBasis)", recovery);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed)", recovery);
-        Assert.Contains("summaryBasis.Version < displayed.Version", recovery);
+        Assert.Contains("SqlFeedSnapshot.OldestDisplayed(displayed,summaryBasis)", recovery);
         Assert.Contains("displayed: oldestDisplay, probeCursor: newest", recovery);
         Assert.DoesNotContain("probeKinds:", recovery);
     }

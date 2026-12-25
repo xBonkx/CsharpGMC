@@ -32,6 +32,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, TagRules Rules)
     {
         internal CostSummaryAmounts.Snapshot? BorrowedAmounts { get; init; }
+        internal long MinimumValidVersion { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
         internal (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? OrdinarySales { get; init; }
         internal ScopedFinancialBasis? NumberedPlan { get; init; }
@@ -208,10 +209,12 @@ public partial class EstimateView
         // The markup operands and financial graph were proved in this same
         // Snapshot. The ready literal-root lane uses them without another read.
         var plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, cursor, token);
-        if (!checkpoint.HistoryLost)
-            financial = WithFinancialRootSeries(financial, plans, token);
+        // This is a new, complete graph and native operand set; expired
+        // *previous* history cannot disable its own fresh ordinary writer.
+        financial = WithFinancialRootSeries(financial, plans, token);
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
+            MinimumValidVersion = checkpoint.MinimumValidVersion,
             BorrowedAmounts = borrowedAmounts,
             Financial = financial,
             OrdinarySales = source is null && !locked && !checkpoint.HistoryLost && plainProbe is not null &&
@@ -303,8 +306,7 @@ public partial class EstimateView
         // generation. The newest proves the forward floor, never retention.
         var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(displayed, summaryBasis);
         var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);
-        var oldestDisplay = summaryBasis is not null && summaryBasis.Version < displayed.Version
-            ? summaryBasis : displayed;
+        var oldestDisplay = SqlFeedSnapshot.OldestDisplayed(displayed,summaryBasis);
         // No cache kinds: recovery always reads the full projection and tests
         // the oldest displayed version against retention in that same Snapshot.
         return SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, token,
@@ -403,6 +405,7 @@ public partial class EstimateView
         _scopedSummaryTransfer = owned?.Transfer;
         _summaryFeedBasis = _summaryFeedObserved = cursor;
         _summaryFeedKinds = kinds;
+        if(owned is not null && cursor is not null)RequestExpiredParentReadback(owner,cursor,owned.MinimumValidVersion);
     }
 
     private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
@@ -551,7 +554,7 @@ public partial class EstimateView
                 // for the same full recovery as F5, without starting another reader.
                 var checkpoint = canProbe
                     ? SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                        probeCursor: observed, probeKinds: kinds, retainedDisplayed: displayed)
+                        probeCursor: observed, probeKinds: kinds, retainedDisplayed: SqlFeedSnapshot.OldestDisplayed(owner,displayed))
                     : CaptureSummaryRecoveryCheckpoint(conn, tx, ct, owner, basis, retained);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(observed)

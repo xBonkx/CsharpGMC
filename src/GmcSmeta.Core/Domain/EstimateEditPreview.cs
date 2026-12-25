@@ -136,7 +136,12 @@ public static class EstimateEditPreview
         foreach (var row in source.Rows)
         {
             token.ThrowIfCancellationRequested();
-            (row.IsSystem ? systems : positions).Add(row);
+            if(row.IsSystem)systems.Add(row);
+            else
+            {
+                if(!EstimateDeletePreview.MatchesPositionSlot(source,row,positions.Count))return null;
+                positions.Add(row);
+            }
         }
         if (positions.Count != source.Totals.Positions || positions.Count != source.Positions ||
             systems.Count != source.Systems) return null;
@@ -146,6 +151,7 @@ public static class EstimateEditPreview
             token.ThrowIfCancellationRequested();
             if (!systemIds.Add(system.SystemId)) return null;
         }
+        if(systems.Any(system=>!EstimateDeletePreview.HasKnownSectionParent(system,systemIds.Contains)))return null;
         var byId = new Dictionary<int, EstimateRow>(positions.Count);
         foreach (var row in positions)
         {

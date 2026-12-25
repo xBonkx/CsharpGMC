@@ -240,7 +240,10 @@ public partial class ActsEditorView
     // listed act must agree on their owner and signature state.
     internal static bool HasCheckedActOpeningOwner(int contractId,long actId,SqlServerActs.ActSheetData sheet,
         SqlServerActs.ActDetails? details,IReadOnlyList<SqlServerActs.ActInfo> acts) =>
-        actId>0 && sheet.NativeOwner==((long)contractId,actId) &&
+        sheet.NativeOwner==((long)contractId,actId) && HasActOpeningIdentity(contractId, actId, details, acts);
+
+    private static bool HasActOpeningIdentity(int contractId,long actId,SqlServerActs.ActDetails? details,
+        IReadOnlyList<SqlServerActs.ActInfo> acts) => actId>0 &&
         details is { } detail && detail.Id==actId && detail.ContractId==contractId &&
         acts.Where(a=>a.Id==actId).Take(2).ToArray() is [var selected] &&
         selected.ContractId==contractId && selected.Signed==detail.Signed;
@@ -587,7 +590,7 @@ public partial class ActsEditorView
                     linked.ExpectedReportLines is not null && !loaded.LinkedReportLinesConfirmed)
                     throw new SqlWriteDependencyException("КС-2 изменилась после выбора. Откройте её заново из актуального списка.");
             }
-            if (scopedNonce is not null && loaded.PreparedRows is null && loaded.Sheet is { } sheet && loaded.Rules is { } rules)
+            if (loaded.PreparedRows is null && loaded.Sheet is { } sheet && loaded.Rules is { } rules)
             {
                 // The full native SQL read (including rights, selection and linked report)
                 // already finished. Only presentation may proceed in parallel with formatting.
@@ -595,17 +598,45 @@ public partial class ActsEditorView
                 // publication, after the exact member/group/report proof above.
                 var checkedOpening = !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null &&
                     (linked is null || !scopedEditable && _publishedActId == 0) &&
-                    HasCheckedActOpeningOwner(contractId,loaded.ActId,sheet,loaded.Details,loaded.Acts);
+                    (scopedNonce is not null ? HasCheckedActOpeningOwner(contractId,loaded.ActId,sheet,loaded.Details,loaded.Acts)
+                        // ReadActSnapshot returns only after its complete legacy revision fence.
+                        : !string.IsNullOrEmpty(loaded.Revision) && HasActOpeningIdentity(contractId,loaded.ActId,loaded.Details,loaded.Acts));
+                var query = SearchBox.Text;
+                var words = GridSearchQuery.Words(query);
+                var onlyAct = OnlyActToggle.IsChecked == true;
+                var onlyRest = OnlyRestToggle.IsChecked == true;
+                _actViewports.TryGetValue(new ViewportKey(connectionString, contractId, loaded.ActId), out var saved);
+                var sameSavedFilter = saved is not null && saved.Search == query && saved.OnlyAct == onlyAct && saved.OnlyRest == onlyRest;
+                var sort = sameSavedFilter ? saved!.Sort : ActGrid.Items.SortDescriptions.ToArray();
+                var culture = ActGrid.Items.Culture;
+                var savedTop = sameSavedFilter ? saved!.TopAnchor?.Row : null;
+                var projected = words.Length != 0 || onlyAct || onlyRest || sort.Length != 0 || savedTop is not null;
+                // Once the newly selected act's exact snapshot is available,
+                // retire the previous disabled act before offering its first rows.
+                // Idle refresh and mandatory readback keep their existing atomic route.
+                if (checkedOpening && !requiredReadback && prefetched is null && _sheet is not null &&
+                    loaded.ActId != _publishedActId && LoadOwnerCurrent() && IsLoaded && IsVisible &&
+                    !GridEditInteraction.HasLayoutBlockingEdit(ActGrid))
+                {
+                    var wasBuilding = _building;
+                    _building = true;
+                    try { ClearActSheetState(); }
+                    finally { _building = wasBuilding; }
+                    if (!LoadOwnerCurrent()) return null;
+                    EditorRoot.Visibility = Visibility.Collapsed;
+                }
                 bool SameVisit() => LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null &&
                     _loadingAct && attachment == _exportAttachmentGeneration &&
                     ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor);
+                bool SameFilter() => SearchBox.Text == query && (OnlyActToggle.IsChecked == true) == onlyAct && (OnlyRestToggle.IsChecked == true) == onlyRest;
                 bool MayShowPrefix() => checkedOpening && SameVisit() && (_openingGrid is not null || !EditorRoot.IsEnabled) &&
-                    string.IsNullOrWhiteSpace(SearchBox.Text) && OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
-                    !ActGrid.Columns.Any(column => column.SortDirection.HasValue) &&
-                    !_actViewports.ContainsKey(new ViewportKey(connectionString, contractId, loaded.ActId));
+                    SameFilter() && !GridEditInteraction.HasLayoutBlockingEdit(ActGrid);
                 var limit = MayShowPrefix() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight, chrome: 0,
                     rowHeight: OpeningGridRows.RowHeightBound(ActGrid)) : 0;
-                var prefix = limit > 0 && (long)sheet.Positions.Count + sheet.Systems.Count > limit
+                // No retained foreign collection may receive this snapshot. Only
+                // a cold exact owner can replace an old disabled source here.
+                if (limit > 0 && ActGrid.ItemsSource is not null) ActGrid.ItemsSource = null;
+                var prefix = !projected && limit > 0 && (long)sheet.Positions.Count + sheet.Systems.Count > limit
                     ? new TaskCompletionSource<KsRowVm[]>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 var roundRows = rules.Has(sheet.Form, "round_rows");
                 var details = loaded.Details;
@@ -613,7 +644,7 @@ public partial class ActsEditorView
                 {
                     var all = PrepareActGridRows(sheet, details, roundRows, token, limit,
                         prefix is null ? null : rows => prefix.TrySetResult(rows));
-                    return prefix is null ? new ObservableCollection<KsRowVm>(all) : all;
+                    return prefix is null && !projected ? new ObservableCollection<KsRowVm>(all) : all;
                 }, token);
                 ObservableCollection<KsRowVm>? mounted = null;
                 if (prefix is not null)
@@ -622,12 +653,20 @@ public partial class ActsEditorView
                     if (prefix.Task.IsCompletedSuccessfully && MayShowPrefix())
                     {
                         var paint = OfferActGridAsync(generation, sheet, loaded.ScopedCursor!, await prefix.Task,
-                            MayShowPrefix, SameVisit, () => preparation);
+                            MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId);
                         await Task.WhenAll(paint, preparation);
                         mounted = await paint;
                     }
                 }
                 var formatted = await preparation;
+                if (projected && limit > 0 && MayShowPrefix())
+                {
+                    var view = await Task.Run(() => PrepareOpeningActView(formatted, sheet, words, onlyAct, onlyRest,
+                        sort, culture, limit, savedTop), token);
+                    if (MayShowPrefix())
+                        mounted = await OfferActGridAsync(generation, sheet, loaded.ScopedCursor, formatted,
+                            MayShowPrefix, SameVisit, () => preparation, loaded.Revision, loaded.ActId, view, SameFilter);
+                }
                 loaded = loaded with { PreparedRows = mounted ?? formatted as ObservableCollection<KsRowVm> ??
                     await Task.Run(() => new ObservableCollection<KsRowVm>(formatted), token) };
                 if (RetryAttachmentOnly()) goto ReadAttached;
@@ -672,7 +711,7 @@ public partial class ActsEditorView
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;
-            var keptOpeningView = CompleteOpeningActRows(generation, _sheet, ScopedReadCursor, _rows);
+            var keptOpeningView = CompleteOpeningActRows(generation, _sheet, ScopedReadCursor, _rows, loaded.Revision);
             EndActLoadingPresentation();
             if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;

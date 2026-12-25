@@ -663,6 +663,54 @@ public partial class EstimateView
         catch (Exception ex) { if (Current()) SetStatus("Этапы: " + ex.Message, true); }
     }
 
+    private async Task TransferScopedStageSelectionAsync()
+    {
+        if(_scopedReadNonce is not {} nonce || _inlineStagesData is not {} snapshot ||
+            !BulkStageAllowed || !ScopedStageReady(snapshot) || Window.GetWindow(this) is not {} window ||
+            _scopedFeedKinds?.Contains(SqlStageAllocationCommand.FixtureKind)!=true) return;
+        var selected=SelectedStageSourceIds();
+        var owner=CaptureScopedStageOwner(snapshot,nonce);
+        var admission=CaptureScopedStageOwner(null,nonce,forOwnSubmission:true);
+        var session=_scopedSession;
+        bool Current()=>owner() && ScopedStageReady(snapshot) && SelectedStageSourceIds().SequenceEqual(selected);
+        bool BeforeAdmission()=>admission() && ReferenceEquals(snapshot,_inlineStagesData) && _inlineStagesOn &&
+            _visibleEstimateMode=="estimate" && !_serverConflict && _scopedUnresolved is null &&
+            !HasActiveEstimateEdit() && _scopedFeedKinds?.Contains(SqlStageAllocationCommand.FixtureKind)==true &&
+            SelectedStageSourceIds().SequenceEqual(selected);
+        var stages=snapshot.Stages.Where(s=>!s.Locked && !s.Rest && s.StageSum is null).ToArray();
+        if(selected.Count==0 || stages.Length<2 || !Current()) return;
+        // The same existing ID-backed chooser is used twice. This is a move
+        // of the allocated VOLUME of selected parent rows, not their physical IDs.
+        var fromPicker=new SectionPickerDialog(stages.Select(s=>(s.Id,s.Name)),
+            "Перенести между этапами","Из какого этапа перенести весь объём выделенных позиций?","Далее","Исходный этап")
+            {Owner=window};
+        if(fromPicker.ShowDialog()!=true || fromPicker.SelectedSectionId is not long from || !Current()) return;
+        var toPicker=new SectionPickerDialog(stages.Where(s=>s.Id!=from).Select(s=>(s.Id,s.Name)),
+            "Перенести между этапами","В какой этап добавить этот объём?","Далее","Этап назначения"){Owner=window};
+        if(toPicker.ShowDialog()!=true || toPicker.SelectedSectionId is not long to || !Current()) return;
+        try
+        {
+            var original=await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(_sqlConnectionString,nonce,
+                _contractId,[from,to],selected,displayed:snapshot.ScopedCursor);
+            if(!Current()) return;
+            if(original.Group.Epoch!=snapshot.ScopedCursor?.ProtocolEpoch ||
+                !MatchesScopedAllocation(snapshot,original,selected) || !MatchesScopedBatchSource(original))
+                throw new SqlWriteDependencyException("Распределение или исходный состав изменились.");
+            var prepared=await PrepareScopedStageBatchAsync(()=>SqlStageAllocationCommand.CreateTransferOwnedSchema32(
+                nonce,original,from,to,Guid.NewGuid(),session));
+            if(!Current()) return;
+            if(prepared is null) {SetStatus("В исходном этапе нет объёма выбранных позиций.",false);return;}
+            var count=((SqlStageAllocationCommand)prepared.Adapter).TransferPositionCount;
+            var text=$"Перенести весь объём {count} позиций из «{stages.Single(s=>s.Id==from).Name}» "+
+                $"в «{stages.Single(s=>s.Id==to).Name}»?\nПолное КП и распределение остальных этапов не изменятся.";
+            if(MessageBox.Show(window,text,"Распределение этапов",MessageBoxButton.YesNo,MessageBoxImage.Question,
+                MessageBoxResult.No)!=MessageBoxResult.Yes || !Current() || HasActiveEstimateEdit()) return;
+            await SubmitScopedEstimateAsync(prepared,"Перенос между этапами","stage_allocation",
+                string.Join(", ",selected),ownerBeforeAdmission:BeforeAdmission);
+        }
+        catch(Exception ex) {if(Current()) SetStatus("Этапы: "+ex.Message,true);}
+    }
+
     // Hashing and scope preparation can cover thousands of native fields.
     // The delegate closes over the frozen SQL graph/session only, not WPF.
     private static Task<SqlWritePreparedCommand?> PrepareScopedStageBatchAsync(

@@ -113,7 +113,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("kinds is not null && observed?.IsCompletedContinuationOf(owner) == true", polling);
         Assert.Contains("displayed: canProbe ? null : owner,", polling);
         Assert.Contains("probeCursor: observed,", polling);
-        Assert.Contains("probeKinds: canProbe ? kinds : null, retainedDisplayed: published", polling);
+        Assert.Contains("published is null || observed.IsCompletedContinuationOf(published)",polling);
+        Assert.Contains("MinimumValidVersion = checkpoint.MinimumValidVersion",source);
+        Assert.Contains("probeKinds: canProbe ? kinds : null, retainedDisplayed: canProbe ? SqlFeedSnapshot.OldestDisplayed(owner,published) : published ?? owner", polling);
     }
 
     [Fact]
@@ -299,6 +301,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("_totalsFeedVisit == visit && _totalsLoadVersion == load", publication);
         var bind = publication.IndexOf("TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);", StringComparison.Ordinal);
         var settled = publication.IndexOf("if (!PublicationCurrent()) return;", bind, StringComparison.Ordinal);
+        Assert.Contains("RequestExpiredParentReadback(owner,financial.Cursor,financial.MinimumValidVersion)",publication);
         var fence = publication.IndexOf("if (financial.HistoryLost) ClearScopedEstimateHistory();", StringComparison.Ordinal);
         var admit = publication.IndexOf("_totalsFeedObserved = observed = financial.Cursor;", StringComparison.Ordinal);
         Assert.True(bind >= 0 && settled > bind && fence > settled && admit > fence);

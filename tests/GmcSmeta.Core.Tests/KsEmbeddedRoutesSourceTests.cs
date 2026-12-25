@@ -130,7 +130,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("package.ReadCursor is not { IsPartial:false } printCursor", report);
         Assert.Contains("OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id), printCursor)", report);
         Assert.Contains("IsScopedReadOnly && (package.ReadCursor is not { IsPartial:false } || package.ReadKinds is null)", report);
-        Assert.True(report.IndexOf("PreviousGrid.ItemsSource=r.Previous;", StringComparison.Ordinal) <
+        Assert.True(report.IndexOf("await Task.WhenAll(actsPaint, previousPaint);", StringComparison.Ordinal) <
             report.IndexOf("_package=package;", StringComparison.Ordinal));
         Assert.Contains("Откройте КС-3 заново из актуального списка", report);
         Assert.Contains("TryOwnedGroupActions", report);
@@ -157,7 +157,11 @@ public sealed class KsEmbeddedRoutesSourceTests
         const string floorGuard = "!package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())";
         var floor = load.IndexOf(floorGuard, StringComparison.Ordinal);
         var firstFloor = load.IndexOf("if (!CanContinue()) return;", StringComparison.Ordinal);
-        var bind = load.IndexOf("ActGrid.ItemsSource=r.Acts;", StringComparison.Ordinal);
+        var bind = load.IndexOf("OpeningGridRows.BindReadOnly(ActGrid, r.Acts, CanContinue", StringComparison.Ordinal);
+        Assert.Contains("OpeningGridRows.BindReadOnly(PreviousGrid, r.Previous, CanContinue", load);
+        Assert.Contains("await Task.WhenAll(actsPaint, previousPaint);", load);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, actsSource)", load);
+        Assert.Contains("ReferenceEquals(PreviousGrid.ItemsSource, previousSource)", load);
         var terminalPolicy = load.IndexOf("bool CanPublish() => CanContinue()", StringComparison.Ordinal);
         var lastFloor = load.IndexOf("if (!SetExportButtons(true, CanPublish, package) || !CanPublish()) return;", StringComparison.Ordinal);
         var publishPackage = load.IndexOf("_package=package;", StringComparison.Ordinal);

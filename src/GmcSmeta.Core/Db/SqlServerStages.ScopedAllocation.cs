@@ -15,7 +15,7 @@ public static partial class SqlServerStages
         long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
         IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null,
         Action<long, long, long>? onCreated = null, Func<bool>? afterFinalWrite = null,
-        Action<long, long, long>? onCreatedSection = null)
+        Action<long, long, long>? onCreatedSection = null,bool batchTransferRemovals=false)
     {
         var stages = edits.Select(edit => edit.Input.StageId).Distinct().OrderBy(id => id).ToArray();
         foreach (var stage in stages)
@@ -31,6 +31,8 @@ public static partial class SqlServerStages
         var bulkRemoval = edits.All(e => !e.Input.Inline && SqlStageAllocationCommand.Removes(e.Input));
         if (bulkRemoval)
             DeleteScopedAllocationBatch(conn, tx, edits);
+        else if(batchTransferRemovals)
+            DeleteScopedAllocationBatch(conn,tx,edits.Where(e=>!e.Input.Inline && SqlStageAllocationCommand.Removes(e.Input)).ToArray());
         foreach (var edit in edits)
         {
             var input = edit.Input;
@@ -40,7 +42,7 @@ public static partial class SqlServerStages
             if (SqlStageAllocationCommand.Removes(input))
             {
                 if (prior is null) continue;
-                if (!bulkRemoval)
+                if (!bulkRemoval && (!batchTransferRemovals || input.Inline))
                 {
                     DeleteScopedAllocationBatch(conn, tx, [edit]);
                     if (input.Inline)

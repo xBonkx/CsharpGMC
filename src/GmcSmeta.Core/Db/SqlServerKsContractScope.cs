@@ -130,9 +130,11 @@ public static class SqlServerKsContractScope
     }
 
     internal static Scope Read(SqlConnection conn, long selectedDocumentId,int? rehearsalSchema=null, CancellationToken token = default, SqlTransaction? transaction = null,
-        bool requireOverview=false,bool membershipOnly=false)
+        bool requireOverview=false,bool membershipOnly=false,SqlKsReadModel? readModel=null)
     {
         token.ThrowIfCancellationRequested();
+        if(readModel?.FindLegal(conn,transaction,selectedDocumentId,rehearsalSchema,requireOverview,membershipOnly,token) is { } existing)
+            return existing;
         var documents = new List<Document>();
         using (var command = new SqlCommand(
             "SELECT id,object_id,kind,number,name,base_contract_id,form,vat_rate,ks_site_part,smr_mode " +
@@ -167,6 +169,7 @@ public static class SqlServerKsContractScope
         // financial projection of every line in every act. Never use these
         // lightweight records for calculations or report/export.
         var acts=membershipOnly ? ReadMembership(conn,transaction,ids,token) :
+            readModel?.ReadActs(conn,transaction,selectedDocumentId,rehearsalSchema,ids,token) ??
             SqlServerActs.ActsOfDocuments(conn,ids,rehearsalSchema,token,transaction);
         for (var i = 0; i < acts.Count; i++)
         {
@@ -192,7 +195,7 @@ public static class SqlServerKsContractScope
         if (legalId is not long id)
         {
             if(requireOverview) throw new SqlWriteDependencyException("Нет действующего юридического договора КС.");
-            return scope;
+            return Finish(scope);
         }
         var r4=scopeDocs.Any(d => d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase));
         var optionalRaw=r4 ? SqlServerKsExplicitGroups.ReadMeta(conn,transaction,
@@ -205,15 +208,23 @@ public static class SqlServerKsContractScope
                 : new HashSet<long>() };
         var groups=SqlServerKsExplicitGroups.ParseLedger(storage.Ledger);
         var storedOrder=SqlServerKsExplicitGroups.ParseOrder(storage.Order);
-        if (!requireOverview && groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null && storedOrder.Count == 0) return scope;
+        if (!requireOverview && groups.Groups is { Length: 0 } && groups.Version == 1 && initialCosts is null && storedOrder.Count == 0) return Finish(scope);
         var ownership = ReadLegalOwnership(conn, scope, token, transaction)
             ?? throw new InvalidOperationException("Нет юридической привязки КС-3.");
         KsLegalScopePolicy.RequireOverview(scope, ownership);
         var resolved = groups.Groups is { Length: 0 } && groups.Version == 1 ? scope : groups.Apply(scope);
-        return storedOrder.Count == 0 ? resolved : resolved with
+        return Finish(storedOrder.Count == 0 ? resolved : resolved with
         {
             Acts = KsWorkspaceProjection.ApplyStoredOrder(resolved.Acts, storedOrder)
-        };
+        });
+
+        Scope Finish(Scope value)
+        {
+            // A membership-only Scope cannot seed the prepared financial
+            // model. Frozen actual rows retain the exact order and operands.
+            if(!membershipOnly) value=value with {Acts=KsWorkspaceProjection.FreezeActRows(value.Acts)};
+            return readModel?.RememberLegal(value,requireOverview,membershipOnly) ?? value;
+        }
     }
 
     private static List<SqlServerActs.ActInfo> ReadMembership(SqlConnection conn,SqlTransaction? tx,

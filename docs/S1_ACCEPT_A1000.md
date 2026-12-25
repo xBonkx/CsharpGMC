@@ -2026,3 +2026,33 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1460 — №10.3.2 — longer warm cross-tab opposing pair and distinct roots — CODE READY (узкий набор).** KP→Materials/Summary opposing pair plus independent qty/price tails on untouched roots, both orderings. Shared exact domain-scope checks against all earlier commands, native operands, own quantity paint and receipt window, prior reverse pair preserved. Same-root repeated fields, borrowed reverse KP editor and longer dependent inputs remain. Physical WPF check added, not run.
 
 Общая проверка A1453–A1460: App.Checks Release (cross-target) 0 ошибок; Core.Tests 715/719, 4 исходных проверки воспроизведены на прежнем main. Две изменившиеся проверки обновлены к фактическому защищённому маршруту и прошли. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1461"></a>
+
+- [ ] **A1461 — №13.7.3 — expired feed history recovery — CODE READY.** Use same-snapshot minimum-valid metadata and oldest authoritative parent/cost floor; when parent expires, clear old Undo, fence stale parent and request existing authoritative reload without invalidating active drafts/own receipts. Complete fresh native witnesses can be captured without reusing stale graph. No extra normal SQL; unknown generation remains fenced. 13.7.1/2 separately.
+
+<a id="s01-accept-a1462"></a>
+
+- [ ] **A1462 — №15.4.1/2/3 — partial ordinary visible group money — CODE READY.** Shared canonical full authoritative Estimate/Totals and AcceptedMoneyImage, exact actual position slot/section identity and group membership incl hidden sibling/component. 16 cases for four SMR modes, independent row-rounding and VAT top/included, discount and native terminal basis. Substitute/missing/duplicate source refuses. Linked/area/stage separately.
+
+<a id="s01-accept-a1463"></a>
+
+- [ ] **A1463 — №12.3.3 — remaining actual KS/report/history first viewport — CODE READY.** Exact same native/fenced legacy owner and rows; active search/OnlyAct/OnlyRest/sort precomputed in detached canonical projection, actual anchor and current selection/scroll restored; shared measured staged binder for both report grids and filtered History. Never substitute placeholder. Verify deep remembered scroll and equal-key sorting in real WPF separately.
+
+<a id="s01-accept-a1464"></a>
+
+- [ ] **A1464 — №12.7.3 — reuse read-only KS financial model — CODE READY.** Local exact same transaction/snapshot prepared native ActInfo and complete legal scope; selected financial read batch once, missing annexes once, complete scope reusable for membership (not converse). Frozen canonical KS-3 groups and same report net/VAT/gross; reuse existing financial arithmetic, historical values and signed rules. No global or write cache.
+
+<a id="s01-accept-a1465"></a>
+
+- [ ] **A1465 — №14.8.2 — move entire selected volume between stages — CODE READY.** Existing ID-backed stage chooser and atomic typed shared allocation writer; same full physical source IDs, both native stage/section owners, source zero and exact target addition, other allocations unchanged. Existing semantic external edges before/after actual removal, money/rest and own inverse/receipt. Protected/fixed/noncanonical or unsupported formula cases refuse. No physical reparenting.
+
+<a id="s01-accept-a1466"></a>
+
+- [ ] **A1466 — №11.6 — preserve stale complex summary editor text — CODE READY (узкий набор).** Exact captured group label, native IDs, owner/editor; retired projection cancels and retains unsubmitted draft in existing recovery ledger, no automatic dispatch. Existing defer structure and peer poll retained. Complex name/group typed native writer plus concurrent exact membership receipt remains open.
+
+<a id="s01-accept-a1467"></a>
+
+- [ ] **A1467 — №12 parent — unified cascade of first actual viewport — CODE READY, live acceptance pending.** All enumerated 12 substeps transferred: КП/Материалы [A1443](#s01-accept-a1443), Итоги [A1436](#s01-accept-a1436), Сводная [A1431–A1432](#s01-accept-a1431), all-contract KS actual tree [A1455](#s01-accept-a1455), remaining KS editor/report/history [A1463](#s01-accept-a1463), repeat financial prep [A1449](#s01-accept-a1449) and [A1464](#s01-accept-a1464). Shared real viewport + small reserve and same collection/background tail; exact owner/checkpoint, cancel obsolete portions, no premature command admission. Original full criteria and earlier proof references in pre-close [S1_START](https://github.com/xBonkx/CsharpGMC/blob/adb588cb41d84474ff74f5a912f684fb69fa08cf/docs/S1_START.md). Actual speed, WPF deep scroll, filter/equal-sort rows, and retained input on 2500+/10000 positions remain live acceptance (№785); not a release claim.
+
+Общая проверка A1461–A1467: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 538/547, все 9 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Fixed sum reclassification at zero now keeps canonical fixed SMR without extra rounding; all new partial-group and stage-transfer tests pass. Живой WPF/SQL отдельно.

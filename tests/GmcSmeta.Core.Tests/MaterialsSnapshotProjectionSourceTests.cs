@@ -82,10 +82,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
             feed.IndexOf("private bool CanPollScopedMaterials(bool foreground = false)",StringComparison.Ordinal)];
         var displayedFloor=helper.IndexOf("var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);",StringComparison.Ordinal);
         var observedFloor=helper.IndexOf("var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);",StringComparison.Ordinal);
-        var earliest=helper.IndexOf("var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version",StringComparison.Ordinal);
+        var earliest=helper.IndexOf("var oldestDisplay = SqlFeedSnapshot.OldestDisplayed(owner,materialsBasis);",StringComparison.Ordinal);
         var checkpoint=helper.IndexOf("return SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,",StringComparison.Ordinal);
         Assert.True(displayedFloor>=0 && observedFloor>displayedFloor && earliest>observedFloor && checkpoint>earliest);
-        Assert.Contains("? materialsBasis : owner;",helper[earliest..checkpoint]);
+        Assert.Contains("SqlFeedSnapshot.OldestDisplayed(owner,materialsBasis)",helper[earliest..checkpoint]);
         Assert.Contains("displayed: oldestDisplay, probeCursor: newest);",helper[checkpoint..]);
         // The owned read is one position read for the table, the markup operands and the graph.
         Assert.Contains("var financial = !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind);",feed);

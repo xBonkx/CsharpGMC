@@ -345,20 +345,20 @@ internal sealed class SqlActChargeOriginal
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
-        bool allowExtras=false,bool allowSpecialForms=false) =>
+        bool allowExtras=false,bool allowSpecialForms=false,SqlKsReadModel? readModel=null) =>
         ReadGroup(conn,tx,contractId,actId,[field],token,requireUnstaged,expectedSigned,allowExtras:allowExtras,
-            allowSpecialForms:allowSpecialForms).Single();
+            allowSpecialForms:allowSpecialForms,readModel:readModel).Single();
 
     // These are independent editor capabilities, not a grouped write.
     // Keep an eligible scalar available when a different native amount
     // cannot be edited or reversed; all header/legal checks still apply.
     internal static SqlActChargeOriginal[] ReadEditable(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default,long expectedGrossAdjustmentCents=0,
-        SqlActSignatureCommand.Original? freshLines=null) =>
+        SqlActSignatureCommand.Original? freshLines=null,SqlKsReadModel? readModel=null) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged:expectedGrossAdjustmentCents!=0,expectedSigned:false,
             currentInTransaction:null,allowExtras:true,captureUnselected:false,independentEditors:true,allowSpecialForms:true,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,
-            allowLinkedInitialNet:expectedGrossAdjustmentCents==0,allowSpecialFinancialCharges:true,freshLines:freshLines);
+            allowLinkedInitialNet:expectedGrossAdjustmentCents==0,allowSpecialFinancialCharges:true,freshLines:freshLines,readModel:readModel);
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
@@ -367,7 +367,7 @@ internal sealed class SqlActChargeOriginal
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
         SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
         bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false,
-        bool allowOrdinaryInitialOnly=false,bool allowSpecialFinancialCharges=false) =>
+        bool allowOrdinaryInitialOnly=false,bool allowSpecialFinancialCharges=false,SqlKsReadModel? readModel=null) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
             captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
@@ -375,7 +375,7 @@ internal sealed class SqlActChargeOriginal
             allowExtraFinancialMetadata:allowExtraFinancialMetadata,fullRestGraph:fullRestGraph,
             captureSignatureFinancialSettings:captureSignatureFinancialSettings,
             captureSignatureLinkedFinancial:captureSignatureLinkedFinancial,captureNativeRequisites:captureNativeRequisites,
-            allowOrdinaryInitialOnly:allowOrdinaryInitialOnly,allowSpecialFinancialCharges:allowSpecialFinancialCharges);
+            allowOrdinaryInitialOnly:allowOrdinaryInitialOnly,allowSpecialFinancialCharges:allowSpecialFinancialCharges,readModel:readModel);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
@@ -384,7 +384,7 @@ internal sealed class SqlActChargeOriginal
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
         SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
         bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false,bool allowOrdinaryInitialOnly=false,
-        bool allowSpecialFinancialCharges=false,SqlActSignatureCommand.Original? freshLines=null)
+        bool allowSpecialFinancialCharges=false,SqlActSignatureCommand.Original? freshLines=null,SqlKsReadModel? readModel=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -591,7 +591,7 @@ internal sealed class SqlActChargeOriginal
                 if(currentInTransaction is null)
                 {
                     var legal=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,
-                        requireOverview:true,membershipOnly:true);
+                        requireOverview:true,membershipOnly:true,readModel:readModel);
                     if(legal.LegalAgreementId!=result[0].Identity.AgreementId || legal.Storage?.Ledger!=ledger ||
                         !legal.Acts.Any(a=>a.Id==actId && a.ContractId==contractId))
                         throw new SqlWriteDependencyException("Принадлежность КС-2 изменилась.");

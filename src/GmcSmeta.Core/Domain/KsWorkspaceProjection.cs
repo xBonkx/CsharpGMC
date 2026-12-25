@@ -156,7 +156,33 @@ public static class KsWorkspaceProjection
         return ids.SequenceEqual(group.Acts.Select(a => a.Id)) ? null : ids.ToArray();
     }
 
-    public static IReadOnlyList<Ks3Group> Build(IReadOnlyList<SqlServerActs.ActInfo> source)
+    // An explicitly frozen source owns its preparation. Neither an equal
+    // document ID nor a mutable array can borrow this grouping; a changed
+    // projection produces its own immutable row list.
+    private sealed class FrozenActRows:IReadOnlyList<SqlServerActs.ActInfo>
+    {
+        private readonly SqlServerActs.ActInfo[] rows;
+        private readonly Lazy<IReadOnlyList<Ks3Group>> groups;
+        internal FrozenActRows(IReadOnlyList<SqlServerActs.ActInfo> source)
+        {
+            rows=source.ToArray();
+            groups=new(()=>Array.AsReadOnly(BuildCore(rows).Select(g=>
+                g with {Acts=Array.AsReadOnly(g.Acts as SqlServerActs.ActInfo[] ?? g.Acts.ToArray())}).ToArray()));
+        }
+        internal IReadOnlyList<Ks3Group> Groups=>groups.Value;
+        public int Count=>rows.Length;
+        public SqlServerActs.ActInfo this[int index]=>rows[index];
+        public IEnumerator<SqlServerActs.ActInfo> GetEnumerator()=>((IEnumerable<SqlServerActs.ActInfo>)rows).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>rows.GetEnumerator();
+    }
+
+    internal static IReadOnlyList<SqlServerActs.ActInfo> FreezeActRows(IReadOnlyList<SqlServerActs.ActInfo> source)=>
+        source is FrozenActRows ? source : new FrozenActRows(source);
+
+    public static IReadOnlyList<Ks3Group> Build(IReadOnlyList<SqlServerActs.ActInfo> source)=>
+        source is FrozenActRows native ? native.Groups : BuildCore(source);
+
+    private static IReadOnlyList<Ks3Group> BuildCore(IReadOnlyList<SqlServerActs.ActInfo> source)
     {
         // Native act IDs are unique across the entire legal scope, not per group.
         // Reject corrupt membership before any overview or report sums it.

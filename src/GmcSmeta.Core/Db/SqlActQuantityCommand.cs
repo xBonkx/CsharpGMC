@@ -736,7 +736,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
         bool captureUnselectedCharges=false,bool captureRestMoney=false,long expectedGrossAdjustmentCents=0,
         bool allowExtraFinancialMetadata=false,bool tryExtraFinancialMetadata=false,bool allowChildStage=false,
-        bool tryOrdinaryInitialOnly=false,bool requireOrdinaryInitialOnly=false)
+        bool tryOrdinaryInitialOnly=false,bool requireOrdinaryInitialOnly=false,SqlKsReadModel? readModel=null)
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
@@ -748,12 +748,12 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         SqlActChargeOriginal ReadHeader(bool includeMetadata,bool childStage)=>SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,
             [SqlActChargeField.Pnr],token,requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges,
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-            allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,allowExtraFinancialMetadata:includeMetadata).Single();
+            allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,allowExtraFinancialMetadata:includeMetadata,readModel:readModel).Single();
         SqlActChargeOriginal header;
         try
         {
             header=requireOrdinaryInitialOnly
-                ? ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselectedCharges)
+                ? ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselectedCharges,readModel:readModel)
                 : ReadHeader(allowExtraFinancialMetadata,allowChildStage);
         }
         catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)
@@ -779,7 +779,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         catch(SqlWriteDependencyException) when(tryOrdinaryInitialOnly && !requireOrdinaryInitialOnly &&
             !allowExtraFinancialMetadata && !tryExtraFinancialMetadata && !allowChildStage && expectedGrossAdjustmentCents==0)
         {
-            header=ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselectedCharges);
+            header=ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselectedCharges,readModel:readModel);
         }
         // The complete graph binds the exact financial settings and gross,
         // independent of the stored SMR mode or allocation policy.
@@ -792,15 +792,15 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
 
     private static SqlActChargeOriginal ReadOrdinaryInitialOnlyHeader(SqlConnection conn,SqlTransaction tx,
         long contractId,long actId,CancellationToken token,bool captureUnselected,
-        SqlActChargeOriginal? currentInTransaction=null) =>
+        SqlActChargeOriginal? currentInTransaction=null,SqlKsReadModel? readModel=null) =>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,currentInTransaction:currentInTransaction,captureUnselected:captureUnselected,
-            allowOrdinaryInitialOnly:true).Single().WithOrdinaryInitialSignedPeer(conn,tx,token);
+            allowOrdinaryInitialOnly:true,readModel:readModel).Single().WithOrdinaryInitialSignedPeer(conn,tx,token);
 
     // Large formula-free sheets use one reviewed header on the same owned
     // Snapshot, rather than recapturing legal/group membership per batch.
     internal static IEnumerable<Original> ReadPlainBatches(SqlConnection conn,SqlTransaction tx,
-        long contractId,long actId,long[] ids,CancellationToken token,bool tryOrdinaryInitialOnly=false)
+        long contractId,long actId,long[] ids,CancellationToken token,bool tryOrdinaryInitialOnly=false,SqlKsReadModel? readModel=null)
     {
         if(tx.IsolationLevel!=IsolationLevel.Snapshot)
             throw new InvalidOperationException("Plain batch capture requires the owned Snapshot.");
@@ -808,11 +808,11 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         try
         {
             header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
-                requireUnstaged:true,allowExtras:true,allowSpecialForms:true);
+                requireUnstaged:true,allowExtras:true,allowSpecialForms:true,readModel:readModel);
         }
         catch(SqlWriteDependencyException) when(tryOrdinaryInitialOnly)
         {
-            header=ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselected:false);
+            header=ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselected:false,readModel:readModel);
         }
         foreach(var batch in ids.Chunk(MaxSelectionRows))
         {

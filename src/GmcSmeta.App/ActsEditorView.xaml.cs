@@ -684,6 +684,15 @@ public partial class ActsEditorView : UserControl
         _actSearchPending = false;
         // The source is already typed and ActGrid cannot add placeholder rows. On a
         // cold unfiltered bind, even assigning a pass-through filter forces a full refresh.
+        if (_openingGrid is { Projection: { } staged, Source: not null } opening &&
+            ReferenceEquals(opening.Sheet, _sheet) && ReferenceEquals(opening.Source, _rows) &&
+            opening.PresentationCurrent?.Invoke() == true && ReferenceEquals(view.Filter, staged.Filter))
+        {
+            // Every exact canonical row has already joined this filtered source.
+            // A second refresh would destroy the actual prefix selection/anchor.
+            UpdateSelectionQty();
+            return;
+        }
         if (OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
             string.IsNullOrWhiteSpace(SearchBox.Text))
         {
@@ -696,11 +705,16 @@ public partial class ActsEditorView : UserControl
 
     private Predicate<object> BuildActRowFilter()
     {
-        var words = GridSearchQuery.Words(SearchBox.Text);
-        var onlyAct = OnlyActToggle.IsChecked == true;
-        var rest = OnlyRestToggle.IsChecked == true;
+        return BuildActRowFilter(_rows ?? new ObservableCollection<KsRowVm>(),
+            _sheet?.Systems ?? Array.Empty<SqlServerActs.ActSheetSystem>(),
+            GridSearchQuery.Words(SearchBox.Text), OnlyActToggle.IsChecked == true, OnlyRestToggle.IsChecked == true);
+    }
+
+    internal static Predicate<object> BuildActRowFilter(IReadOnlyList<KsRowVm> rows,
+        IReadOnlyList<SqlServerActs.ActSheetSystem> systems, string[] words, bool onlyAct, bool rest)
+    {
         if (words.Length == 0 && !onlyAct && !rest) return o => o is KsRowVm;
-        var positions = (_rows ?? new ObservableCollection<KsRowVm>()).Where(r => !r.IsSection &&
+        var positions = rows.Where(r => !r.IsSection &&
             r.MatchesSearch(words) &&
             (!onlyAct || r.InAct) &&
             (!rest || r.InAct || r.RestRaw > 0.000001m)).ToHashSet();
@@ -708,10 +722,9 @@ public partial class ActsEditorView : UserControl
         // when a visible position belongs to it or a descendant section.
         // On the other filters keep money-only section headers as before.
         var directSections = positions.Select(r => r.SystemId).Concat(
-            (_rows ?? new ObservableCollection<KsRowVm>()).Where(r => r.IsSection && !rest &&
+            rows.Where(r => r.IsSection && !rest &&
                 r.MatchesSearch(words) && (!onlyAct || r.InAct)).Select(r => r.SystemId));
-        var sectionIds = KsActSheetProjection.IncludeSectionAncestors(
-            _sheet?.Systems ?? Array.Empty<SqlServerActs.ActSheetSystem>(), directSections);
+        var sectionIds = KsActSheetProjection.IncludeSectionAncestors(systems, directSections);
         return o => o is KsRowVm r && (r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r));
     }
 

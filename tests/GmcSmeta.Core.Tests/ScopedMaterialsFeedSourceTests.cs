@@ -41,7 +41,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("await PollScopedMaterialsAsync();", timer);
         var route = Source("EstimateView.ScopedMaterialsFeed.cs");
         // A no-op poll advances the probe, not the originals still backing the grid.
-        Assert.Contains("probeCursor: probeCursor, probeKinds: probeKinds, retainedDisplayed: displayed)", route);
+        Assert.Contains("probeCursor: probeCursor, probeKinds: probeKinds, retainedDisplayed: SqlFeedSnapshot.OldestDisplayed(owner,displayed))", route);
         Assert.Contains("_materialsFeedVisit == visit", route);
         Assert.Contains("!HasGridEdit(MaterialsGrid)", route);
         Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)", route);
@@ -51,6 +51,8 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("_materialsFeedObserved = scoped.Cursor;", route);
         Assert.Contains("_materialsFeedBasis = scoped.Cursor;", route);
         Assert.Contains("_materialsFeedKinds = scoped.EnabledKinds;", route);
+        Assert.Contains("MinimumValidVersion = checkpoint.MinimumValidVersion",route);
+        Assert.Contains("RequestExpiredParentReadback(parent,scoped.Cursor,scoped.MinimumValidVersion)",route);
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint)", route);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", route);
         Assert.Contains("token), checkpoint.HistoryLost)", route);
@@ -170,7 +172,7 @@ public sealed class ScopedMaterialsFeedSourceTests
             feed.IndexOf("private bool CanPollScopedMaterials(bool foreground = false)", StringComparison.Ordinal)];
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis)", checkpoint);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed)", checkpoint);
-        Assert.Contains("materialsBasis.Version < owner.Version", checkpoint);
+        Assert.Contains("SqlFeedSnapshot.OldestDisplayed(owner,materialsBasis)", checkpoint);
         Assert.Contains("displayed: oldestDisplay, probeCursor: newest", checkpoint);
         Assert.DoesNotContain("probeKinds:", checkpoint);
         var guard = read.IndexOf("!ReferenceEquals(materialsBasis, _materialsFeedBasis)", StringComparison.Ordinal);

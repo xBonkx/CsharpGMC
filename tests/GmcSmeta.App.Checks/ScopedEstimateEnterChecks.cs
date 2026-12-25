@@ -16,9 +16,11 @@ internal static class ScopedEstimateEnterChecks
         Scenario(holdRead:true,nextField:"price");
         Scenario(holdRead:false,nextField:"price",unknownB:true);
         Scenario(holdRead:false,nextField:"price",discardDraft:true);
+        Scenario(holdRead:false,nextField:"price",expiryProbe:true);
+        Scenario(holdRead:true,nextField:"qty",expiryPending:true);
     }
 
-    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false)
+    private static void Scenario(bool holdRead,string nextField,bool unknownB=false,bool discardDraft=false,bool expiryProbe=false,bool expiryPending=false)
     {
         var heading=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,40,null,false,""){SystemId=8};
         EstimateRow Root(int id,int sort) => new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),
@@ -47,6 +49,29 @@ internal static class ScopedEstimateEnterChecks
         DataGridColumn Col(string f)=>grid.Columns.Single(c=>c.SortMemberPath==f);
         TextBox? Begin(int i,string f)=>ScopedEnterHarness.Begin(grid,rows[i],Col(f));
         h.Window.Activate();
+        void Expire(SqlWriteFeedCursor floor,SqlWriteFeedCursor current,long minimum) => typeof(EstimateView)
+            .GetMethod("RequestExpiredParentReadback",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,[floor,current,minimum]);
+        SqlWriteFeedCursor Current() => new(h.Cursor.ProtocolEpoch,h.Cursor.Version+3,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId);
+        var timer=(EstimateRefreshScheduler)h.Get("_reloadTimer")!;
+        if(expiryProbe)
+        {
+            timer.Stop();var current=Current();var revision=h.Get("_publishedEstimateRevision");
+            // Same numeric value does not make an obsolete publication the current owner.
+            var retired=new SqlWriteFeedCursor(h.Cursor.ProtocolEpoch,h.Cursor.Version,h.Cursor.TrackingStartVersion,h.Cursor.JournalTableObjectId);
+            Expire(retired,current,h.Cursor.Version+1);Expire(h.Cursor,current,h.Cursor.Version);
+            if(timer.IsEnabled || !Equals(revision,h.Get("_publishedEstimateRevision")))throw new Exception("Nonexpired or retired publication revoked the current editor");
+            var draft=Begin(0,"qty")??throw new Exception("Expected real editable draft before expired feed hint");draft.Text="123";
+            Expire(h.Cursor,current,h.Cursor.Version+1);
+            if(!timer.IsEnabled || draft.Text!="123" || !Equals(revision,h.Get("_publishedEstimateRevision")) || h.Submitted.Length!=0)
+                throw new Exception("History expiry lost unsubmitted draft instead of deferring fresh read");
+            timer.Stop();grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+            Expire(h.Cursor,current,h.Cursor.Version+1);
+            if(!timer.IsEnabled || !Equals(h.Get("_publishedEstimateRevision"),"") || !ReferenceEquals(h.Get("_scopedCursor"),h.Cursor) ||
+                !ReferenceEquals(h.Get("_scopedFeedCursor"),current) || h.Submitted.Length!=0 || h.Get("_serverConflict") is true)
+                throw new Exception("History expiry did not schedule an authoritative refresh under the exact forward floor");
+            timer.Stop(); // this offline check never starts a SQL read
+            return;
+        }
         var input=Begin(0,"qty")??throw new Exception("Eligible initial ordinary КП editor is unavailable");
         input.Text="3";
         ScopedEnterHarness.Enter(grid);
@@ -98,10 +123,19 @@ internal static class ScopedEstimateEnterChecks
         else
         {
             h.AckNext();
-            _=h.HoldConfirmedReadback();
+            var terminalRead=h.HoldConfirmedReadback();
             if(h.Get("_scopedCellReadbacks") is not System.Collections.IDictionary proofs || proofs.Count!=2 ||
                 h.Get("_saveAwaitingReadback") is not true || h.Submitted[0].Intent.OperationId==h.Submitted[1].Intent.OperationId)
                 throw new Exception("Second edit lost either independent receipt or required reconciliation");
+            if(expiryPending)
+            {
+                var burst=h.Get("_scopedCellBurst");var observed=h.Get("_scopedFeedCursor");
+                Expire(h.Cursor,Current(),h.Cursor.Version+1);
+                if(!timer.IsEnabled || terminalRead.IsCancellationRequested || !ReferenceEquals(burst,h.Get("_scopedCellBurst")) ||
+                    !ReferenceEquals(observed,h.Get("_scopedFeedCursor")) || proofs.Count!=2 || h.Submitted.Length!=2)
+                    throw new Exception("History expiry stole the active own-receipt read or repeated SQL");
+                timer.Stop();
+            }
         }
     }
 }

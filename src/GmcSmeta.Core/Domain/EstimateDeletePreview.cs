@@ -67,6 +67,16 @@ public static partial class EstimateDeletePreview
         return (originalIds.Count, originalIds.Count(currentIds.Contains));
     }
 
+    // A visible/selected subset is not a full financial basis. Both the
+    // ordinary and incremental planners require the same actual source
+    // position slots, not a second equal-money list.
+    internal static bool MatchesPositionSlot(EstimateDocument source,EstimateRow row,int index) =>
+        source.PositionsInOrder.Count==source.Positions && index>=0 && index<source.Positions &&
+        ReferenceEquals(row,source.PositionsInOrder[index]);
+
+    internal static bool HasKnownSectionParent(EstimateRow section,Func<int,bool> contains) =>
+        section.ParentSystemId is not int parent || (parent!=section.SystemId && contains(parent));
+
     // The planners already own these two ordered partitions of the exact source rows.
     // Calculate can replace only section amounts; its non-section rows are the original
     // references. For discount proof, checking every section amount is therefore the
@@ -104,6 +114,10 @@ public static partial class EstimateDeletePreview
     private static EstimateStatistics Statistics(ContractTotals totals,decimal workRows)
     {
         var work=decimal.Round(workRows,2,MidpointRounding.ToEven);
+        // With no named-work reclassification, the canonical reader keeps the
+        // fixed SMR article verbatim (a stored sum can have fractional kopecks).
+        // Do not round it again merely to validate or paint a partial edit.
+        if(work==0m)return EstimateReader.Statistics(totals);
         return new(decimal.Round(totals.Materials-work,2,MidpointRounding.ToEven),
             decimal.Round(totals.Smr+work,2,MidpointRounding.ToEven),work);
     }
