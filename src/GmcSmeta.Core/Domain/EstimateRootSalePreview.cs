@@ -128,11 +128,7 @@ public static partial class EstimateDeletePreview
             var latest=nativeLatest;
             if(reservation is not null)
             {
-                var previous=reservation.Previous;
-                while(previous is {Field:"purchase_price"})previous=previous.Previous;
-                if(!ReferenceEquals(previous,nativeLatest.GetValueOrDefault(edit.PositionId))||
-                    previous is not null&&(!Equals(previous.After.Quantity,reservation.Before.Quantity)||
-                        !previous.After.Sale.Price.Equals(reservation.Before.Sale.Price)))return null;
+                if(!EstimateEditPreview.FollowsNativeReservation(reservation,nativeLatest.GetValueOrDefault(edit.PositionId)))return null;
                 latest=nativeLatest.SetItem(edit.PositionId,reservation);
             }
             var before=rows[slot.Row];

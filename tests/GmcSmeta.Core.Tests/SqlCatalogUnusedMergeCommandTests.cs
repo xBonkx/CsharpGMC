@@ -36,6 +36,33 @@ public sealed class SqlCatalogUnusedMergeCommandTests
     }
 
     [Fact]
+    public void SharedPreviewDispatchKeepsTheOriginalUnusedAndHistoryAdapterAdmission()
+    {
+        var source=Source() with { LeafMergeReady=true };
+        var b=Destination().Target;
+        var pair=new SqlCatalogUnusedMergeCommand.Pair(source.Item,b,true,new([],[]));
+        var empty=SqlCatalogUnusedMergeCommand.ReviewPair(source,pair,floor,b.Key);
+        var command=new SqlCatalogUnusedMergeCommand(source,empty,b.Key,operation,session);
+        Assert.Equal(SqlCatalogUnusedMergeCommand.FixtureKind,command.Kind);
+        Assert.Single(command.Intent.Changes);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogUnusedMergeCommand.ReviewPair(
+            source with { MergeReady=false },pair,floor,b.Key)); // leaf alone cannot admit empty/empty
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogUnusedMergeCommand.ReviewPair(
+            source,pair with { Target=b with { Uses=1 } },floor,b.Key)); // used target must use leaf review
+        var rows=new object?[][]{[31L,7L,BitConverter.GetBytes(11L),null,"date ",new DateTime(2026,1,1)]};
+        var a=source.Item with { Links=SqlCatalogRenameCommand.DigestLinks([],rows) };
+        var native=new SqlCatalogUnusedMergeCommand.NativeHistory(rows,[]);
+        var historyPair=new SqlCatalogUnusedMergeCommand.Pair(a,b,false,native);
+        var historyBasis=source with { Item=a,MergeReady=false,HistoryMergeReady=true };
+        var historyReview=SqlCatalogUnusedMergeCommand.ReviewPair(historyBasis,historyPair,floor,b.Key);
+        Assert.Equal(SqlCatalogUnusedMergeCommand.ReviewHistory(native),historyReview.History);
+        Assert.Equal(SqlCatalogUnusedMergeCommand.HistoryKind,
+            new SqlCatalogUnusedMergeCommand(historyBasis,historyReview,b.Key,operation,session).Kind);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogUnusedMergeCommand.ReviewPair(
+            historyBasis with { HistoryMergeReady=false },historyPair,floor,b.Key));
+    }
+
+    [Fact]
     public void OwnReceiptIsOneDeletionBoundToTheApprovedDestinationAndBothPhysicalIdentities()
     {
         var command=Command();

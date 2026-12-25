@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
@@ -75,26 +76,57 @@ public static partial class SqlServerTrash
     // admit only a neutral ordinary header at its original native VAT, not a second
     // financial algorithm or a normalized/rounded total. Apply the same
     // witness to the stored envelope before restoration.
+    private static readonly string[] EmptyDopClientAmounts=["smr_amount","transport_amount","pnr_amount","discount_percent"];
+
+    private static bool EmptyDopNativeZero(Dictionary<string,JsonElement> row,string key) =>
+        row.GetValueOrDefault(key) is {ValueKind:JsonValueKind.Null} ||
+        row.GetValueOrDefault(key) is {ValueKind:JsonValueKind.Number} number && number.TryGetDouble(out var value) && value==0d;
+
+    private static bool OrdinaryEmptyDopHeader(Dictionary<string,JsonElement> row)
+    {
+        bool Empty(string key)=>row.GetValueOrDefault(key) is {ValueKind:JsonValueKind.Null} ||
+            row.GetValueOrDefault(key) is {ValueKind:JsonValueKind.String} text && text.GetString()=="";
+        bool Text(string key,string expected)=>row.GetValueOrDefault(key) is {ValueKind:JsonValueKind.String} field &&
+            field.GetString()==expected;
+        return Text("form","") && Text("smr_mode","sum") && Empty("m2_mode") && Empty("ks_site_part") && Empty("transport_note") &&
+            new[]{"declared_material","declared_total","stage_sum"}.All(key=>row.GetValueOrDefault(key).ValueKind==JsonValueKind.Null) &&
+            new[]{"smr_percent","transport_cost","pnr_cost","consumables_cost","other_cost","reserve_cost"}.All(key=>EmptyDopNativeZero(row,key));
+    }
+
     internal static void RequireNeutralEmptyDop(JsonElement envelope, long vatRateBits)
     {
         var row = ExactDopFields(RequireEmptyDopSnapshotRow(envelope, versioned: true));
-        bool Empty(string key) => row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.Null } ||
-            row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.String } text && text.GetString() == "";
-        bool Zero(string key) => row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.Null } ||
-            row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.Number } number &&
-            number.TryGetDouble(out var value) && value == 0d;
-        bool Text(string key, string expected) => row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.String } field &&
-            field.GetString() == expected;
         var vat = row.GetValueOrDefault("vat_rate");
         if (vat.ValueKind != JsonValueKind.Number || !vat.TryGetDouble(out var rate) ||
             !double.IsFinite(rate) || BitConverter.DoubleToInt64Bits(rate) != vatRateBits ||
-            !Text("form", "") || !Text("smr_mode", "sum") ||
-            !Empty("m2_mode") || !Empty("ks_site_part") || !Empty("transport_note") ||
-            new[] { "declared_material", "declared_total", "stage_sum" }.Any(key =>
-                row.GetValueOrDefault(key).ValueKind != JsonValueKind.Null) ||
-            new[] { "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "discount_percent",
-                "transport_cost", "pnr_cost", "consumables_cost", "other_cost", "reserve_cost" }.Any(key => !Zero(key)))
+            !OrdinaryEmptyDopHeader(row) || EmptyDopClientAmounts.Any(key=>!EmptyDopNativeZero(row,key)))
             throw new SqlWriteDependencyException("ДС с суммами или особой формой нельзя переносить отдельно от существующих КС или подписанной сметы.");
+    }
+
+    internal sealed record EmptyDopContribution(long VatRateBits,ContractTotals Totals);
+
+    // Reconstruct only the confirmed empty ordinary header's contribution from
+    // its actual native operands, using the existing canonical totals policy.
+    // Blank-form TagRules intentionally ignores tag rows for this form.
+    internal static EmptyDopContribution? ReadNonneutralEmptyDopContribution(JsonElement envelope)
+    {
+        var evidence=RequireEmptyDopEnvelope(envelope);
+        var row=ExactDopFields(RequireEmptyDopSnapshotRow(envelope,versioned:true));
+        bool Number(string key,double maximum,out double value)
+        {
+            var field=row.GetValueOrDefault(key);
+            value=0d;
+            return field.ValueKind==JsonValueKind.Null || field.ValueKind==JsonValueKind.Number &&
+                field.TryGetDouble(out value) && double.IsFinite(value) && value>=0d && value<=maximum;
+        }
+        if(!OrdinaryEmptyDopHeader(row) || row.GetValueOrDefault("vat_rate").ValueKind!=JsonValueKind.Number ||
+            !Number("vat_rate",100d,out var vat) || !Number("smr_amount",(double)NumberText.MaxNumber,out var smr) ||
+            !Number("transport_amount",(double)NumberText.MaxNumber,out var transport) ||
+            !Number("pnr_amount",(double)NumberText.MaxNumber,out var pnr) || !Number("discount_percent",100d,out var discount) ||
+            smr==0d && transport==0d && pnr==0d && discount==0d) return null;
+        var totals=Totals.CalculateOne(new TagRules(),new(checked((int)evidence.OldId),"dop","",Money.FromDouble(vat),
+            "sum",Money.FromDouble(smr),0m,Money.FromDouble(transport),Money.FromDouble(pnr),KsFinancialPolicy.NativeDecimal(discount)),[],[],0);
+        return new(BitConverter.DoubleToInt64Bits(vat),totals);
     }
 
     private static Dictionary<string, JsonElement> ExactDopFields(JsonElement value)

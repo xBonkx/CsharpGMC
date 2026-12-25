@@ -581,7 +581,12 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("SummaryOptionsStillCurrent(options)",owner);
         var paint=code.Split("private async Task ShowAcceptedMoneyAsync")[1];
         Assert.True(paint.IndexOf("CaptureAcceptedColdTarget(mode",StringComparison.Ordinal) < paint.IndexOf("await tab.Delta",StringComparison.Ordinal));
-        Assert.Equal(3,paint.Split("mounted: MountCold").Length-1);
+        Assert.Equal(2,paint.Split("mounted: MountCold").Length-1);
+        Assert.Contains("PaintAcceptedColdTotals(cold,originalTotals,projected,ColdCurrent,RestoreColdTiles,undo,MountCold,ColdInput)",paint);
+        var shared=code.Split("private async Task<bool> PaintAcceptedColdTotals(")[1].Split("private async Task PaintCompanySummaryTotals(")[0];
+        Assert.Contains("BindOpeningRows(cold.Grid,rows,current,undo,mounted:mount,interacted:input)",shared);
+        Assert.Contains("!cold.Painted || !current()",shared);
+        Assert.Contains("tilesPainted && restoreTiles()",shared);
         Assert.Contains("undo.Push(() => KeepAcceptedColdView(target, burst))", paint);
         Assert.Contains("target.OwnsMountedSource", code);
         Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(saved.Cursor) == true", code);
@@ -589,7 +594,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("SupersedeAcceptedColdView(\"materials\", grid)", AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs"));
         Assert.Contains("BindOpeningRows(coldGrid, prepared.visible, ColdCurrent",paint);
         Assert.Contains("BindOpeningRows(cold.Grid, projection.Result.Rows, ColdCurrent",paint);
-        Assert.Contains("BindOpeningRows(cold.Grid, rows, ColdCurrent",paint);
+
         Assert.Contains("if (!ColdCurrent() || !cold.Empty) return;",paint.Split("var before = ReferenceEquals(prior?.Data,source) ? prior! : await Task.Run(")[1]);
         Assert.Contains("publicationCurrent: RestoreColdTiles",paint);
         Assert.Contains("cold is not null && !cold.Painted",paint);

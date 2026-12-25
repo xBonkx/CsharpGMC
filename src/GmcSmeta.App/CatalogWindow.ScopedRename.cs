@@ -65,15 +65,22 @@ public sealed partial class CatalogWindow
                 if (values is not { } pair ||
                     SqlCatalogRenameCommand.FromEditor(basis,pair.Name,pair.Unit,Guid.NewGuid(),_renameSession) is not { } edit) return;
                 command = edit;
-                if(basis.LeafMergeReady && edit.Desired.Key!=basis.Item.Key)
+                if(edit.Desired.Key!=basis.Item.Key && (basis.LeafMergeReady||basis.MergeReady||basis.HistoryMergeReady))
                 {
-                    SqlCatalogLeafMergeCommand.Review? review;
+                    SqlCatalogLeafMergeCommand.Review? leafReview=null;
+                    SqlCatalogUnusedMergeCommand.Review? unusedReview=null;
                     _previewing=true;
-                    try { review=await SqlCatalogLeafMergeCommand.PreviewAsync(_connectionString,basis,edit.Desired.Key); }
+                    try
+                    {
+                        if(basis.LeafMergeReady)
+                            (leafReview,unusedReview)=await SqlCatalogLeafMergeCommand.PreviewAsync(_connectionString,basis,edit.Desired.Key);
+                        else unusedReview=await SqlCatalogUnusedMergeCommand.PreviewAsync(_connectionString,basis,edit.Desired.Key);
+                    }
                     finally { _previewing=false; }
                     if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor)) return;
-                    if(review is not null)
+                    if(leafReview is { } reviewedLeaf)
                     {
+                        var review=reviewedLeaf;
                         if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
                         // Show every exact native position grouped by its
                         // actual reviewed document, not only usage counts.
@@ -88,7 +95,8 @@ public sealed partial class CatalogWindow
                         }));
                         var message=$"Объединить «{entry.Name}» ({entry.Unit}) с «{review.Target.Name}» ({review.Target.Unit})?\n"+
                             $"КП: {owners.Length}, переносится позиций: {review.Leaves.Count}, остаётся в целевой карточке: {review.RetainedLeaves.Count}. "+
-                            "Будет изменена только привязка исходных позиций к справочнику. Наименования, количества и цены в КП останутся прежними. "+
+                            (review.Leaves.Count==0?"Позиции в КП не изменятся. ":
+                                "Будет изменена только привязка исходных позиций к справочнику. Наименования, количества и цены в КП останутся прежними. ")+
                             (review.History is { } history ? $"История цен: {history.SourceCount} записей в исходной, {history.TargetCount} в целевой карточке; всего {history.SourceCount+history.TargetCount} после объединения. "+
                                 "Цены и реквизиты записей истории останутся прежними. " : "")+
                             "Исходная карточка будет удалена; отмены нет.\n\n"+positions;
@@ -99,16 +107,9 @@ public sealed partial class CatalogWindow
                         await WriteOrResolveRenameAsync(null,false,leaf:mergeLeaf);
                         return;
                     }
-                }
-                else if((basis.MergeReady||basis.HistoryMergeReady) && edit.Desired.Key!=basis.Item.Key)
-                {
-                    SqlCatalogUnusedMergeCommand.Review? review;
-                    _previewing=true;
-                    try { review=await SqlCatalogUnusedMergeCommand.PreviewAsync(_connectionString,basis,edit.Desired.Key); }
-                    finally { _previewing=false; }
-                    if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor)) return;
-                    if(review is not null)
+                    else if(unusedReview is { } unused)
                     {
+                        var review=unused;
                         if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
                         var target=review.Target;
                         var detail=review.History is { } history

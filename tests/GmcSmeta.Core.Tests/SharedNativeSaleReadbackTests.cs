@@ -184,4 +184,29 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.False(ssZero.SameNativeSaleInputs(Summary(BitConverter.Int64BitsToDouble(long.MinValue),Lower)));
         Assert.False(ssNull.SameNativeSaleInputs(ssNull with{}));
     }
+
+    [Theory]
+    [InlineData("purchase",false)] [InlineData("note",false)]
+    [InlineData("purchase",true)] [InlineData("note",true)]
+    public void ConfirmedUnchangedKpPairIsRetainedOnlyFromTheExactTerminalGraph(string field,bool peer)
+    {
+        var old=Position(1d,Lower);
+        SqlWriteTarget Target(string name)=>new(SqlWriteEntity.Position,Id,name);
+        SqlLinkedFinancialGraph.Snapshot Graph(double price)=>new(Contract,new Dictionary<SqlWriteTarget,SqlWriteValue>
+            {{Target("qty"),SqlWriteValue.From(1d)},{Target("price"),SqlWriteValue.From(price)}});
+        var before=Graph(Lower);var after=Graph(peer?Higher:Lower);
+        var next=field=="purchase"?old with {PurchasePrice=5m}:old with {Note="confirmed"};
+        Assert.Null(next.NativeReadValues);
+        var verified=next.ConfirmUnchangedSaleReadback(old,before,after);
+        if(peer){Assert.Null(verified);return;}
+        Assert.Same(next,verified); Assert.Equal(old.NativeReadValues,verified!.NativeReadValues);
+        Assert.Null((next with {}).NativeReadValues);
+        Assert.Null((old with {PurchasePrice=5m}).ConfirmUnchangedSaleReadback(old with{},before,after));
+        Assert.Null((old with {PurchasePrice=5m}).ConfirmUnchangedSaleReadback(old,Graph(Higher),Graph(Higher)));
+        Assert.Null((old with {Qty=2m}).ConfirmUnchangedSaleReadback(old,before,after));
+        var inverse=next with {PurchasePrice=old.PurchasePrice,Note=old.Note};
+        Assert.NotNull(inverse.ConfirmUnchangedSaleReadback(next,after,before));
+        Assert.True(old.SameNativeSaleInputs(inverse));
+    }
+
 }

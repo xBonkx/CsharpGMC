@@ -110,6 +110,12 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 if(added!=expectedAppend || selected.Contains(added.Ordinal) || difference is not
                     {Existing:null,Action:ExcelExistingAction.Skip,Source:{StableId:null},Kind:ExcelExistingChangeKind.Added or ExcelExistingChangeKind.Conflict})
                     throw new SqlWriteDependencyException("Изменился исходный состав добавляемых строк Excel.");
+                if(difference.ReviewedNewChild && (!plan.IsReviewedChildAppend(expectedOwner,difference) ||
+                    plan.Differences.SingleOrDefault(row=>row.Source?.Ordinal==added.ParentOrdinal) is not
+                        {ReviewedRetained:true,Existing:{} parent} parentDifference ||
+                    !plan.IsReviewedMapping(expectedOwner,parentDifference) ||
+                    appendSelection?.ParentTargets.Any(target=>target.Id==parent.Id)!=true))
+                    throw new SqlWriteDependencyException("Не подтверждён выбранный родитель новой комплектующей Excel.");
                 continue;
             }
             if(difference.Source is { } retained && preservedRows is not null && preservedRows.Remove(retained.Ordinal,out var kept))

@@ -186,7 +186,19 @@ public sealed class EstimateRootSalePreviewTests
         Assert.True(series.TryProject(graph,row.Id,"qty","3",purchase,out var repeat));
         var repeated=new EstimateEditPreview.Edit(row.Id,"qty","3"){FinancialReservation=repeat};
         var final=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(second.Append(repeated));
-        var expected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,[q,sell,new(row.Id,"purchase_price","5"),repeated]));
+        // The independent plain arithmetic reference does not carry native tokens.
+        var expected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,
+            [new(row.Id,"qty","4.125"),new(row.Id,"price","7.255"),new(row.Id,"purchase_price","5"),new(row.Id,"qty","3")]));
+        var firstEdit=new EstimateEditPreview.Edit(row.Id,"qty","3"){FinancialReservation=formulaOnly};
+        var nativeFallback=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,[firstEdit,q,sell,new(row.Id,"purchase_price","5"),repeated]));
+        Assert.Equal(expected.Rows.ToArray(),nativeFallback.Rows.ToArray());
+        Assert.Null(EstimateEditPreview.TryCreate(source,[q])); // missing the admitted no-op native predecessor
+        var staleRow=(row with {}).CaptureNativeSaleInputs(Totals.NativeClientValues.Read(Math.BitIncrement((double)row.Qty),(double)row.Price,null));
+        var staleSource=source with {Rows=source.Rows.Select(r=>ReferenceEquals(r,row)?staleRow:r).ToArray(),
+            PositionsInOrder=source.PositionsInOrder.Select(r=>ReferenceEquals(r,row)?staleRow:r).ToArray()};
+        var staleProjection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(EstimateDeletePreview.RootSaleProjection.Capture(staleSource,default));
+        Assert.Null(staleProjection.Append(firstEdit));
+        Assert.Null(EstimateEditPreview.TryCreate(staleSource,[firstEdit]));
         Assert.Equal(expected.Totals,final.Document.Totals);
         Assert.Equal(expected.Statistics,final.Document.Statistics);
         Assert.Equal(expected.Rows.ToArray(),final.Document.Rows.ToArray());

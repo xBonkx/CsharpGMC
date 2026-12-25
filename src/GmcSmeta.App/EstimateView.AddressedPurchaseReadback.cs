@@ -150,7 +150,10 @@ public partial class EstimateView
                     old.PurchasePrice!=(value.Before.Value is double prev ? Money.FromDouble(prev) : (decimal?)null) ||
                     value.After.Value is not (null or double))
                 { StartupTrace.Mark("addressed_purchase_sparse_row_price_refused"); return null; }
-                rows[i]=positions[p]=old with {PurchasePrice=value.After.Value is double next ? Money.FromDouble(next) : null};
+                var nextRow=(old with {PurchasePrice=value.After.Value is double next ? Money.FromDouble(next) : null})
+                    .ConfirmUnchangedSaleReadback(old,prior.Original.Graph,terminal.Graph);
+                if(nextRow is null) { StartupTrace.Mark("addressed_purchase_sparse_native_sale_refused"); return null; }
+                rows[i]=positions[p]=nextRow;
                 applied++;
                 if(sparse.Cells.Numbers.TryGetValue((old.Id,"purchase_price"),out var cell))
                 {
@@ -172,7 +175,10 @@ public partial class EstimateView
                     !(noteNative?.Invoke(old.Id,original)??AddressedNoteNative(prior,old.Id,original)) ||
                     !(noteNative?.Invoke(old.Id,note)??AddressedNoteNative(prior,old.Id,note)))
                     { StartupTrace.Mark("addressed_purchase_sparse_note_refused"); return null; }
-                rows[i]=positions[p]=old with {Note=note.OriginalNote.Value as string??""};
+                var nextRow=(old with {Note=note.OriginalNote.Value as string??""})
+                    .ConfirmUnchangedSaleReadback(old,prior.Original.Graph,terminal.Graph);
+                if(nextRow is null) { StartupTrace.Mark("addressed_note_sparse_native_sale_refused"); return null; }
+                rows[i]=positions[p]=nextRow;
                 (notes??=new(sparse.Cells.Notes))[old.Id]=note;
                 appliedNotes++;
             }

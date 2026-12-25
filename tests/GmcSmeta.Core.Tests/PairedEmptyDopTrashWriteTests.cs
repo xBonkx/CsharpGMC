@@ -109,9 +109,9 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("forWrite, expectedChildId, token", write);
         Assert.Contains("retainedDops: retained", write);
         Assert.Contains("EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native)", write);
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true) != original.Family", write);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true, contribution: original.Family.RetainedActs?.SelectedContribution) != original.Family", write);
         var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true) != original.Family", restore);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true, contribution: original.Family.RetainedActs?.SelectedContribution) != original.Family", restore);
     }
 
     [Fact]
@@ -126,11 +126,11 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("scope.LegalAgreementId != evidence.AgreementId", write);
         Assert.Contains("membershipOnly: !expandedTerms", write);
         Assert.Contains("storage.Ledger, storage.Order, storage.Initial, storage.Opening, storage.OptionalDeductions", write);
-        Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true) != original.Family", write);
+        Assert.Contains("if (family.RetainedActs is { SelectedContribution: null } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token, allowRetainedMain: true, contribution: original.Family.RetainedActs?.SelectedContribution) != original.Family", write);
         var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
-        Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", restore);
-        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true) != original.Family", restore);
+        Assert.Contains("if (family.RetainedActs is { SelectedContribution: null } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", restore);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true, contribution: original.Family.RetainedActs?.SelectedContribution) != original.Family", restore);
     }
 
     [Fact]
@@ -165,8 +165,8 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("Header = rows[signed.Id], Signature = signature", bases);
         var write = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
         Assert.Contains("retainedSignatureEpoch: cursor.ProtocolEpoch, hasLockedRetained: out var hasLockedRetained", write);
-        Assert.Contains("if (acts == 0 && lines == 0 && !hasLockedRetained && !expandedTerms)", write);
-        Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
+        Assert.Contains("if (acts == 0 && lines == 0 && !hasLockedRetained && !expandedTerms && contribution is null)", write);
+        Assert.Contains("if (family.RetainedActs is { SelectedContribution: null } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
         var sign = File.ReadAllText(Path.Combine(db, "SqlServerWorkspace.ContractLockCommand.cs"));
         Assert.Contains("RetainedDopSignatureDigest(ReadRetainedLegalContent(conn, tx, id,", sign);
         Assert.Contains("retainReadLocks: true", sign);
@@ -305,6 +305,27 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,peer],[10L,20L],30));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,peer,selected],[10L,20L],null));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,selected,selected],[10L,20L],30));
+    }
+
+    [Fact]
+    public void NonneutralContributionCannotTravelAcrossSignaturesOrLegalHistory()
+    {
+        var scope=new SqlServerKsContractScope.Scope(10,"C",[],[]){Storage=new(null,null,null)};
+        SqlServerTrash.RequireUnprotectedContributionScope(scope,false,0,20L);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireUnprotectedContributionScope(scope,true,0,20L));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireUnprotectedContributionScope(scope,false,1,20L));
+        foreach(var changed in new[]{scope with {Storage=null},scope with {Storage=new("{}",null,null)},
+            scope with {Storage=new(null,"[]",null)},scope with {Storage=new(null,null,"{}")},
+            scope with {Storage=new(null,null,null){Opening="{}"}},scope with {Storage=new(null,null,null){OptionalDeductions="[]"}}})
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireUnprotectedContributionScope(changed,false,0,20L));
+        var selected=new GmcSmeta.Core.Domain.ContractTotals(30,"dop","",22,0,30,30,27,4.87m,0,0,0,10,3);
+        var main=new GmcSmeta.Core.Domain.ContractTotals(10,"main","r4",22,100,30,130,130,23.44m,1);
+        var proof=new SqlServerTrash.EmptyDopContribution(BitConverter.DoubleToInt64Bits(22d),selected);
+        Assert.Equal(new[]{main},SqlServerTrash.RequireRetainedFinancialTotals([main,selected],[10L],30,proof));
+        Assert.Equal(new[]{main},SqlServerTrash.RequireRetainedFinancialTotals([main,selected with {Id=31}],[10L],31,proof));
+        Assert.Equal(new[]{main},SqlServerTrash.RequireRetainedFinancialTotals([main],[10L],null,proof));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireRetainedFinancialTotals([main,selected with {Total=28}],[10L],30,proof));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralRetainedTotals([main,selected],[10L],30));
     }
 
     [Fact]

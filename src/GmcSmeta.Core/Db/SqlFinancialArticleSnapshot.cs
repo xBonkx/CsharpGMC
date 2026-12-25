@@ -70,6 +70,42 @@ public sealed class SqlFinancialArticleSnapshot
             !source.Exact || source.Amounts!=Amounts.Amounts || source.NoCost!=Amounts.NoCost ||
             source.Data.DocumentTotals!=basis.Document || roots.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
             (!ReferenceEquals(source.Data,Summary) && SqlServerCostSummary.TryReuseEqualReadback(source.Data,Summary,token) is null))return false;
+        return MatchesCompanySummaryRootOperands(basis,graph,source,roots,expected,token);
+    }
+
+    // The Summary native opening already captured this complete client basis
+    // and the independent actual article original in the same Snapshot. No
+    // synthetic OwnedTotals/header is created for the unvisited destination.
+    internal static CostTotalsData? CompanySummaryColdBaseline(SqlTotalsArticleOriginal original,DomainTotals.ClientBasis basis,
+        string nonce,TagRules rules,SqlFinancialGraphOriginal graph,CostSummaryAmounts.Snapshot source,
+        IReadOnlyList<IReadOnlyList<SqlWriteChange>> roots,ContractTotals expected,CancellationToken token)
+    {
+        if(!SqlTotalsArticleCommand.CompanyClientReadback(original) || graph.Identity!=original.LegalOwner ||
+            graph.FixtureNonce!=nonce || original.ProtocolEpoch!=graph.Identity.ProtocolEpoch || !source.Exact ||
+            source.Data.DocumentTotals is not {Kind:"kp"} document || !ReferenceEquals(document,basis.Document) ||
+            original.ContractId!=document.Id || !original.Form.MatchesNative(document.Form) || !MatchesTerms(basis,original) ||
+            source.Data.SmrContract!=document.Smr || SqlTotalsArticlePolicy.Articles.Any(a=>original.Value(a).Value is not (null or double)) ||
+            !basis.MatchesDisplayed(source.Data.Rows) || roots.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            !basis.MatchesTerms(new TotalsContract(document.Id,document.Kind,document.Form,document.VatRate,Mode(original),
+                Amount(original,SqlTotalsArticle.SmrAmount),Amount(original,SqlTotalsArticle.SmrPercent),
+                Amount(original,SqlTotalsArticle.TransportAmount),Amount(original,SqlTotalsArticle.PnrAmount),document.DiscountPercent),rules) ||
+            source.Data.RowRounding is {} rounding && rounding!=rules.RowRounding(document.Form) ||
+            !MatchesCompanySummaryRootOperands(basis,graph,source,roots,expected,token))return null;
+        // These are the seven native articles, not reconstructed from the
+        // Summary display strings. CompanyClientReadback excludes stages,
+        // signed/linked and allocated owners. The canonical projector is shared.
+        var before=SqlServerCostTotals.ProjectTotals(source.Amounts,document,source.NoCost,rules.Has(document.Form,"vat_top"),
+            false,Mode(original)=="sum",Amount(original,SqlTotalsArticle.PnrCost),Amount(original,SqlTotalsArticle.PnrAmount),
+            Amount(original,SqlTotalsArticle.TransportCost),Amount(original,SqlTotalsArticle.TransportAmount),
+            Amount(original,SqlTotalsArticle.ConsumablesCost),Amount(original,SqlTotalsArticle.OtherCost),Amount(original,SqlTotalsArticle.ReserveCost));
+        return TryProject(source.Data,before,original,out var summary,out var grid) &&
+            ReferenceEquals(summary,source.Data) && ReferenceEquals(grid,before) ? before : null;
+    }
+
+    private static bool MatchesCompanySummaryRootOperands(DomainTotals.ClientBasis basis,SqlFinancialGraphOriginal graph,
+        CostSummaryAmounts.Snapshot source,IReadOnlyList<IReadOnlyList<SqlWriteChange>> roots,
+        ContractTotals expected,CancellationToken token)
+    {
         var masks=new Dictionary<long,SqlPositionFeedFields>();
         var observed=new Dictionary<long,DomainTotals.ClientRow>();
         var ids=new HashSet<long>();

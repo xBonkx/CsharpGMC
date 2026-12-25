@@ -4,6 +4,8 @@
 
 **АКТУАЛЬНО 25.12.2026 12:19: максимально быстро закрыть все S-01 пункты через целые открытые подпункты; №01 приоритет, остальные независимые открытые задачи снова назначаются. Push → новая группа без пауз.**
 
+25.12.2026 17:30 — [A1538–A1542](docs/S1_ACCEPT_A1000.md#s01-accept-a1538): 60→60 открытых подпунктов, 14→14 основных. Exact reviewed extra child, zero-source used target, reverse company cold Totals, reversible nonneutral empty DS, native KP physical/receipt transport partial; 13.5.1/2 explicit actual native FIFO blocker. Production +521/−182, tests +327/−33; App.Checks 0 errors, Core 414/419 (5 reproduced baseline source), ordinary import regression resolved. WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.
+
 25.12.2026 17:11 — [A1532–A1537](docs/S1_ACCEPT_A1000.md#s01-accept-a1532): 60→60 открытых подпунктов, 14→14 основных. Exact company cold Summary, used target catalog, Material raw readback, confirmed raw sale pair, reviewed repeated parent import and rich retained legal peer partial. Production +492/−161, tests +476/−31; App.Checks 0 errors, Core 435/442 (7 reproduced baseline source). WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.
 
 25.12.2026 16:56 — [A1526–A1531](docs/S1_ACCEPT_A1000.md#s01-accept-a1526): 60→60 открытых подпунктов, 14→14 основных. Exact single-stage receipt, direct company system readback, mixed leaf/history one receipt, raw supplier/regroup, accepted pending KS group sum и reversible protected retained MAIN partial. Production +418/−164, tests +349/−41; App.Checks 0 errors, Core 372/373 (1 reproduced baseline source). WPF/SQL separately, working DB untouched; no release/version. Следующая пачка сразу.

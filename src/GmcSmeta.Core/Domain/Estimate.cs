@@ -39,12 +39,30 @@ public sealed record EstimateRow(
     public string CostColor { get; init; } = "";
 
     private NativeSaleOperands<EstimateRow> _native;
-    internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
-    internal bool SameNativeSaleInputs(EstimateRow other)=>NativeSaleValues==other.NativeSaleValues;
+    internal Totals.NativeClientValues? NativeReadValues=>_native.For(this);
+    // Physical children/work/area/outside values are exact readback evidence,
+    // never an ordinary independent sale permission.
+    internal Totals.NativeClientValues? NativeSaleValues=>!IsSystem && !IsSub && ParentPositionId is null &&
+        !OutOfKp && !IsAreaSummary && !EstimateStatistics.IsWorkName(Name)?NativeReadValues:null;
+    internal bool SameNativeSaleInputs(EstimateRow other)=>NativeReadValues==other.NativeReadValues;
     internal EstimateRow CaptureNativeSaleInputs(Totals.NativeClientValues? native)
     {
-        if(!_native.Captured && native is {} value && !IsSystem && !IsSub && ParentPositionId is null &&
-            !OutOfKp && !IsAreaSummary && !EstimateStatistics.IsWorkName(Name))_native=new(this,value);
+        if(!_native.Captured && native is {} value && !IsSystem && Id>0)_native=new(this,value);
+        return this;
+    }
+
+    // Only the already verified purchase/note terminal graph may carry its
+    // unchanged native pair into a NEW authoritative KP row. No draft or
+    // rounded equal old pair can provide a fresh SQL witness.
+    internal EstimateRow? ConfirmUnchangedSaleReadback(EstimateRow original,
+        SqlLinkedFinancialGraph.Snapshot before,SqlLinkedFinancialGraph.Snapshot after)
+    {
+        if(IsSystem || original.IsSystem || NativeReadValues is not null ||
+            (this with {PurchasePrice=original.PurchasePrice,Note=original.Note})!=original ||
+            Totals.NativeClientValues.ReadConfirmedSale(before,after,Id,
+                System.Collections.Frozen.FrozenDictionary<SqlWriteTarget,SqlWriteAppliedChange>.Empty) is not {} raw ||
+            original._native.AfterConfirmed(original,this,raw.Before,raw.After,Qty,Price) is not {} native) return null;
+        _native=native;
         return this;
     }
 
@@ -696,7 +714,7 @@ public static partial class EstimateReader
             Id = SqlInteger.ReadInt32(r,c.Id), SystemId = SqlInteger.ReadInt32(r,c.System),
             ParentId = r.IsDBNull(c.Parent) ? null : SqlInteger.ReadInt32(r,c.Parent),
             Num = Str(r,c.Number), Name = Str(r,c.Name), Unit = Str(r,c.Unit),
-            Sale = r.IsDBNull(c.Parent) ? Totals.NativeClientValues.Read(qty,price,null) : null,
+            Sale = Totals.NativeClientValues.Read(qty,price,null),
             Qty = Dec(qty), Price = Dec(price), PurchasePrice = purchase is null or DBNull ? null : Dec(purchase),
             OutOfKp = !r.IsDBNull(c.Outside) && Convert.ToBoolean(r.GetValue(c.Outside)), OutOfKpWasNull = r.IsDBNull(c.Outside),
             Note = Str(r,c.Note), Order = r.IsDBNull(c.Order) ? 0 : SqlInteger.ReadInt32(r,c.Order), OrderWasNull = r.IsDBNull(c.Order),

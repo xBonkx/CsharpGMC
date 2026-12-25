@@ -84,6 +84,34 @@ public sealed class EmptyDopTrashRestoreTests
         else Assert.Throws<SqlWriteDependencyException>(() => SqlServerTrash.RequireNeutralEmptyDop(document.RootElement, vat));
     }
 
+    [Theory]
+    [InlineData("", "", true)]
+    [InlineData("\"smr_amount\":25.25", "\"smr_amount\":-1", false)]
+    [InlineData("\"form\":\"\"", "\"form\":\"r4\"", false)]
+    [InlineData("\"smr_mode\":\"sum\"", "\"smr_mode\":\"pos\"", false)]
+    [InlineData("\"reserve_cost\":null", "\"reserve_cost\":5", false)]
+    [InlineData("\"declared_total\":null", "\"declared_total\":0", false)]
+    [InlineData("\"discount_percent\":12.3456789", "\"discount_percent\":101", false)]
+    public void ExactNonneutralEmptyDsContributionComesFromItsExistingEnvelope(string from,string to,bool accepted)
+    {
+        var header="""
+            "order":4,"form":"","smr_mode":"sum","m2_mode":"","ks_site_part":"","transport_note":"",
+            "vat_rate":22,"declared_material":null,"declared_total":null,"stage_sum":null,
+            "smr_percent":0,"smr_amount":25.25,"transport_amount":4.5,"pnr_amount":7.25,"discount_percent":12.3456789,
+            "transport_cost":null,"pnr_cost":null,"consumables_cost":null,"other_cost":null,"reserve_cost":null
+            """;
+        var payload=Snapshot.Replace("\"order\":4",header,StringComparison.Ordinal);
+        if(from.Length!=0) payload=payload.Replace(from,to,StringComparison.Ordinal);
+        using var envelope=JsonDocument.Parse(payload);
+        var contribution=SqlServerTrash.ReadNonneutralEmptyDopContribution(envelope.RootElement);
+        if(!accepted) { Assert.Null(contribution); return; }
+        Assert.NotNull(contribution);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(22d),contribution!.VatRateBits);
+        Assert.Equal(GmcSmeta.Core.Domain.Totals.CalculateOne(new GmcSmeta.Core.Domain.TagRules(),
+            new(53,"dop","",22m,"sum",25.25m,0m,4.5m,7.25m,12.3456789m),[],[],0),contribution.Totals);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireNeutralEmptyDop(envelope.RootElement,contribution.VatRateBits));
+    }
+
     [Fact]
     public void Ordinary_restore_and_forget_stay_closed_to_dop()
     {

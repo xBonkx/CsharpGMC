@@ -287,6 +287,8 @@ public partial class TrashWindow : Window
                         (standalone.Entry.Kind == "contract" && !standalone.DestinationExists
                             ? " Исходная карточка отсутствует, будет создана новая." : "")
                     : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
+            if(!forget && paired?.Family.RetainedActs?.SelectedContribution is { } contribution)
+                details+=$" Сумма ДС {GmcSmeta.Core.Money.Format(contribution.Totals.Total)} ₽ вернётся в договор. Итоги остальных документов не изменятся.";
             var entryLabel = !forget && (standalone is not null || paired is not null) && row.EmptyDocumentEntryNumber.Length > 0
                 ? $"Запись №{row.EmptyDocumentEntryNumber}. " : "";
             if (MessageBox.Show(this,

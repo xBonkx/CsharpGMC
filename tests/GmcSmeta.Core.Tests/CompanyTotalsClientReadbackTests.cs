@@ -296,10 +296,14 @@ public sealed class CompanyTotalsClientReadbackTests
         Assert.Contains("row.ClearPendingFigures(figures)",paint);
     }
 
-    [Fact]
-    public void CompanySummaryNumericReturnChecksRawClientOperandsAndCanonicalTerminalHeader()
+    [Theory]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("pos")]
+    [InlineData("systems")]
+    public void CompanySummaryNumericReturnChecksRawClientOperandsAndCanonicalTerminalHeader(string mode)
     {
-        var (f,nonce,identity,Capture,parent,published,amounts,client)=Fixture("sum",false,true,planned:true);
+        var (f,nonce,identity,Capture,parent,published,amounts,client)=Fixture(mode,false,true,planned:true);
         var native=published.HeaderBasis!;var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
         SqlWriteTarget P(long id,string field)=>new(SqlWriteEntity.Position,id,field);
         void Put(long id,string field,object value)=>cells[P(id,field)]=SqlWriteValue.From(value);
@@ -312,7 +316,7 @@ public sealed class CompanyTotalsClientReadbackTests
         SqlWriteChange Change(long id,string field,double amount)=>new(P(id,field),cells[P(id,field)],SqlWriteValue.From(amount));
         IReadOnlyList<SqlWriteChange>[] folded=[[Change(42,"qty",4d),Change(42,"price",31.25d)],[Change(43,"purchase_price",8d)]];
         decimal V(SqlTotalsArticle a)=>Money.FromDouble((double)f.Before[(int)a].Value!);
-        var terms=new TotalsContract(10,"kp","kp",parent.VatRate,"sum",V(SqlTotalsArticle.SmrAmount),V(SqlTotalsArticle.SmrPercent),
+        var terms=new TotalsContract(10,"kp","kp",parent.VatRate,mode,V(SqlTotalsArticle.SmrAmount),V(SqlTotalsArticle.SmrPercent),
             parent.Totals.Transport,parent.Totals.Pnr,parent.Totals.DiscountPercent);
         var expected=Totals.CalculateOne(new TagRules(),terms,[new(5,23.385m)],
             [new(5,4m,31.25m,1.53m,false,false),new(5,2.5m,15.125m,2.337m,false,false)],2);
@@ -323,6 +327,34 @@ public sealed class CompanyTotalsClientReadbackTests
         Assert.False(native.MatchesCompanySummaryRootMoney(graph with {Graph=new(10,drift)},amounts,folded,expected,default));
         Assert.True(native.MatchesCompanySummaryRootMoney(graph,amounts,[[Change(43,"purchase_price",8d)]],parent.Totals,default));
         Assert.False(native.MatchesCompanySummaryRootMoney(graph,amounts,[[Change(43,"purchase_price",8d)]],expected,default));
+        CostTotalsData? Cold(SqlFinancialGraphOriginal own,ContractTotals terminal,string key)=>
+            SqlFinancialArticleSnapshot.CompanySummaryColdBaseline(published.Original!,client,key,new TagRules(),own,amounts,folded,terminal,default);
+        var cold=Assert.IsType<CostTotalsData>(Cold(graph,expected,nonce));
+        Assert.True(cold.SameTotals(published.Totals));
+        Assert.Null(Cold(graph,expected,"foreign"));
+        using var tagTable=new System.Data.DataTable();tagTable.Columns.Add("key",typeof(string));tagTable.Columns.Add("rules",typeof(string));
+        tagTable.Rows.Add(parent.Form,"""{"vat_top":true,"round_rows":true}""");
+        using var reader=tagTable.CreateDataReader();var contradictory=TagRules.Read(reader);
+        Assert.Null(SqlFinancialArticleSnapshot.CompanySummaryColdBaseline(published.Original!,client,nonce,contradictory,
+            graph,amounts,folded,expected,default));
+        Assert.Null(Cold(graph,parent.Totals,nonce));
+        Assert.Null(Cold(graph with {Identity=identity with {CompanyId=812}},expected,nonce));
+        Assert.Null(Cold(graph with {Graph=new(10,drift)},expected,nonce));
+    }
+
+    [Fact]
+    public void CompanySummaryColdTotalsUsesSameNativeOpeningAndReadOnlyDisplayBinder()
+    {
+        var display=AppResourceSource.ReadSource("EstimateView.CompanySummaryTotals.cs");
+        foreach(var guard in new[]{"_summaryClientHeader","_scopedSummaryArticles","ReferenceEquals(current.Basis,held.Basis)",
+            "held.Cursor.IsSameCompletedCheckpoint(burst.Cursor)","ReferenceEquals(articles,_scopedSummaryArticles)",
+            "articles.LegalOwner==basis.Original.Identity","CompanySummaryColdBaseline(articles!","ColdAcceptedAvailable(\"totals\",tab)","PendingOrConfirmedPrice(a)","visits.Begin(from,to,Stable)"})
+            Assert.Contains(guard,display);
+        Assert.DoesNotContain("EnqueueScoped",display);
+        var paint=AppResourceSource.ReadSource("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("PaintAcceptedColdTotals(cold,proof.Before,proof.Paint",paint);
+        Assert.Contains("PaintAcceptedColdTotals(cold,originalTotals,projected",paint);
+        Assert.Contains("ReferenceEquals(tab.SharedPrice,clear)",paint);
     }
 
 }

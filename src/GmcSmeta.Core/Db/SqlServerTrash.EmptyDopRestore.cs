@@ -128,8 +128,10 @@ public static partial class SqlServerTrash
         {
             SqlEmptyDopTrashCommand.RequireSourceReceipt(conn, tx, cursor.ProtocolEpoch, nonce, evidence,
                 payloadDigest, trashId, token);
-            var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, null, forWrite, token, allowRetainedMain: allowRetainedMain);
-            if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);
+            var contribution=allowRetainedMain ? ReadNonneutralEmptyDopContribution(envelope) : null;
+            var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, null, forWrite, token,
+                allowRetainedMain: allowRetainedMain,contribution:contribution);
+            if (family.RetainedActs is { SelectedContribution: null } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);
             SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, evidence, forWrite, present: false, token);
             if (checkExternal) _ = RequireNoExternalDependencies(conn, tx, envelope);
             return family;
@@ -213,7 +215,7 @@ public static partial class SqlServerTrash
             if (ids.ObjectId != ObjectId) throw InvalidEmptyDop();
             var restored = JsonSerializer.SerializeToElement(DumpContracts(conn, tx, [ids.RootId]), JsonOptions);
             RequireRestoredEmptyDopRows(original.Envelope, restored, ids.RootId);
-            if (ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true) != original.Family)
+            if (ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token, allowRetainedMain: true, contribution: original.Family.RetainedActs?.SelectedContribution) != original.Family)
                 throw InvalidEmptyDop();
             // Recheck the new row as well: no trigger may have attached unseen collateral data.
             SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, original.Evidence with { OldId = ids.RootId },

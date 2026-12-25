@@ -121,14 +121,16 @@ internal sealed partial class SqlExcelAppendCommand
 
     internal static SectionSelection? SelectNewSections(ExcelImportBlock block,ExcelExistingUpdatePlan plan,
         IReadOnlyList<ExcelExistingSectionIdentity> native,SqlSectionIdentity owner,bool includeQuantity) =>
-        SelectNewSections(block,plan.Differences,native,includeQuantity,diff=>plan.IsReviewedMapping(owner,diff),plan.ReviewedNoWriteProof(owner));
+        SelectNewSections(block,plan.Differences,native,includeQuantity,diff=>plan.IsReviewedMapping(owner,diff),
+            plan.ReviewedNoWriteProof(owner),diff=>plan.IsReviewedChildAppend(owner,diff));
 
     internal static SectionSelection? SelectNewSections(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
         IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity=false) =>
-        SelectNewSections(block,differences,native,includeQuantity,null,null);
+        SelectNewSections(block,differences,native,includeQuantity,null,null,null);
 
     private static SectionSelection? SelectNewSections(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
-        IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity,Func<ExcelExistingDifference,bool>? reviewedMapping,string? reviewProof)
+        IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity,Func<ExcelExistingDifference,bool>? reviewedMapping,string? reviewProof,
+        Func<ExcelExistingDifference,bool>? reviewedChildAppend)
     {
         static string Normal(string? value)=>ExcelExistingUpdatePlan.Normalize(value);
         // The parser keeps the dedicated native "Обоснование" column in Extra too.
@@ -245,7 +247,7 @@ internal sealed partial class SqlExcelAppendCommand
                 {
                     if(!reviewed || reviewProof is null || !PlainOrBasis(p) ||
                         diff.Existing is not {} parent || parent.SystemId!=owner!.Value.Id ||
-                        parent.OrdinaryFamilyChildCount is not int nativeCount || nativeCount<p.Children.Count ||
+                        parent.OrdinaryFamilyChildCount is not int nativeCount || nativeCount<0 ||
                         !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(source,parent,null,nativeCount))
                         return null;
                     reviewedNativeChildren??=differences.Where(row=>row.Existing?.ParentId is not null)
@@ -255,21 +257,47 @@ internal sealed partial class SqlExcelAppendCommand
                         !ExcelExistingUpdatePlan.IsRetainableFamilyMember(row.Existing!,parent,0)))return null;
                     keep.Add(new(source,parent,RetainsOrdinaryValues:true));
                     var members=new HashSet<long>();
+                    var newChildren=new List<ExcelImportPosition>();
                     foreach(var child in p.Children)
                     {
                         if(child.Children.Count!=0 || !PlainOrBasis(child) || child.SourceRow<=0 ||
                             !sourceRows.Add(child.SourceRow) ||
-                            at[index++] is not {ReviewedRetained:true,Existing:{} old,Source:{} member,Action:ExcelExistingAction.Skip} childDiff ||
-                            member.ParentOrdinal!=source.Ordinal || member.ParentName!=source.Name ||
+                            at[index++] is not {Source:{StableId:null} member,Action:ExcelExistingAction.Skip} childDiff ||
+                            member.ParentOrdinal!=source.Ordinal || member.ParentName!=source.Name)return null;
+                        if(childDiff is {ReviewedNewChild:true,Existing:null,Kind:ExcelExistingChangeKind.Added})
+                        {
+                            if(reviewedChildAppend?.Invoke(childDiff)!=true)return null;
+                            newChildren.Add(child);
+                            appended.Add(member);
+                            continue;
+                        }
+                        if(childDiff is not {ReviewedRetained:true,Existing:{} old} ||
                             !members.Add(old.Id) || reviewedMapping?.Invoke(childDiff)!=true ||
                             !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(member,old,parent,0,allowReviewedRename:true))
                             return null;
                         keep.Add(new(member,old,RetainsOrdinaryValues:true));
                     }
+                    if(newChildren.Count!=0)
+                    {
+                        // Only the explicit source surplus is inserted. All
+                        // original physical children were mapped exactly once.
+                        // Reuse the same native parent-ID, span and order proof
+                        // used for ordinary append; no inferred label or second writer.
+                        if(members.Count!=nativeCount || newChildren.Count!=p.Children.Count-nativeCount)return null;
+                        childParents.Add(new(parent.Id,parent.Name,nativeCount,Span:new(owner!.Value.Id,newChildren.Count)));
+                        if(selected is null)
+                        {
+                            if(!seenExistingSections.Add(owner.Value.Id))return null;
+                            existingSections.Add(owner.Value.Id);
+                            selected=new(){Name=section.Name};added.Sections.Add(selected);
+                        }
+                        selected.Positions.AddRange(newChildren);
+                    }
                     // An explicitly mapped subset may leave extra ordinary
                     // physical children in the immutable native graph. None
                     // may be claimed by any other source row or append target.
-                    if(actualChildren.Any(row=>!members.Contains(row.Existing!.Id) &&
+                    if(members.Count+newChildren.Count!=p.Children.Count ||
+                        actualChildren.Any(row=>!members.Contains(row.Existing!.Id) &&
                         row is not {Kind:ExcelExistingChangeKind.DeletedInSource,Source:null,Action:ExcelExistingAction.Skip}))
                         return null;
                     continue; // complete native family is covered by the same kept-row attestation

@@ -37,10 +37,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
 
     private sealed record MappingChoice(ExcelExistingDbRow? Row,bool RetainsQuantity=false,int SkippedChildren=0,
         IReadOnlyList<ExcelExistingUpdatePlan.ScopedFamilyMatch>? Family=null,
-        ExcelExistingUpdatePlan.ScopedMappingOffer? FamilyReview=null)
+        ExcelExistingUpdatePlan.ScopedMappingOffer? FamilyReview=null,bool NewChild=false)
     {
         public override string ToString() => Row is null ?
-            (SkippedChildren>0 ? $"Пропустить всю группу Excel (родитель и {SkippedChildren} комплектующих)" :
+            (NewChild ? "Добавить новую комплектующую к выбранному родителю (новый SQL ID)" : SkippedChildren>0 ? $"Пропустить всю группу Excel (родитель и {SkippedChildren} комплектующих)" :
                 "Пропустить строку Excel — ни одна из возможных позиций КП не будет изменена") :
             "SQL ID " + Row.Id + " | " + Row.SectionPath +
             " | родитель: " + (Row.ParentName.Length == 0 ? "—" : Row.ParentName) +
@@ -49,9 +49,12 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             " | первая марка: " + (ExcelSourceIdentity.FirstName(Row.ExtraJson) ?? "не сохранена") +
             " | объём " + Row.Quantity + " | сохранённая цена " + Row.Price +
             (RetainsQuantity ? " | только сопоставление, без записи в КП" : "") + FamilyText +
-            (FamilyReview is null ? "" : "\nНужно выбрать SQL ID каждой комплектующей отдельно.");
-        internal string FamilyText => Family is null ? "" : "\n"+string.Join("\n",Family.Select(pair=>
-            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} → SQL ID {pair.Existing.Id}: {pair.Existing.Name} / {pair.Existing.Unit}, объём {pair.Existing.Quantity}, цена {pair.Existing.Price}")) +
+            (FamilyReview is null ? "" : FamilyReview.AllowsNewChildren ?
+                "\nВыберите существующие SQL ID и отдельно каждую новую комплектующую." :
+                "\nНужно выбрать SQL ID каждой комплектующей отдельно.");
+        internal string FamilyText => Family is null ? "" : "\n"+string.Join("\n",Family.Select(pair=>pair.Existing is {} existing ?
+            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} → SQL ID {existing.Id}: {existing.Name} / {existing.Unit}, объём {existing.Quantity}, цена {existing.Price}" :
+            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} / {pair.Source.Quantity} → добавить новую комплектующую")) +
             (Row?.OrdinaryFamilyChildCount is int count && count>Family.Count ?
                 $"\nЕщё {count-Family.Count} комплектующих КП отсутствуют в Excel и останутся без изменений." : "");
     }
@@ -518,8 +521,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         WorkspaceWindowUi.ApplyChrome(dialog);
         var panel=new DockPanel {Margin=LayoutSpacing.Get("LayoutCompactDialogInset")};
         dialog.Content=panel;
-        var info=new TextBlock {Text="Выберите отдельный SQL ID для каждой строки Excel. " +
-            "Все комплектующие выбранного родителя сохранят текущие имена, объёмы и цены.",TextWrapping=TextWrapping.Wrap,
+        var info=new TextBlock {Text=(offer.AllowsNewChildren ?
+            $"Сопоставьте все {offer.RequiredNativeChildren!.Count} существующих комплектующих и отдельно отметьте {offer.Rows.Count-offer.RequiredNativeChildren.Count} новых. " :
+            "Выберите отдельный SQL ID для каждой строки Excel. ") +
+            "Все существующие комплектующие выбранного родителя сохранят текущие имена, объёмы и цены.",TextWrapping=TextWrapping.Wrap,
             Margin=LayoutSpacing.Get("LayoutDialogIntroGap")};
         DockPanel.SetDock(info,Dock.Top);panel.Children.Add(info);
         var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,
@@ -533,16 +538,18 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var selectors=new List<(ExcelExistingUpdatePlan.ScopedMappingRow Source,ComboBox Selector)>();
         IReadOnlyList<ExcelExistingUpdatePlan.ScopedFamilyMatch>? Pairs()
         {
-            var pairs=selectors.Where(row=>row.Selector.SelectedItem is MappingChoice {Row:not null})
-                .Select(row=>new ExcelExistingUpdatePlan.ScopedFamilyMatch(row.Source.Source,((MappingChoice)row.Selector.SelectedItem).Row!)).ToArray();
-            return pairs.Length==offer.Rows.Count && offer.CanComplete(pairs.Select(pair=>
-                new ExcelExistingUpdatePlan.ScopedMappingChoice(offer.PlanId,pair.Source.Ordinal,pair.Existing.Id)).ToArray()) ? pairs:null;
+            var pairs=selectors.Where(row=>row.Selector.SelectedItem is MappingChoice {Row:not null} or MappingChoice {NewChild:true})
+                .Select(row=>new ExcelExistingUpdatePlan.ScopedFamilyMatch(row.Source.Source,((MappingChoice)row.Selector.SelectedItem).Row)).ToArray();
+            return pairs.Length==offer.Rows.Count && offer.CanCompleteFamily(pairs.Select(pair=>
+                new ExcelExistingUpdatePlan.ScopedFamilyChoice(pair.Source.Ordinal,pair.Existing?.Id)).ToArray()) ? pairs:null;
         }
         foreach(var row in offer.Rows)
         {
             rows.Children.Add(new TextBlock {Text=$"Excel {row.Source.SourceRow}: {row.Source.Name} / {row.Source.Unit} / {row.Source.Quantity}",
                 TextWrapping=TextWrapping.Wrap,Margin=LayoutSpacing.Get("LayoutDialogIntroGap")});
-            var selector=new ComboBox {ItemsSource=row.Candidates.Select(candidate=>new MappingChoice(candidate,RetainsQuantity:true)).ToArray(),
+            var candidates=row.Candidates.Select(candidate=>new MappingChoice(candidate,RetainsQuantity:true));
+            if(offer.AllowsNewChildren)candidates=candidates.Append(new MappingChoice(null,NewChild:true));
+            var selector=new ComboBox {ItemsSource=candidates.ToArray(),
                 SelectedIndex=-1,HorizontalAlignment=HorizontalAlignment.Stretch};
             selectors.Add((row,selector));rows.Children.Add(selector);
             selector.SelectionChanged+=(_,_)=>accept.IsEnabled=Pairs() is not null;
@@ -650,7 +657,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                         "\n\nПропустить эту входящую строку? Все возможные позиции КП останутся без изменений. Остальной подтверждённый пакет можно применить отдельно." :
                     "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
                     (chosen.Family is not null ? chosen.FamilyText +
-                        "\n\nПодтвердить все перечисленные пары? Вся семья останется без записи; объёмы, имена, цены и прочие поля КП не изменятся." :
+                        (chosen.Family.Any(pair=>pair.Existing is null) ?
+                            "\n\nПодтвердить сопоставления и добавление новых комплектующих именно к выбранному SQL-родителю? Существующие строки и цены останутся без изменения." :
+                            "\n\nПодтвердить все перечисленные пары? Вся семья останется без записи; объёмы, имена, цены и прочие поля КП не изменятся.") :
                     "\n\nЗафиксировать исключительно это соответствие 1:1? " +
                     (shown is null ? "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет." :
                      ExcelExistingUpdatePlan.IsReviewedRename(source,old) ?

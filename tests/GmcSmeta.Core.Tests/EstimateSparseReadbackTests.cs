@@ -86,6 +86,29 @@ public sealed class EstimateSparseReadbackTests : IDisposable
     }
 
     [Theory]
+    [InlineData("child")]
+    [InlineData("work")]
+    [InlineData("outside")]
+    public void FullAndSparseRetainPhysicalPairWithoutGrantingOrdinarySaleProof(string kind)
+    {
+        var id=kind=="child"?_child:kind=="work"?_work:_outside;
+        const double lower=2.67499951d,higher=2.67500049d;
+        RowWriter.Update(_conn,"positions",id,new Dictionary<string,object?>{{"qty",1d},{"price",lower}});
+        var before=EstimateReader.Load(_conn,_contract);
+        var old=before.PositionsInOrder.Single(r=>r.Id==id);
+        Assert.Null(old.NativeSaleValues);
+        Assert.Equal((1d,lower),old.NativeReadValues!.Value.SalePair);
+        RowWriter.Update(_conn,"positions",id,new Dictionary<string,object?>{{"price",higher}});
+        var next=Assert.IsType<EstimateDocument>(EstimateReader.ReadSparse(_conn,_contract,before,[id]));
+        var fresh=next.PositionsInOrder.Single(r=>r.Id==id);
+        Assert.Equal(old,fresh); Assert.False(old.SameNativeSaleInputs(fresh));
+        Assert.Null(fresh.NativeSaleValues); Assert.Equal((1d,higher),fresh.NativeReadValues!.Value.SalePair);
+        Assert.Null((fresh with{}).NativeReadValues);
+        Assert.True(fresh.SameNativeSaleInputs(EstimateReader.Load(_conn,_contract).PositionsInOrder.Single(r=>r.Id==id)));
+        Assert.Equal(before.Totals,next.Totals);
+    }
+
+    [Theory]
     [InlineData("{\"round_rows\":true}","{\"round_rows\":false}")]
     [InlineData("{\"round_rows\":false}","{}")]
     [InlineData("{}","{damaged")]

@@ -1240,3 +1240,8 @@
 - 14.1.3.2/3 exact confirmed raw sale pair · [№A1535](S1_ACCEPT_A1000.md#s01-accept-a1535)
 - 04.5.2 reviewed repeated parent labels/extra children · [№A1536](S1_ACCEPT_A1000.md#s01-accept-a1536)
 - 06.3 reversible rich retained legal peer proof · [№A1537](S1_ACCEPT_A1000.md#s01-accept-a1537)
+- 04.5.2 explicit reviewed surplus direct children · [№A1538](S1_ACCEPT_A1000.md#s01-accept-a1538)
+- 08.6 zero source positions and used ordinary target · [№A1539](S1_ACCEPT_A1000.md#s01-accept-a1539)
+- 09.7.2 reverse direct company cold Totals from native Summary · [№A1540](S1_ACCEPT_A1000.md#s01-accept-a1540)
+- 06.3 reversible ordinary nonneutral empty DS · [№A1541](S1_ACCEPT_A1000.md#s01-accept-a1541)
+- 14.1.3.1 exact native KP operands full/sparse and own terminal/replayed preview · [№A1542](S1_ACCEPT_A1000.md#s01-accept-a1542)

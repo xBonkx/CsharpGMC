@@ -161,6 +161,14 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("OriginalWithDigest(conn,tx,owner,protectedGraph,ct)",spec);
         Assert.Contains("ExistingDigest(conn,tx,doc,false,ct,absent ? null",spec);
         Assert.Contains("комплектующих КП отсутствуют в Excel и останутся без изменений",ui);
+        Assert.Contains("Добавить новую комплектующую к выбранному родителю (новый SQL ID)",ui);
+        Assert.Contains("offer.CanCompleteFamily(pairs.Select",ui);
+        Assert.Contains("new ExcelExistingUpdatePlan.ScopedFamilyChoice(pair.Source.Ordinal,pair.Existing?.Id)",ui);
+        Assert.Contains("reviewedChildAppend?.Invoke(childDiff)!=true",spec);
+        Assert.Contains("members.Count!=nativeCount || newChildren.Count!=p.Children.Count-nativeCount",spec);
+        Assert.Contains("childParents.Add(new(parent.Id,parent.Name,nativeCount,Span:new(owner!.Value.Id,newChildren.Count)))",spec);
+        Assert.Contains("ReadChildMixedTargets(conn,tx,owner.ContractId,sections,grouped,selection.Added,ct)",spec);
+
 
         Assert.Contains("spec.ChildParents,spec.ReviewProof),quantityEvidence)",spec);
         Assert.DoesNotContain("PublishPlan(",scoped);

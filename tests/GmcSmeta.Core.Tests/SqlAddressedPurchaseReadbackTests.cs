@@ -360,7 +360,8 @@ public sealed class SqlAddressedPurchaseReadbackTests
         Assert.Contains("SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries",projection);
         Assert.Contains("ProjectOwnPurchaseReadback(sparse,identity,prior",projection);
         Assert.Contains("old.Note!=(original.OriginalNote.Value as string",projection);
-        Assert.Contains("rows[i]=positions[p]=old with {Note=note.OriginalNote.Value as string",projection);
+        Assert.Contains("var nextRow=(old with {Note=note.OriginalNote.Value as string",projection);
+        Assert.Equal(2,projection.Split(".ConfirmUnchangedSaleReadback(old,prior.Original.Graph,terminal.Graph)",StringSplitOptions.None).Length-1);
     }
 
     private static SqlNoteWriteBaseline NativeNote(long id,SqlSectionIdentity owner,string? text)

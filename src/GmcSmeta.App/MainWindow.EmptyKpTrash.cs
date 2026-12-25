@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private sealed record ForwardTrash(ISqlWriteAdapter Adapter, SqlWriteIntent Intent, SqlWriteFeedCursor Cursor,
         long Id, long ObjectId, string Title, string ObjectName, string Caption,
-        Func<SqlConnection, SqlTransaction, Guid, SqlWriteExecutionResult, SqlWriteFeedCursor, CancellationToken, long> ReadConfirmedEntry, long? RetainedMain = null);
+        Func<SqlConnection, SqlTransaction, Guid, SqlWriteExecutionResult, SqlWriteFeedCursor, CancellationToken, long> ReadConfirmedEntry, long? RetainedMain = null,decimal? ContractTotal=null);
 
     private sealed record PendingEmptyKpTrash(string Connection, string Nonce, object Server, ForwardTrash Command,
         long Visit, long Generation, object? Page, NavigationMode Mode,
@@ -152,7 +152,7 @@ public partial class MainWindow
             var dopBasis = await DopCommand.CaptureAsync(connection, nonce, shown, doc, operation, _emptyKpTrashSession, token);
             var dopCommand = new DopCommand(nonce, dopBasis);
             return new(dopCommand, dopCommand.Intent, dopBasis.Cursor, dopBasis.Evidence.OldId, dopBasis.Evidence.ObjectId,
-                dopBasis.Title, dopBasis.ObjectName, "ДС", dopCommand.ReadConfirmedEntry, dopBasis.Evidence.ParentMainId);
+                dopBasis.Title, dopBasis.ObjectName, "ДС", dopCommand.ReadConfirmedEntry, dopBasis.Evidence.ParentMainId,dopBasis.Family.RetainedActs?.SelectedContribution?.Totals.Total);
         }
         var basis = await TrashCommand.CaptureAsync(connection, nonce, shown, doc.Id, doc.ObjectId);
         var command = new TrashCommand(nonce, basis, operation, _emptyKpTrashSession);
@@ -195,6 +195,8 @@ public partial class MainWindow
                 (command.RetainedMain is long main
                     ? $"Основное приложение (ID {main}) останется в работе. Из корзины ДС можно вернуть только к нему."
                     : "Из корзины его можно восстановить. Другие документы не затрагиваются.");
+            if(command.ContractTotal is decimal amount)
+                question+=$"\nСумма ДС {Money.Format(amount)} ₽ будет исключена из договора. Итоги остальных документов останутся неизменными.";
             var confirmed = dop ? WorkspaceDeletionDialog.Confirm(this, title, question) :
                 MessageBox.Show(this, question, title, MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) == MessageBoxResult.Yes;

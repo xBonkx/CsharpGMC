@@ -72,6 +72,19 @@ public static class EstimateEditPreview
         value=ReaderNumber(number);return true;
     }
 
+    // The full fallback and incremental projection must follow the same
+    // physical native FIFO prefix. Purchase-only predecessors leave the
+    // quantity and sale operands unchanged.
+    internal static bool FollowsNativeReservation(SqlFinancialGraphCommand.FinancialRootSeries.Reservation reservation,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
+    {
+        var previous=reservation.Previous;
+        while(previous is {Field:"purchase_price"})previous=previous.Previous;
+        return ReferenceEquals(previous,latest) && (previous is null ||
+            Equals(previous.After.Quantity,reservation.Before.Quantity) &&
+            previous.After.Sale.Price.Equals(reservation.Before.Sale.Price));
+    }
+
     internal static EstimateRow? LiteralRootMoney(EstimateDocument source,EstimateRow row,Edit edit)
     {
         if(edit.PositionId!=row.Id||edit.Field is not ("qty" or "price")||row.Id<=0||row.IsSystem||row.IsSub||
@@ -90,6 +103,9 @@ public static class EstimateEditPreview
                 old.Equals(linked.Change.Desired)||linked.Change.Desired.Value is not double||
                 !ReaderNumber(old,out var oldPrice)||row.Price!=oldPrice||
                 !ReaderNumber(linked.Change.Desired,out var price))return null;
+            if(row.NativeReadValues is {} raw && (!raw.MatchesSaleBefore("price",old) ||
+                !linked.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,"qty"),out var rawQty) ||
+                !raw.MatchesSaleBefore("qty",rawQty)))return null;
             return row with {Price=price,Amount=Money.Amount(row.Qty,price)};
         }
         if(source.MoneyFromStages)return null;
@@ -106,6 +122,8 @@ public static class EstimateEditPreview
                 !ReaderNumber(before.Quantity,out var oldQty)||!ReaderNumber(before.Sale.Price,out var oldPrice)||
                 !ReaderNumber(after.Quantity,out var qty)||!ReaderNumber(after.Sale.Price,out var price)||
                 row.Qty!=oldQty||row.Price!=oldPrice)return null;
+            if(row.NativeReadValues is {} raw && (!raw.MatchesSaleBefore("qty",before.Quantity!) ||
+                !raw.MatchesSaleBefore("price",before.Sale.Price)))return null;
             var oldAmount=edit.Field=="qty"?before.Quantity:before.Sale.Price;
             var newAmount=edit.Field=="qty"?after.Quantity:after.Sale.Price;
             if(!reservation.Change.Expected.Equals(oldAmount)||!reservation.Change.Desired.Equals(newAmount)||
@@ -131,6 +149,12 @@ public static class EstimateEditPreview
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
             drafts.Count > 10_000 || edits.Count > 10_000 ||
             (drafts.Count == 0 && edits.Count == 0 && fixedSmr is null)) return null;
+        // Linked literals retain their dedicated addressed owner projection;
+        // never reparse a refused linked token as an unrelated plain input.
+        if(edits.Any(e=>e.LinkedPrice is not null))return null;
+        var nativeLatest=edits.Any(e=>e.FinancialReservation is not null)
+            ? new Dictionary<int,SqlFinancialGraphCommand.FinancialRootSeries.Reservation>() : null;
+        if(nativeLatest is not null && (drafts.Count!=0 || deletedDraftIds?.Count>0 || componentParents is not null || smrDiscount))return null;
         var positions = new List<EstimateRow>();
         var systems = new List<EstimateRow>();
         foreach (var row in source.Rows)
@@ -198,6 +222,14 @@ public static class EstimateEditPreview
                     SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
                         out _, out var trimmed, out var value) is not null) return null;
                 if (!AffectsMoney(edit.Field)) continue;
+                if(nativeLatest is not null)
+                {
+                    if(edit.FinancialReservation is not {} reservation || !FollowsNativeReservation(reservation,nativeLatest.GetValueOrDefault(row.Id)) ||
+                        LiteralRootMoney(source,row,edit) is not {} nativeRow)return null;
+                    nativeLatest[row.Id]=reservation;
+                    byId[row.Id]=nativeRow;
+                    continue;
+                }
                 // Default to rejecting dependent existing rows. Only the checked Materials
                 // path supplies a parent, and only for a quantity on that exact direct child.
                 if (row.IsAreaSummary) return null;

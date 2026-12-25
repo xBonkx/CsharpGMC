@@ -195,9 +195,9 @@ internal sealed partial class SqlExcelCreateCommand
     internal static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
         long objectId, long? parent, long? generated, CancellationToken token,
         bool lockExactParent, bool requireUnlocked, IReadOnlyList<long>? retainedDops,
-        Guid? retainedSignatureEpoch, out bool hasLockedRetained, out bool expandedTerms, bool allowRetainedMain = false)
+        Guid? retainedSignatureEpoch, out bool hasLockedRetained, out bool expandedTerms, bool allowRetainedMain = false,bool selectedContribution=false)
     {
-        if(allowRetainedMain && !retainedSignatureEpoch.HasValue)
+        if(selectedContribution && !allowRetainedMain || allowRetainedMain && !retainedSignatureEpoch.HasValue)
             throw new SqlWriteDependencyException("Нет подтверждённого поколения сохраняемого MAIN.");
         hasLockedRetained = false;
         expandedTerms=false;
@@ -211,7 +211,7 @@ internal sealed partial class SqlExcelCreateCommand
         var rows = new Dictionary<long, string>();
         var signatures = new List<(long Id, long Agreement, long Company)>();
         var retainedContent=new List<(long Id,long Agreement,long Company,bool Locked)>();
-        var hasExpandedTerms=false;
+        var hasExpandedTerms=selectedContribution;
         (long Id,long Agreement,long Company,bool Locked)? protectedMain=null;
         bool ReadRows(int limit)
         {

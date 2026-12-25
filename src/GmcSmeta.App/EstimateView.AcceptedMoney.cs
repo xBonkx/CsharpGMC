@@ -1008,14 +1008,50 @@ public partial class EstimateView
         return RenderTotalsTiles(next,view,cost,sell,Owns);
     }
 
-    private void PaintCompanySummaryTotals(AcceptedCellTab tab,CompanySummaryTotalsPreview proof)
+    private async Task<bool> PaintAcceptedColdTotals(AcceptedColdTarget cold,CostTotalsData original,CostTotalsData projected,
+        Func<bool> current,Func<bool> restoreTiles,Stack<Action> undo,Action<object> mount,Action input)
     {
-        if(_visibleEstimateMode!="totals" || !ReferenceEquals(tab,CompanySummaryDisplayFor("totals")) || tab.SharedPrice is not null)return;
+        if(TotalsView is not {} view || !ReferenceEquals(view.TotalsGrid,cold.Grid) || !cold.Empty || !current())return false;
+        var (mc,ms)=projected.ArticleSubtotals();var rows=BuildTotalsRows(projected,mc,ms);
+        // LIFO restores tiles only once our own exact bound rows are removed.
+        var (bc,bs)=original.ArticleSubtotals();var tilesPainted=false;
+        undo.Push(()=>{if(tilesPainted && restoreTiles())RenderTotalsTiles(original,view,bc,bs,restoreTiles);});
+        if(!await BindOpeningRows(cold.Grid,rows,current,undo,mounted:mount,interacted:input) || !cold.Painted || !current())return false;
+        tilesPainted=true;
+        return RenderTotalsTiles(projected,view,mc,ms,current) && cold.Painted;
+    }
+
+    private async Task PaintCompanySummaryTotals(AcceptedCellTab tab,CompanySummaryTotalsPreview proof)
+    {
+        bool Current()=>_visibleEstimateMode=="totals" && ReferenceEquals(tab,CompanySummaryDisplayFor("totals"));
+        if(!Current() || tab.SharedPrice is not null)return;
         var undo=new Stack<Action>();
         void Clear(){while(undo.TryPop(out var restore))try{restore();}catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}}
-        tab.SharedPrice=Clear;
-        if(!PaintAcceptedWarmTotals(proof.Read.Totals,proof.Paint,()=>_visibleEstimateMode=="totals" &&
-            ReferenceEquals(tab,CompanySummaryDisplayFor("totals")),undo))tab.RetireSharedPrice();
+        Action clear=Clear;tab.SharedPrice=clear;
+        var painted=false;
+        try
+        {
+            if(proof.Read is not null)
+            {
+                painted=PaintAcceptedWarmTotals(proof.Read.Totals,proof.Paint,Current,undo);
+                return;
+            }
+            var cold=tab.ColdDisplay=CaptureAcceptedColdTarget("totals",out _,out _,out _);
+            if(cold is null)return;
+            var lease=tab.Display=new CancellationTokenSource();var token=lease.Token;
+            bool Owns()=>!token.IsCancellationRequested && ReferenceEquals(tab.Display,lease) && Current() && cold.Current;
+            bool RestoreTiles()=>cold.CanRestoreTiles && (_acceptedCellTab is null || ReferenceEquals(_acceptedCellTab,tab)) &&
+                (tab.ColdDisplay is null || ReferenceEquals(tab.ColdDisplay,cold));
+            void Mount(object source){cold.Mount(source);undo.Push(()=>KeepAcceptedColdView(cold,tab.Burst));}
+            painted=await PaintAcceptedColdTotals(cold,proof.Before,proof.Paint,Owns,RestoreTiles,undo,Mount,
+                ()=>SupersedeAcceptedColdView("totals",cold.Grid));
+            if(painted && Owns() && TakeAcceptedColdView("totals",cold.Grid) is {} saved)
+                saved.Restore(cold.Grid,CostViewportKey,Owns);
+        }
+        finally
+        {
+            if(!painted && ReferenceEquals(tab.SharedPrice,clear))tab.RetireSharedPrice();
+        }
     }
 
     private async Task ShowAcceptedMoneyAsync(AcceptedCellTab tab)
@@ -1026,7 +1062,7 @@ public partial class EstimateView
         {
             // Return uses the already mounted source frame. No numeric
             // editor or readback lease is transferred to the destination.
-            if(mode=="totals")PaintCompanySummaryTotals(tab,company);
+            if(mode=="totals")await PaintCompanySummaryTotals(tab,company);
             return;
         }
         if (burst.MixedArticleRead is not null && mode is not ("estimate" or "totals") ||
@@ -1544,20 +1580,11 @@ public partial class EstimateView
                     if (painted) RestoreColdView();
                     return;
                 }
-                if (coldTotals && cold is { Empty: true } && tab.ColdTotals is { } originalTotals && TotalsView is { } coldView)
+                if (coldTotals && cold is { Empty: true } && tab.ColdTotals is { } originalTotals)
                 {
-                    var projected = delta.TotalsView(originalTotals, totals);
-                    var (mc, ms) = projected.ArticleSubtotals();
-                    var rows = BuildTotalsRows(projected, mc, ms);
-                    // Register tile rollback before the binder's source rollback so
-                    // LIFO restores tiles only once our exact rows are removed.
-                    var (bc, bs) = originalTotals.ArticleSubtotals();
-                    var tilesPainted = false;
-                    undo.Push(() => { if (tilesPainted && RestoreColdTiles()) RenderTotalsTiles(originalTotals, coldView, bc, bs, RestoreColdTiles); });
-                    if (!await BindOpeningRows(cold.Grid, rows, ColdCurrent, undo, mounted: MountCold, interacted: ColdInput) || !cold.Painted || !ColdCurrent()) return;
-                    tilesPainted = true;
-                    painted = RenderTotalsTiles(projected, coldView, mc, ms, ColdCurrent) && cold.Painted;
-                    if (painted) RestoreColdView();
+                    var projected=delta.TotalsView(originalTotals,totals);
+                    painted=await PaintAcceptedColdTotals(cold,originalTotals,projected,ColdCurrent,RestoreColdTiles,undo,MountCold,ColdInput);
+                    if(painted)RestoreColdView();
                     return;
                 }
                 if (mode == "totals" && TotalsCurrent() && _costTotalsData is { } original)

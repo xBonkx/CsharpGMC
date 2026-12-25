@@ -158,29 +158,30 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
             var historyReady=false;
             var leafReady=false;
             var leafHistoryReady=false;
-            if(row.Uses==0 && (kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind)||kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind)))
+            var unusedCandidate=row.Uses==0 && (kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind) ||
+                kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind));
+            var leafCandidate=SqlCatalogLeafMergeCommand.SupportsSide(row.Uses) && kinds.Contains(SqlCatalogLeafMergeCommand.FixtureKind);
+            // Optional merge evidence must not hide an ordinary rename;
+            // both candidates share one master and (when needed) history shape proof.
+            var masterReady=false;
+            if(unusedCandidate || leafCandidate)
+                try { masterReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx); }
+                catch(SqlException) when(!ct.IsCancellationRequested) { }
+            if(masterReady)
             {
-                // Optional merge evidence must not hide an ordinary rename.
-                try
-                {
-                    if(SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx))
+                mergeReady=unusedCandidate && kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind) && row.UnusedWithoutHistory;
+                if(leafCandidate)
+                    try { leafReady=SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx); }
+                    catch(SqlException) when(!ct.IsCancellationRequested) { }
+                if((unusedCandidate||leafReady) && kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind))
+                    try
                     {
-                        mergeReady=kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind) && row.UnusedWithoutHistory;
-                        historyReady=kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind) &&
-                            SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx);
+                        var historyShape=SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx);
+                        historyReady=unusedCandidate && historyShape;
+                        leafHistoryReady=leafReady && historyShape;
                     }
-                }
-                catch(SqlException) when(!ct.IsCancellationRequested) { }
+                    catch(SqlException) when(!ct.IsCancellationRequested) { }
             }
-            if(SqlCatalogLeafMergeCommand.Supports(row.Uses) && kinds.Contains(SqlCatalogLeafMergeCommand.FixtureKind))
-                try
-                {
-                    leafReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx) &&
-                        SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx);
-                    leafHistoryReady=leafReady && kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind) &&
-                        SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx);
-                }
-                catch(SqlException) when(!ct.IsCancellationRequested) { }
             return new(nonce,cursor,row,mergeReady,historyReady,leafReady,leafHistoryReady);
         }
         // The extra proof is optional: missing metadata rights, a changed index or an unavailable

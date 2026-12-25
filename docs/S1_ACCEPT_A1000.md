@@ -2360,3 +2360,25 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1537 — №06.3 — reversible rich retained legal peer proof — CODE READY (узкий набор).** Existing shared read-only retained legal identity/content across numbered MAIN/signed DS, rich retained reviewed special form or non-sum terms (all four supported modes), raw VAT/local act headers/lines/KS3 storage + canonical ActInfo/Totals.ReadSelected confirms selected zero and exact retained per-doc sums. No new arithmetic, selected strict neutral and irreversible Forget unchanged; mixed VAT, selected nonneutral, foreign/unreviewed and multi-root envelope remain.
 
 Общая проверка A1532–A1537: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 435/442, все семь исходных source failures воспроизведены на прежнем main (exact names). Исправлено экранирование строки новой source-проверки; production не менялся. Все новые проверки прошли. Живой WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1538"></a>
+
+- [ ] **A1538 — №04.5.2 — reviewed surplus direct children to an existing native parent — CODE READY (узкий набор).** Explicit nested offer maps every actual existing child once, each surplus is distinct new-child choice, exact fresh ordinal→ID map; unchanged parent/child manual raw fields, existing ChildAppendTarget/span/shift writer and same full-family terminal/own inverse in one receipt. No new SQL path; no inferred linked/procurement/formula/m²/deeper child. Legacy ordinary explicit mapping remains admitted (regression checks).
+
+<a id="s01-accept-a1539"></a>
+
+- [ ] **A1539 — №08.6 — unused source card to used target — CODE READY (узкий набор).** Actual native source empty indexed position range, exact 1–52 retained ordinary leaves in combined budget, 0–10k history. Shared native preview dispatches empty pair to existing unused adapter and nonempty union to existing leaf adapter. One receipt, zero position DML/event for empty source; exact history and unchanged target witness. Larger/linked/stage/company/acts remain.
+
+<a id="s01-accept-a1540"></a>
+
+- [ ] **A1540 — №09.7.2 — reverse cold company Summary→Totals — CODE READY (узкий набор).** Actual same-checkpoint Summary ClientBasis and native article original/rules, canonical ProjectTotals and exact financial-root operands, no simulated OwnedTotals or SQL; common existing cold Totals binder with owner/visit cancellation, exact raw/rounding/VAT checks and unchanged writer queue. Four SMR modes and contradictory rules/nonce/owner/raw refused. Complex/linked/stage/unprepared source remains.
+
+<a id="s01-accept-a1541"></a>
+
+- [ ] **A1541 — №06.3 — reversible ordinary nonneutral empty DS — CODE READY (узкий набор).** Exact selected ordinary sum/blank form client-charge/discount from existing envelope and Totals.CalculateOne, actual Totals.ReadSelected normalized identities, unchanged rich retained legal peers and complete native family receipt/restore. Whole group has no acts/signatures/KS3/opening/deductions/reserve; mixed VAT, selected special/non-sum, signed or historical and multi-root remain. Irreversible Forget unchanged.
+
+<a id="s01-accept-a1542"></a>
+
+- [ ] **A1542 — №14.1.3.1 — native KP quantity and price transport — CODE READY (узкий набор).** Actual full/sparse physical pair retained for components/work/outside without ordinary sale admission; verified own purchase/note readback rebinds unchanged native operands (reject even same decimal display but different raw native), exact native reservation chain shared between incremental and fallback projection. Canonical existing typed receipt and own inverse preserved. Ordinary direct/group text-only pending token handoff still remains; active cent arithmetic and display policy remain under separate 14.1.5.1; no change to signed eligibility.
+
+Общая проверка A1538–A1542: финальная App.Checks Release (cross-target) 0 ошибок; Core.Tests 414/419, пять точных прежних source failures воспроизведены на прежнем main (имена совпали). Устранена обнаруженная регрессия обычного XLSX mapping и обновлена адресная source-проверка общего cold binder; все новые runtime проверки прошли. Working DB untouched, WPF/SQL отдельно. №13.5.1/2 остаются с конкретными блокерами существующего FIFO, без обхода исходных/native guards.

@@ -233,12 +233,20 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
             if(target is null || target==source.Item.Id) return null;
             var history=source.HistoryMergeReady;
             var pair=ReadPair(conn,tx,source.Item.Id,target.Value,Ranges(conn,tx,ct,history),false,ct,history);
-            if(pair.Source!=source.Item || pair.Target is not { } found ||
-                !SqlCatalogRenameCommand.Reversible(found) || found.Key!=destinationKey) throw Changed();
-            if(pair.EmptyLinks && source.MergeReady) return new(found,cursor);
-            if(pair.History is not { } rows || pair.EmptyLinks) throw Changed();
-            return new(found,cursor,ReviewHistory(rows));
+            return ReviewPair(source,pair,cursor,destinationKey);
         },default);
+
+    // Both an unused-only capability and the shared native leaf preview
+    // choose exactly this pre-existing empty/history command and review.
+    internal static Review ReviewPair(SqlCatalogRenameCommand.Basis source,Pair pair,SqlWriteFeedCursor cursor,string destinationKey)
+    {
+        if(source.Item.Uses!=0 || !cursor.IsCompletedContinuationOf(source.Cursor) ||
+            pair.Source!=source.Item || pair.Target is not { Uses:0 } found ||
+            !SqlCatalogRenameCommand.Reversible(found) || found.Key!=destinationKey) throw Changed();
+        if(pair.EmptyLinks && source.MergeReady) return new(found,cursor);
+        if(!source.HistoryMergeReady || pair.History is not { } rows || pair.EmptyLinks) throw Changed();
+        return new(found,cursor,ReviewHistory(rows));
+    }
 
     private void RequireIntent(SqlWriteIntent intent)
     {
