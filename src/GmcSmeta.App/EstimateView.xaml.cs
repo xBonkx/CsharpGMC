@@ -761,6 +761,8 @@ public partial class EstimateView : UserControl
         internal CostMaterialsData? DiscountMaterials;
         internal MaterialAggregate? MaterialsPrepared;
         internal Func<bool>? MaterialsOriginReturn;
+        internal Func<bool>? SummaryOriginReturn;
+        internal Action? RestoreSummaryAggregate;
         internal PreparedSummaryProjection? SummaryPrepared;
         internal WarmCostReturn? ReverseCost;
         internal WarmMaterialReturn? ReverseMaterials => ReverseCost as WarmMaterialReturn;
@@ -769,7 +771,7 @@ public partial class EstimateView : UserControl
         internal Action? SharedPrice;
         internal EstimateDocument? Image;
         internal CostSummaryAmounts.Snapshot? SummaryAmounts;
-        internal CostSummaryData? MaterialFactSummarySource;
+        internal CostSummaryData? AcceptedSummarySource;
         internal CostMaterialsData? ColdMaterials;
         internal CostSummaryData? ColdSummary;
         internal TagRules? ColdRules;
@@ -919,7 +921,8 @@ public partial class EstimateView : UserControl
             !CanNavigateFinancialRootPassive(PassiveFinancialMode(target))) ||
         _visibleEstimateMode == "acts" && target != ContractActsTab && ContractActsControl?.HasDetachedActTabWrite == true ||
         _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group,
-            target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" : "") || _summarySupplierReadPending &&
+            target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" :
+            target == TotalsModeTab ? "totals" : "") || _summarySupplierReadPending &&
             (_isKp || _visibleEstimateMode == "summary" || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)

@@ -2082,3 +2082,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1473 — №09.6 — history-only catalog merge 257–2048 — CODE READY (узкий набор).** Existing native exact history ledger shared bound 2048, same locks, digest receipt, physical redirect IDs and 2050 SQL parameters max, 256 position cap unchanged; >2048 and mixed/linked/stage/company cases remain. No new writer.
 
 Общая проверка A1468–A1473: App.Checks Release (cross-target) 0 ошибок; Core.Tests 522/531, все 9 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). All new checks pass; native owned sparse proof and plain full fallback separately verified. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1474"></a>
+
+- [ ] **A1474 — №10.7.2 — ordinary Summary↔Totals confirming return — CODE READY (узкий набор).** Existing AcceptedCostVisits exact source/frame/owner/cursor/receipt, reuse computed aggregate when source hidden and current visit returns; failed hidden source withdraws exact old Summary baseline and Totals pending scalar token. Company FinancialRoot Summary pinned (Totals excluded); complex group/linked no cross-tab native witness remain. WPF cases added, not run.
+
+<a id="s01-accept-a1475"></a>
+
+- [ ] **A1475 — №15.8.2 — native canonical signed parent guard during allocation — CODE READY (узкий набор).** Existing canonical parent before/after journal/late native receipt, exact signed peer contribution and all material percent tags under existing scopes; reject stale parent and changed untouched part even equal aggregate. No extra unsigned read or DML. Legitimate changing contribution needs protected atomic parent sync; stage full VAT/discount display remains 15.8.1.
+
+<a id="s01-accept-a1476"></a>
+
+- [ ] **A1476 — №10.6.1/2 partial, 10.6.3 complete — accepted cross-tab preview and authoritative handoff — CODE READY.** Same exact owner/writer/checkpoint and native graph, four SMR modes and warm/cold Totals; actual fact cold Summary/Totals. Shared display loan only reprojects filters/group/sort when source unchanged, never replays SQL; late authoritative SetDocument retires loan, new exact cursor and semantic viewport. Linked/stage/KS, already in-flight prewarm, warm changing cohort and mixed discount/fact/inverse still 10.6.1/2.
+
+<a id="s01-accept-a1477"></a>
+
+- [ ] **A1477 — №13.7.1/2 and 10.7.3 KS recovery — CODE READY (узкий набор).** Exact displayed editor owner for stale quantity/charge draft, unknown speculative quantity/sections/financial forecast revoked before journal await; positive prefix plus stopped tail still requires full current read; own history only confirmed, no replay. Embedded hidden readback harness covers departure/return; actual workspace radio/detached linked mode and complex estimate group remain separate.
+
+<a id="s01-accept-a1478"></a>
+
+- [ ] **A1478 — №14.8.1 — collapsed direct stage group order — CODE READY (узкий набор).** Exact full native root/child bands and current folded visible subsequence, same stage section, existing typed order/receipt/Undo and stage allocation digest. Hidden children retained; full view/ownership proof before admission. Cross-section would violate native stage source system, deeper model unsupported.
+
+<a id="s01-accept-a1479"></a>
+
+- [ ] **A1479 — №04.5.2 — reviewed direct native family preserve during spec import — CODE READY (узкий набор).** Existing explicit candidate parent review confirms all physical source→native child IDs; complete exact direct family membership, source label/unit and physical parent/section, no ambiguous inference. Existing kept-row native attestation in one append+other ordinary qty receipt/Undo, raw values/manual fields/provenance unchanged; independent new root required, no quantity-only bypass. Disputed child-specific rename/duplicates/linked/procurement/formula family remain.
+
+Общая проверка A1474–A1479: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 492/498, все 6 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Две source-проверки обновлены к фактическому защищённому маршруту и прошли. Живой WPF/SQL отдельно.

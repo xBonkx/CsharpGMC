@@ -122,6 +122,22 @@ public sealed class ScopedStageTransferTests
     }
 
     [Fact]
+    public void SignedGroupKeepsEveryActualPercentTagInTheSameAllocationAuthority()
+    {
+        var basis=Basis();
+        basis=basis with{Group=basis.Group with{Members=basis.Group.Members.Select(m=>m.Id==22?m with{HasTarget=true}:m).ToArray()},
+            MaterialTags=[new(From,"first",71,"first","{}",false),new(22,"fixed",72,"fixed","{}",false)]};
+        var command=Create(basis);
+        var scope=command.PrepareScope(command.Intent);
+        foreach(var tag in basis.MaterialTags)
+            Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Tag,tag.Id!.Value,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),scope.Requests);
+        var changed=Create(basis with{MaterialTags=[basis.MaterialTags[0],basis.MaterialTags[1] with{Rules="{\"round_rows\":true}"}]});
+        Assert.NotEqual(command.Intent.Expectations.Single(x=>x.Target.Field=="stage_group").Expected,
+            changed.Intent.Expectations.Single(x=>x.Target.Field=="stage_group").Expected);
+        Assert.DoesNotContain(command.Intent.Changes,c=>c.Target.Field.StartsWith("stage_22_"));
+    }
+
+    [Fact]
     public void MoveRejectsNoncanonicalSourceCommitmentShapeFormulasAndRoundingLoss()
     {
         var basis=Basis();

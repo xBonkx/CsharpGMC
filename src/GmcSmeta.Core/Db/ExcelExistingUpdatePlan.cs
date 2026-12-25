@@ -212,8 +212,13 @@ public sealed class ExcelExistingUpdatePlan
     {
         internal bool Skipped => ExistingId==0;
     }
+    internal sealed record ScopedFamilyMatch(ExcelExistingSourceRow Source,ExcelExistingDbRow Existing);
     internal sealed record ScopedMappingRow(ExcelExistingSourceRow Source,IReadOnlyList<ExcelExistingDbRow> Candidates,
-        IReadOnlyList<int>? CoveredFamily=null);
+        IReadOnlyList<int>? CoveredFamily=null,IReadOnlyDictionary<long,IReadOnlyList<ScopedFamilyMatch>>? FamilyMatches=null)
+    {
+        internal IReadOnlyList<ScopedFamilyMatch>? FamilyFor(long id) => FamilyMatches?.GetValueOrDefault(id);
+    }
+    internal bool HasReviewedFamily => Differences.Any(d=>d.ReviewedRetained && d.Source?.ParentOrdinal is not null);
     internal sealed record ScopedMappingOffer(string PlanId,IReadOnlyList<ScopedMappingRow> Rows)
     {
         internal ScopedMappingRow? For(ExcelExistingSourceRow? source) =>
@@ -286,9 +291,10 @@ public sealed class ExcelExistingUpdatePlan
 
     // Exact ordinary native targets, including the legacy matcher's explicit
     // unoccupied same-section/unit rename. No auto-rename, manual quantity
-    // overwrite, or signed/linked/component target. Disputed families may be
-    // excluded explicitly as a whole; no incomplete family mapping.
-    internal ScopedMappingOffer? ScopedQuantityMapping(SqlSectionIdentity owner,CancellationToken ct=default)
+    // overwrite, or signed/linked target. An exact whole direct family may
+    // only be retained alongside an independently appendable row; otherwise
+    // the operator can exclude it, never infer ambiguous member IDs.
+    internal ScopedMappingOffer? ScopedQuantityMapping(SqlSectionIdentity owner,CancellationToken ct=default,bool allowFamilyAppend=true)
     {
         if(!HasScopedOrdinaryQuantitySource(owner) || _manualMappings.Count!=0 || _reviewedQuantityOwner is not null ||
             !SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner))return null;
@@ -296,9 +302,8 @@ public sealed class ExcelExistingUpdatePlan
             d.Kind!=ExcelExistingChangeKind.Ambiguous && !ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(d) &&
             (d.Kind is ExcelExistingChangeKind.Added or ExcelExistingChangeKind.Conflict))
             .Select(d=>d.Source!.Ordinal).ToHashSet();
-        // The parser exposes direct children only. For a disputed family the
-        // review must either exclude the whole family or wait for a typed
-        // parent/child map. Never match child IDs from equal parent labels.
+        // The parser exposes direct children only. Resolve a complete family
+        // against the candidate physical parent, not the comparison's labels.
         var familyChildren=_sourceRows.Where(row=>row.ParentOrdinal is not null)
             .GroupBy(row=>row.ParentOrdinal!.Value).ToDictionary(g=>g.Key,g=>g.Select(row=>row.Ordinal).ToArray());
         var disputedParents=Differences.Where(d=>d.Source is {} child && child.ParentOrdinal is not null &&
@@ -328,6 +333,11 @@ public sealed class ExcelExistingUpdatePlan
             !disputedParents.Contains(source.Ordinal) && !familyChildren.ContainsKey(source.Ordinal) &&
             (ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(d) ||
                 d is {Kind:ExcelExistingChangeKind.Changed,SafeForBulk:true}));
+        bool independentAppend=allowFamilyAppend && Differences.Any(d=>d.Source is {ParentOrdinal:null} source &&
+            !disputedParents.Contains(source.Ordinal) && !familyChildren.ContainsKey(source.Ordinal) &&
+            ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(d) && PhysicalRoot(source.SectionPath) is not null);
+        Dictionary<int,ExcelExistingSourceRow>? sourceByOrdinal=null;
+        ILookup<long,ExcelExistingDbRow>? nativeChildren=null;
         var rows=new List<ScopedMappingRow>(unresolved.Length);
         foreach(var diff in unresolved)
         {
@@ -336,7 +346,40 @@ public sealed class ExcelExistingUpdatePlan
             if(disputedParents.Contains(source.Ordinal))
             {
                 if(!independent)return null;
-                rows.Add(new(source,[],familyChildren[source.Ordinal]));
+                var covered=familyChildren[source.Ordinal];
+                var families=new Dictionary<long,IReadOnlyList<ScopedFamilyMatch>>();
+                var familyCandidates=new List<ExcelExistingDbRow>();
+                if(independentAppend && covered.Length<ScopedExcelQuantityBatchEvidence.MaxSelected)
+                {
+                    // Stay within the existing review budget; no work for ordinary-only reviews.
+                    sourceByOrdinal??=_sourceRows.ToDictionary(row=>row.Ordinal);
+                    nativeChildren??=_originalRows.Where(row=>row.ParentId.HasValue).ToLookup(row=>row.ParentId!.Value);
+                    var coveredSet=covered.Append(source.Ordinal).ToHashSet();
+                    var occupied=Differences.Where(d=>d.Source is {} row && !coveredSet.Contains(row.Ordinal) &&
+                        d.Existing is not null && d.Kind!=ExcelExistingChangeKind.Ambiguous).Select(d=>d.Existing!.Id).ToHashSet();
+                    foreach(var parent in MappingCandidates(source.Ordinal,ct))
+                    {
+                        if(occupied.Contains(parent.Id) || parent.SystemId!=system ||
+                            !MatchesRetainedFamilyMember(source,parent,null,covered.Length))continue;
+                        var children=nativeChildren[parent.Id].ToArray();
+                        if(children.Length!=covered.Length)continue;
+                        var used=new HashSet<long>();var pairs=new List<ScopedFamilyMatch>();
+                        foreach(var ordinal in covered)
+                        {
+                            var member=sourceByOrdinal[ordinal];
+                            // An explicit choice of parent is NOT a choice among
+                            // indistinguishable children. Require one exact
+                            // candidate within its native membership, never row order.
+                            var matching=children.Where(child=>!occupied.Contains(child.Id) &&
+                                MatchesRetainedFamilyMember(member,child,parent,0)).Take(2).ToArray();
+                            if(matching.Length!=1 || !used.Add(matching[0].Id))break;
+                            pairs.Add(new(member,matching[0]));
+                        }
+                        if(pairs.Count!=children.Length)continue;
+                        familyCandidates.Add(parent);families.Add(parent.Id,pairs.AsReadOnly());
+                    }
+                }
+                rows.Add(new(source,familyCandidates.AsReadOnly(),covered,families));
                 continue;
             }
             if(diff.Existing is not null)return null;
@@ -355,10 +398,27 @@ public sealed class ExcelExistingUpdatePlan
         return offer.CanComplete([]) || independent ? offer : null;
     }
 
-    internal ExcelExistingUpdatePlan ResolveScopedQuantityMapping(SqlSectionIdentity owner,IReadOnlyList<ScopedMappingChoice> choices,CancellationToken ct=default)
+    // Shared proof for a retained, never-written family member. The unfiltered
+    // projection exposes this count only for imported, otherwise unlinked rows.
+    internal static bool MatchesRetainedFamilyMember(ExcelExistingSourceRow source,ExcelExistingDbRow row,
+        ExcelExistingDbRow? parent,int children) =>
+        row is {Id:>0,IsImported:true,SourceRow:>0,HasSignedAct:false,AreaMember:false,Formulas:"" or "{}"} &&
+        source.StableId is null && row.SectionPath==source.SectionPath && row.Unit==source.Unit &&
+        row.ParentId==parent?.Id && row.ParentName==(parent?.Name??"") &&
+        row.HasChildren==(children!=0) && row.OrdinaryFamilyChildCount==children &&
+        row.HasDependencies==(parent is not null || children!=0) &&
+        (parent is null ? source.ParentOrdinal is null && source.ParentName=="" :
+            source.ParentOrdinal is not null && row.SystemId==parent.SystemId &&
+            ExcelSourceIdentity.MatchName(row.ExtraJson,row.Name)==source.Name) &&
+        ExcelSourceIdentity.Valid(row.ExtraJson) && ExcelSourceIdentity.FirstName(row.ExtraJson) is not null &&
+        ReadImportedQuantity(row.ExtraJson,exactKeys:true) is not null &&
+        row.Quantity is >=0 and <=NumberText.MaxNumber;
+
+    internal ExcelExistingUpdatePlan ResolveScopedQuantityMapping(SqlSectionIdentity owner,IReadOnlyList<ScopedMappingChoice> choices,CancellationToken ct=default,
+        bool allowFamilyAppend=true)
     {
         var approved=choices.Take(ScopedExcelQuantityBatchEvidence.MaxSelected+1).ToArray();
-        var offer=ScopedQuantityMapping(owner,ct);
+        var offer=ScopedQuantityMapping(owner,ct,allowFamilyAppend);
         if(offer is null || offer.Rows.Count!=approved.Length || !offer.CanComplete(approved))
             throw new SqlWriteDependencyException("Не подтверждён весь набор пар Excel → SQL. Сравните заново.");
         var mappings=approved.Where(c=>!c.Skipped).ToDictionary(c=>c.Ordinal,c=>c.ExistingId);
@@ -367,11 +427,15 @@ public sealed class ExcelExistingUpdatePlan
         // The user can confirm an exact native target without authorizing any
         // change to its quantity/provenance (including both manually changed and
         // already equal quantities). The same rule is presented in the dialog.
-        var retained=offer.Rows.Where(r=>mappings.ContainsKey(r.Source.Ordinal))
+        var families=offer.Rows.Where(r=>r.CoveredFamily is not null && mappings.ContainsKey(r.Source.Ordinal))
+            .SelectMany(r=>r.FamilyFor(mappings[r.Source.Ordinal])!.Prepend(
+                new ScopedFamilyMatch(r.Source,r.Candidates.Single(c=>c.Id==mappings[r.Source.Ordinal]))))
+            .ToDictionary(pair=>pair.Source.Ordinal,pair=>pair.Existing);
+        var retained=offer.Rows.Where(r=>r.CoveredFamily is null && mappings.ContainsKey(r.Source.Ordinal))
             .Select(r=>(r.Source,Row:r.Candidates.Single(c=>c.Id==mappings[r.Source.Ordinal])))
             .Where(pair=>RetainsReviewedQuantity(pair.Source,pair.Row))
             .ToDictionary(pair=>pair.Source.Ordinal,pair=>pair.Row);
-        var aliases=offer.Rows.Where(r=>mappings.ContainsKey(r.Source.Ordinal))
+        var aliases=offer.Rows.Where(r=>r.CoveredFamily is null && mappings.ContainsKey(r.Source.Ordinal))
             .Select(r=>(r.Source,Row:r.Candidates.Single(c=>c.Id==mappings[r.Source.Ordinal])))
             .Where(pair=>IsReviewedRename(pair.Source,pair.Row))
             .ToDictionary(pair=>pair.Source.Ordinal,pair=>pair.Row);
@@ -382,6 +446,7 @@ public sealed class ExcelExistingUpdatePlan
             (skipped.Contains(r.Source.Ordinal) ?
                 r.CoveredFamily is not null ||
                 d is {Existing:null,Kind:ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added or ExcelExistingChangeKind.Conflict} :
+            families.TryGetValue(r.Source.Ordinal,out var family) ? d.Existing==family :
             aliases.TryGetValue(r.Source.Ordinal,out var alias) ?
                 d.Existing==alias && d.Kind==ExcelExistingChangeKind.Changed && d.SafeToApply && !d.CanConfirmLegacySource :
             retained.TryGetValue(r.Source.Ordinal,out var keep) ?
@@ -390,13 +455,16 @@ public sealed class ExcelExistingUpdatePlan
                 d is {Existing:not null,Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,SafeForBulk:true,CanConfirmLegacySource:false} &&
                 mappings[r.Source.Ordinal]==d.Existing.Id)))
             throw new SqlWriteDependencyException("Выбранные пары не подтверждают безопасное изменение исходных объёмов.");
-        if(skipped.Count!=0 || retained.Count!=0 || aliases.Count!=0)
+        if(skipped.Count!=0 || retained.Count!=0 || aliases.Count!=0 || families.Count!=0)
         {
             // Neither exclusion nor a reviewed retained match is a quantity write.
             // PlanId already binds each chosen ID; add explicit unassigned ordinals.
             mapped.Differences=Array.AsReadOnly(mapped.Differences.Select(d=>d.Source is {} source && skipped.Contains(source.Ordinal) ?
                 new ExcelExistingDifference{Kind=ExcelExistingChangeKind.Ambiguous,Source=source,Existing=null,ExplicitlySkipped=true,
                     Explanation="По вашему выбору пропущена строка Excel. Все возможные позиции КП останутся без изменений."} :
+                d.Source is {} member && families.TryGetValue(member.Ordinal,out var familyRow) ?
+                new ExcelExistingDifference{Kind=ExcelExistingChangeKind.Conflict,Source=member,Existing=familyRow,
+                    ReviewedRetained=true,Explanation="Подтверждена вся семья с физическими SQL ID. Объём, имя, происхождение, цены и прочие поля КП не изменятся."} :
                 d.Source is {} kept && retained.ContainsKey(kept.Ordinal) ?
                 new ExcelExistingDifference{Kind=d.Kind==ExcelExistingChangeKind.Changed ? ExcelExistingChangeKind.Conflict : d.Kind,
                     Source=kept,Existing=d.Existing,ReviewedRetained=true,
@@ -408,6 +476,25 @@ public sealed class ExcelExistingUpdatePlan
                         "Подтверждена смена маркировки Excel. Имя КП и ручные расценки сохраняются; исходная метка и объём изменятся только по вашему выбору." :
                         "Подтверждена смена маркировки Excel. Изменится только исходное имя Excel, ручной объём и его прежняя исходная метка количества останутся без изменений."} :
                 d).ToArray());
+            if(families.Count!=0)
+            {
+                var ids=families.Values.Select(row=>row.Id).ToHashSet();
+                if(ids.Count!=families.Count || mapped.Differences.Any(d=>d.Source is {} source &&
+                    !families.ContainsKey(source.Ordinal) && d.Existing is {} old && ids.Contains(old.Id)))
+                    throw new SqlWriteDependencyException("Одна позиция КП не может входить в две семьи Excel.");
+                // The old comparison may have found a child under another equal
+                // parent label. Preserve those unmatched native rows in the plan.
+                var rows=mapped.Differences.Where(d=>d.Source is not null || !ids.Contains(d.Existing!.Id)).ToList();
+                var represented=rows.Where(d=>d.Existing is not null).Select(d=>d.Existing!.Id).ToHashSet();
+                rows.AddRange(_originalRows.Where(row=>!represented.Contains(row.Id)).Select(row=>new ExcelExistingDifference
+                {Kind=ExcelExistingChangeKind.DeletedInSource,Source=null,Existing=row,
+                    Explanation="Нет в Excel. Позиция будет сохранена; автоматическое удаление запрещено."}));
+                mapped.Differences=rows.AsReadOnly();
+                foreach(var pair in families)mappings[pair.Key]=pair.Value.Id;
+                mapped._manualMappings=mappings;
+                mapped.PlanId=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mapped.PlanId+"|family:"+
+                    string.Join(",",families.OrderBy(pair=>pair.Key).Select(pair=>$"{pair.Key}->{pair.Value.Id}")))));
+            }
             if(skipped.Count!=0)
                 mapped.PlanId=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mapped.PlanId+"|skip:"+string.Join(",",skipped.Order()))));
         }

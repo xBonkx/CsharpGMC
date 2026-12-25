@@ -76,6 +76,12 @@ public sealed class SystemsSmrPriceDiscountPreviewTests
         Assert.Null(AcceptedMoneyImage.Create(doc,preview.Money,[command.Intent.Changes],default));
         var delta=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromSmrDiscount(doc,command,preview,default));
         Assert.Same(preview.Money,delta.Document);
+        var writer=SqlWriteExecutor.Prepare(command.Intent,command);
+        var cursor=new SqlWriteFeedCursor(native.Identity.ProtocolEpoch,80,7,48);
+        HashSet<string> kinds=[writer.Intent.Kind];
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor,kinds,false,false);
+        Assert.True(delta.OwnsColdCheckpoint(writer,doc,native.FixtureNonce,Session,cursor,kinds,checkpoint));
+        Assert.False(delta.OwnsColdCheckpoint(writer,doc,native.FixtureNonce,Session,cursor,kinds,checkpoint with {HistoryLost=true}));
         var pos=Assert.Single(doc.PositionsInOrder);
         var unit=mode=="systems" ? 111m : 93m;
         var smr=mode=="systems" ? 20m : 9m;

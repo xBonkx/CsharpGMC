@@ -11,7 +11,7 @@ public sealed class ActsEditorScopedHistorySourceTests
         Assert.Contains("return box.Text!=FormatChargeInput(old);", gate);
         Assert.Contains("box.Text=FormatChargeInput(old); return;", gate);
         Assert.Contains("box.Text=FormatChargeInput(ChargeValue(_details,kind));", gate);
-        Assert.Contains("ShowActRecoveryText(ChargeLabel(kind)+\": \"+raw", gate);
+        Assert.Contains("var recovery=ChargeLabel(kind)+\": \"+raw", gate);
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         const string relative = "src/GmcSmeta.App/ActsEditorView.xaml.cs";
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
@@ -151,10 +151,10 @@ public sealed class ActsEditorScopedHistorySourceTests
     private static void ConfirmedHistoryChecksOriginalOwner(string source)
     {
         var core = source[source.IndexOf("private async Task RunScopedActWriteCoreAsync(", StringComparison.Ordinal)..];
-        var reconcile = core.IndexOf("result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
+        var reconcile = core.IndexOf("result=await _reconcileScopedAct(pending);", StringComparison.Ordinal);
         var pendingGate = core.IndexOf("if(!ReferenceEquals(_scopedPending,pending)) return;", reconcile, StringComparison.Ordinal);
         var retire = core.IndexOf("_scopedPending=null;", reconcile, StringComparison.Ordinal);
-        var ownerGate = core.IndexOf("if(!ScopedPendingDocumentCurrent(pending)) return;", retire, StringComparison.Ordinal);
+        var ownerGate = core.IndexOf("if(!ScopedPendingDocumentCurrent(pending))", retire, StringComparison.Ordinal);
         var firstHistoryMutation = core.IndexOf("_scopedUndo.Clear(); _scopedRedo.Clear();", retire, StringComparison.Ordinal);
         Assert.True(pendingGate > reconcile && retire > pendingGate);
         Assert.True(ownerGate > retire && ownerGate < firstHistoryMutation);

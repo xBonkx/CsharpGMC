@@ -55,8 +55,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     {
         internal IReadOnlyList<SqlStageTargetCommand.TagWitness> MaterialTags { get; init; } =
             Array.Empty<SqlStageTargetCommand.TagWitness>();
+        // Signed contractual groups keep independent stage articles. The
+        // canonical parent still depends on every member's contribution.
+        internal SqlStageTargetCommand.NativeMoney? IndependentMoney { get; init; }
         internal IEnumerable<SqlStageTargetCommand.TagWitness> TagsFor(IEnumerable<Input> edits)
         {
+            if(Group.Members.Any(m=>!m.Rest && m.HasTarget))return MaterialTags;
             var affected = edits.Select(x => x.StageId).ToHashSet();
             return MaterialTags.Where(t => t.ContractId == Group.FullId || affected.Contains(t.ContractId) ||
                 Group.Members.Any(m => m.Rest && m.Id == t.ContractId));
@@ -778,12 +782,30 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // identities with the actual retained graph, including late batches.
         if (sections.Count > SqlWriteBinaryCodec.MaxItems - totalNodes)
             throw new SqlWriteDependencyException("Состав распределения превышает допустимый пакет.");
-        var tags = group.Members.Any(m => !m.Rest && m.HasTarget)
-            ? Array.Empty<SqlStageTargetCommand.TagWitness>()
-            : SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, group.Members
-                .Where(m => !m.HasTarget && (m.Rest || !m.Locked && targets.Contains(m.Id)))
-                .Select(m => m.Id).Append(fullId), token);
-        return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole, sections) { MaterialTags = tags };
+        var independent=group.Members.Any(m=>!m.Rest && m.HasTarget)
+            ? SqlStageTargetCommand.ReadNative(conn,tx,fullId,targets[0],token,captureMaterialTags:true):null;
+        if(independent is not null)
+        {
+            // Same native group under the same caller transaction. Reuse its
+            // established percent-tag reader, not guessed form names.
+            if(!independent.Stages.Select(s=>(s.Id,s.Rest,s.Locked,s.Target.Value is not null))
+                .SequenceEqual(group.Members.Select(m=>(m.Id,m.Rest,m.Locked,m.HasTarget))))
+                throw new SqlWriteDependencyException("Изменился расчётный состав этапов.");
+            if(allocationMoney is not null)
+            {
+                var parent=allocationMoney.Single(s=>s.Id==fullId);
+                if(!independent.Mode.Equals(parent.Mode) || !independent.Smr.Equals(parent.Smr) ||
+                    !independent.Transport.Equals(parent.Transport) || !independent.ParentPnr.Equals(parent.Pnr) ||
+                    !independent.ParentPercent.Equals(parent.Percent) ||
+                    !independent.Stages.SequenceEqual(allocationMoney.Where(s=>s.Id!=fullId)))
+                    throw new SqlWriteDependencyException("Изменились исходные суммы группы этапов.");
+            }
+        }
+        var tags=independent?.MaterialTags ?? SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, group.Members
+            .Where(m => !m.HasTarget && (m.Rest || !m.Locked && targets.Contains(m.Id)))
+            .Select(m => m.Id).Append(fullId), token);
+        return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole, sections)
+            { MaterialTags = tags, IndependentMoney=independent };
     }
 
     private static long[] ReadSourceIds(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
@@ -1020,6 +1042,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             if (Evidence(current, current.Rows[i], perSource[ids[i]], currentPaths) !=
                 Evidence(original, original.Rows[i], perSource[ids[i]], originalPaths))
                 throw new SqlWriteDependencyException("Распределение выбранной позиции или комплектующие изменились.");
+        // Signed groups use the canonical sum of stage contributions. Keep
+        // the existing allocation policy (no parent-money DML here), but do
+        // not confirm a stale stored parent when a calculated stage changes it.
+        var beforeParts=current.IndependentMoney is {} independent
+            ? SqlStageTargetCommand.ReadCanonicalParentMoneyParts(conn,tx,g.FullId,independent,default):null;
         // Transaction-local proof for a whole-stage removal only. Unrelated
         // position edits made before this transaction are not compared to
         // the display baseline; they must merely survive our own DML.
@@ -1061,11 +1088,19 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var afterMoney = new List<SqlStageTargetCommand.StageMoney>();
         var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids,
             allocationMoney: afterMoney);
-        SqlServerStages.RequireAllocationMoney(g.FullId, inputs.Select(x => x.StageId).ToHashSet(),
-            beforeMoney, afterMoney, moneyPlans);
+        var touchedStages=inputs.Select(x=>x.StageId).ToHashSet();
+        SqlServerStages.RequireAllocationMoney(g.FullId,touchedStages,beforeMoney,afterMoney,moneyPlans);
         if (GroupEvidence(after) != GroupEvidence(current) || !after.Rows.Select(r => r.Id).SequenceEqual(ids) ||
             !after.TagsFor(inputs).SequenceEqual(current.TagsFor(inputs)))
             throw new InvalidDataException("Принадлежность этапа изменилась при записи.");
+        if(beforeParts is not null)
+        {
+            var finance=after.IndependentMoney??throw new InvalidDataException("Изменился денежный режим группы этапов.");
+            var afterParts=SqlStageTargetCommand.ReadCanonicalParentMoneyParts(conn,tx,g.FullId,finance,default);
+            foreach(var rest in finance.Stages.Where(s=>s.Rest))touchedStages.Add(rest.Id);
+            SqlStageTargetCommand.RequireProjectedParentParts(afterParts.Where(p=>!touchedStages.Contains(p.Id)),
+                beforeParts.Where(p=>!touchedStages.Contains(p.Id)));
+        }
         var applied = new List<SqlWriteAppliedChange>();
         var prunedKeys = pruneSections.Select(s => (s.StageId, s.SourceSystem)).ToHashSet();
         for (var i = 0; i < ids.Length; i++)
@@ -1234,6 +1269,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             original.WholeDocument ? null : original.Rows.Select(r => r.Id).ToArray(), token);
         if (ReadbackOwner(current) != ReadbackOwner(original))
             throw new SqlWriteDependencyException("Принадлежность этапов изменилась после записи.");
+        if(current.IndependentMoney is {} independent)
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn,tx,current.Group.FullId,independent,token);
         var rows = current.Rows.ToDictionary(r => r.Id);
         var before = original.Rows.ToDictionary(r => r.Id);
         var committed = confirmedReadback?.Rows.ToDictionary(r => r.Id);

@@ -104,7 +104,8 @@ public static partial class SqlServerExcelExistingUpdate
                     "Исправьте ошибки расчёта или ссылок, сохраните результаты формул Excel, затем сравните заново.");
             // The original PlanId binds the checked file, cursor, every unchanged candidate
             // and its physical owner. Recompute it in this snapshot before using the complete set of explicit pairs.
-            if(choices is not null)plan=plan.ResolveScopedQuantityMapping(actual,choices,ct);
+            var capabilities=SpecificationCapabilities(conn,tx,ct);
+            if(choices is not null)plan=plan.ResolveScopedQuantityMapping(actual,choices,ct,capabilities.CanAppend);
             var summary = string.Join("  |  ", plan.Differences.GroupBy(row => row switch
                 {
                     { ExplicitlySkipped:true } => "Пропущено по вашему выбору",
@@ -114,7 +115,6 @@ public static partial class SqlServerExcelExistingUpdate
                     _ when ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(row) => "Новые строки Excel, не добавятся в КП",
                     _ => row.Kind.ToString()
                 }).Select(g => $"{g.Key}: {g.Count()}"));
-            var capabilities=SpecificationCapabilities(conn,tx,ct);
             var selection=plan.Differences.Any(row=>row is {Source:not null,Existing:null}) && capabilities.CanAppend
                 ? SqlExcelAppendCommand.SelectNewSections(block,plan,origin.Projection.NativeSections,actual,includeQuantity:true) : null;
             bool combined=selection?.ChangedOrdinals is {Length:>0};
@@ -185,7 +185,7 @@ public static partial class SqlServerExcelExistingUpdate
                 ScopedExcelQuantityBatchEvidence.ForScopedPreview(row)).ToArray();
             var mapping=choices is null && section is null && apply is null &&
                 sameSnapshot.WithinQuantityLimit
-                ? plan.ScopedQuantityMapping(actual,ct) : null;
+                ? plan.ScopedQuantityMapping(actual,ct,capabilities.CanAppend) : null;
             if(mapping is not null && !capabilities.CanApplyRows)mapping=null;
             if(mapping is not null)reason=$"Выберите строку и нажмите «Сопоставить 1:1…». Неоднозначных строк: {mapping.Rows.Count}. Сопоставьте или явно пропустите каждую; иначе запись недоступна.";
             return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section,mapping);

@@ -21,7 +21,7 @@ public sealed class KsDraftNoticeSourceTests
     {
         var scoped = Source("ActsEditorView.ScopedWrites.cs");
         var modal = scoped.IndexOf("private bool _scopedQuantityConfirmationOpen", StringComparison.Ordinal);
-        var capture = scoped.IndexOf("LastRejectedQuantity.Tag=recovery;", StringComparison.Ordinal);
+        var capture = scoped.IndexOf("RememberActRecoveryText(recovery);", StringComparison.Ordinal);
         Assert.True(capture >= 0 && modal > capture);
         var rejection = scoped[capture..modal];
         Assert.Contains("SetStatus(\"Объём не сохранён: \"+ex.Message,true)", rejection);
@@ -43,10 +43,10 @@ public sealed class KsDraftNoticeSourceTests
         var factory = method.IndexOf("allowConfirmedOverrun: true", StringComparison.Ordinal);
         var enqueue = method.IndexOf("BeginScopedActWrite", StringComparison.Ordinal);
         Assert.True(yield >= 0 && ask > yield && factory > ask && enqueue > factory);
-        Assert.Contains("if(!Current()) return;", method[yield..ask]);
+        Assert.Contains("if(!Current()) { Preserve(); return; }", method[yield..ask]);
         Assert.Contains("MessageBoxResult.No", method[ask..factory]);
-        Assert.Contains("if(!Current()) return;", method[ask..factory]);
-        Assert.Contains("if(!Current()) return;", method[factory..enqueue]);
+        Assert.Contains("if(!Current()) { Preserve(); return; }", method[ask..factory]);
+        Assert.Contains("if(!Current()) { Preserve(); return; }", method[factory..enqueue]);
         Assert.Contains("ReferenceEquals(current,basis)", method[..yield]);
         Assert.Contains("ReferenceEquals(ScopedReadCursor,cursor)", method[..yield]);
         Assert.Contains("ReferenceEquals(ActGrid.ItemsSource,source)", method[..yield]);

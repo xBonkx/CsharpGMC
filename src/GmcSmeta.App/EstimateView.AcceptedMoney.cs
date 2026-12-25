@@ -106,6 +106,43 @@ public partial class EstimateView
         }
     }
 
+    // A genuinely empty sibling has no retained native data, cursor or active
+    // read. It can borrow the checked accepted image but never an editor original.
+    private bool ColdAcceptedBasis(string mode) => mode switch
+    {
+        "materials" => !_materialsBusy && !_materialsLoading && _materialsData is null && _materialsBuilt.Count==0 &&
+            _materialsFeedBasis is null && _materialsFeedObserved is null && _scopedMaterialsCursor is null &&
+            _scopedMaterialsCells is null && _scopedMaterialsInvoiceFact is null && _materialsSalePreviews.Count==0,
+        "summary" => !_summaryBusy && !_summaryLoading && _costSummaryData is null && _summaryPublishedAmounts is null &&
+            _summaryFeedBasis is null && _summaryFeedObserved is null && _scopedSummaryCursor is null && _scopedSummaryOwner is null &&
+            _scopedSummaryNumbers is null && _scopedSummaryArticles is null && _summaryMoneyDrafts.Count==0 && !_summarySupplierReadPending,
+        "totals" => !_totalsLoading && !_totalsBindingIncomplete && _costTotalsData is null && _totalsFeedOwner is null &&
+            _totalsFeedObserved is null && _totalsPublishedCursor is null && _totalsPublishedRead is null &&
+            _scopedTotalsGridOriginal is null && _totalsPendingDisplay is null,
+        _ => false,
+    };
+
+    private bool ColdAcceptedAvailable(string mode, AcceptedCellTab? tab = null)
+    {
+        if (!ColdAcceptedBasis(mode)) return false;
+        var grid=mode switch { "materials"=>MaterialsGrid, "summary"=>SummaryGrid, "totals"=>TotalsGrid, _=>null };
+        return grid?.ItemsSource is null || tab?.ColdDisplay is { } loan && loan.Mode==mode &&
+            ReferenceEquals(loan.Grid,grid) && loan.OwnsMountedSource;
+    }
+
+    private Func<bool> CaptureAcceptedWarmTotals(EstimateDocument doc, SqlWriteFeedCursor owner, string nonce, Func<bool> summaryCurrent)
+    {
+        var totals=_totalsPublishedRead; var totalRows=TotalsGrid?.ItemsSource;
+        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
+        return () => totals is { HistoryLost: false } && totalRows is not null && !_totalsLoading && !_totalsBindingIncomplete &&
+            _totalsPendingDisplay is null && !HasGridEdit(TotalsGrid) && _totalsRevision==_serverRevision &&
+            ReferenceEquals(totals,_totalsPublishedRead) && ReferenceEquals(totalRows,TotalsGrid?.ItemsSource) &&
+            ReferenceEquals(totals.Totals,_costTotalsData) && totals.Document==doc.Totals && ReferenceEquals(owner,_totalsFeedOwner) &&
+            Same(totals.Cursor) && ReferenceEquals(totals.Cursor,_totalsPublishedCursor) && Same(_totalsFeedObserved) &&
+            (summaryCurrent() || totals.Opening is { } opening && opening.Nonce==nonce &&
+                opening.Data.Origin?.ContractId==doc.ContractId && ReferenceEquals(opening.Data.DocumentTotals,totals.Document));
+    }
+
     // Only a canonical graph projection already painted by this exact standalone writer.
     // Validate the warm cost snapshots off-dispatcher after admission; no SQL or second contract calculation.
     private void CaptureAdmittedDiscount(SqlWritePreparedCommand writer,Task<ContractCellSaveQueue.Receipt> completion,
@@ -130,7 +167,8 @@ public partial class EstimateView
         var sumBaseline=_summaryAggregateBaseline;
         var session=_scopedSession;
         var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
-            page => page=="estimate" ? EstimateTablePanel.IsVisible : page=="materials" ? MaterialsPanel.IsVisible : SummaryPanel.IsVisible);
+            page => page switch { "estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,
+                "summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible }, ()=>_totalsFeedVisit);
         bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
         bool MaterialBasis() => mat is not null && matGrid is not null && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading &&
             _materialsKpContract==doc.ContractId && _materialsRevision==_serverRevision &&
@@ -150,21 +188,15 @@ public partial class EstimateView
             nonce==_scopedReadNonce && NativeOwner(graph) &&
             ReferenceEquals(projection.Money,_paintedDiscountMoney) && Same(_scopedFeedCursor ?? owner);
         bool Owns() => visits.Current && Owner();
-        // Only a genuinely empty sibling can get a read-only opening. Never replace
-        // a retained grid/basis, a hidden prewarm or another edit to show a prediction.
-        bool ColdMat() => _materialsMode=="kp" && !_materialsBusy && !_materialsLoading && !_materialsSearchDirty &&
-            _materialsData is null && _materialsBuilt.Count==0 && _materialsFeedBasis is null && _materialsFeedObserved is null &&
-            _scopedMaterialsCursor is null && _scopedMaterialsCells is null && _scopedMaterialsInvoiceFact is null && _materialsSalePreviews.Count==0;
-        bool ColdSum() => _summaryMode=="kp" && !_summaryBusy && !_summaryLoading && !_summarySearchDirty &&
-            _costSummaryData is null && _summaryPublishedAmounts is null && _summaryFeedBasis is null && _summaryFeedObserved is null &&
-            _scopedSummaryCursor is null && _scopedSummaryOwner is null && _scopedSummaryNumbers is null &&
-            _scopedSummaryArticles is null && _summaryMoneyDrafts.Count==0 && !_summarySupplierReadPending;
-        var warmMat=Mat(); var warmSum=Sum();
+        var Totals=CaptureAcceptedWarmTotals(doc,owner,nonce,Sum);
+        var warmMat=Mat(); var warmSum=Sum(); var warmTotal=Totals();
         var admittedKinds=_scopedFeedKinds;
-        var cold=checkedInverseBasis is null && doc.SmrMode=="sum" && admittedKinds?.Contains(writer.Intent.Kind)==true;
-        var coldMat=cold && ColdMat() && MaterialsGrid?.ItemsSource is null;
-        var coldSum=cold && ColdSum() && SummaryGrid?.ItemsSource is null;
-        if (!warmMat && !warmSum && !coldMat && !coldSum || StartStandaloneMoney(doc,owner,nonce,anchor,writer,completion,recovery,settled,Owns) is not {} tab) return;
+        var cold=checkedInverseBasis is null && admittedKinds?.Contains(writer.Intent.Kind)==true;
+        var coldMat=cold && ColdAcceptedAvailable("materials");
+        var coldSum=cold && ColdAcceptedAvailable("summary");
+        var coldTotal=cold && ColdAcceptedAvailable("totals");
+        if (!warmMat && !warmSum && !warmTotal && !coldMat && !coldSum && !coldTotal ||
+            StartStandaloneMoney(doc,owner,nonce,anchor,writer,completion,recovery,settled,Owns) is not {} tab) return;
         tab.BeginOwnMove=(from,to) => visits.Begin(from,to,()=>Owner() && ReferenceEquals(tab,_acceptedCellTab) &&
             tab.Burst.Connection==_sqlConnectionString && !_serverConflict && _scopedUnresolved is null);
         _=Prepare();
@@ -176,8 +208,7 @@ public partial class EstimateView
             {
                 var ready=await Task.Run(() =>
                 {
-                    var delta=doc.SmrMode!="percent" ? AcceptedMoneyImage.FromSmrDiscount(doc,graph,projection,token)
-                        : AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token);
+                    var delta=AcceptedMoneyImage.FromSmrDiscount(doc,graph,projection,token);
                     var material=warmMat ? delta?.Materials(mat!,token) : null;
                     var summary=warmSum ? delta?.ProjectSummary(sum!.Data,sum,token) : null;
                     return (delta, material, summary);
@@ -185,9 +216,9 @@ public partial class EstimateView
                 if (ready.delta is null || !ReferenceEquals(tab,NavigableCellTab) || !Owns()) return;
                 tab.DiscountMaterials=ready.material;
                 tab.WarmDiscountTarget=mode => mode=="materials" && ready.material is not null && Mat() ||
-                    mode=="summary" && ready.summary is not null && Sum() ||
-                    mode=="materials" && coldMat && ReferenceEquals(admittedKinds,_scopedFeedKinds) && ColdMat() && (MaterialsGrid?.ItemsSource is null || mode==_visibleEstimateMode && tab.Display is not null) ||
-                    mode=="summary" && coldSum && ReferenceEquals(admittedKinds,_scopedFeedKinds) && ColdSum() && (SummaryGrid?.ItemsSource is null || mode==_visibleEstimateMode && tab.Display is not null);
+                    mode=="summary" && ready.summary is not null && Sum() || mode=="totals" && warmTotal && Totals() ||
+                    ReferenceEquals(admittedKinds,_scopedFeedKinds) && ColdAcceptedAvailable(mode,tab) &&
+                    (mode=="materials" && coldMat || mode=="summary" && coldSum || mode=="totals" && coldTotal);
                 tab.Delta=Task.FromResult<AcceptedMoneyImage?>(ready.delta);
                 if (checkedInverseBasis is null && doc.SmrMode=="sum" && ready.material is not null && Mat() &&
                     tab.Burst.Accepted is [var first] && _scopedQueue is {Blocked:false} queue)
@@ -196,7 +227,8 @@ public partial class EstimateView
                         ReferenceEquals(owner,_scopedCursor) && NativeOwner(graph) && nonce==_scopedReadNonce &&
                         tab.Burst.Connection==_sqlConnectionString && _publishedEstimateRevision==_serverRevision &&
                         Same(_scopedFeedCursor ?? owner) && MaterialBasis());
-                KeepAcceptedMoney(tab,projection.Money,Owns,ready.summary);
+                if (ready.summary is not null && Sum()) tab.AcceptedSummarySource=sum!.Data;
+                KeepAcceptedMoney(tab,projection.Money,Owns,tab.AcceptedSummarySource is not null ? ready.summary : null);
             }
             catch(OperationCanceledException) when(token.IsCancellationRequested) { }
             catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
@@ -241,7 +273,7 @@ public partial class EstimateView
         if (image is null || tab.Image is not null) return;
         // Either direction may have left the source before its local worker
         // completed. Never replace that observed visit lease with a weaker guard.
-        var carried=tab.WarmPairReturn?.Owner ?? tab.MaterialsOriginReturn;
+        var carried=tab.WarmPairReturn?.Owner ?? tab.MaterialsOriginReturn ?? tab.SummaryOriginReturn;
         if(carried?.Invoke()==false) return;
         tab.Image = image;
         if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted.Count==article.Count+(article.PriorRoot is null ? 1 : 2))
@@ -450,11 +482,12 @@ public partial class EstimateView
         tab.ImageCurrent=Owner;
     }
 
-    private Func<bool>? ArmAcceptedCostVisits(AcceptedCellTab tab,string costMode,Func<bool> stable,WarmThirdCost? third=null)
+    private Func<bool>? ArmAcceptedCostVisits(AcceptedCellTab tab,string costMode,Func<bool> stable,WarmThirdCost? third=null,bool allCostPages=false)
     {
         if (tab.BeginOwnMove is not null || !stable()) return null;
         var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
-            page=>page=="estimate"?EstimateTablePanel.IsVisible:page=="materials"?MaterialsPanel.IsVisible:SummaryPanel.IsVisible);
+            page=>page switch { "estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,
+                "summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible },allCostPages?()=>_totalsFeedVisit:null);
         var retired=false; var thirdActive=false;
         bool OwnedVisit()=>stable() && (!thirdActive || third?.Owner()==true);
         bool Owner()=>!retired && visits.Current && OwnedVisit();
@@ -464,7 +497,7 @@ public partial class EstimateView
             // borrow this display. The extra witness only covers a warm tab.
             bool PairPage(string page)=>page=="estimate" || page==costMode;
             var thirdMove=third is not null && (PairPage(from) && to==third.Mode || from==third.Mode && PairPage(to));
-            if(!retired && (PairPage(from) && PairPage(to) || thirdMove))
+            if(!retired && (allCostPages || PairPage(from) && PairPage(to) || thirdMove))
             {
                 thirdActive=thirdMove;
                 if(visits.Begin(from,to,OwnedVisit) is {} finish)
@@ -799,6 +832,8 @@ public partial class EstimateView
         internal bool Empty => Current && grid.ItemsSource is null;
         internal bool Painted => Current && _source is not null && ReferenceEquals(grid.ItemsSource, _source);
         internal bool CanRestoreTiles => SameBasis() && grid.ItemsSource is null;
+        internal bool CanReproject => SameBasis() && (!_bound || ReferenceEquals(grid.ItemsSource, _source));
+        internal bool SameReadBasis => SameBasis();
         internal bool OwnsMountedSource => _source is not null && ReferenceEquals(grid.ItemsSource, _source);
         internal void Mount(object source) => _source = source;
     }
@@ -844,6 +879,27 @@ public partial class EstimateView
         tab.RetireSharedPrice();
         return true;
     }
+
+    // A changed view may retire its exact borrowed presentation without
+    // retiring the accepted FIFO or its independently checked baseline.
+    // Reproject only after the actual WPF filter/group command has completed.
+    private bool ReprojectAcceptedColdTarget(string mode, bool changedOnly = true)
+    {
+        if (_acceptedCellTab is not { ColdDisplay: {} target } tab || target.Mode != mode) return false;
+        var retry = target.CanReproject;
+        if (!RetireChangedAcceptedColdTarget(mode, changedOnly)) return false;
+        if (retry)
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.DataBind, new Action(() =>
+            {
+                if (ReferenceEquals(tab,NavigableCellTab) && _visibleEstimateMode==mode && target.SameReadBasis &&
+                    ColdAcceptedAvailable(mode) && tab.ColdDisplay is null && tab.Display is null)
+                    ShowAcceptedMoney(tab);
+            }));
+        return true;
+    }
+
+    private bool CanChangeAcceptedColdView(string mode) => NavigableCellTab is { ColdDisplay: {} target } &&
+        target.Mode==mode && target.CanReproject && _visibleEstimateMode==mode && !HasGridEdit(target.Grid);
 
     private AcceptedColdTarget? CaptureAcceptedColdTarget(string mode, out MaterialsProjectionOptions? materials,
         out MaterialsFilterOptions? materialFilter, out SummaryProjectionOptions? summary)
@@ -900,6 +956,7 @@ public partial class EstimateView
         if(mode==tab.Mode)
         {
             if(mode=="materials") RestoreOwnMaterialsAggregate(tab);
+            else if(mode=="summary" && tab.SummaryOriginReturn?.Invoke()==true) tab.RestoreSummaryAggregate?.Invoke();
             return;
         }
         if (tab.Display is not null || tab.SharedPrice is not null ||
@@ -968,6 +1025,12 @@ public partial class EstimateView
             // LIFO: take the exact read-only loan view before its rollback removes rows.
             undo.Push(() => KeepAcceptedColdView(target, burst));
         }
+        void RestoreColdView()
+        {
+            if (cold is { Painted: true } target && ColdCurrent() && TakeAcceptedColdView(target.Mode,target.Grid) is { } saved)
+                saved.Restore(target.Grid,CostViewportKey,ColdCurrent);
+        }
+        void ColdInput() { if (cold is { } target) SupersedeAcceptedColdView(target.Mode,target.Grid); }
         bool RestoreColdTiles() => cold?.CanRestoreTiles == true &&
             (_acceptedCellTab is null || ReferenceEquals(_acceptedCellTab, tab)) &&
             (tab.ColdDisplay is null || ReferenceEquals(tab.ColdDisplay, cold));
@@ -984,7 +1047,7 @@ public partial class EstimateView
                 tab.Delta = Task.Run(() => AcceptedMoneyImage.Create(burst.Document, image, operations, CancellationToken.None));
             }
             if (await tab.Delta is not { } delta || !Current() || cold is not null && !ColdCurrent()) return;
-            var standalone=tab.Mode=="estimate" && tab.StandaloneCurrent is not null;
+            var standalone=tab.StandaloneCurrent is not null && (tab.Mode=="estimate" || delta.HasMaterialFacts);
             var kinds=_scopedFeedKinds; var session=_scopedSession;
             var coldWriter=standalone && burst.Accepted is [var first] ? first.Command : null;
             bool Checked(SqlFeedSnapshot.OwnedProjectionCheckpoint ck) => !ck.HistoryLost && Same(ck.Cursor) &&
@@ -1012,12 +1075,13 @@ public partial class EstimateView
                     if (delta.Materials(data, token) is not { } next) return null;
                     var result = PrepareMaterialsProjection(next, options, token, filter);
                     var visible = result.InitialVisibility!.FilterCurrent(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId);
-                    return new { visible, result.Counts, original = MaterialsTileTotals.CountSnapshot(data.Positions, token).Total };
+                    return new { visible, result.Counts, Data=next, original = MaterialsTileTotals.CountSnapshot(data.Positions, token).Total };
                 }, token);
                 if (prepared is null || !ColdCurrent() || !cold.Empty) return;
                 undo.Push(() => { if (RestoreColdTiles()) MaterialsFillTiles(prepared.original, data, RestoreColdTiles); });
-                if (!MaterialsFillTiles(prepared.Counts, data, ColdCurrent)) return;
-                painted = await BindOpeningRows(coldGrid, prepared.visible, ColdCurrent, undo, mounted: MountCold) && cold.Painted;
+                if (!MaterialsFillTiles(prepared.Counts, prepared.Data, ColdCurrent)) return;
+                painted = await BindOpeningRows(coldGrid, prepared.visible, ColdCurrent, undo, mounted: MountCold, interacted: ColdInput) && cold.Painted;
+                if (painted) RestoreColdView();
                 return;
             }
             // The cost-tab quantity handoff remains quantity-only. Warm Totals
@@ -1298,19 +1362,21 @@ public partial class EstimateView
                 var prior = ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
                 var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
-                if (delta.HasMaterialFacts && !ReferenceEquals(tab.MaterialFactSummarySource,source))
+                if (delta.HasMaterialFacts && !ReferenceEquals(tab.AcceptedSummarySource,source))
                 {
                     tab.SummaryAmounts=null; // only the very same native source may retain derived costs
-                    tab.MaterialFactSummarySource=source;
+                    tab.AcceptedSummarySource=source;
                 }
                 var coldTotals = mode == "totals" && cold is { Empty: true };
                 var coldSummary = mode == "summary" && cold is { Empty: true };
-                var checkedCold=standalone && coldSummary;
+                var checkedCold=standalone && (coldSummary || coldTotals);
                 var retained=checkedCold && TotalsCurrent() ? _totalsPublishedRead : null;
-                if (checkedCold) source=tab.ColdSummary; // no implicit loan from a different transaction
+                var borrowedWarm = checkedCold && coldTotals && prior is not null && SummaryCurrent() && _scopedSummaryTotalsRules is not null ? prior.Data : null;
+                if (checkedCold) source=tab.ColdSummary ?? borrowedWarm; // every loan still rechecks the full checkpoint
                 if (checkedCold || coldTotals && tab.ColdTotals is null || source is null && (coldSummary || mode == "totals" && TotalsCurrent()) && tab.SummaryAmounts is null)
                 {
-                    var rules = checkedCold ? tab.ColdRules : prior is not null ? _scopedSummaryTotalsRules : opening?.Rules ?? tab.ColdRules;
+                    var rules = checkedCold ? tab.ColdRules ?? (borrowedWarm is not null ? _scopedSummaryTotalsRules : null) :
+                        prior is not null ? _scopedSummaryTotalsRules : opening?.Rules ?? tab.ColdRules;
                     var read = await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
                     {
                         var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
@@ -1326,11 +1392,17 @@ public partial class EstimateView
                             baseline.DocumentTotals, tags, ct, tx, prior) : null;
                         return new { baseline, tags, articles };
                     }, token);
-                    if (!Current() || cold is not null && !ColdCurrent()) return;
+                    if (!Current() || cold is not null && !ColdCurrent() || borrowedWarm is not null &&
+                        (!SummaryCurrent() || !ReferenceEquals(borrowedWarm,_costSummaryData))) return;
                     if (read is null) { PendingCold(); return; }
                     tab.ColdSummary = source = read.baseline;
                     tab.ColdRules = read.tags;
                     tab.ColdTotals = read.articles;
+                }
+                if (standalone && !ReferenceEquals(tab.AcceptedSummarySource,source))
+                {
+                    tab.SummaryAmounts=null;
+                    tab.AcceptedSummarySource=source;
                 }
                 if (tab.SummaryAmounts is null)
                 {
@@ -1353,7 +1425,7 @@ public partial class EstimateView
                     var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
                     if (!ColdCurrent() || !cold.Empty) return;
                     if (source is null) return;
-                    var before = prior ?? await Task.Run(() => CostSummaryAmounts.PrepareSnapshot(source, token), token);
+                    var before = ReferenceEquals(prior?.Data,source) ? prior! : await Task.Run(() => CostSummaryAmounts.PrepareSnapshot(source, token), token);
                     if (!ColdCurrent() || !cold.Empty) return;
                     undo.Push(() =>
                     {
@@ -1363,7 +1435,8 @@ public partial class EstimateView
                             before.NoCost, source.Rows.Count, source.Rows.Count, publicationCurrent: RestoreColdTiles);
                     });
                     if (!PaintSummaryTileValues(projection.Result, projection.Missing, publicationCurrent: ColdCurrent)) return;
-                    painted = await BindOpeningRows(cold.Grid, projection.Result.Rows, ColdCurrent, undo, mounted: MountCold) && cold.Painted;
+                    painted = await BindOpeningRows(cold.Grid, projection.Result.Rows, ColdCurrent, undo, mounted: MountCold, interacted: ColdInput) && cold.Painted;
+                    if (painted) RestoreColdView();
                     return;
                 }
                 if (coldTotals && cold is { Empty: true } && tab.ColdTotals is { } originalTotals && TotalsView is { } coldView)
@@ -1376,9 +1449,10 @@ public partial class EstimateView
                     var (bc, bs) = originalTotals.ArticleSubtotals();
                     var tilesPainted = false;
                     undo.Push(() => { if (tilesPainted && RestoreColdTiles()) RenderTotalsTiles(originalTotals, coldView, bc, bs, RestoreColdTiles); });
-                    if (!await BindOpeningRows(cold.Grid, rows, ColdCurrent, undo, mounted: MountCold) || !cold.Painted || !ColdCurrent()) return;
+                    if (!await BindOpeningRows(cold.Grid, rows, ColdCurrent, undo, mounted: MountCold, interacted: ColdInput) || !cold.Painted || !ColdCurrent()) return;
                     tilesPainted = true;
                     painted = RenderTotalsTiles(projected, coldView, mc, ms, ColdCurrent) && cold.Painted;
+                    if (painted) RestoreColdView();
                     return;
                 }
                 if (mode == "totals" && TotalsCurrent() && _costTotalsData is { } original)

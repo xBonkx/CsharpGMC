@@ -9,6 +9,7 @@ internal static class MaterialsCollapsedOpeningChecks
     internal static void Run()
     {
         FilteredHierarchyOpening();
+        CollapsedStageFamilyOrder();
         CostMaterialsPosition Row(long id, long? parent = null, bool area = false) =>
             new(id, 1, parent, $"P{id}", "шт", 2m, 5m, 3m, null, "", "", "", false) { IsAreaSummary = area };
         var data = new CostMaterialsData([(1L, "A", false, null)], [
@@ -62,6 +63,39 @@ internal static class MaterialsCollapsedOpeningChecks
         { return; }
         throw new InvalidOperationException("Cancellation after the Materials prefix must stop deferred formatting.");
     }
+    private static void CollapsedStageFamilyOrder()
+    {
+        CostMaterialsPosition P(long id,long? parent=null) => new(id,7,parent,$"P{id}","шт",2m,
+            parent.HasValue?0m:5m,null,null,"","","",false);
+        var data=new CostMaterialsData([(7L,"Раздел этапа",false,null)],
+            [P(1),P(2),P(21,2),P(22,2),P(3),P(31,3)],0m,null,false);
+        List<EstimateView.MaterialsRow> Build(CostMaterialsData d)=>EstimateView.MaterialsBuildKp(d,
+            MaterialsProjection.SystemLabels(d.Systems),()=>MaterialsTileTotals.CountBySystem(d.Positions),default);
+        var rows=Build(data); var index=new MaterialsVisibleRows(rows);
+        var header=rows[0]; var full=rows.Skip(1).ToArray();
+        full.Single(r=>r.PositionId==2).IsExpanded=false;
+        var visible=index.FilterCurrent("",false,false,null).Skip(1).ToArray();
+        if(!visible.Select(r=>r.PositionId).SequenceEqual(new long[]{1,2,3,31}) ||
+            !EstimateView.MatchesStageMaterialsFamilies(data,full,header,7) ||
+            EstimateView.MatchesStageMaterialsFamilies(data,visible,header,7))
+            throw new InvalidOperationException("Only the full canonical stage family can authorize collapsed drag.");
+        var native=MaterialsSectionOrder.PlanFamilies(full.Select((row,i)=>new EstimateDragPlan.Position(row.PositionId,
+            row.SystemId,row.Source!.ParentId,i)).ToArray(),[2],null);
+        if(native is null || !native.SequenceEqual(new long[]{2,21,22,1,3,31}) ||
+            !native.Where(visible.Select(r=>r.PositionId).ToHashSet().Contains).SequenceEqual(new long[]{2,1,3,31}))
+            throw new InvalidOperationException("Collapsed family reorder must use complete native IDs, but preview visible rows only.");
+        var hidden=full.Single(r=>r.PositionId==21); var parent=hidden.Parent;
+        hidden.Parent=full.Single(r=>r.PositionId==3);
+        if(EstimateView.MatchesStageMaterialsFamilies(data,full,header,7))
+            throw new InvalidOperationException("A hidden component cannot acquire a different parent.");
+        hidden.Parent=parent;
+        var protectedData=data with {Positions=data.Positions.Select(p=>p.Id==21?p with {NativeProcurementId=99}:p).ToArray()};
+        var blocked=Build(protectedData); _=new MaterialsVisibleRows(blocked);
+        blocked.Single(r=>r.PositionId==2).IsExpanded=false;
+        if(EstimateView.MatchesStageMaterialsFamilies(protectedData,blocked.Skip(1).ToArray(),blocked[0],7))
+            throw new InvalidOperationException("Collapsing a family cannot bypass its procurement guard.");
+    }
+
     private static void FilteredHierarchyOpening()
     {
         CostMaterialsPosition P(long id, long system, string name, long? parent = null,

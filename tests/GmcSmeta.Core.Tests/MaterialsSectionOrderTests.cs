@@ -50,11 +50,17 @@ public sealed class MaterialsSectionOrderTests
         Assert.Null(MaterialsSectionOrder.PlanFamilies(section.Where(r=>r.Id!=2).ToArray(),[1],3));
         Assert.Null(MaterialsSectionOrder.PlanFamilies(section.Append(P(111,11,6)).ToArray(),[1],3));
         var route=AppResourceSource.ReadSource("EstimateView.Materials.Order.cs");
-        Assert.Contains("MatchesStageMaterialsFamilies(data,section,header,system)",route);
+        Assert.Contains("MatchesStageMaterialsFamilies(data,complete,header,system)",route);
         Assert.Contains("!identity.StageOf.HasValue",route);
         Assert.Contains("expected.Length!=native.Length",route);
         Assert.Contains("!ReferenceEquals(row.Parent,parent)",route);
-        Assert.Contains("hasChildren && !row.IsExpanded",route);
+        Assert.Contains("CaptureTransferExpansion(published,null)",route);
+        Assert.Contains("var complete=built.Where",route);
+        Assert.Contains("basis.FullSection.Select",route);
+        Assert.Contains("nativeRequested.Where(visible.Contains)",route);
+        Assert.Contains("Guid.NewGuid(), nativeRequested,stageMaterialFamilies:basis.Families",route);
+        Assert.Contains("basis.DisclosureCurrent()",route);
+        Assert.DoesNotContain("hasChildren && !row.IsExpanded",route);
         Assert.Contains("preview.Basis.Moving.OrderBy",route);
         Assert.Contains("Where(row=>!row.IsSub).Select(row => row.Num)",route);
         Assert.Contains("stageMaterialFamilies:basis.Families",route);
@@ -99,6 +105,10 @@ public sealed class MaterialsSectionOrderTests
         var drag = AppResourceSource.ReadSource("EstimateView.Materials.DragDrop.cs");
         Assert.Contains("if (_doc.IsStage && (source.SourceSystems.Count != 1 || !source.SourceSystems.Contains(system))) return false;", drag);
         Assert.Contains("sameSystem ? source.Order?.DragCurrent() != true : source.Scoped?.Current() != true", drag);
+        var legacy=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerDatabase.DragDrop.cs");
+        Assert.Contains("Внутри КП этапа перетаскивание пока запрещено",legacy);
+        var owner=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlSectionOrderCommand.cs");
+        Assert.Contains("src.system_id<>sy.stage_sys_src",owner);
     }
 
     [Fact]
@@ -115,7 +125,8 @@ public sealed class MaterialsSectionOrderTests
         Assert.Contains("ownerBeforeAdmission: () => Current()", route);
         Assert.Contains("cellOutcome: Complete", route);
         Assert.Contains("if (outcome != PendingCellOutcome.Rejected", route);
-        Assert.Contains("if (!preview.IsDisplayed || !basis.OwnerCurrent()) return;", route);
+        Assert.Contains("if (!preview.IsDisplayed || !basis.OwnerCurrent() || !basis.DisclosureCurrent()) return;", route);
+        Assert.Contains("ownerBeforeAdmission: () => Current() && SelectionCurrent() && basis.DisclosureCurrent()", route);
         Assert.Contains("observedOutcome is PendingCellOutcome.Confirmed or PendingCellOutcome.Uncertain", route);
         Assert.DoesNotContain("_materialsData =", route);
         Assert.DoesNotContain("DragPositions(", route);

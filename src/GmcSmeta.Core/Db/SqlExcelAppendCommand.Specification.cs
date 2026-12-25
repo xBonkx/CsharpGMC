@@ -234,8 +234,29 @@ internal sealed partial class SqlExcelAppendCommand
                     continue; // neither stage nor reserve native IDs for these Excel rows
                 }
                 var key=Key(section.Name,p.Name,p.Unit);
-                bool reviewed=exists && !family && reviewedMapping?.Invoke(diff)==true;
+                bool reviewed=exists && reviewedMapping?.Invoke(diff)==true;
                 if(!keys.TryAdd(key,reviewed) && (!reviewed || !keys[key]))return null;
+                if(family && diff.ReviewedRetained)
+                {
+                    if(!reviewed || reviewProof is null || !PlainOrBasis(p) ||
+                        diff.Existing is not {} parent || parent.SystemId!=owner!.Value.Id ||
+                        !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(source,parent,null,p.Children.Count))
+                        return null;
+                    keep.Add(new(source,parent,RetainsOrdinaryValues:true));
+                    var members=new HashSet<long>();
+                    foreach(var child in p.Children)
+                    {
+                        if(child.Children.Count!=0 || !PlainOrBasis(child) || child.SourceRow<=0 ||
+                            !sourceRows.Add(child.SourceRow) ||
+                            at[index++] is not {ReviewedRetained:true,Existing:{} old,Source:{} member,Action:ExcelExistingAction.Skip} childDiff ||
+                            member.ParentOrdinal!=source.Ordinal || member.ParentName!=source.Name ||
+                            !members.Add(old.Id) || reviewedMapping?.Invoke(childDiff)!=true ||
+                            !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(member,old,parent,0))
+                            return null;
+                        keep.Add(new(member,old,RetainsOrdinaryValues:true));
+                    }
+                    continue; // complete native family is covered by the same kept-row attestation
+                }
                 bool originalPreserved=exists && !family && ExcelExistingUpdatePlan.IsExactOrdinaryPreservedSource(diff);
                 if(diff.ReviewedRetained || originalPreserved)
                 {

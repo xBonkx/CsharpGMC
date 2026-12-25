@@ -103,7 +103,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-03)
 
-- [ ] 04.5.2 Неэквивалентные кандидаты/переименование и сложные семьи; точное сопоставление/пропуск обычных строк готовы
+- [ ] 04.5.2 Неэквивалентные кандидаты/переименование и сложные семьи: exact explicitly reviewed direct disputed root + entire read-only family [A1479](S1_ACCEPT_A1000.md#s01-accept-a1479); non-equivalent/duplicate child needs explicit physical mapping, linked/fact/formula families and duplicate source parents unsupported; точное сопоставление/пропуск обычных строк готовы
 - [ ] 04.8.1 Восстановить глубокую вложенность: legacy parser и staged writer поддерживают только прямых детей, требуется явная спецификация входного формата
 - [ ] 04.8.2 Скрытый устаревший numeric cache и пустая формула .xls неразличимы через текущий API; явные error-cache XLS/XLSX готовы; динамические выражения прежний импорт не поддерживал
 
@@ -197,12 +197,12 @@
 10.5.1 передан [A1470](S1_ACCEPT_A1000.md#s01-accept-a1470): shared existing native work row/aggregate rules, all four SMR modes and proof of unchanged contractual SMR semantics.
 10.5.2 передан [A1470](S1_ACCEPT_A1000.md#s01-accept-a1470): exact affected system common finalizer and unchanged other system rows, same accepted visible aggregate.
 - [ ] 10.5.3 Показать изменения фактической закупки: actual native fact root/component NULL→0 and clear in Materials plus exact warm ordinary Summary/Totals achieved [A1470](S1_ACCEPT_A1000.md#s01-accept-a1470); cold/filtered/linked/mixed discount+fact not yet admitted.
-- [ ] 10.6.1 Показать принятый ввод при первом открытии другой вкладки
-- [ ] 10.6.2 Обновить зависимые видимые суммы до завершения записи
-- [ ] 10.6.3 Сверить результат при завершении фоновой загрузки
+- [ ] 10.6.1 Показать принятый ввод при первом открытии другой вкладки: exact ordinary graph 4 SMR modes and fact cold Summary/Totals [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476); linked/stage/KS and already in-flight prewarm remain.
+- [ ] 10.6.2 Обновить зависимые видимые суммы до завершения записи: exact same source cold/warm loan + reproject filters/sort [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476); complex linked, warm cohort-altering filters, mixed discount/fact and unsupported inverse remain.
+10.6.3 передан [A1476](S1_ACCEPT_A1000.md#s01-accept-a1476): authoritative SetDocument retires pending display loan, exact new owner/cursor and semantic viewport; same prior frame reproject only display options, not changed source.
 - [ ] 10.7.1 Материалы purchase_price A→КП независимая клиентская цена/СМР B и обратный combined owner с exact plan token witness; остальные точные warm ordinary series готовы [№A1360](S1_ACCEPT_A1000.md#s01-accept-a1360)
-- [ ] 10.7.2 Проверить возврат между Сводной и Итогами во время подтверждения
-- [ ] 10.7.3 Проверить возврат из КС в КП во время сверки
+- [ ] 10.7.2 Проверить возврат между Сводной и Итогами во время подтверждения: exact ordinary return [A1474](S1_ACCEPT_A1000.md#s01-accept-a1474); company FinancialRoot Summary pinned (PassiveFinancialMode excludes Totals), standalone complex groups/linked Totals lack canonical owner/graph/receipt cross-tab witness.
+- [ ] 10.7.3 Проверить возврат из КС в КП во время сверки: embedded hidden readback recovery route ready and held harness [A1477](S1_ACCEPT_A1000.md#s01-accept-a1477); actual ContractActsWorkspace radio click / detached linked group not fully proved.
 - [ ] 10.7.4 Проверить следующий независимый ввод при остальных переходах между вкладками, включая text/identity outside same native owner
 
 **Условия и подтверждения**
@@ -237,8 +237,8 @@
 - [ ] 13.5.1 Подтвердить смешанные пакеты за границами уже проверенных сочетаний
 - [ ] 13.5.2 Проверить загрузку родительского КП при остальных режимах и повторах
 13.6.3 передан [A1456](S1_ACCEPT_A1000.md#s01-accept-a1456): exact prior/terminal peer financial witness + current native charge graph for admitted corrections/own inverse; missing authority/witness safe full fallback.
-- [ ] 13.7.1 При чужой записи перейти к полной сверке без потери своего ввода: ordinary KP/Materials/Summary/Totals exact pending draft recovery ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); complex group/KS retired or stale-owner draft capture not completely proved.
-- [ ] 13.7.2 При неопределённом результате сохранения не подменять расчёт и отмену: ordinary exact uncertain preview revoke before reconciliation ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); KS/complex group immediate withdrawal still not fully proved, existing reconcile-only no replay retained.
+- [ ] 13.7.1 При чужой записи перейти к полной сверке без потери своего ввода: ordinary KP/Materials/Summary/Totals exact pending draft recovery ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); KS exact retired quantity/charge editor owner and active draft recovery ready [A1477](S1_ACCEPT_A1000.md#s01-accept-a1477); remaining complex group retired/stale-owner draft capture.
+- [ ] 13.7.2 При неопределённом результате сохранения не подменять расчёт и отмену: ordinary exact uncertain preview revoke before reconciliation ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); KS early unknown forecast withdrawal before journal and prefix/tail exact reconciliation ready [A1477](S1_ACCEPT_A1000.md#s01-accept-a1477); remaining complex group immediate withdrawal, reconcile-only no replay retained.
 13.7.3 передан [A1461](S1_ACCEPT_A1000.md#s01-accept-a1461): oldest authoritative parent/cost floor from same snapshot min-valid metadata; expired parent fenced, existing authoritative fresh reload deferred until active input/receipts settle; fresh exact witnesses, no extra SQL.
 
 **Условия и подтверждения**
@@ -257,7 +257,7 @@
 - [ ] 14.4.2 Вложенные/неподтверждённые семейства, неподдерживаемые ссылки формул; точная обычная внутренняя вставка с отсутствующими ключами, включая КП без формул, готова [№A1292](S1_ACCEPT_A1000.md#s01-accept-a1292)
 14.5.1 передан [A1451](S1_ACCEPT_A1000.md#s01-accept-a1451): explicit partial clipboard child, native parent/family proof, legacy standalone, own inverse.
 - [ ] 14.5.2 Восстановить связи нескольких уровней вложенности: current legacy/native UI/clipboard supports section/subsection/root/direct child only; deeper native descendants excluded by exact count/tree proof. No safe arbitrary nested reinsert until common tree/reader model supports it.
-- [ ] 14.8.1 Перенос скрытых/свёрнутых/вложенных групп внутри этапа или между его разделами; плоские mixed и полностью раскрытые direct families в одном разделе Материалов готовы [№A1339](S1_ACCEPT_A1000.md#s01-accept-a1339)
+- [ ] 14.8.1 Перенос скрытых/свёрнутых/вложенных групп внутри этапа или между его разделами: exact hidden direct children within same stage section ready [A1478](S1_ACCEPT_A1000.md#s01-accept-a1478); cross-section stage mismatch violates native source system and legacy disallows, deeper model unsupported; плоские mixed и полностью раскрытые direct families в одном разделе Материалов готовы [№A1339](S1_ACCEPT_A1000.md#s01-accept-a1339)
 14.8.2 передан [A1465](S1_ACCEPT_A1000.md#s01-accept-a1465): actual atomic selected full quantity transfer between two stages by same native full source IDs; both sections/owner, source zero and target addition, exact other allocations, old common allocation writer/own inverse. Protected or noncanonical types still refuse.
 14.9.1 передан [A1457](S1_ACCEPT_A1000.md#s01-accept-a1457): multiple selected linked stage roots/direct families → ordinary KP with exact source links and legacy standalone destination; no stage allocation changes.
 14.9.2 передан [A1472](S1_ACCEPT_A1000.md#s01-accept-a1472): existing typed source witness and own created ID map for first/existing ordinary section; own undo/redo and stage volume inverse preserve exact source links and unrelated allocations, no production changes.
@@ -278,8 +278,8 @@
 - [ ] 15.6 Разобрать ввод плана первым при неполном снимке
 - [ ] 15.7.1 Сверить пересчёт по площади в м²: existing KP native area writer/own inverse exact; Materials component qty area parent admission deliberately blocked, requires shared native identity/projection route.
 15.7.2 передан [A1469](S1_ACCEPT_A1000.md#s01-accept-a1469): supported direct family exact full native parent/siblings, ordering, actual plan/fact and common row finalizer; 16 code checks, area-parent and deeper model separate.
-- [ ] 15.8.1 Сверить суммы изменённого этапа
-- [ ] 15.8.2 Проверить влияние этапа на общий итог договора
+- [ ] 15.8.1 Сверить суммы изменённого этапа: native material/stored attached articles terminal exact, full cross-tab Totals VAT/discount still absent from linked graph.
+- [ ] 15.8.2 Проверить влияние этапа на общий итог договора: exact native canonical parent before/after/late guard and unchanged signed/unaffected contribution [A1475](S1_ACCEPT_A1000.md#s01-accept-a1475); legitimate changing parent contribution needs atomic protected sync.
 
 **Условия и подтверждения**
 

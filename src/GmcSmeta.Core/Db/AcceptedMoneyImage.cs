@@ -179,10 +179,12 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
     // site invalidates this exact version; a different server/database may have the same number.
     internal bool OwnsColdCheckpoint(SqlWritePreparedCommand writer,EstimateDocument source,string nonce,Guid session,
         SqlWriteFeedCursor floor,IReadOnlySet<string>? kinds,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint) =>
-        DiscountWriter is {PriceDiscountSmrMode:"sum"} graph && ReferenceEquals(writer.Adapter,graph) &&
-        ReferenceEquals(writer.Intent,graph.Intent) && ReferenceEquals(Basis,source) && !source.Locked &&
-        graph.Original.Identity.ContractId==source.ContractId && graph.FixtureNonce==nonce && writer.Intent.ClientSessionId==session &&
-        graph.Original.Identity.ProtocolEpoch==floor.ProtocolEpoch && writer.Intent.ProtocolEpoch==floor.ProtocolEpoch &&
+        (DiscountWriter is {PriceDiscountSmrMode:"sum" or "pos" or "systems" or "percent"} graph && ReferenceEquals(writer.Adapter,graph) &&
+            ReferenceEquals(writer.Intent,graph.Intent) && graph.Original.Identity.ContractId==source.ContractId &&
+            graph.FixtureNonce==nonce && graph.Original.Identity.ProtocolEpoch==floor.ProtocolEpoch ||
+            MaterialFactsWriter is { } fact && ReferenceEquals(writer,fact) && writer.FixtureNonce==nonce) &&
+        ReferenceEquals(Basis,source) && !source.Locked && writer.Intent.ClientSessionId==session &&
+        writer.Intent.ProtocolEpoch==floor.ProtocolEpoch &&
         !floor.IsPartial && !checkpoint.HistoryLost && checkpoint.Cursor.Version==floor.Version &&
         checkpoint.Cursor.IsCompletedContinuationOf(floor) && kinds?.Contains(writer.Intent.Kind)==true &&
         checkpoint.EnabledKinds.SetEquals(kinds);
@@ -382,7 +384,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
     {
         var mode=command.PriceDiscountSmrMode;
         if (!ReferenceEquals(command,display.Command) || !ReferenceEquals(basis,display.Source) ||
-            mode is not ("sum" or "pos" or "systems") || mode!=basis.SmrMode || basis.RoundRows!=true ||
+            mode is not ("sum" or "pos" or "systems" or "percent") || mode!=basis.SmrMode || basis.RoundRows!=true ||
             DiscountAnchor(display) is null || command.Original.Identity.ContractId != basis.ContractId) return null;
         var positions=new List<SqlWriteChange>(display.Prices.Count+display.WorkPrices.Count);
         var header=new SqlWriteTarget(SqlWriteEntity.Contract,basis.ContractId,"smr_amount");
@@ -396,7 +398,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
                 !command.ExpectedGraph.Cells.TryGetValue(c.Target,out var after) || !c.Desired.Equals(after)) return null;
             if (c.Target == header)
             {
-                if (sawHeader || mode=="systems" || old is null || next is null ||
+                if (sawHeader || mode is "systems" or "percent" || old is null || next is null ||
                     mode=="sum" && (old!=basis.Totals.Smr || next!=display.Money.Totals.Smr)) return null;
                 // pos also writes this hidden scalar; its value is NOT the displayed work total.
                 sawHeader=true;

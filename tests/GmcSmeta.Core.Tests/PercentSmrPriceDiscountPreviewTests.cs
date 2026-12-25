@@ -60,7 +60,13 @@ public sealed class PercentSmrPriceDiscountPreviewTests
         var (native,doc)=Basis(vatTop:vatTop,name:"Фланец");
         var cmd=Discount(native);
         var display=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(cmd.PreviewEstimatePriceDiscount(doc));
-        var delta=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc,display.Money,[cmd.Intent.Changes],default));
+        var delta=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromSmrDiscount(doc,cmd,display,default));
+        var writer=SqlWriteExecutor.Prepare(cmd.Intent,cmd);
+        var cursor=new SqlWriteFeedCursor(native.Identity.ProtocolEpoch,80,7,48);
+        HashSet<string> kinds=[writer.Intent.Kind];
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor,kinds,false,false);
+        Assert.True(delta.OwnsColdCheckpoint(writer,doc,native.FixtureNonce,Session,cursor,kinds,checkpoint));
+        Assert.False(delta.OwnsColdCheckpoint(writer,doc,native.FixtureNonce,Session,cursor,kinds,checkpoint with {HistoryLost=true}));
         Assert.Same(display.Money,delta.Document);
         var original=Assert.Single(doc.PositionsInOrder);
         var row=new CostMaterialsPosition(original.Id,original.SystemId,null,original.Name,original.Unit,

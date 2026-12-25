@@ -56,6 +56,34 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void SummaryTotalsReturnUsesExactAcceptedDisplayAndNeverRebasesWriterVisit()
+    {
+        var summary=Read("EstimateView.CostSummary.Aggregates.cs");
+        var frame=summary.Split("bool SameAcceptedFrame()")[1].Split("bool FailedHiddenSource()")[0];
+        foreach(var guard in new[]{"ReferenceEquals(tab,NavigableCellTab)","ReferenceEquals(tab.Rows,source)",
+            "ReferenceEquals(tab.Burst.Cursor,owner)","SameSource() && SameContractBasis()", "session==_scopedSession",
+            "ReferenceEquals(native,_scopedSummaryNumbers)","ReferenceEquals(suppliers,_scopedSummarySuppliers)",
+            "seen.IsCompletedContinuationOf(owner)","burst.Accepted.Count==_summaryMoneyDrafts.Count", "PendingOrConfirmedPrice(a)",
+            "ReferenceEquals(own.Inputs,a.Command.Intent.Changes)","ArmAcceptedCostVisits(ownTab,\"summary\",SameAcceptedFrame,allCostPages:true)"})
+            Assert.Contains(guard,frame);
+        var resume=Read("EstimateView.AcceptedMoney.cs").Split("if(mode==tab.Mode)")[1].Split("if (tab.Display")[0];
+        Assert.Contains("tab.SummaryOriginReturn?.Invoke()==true",resume);
+        Assert.Contains("tab.RestoreSummaryAggregate?.Invoke()",resume);
+        Assert.Contains("tab.RestoreSummaryAggregate=()=>Apply(afterIdle:false)",summary);
+        Assert.DoesNotContain("Enqueue",resume);
+        Assert.DoesNotContain("Task.Run",resume);
+        // Both failure restorations act on the old owned display even while the
+        // sibling is visible; no invalid native input/receipt is revived.
+        Assert.Contains("SameSource() && (_serverConflict || !tab.Burst.Accepted.All(PendingOrConfirmedPrice))",summary);
+        Assert.Contains("Current() || FailedHiddenSource()",summary);
+        var totals=Read("EstimateView.CostTotals.Queue.cs").Split("private Action<PendingCellOutcome> BeginTotalsArticlePreview")[1]
+            .Split("private void PreviewDirectTotalsTiles")[0];
+        Assert.Contains("if (!Owned()) return;",totals);
+        Assert.Contains("if (outcome == PendingCellOutcome.Confirmed) return;",totals);
+        Assert.DoesNotContain("TotalsGrid?.IsVisible",totals);
+    }
+
+    [Fact]
     public void FailedActsEntryRestoresOnlyTheSameWorkspaceAndLeavesActsRetryable()
     {
         var entry = Read("EstimateView.xaml.cs").Split("private void SetContractWorkspace(string page)")[1]
@@ -482,7 +510,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var discount=code.Split("private void CaptureAdmittedDiscount(")[1].Split("private void RetireStandaloneMoney(")[0];
         foreach(var guard in new[]{"!ReferenceEquals(projection.Money,_paintedDiscountMoney)", "ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original)",
             "ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen)", "ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen)",
-            "!completion.IsCompleted","ReferenceEquals(tab,NavigableCellTab)","AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token)"})
+            "!completion.IsCompleted","ReferenceEquals(tab,NavigableCellTab)","AcceptedMoneyImage.FromSmrDiscount(doc,graph,projection,token)"})
             Assert.Contains(guard,discount);
         foreach(var forbidden in new[]{"PreviewEstimatePriceDiscount(", "EstimateEditPreview.TryCreate", "EnqueueScoped", "RunOwnedSchema32Async"})
             Assert.DoesNotContain(forbidden,discount);
@@ -512,8 +540,13 @@ public sealed class ScopedEstimateTabDraftSourceTests
     public void ColdDiscountLoadsReadOnlySiblingsButNeverPaintsAGraphOnlyOverAnIndependentInvoice()
     {
         var money=Read("EstimateView.AcceptedMoney.cs");
-        Assert.Contains("coldMat=cold && ColdMat() && MaterialsGrid?.ItemsSource is null",money);
-        Assert.Contains("coldSum=cold && ColdSum() && SummaryGrid?.ItemsSource is null",money);
+        Assert.Contains("coldMat=cold && ColdAcceptedAvailable(\"materials\")",money);
+        Assert.Contains("coldSum=cold && ColdAcceptedAvailable(\"summary\")",money);
+        Assert.Contains("coldTotal=cold && ColdAcceptedAvailable(\"totals\")",money);
+        Assert.Contains("if (painted) RestoreColdView();",money);
+        Assert.Contains("target.SameReadBasis",money);
+        Assert.Contains("if (ReprojectAcceptedColdTarget(\"summary\")) return;",Read("EstimateView.CostSummary.cs"));
+        Assert.Contains("if (ReprojectAcceptedColdTarget(\"materials\")) return;",Read("EstimateView.Materials.cs"));
         var paint=money.Split("private async Task ShowAcceptedMoneyAsync")[1];
         Assert.True(paint.IndexOf("ReferenceEquals(invoice.Tab,tab)",StringComparison.Ordinal) <
             paint.IndexOf("var lease = tab.Display",StringComparison.Ordinal));
@@ -555,7 +588,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("BindOpeningRows(coldGrid, prepared.visible, ColdCurrent",paint);
         Assert.Contains("BindOpeningRows(cold.Grid, projection.Result.Rows, ColdCurrent",paint);
         Assert.Contains("BindOpeningRows(cold.Grid, rows, ColdCurrent",paint);
-        Assert.Contains("if (!ColdCurrent() || !cold.Empty) return;",paint.Split("var before = prior ?? await Task.Run(")[1]);
+        Assert.Contains("if (!ColdCurrent() || !cold.Empty) return;",paint.Split("var before = ReferenceEquals(prior?.Data,source) ? prior! : await Task.Run(")[1]);
         Assert.Contains("publicationCurrent: RestoreColdTiles",paint);
         Assert.Contains("cold is not null && !cold.Painted",paint);
         foreach(var (file,mode) in new[]{("EstimateView.Materials.cs","materials"),("EstimateView.CostSummary.cs","summary"),("EstimateView.CostTotals.cs","totals")})
@@ -594,7 +627,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         foreach(var anchor in new[]{"!ReferenceEquals(graph,projection.Command)", "!ReferenceEquals(doc,projection.Source)",
             "ReferenceEquals(checkedInverseBasis,_scopedEstimateFinancial?.Original)", "!ReferenceEquals(projection.Money,_paintedDiscountMoney)",
             "StartStandaloneMoney(doc,owner,nonce", "AcceptedMoneyImage.FromSmrDiscount(doc,graph,projection,token)",
-            "KeepAcceptedMoney(tab,projection.Money,Owns,ready.summary)"}) Assert.Contains(anchor,path);
+            "if (ready.summary is not null && Sum()) tab.AcceptedSummarySource=sum!.Data;",
+            "KeepAcceptedMoney(tab,projection.Money,Owns,tab.AcceptedSummarySource is not null ? ready.summary : null)"}) Assert.Contains(anchor,path);
         var submit=Read("EstimateView.ScopedDiscount.cs");
         Assert.Contains("historyDirection==0 && _visibleEstimateMode == \"materials\"",submit);
         Assert.Contains("discountImage is not null && (historyDirection==0 || checkedInverseBasis is not null)",submit);

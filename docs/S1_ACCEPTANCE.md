@@ -1165,3 +1165,10 @@
 - 06.3/4 private native allocated extra deletion · [№A1471](S1_ACCEPT_A1000.md#s01-accept-a1471)
 - 14.9.2 source links own Undo/Redo · [№A1472](S1_ACCEPT_A1000.md#s01-accept-a1472)
 - 09.6 history-only native merge · [№A1473](S1_ACCEPT_A1000.md#s01-accept-a1473)
+
+- 10.7.2 ordinary Summary↔Totals confirming return · [№A1474](S1_ACCEPT_A1000.md#s01-accept-a1474)
+- 15.8.2 canonical signed parent stage verification · [№A1475](S1_ACCEPT_A1000.md#s01-accept-a1475)
+- 10.6.1/2/3 accepted cold preview and authoritative handoff · [№A1476](S1_ACCEPT_A1000.md#s01-accept-a1476)
+- 13.7.1/2/10.7.3 KS unknown recovery · [№A1477](S1_ACCEPT_A1000.md#s01-accept-a1477)
+- 14.8.1 collapsed stage order exact family · [№A1478](S1_ACCEPT_A1000.md#s01-accept-a1478)
+- 04.5.2 reviewed native direct family import · [№A1479](S1_ACCEPT_A1000.md#s01-accept-a1479)

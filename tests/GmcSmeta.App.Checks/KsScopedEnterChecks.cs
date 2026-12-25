@@ -27,6 +27,7 @@ internal static class KsScopedEnterChecks
         Exercise(false,exact:true);
         Exercise(false,precision:true);
         Exercise(false,discardDraft:true);
+        Exercise(false,unknownPrefix:true);
         Console.WriteLine("КС-2: 2500 точных строк, независимый ПНР без повторного обхода; Enter A→B при удержанном SQL, C при удержанной сверке; точный общий снимок и чужой постобраз (без БД).");
     }
 
@@ -42,6 +43,17 @@ internal static class KsScopedEnterChecks
             Earlier=((Array)typeof(TProof).GetProperty("Earlier")!.GetValue(proof)!).Length;
             await Open.Task.WaitAsync(token);
             return (TResult)snapshot();
+        }
+    }
+
+    private sealed class Journal
+    {
+        internal int Calls;
+        internal readonly TaskCompletionSource<SqlWriteExecutionResult> Result=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task<SqlWriteExecutionResult> Read<TPending>(TPending pending)
+        {
+            Calls++;
+            return Result.Task;
         }
     }
 
@@ -64,7 +76,7 @@ internal static class KsScopedEnterChecks
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static void Exercise(bool superseded,bool exact=false,bool precision=false,bool discardDraft=false)
+    private static void Exercise(bool superseded,bool exact=false,bool precision=false,bool discardDraft=false,bool unknownPrefix=false)
     {
         var view=new ActsEditorView(); var win=new Window{Content=view,Width=1250,Height=820,ShowInTaskbar=false};
         var c=new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7); var day=new DateTime(2026,1,1);
@@ -115,9 +127,10 @@ internal static class KsScopedEnterChecks
         var source=new CountedRows<SqlServerActs.ActSheetRow>(start.Sheet.Positions);
         start.Sheet=start.Sheet with {Positions=source};
         var initial=start.Act.Materials;
-        if(!precision) { quantities[0]=superseded?9:2; quantities[1]=3; quantities[2]=4; }
+        if(unknownPrefix) quantities[0]=2;
+        else if(!precision) { quantities[0]=superseded?9:2; quantities[1]=3; quantities[2]=4; }
         var after=Data(quantities,precision ? 2.675d : null);
-        if(!precision)
+        if(!precision && !unknownPrefix)
         {
             after.Act=after.Act with {Pnr=5m,Total=after.Act.Total+5m};
             after.Details=after.Details with {Pnr=5m};
@@ -132,6 +145,10 @@ internal static class KsScopedEnterChecks
         var args=read.FieldType.GenericTypeArguments;
         var closed=typeof(Reader).GetMethod(nameof(Reader.Read),Fields)!.MakeGenericMethod(args[0],args[1],args[3].GenericTypeArguments[0]);
         read.SetValue(view,closed.CreateDelegate(read.FieldType,reader));
+        var journal=new Journal();
+        var reconcile=Page.GetField("_reconcileScopedAct",Fields)!;
+        var journalMethod=typeof(Journal).GetMethod(nameof(Journal.Read),Fields)!.MakeGenericMethod(reconcile.FieldType.GenericTypeArguments[0]);
+        reconcile.SetValue(view,journalMethod.CreateDelegate(reconcile.FieldType,journal));
         try
         {
             win.Show();win.Activate();
@@ -203,6 +220,45 @@ internal static class KsScopedEnterChecks
             }
             second.Text="3";ScopedEnterHarness.Enter(grid);
             var third=Active(rows[2]);
+            if(unknownPrefix)
+            {
+                third.Text="неотправленная формула";
+                Program.PumpUntil(()=>!held.IsEmpty,"КС: held first dispatch");
+                if(!held.TryDequeue(out var firstWrite)) throw new Exception("КС: missing first pending intent.");
+                var receipt=new SqlWriteReceipt(firstWrite.Command.Intent,firstWrite.Command.Intent.Changes.Select(x=>
+                    new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+                firstWrite.Done.SetResult(new(SqlWriteExecutionState.Unconfirmed));
+                Program.PumpUntil(()=>journal.Calls==1,"КС: journal-only reconciliation");
+                var unknownRecovery=(MenuItem)view.FindName("LastRejectedQuantity");
+                if(NumberText.Parse(rows[0].DisplayNow)!=1m || NumberText.Parse(rows[1].DisplayNow)!=1m ||
+                    NumberText.Parse(start.Rows[0].Amount)!=initial ||
+                    NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text)!=initial ||
+                    editorRoot.IsEnabled || Get("_scopedPending") is null ||
+                    unknownRecovery.Tag is not string saved || !saved.Contains("неотправленная формула") || !held.IsEmpty)
+                    throw new Exception("КС: speculative financial/section values or lost raw draft while journal held.");
+                journal.Result.SetResult(new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+                Program.PumpUntil(()=>reader.Calls==1,"КС: confirmed predecessor owns readback despite stopped tail");
+                // The inline tab can be hidden during required readback. A
+                // fresh attached snapshot (not a replay) must publish on return.
+                view.Visibility=Visibility.Collapsed;
+                if(view.ScopedWriteCompletion?.IsCompleted==true || !held.IsEmpty)
+                    throw new Exception("КС: hidden readback lost or repeated the pending write.");
+                view.Visibility=Visibility.Visible;
+                win.UpdateLayout();
+                var closer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+                closer.Tick+=(_,_)=>win.OwnedWindows.Cast<Window>().FirstOrDefault(w=>w.Title.Contains("неподтверждённый ввод"))?.Close();
+                closer.Start();
+                try
+                {
+                    reader.Open.SetResult();
+                    Program.PumpUntil(()=>view.ScopedWriteCompletion?.IsCompleted==true,"КС: authoritative recovery after journal");
+                }
+                finally { closer.Stop(); }
+                if(!ReferenceEquals(grid.ItemsSource,after.Rows) || Get("_scopedPending") is not null ||
+                    ((IList)Get("_scopedUndo")!).Count!=1 || !held.IsEmpty || journal.Calls!=1)
+                    throw new Exception("КС: lost own confirmed Undo or replayed stopped tail.");
+                return;
+            }
             decimal? ShownTotal()=>NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text);
             if(exact) Program.PumpUntil(()=>ShownTotal()==initial+30m,"КС: exact native quantities preview");
             if(fifo.PendingCount!=2 || NumberText.Parse(rows[0].DisplayNow)!=2m ||
@@ -261,6 +317,7 @@ internal static class KsScopedEnterChecks
             // against a database. Fix the fixture owner identity before draining synthetic ACKs.
             Set("_scopedReadNonce",null); Set("_actCells",null);
             Page.GetMethod("DetachScopedWriteCloseGuards",Fields)!.Invoke(view,null);
+            journal.Result.TrySetResult(new(SqlWriteExecutionState.Unconfirmed));
             reader.Open.TrySetResult();win.Content=null;win.Close();
             while(held.TryDequeue(out var h)) h.Done.TrySetResult(new(SqlWriteExecutionState.Rejected));
         }

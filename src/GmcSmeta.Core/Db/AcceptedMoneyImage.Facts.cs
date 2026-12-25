@@ -7,6 +7,7 @@ internal sealed partial record AcceptedMoneyImage
     // Procurement facts are not estimate price inputs. Keep the actual native
     // invoice changes separate from position/contract money and from PLAN.
     private (CostMaterialsData Source, IReadOnlyDictionary<long, (CostMaterialsPosition Before, CostMaterialsPosition After)> Rows)? MaterialFacts { get; init; }
+    private SqlWritePreparedCommand? MaterialFactsWriter { get; init; }
     internal bool HasMaterialFacts => MaterialFacts.HasValue;
     internal IEnumerable<long> AffectedSummaryIds => MaterialFacts is { } facts
         ? facts.Rows.Values.Select(p => p.Before.ParentId ?? p.Before.Id)
@@ -41,7 +42,7 @@ internal sealed partial record AcceptedMoneyImage
         }
         if (views.Count != before.Count || changes.Count != 0) return null;
         return new(basis, basis, new Dictionary<long, (EstimateRow, EstimateRow)>(), [], writer.Intent.Changes.ToArray())
-        { MaterialFacts = (source, views) };
+        { MaterialFacts = (source, views), MaterialFactsWriter = writer };
     }
 
     private CostMaterialsData? ProjectMaterialFacts(CostMaterialsData source, CancellationToken token)

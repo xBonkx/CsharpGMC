@@ -261,6 +261,8 @@ internal static class SummaryOpeningStabilityChecks
             Program.PumpUntil(()=>bind.IsCompleted,"accepted cold target revoked during append");
             if(bind.GetAwaiter().GetResult() || target.Current || old.Count!=count+1)
                 throw new Exception($"{mode}: obsolete {change} appended after reentrant target change.");
+            if (target.CanReproject != (change=="filter"))
+                throw new Exception("Only a changed display option may reproject the same accepted native basis.");
             filter=1; // a restored filter must not revive the abandoned lease
             if(target.Current) throw new Exception("A retired cold view revived after restoring its old options.");
             while(undo.TryPop(out var release)) release();

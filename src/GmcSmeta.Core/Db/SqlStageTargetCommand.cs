@@ -758,25 +758,33 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     // pass just because the aggregate stayed the same. Sum-only needs no SQL.
     internal static void RequireCanonicalParentMoney(SqlConnection conn, SqlTransaction tx,
         long fullId, NativeMoney current, CancellationToken token,
-        IEnumerable<SqlServerStages.ParentMoneyPart>? projected = null)
+        IEnumerable<SqlServerStages.ParentMoneyPart>? projected = null) =>
+        _ = ReadCanonicalParentMoneyParts(conn,tx,fullId,current,token,projected);
+
+    // Allocation also needs the individual contributions to rule out equal
+    // totals obtained by changing someone else's stage.
+    internal static IReadOnlyList<SqlServerStages.ParentMoneyPart> ReadCanonicalParentMoneyParts(
+        SqlConnection conn,SqlTransaction tx,long fullId,NativeMoney current,CancellationToken token,
+        IEnumerable<SqlServerStages.ParentMoneyPart>? projected=null)
     {
         if (!current.Mode.Equals(SqlWriteValue.From("sum")) ||
             !current.Stages.Any(s => !s.Rest && s.Target.Value is not null))
             throw new SqlWriteDependencyException("Изменился расчётный режим полного КП.");
         static decimal Amount(SqlWriteValue value) =>
             value.Value is double native ? Money.FromDouble(native) : 0m;
-        IEnumerable<SqlServerStages.ParentMoneyPart> parts =
+        IReadOnlyList<SqlServerStages.ParentMoneyPart> parts =
             current.Stages.Any(s => s.Mode.Value is "percent" or "pos" or "systems")
                 ? SqlServerStages.ReadParentMoneyParts(conn, tx, fullId, token: token)
                     ?? throw new SqlWriteDependencyException("Нет расчётного состава этапов.")
                 : current.Stages.Select(s => new SqlServerStages.ParentMoneyPart(s.Id,
-                    Amount(s.Smr), Amount(s.Transport)));
+                    Amount(s.Smr), Amount(s.Transport))).ToArray();
         token.ThrowIfCancellationRequested();
         var parent = SqlServerStages.TotalParentMoney(parts);
         if (projected is not null) RequireProjectedParentParts(parts, projected);
         if (!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr)) ||
             !current.Transport.Equals(SqlWriteValue.From((double)parent.Transport)))
             throw new SqlWriteDependencyException("Денежные итоги полного КП не совпадают с расчётом этапов.");
+        return parts;
     }
 
     internal static void RequireProjectedParentParts(IEnumerable<SqlServerStages.ParentMoneyPart> actual,

@@ -90,7 +90,14 @@ public partial class ActsEditorView : UserControl
     public ActsEditorView()
     {
         _readActCellSnapshot=PrefetchActCellsAsync;
+        _reconcileScopedAct=ReconcileScopedActAsync;
         InitializeComponent();
+        foreach(var kind in Enum.GetValues<ActChargeKind>())
+        {
+            var box=ChargeEditor(kind);
+            box.GotKeyboardFocus+=(_,_)=>OpenOwnedChargeDraft(kind);
+            box.TextChanged+=(_,_)=>TrackActDraft(_ownedChargeDrafts.GetValueOrDefault(kind),box);
+        }
         _actSearchDebounce = GridSearchDebounce.Create(() => FilterRows(ActSearchActive),
             ActSearchActive, ActSearchBlocked);
         SearchBox.LostKeyboardFocus += (_, _) => _actSearchDebounce.FlushPending();
@@ -101,6 +108,7 @@ public partial class ActsEditorView : UserControl
         Unloaded += (_,_) =>
         {
             _actSearchDebounce.Stop();
+            PreserveRetiredActDrafts();
             _exportAttachmentGeneration++;
             _publishedActRevision = "";
             DetachQuantityEditor();
@@ -521,6 +529,7 @@ public partial class ActsEditorView : UserControl
 
     private void ClearActSheetState()
     {
+        PreserveRetiredActDrafts();
         _sheet = null;
         _indexedRefNumbers = null;
         _quantityReferenceIndex = null;
@@ -895,6 +904,7 @@ public partial class ActsEditorView : UserControl
         var raw = OpenScopedQuantityLiteral(row) ?? row.NowRaw;
         editor.Text = !raw.StartsWith('=') &&
             QuantityReferenceIndex().EditingReferences("="+raw).Count>0 ? "="+raw : raw;
+        OpenOwnedQuantityDraft(editor,row);
         editor.TextChanged += QuantityEditor_TextChanged;
         editor.Unloaded += QuantityEditor_Unloaded;
         UpdateQuantityReferences();
@@ -924,8 +934,12 @@ public partial class ActsEditorView : UserControl
             _moveAfter=0;
             return;
         }
-        if (_building) return;
-        if(_scopedReadNonce is not null)
+        if (_building)
+        {
+            if(IsOwnedQuantityOrigin(e)) { PreserveActDraft(_ownedQuantityDraft); e.Cancel=true; }
+            return;
+        }
+        if(_scopedReadNonce is not null || IsOwnedQuantityOrigin(e))
         {
             CommitScopedQuantity(e);
             return;

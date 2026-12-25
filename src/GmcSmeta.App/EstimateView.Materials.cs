@@ -2588,7 +2588,7 @@ public partial class EstimateView
         // This entry also handles explicit disclosure toggles, not just the
         // scalar filter options. Do not mount an empty native table over a
         // retired display loan while its real readback is still pending.
-        if (RetireChangedAcceptedColdTarget("materials", changedOnly: false) && _materialsData is null && !_materialsLoading) return;
+        if (ReprojectAcceptedColdTarget("materials", changedOnly: false) && _materialsData is null && !_materialsLoading) return;
         if (DeferColdMaterialsFilter()) return;
         HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsBuilt.Count >= BackgroundSearchRowThreshold &&
@@ -2613,7 +2613,7 @@ public partial class EstimateView
 
     private void MaterialsSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
-        RetireChangedAcceptedColdTarget("materials");
+        if (ReprojectAcceptedColdTarget("materials")) return;
         if (DeferColdMaterialsFilter()) return;
         HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsData is null || _detached) return;
@@ -2638,7 +2638,17 @@ public partial class EstimateView
     {
         if (_detached || _materialsBusy) return;
         if (_materialsLoading) { ChooseColdMaterialsView(mode, sort); return; }
-        if (_materialsData is null) return;
+        if (_materialsData is null)
+        {
+            if (CanChangeAcceptedColdView("materials"))
+            {
+                _materialsOrder.Reset();
+                ++_materialsOrderVersion;
+                _materialsMode=mode; _materialsSort=sort;
+                ReprojectAcceptedColdTarget("materials");
+            }
+            return;
+        }
         if (MaterialsGrid is { } grid && HasGridEdit(grid))
         {
             SetStatus("Завершите редактирование ячейки перед изменением вида.", true);

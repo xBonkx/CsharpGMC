@@ -123,6 +123,7 @@ internal static class S1ScopedNoteOwnerChecks
                         view.FindName("PropsButton") is Button { IsEnabled:true } &&
                         string.IsNullOrEmpty(view.ActsSnapshotRevision),"Scoped write binding exposed legacy actions.");
                     var oldPnr=view.ActsSnapshot.Single(a=>a.Id==selected.Id).Pnr;
+                    Check(pnr.Focus(),"Actual KS charge editor did not own keyboard focus.");
                     pnr.Text=(oldPnr+1m).ToString(System.Globalization.CultureInfo.InvariantCulture);
                     pnr.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
                     Wait(view.ScopedWriteCompletion ?? throw new InvalidOperationException("PNR did not submit through real editor."),"actual KS charge save");

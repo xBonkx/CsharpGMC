@@ -35,7 +35,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             " (" + Block.PositionCount + " поз.)";
     }
 
-    private sealed record MappingChoice(ExcelExistingDbRow? Row,bool RetainsQuantity=false,int SkippedChildren=0)
+    private sealed record MappingChoice(ExcelExistingDbRow? Row,bool RetainsQuantity=false,int SkippedChildren=0,
+        IReadOnlyList<ExcelExistingUpdatePlan.ScopedFamilyMatch>? Family=null)
     {
         public override string ToString() => Row is null ?
             (SkippedChildren>0 ? $"Пропустить всю группу Excel (родитель и {SkippedChildren} комплектующих)" :
@@ -46,7 +47,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             " | источник: " + ExcelSourceIdentity.MatchName(Row.ExtraJson, Row.Name) +
             " | первая марка: " + (ExcelSourceIdentity.FirstName(Row.ExtraJson) ?? "не сохранена") +
             " | объём " + Row.Quantity + " | сохранённая цена " + Row.Price +
-            (RetainsQuantity ? " | только сопоставление, без записи в КП" : "");
+            (RetainsQuantity ? " | только сопоставление, без записи в КП" : "") + FamilyText;
+        internal string FamilyText => Family is null ? "" : "\n"+string.Join("\n",Family.Select(pair=>
+            $"Excel {pair.Source.SourceRow}: {pair.Source.Name} / {pair.Source.Unit} → SQL ID {pair.Existing.Id}: {pair.Existing.Name} / {pair.Existing.Unit}, объём {pair.Existing.Quantity}, цена {pair.Existing.Price}"));
     }
 
     private readonly string _connectionString;
@@ -551,8 +554,11 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         buttons.Children.Add(cancel);
         cancel.Click += (_, _) => dialog.DialogResult = false;
 
-        var options=candidates.Select(row=>new MappingChoice(row,shown is not null && ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)));
-        int skippedChildren=shown?.Mapping?.For(source)?.CoveredFamily?.Count??0;
+        var offered=shown?.Mapping?.For(source);
+        var options=candidates.Select(row=>new MappingChoice(row,shown is not null &&
+            (offered?.FamilyFor(row.Id) is not null || ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)),
+            Family:offered?.FamilyFor(row.Id)));
+        int skippedChildren=offered?.CoveredFamily?.Count??0;
         if(shown is not null)options=options.Append(new MappingChoice(null,SkippedChildren:skippedChildren));
         var choices = new ListBox { TabIndex = 0, ItemsSource = options.ToArray() };
         ScrollViewer.SetHorizontalScrollBarVisibility(choices, ScrollBarVisibility.Disabled);
@@ -589,12 +595,14 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                         $"\n\nПропустить всю группу: родителя и {chosen.SkippedChildren} комплектующих? Состав КП останется без изменений." :
                         "\n\nПропустить эту входящую строку? Все возможные позиции КП останутся без изменений. Остальной подтверждённый пакет можно применить отдельно." :
                     "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
+                    (chosen.Family is not null ? chosen.FamilyText +
+                        "\n\nПодтвердить все перечисленные пары? Вся семья останется без записи; объёмы, имена, цены и прочие поля КП не изменятся." :
                     "\n\nЗафиксировать исключительно это соответствие 1:1? " +
                     (shown is null ? "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет." :
                      ExcelExistingUpdatePlan.IsReviewedRename(source,old) ?
                         "После отдельного применения запомнится новое исходное имя Excel. Маркировка и цены КП не изменятся; ручной объём и его прежняя исходная метка сохранятся." :
                      chosen.RetainsQuantity ? "Сопоставление только для сравнения. Текущий объём, происхождение и остальные поля выбранной позиции останутся без записи." :
-                     "Будет отмечено соответствие только для этого сравнения. Объём запишется лишь после отдельного выбора и подтверждения.")),
+                     "Будет отмечено соответствие только для этого сравнения. Объём запишется лишь после отдельного выбора и подтверждения."))),
                     "Ручное соответствие", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
                 MessageBoxResult.Yes) return;
             mapping = true;

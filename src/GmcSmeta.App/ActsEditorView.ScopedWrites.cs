@@ -35,13 +35,19 @@ public partial class ActsEditorView
     private readonly List<ScopedHistory> _scopedUndo=new(), _scopedRedo=new();
     private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction,SqlWriteFeedCursor Cursor,
         string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner,bool OrdinaryHistoryReadback,
-        ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor,PayableRemoval? Removal=null);
+        ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor,PayableRemoval? Removal=null)
+    {
+        internal ActInputOwner? DisplayOwner {get;init;}
+    }
     private sealed record ScopedConfirmedAct(ScopedPending Pending,SqlWriteReceipt Receipt,
         long CreatedActId,long CreatedPositionId)
     {
         public ScopedConfirmedAct[] Earlier { get; init; }=[];
     }
     private ScopedPending? _scopedPending;
+    private readonly Func<ScopedPending,Task<SqlWriteExecutionResult>> _reconcileScopedAct;
+    private static Task<SqlWriteExecutionResult> ReconcileScopedActAsync(ScopedPending pending) =>
+        Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(pending.ConnectionString,pending.Nonce,pending.Command.Intent));
     private bool _scopedExtraQuantityPreparing;
     private object? _scopedFormulaQuantityPreparation;
     // Confirmed SQL, unverified local history. This is read evidence, never a write to replay.
@@ -619,7 +625,9 @@ public partial class ActsEditorView
             SetStatus("Сумма не сохранена: "+ex.Message,true);
             // Preserve invalid raw input before permitting a reload/navigation.
             box.Text=FormatChargeInput(ChargeValue(_details,kind));
-            ShowActRecoveryText(ChargeLabel(kind)+": "+raw+"\n"+ex.Message);
+            var recovery=ChargeLabel(kind)+": "+raw+"\n"+ex.Message;
+            RememberActRecoveryText(recovery);
+            ShowActRecoveryText(recovery);
         }
     }
 
@@ -642,9 +650,9 @@ public partial class ActsEditorView
 
     private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
     {
-        if(e.Row.Item is not KsRowVm row || !CanOpenScopedQuantity(row) || GridEditInteraction.FindTextEditor(e.EditingElement) is not { } box ||
-            e.Column.Header?.ToString()!="В этом акте")
-        { e.Cancel=true; return; }
+        if(e.Row.Item is not KsRowVm row || GridEditInteraction.FindTextEditor(e.EditingElement) is not { } box ||
+            e.Column.Header?.ToString()!="В этом акте" || !RequireOwnedQuantityDraft(row,box) || !CanOpenScopedQuantity(row))
+        { PreserveActDraft(_ownedQuantityDraft); e.Cancel=true; return; }
         if(row.OutOfKp)
         {
             if(_scopedExtraQuantityPreparing || !ScopedExtraQuantityRowAvailable(row) || _sheet is not { } sheet ||
@@ -747,8 +755,7 @@ public partial class ActsEditorView
             // Do not leave a rejected value painted as a second editor when the
             // user tabs or clicks another row. The original input remains copyable.
             var recovery=$"КС-2 ID {_actId}, строка {row.Num} «{row.Name}»\nВведено: {raw}\n{ex.Message}";
-            LastRejectedQuantity.Tag=recovery;
-            LastRejectedQuantity.Visibility=Visibility.Visible;
+            RememberActRecoveryText(recovery);
             box.Text=row.Now;
             DetachQuantityEditor();
             _moveAfter=0;
@@ -812,12 +819,8 @@ public partial class ActsEditorView
         }
         catch(Exception ex)
         {
-            if(SameView())
-            {
-                LastRejectedQuantity.Tag=recovery+"\n"+ex.Message;
-                LastRejectedQuantity.Visibility=Visibility.Visible;
-                SetStatus((admitted ? "Не удалось сверить объём: " : "Объём не сохранён: ")+ex.Message,true);
-            }
+            if(!admitted) RememberActRecoveryText(recovery+"\n"+ex.Message);
+            if(SameView()) SetStatus((admitted ? "Не удалось сверить объём: " : "Объём не сохранён: ")+ex.Message,true);
         }
         finally
         {
@@ -874,27 +877,31 @@ public partial class ActsEditorView
             ReferenceEquals(_scopedInputs,inputs) && ReferenceEquals(ActGrid.ItemsSource,source) &&
             !GridEditInteraction.HasPendingEdit(ActGrid) &&
             inputs?.Quantities.TryGetValue(position,out var current)==true && ReferenceEquals(current,basis);
+        void Preserve()=>RememberActRecoveryText($"Договор ID {contractId}, КС-2 ID {actId}, позиция ID {position} «{row.Name}»\nВведено (не отправлено): {raw}");
+        var submitted=false;
         _scopedQuantityConfirmationOpen=true;
         try
         {
             // The original cell commit and navigation events must finish before asking.
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
-            if(!Current()) return;
+            if(!Current()) { Preserve(); return; }
             if(MessageBox.Show(owner,
                 $"{row.Name}\nПо смете осталось {Qty(remaining)}. Вписать {Qty(quantity)}?",
                 "Больше, чем по смете",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
                 return;
-            if(!Current()) return;
+            if(!Current()) { Preserve(); return; }
             var command=SqlActQuantityCommand.CreateOwnedSchema32(nonce!,basis,Guid.NewGuid(),_scopedSession,
                 new Dictionary<long,decimal>{{position,quantity}},allowConfirmedOverrun: true);
             var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-            if(!Current()) return;
+            if(!Current()) { Preserve(); return; }
             var displayed=PreparedQuantityText(prepared,basis.Rows.Single().Target,row.Now);
             var completion=BeginScopedActWrite(prepared,row.Name+": "+raw);
+            submitted=true;
             await ShowScopedQuantityInputAsync(row,displayed,completion);
         }
         catch(Exception ex)
         {
+            if(!submitted) Preserve();
             if(Current()) SetStatus("Объём не сохранён: "+ex.Message,true);
         }
         finally { _scopedQuantityConfirmationOpen=false; }
@@ -952,11 +959,9 @@ public partial class ActsEditorView
         try { await completion; }
         finally
         {
-            // Unknown outcome retains this editor's preview until recovery,
-            // never because a later, different write happens to be pending.
-            bool uncertain=pending is null ? _scopedPending is not null : ReferenceEquals(_scopedPending,pending);
-            row.CompleteQuantityPreview(preview,uncertain
-                ? PendingCellOutcome.Uncertain : PendingCellOutcome.Rejected);
+            // The exact receipt owns its readback, not a lingering proposal.
+            // An unknown outcome already withdrew all this owner's previews.
+            row.CompleteQuantityPreview(preview,PendingCellOutcome.Rejected);
         }
     }
 
@@ -1034,8 +1039,13 @@ public partial class ActsEditorView
         }
         catch(Exception ex)
         {
-            SetStatus("Объём доппозиции не сохранён: "+ex.Message,true);
-            ShowActRecoveryText(row.Name+": "+input+"\n"+ex.Message);
+            var recovery=$"КС-2 ID {sheet.NativeOwner?.Item2}, позиция ID {row.PositionId} «{row.Name}»\nВведено: {input}\n{ex.Message}";
+            RememberActRecoveryText(recovery);
+            if(SameView())
+            {
+                SetStatus("Объём доппозиции не сохранён: "+ex.Message,true);
+                ShowActRecoveryText(recovery);
+            }
         }
         finally
         {
@@ -1396,7 +1406,7 @@ public partial class ActsEditorView
         var pending=new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner,
             _ownedLinkedAct is null && _sheet is { Form:"" } && command.Adapter is
                 (SqlActQuantityCommand { RequiresTerminalGraph:false } or SqlActChargeCommand { RequiresTerminalGraph:false }),
-            historySource,_scopedHistoryCursor,removal);
+            historySource,_scopedHistoryCursor,removal) {DisplayOwner=CaptureActInputOwner()};
         // Preview the prepared numbers, never recalculate a formula from the raw menu input.
         // Only realized ordinary lines need painting while this protected command owns the editor.
         var previews=previewQuantities && _scopedInputs is { } inputs
@@ -1471,7 +1481,8 @@ public partial class ActsEditorView
 
     private bool ScopedPendingDocumentCurrent(ScopedPending pending) =>
         pending.ConnectionString==_connectionString && pending.Nonce==_scopedReadNonce &&
-        pending.ContractId==_contractId && pending.ActId==_actId;
+        pending.ContractId==_contractId && pending.ActId==_actId &&
+        pending.Command.Intent.ClientSessionId==_scopedSession && pending.Command.Intent.ProtocolEpoch==pending.Cursor.ProtocolEpoch;
 
     private bool ScopedPendingOwnerCurrent(ScopedPending pending) =>
         ScopedPendingDocumentCurrent(pending) && IsLoaded && pending.Owner.IsLoaded && ReferenceEquals(pending.Owner,Window.GetWindow(this));
@@ -1495,10 +1506,13 @@ public partial class ActsEditorView
                 entry.Done.TrySetResult();
                 if(ReferenceEquals(entry,entry.Burst.Entries[^1]))
                 {
-                    _actCells=null;
+                    if(ReferenceEquals(_actCells,entry.Burst))
+                    {
+                        _actCells=null;
+                        ApplyScopedInputAccess();
+                        RestoreActCellCaret(entry.Burst);
+                    }
                     entry.Burst.Settled.TrySetResult();
-                    ApplyScopedInputAccess();
-                    RestoreActCellCaret(entry.Burst);
                 }
             }
             if(_scopedPending is null) DetachScopedWriteCloseGuards();
@@ -1716,7 +1730,8 @@ public partial class ActsEditorView
                 applied=receipt.Saved && !unknown;
                 if(!receipt.Saved || unknown)
                 {
-                    if(cell is not null) cell.Burst.Closing=true;
+                    WithdrawScopedActPreview(pending,cell?.Burst,restorePayable,unknown);
+                    restorePayable=null;
                     await queue!.SealScopedAndDrainAsync();
                     if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;
                     failure=receipt.Error;
@@ -1725,8 +1740,9 @@ public partial class ActsEditorView
             }
             if(reconcileOnly || unknown)
             {
+                if(reconcileOnly) WithdrawScopedActPreview(pending,null,restorePayable,true);
                 // Journal read/fence only. Never replay a possibly committed edit.
-                result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pending.Command.Intent));
+                result=await _reconcileScopedAct(pending);
                 unknown=!SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession,pending.Command.Intent,result,journalOnly:true) &&
                     !SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result);
             }
@@ -1743,7 +1759,11 @@ public partial class ActsEditorView
                 _scopedPending=null;
                 // Attachment is not SQL ownership. Keep the exact inverse on
                 // the original document; publication waits for its window.
-                if(!ScopedPendingDocumentCurrent(pending)) return;
+                if(!ScopedPendingDocumentCurrent(pending))
+                {
+                    RememberActRecoveryText($"Договор ID {pending.ContractId}, КС-2 ID {pending.ActId}\nОперация {pending.Command.Intent.OperationId:N} подтверждена SQL. Не повторять.\n{pending.Input}");
+                    return;
+                }
                 failure=null;
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
@@ -1850,6 +1870,11 @@ public partial class ActsEditorView
                 if(!unknown && ReferenceEquals(_scopedPending,pending)) _scopedPending=null;
                 failure=ex.Message;
             }
+            if(!applied)
+            {
+                WithdrawScopedActPreview(pending,cell?.Burst,restorePayable,unknown);
+                restorePayable=null;
+            }
             if(queue is not null) await queue.SealScopedAndDrainAsync();
             if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;
         }
@@ -1861,12 +1886,17 @@ public partial class ActsEditorView
         // Do not publish a new selection for an unresolved creation or
         // deletion: the original pending owner must remain recoverable.
         // RetryAct_Click uses the same journal-only RefreshFromServer path.
-        if(confirmedReceipt is null && !ScopedPendingOwnerCurrent(pending)) return;
+        if(confirmedReceipt is null && !ScopedPendingOwnerCurrent(pending))
+        {
+            RememberActRecoveryText($"Договор ID {pending.ContractId}, КС-2 ID {actId}\nОперация {pending.Command.Intent.OperationId:N}\n"+
+                (unknown ? "Не повторяйте до сверки COMMIT.\n" : "Операция не подтверждена.\n")+(cell?.Burst.Recovery??pending.Input));
+            return;
+        }
         if(confirmedReceipt is not null && !ScopedPendingDocumentCurrent(pending)) return;
         if(cell is not null && (!applied || failure is not null))
         {
             cell.Burst.Closing=cell.Burst.Failed=true;
-            CaptureActCellRecovery(cell.Burst);
+            if(cell.Burst.Recovery is null) CaptureActCellRecovery(cell.Burst);
             if(cell.Burst.Entries.Count>1) { _scopedUndo.Clear(); _scopedRedo.Clear(); }
         }
         if(unknown)
@@ -1885,12 +1915,20 @@ public partial class ActsEditorView
                 pending.Command.Adapter is SqlActLifecycleCommand { IsCreation:true } ? reloadId : 0,
                 pending.Command.Adapter is SqlActExtraCommand { IsCreation:true } ? selectPosition : 0);
             ActLoadSnapshot? ready=null;
-            if(cell is not null && confirmed is not null && failure is null)
+            if(cell is not null && confirmed is not null)
+            {
+                confirmed=confirmed with { Earlier=cell.Burst.Proofs.ToArray() };
+                cell.Burst.Proofs.Add(confirmed with { Earlier=[] });
+                // A failed prefix owns the one required full readback, even
+                // if journal reconciliation confirms it and a refused tail
+                // still awaits this entry. No tail may skip that publication.
+                if(cell.Burst.Failed && !ReferenceEquals(cell,cell.Burst.Entries[^1]))
+                    failure??="SQL подтвердил запись; оставшиеся правки остановлены. Сверьте их с текущим актом, не повторяйте автоматически.";
+            }
+            if(cell is not null && confirmed is not null && (failure is null || cell.Burst.Failed))
             {
                 var burst=cell.Burst;
-                confirmed=confirmed with { Earlier=burst.Proofs.ToArray() };
-                burst.Proofs.Add(confirmed with { Earlier=[] });
-                if(!ReferenceEquals(cell,burst.Entries[^1])) return;
+                if(!burst.Failed && !ReferenceEquals(cell,burst.Entries[^1])) return;
                 using var read=new CancellationTokenSource();
                 burst.Reading=read;
                 try
@@ -1899,16 +1937,21 @@ public partial class ActsEditorView
                 }
                 catch(Exception) { /* Required readback below handles real read failures. */ }
                 finally { if(ReferenceEquals(burst.Reading,read)) burst.Reading=null; }
-                if(!ReferenceEquals(cell,burst.Entries[^1])) return;
+                if(!burst.Failed && !ReferenceEquals(cell,burst.Entries[^1])) return;
                 if(!ScopedPendingOwnerCurrent(pending) || !IsVisible || burst.Attachment!=_exportAttachmentGeneration ||
-                    burst.Generation!=_actLoadGeneration || !ReferenceEquals(burst.Observed,_scopedActFeedCursor)) ready=null;
-                ParkUntouchedActEditor(burst);
-                while(ScopedActCellDraftActive() && ScopedPendingOwnerCurrent(pending) && IsVisible)
+                    burst.Generation!=_actLoadGeneration || !ReferenceEquals(burst.Observed,_scopedActFeedCursor))
+                {
+                    ready=null;
+                    PreserveRetiredActDrafts();
+                }
+                if(!burst.Failed) ParkUntouchedActEditor(burst);
+                while(!burst.Failed && ScopedActCellDraftActive() && ScopedPendingOwnerCurrent(pending) && IsVisible)
                     {
                         var changed=burst.NextInput;
                         await changed.Task;
                         if(!ReferenceEquals(cell,burst.Entries[^1])) return;
                     }
+                if(ScopedActCellDraftActive()) PreserveRetiredActDrafts();
                 burst.Closing=true;
             }
             if(cell is not null) cell.Burst.Publishing=true;
@@ -1951,10 +1994,12 @@ public partial class ActsEditorView
         }
         SetStatus("S-01: "+failure,true);
         if(cell is not null && cell.Burst.Recovery is null) CaptureActCellRecovery(cell.Burst);
-        ShowActRecoveryText($"Договор ID {pending.ContractId}, КС-2 ID {actId}\n"+
+        var recoveryText=$"Договор ID {pending.ContractId}, КС-2 ID {actId}\n"+
             $"Операция {pending.Command.Intent.OperationId:N}\n{failure}\n"+
             (applied ? "Запись подтверждена SQL. Не повторяйте ввод; обновите данные.\n" :
                 unknown ? "Не повторяйте ввод до сверки COMMIT.\n" : "Сравните с серверными данными перед повторным вводом.\n")+
-            (cell is null ? pending.Input : cell.Burst.Recovery));
+            (cell is null ? pending.Input : cell.Burst.Recovery);
+        RememberActRecoveryText(recoveryText);
+        if(ScopedPendingOwnerCurrent(pending) && IsVisible) ShowActRecoveryText(recoveryText);
     }
 }

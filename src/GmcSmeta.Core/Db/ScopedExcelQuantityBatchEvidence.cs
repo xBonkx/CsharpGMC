@@ -88,6 +88,8 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         // can account for unmatched family/section rows. It is not a quantity-only
         // exception and never authorizes selecting those rows as quantity targets.
         var reviewProof=plan.ReviewedNoWriteProof(expectedOwner);
+        if(plan.HasReviewedFamily && appendSelection is null)
+            throw new SqlWriteDependencyException("Рассмотренная семья требует полного пакета добавлений с проверкой всех её исходных строк.");
         Dictionary<int,ExcelExistingSourceRow>? appended=null;
         Dictionary<int,SqlExcelAppendCommand.KeptRow>? preservedRows=null;
         if(appendSelection is not null)
@@ -178,7 +180,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
 
     private static bool NativeMatches(SqlEstimateIdentityOriginal.Row raw, ExcelExistingDbRow old)
     {
-        if (raw.System != old.SystemId || raw.Parent is not null || raw.StageSource is not null ||
+        if (raw.System != old.SystemId || raw.Parent != old.ParentId || raw.StageSource is not null ||
             raw.SourceOwner is not null || raw.Outside != false || raw.Manual.Value is not null ||
             !raw.Name.MatchesNative(old.Name) || !raw.Unit.MatchesNative(old.Unit) ||
             !raw.Extra.MatchesNative(old.ExtraJson) ||

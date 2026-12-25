@@ -256,7 +256,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("Mouse.LeftButton == MouseButtonState.Released && !ActGrid.IsMouseCaptureWithin", feed);
         Assert.Contains("loaded.ScopedCursor is not { IsPartial:false } next", feed);
         Assert.Contains("new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner,", scoped);
-        Assert.Contains("historySource,_scopedHistoryCursor,removal);", scoped);
+        Assert.Contains("historySource,_scopedHistoryCursor,removal) {DisplayOwner=CaptureActInputOwner()};", scoped);
         Assert.Contains("ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor", scoped);
         Assert.Contains("var previousHistory=pending.HistoryCursor;", scoped);
         var admission=scoped[scoped.IndexOf("private bool ScopedCommandReady",StringComparison.Ordinal)..
@@ -328,13 +328,13 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("completion.Result is { Saved:false,UnknownCommit:false,ScopedResult:null }",write[transfer..yield]);
         Assert.Contains("dispatchError=ex;",write[transfer..yield]);
         Assert.Contains("if(dispatchError is not null)",write[yield..disable]);
-        var reconcile=write.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pending.Command.Intent)",StringComparison.Ordinal);
+        var reconcile=write.IndexOf("result=await _reconcileScopedAct(pending);",StringComparison.Ordinal);
         Assert.True(reconcile>disable);
         Assert.Contains("if(reconcileOnly || unknown)",write[disable..reconcile]);
         Assert.DoesNotContain("EnqueueScoped",write[reconcile..]);
         Assert.Contains("await queue!.SealScopedAndDrainAsync();",write[transfer..reconcile]);
         Assert.Contains("if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;",write);
-        var publication=write.LastIndexOf("if(confirmedReceipt is null && !ScopedPendingOwnerCurrent(pending)) return;",StringComparison.Ordinal);
+        var publication=write.LastIndexOf("if(confirmedReceipt is null && !ScopedPendingOwnerCurrent(pending))",StringComparison.Ordinal);
         var unresolved=write.IndexOf("if(unknown)",publication,StringComparison.Ordinal);
         var readback=write.IndexOf("var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed,prefetched:ready);",unresolved,StringComparison.Ordinal);
         Assert.True(publication>reconcile && unresolved>publication && readback>unresolved);
@@ -383,7 +383,7 @@ public sealed class KsActReadLifecycleSourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var scoped = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedWrites.cs"));
         var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs")).Replace("\r\n","\n");
-        Assert.Contains("if(!ScopedPendingDocumentCurrent(pending)) return;", scoped);
+        Assert.Contains("if(!ScopedPendingDocumentCurrent(pending))", scoped);
         Assert.Contains("await WaitForConfirmedActAttachmentAsync(confirmed.Pending.Owner, SameReadbackSelection)", loader);
         Assert.Contains("attachment == _exportAttachmentGeneration", loader);
         Assert.Contains("if (ConfirmedAttachmentCurrent()) break;", loader);

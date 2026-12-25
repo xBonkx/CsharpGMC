@@ -28,7 +28,6 @@ public partial class EstimateView
         var order=_materialsOrderVersion; var sort=_materialsSort; var filter=ExportFilter();
         var cursor=_scopedMaterialsCursor; var observed=_materialsFeedObserved;
         var summary=_summaryPublishedAmounts; var sumView=_summaryAggregateBaseline; var sumRows=SummaryGrid?.ItemsSource;
-        var totals=_totalsPublishedRead; var totalRows=TotalsGrid?.ItemsSource;
         var visits = new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
             page=>page switch { "estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,
                 "summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible }, ()=>_totalsFeedVisit);
@@ -51,16 +50,17 @@ public partial class EstimateView
             ReferenceEquals(summary.Data,_costSummaryData) && summary.Data.Origin?.ContractId==doc.ContractId &&
             ReferenceEquals(sumRows,SummaryGrid?.ItemsSource) && ReferenceEquals(owner,_scopedSummaryOwner) &&
             Same(_scopedSummaryCursor) && Same(_summaryFeedObserved);
-        bool Totals()=>totals is { HistoryLost: false } && totalRows is not null && !_totalsLoading && !_totalsBindingIncomplete &&
-            _totalsPendingDisplay is null && !HasGridEdit(TotalsGrid) && _totalsRevision==_serverRevision &&
-            ReferenceEquals(totals,_totalsPublishedRead) && ReferenceEquals(totalRows,TotalsGrid?.ItemsSource) &&
-            ReferenceEquals(totals.Totals,_costTotalsData) && totals.Document==doc.Totals && ReferenceEquals(owner,_totalsFeedOwner) &&
-            Same(totals.Cursor) && ReferenceEquals(totals.Cursor,_totalsPublishedCursor) && Same(_totalsFeedObserved) &&
-            (Summary() || totals.Opening is { } opening && opening.Nonce==nonce &&
-                opening.Data.Origin?.ContractId==doc.ContractId && ReferenceEquals(opening.Data.DocumentTotals,totals.Document));
-        bool Target(string page)=>Owns() && (page switch { "materials" or "estimate"=>true,"summary"=>Summary(),"totals"=>Totals(),_=>false });
-        if ((!Summary() && !Totals()) || StartStandaloneMoney(doc,owner,nonce,batch.Before.Keys.First(),writer,completion,
+        var Totals=CaptureAcceptedWarmTotals(doc,owner,nonce,Summary);
+        var admittedKinds=_scopedFeedKinds;
+        var cold=admittedKinds?.Contains(writer.Intent.Kind)==true;
+        var coldSummary=cold && ColdAcceptedAvailable("summary");
+        var coldTotals=cold && ColdAcceptedAvailable("totals");
+        if ((!Summary() && !Totals() && !coldSummary && !coldTotals) ||
+            StartStandaloneMoney(doc,owner,nonce,batch.Before.Keys.First(),writer,completion,
             recovery,settled,Owns,"cost_price") is not { } tab) return;
+        bool Target(string page)=>Owns() && (page switch { "materials" or "estimate"=>true,
+            "summary"=>Summary() || coldSummary && ReferenceEquals(admittedKinds,_scopedFeedKinds) && ColdAcceptedAvailable(page,tab),
+            "totals"=>Totals() || coldTotals && ReferenceEquals(admittedKinds,_scopedFeedKinds) && ColdAcceptedAvailable(page,tab),_=>false });
         tab.Delta=Task.FromResult<AcceptedMoneyImage?>(delta);
         tab.Image=doc;
         tab.ImageCurrent=Owns;

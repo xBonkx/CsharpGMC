@@ -957,7 +957,7 @@ public partial class EstimateView
     {
         if (_detached) return;
         ++_summaryTransportFilterVersion;
-        RetireChangedAcceptedColdTarget("summary");
+        if (ReprojectAcceptedColdTarget("summary")) return;
         if (DeferColdSummaryView() || _costSummaryData is not { } data) return;
         // Preserve the command-owner fence above, including A→B→A. Skip only a
         // clean, already displayed equivalent filter; never cancel or bless pending work.
@@ -1061,6 +1061,7 @@ public partial class EstimateView
         if (_summaryLoading && !_summaryBusy && _costSummaryData is null && !_detached &&
             _visibleEstimateMode == "summary" && _summaryOpening is { Source: not null } opening &&
             ReferenceEquals(opening.Source, SummaryGrid.ItemsSource)) return true;
+        if (CanChangeAcceptedColdView("summary")) return true;
         if (_summaryLoading || _summaryBusy || _costSummaryData is null)
         {
             SetStatus("Дождитесь завершения текущей операции со сводной перед изменением вида.", true);
@@ -1106,7 +1107,7 @@ public partial class EstimateView
     // choice. Dirty state blocks edits/exports against the old visible rows.
     private void SummaryRefreshExplicitView(bool forceRebind = true)
     {
-        RetireChangedAcceptedColdTarget("summary");
+        if (ReprojectAcceptedColdTarget("summary")) return;
         if (DeferColdSummaryView()) return;
         if (_costSummaryData is { } data && SummaryGrid is { } grid &&
             (_scopedReadNonce is null ? data.Rows.Count >= BackgroundSearchRowThreshold :

@@ -42,7 +42,7 @@ public sealed class KsSummaryQuantityNavigationTests
         Assert.True(manual>0);
         Assert.DoesNotContain("Dispatcher.BeginInvoke",rejected[..manual]);
         Assert.DoesNotContain("ShowActRecoveryText",rejected[..manual]);
-        Assert.Contains("LastRejectedQuantity.Tag=recovery;",rejected[..manual]);
+        Assert.Contains("RememberActRecoveryText(recovery);",rejected[..manual]);
         Assert.Contains("SetStatus(\"Объём не сохранён: ",rejected[..manual]);
         Assert.Contains("ShowActRecoveryText(text);",rejected[manual..]);
         var host=File.ReadAllText(Path.Combine(app,"ActsEditorView.xaml.cs"));

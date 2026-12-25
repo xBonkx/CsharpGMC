@@ -79,6 +79,10 @@ public sealed class KsRowVm : INotifyPropertyChanged
     {
         if (_quantityPreview?.Complete(token, outcome) == true) Raise(nameof(DisplayNow), nameof(DisplayAmount));
     }
+    internal void WithdrawQuantityPreview()
+    {
+        if (_quantityPreview?.Clear()==true) Raise(nameof(DisplayNow),nameof(DisplayAmount));
+    }
     public string Left { get => _left; set => SetField(ref _left, value); }
     public string Issued { get => _issued; set => SetField(ref _issued, value); }
     public string Price { get => _price; set => SetField(ref _price, value); }

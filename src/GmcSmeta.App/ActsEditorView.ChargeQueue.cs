@@ -64,18 +64,26 @@ public partial class ActsEditorView
         }
         var generation = _actLoadGeneration; var attachment = _exportAttachmentGeneration;
         var inputs = _scopedInputs; var act = _actId; var nonce = _scopedReadNonce;
-        return GridEditInteraction.TryDiscardTabText(box, FormatChargeInput(value), () => ownerCurrent() &&
+        var discarded=GridEditInteraction.TryDiscardTabText(box, FormatChargeInput(value), () => ownerCurrent() &&
             IsVisible && generation == _actLoadGeneration && attachment == _exportAttachmentGeneration &&
             ReferenceEquals(inputs, _scopedInputs) && act == _actId && nonce == _scopedReadNonce);
+        if(discarded) _ownedChargeDrafts.Remove(focused);
+        return discarded;
     }
 
     private void QueueCharge(ActChargeKind kind)
     {
-        if (GridEditInteraction.ConsumeDiscardedTabText(ChargeEditor(kind))) { SignalActCellInput(); return; }
-        if(_scopedReadNonce is not null)
+        if (GridEditInteraction.ConsumeDiscardedTabText(ChargeEditor(kind)))
+        { _ownedChargeDrafts.Remove(kind); SignalActCellInput(); return; }
+        _ownedChargeDrafts.Remove(kind,out var draft);
+        if(_building) { PreserveActDraft(draft); return; }
+        if(_scopedReadNonce is not null || draft is not null)
         {
             SignalActCellInput();
-            CommitScopedCharge(kind);
+            if(draft is {Retired:false} && ActInputOwnerCurrent(draft.Owner) && ReferenceEquals(draft.Editor,ChargeEditor(kind)) &&
+                _scopedInputs?.Charges.TryGetValue(kind,out var basis)==true &&
+                (ScopedCanSubmit || CanAdmitActCell(basis,SqlActChargeCommand.Target(basis)))) CommitScopedCharge(kind);
+            else PreserveActDraft(draft);
             return;
         }
         if (_building || _loadingAct || _loadFailed || _signed || _contractLocked ||

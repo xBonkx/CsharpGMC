@@ -13,9 +13,9 @@ public partial class EstimateView
     private const int MaxMaterialsOrderPreviewRows = EstimateDragPlan.MaxPositions;
 
     private sealed record MaterialsOrderBasis(EstimateDocument Estimate, SqlSectionIdentity Identity,
-        DataGrid Grid, ObservableCollection<MaterialsRow> PublishedRows, MaterialsRow[] Section, MaterialsRow[] Selection,
-        MaterialsRow[] Moving, bool Families,
-        Func<bool> OwnerCurrent, Func<bool> DragCurrent);
+        DataGrid Grid, ObservableCollection<MaterialsRow> PublishedRows, MaterialsRow[] Section, MaterialsRow[] FullSection,
+        MaterialsRow[] Selection, MaterialsRow[] Moving, bool Families,
+        Func<bool> OwnerCurrent, Func<bool> DragCurrent, Func<bool> DisclosureCurrent);
 
     private bool MaterialsOrderEnabled =>
         _scopedFeedKinds?.Contains(SqlPositionOrderCommand.FixtureKind) == true &&
@@ -44,19 +44,28 @@ public partial class EstimateView
         if (system is <= 0 or > int.MaxValue || selection.Any(row => row.SystemId != system)) return null;
         var section = published.Where(row => row.SystemId == system && !row.IsSystemHeader)
             .Take(MaxMaterialsOrderPreviewRows + 1).ToArray();
-        // A family route requires every root and every direct child physically
-        // visible, expanded and from the exact published source. Old flat
-        // sections keep their original native-order check.
+        // Section is the exact visible slice used for preview. The already
+        // published canonical hierarchy owns every physical root and child,
+        // even while its disclosure hides components from the grid.
         if (section.Length > MaxMaterialsOrderPreviewRows || selection.Length >= section.Length ||
             !section.ToHashSet(ReferenceEqualityComparer.Instance).IsSupersetOf(selection) ||
             published.FirstOrDefault(row => row.SystemId == system && row.IsSystemHeader) is not { IsExpanded: true } header)
             return null;
-        var families=section.Any(row=>row.IsSub || row.HasChildren);
-        if (families ? !identity.StageOf.HasValue || !MatchesStageMaterialsFamilies(data,section,header,system) :
+        var built=_materialsBuilt;
+        var complete=built.Where(row=>row.SystemId==system && !row.IsSystemHeader)
+            .Take(MaxMaterialsOrderPreviewRows+1).ToArray();
+        if(complete.Length>MaxMaterialsOrderPreviewRows) return null;
+        var families=complete.Any(row=>row.IsSub || row.HasChildren);
+        // Same full projection and fold witness as the existing cross-section
+        // preview. No hidden ID is inferred from a visible count or group.
+        var collapsed=families ? CaptureTransferExpansion(published,null) : null;
+        if (families ? !identity.StageOf.HasValue || collapsed is null ||
+            !MatchesStageMaterialsFamilies(data,complete,header,system) :
             section.Any(row => row.IsGroup || row.IsSub || row.HasChildren ||
                 row.Source is not { ParentId: null, IsAreaSummary: false } || row.Source.Id != row.PositionId) ||
             !section.Select(row => row.Source).SequenceEqual(data.Positions.Where(p => p.SystemId == system)) ||
-            section.Any(row => !ReferenceEquals(row.Parent, header))) return null;
+            section.Any(row => !ReferenceEquals(row.Parent, header)) ||
+            !section.SequenceEqual(complete,ReferenceEqualityComparer.Instance)) return null;
         var selectedIds=selection.Select(row=>row.PositionId).ToHashSet();
         var moving=families ? section.Where(row=>selectedIds.Contains(row.Source!.ParentId??row.PositionId)).ToArray() : selection;
         if (moving.Length>=section.Length) return null;
@@ -71,8 +80,10 @@ public partial class EstimateView
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;
         var order = _materialsOrderVersion;
+        bool DisclosureCurrent() => collapsed is null ||
+            collapsed.SetEquals(built.Where(row=>row.HasChildren && !row.IsExpanded).Select(MaterialTransferKey));
         bool OwnerCurrent() => ScopedMaterialsDragViewCurrent && MaterialsOrderEnabled &&
-            ReferenceEquals(grid, MaterialsGrid) && header.IsExpanded && ReferenceEquals(window, Window.GetWindow(this)) &&
+            ReferenceEquals(built,_materialsBuilt) && ReferenceEquals(grid, MaterialsGrid) && header.IsExpanded && ReferenceEquals(window, Window.GetWindow(this)) &&
             nonce == _scopedReadNonce && session == _scopedSession && connection == _sqlConnectionString &&
             revision == _materialsRevision && visit == _materialsFeedVisit && load == _materialsLoadVersion &&
             order == _materialsOrderVersion && identity == _scopedStructureIdentity && ReferenceEquals(estimate, _estimate) &&
@@ -82,13 +93,14 @@ public partial class EstimateView
             ReferenceEquals(data, _materialsKpPublished);
         bool DragCurrent() => OwnerCurrent() && !_materialsBusy && !_scopedWritePending &&
             ReferenceEquals(grid.ItemsSource, published) && GridSelectionScope.MatchesRows(grid, selection);
-        return DragCurrent() ? new(estimate, identity, grid, published, section, selection, moving, families, OwnerCurrent, DragCurrent) : null;
+        return DragCurrent() && DisclosureCurrent() ? new(estimate, identity, grid, published, section, complete, selection,
+            moving, families, OwnerCurrent, DragCurrent, DisclosureCurrent) : null;
     }
 
-    private static bool MatchesStageMaterialsFamilies(CostMaterialsData data,MaterialsRow[] section,MaterialsRow header,long system)
+    internal static bool MatchesStageMaterialsFamilies(CostMaterialsData data,MaterialsRow[] section,MaterialsRow header,long system)
     {
         var native=data.Positions.Where(row=>row.SystemId==system).Take(MaxMaterialsOrderPreviewRows+1).ToArray();
-        if (native.Length!=section.Length || native.Select(row=>row.Id).Distinct().Count()!=native.Length) return false;
+        if (native.Length>MaxMaterialsOrderPreviewRows || native.Length!=section.Length || native.Select(row=>row.Id).Distinct().Count()!=native.Length) return false;
         // Reuse the canonical Materials projection's root/child bands, not
         // raw rank order (historical child ranks can be interleaved).
         var bands=MaterialsProjection.KpBands.From(native,default);
@@ -108,7 +120,7 @@ public partial class EstimateView
             else
             {
                 var hasChildren=bands.Get(true,row.PositionId).Count!=0;
-                if(!ReferenceEquals(row.Parent,header) || row.HasChildren!=hasChildren || hasChildren && !row.IsExpanded) return false;
+                if(!ReferenceEquals(row.Parent,header) || row.HasChildren!=hasChildren) return false;
                 parent=row;
             }
         }
@@ -186,14 +198,18 @@ public partial class EstimateView
 
     private async Task ReorderMaterialsSectionAsync(MaterialsDrag source, MaterialsOrderBasis basis, long? after)
     {
-        var shown = basis.Section.Select(row => row.PositionId).ToArray();
-        var requested=basis.Families
-            ? MaterialsSectionOrder.PlanFamilies(basis.Section.Select((row,i)=>new EstimateDragPlan.Position(
+        var shown = basis.FullSection.Select(row => row.PositionId).ToArray();
+        var nativeRequested=basis.Families
+            ? MaterialsSectionOrder.PlanFamilies(basis.FullSection.Select((row,i)=>new EstimateDragPlan.Position(
                 row.PositionId,row.SystemId,row.Source!.ParentId,i)).ToArray(),source.Roots,after)
             : MaterialsSectionOrder.Plan(shown, source.Roots, after);
-        if (requested is null ||
-            CreateMaterialsOrderPreview(basis, requested) is not { } preview ||
-            !MaterialsDragCurrent(source) || !basis.DragCurrent() || _scopedReadNonce is not { } nonce)
+        if (nativeRequested is null) return;
+        // Preview only the exact visible subset; native order always includes
+        // collapsed components and their original relative child ranks.
+        var visible=basis.Section.Select(row=>row.PositionId).ToHashSet();
+        var requested=nativeRequested.Where(visible.Contains).ToArray();
+        if (CreateMaterialsOrderPreview(basis, requested) is not { } preview ||
+            !MaterialsDragCurrent(source) || !basis.DragCurrent() || !basis.DisclosureCurrent() || _scopedReadNonce is not { } nonce)
             return;
         var session = _scopedSession;
         var system = checked((int)basis.Selection[0].SystemId);
@@ -209,7 +225,7 @@ public partial class EstimateView
             _materialsPendingOrder = null;
             // Do not touch a different document/tab or its newer projection.
             // Rejection restores only this exact still-visible temporary list.
-            if (!preview.IsDisplayed || !basis.OwnerCurrent()) return;
+            if (!preview.IsDisplayed || !basis.OwnerCurrent() || !basis.DisclosureCurrent()) return;
             ApplyMaterialsOrder(preview, basis.Section.Select(row => row.PositionId).ToArray());
             RestoreMaterialsOrderSelection(preview, () => basis.OwnerCurrent() && preview.IsDisplayed);
         }
@@ -230,20 +246,20 @@ public partial class EstimateView
                 if (!original.MatchesMaterialsOrder(shown,basis.Families))
                     throw new SqlWriteDependencyException("Изменился исходный порядок или состав раздела.");
                 var command = SqlPositionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session,
-                    Guid.NewGuid(), requested,stageMaterialFamilies:basis.Families);
+                    Guid.NewGuid(), nativeRequested,stageMaterialFamilies:basis.Families);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             _materialsBusy = false;
             _scopedWritePending = false;
             preparing = false;
-            if (!Current() || !SelectionCurrent())
+            if (!Current() || !SelectionCurrent() || !basis.DisclosureCurrent())
                 throw new SqlWriteDependencyException("Материалы или выделение изменились. Порядок не отправлен.");
             // The drag loop has already ended here. Only the exact preview
             // and its frozen document still authorize admission. SQL, receipt,
             // undo and authoritative readback all reuse the position-order path.
             await SubmitScopedEstimateAsync(prepared, "Перестановка материалов", "order", "",
                 recoveryPositions: source.Roots,
-                ownerBeforeAdmission: () => Current() && SelectionCurrent(),
+                ownerBeforeAdmission: () => Current() && SelectionCurrent() && basis.DisclosureCurrent(),
                 cellOutcome: Complete);
             // Confirmed or uncertain stays temporary until the ordinary
             // publication replaces ItemsSource. No replay or fake rollback.

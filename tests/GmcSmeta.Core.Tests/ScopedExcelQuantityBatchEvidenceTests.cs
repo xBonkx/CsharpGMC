@@ -585,6 +585,73 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
+    public void ExplicitWholeFamilyChoiceBindsPhysicalChildUnderChosenParentAndRetainsManualFields()
+    {
+        var old=Existing();
+        var parent=Existing(11,"Группа") with {Name="Ручная группа",Quantity=7m,Price=300m,HasChildren=true,
+            HasDependencies=true,OrdinaryFamilyChildCount=1,SourceRow=10};
+        var child=Existing(12,"Крепёж") with {Name="Ручная комплектующая",Quantity=8m,ParentId=parent.Id,
+            ParentName=parent.Name,HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=11};
+        var twin=parent with {Id=21,SourceRow=20};
+        var other=Existing(22,"Другой компонент") with {ParentId=twin.Id,ParentName=twin.Name,
+            HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=21};
+        var block=new ExcelImportBlock {Sheet="Лист",FirstRow=2,LastRow=6};
+        var section=new ExcelImportSection{Name=old.SectionPath};
+        block.Sections.Add(section);
+        section.Positions.Add(new(){Name="Труба",Number=old.Number,Unit=old.Unit,Quantity=3m,SourceRow=3});
+        var family=new ExcelImportPosition {Name="Группа",Unit=parent.Unit,Quantity=2m,SourceRow=4};
+        family.Children.Add(new(){Name="Крепёж",Unit=child.Unit,Quantity=3m,SourceRow=5});
+        section.Positions.Add(family);
+        section.Positions.Add(new(){Name="Новая строка",Unit="компл.",Quantity=1m,SourceRow=6});
+        var incoming=ExcelExistingUpdatePlan.Flatten([block]).ToArray();
+        var all=new[]{old,parent,child,twin,other};
+        var plan=Plan(all,incoming);
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        var shown=Assert.Single(offer.Rows);
+        Assert.Equal(parent,Assert.Single(shown.Candidates));
+        var member=Assert.Single(shown.FamilyFor(parent.Id)!);
+        Assert.Equal(incoming[2],member.Source);
+        Assert.Equal(child,member.Existing);
+        Assert.Null(shown.FamilyFor(twin.Id)); // similarly labelled parent, not the physical family
+        var choice=new ExcelExistingUpdatePlan.ScopedMappingChoice(offer.PlanId,2,parent.Id);
+        Assert.Empty(Assert.Single(plan.ScopedQuantityMapping(Owner,allowFamilyAppend:false)!.Rows).Candidates);
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,[choice],allowFamilyAppend:false));
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,[choice with{ExistingId=twin.Id}]));
+        var reviewed=plan.ResolveScopedQuantityMapping(Owner,[choice]);
+        Assert.True(reviewed.HasReviewedFamily);
+        Assert.NotEqual(plan.PlanId,reviewed.PlanId);
+        Assert.Equal(new[]{11L,12L},reviewed.Differences.Where(d=>d.ReviewedRetained).Select(d=>d.Existing!.Id));
+        Assert.All(reviewed.Differences.Where(d=>d.ReviewedRetained),d=>
+        { Assert.True(reviewed.IsReviewedMapping(Owner,d)); Assert.False(d.SafeToApply); });
+        ExcelExistingSectionIdentity[] sections=[new(7,null,old.SectionPath,null)];
+        var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(
+            block,reviewed,sections,Owner,includeQuantity:true));
+        Assert.Equal(new[]{1},selection.ChangedOrdinals);
+        Assert.Equal(4,Assert.Single(selection.Appended!).Ordinal);
+        Assert.Equal(new[]{11L,12L},selection.Kept.Where(k=>k.RetainsOrdinaryValues).Select(k=>k.Existing.Id));
+        var raw=all.Select(Raw).ToArray();
+        ScopedExcelQuantityBatchEvidence Combined(SqlEstimateIdentityOriginal.Row[] rows,int[] selected) =>
+            ScopedExcelQuantityBatchEvidence.Prepare(reviewed,Hash,Cursor,Owner,new(Nonce,Owner,rows),selected,appendSelection:selection);
+        Assert.Equal(old.Id,Assert.Single(Combined(raw,[1]).Edits).Existing.Id);
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(raw,[2]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw,[1])); // no partial qty-only route
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(raw.Select(row=>row.Id==child.Id ?
+            row with {Quantity=SqlWriteValue.From(Math.BitIncrement((double)child.Quantity))}:row).ToArray(),[1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(raw.Select(row=>row.Id==child.Id ?
+            row with {Parent=twin.Id}:row).ToArray(),[1]));
+
+        // Two equal child names within the chosen physical parent have no
+        // exact mapping. The old whole-family exclusion remains available.
+        var duplicateParent=parent with {OrdinaryFamilyChildCount=2};
+        var duplicate=child with {Id=13,SourceRow=12};
+        family.Children.Add(new(){Name="Крепёж",Unit=child.Unit,Quantity=3m,SourceRow=8});
+        block.LastRow=8;
+        var ambiguous=Plan([old,duplicateParent,child,duplicate,twin,other],ExcelExistingUpdatePlan.Flatten([block]).ToArray());
+        var unresolved=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(ambiguous.ScopedQuantityMapping(Owner));
+        Assert.Empty(Assert.Single(unresolved.Rows).Candidates);
+    }
+
+    [Fact]
     public void ManualQuantitySignedFormulaLinksUnitAndImpossibleAssignmentsStayProtected()
     {
         var old=Existing();var source=Incoming(old) with {StableId=null};var twin=Existing(71);

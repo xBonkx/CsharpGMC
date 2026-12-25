@@ -220,6 +220,11 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
             new Dictionary<long,SqlProcurementFieldOriginal>{{leafId,original}},new Dictionary<long,CostMaterialsPosition>{{leafId,leaf}},
             new Dictionary<long,CostMaterialsPosition>{{leafId,next}},default));
         Assert.Same(doc,image.Document);
+        var cursor=new SqlWriteFeedCursor(epoch,80,7,48);
+        HashSet<string> kinds=[writer.Intent.Kind];
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor,kinds,false,false);
+        Assert.True(image.OwnsColdCheckpoint(writer,doc,nonce,session,cursor,kinds,checkpoint));
+        Assert.False(image.OwnsColdCheckpoint(writer,doc,nonce,session,cursor,kinds,checkpoint with {Cursor=new(epoch,81,7,48)}));
         var expected=component ? root.Qty*root.Plan!.Value + leaf.Qty*effective : leaf.Qty*effective;
         var raw=new CostSummaryRow(rootId,14,"Фланец","шт",root.Qty,"",0,0,0,0,false,false,false,false,
             root.UnitCost,root.Price,2m,8m,root.Fact.HasValue,root.Plan,false,false,FactPrice:root.Fact)

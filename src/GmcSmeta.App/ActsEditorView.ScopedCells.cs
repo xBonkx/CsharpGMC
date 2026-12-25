@@ -20,6 +20,7 @@ public partial class ActsEditorView
         internal readonly long Generation=generation, Attachment=attachment;
         internal readonly List<ActCellEntry> Entries=[];
         internal readonly List<ScopedConfirmedAct> Proofs=[];
+        internal readonly Dictionary<KsRowVm,string> SectionBefore=[];
         internal readonly TaskCompletionSource Settled=new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource NextInput=new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal CancellationTokenSource? Reading;
@@ -107,12 +108,14 @@ public partial class ActsEditorView
         var inputs=b.Entries.Select(e=>(confirmed.Contains(e.Pending.Command.Intent.OperationId) ?
             "Подтверждено SQL; не повторять" : "Сверить с сервером")+
             $" · {e.Pending.Command.Intent.OperationId:N}: {e.Pending.Input}").ToList();
-        if(_qtyEditor is { } editor && ActGrid.CurrentCell.Item is KsRowVm row)
-            inputs.Add(row.Name+": "+editor.Text);
-        foreach(var kind in Enum.GetValues<ActChargeKind>())
-            if(ChargeEditor(kind) is {IsKeyboardFocusWithin:true,IsEnabled:true} box)
-                inputs.Add(ChargeLabel(kind)+": "+box.Text);
+        // The active draft was bound at editor opening; a changed current
+        // row/focus is not evidence that it belongs to this failed burst.
+        foreach(var draft in _ownedChargeDrafts.Values.Append(_ownedQuantityDraft).OfType<ActBoundDraft>())
+            if(draft.Text!=draft.Initial && ReferenceEquals(draft.Owner.Sheet,b.Sheet) &&
+                ReferenceEquals(draft.Owner.Cursor,b.Entries[0].Pending.Cursor))
+                inputs.Add(draft.Label+" (не отправлено): "+draft.Text);
         b.Recovery=string.Join("\n",inputs);
+        RememberActRecoveryText($"Договор ID {b.Entries[0].Pending.ContractId}, КС-2 ID {b.Entries[0].Pending.ActId}\n"+b.Recovery);
     }
 
     private void ShowSectionCellDelta(KsRowVm row,SqlActQuantityCommand.Original basis,SqlWritePreparedCommand write)
@@ -129,6 +132,7 @@ public partial class ActsEditorView
             var change=write.Intent.Changes[i];
             var price=Money.FromDouble(native.HistoricalPrice??(double)native.Price.Value!);
             decimal Line(SqlWriteValue v)=>v.Value is double q ? LineAmount(Money.FromDouble(q),price) : 0m;
+            _actCells?.SectionBefore.TryAdd(section,section.Amount);
             var old=section.Amount.Length==0 ? 0m : NumberText.Parse(section.Amount);
             if(old is decimal baseline)
             {
@@ -143,7 +147,7 @@ public partial class ActsEditorView
     {
         try
         {
-            if(Current is not {Signed:false} current) return;
+            if(e.Burst.Closing || Current is not {Signed:false} current) return;
             var burst=e.Burst;
             var draft=burst.Draft is { } p && ReferenceEquals(p.Owner,current) && p.Through==burst.Entries.Count-1
                 ? p.Data : null;

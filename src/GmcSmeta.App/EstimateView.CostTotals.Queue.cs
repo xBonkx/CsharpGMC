@@ -296,7 +296,9 @@ public partial class EstimateView
             if (!Owned()) return;
             item.Outcome = outcome;
             pending.Outcome = batch.All(c => c.Outcome.HasValue) ? outcome : null;
-            if (outcome == PendingCellOutcome.Confirmed || TotalsGrid?.IsVisible != true) return;
+            if (outcome == PendingCellOutcome.Confirmed) return;
+            // The token still owns this actual row after a guarded sibling
+            // switch. A hidden failure must not resurrect its accepted label on return.
             item.Row.SetPendingDisplay(column, outcome == PendingCellOutcome.Uncertain ? display + " ?" : null);
             // On refusal/unknown show only the confirmed totals until publication.
             if (Owned()) pending.ClearFigures?.Invoke();

@@ -11,6 +11,7 @@ internal static class SummaryEnterChecks
 {
     internal static void Run()
     {
+        SummaryTotalsReturnChecks.Run();
         Scenario("kp",workRead:"w_usell"); Scenario("kp",workRead:"m_uprice");
         Scenario("kp",discardDraft:true);
         Scenario("kp",failedDraft:true);Scenario("kp",failedDraft:true,draftUnknown:true);

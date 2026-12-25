@@ -389,26 +389,54 @@ public partial class EstimateView
             ReferenceEquals(summaryCursor, _scopedSummaryCursor) && summaryCursor is not null &&
             summaryCursor.IsCompletedContinuationOf(owner) && summaryCursor.Version == owner!.Version &&
             (observed is null || observed.IsCompletedContinuationOf(owner) && observed.Version == owner.Version);
-        bool Current() => version == _summaryDraftGeneration && !_detached && source is not null &&
-            _visibleEstimateMode == "summary" && visit == _summaryFeedVisit && filter == _summaryTransportFilterVersion &&
-            ReferenceEquals(grid, SummaryGrid) && ReferenceEquals(source, grid!.ItemsSource) &&
+        var tab = _acceptedCellTab;
+        var native = _scopedSummaryNumbers; var suppliers = _scopedSummarySuppliers;
+        var mode = _summaryMode; var session = _scopedSession;
+        bool SameSource() => version == _summaryDraftGeneration && !_detached && source is not null &&
+            filter == _summaryTransportFilterVersion && ReferenceEquals(grid, SummaryGrid) && ReferenceEquals(source, grid!.ItemsSource) &&
             ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData) &&
             ReferenceEquals(baseline, _summaryAggregateBaseline) && _summaryDeferredRows is null;
+        // Only a source-owned display ticket may follow these observed moves.
+        // Do not rebase the actual edit/admission visit or let a different tab
+        // borrow a pending editor. Keep the existing canonical worker result.
+        bool SameAcceptedFrame() => tab is {Mode:"summary",StandaloneCurrent:null} &&
+            ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Grid,grid) && ReferenceEquals(tab.Rows,source) &&
+            ReferenceEquals(tab.Burst.Document,estimate) && ReferenceEquals(tab.Burst.Cursor,owner) &&
+            tab.Burst is {Arrival:null,CostTabOwner:not null} burst && OrdinaryEstimateMoneyOwner && SameSource() && SameContractBasis() &&
+            !_summaryLoading && !_summaryBusy && mode==_summaryMode && session==_scopedSession &&
+            ReferenceEquals(native,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
+            (_scopedFeedCursor ?? owner) is {} seen && seen.Version==owner!.Version && seen.IsCompletedContinuationOf(owner) &&
+            burst.Accepted.Count==_summaryMoneyDrafts.Count && burst.Accepted.All(a=>
+                a.Command.Adapter is SqlPurchasePriceKeyCommand && PendingOrConfirmedPrice(a) &&
+                _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && own.Complete &&
+                ReferenceEquals(own.Inputs,a.Command.Intent.Changes));
+        if(_scopedEstimatePollTimer is not null && tab is {BeginOwnMove:null} ownTab && SameAcceptedFrame())
+            ownTab.SummaryOriginReturn=ArmAcceptedCostVisits(ownTab,"summary",SameAcceptedFrame,allCostPages:true);
+        bool Current() => SameSource() && _visibleEstimateMode == "summary" &&
+            (visit == _summaryFeedVisit || tab?.SummaryOriginReturn?.Invoke()==true);
+        bool FailedHiddenSource() => discardPrevious && _visibleEstimateMode!="summary" &&
+            tab is {Mode:"summary",Navigated:true} && ReferenceEquals(tab.Burst,_scopedCellBurst) &&
+            ReferenceEquals(tab.Grid,grid) && ReferenceEquals(tab.Rows,source) &&
+            ReferenceEquals(estimate,_estimate) && ReferenceEquals(owner,_scopedCursor) &&
+            ReferenceEquals(summaryCursor,_scopedSummaryCursor) && tab.Burst.Nonce==_scopedReadNonce &&
+            tab.Burst.Connection==_sqlConnectionString && session==_scopedSession &&
+            SameSource() && (_serverConflict || !tab.Burst.Accepted.All(PendingOrConfirmedPrice));
 
         void RestoreFrame(bool retryOnIdle, bool afterIdle = false)
         {
-            if (!Current()) return;
-            RestoreSummaryMoneyShape(Current);
-            if (!Current()) return;
+            bool Owns()=>Current() || FailedHiddenSource();
+            if (!Owns()) return;
+            RestoreSummaryMoneyShape(Owns);
+            if (!Owns()) return;
             ClearSummaryAggregateLabels();
-            if (Current()) PaintSummaryTileValues(baseline, _summaryMissingIndex);
-            if (Current()) ShowSummaryMissingCaption();
+            if (Owns()) PaintSummaryTileValues(baseline, _summaryMissingIndex);
+            if (Owns()) ShowSummaryMissingCaption();
             if (!retryOnIdle || !Current() || _summaryConfirmedOrder is null) return;
             _summaryRetryFrame = () => RestoreFrame(true, true);
             if (!afterIdle) ScheduleSummaryDeferredFrame();
         }
 
-        if (!Current()) return;
+        if (!Current()) { if(FailedHiddenSource())RestoreFrame(false);return; }
         SaleCalculation? ready = null;
         try
         {
@@ -426,7 +454,6 @@ public partial class EstimateView
                 drafts=root.Accepted.Select(a=>_summaryMoneyDrafts[a.Command.Intent.OperationId]).ToArray();
                 exactFinancialOrder=true;
             }
-            var tab = _acceptedCellTab;
             var arrival = _scopedCellBurst?.Arrival as WarmSummaryRoot;
             bool ExactArrival() => arrival is null || tab is not null && ReferenceEquals(tab,NavigableCellTab) &&
                 (ReferenceEquals(WarmPaintPrefix(tab,"summary",_scopedCellReadbacks.Count),arrival) ||
@@ -526,6 +553,8 @@ public partial class EstimateView
             }, token);
             if (!request.IsCurrent) return;
             ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
+            if (tab is {Mode:"summary"} && tab.SummaryOriginReturn?.Invoke()==true)
+                tab.RestoreSummaryAggregate=()=>Apply(afterIdle:false);
             if (tab is { Mode: "summary" } && SameContractBasis() && computed.View is { } viewForTabs &&
                 (arrival is not null ? ExactArrival() : tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
                     drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes)))))

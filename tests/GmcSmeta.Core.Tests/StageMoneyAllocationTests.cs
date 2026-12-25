@@ -90,6 +90,55 @@ public sealed class StageMoneyAllocationTests
     }
 
     [Fact]
+    public void SignedAllocationUsesCanonicalNativeParentWithoutRewritingFixedOrPeerParts()
+    {
+        static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        var selected=new SqlStageTargetCommand.StageMoney(2,false,false,"",V(null),V("sum"),V(null),V(20d),V(5d),V(2d));
+        var signed=selected with{Id=3,Target=V(101d),Locked=true,Smr=V(50d),Transport=V(10d)};
+        var rest=selected with{Id=4,Rest=true,Locked=true,Smr=V(30d),Transport=V(5d)};
+        var parent=new SqlStageTargetCommand.NativeMoney(V("sum"),V(100d),V(20d),[selected,signed,rest],false);
+        // Sum-only canonical verification needs no provider command.
+        var before=SqlStageTargetCommand.ReadCanonicalParentMoneyParts(null!,null!,1,parent,default);
+        SqlServerStages.ParentMoneyPart[] expected=[new(2,20m,5m),new(3,50m,10m),new(4,30m,5m)];
+        Assert.Equal(expected,before);
+        Assert.Equal(before,SqlStageTargetCommand.ReadCanonicalParentMoneyParts(null!,null!,1,parent,default));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageTargetCommand.ReadCanonicalParentMoneyParts(null!,null!,1,
+            parent with{Smr=V(Math.BitIncrement(100d))},default));
+        // A stored parent can be stale by one kopeck even though every header
+        // is unchanged; this is the same comparison used with calculated parts.
+        var changed=parent with{Stages=[selected with{Smr=V(20.01d)},signed,rest]};
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageTargetCommand.ReadCanonicalParentMoneyParts(null!,null!,1,changed,default));
+        // Equal aggregate from compensation is not proof of an untouched peer.
+        var compensating=parent with{Stages=[selected with{Smr=V(21d)},signed with{Smr=V(49d)},rest]};
+        var actual=SqlStageTargetCommand.ReadCanonicalParentMoneyParts(null!,null!,1,compensating,default);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageTargetCommand.RequireProjectedParentParts(
+            actual.Where(p=>p.Id==signed.Id),before.Where(p=>p.Id==signed.Id)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageTargetCommand.ReadCanonicalParentMoneyParts(null!,null!,1,
+            parent with{Mode=V("percent")},default));
+    }
+
+    [Fact]
+    public void SignedAllocationCapturesExactPercentTagsAndCanonicalMoneyBeforeDmlAfterJournalAndLateReceipt()
+    {
+        var source=Source("SqlStageAllocationCommand.cs");
+        Assert.Contains("SqlStageTargetCommand.ReadNative(conn,tx,fullId,targets[0],token,captureMaterialTags:true)",source);
+        Assert.Contains("if(Group.Members.Any(m=>!m.Rest && m.HasTarget))return MaterialTags;",source);
+        Assert.Contains("!independent.Stages.SequenceEqual(allocationMoney.Where(s=>s.Id!=fullId))",source);
+        var apply=source[source.IndexOf("private SqlWriteReceipt ApplyCore",StringComparison.Ordinal)..
+            source.IndexOf("private static long[] VerifySectionTransitions",StringComparison.Ordinal)];
+        var before=apply.IndexOf("var beforeParts=current.IndependentMoney",StringComparison.Ordinal);
+        var record=apply.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent",StringComparison.Ordinal);
+        var dml=apply.IndexOf("SqlServerStages.ApplyScopedAllocations(",StringComparison.Ordinal);
+        var after=apply.IndexOf("var afterParts=SqlStageTargetCommand.ReadCanonicalParentMoneyParts",StringComparison.Ordinal);
+        Assert.True(before>=0 && record>before && dml>record && after>dml);
+        Assert.Contains("SqlStageTargetCommand.RequireProjectedParentParts(afterParts.Where(p=>!touchedStages.Contains(p.Id))",apply);
+        Assert.DoesNotContain("WriteParentMoney(",apply);
+        var late=source[source.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(",StringComparison.Ordinal)..
+            source.IndexOf("internal static bool MatchesReceiptIdentity(",StringComparison.Ordinal)];
+        Assert.Contains("SqlStageTargetCommand.RequireCanonicalParentMoney(conn,tx,current.Group.FullId,independent,token)",late);
+    }
+
+    [Fact]
     public void StageLifecyclePreservesIndependentNativeParentMoneyWithoutChangingIntentDigest()
     {
         static SqlWriteValue V(object? value) => SqlWriteValue.From(value);

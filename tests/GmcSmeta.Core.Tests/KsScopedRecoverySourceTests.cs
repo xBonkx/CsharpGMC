@@ -1,0 +1,64 @@
+using Xunit;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KsScopedRecoverySourceTests
+{
+    private static string Read(string file)=>AppResourceSource.ReadSource(file);
+
+    [Fact]
+    public void UnknownReceiptRevokesQuantitySectionAndFinancialForecastBeforeJournalOnlyRead()
+    {
+        var write=Read("ActsEditorView.ScopedWrites.cs");
+        var recovery=Read("ActsEditorView.ScopedRecovery.cs");
+        var ack=write.IndexOf("unknown=receipt.RequiresScopedReconciliation",StringComparison.Ordinal);
+        var withdraw=write.IndexOf("WithdrawScopedActPreview(pending,cell?.Burst,restorePayable,unknown)",ack,StringComparison.Ordinal);
+        var drain=write.IndexOf("await queue!.SealScopedAndDrainAsync()",withdraw,StringComparison.Ordinal);
+        var journal=write.IndexOf("result=await _reconcileScopedAct(pending)",drain,StringComparison.Ordinal);
+        Assert.True(ack>=0 && ack<withdraw && withdraw<drain && drain<journal);
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.ConnectionString,pending.Nonce,pending.Command.Intent)",write);
+        Assert.DoesNotContain("EnqueueScoped",write[journal..]);
+        Assert.Contains("burst.Closing=burst.Failed=true",recovery);
+        Assert.Contains("PreserveRetiredActDrafts();",recovery);
+        Assert.Contains("row.WithdrawQuantityPreview()",recovery);
+        Assert.Contains("burst.SectionBefore",recovery);
+        Assert.Contains("FillTiles();",recovery);
+        Assert.Contains("EditorRoot.IsEnabled=false",recovery);
+        Assert.Contains("!ActInputOwnerCurrent(owner,exactAttachment:false)",recovery);
+        Assert.Contains("if(!burst.Failed && !ReferenceEquals(cell,burst.Entries[^1])) return;",write[journal..]);
+        Assert.Contains("bool? confirmedTargetsMatch=confirmedReadback is { } proof ? Matches(proof) && proof.Earlier.All(Matches)",Read("ActsEditorView.Loading.cs"));
+    }
+
+    [Fact]
+    public void RetiredEditorIsBoundToOriginalOwnerAndNeverBecomesLegacyWrite()
+    {
+        var recovery=Read("ActsEditorView.ScopedRecovery.cs");
+        var view=Read("ActsEditorView.xaml.cs");
+        var charge=Read("ActsEditorView.ChargeQueue.cs");
+        Assert.Contains("ReferenceEquals(owner.Cursor,ScopedReadCursor)",recovery);
+        Assert.Contains("ReferenceEquals(owner.Observed,_scopedActFeedCursor)",recovery);
+        Assert.Contains("owner.Session==_scopedSession",recovery);
+        Assert.Contains("ReferenceEquals(owner.Source,ActGrid.ItemsSource)",recovery);
+        Assert.Contains("owner.Attachment==_exportAttachmentGeneration",recovery);
+        Assert.Contains("_ownedQuantityOrigins.TryGetValue",recovery);
+        Assert.Contains("_scopedReadNonce is not null || IsOwnedQuantityOrigin(e)",view);
+        Assert.Contains("_scopedReadNonce is not null || draft is not null",charge);
+        Assert.Contains("draft is {Retired:false} && ActInputOwnerCurrent(draft.Owner)",charge);
+        Assert.Contains("PreserveRetiredActDrafts();\n            _exportAttachmentGeneration++",view);
+        Assert.Contains("RememberActRecoveryText",recovery);
+        Assert.DoesNotContain("EnqueueScoped",recovery);
+    }
+
+    [Fact]
+    public void EmbeddedKsTabCanLeaveDuringRequiredReadButDetachedLinkedEditorStaysProtected()
+    {
+        var workspace=Read("ContractActsWorkspace.xaml.cs");
+        var tabs=Read("EstimateView.xaml.cs");
+        var load=Read("ActsEditorView.Loading.cs");
+        Assert.Contains("HasDetachedActTabWrite => EditorGroupHost.Content is ActsEditorView",workspace);
+        Assert.Contains("_visibleEstimateMode == \"acts\" && target != ContractActsTab && ContractActsControl?.HasDetachedActTabWrite == true",tabs);
+        Assert.Contains("if (_actLoadRequired || ActWritePending",load);
+        Assert.Contains("await WaitForConfirmedActAttachmentAsync(confirmed.Pending.Owner, SameReadbackSelection)",load);
+        Assert.Contains("if (IsLoaded && IsVisible && owner.IsLoaded && ReferenceEquals(Window.GetWindow(this), owner)) return true",load);
+    }
+}

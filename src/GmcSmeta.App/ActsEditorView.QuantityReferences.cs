@@ -29,11 +29,19 @@ public partial class ActsEditorView
         return _quantityReferenceIndex;
     }
 
-    private void QuantityEditor_TextChanged(object sender, TextChangedEventArgs e) => UpdateQuantityReferences();
+    private void QuantityEditor_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if(sender is TextBox box) TrackActDraft(_ownedQuantityDraft,box);
+        UpdateQuantityReferences();
+    }
 
     private void QuantityEditor_Unloaded(object sender, RoutedEventArgs e)
     {
-        if (ReferenceEquals(sender, _qtyEditor)) DetachQuantityEditor();
+        if (ReferenceEquals(sender, _qtyEditor))
+        {
+            PreserveActDraft(_ownedQuantityDraft);
+            DetachQuantityEditor();
+        }
     }
 
     private void UpdateQuantityReferences()
@@ -51,6 +59,7 @@ public partial class ActsEditorView
     private void DetachQuantityEditor()
     {
         _scopedQuantityLiteral = null;
+        _ownedQuantityDraft=null;
         if (_qtyEditor is { } editor)
         {
             editor.PreviewKeyDown -= QtyEditor_KeyDown;
