@@ -46,27 +46,59 @@ internal static class ExcelWorkbookReader
     private sealed class FormulaCacheIssues
     {
         private int count;
+        private readonly HashSet<string> unverified=new(StringComparer.Ordinal);
+        internal void Unverified(string sheet)=>unverified.Add(sheet);
+        private readonly Dictionary<string,SortedSet<int>> review=new(StringComparer.Ordinal);
+
+        internal void Check(string sheet,int row,int column,string formula,bool invalid,
+            IReadOnlyList<IReadOnlyList<object?>> rows)
+        {
+            object? At(int r,int c)=>r>=0 && r<rows.Count && c>=0 && c<rows[r].Count ? rows[r][c] : null;
+            var cached=At(row,column);
+            if(invalid || cached is null || cached is string text && string.IsNullOrWhiteSpace(text))
+            { Record(sheet,row+1); return; }
+            if(cached is double number && ExcelLegacyFormulas.TryCheck(formula,At,out double computed))
+            {
+                if(!double.IsFinite(computed) || Math.Abs(computed-number)>1e-12*Math.Max(1,Math.Abs(number)))
+                    Record(sheet,row+1);
+                return;
+            }
+            if(!review.TryGetValue(sheet,out var pending))review[sheet]=pending=new();
+            pending.Add(row+1);
+        }
         private readonly Dictionary<string,HashSet<int>> invalidFormulaRows=new(StringComparer.Ordinal);
 
         internal void Record(string sheet,int row)
         {
-            count++;
             if(!invalidFormulaRows.TryGetValue(sheet,out var rows))
                 invalidFormulaRows[sheet]=rows=new();
-            rows.Add(row);
+            if(rows.Add(row))count++;
         }
 
         internal ExcelImportResult Annotate(ExcelImportResult result)
         {
+            foreach(var block in result.Blocks)
+                if(unverified.Contains(block.Sheet))
+                {
+                    block.FormulaReview=$"Лист «{block.Sheet}». Версия XLS не поддерживает проверку формул. Пересчитайте книгу в Excel и вручную сверьте объёмы.";
+                    result.Notes.Add(block.FormulaReview);
+                }
+                else if(review.TryGetValue(block.Sheet,out var pending) && block.FirstRow<=block.LastRow)
+                {
+                    var lines=pending.GetViewBetween(block.FirstRow,block.LastRow);
+                    if(lines.Count==0)continue;
+                    block.FormulaReview=$"Лист «{block.Sheet}». Сверьте сохранённые результаты формул со строками Excel {string.Join(", ",lines.Take(12))}{(lines.Count>12?"…":"")}.";
+                    result.Notes.Add(block.FormulaReview);
+                }
             if(count==0)return result;
-            result.Notes.Add($"Формулы без сохранённого результата или с ошибкой расчёта или ссылки: {count}. " +
+            result.Notes.Add($"Формулы без сохранённого результата, с устаревшим значением или с ошибкой расчёта или ссылки обнаружены в {count} строках. " +
                 "Откройте файл в Excel, исправьте ошибки, пересчитайте и сохраните его перед повторным импортом.");
             foreach(var block in result.Blocks)
                 if(invalidFormulaRows.TryGetValue(block.Sheet,out var rows) &&
                     rows.Any(row => row >= block.FirstRow && row <= block.LastRow))
                 {
                     block.HasUnusableFormulaCache=true;
-                    block.Checks.Add(new(false,"В строках КП есть формулы без сохранённого результата или с ошибкой расчёта или ссылки. " +
+                    block.Checks.Add(new(false,"В строках КП есть формулы с устаревшим значением, без сохранённого результата или с ошибкой расчёта или ссылки. " +
                         "Исправьте ошибки, пересчитайте и сохраните файл в Excel перед импортом."));
                 }
             return result;
@@ -89,6 +121,7 @@ internal static class ExcelWorkbookReader
                 if (lastRow > 200_000 || lastCol > 300)
                     throw new InvalidDataException($"Лист «{sheet.Name}» слишком большой: {lastRow} строк, {lastCol} колонок.");
                 var rows = new List<IReadOnlyList<object?>>(lastRow);
+                var formulas=new List<ExcelLegacyFormulas.Cell>();
                 for (var r = 1; r <= lastRow; r++)
                 {
                     if ((r & 63) == 0) ct.ThrowIfCancellationRequested();
@@ -102,15 +135,20 @@ internal static class ExcelWorkbookReader
                         var value = formula ? cell.CachedValue : cell.Value;
                         // Neither an error cache nor an old numeric cache with a broken
                         // reference proves the source quantity. Never evaluate it here.
-                        if (formula && (value.IsBlank || value.IsError ||
-                            cell.FormulaA1.Contains("#REF!",StringComparison.OrdinalIgnoreCase)))
-                            issues.Record(sheet.Name,r);
+                        if(formula)formulas.Add(new(r-1,c-1,cell.FormulaA1,
+                            value.IsBlank || value.IsError || cell.NeedsRecalculation ||
+                            cell.FormulaA1.Contains("#REF!",StringComparison.OrdinalIgnoreCase)));
                         if (value.IsBlank) continue;
                         values[c - 1] = value.IsNumber ? value.GetNumber() :
                             value.IsDateTime ? value.GetDateTime() :
                             value.IsBoolean ? value.GetBoolean() : value.ToString();
                     }
                     rows.Add(values);
+                }
+                foreach(var f in formulas)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    issues.Check(sheet.Name,f.Row,f.Column,f.Expression,f.Invalid,rows);
                 }
                 yield return (sheet.Name, rows);
             }
@@ -121,6 +159,8 @@ internal static class ExcelWorkbookReader
     private static ExcelImportResult ReadLegacy(string path, Stream stream, CancellationToken ct)
     {
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var formulas=ExcelLegacyFormulas.Read(stream,ct);
+        stream.Position=0;
         using var reader = ExcelReaderFactory.CreateBinaryReader(stream);
         var issues=new FormulaCacheIssues();
         IEnumerable<(string Sheet, IReadOnlyList<IReadOnlyList<object?>> Rows)> Sheets()
@@ -145,6 +185,14 @@ internal static class ExcelWorkbookReader
                     }
                     rows.Add(values);
                 }
+                if(formulas is null || !formulas.TryGetValue(reader.Name,out var cells))
+                    issues.Unverified(reader.Name);
+                else
+                    foreach(var f in cells)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        issues.Check(reader.Name,f.Row,f.Column,f.Expression,f.Invalid,rows);
+                    }
                 yield return (reader.Name, rows);
             } while (reader.NextResult());
         }

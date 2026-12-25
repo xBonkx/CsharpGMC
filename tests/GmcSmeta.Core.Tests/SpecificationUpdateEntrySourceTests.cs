@@ -147,7 +147,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         var resolve=compare.IndexOf("plan=plan.ResolveScopedQuantityMapping(actual,choices,ct,capabilities.CanAppend)",StringComparison.Ordinal);
         var append=compare.IndexOf("SelectNewSections(block,plan,origin.Projection.NativeSections,actual,includeQuantity:true)",StringComparison.Ordinal);
         Assert.True(resolve>=0 && append>resolve);
-        Assert.Contains("if(combined && section is null && (choices is not null",compare);
+        Assert.Contains("if(combined && section is null)",compare);
         Assert.Contains("plan.Differences.Select(row => row.ExplicitlySkipped || row.ReviewedRetained ? row",compare);
         var spec=Source("GmcSmeta.Core", Path.Combine("Db","SqlExcelAppendCommand.Specification.cs"));
         Assert.Contains("ReviewProof:selection.ReviewProof",spec);
@@ -180,7 +180,8 @@ public sealed class SpecificationUpdateEntrySourceTests
     {
         var reader=Source("GmcSmeta.App","ExcelWorkbookReader.cs");
         Assert.Contains("formula ? cell.CachedValue : cell.Value",reader);
-        Assert.Contains("formula && (value.IsBlank || value.IsError ||",reader);
+        Assert.Contains("value.IsBlank || value.IsError || cell.NeedsRecalculation",reader);
+        Assert.Contains("ExcelLegacyFormulas.Read(stream,ct)",reader);
         Assert.Contains("cell.FormulaA1.Contains(\"#REF!\",StringComparison.OrdinalIgnoreCase)",reader);
         Assert.Contains("rows.Any(row => row >= block.FirstRow && row <= block.LastRow)",reader);
         Assert.Contains("block.HasUnusableFormulaCache=true",reader);

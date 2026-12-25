@@ -13,7 +13,7 @@ public static partial class SqlServerExcelExistingUpdate
 
     internal sealed record ScopedSpecificationPreview(IReadOnlyList<ExcelExistingDifference> Differences,
         string Summary, SqlWriteFeedCursor Cursor, ScopedExcelQuantityBatchEvidence? ApplyEvidence,
-        string ApplyUnavailableReason, SqlExcelAppendCommand? NewSection = null, ExcelExistingUpdatePlan.ScopedMappingOffer? Mapping = null);
+        string ApplyUnavailableReason, SqlExcelAppendCommand? NewSection = null, ExcelExistingUpdatePlan.ScopedMappingOffer? Mapping = null, string FormulaReview = "");
 
     // These are display-only addresses from the already retained comparison
     // snapshot. Do not normalize the labels or infer a new mapping. Escape
@@ -112,6 +112,8 @@ public static partial class SqlServerExcelExistingUpdate
 
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
+            if(block.Sections.Any(s=>s.Positions.Any(p=>p.Children.Any(c=>c.Children.Count!=0))))
+                throw new SqlWriteDependencyException("В Excel есть вложенный комплект. Проверьте структуру до импорта. КП не изменено.");
             if (block.PositionCount is < 1 or > ScopedPreviewLimit)
                 throw new SqlWriteDependencyException("Выберите непустой блок Excel до 20 000 строк.");
             // Keep the parsed workbook's physical version until comparison ends.
@@ -139,7 +141,7 @@ public static partial class SqlServerExcelExistingUpdate
             if(block.HasUnusableFormulaCache)
                 return new ScopedSpecificationPreview(plan.Differences.Select(ScopedExcelQuantityBatchEvidence.ForScopedPreview).ToArray(),
                     "Сравнение доступно без записи",cursor,null,
-                    "Исправьте ошибки расчёта или ссылок, сохраните результаты формул Excel, затем сравните заново.");
+                    "В блоке есть пустые, ошибочные или устаревшие результаты формул. Пересчитайте и сохраните файл Excel, затем сравните заново.");
             // The original PlanId binds the checked file, cursor, every unchanged candidate
             // and its physical owner. Recompute it in this snapshot before using the complete set of explicit pairs.
             var capabilities=SpecificationCapabilities(conn,tx,ct);
@@ -185,8 +187,7 @@ public static partial class SqlServerExcelExistingUpdate
             }
             // A packet containing genuinely new sections or component rows
             // never degrades into a partial quantity-only write on append failure.
-            if(combined && section is null && (choices is not null || selection!.Kept.Any(row=>row.RetainsOrdinaryValues) ||
-                !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference)))
+            if(combined && section is null)
             {
                 apply=null;
                 if(reason.Length==0)reason="Не подтверждён атомарный пакет добавлений и изменений объёма Excel.";
@@ -226,7 +227,8 @@ public static partial class SqlServerExcelExistingUpdate
                 ? plan.ScopedQuantityMapping(actual,ct,capabilities.CanAppend) : null;
             if(mapping is not null && !capabilities.CanApplyRows)mapping=null;
             if(mapping is not null)reason=$"Выберите строку и нажмите «Сопоставить 1:1…». Неоднозначных строк: {mapping.Rows.Count}. Сопоставьте или явно пропустите каждую; иначе запись недоступна.";
-            return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section,mapping);
+            if(block.FormulaReview.Length!=0)summary=block.FormulaReview+" "+summary;
+            return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section,mapping,block.FormulaReview);
         }, token);
     }
 

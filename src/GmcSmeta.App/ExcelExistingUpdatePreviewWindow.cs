@@ -96,7 +96,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         _connectionString = connectionString;
         _filePath = filePath;
         _parsedFingerprint = parsedFingerprint;
-        _hasMissingFormulaCache = HasMissingFormulaCache(imported);
+        // Scoped comparison checks the selected physical block before mapping or writing.
+        _hasMissingFormulaCache = scopedComparison is null && HasMissingFormulaCache(imported);
         Title = scopedComparison is null ? "Безопасное обновление существующей сметы из Excel" :
             "Сравнение КП со спецификацией Excel (S-01)";
         Width = 1330;
@@ -419,13 +420,16 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             count is >= 1 and <= ScopedExcelQuantityBatchEvidence.MaxSelected ? null : "Отметьте от 1 до 32 подтверждённых строк.");
     }
 
+    private static string FormulaConfirmation(SqlServerExcelExistingUpdate.ScopedSpecificationPreview preview) =>
+        preview.FormulaReview.Length==0 ? "" : preview.FormulaReview+"\nПодтверждайте запись только после сверки.\n\n";
+
     private void ConfirmScopedRows(object sender, RoutedEventArgs e)
     {
         if (!_closed && !_busy && !_hasMissingFormulaCache && _confirm.IsEnabled &&
             _scopedResult is { NewSection: { } section } whole && _scopedComparison is { } current &&
             current.Current(whole.Cursor))
         {
-            if (MessageBox.Show(this,$"Добавить {section.SectionDescription}" +
+            if (MessageBox.Show(this,FormulaConfirmation(whole)+$"Добавить {section.SectionDescription}" +
                 (section.AddsExistingRoot ? "? " : $" со всеми позициями ({section.SectionRows})? ") +
                 (section.ChangedQuantities>0 ? $"Одновременно записать новые объёмы для {section.ChangedQuantities} проверенных строк? Цены, примечания и прочие поля КП не изменятся." :
                 "Существующие строки и цены не изменятся.")+section.NewCatalogNotice,"Подтверждение Excel",MessageBoxButton.YesNo,
@@ -442,7 +446,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         // Exact checked subset, not the live grid selection. The modal can
         // pump dispatcher callbacks, so recheck its input after confirmation.
         if (MessageBox.Show(this,
-                $"Записать новые объёмы для {ordinals.Length} строк текущего КП? " +
+                FormulaConfirmation(result)+$"Записать новые объёмы для {ordinals.Length} строк текущего КП? " +
                 "Цены, поставщики, примечания и состав позиций не меняются.",
                 "Подтверждение Excel", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;

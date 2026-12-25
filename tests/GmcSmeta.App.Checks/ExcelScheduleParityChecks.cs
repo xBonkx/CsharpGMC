@@ -160,8 +160,9 @@ internal static class ExcelScheduleParityChecks
             var valid=ExcelWorkbookReader.Read(path,CancellationToken.None);
             var block=valid.Blocks.Single();
             CheckCachedReferenceAppend(block);
+            Check(block.FormulaReview.Contains("5"),"Unverified aggregate formula must remain visible for manual review");
             var pristine=File.ReadAllBytes(path);
-            foreach(bool staleNumber in new[]{true,false})
+            foreach(string issue in new[]{"reference","stale","error"})
             {
                 File.WriteAllBytes(path,pristine);
                 // Simulate a real saved XLSX error and a broken reference whose
@@ -174,7 +175,8 @@ internal static class ExcelScheduleParityChecks
                     using(var input=entry.Open())xml=System.Xml.Linq.XDocument.Load(input);
                     var ns=xml.Root!.Name.Namespace;
                     var cell=xml.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")=="D3");
-                    if(staleNumber)cell.Element(ns+"f")!.Value="#REF!*2";
+                    if(issue=="stale")cell.Element(ns+"v")!.Value="9";
+                    else if(issue=="reference")cell.Element(ns+"f")!.Value="#REF!*2";
                     else
                     {
                         cell.SetAttributeValue("t","e");
@@ -188,7 +190,7 @@ internal static class ExcelScheduleParityChecks
                 var invalid=broken.Blocks.Single();
                 Check(invalid.HasUnusableFormulaCache && broken.Notes.Any(n=>n.Contains("ошибкой расчёта или ссылки")) &&
                     invalid.Checks.Any(c=>!c.Passed && c.Description.Contains("ошибкой расчёта или ссылки")),
-                    "A broken reference with "+(staleNumber?"numeric cache":"error cache")+" was not detected");
+                    "Invalid XLSX formula result was not detected: "+issue);
             }
         }
         finally{File.Delete(path);}
@@ -254,6 +256,19 @@ internal static class ExcelScheduleParityChecks
             // Ordinary blank cells in the valid sheet must never be treated as errors.
             Check(!parsed.Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache,
                 "A legacy error in another sheet leaked to a valid source block");
+            var bytes=File.ReadAllBytes(path);
+            // D3 FORMULA header and its original cache (6.0) in this synthetic BIFF8 book.
+            byte[] pattern=Convert.FromHexString("06001F00020003000F000000000000001840");
+            var index=bytes.AsSpan().IndexOf(pattern);
+            Check(index>=0,"Missing BIFF8 D3 fixture");
+            foreach(string value in new[]{"0000000000002240","030000000000FFFF"})
+            {
+                Convert.FromHexString(value).CopyTo(bytes,index+10);
+                File.WriteAllBytes(path,bytes);
+                var invalid=ExcelWorkbookReader.Read(path,CancellationToken.None);
+                Check(invalid.Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache,
+                    "Unchanged formula with stale or blank BIFF8 cache was admitted");
+            }
         }
         finally{File.Delete(path);}
     }

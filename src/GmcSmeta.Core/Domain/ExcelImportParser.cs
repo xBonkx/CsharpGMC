@@ -59,6 +59,7 @@ public sealed class ExcelImportBlock
     public List<ExcelImportCheck> Checks { get; } = new();
     // The workbook adapter proves cached values at physical source rows;
     // a broken/uncached expression is not an authoritative literal quantity.
+    internal string FormulaReview { get; set; } = "";
     internal bool HasUnusableFormulaCache { get; set; }
     // Kept separately so recalculating VAT/totals cannot erase a row mismatch.
     internal List<ExcelImportCheck> RowChecks { get; } = new();
