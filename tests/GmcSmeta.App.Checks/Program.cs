@@ -279,6 +279,13 @@ internal static class Program
                 concurrentApp.Shutdown();
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--excel-schedule-parity-check")
+            {
+                var excelApp = CreateApplication();
+                try { ExcelScheduleParityChecks.Run(); }
+                finally { excelApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--summary-excel-check")
             {
                 SummaryExcelChecks.Run();
