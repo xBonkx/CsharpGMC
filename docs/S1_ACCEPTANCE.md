@@ -1404,3 +1404,10 @@
 - 01.6 ordinary independent peer and lost ACK. - [A1707](S1_ACCEPT_A1000.md#s01-accept-a1707)
 - 11.4.3/11.5.2 actual systems SMR transfer. - [A1708](S1_ACCEPT_A1000.md#s01-accept-a1708)
 - 07.5 bound attachment rename/restore then Open and History. - [A1709](S1_ACCEPT_A1000.md#s01-accept-a1709)
+
+- 01.3/01.7 singleton common native preparation and clean input. - [A1711](S1_ACCEPT_A1000.md#s01-accept-a1711)
+- 01.7 Summary exact native scroll boundary diagnostic. - [A1712](S1_ACCEPT_A1000.md#s01-accept-a1712)
+- 01.6 two real ordinary WPF clients held independent native edits. - [A1713](S1_ACCEPT_A1000.md#s01-accept-a1713)
+- 13.4.4.1/11.5.2 reuse authoritative systems SMR aggregate. - [A1714](S1_ACCEPT_A1000.md#s01-accept-a1714)
+- 07.5 exact bounded attachment multi-step own history. - [A1715](S1_ACCEPT_A1000.md#s01-accept-a1715)
+- 04.5.2 exact ordinary Excel quantity-only actual Apply. - [A1716](S1_ACCEPT_A1000.md#s01-accept-a1716)

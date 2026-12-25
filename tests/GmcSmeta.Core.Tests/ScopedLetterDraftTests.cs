@@ -663,6 +663,77 @@ public sealed class ScopedLetterDraftTests
         Assert.Throws<SqlWriteDependencyException>(()=>swap.CreateInverse(session,swapAck with {Basis=swapAck.Basis with {FileOrderReady=false}},Guid.NewGuid()));
     }
 
+    [Fact]
+    public void IncludeThenAdjacentOrderRetainBothExactOwnFileReceiptsAndRestore()
+    {
+        var (_,initial)=FileBasis();var current=initial;var session=Guid.NewGuid();
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);long id=8;
+        var immutable=initial.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Kind,f.Pages,f.Title)).OrderBy(f=>f.Id).ToArray();
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction,int count,string field)
+        {
+            var changes=command.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile).ToArray();
+            Assert.Equal(count,changes.Length);Assert.Equal(count+2,command.Intent.Changes.Count);
+            Assert.All(changes,c=>
+            {
+                Assert.Equal(field,c.Target.Field);
+                Assert.Contains(command.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.LetterFile,c.Target.GuidId!.Value,"letter_id") &&
+                    e.Expected.MatchesNative(current.Key.LetterId));
+            });
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest"&&c.Expected.MatchesNative(current.Digest)&&c.Desired.MatchesNative(Hash(raw)));
+            var observed=ConfirmFileCommand(command,current,raw,++id);
+            history.Accept(current,observed,direction);
+            Assert.Same(observed,history.LastAccepted);Assert.Equal(current.History,observed.Basis.History.Take(current.History.Count));
+            current=observed.Basis;
+            Assert.Equal(immutable,current.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Kind,f.Pages,f.Title)).OrderBy(f=>f.Id));
+        }
+        string Save(Action<LetterDocument> edit,int count,string field)
+        {
+            var doc=current.Document();edit(doc);var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+            Apply(SqlServerLetters.DraftCommand.Create(current,doc,Guid.NewGuid(),session)!,raw,0,count,field);return raw;
+        }
+        void Move(bool undo,string raw,int count,string field)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1,count,field);
+        string a=Save(d=>d.Files[1].Included=!d.Files[1].Included,1,"included");
+        string b=Save(d=>(d.Files[0],d.Files[1])=(d.Files[1],d.Files[0]),2,"position");
+        Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
+        Move(true,a,2,"position");Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(true,initial.Raw,1,"included");Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a,1,"included");Move(false,b,2,"position");Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,a,2,"position");Move(true,initial.Raw,1,"included");
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+8,current.Key.Revision);
+        Assert.Equal(initial.History.Count+8,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
+    [Theory]
+    [InlineData(false)] // metadata and another raw member change together
+    [InlineData(true)] // bounded retained metadata cannot hold a large collection
+    public void MixedOrOversizedAttachmentEditKeepsOnlyExistingOneExactInverse(bool large)
+    {
+        var (doc,basis)=FileBasis();
+        if(large)
+        {
+            for(int i=3;i<65;i++)
+            {
+                var file=Guid.NewGuid();doc.Files.Add(new(){Id=file,Title=$"File {i}",Path=$"files/{file:N}.pdf",Pages=1,Sha256=i.ToString("X64")});
+            }
+            string seed=JsonSerializer.Serialize(doc,LettersRules.Json);
+            basis=basis with {Raw=seed,History=basis.History.Select(h=>h with {Bytes=seed.Length*2L,Digest=Hash(seed)}).ToArray()};
+        }
+        var session=Guid.NewGuid();var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        doc.Subject="first own header";
+        var one=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session)!,basis,JsonSerializer.Serialize(doc,LettersRules.Json),9);
+        history.Accept(basis,one,0);
+        var next=one.Basis.Document();next.Files[1].Included=!next.Files[1].Included;
+        if(!large)next.Recipient="other changed member";
+        var raw=JsonSerializer.Serialize(next,LettersRules.Json);
+        var two=ConfirmHeaderCommand(SqlServerLetters.DraftCommand.Create(one.Basis,next,Guid.NewGuid(),session)!,one.Basis,raw,10);
+        history.Accept(one.Basis,two,0);
+        var undo=Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(two.Basis,true,Guid.NewGuid()));
+        var restored=ConfirmHeaderCommand(undo,two.Basis,one.Basis.Raw,11);
+        history.Accept(two.Basis,restored,-1);
+        Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Assert.Null(history.CreateInverse(restored.Basis,true,Guid.NewGuid()));
+    }
+
     [Theory]
     [InlineData("new")]
     [InlineData("delete")]

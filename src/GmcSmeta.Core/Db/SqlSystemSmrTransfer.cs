@@ -83,7 +83,7 @@ internal static partial class SqlSystemSmrTransfer
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
         bool legalDirect = false, bool captureUntargetedAmounts = false,
-        SqlSystemSmrTransferOriginal? verifiedAggregate = null)
+        SqlSystemSmrTransferOriginal? verifiedAggregate = null, SqlSystemSmrTransferOriginal? readbackAggregate = null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
         if (directSystemId is not null && (!schema32Fixture || directSystemId <= 0))
@@ -97,9 +97,13 @@ internal static partial class SqlSystemSmrTransfer
             verifiedAggregate.ContractId != contractId || verifiedAggregate.DirectSystemId is not null ||
             verifiedAggregate.SourceProof is null || verifiedAggregate.UntargetedAmountProof is null))
             throw new ArgumentException("Exact verified native aggregate required.");
+        if (readbackAggregate is not null && (!schema32Fixture || directSystemId is not null ||
+            captureUntargetedAmounts || verifiedAggregate is not null || tx.IsolationLevel != IsolationLevel.Snapshot ||
+            readbackAggregate.ContractId != contractId || !readbackAggregate.OrdinarySystemsAggregate))
+            throw new ArgumentException("Exact ordinary systems-mode readback required.");
         var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
             includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect,
-            captureUntargetedAmounts: captureUntargetedAmounts, verifiedAggregate: verifiedAggregate);
+            captureUntargetedAmounts: captureUntargetedAmounts, verifiedAggregate: verifiedAggregate, readbackAggregate: readbackAggregate);
         return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."),
             result.Entries, result.UntargetedAmountProof, result.SourceProof);
     }
@@ -108,7 +112,7 @@ internal static partial class SqlSystemSmrTransfer
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
         bool legalDirect = false, bool captureUntargetedAmounts = false,
-        SqlSystemSmrTransferOriginal? verifiedAggregate = null)
+        SqlSystemSmrTransferOriginal? verifiedAggregate = null, SqlSystemSmrTransferOriginal? readbackAggregate = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn))
@@ -137,7 +141,7 @@ internal static partial class SqlSystemSmrTransfer
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             identitySql = identitySql.Replace("FROM dbo.contracts c",
                 "FROM dbo.contracts c WITH (HOLDLOCK)", StringComparison.Ordinal);
-        var amountsSql = verifiedAggregate is not null ? AmountWitnessSql : directSystemId is null ? ReadSql : DirectSql;
+        var amountsSql = verifiedAggregate is not null ? AmountWitnessSql : readbackAggregate is not null ? AmountWitnessSql : directSystemId is null ? ReadSql : DirectSql;
         // The write owns exactly this system row. Stabilize its native metadata
         // only for the short write transaction; snapshot preview stays nonlocking.
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
@@ -153,7 +157,7 @@ internal static partial class SqlSystemSmrTransfer
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         if (directSystemId is long systemId)
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-        if (captureUntargetedAmounts)
+        if (captureUntargetedAmounts || readbackAggregate is not null)
             cmd.Parameters.Add("@amountWitnessRows", SqlDbType.Int).Value = MaxAmountWitnessSystems + 1;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
@@ -184,6 +188,20 @@ internal static partial class SqlSystemSmrTransfer
             var (terminal, proof) = ReadVerifiedAggregateAmounts(reader, verifiedAggregate.Entries, token);
             if (reader.NextResult()) throw new InvalidDataException("Unexpected terminal SMR result.");
             return (identity, terminal, proof, verifiedAggregate.SourceProof);
+        }
+        if (readbackAggregate is not null)
+        {
+            // Unlike the write-terminal witness, this is a later Snapshot.
+            // Prove the unchanged raw source here, not from an old receipt or
+            // displayed aggregate. The exact native selected amounts are read
+            // before publishing, with the original identity and mode intact.
+            var (terminal, _) = ReadVerifiedAggregateAmounts(reader, readbackAggregate.Entries, token);
+            if (!reader.NextResult()) throw new InvalidDataException("Missing SMR readback source witness.");
+            var source = ReadNativeProof(reader, [7], token);
+            if (identity is null || !readbackAggregate.Identity.SameIdentity(identity) ||
+                !SqlSystemSmrTransferOriginal.OrdinarySystemsOwner(identity) || source != readbackAggregate.SourceProof)
+                throw new SqlWriteDependencyException("SMR readback source or owner changed.");
+            return (identity, terminal, null, source);
         }
         var entries = new List<Entry>();
         var seen = new HashSet<long>();

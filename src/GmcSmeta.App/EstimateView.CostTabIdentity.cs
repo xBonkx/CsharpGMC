@@ -503,9 +503,10 @@ public partial class EstimateView
         Guid session,string input,bool directCostPrice=false,bool estimateFormula=false,bool protectCostQuantity=false,bool clearPrice=false)
     {
         using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_create_direct_number");
-        return directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input):
+        Func<string,IDisposable?>? phase=timing is null?null:GridEditInteraction.MeasureEstimateRowInputPhase;
+        return directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input,phase:phase):
             SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation,session,input,requireInEstimate:true,
-                clearMaterialsPrice:clearPrice,formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity);
+                clearMaterialsPrice:clearPrice,formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity,phase:phase);
     }
 
     private SqlWritePreparedCommand? PrepareConfirmedMixedNumber(string mode,long id,string? field,string input)

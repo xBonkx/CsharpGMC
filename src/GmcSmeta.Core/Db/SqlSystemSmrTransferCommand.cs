@@ -37,12 +37,12 @@ public sealed class SqlSystemSmrTransferOriginal
     internal static SqlSystemSmrTransferOriginal Read(SqlConnection conn, SqlTransaction tx,
         long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
         long? directSystemId = null, bool legalDirect = false, bool captureUntargetedAmounts = false,
-        SqlSystemSmrTransferOriginal? verifiedAggregate = null,bool captureModeOwner=false)
+        SqlSystemSmrTransferOriginal? verifiedAggregate = null,bool captureModeOwner=false,SqlSystemSmrTransferOriginal? readbackAggregate=null)
     {
         var (identity, entries, proof, source) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
-            includeTransportNote, directSystemId, legalDirect, captureUntargetedAmounts, verifiedAggregate);
+            includeTransportNote, directSystemId, legalDirect, captureUntargetedAmounts, verifiedAggregate, readbackAggregate);
         return new(identity, entries, directSystemId, proof, source,
-            captureModeOwner && schema32Fixture && directSystemId is null && !legalDirect && !captureUntargetedAmounts && verifiedAggregate is null &&
+            captureModeOwner && schema32Fixture && directSystemId is null && !legalDirect && !captureUntargetedAmounts && verifiedAggregate is null && readbackAggregate is null &&
             tx.IsolationLevel==System.Data.IsolationLevel.Snapshot ? tx : null);
     }
 
@@ -103,6 +103,14 @@ public sealed class SqlSystemSmrTransferOriginal
         if (SourceProof is not null)
             yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_transfer_source"), SqlWriteValue.From(SourceProof));
     }
+
+    internal static bool OrdinarySystemsOwner(SqlTotalsArticleOriginal owner) =>
+        owner is {Schema32Fixture:true,LegalOwner:{Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,
+            StageOf:null,AnnexNumber:"",Locked:false},Locked.Value:false,SmrMode.Value:"systems",
+            StageGroup:false,StageGroupAllocated:false,StageHasTarget:false,LegalHasActs:false};
+
+    internal bool OrdinarySystemsAggregate => DirectSystemId is null && SourceProof is not null &&
+        Entries.Count>0 && OrdinarySystemsOwner(Identity);
 
     internal bool SameSource(SqlSystemSmrTransferOriginal other)
     {
@@ -376,6 +384,35 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         return receipt;
     }
 
+    // Only the actual owned, confirmed aggregate receipt can retain its
+    // calculated source amounts across Snapshots. The native source digest
+    // and selected system postimages are still read in the new Snapshot.
+    internal bool CanReuseConfirmedAggregate(string nonce,SqlWriteFeedCursor cursor,Guid session,SqlWriteReceipt receipt) =>
+        FixtureNonce==nonce && original.OrdinarySystemsAggregate && session!=Guid.Empty &&
+        !cursor.IsPartial && cursor.ProtocolEpoch==original.ProtocolEpoch && Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+        Intent.ClientSessionId==session && receipt.ClientSessionId==session &&
+        receipt.OperationId==Intent.OperationId && receipt.RequestFingerprint==Intent.RequestFingerprint &&
+        receipt.GeneratedIdentity is null && Intent.AtomicGroupId is not null &&
+        receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) &&
+        receipt.Changes.Count==original.Entries.Count+1 &&
+        receipt.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Contract,original.ContractId,"smr_mode") &&
+            c.Before.MatchesNative("systems") && c.After.MatchesNative("systems"));
+
+    internal SqlSystemSmrTransferOriginal? TryReadConfirmedAggregate(SqlConnection conn,SqlTransaction tx,long contractId,
+        SqlWriteFeedCursor cursor,CancellationToken ct,SqlWriteReceipt receipt,string nonce,Guid session)
+    {
+        if(contractId!=original.ContractId || tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot ||
+            !CanReuseConfirmedAggregate(nonce,cursor,session,receipt))return null;
+        try
+        {
+            var current=SqlSystemSmrTransferOriginal.Read(conn,tx,contractId,ct,schema32Fixture:true,readbackAggregate:original);
+            var selected=current.Entries.ToDictionary(e=>new SqlWriteTarget(SqlWriteEntity.System,e.Id,"smr_amount"),e=>e.Original);
+            if(original.SameSource(current) && receipt.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.System).All(
+                c=>selected.TryGetValue(c.Target,out var value) && value.Equals(c.After)))return current;
+        }
+        catch(SqlWriteDependencyException) { /* source/owner drift uses the original complete reader */ }
+        return null;
+    }
     internal bool MatchesReadbackScope(SqlSystemSmrTransferOriginal current) =>
         original.SameSource(current);
 

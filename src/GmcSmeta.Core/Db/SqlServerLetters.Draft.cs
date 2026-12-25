@@ -205,7 +205,7 @@ public sealed partial class SqlServerLetters
         private readonly bool numberingChanged,numberingKeyChanged,ownInverse;
         private readonly string desiredDate,desiredNumber;
         private readonly DraftFileMetadataDelta? fileMetadata;
-        private readonly Lazy<TextDelta?> textDelta;
+        private readonly Lazy<PayloadDelta?> payloadDelta;
         internal bool RequiresNumberAllocation {get;}
         internal IReadOnlyList<int> NumberingYears {get;}
 
@@ -253,8 +253,10 @@ public sealed partial class SqlServerLetters
                 else if(old.Number!=next.Number && old.Date==next.Date)
                     (field,original,changed)=(nameof(LetterDocument.Number),old.Number,next.Number);
             }
-            textDelta=new(()=>field is null || fileMetadata is not null || original is null || changed is null
-                ?null:TextDelta.Capture(before.Raw,desired,field,original,changed,PayloadChange));
+            payloadDelta=new(()=>fileMetadata is not null
+                ?PayloadDelta.CaptureFiles(before.Raw,desired,old.Files,next.Files,PayloadChange)
+                :field is null || original is null || changed is null
+                    ?null:PayloadDelta.Capture(before.Raw,desired,field,original,changed,PayloadChange));
         }
 
         internal static DraftCommand? Create(DraftBasis basis,LetterDocument proposed,Guid operation,Guid session)
@@ -378,24 +380,35 @@ public sealed partial class SqlServerLetters
         private SqlWriteChange PayloadChange=>Intent.Changes.Single(c=>c.Target.Field=="payload_digest");
         private static string DigestValue(SqlWriteValue value)=>(string)value.Value!;
 
-        // Only an exact replacement of one ordinary header, manual
-        // numbering, or bounded Body string literal is eligible for retained
-        // history. Preserve all bytes outside that literal, including unknown
-        // JSON members, formatting and ordering.
-        // Noncanonical/ambiguous payloads keep the original single-step route.
-        private sealed record TextDelta(int Offset,string Before,string After,string BeforeDigest,string AfterDigest)
+        // A retained step is one exact JSON member change: an ordinary header,
+        // manual numbering, bounded Body text, or the already admitted existing
+        // file metadata delta. Everything outside that member stays byte-exact.
+        // Noncanonical/ambiguous/large payloads keep the old single-step route.
+        private sealed record PayloadDelta(int Offset,string Before,string After,string BeforeDigest,string AfterDigest,bool Files)
         {
-            // Body can hold a large owned rich document. Do not retain two
-            // megabyte-scale literal copies per old history entry. Large or
-            // escape-expanded literals retain the existing exact one-slot Undo.
-            private const int MaxRetainedBodyLiteralChars=16*1024;
-            internal static TextDelta? Capture(string beforeRaw,string afterRaw,string field,string beforeText,string afterText,SqlWriteChange proof)
+            private const int MaxRetainedLiteralChars=16*1024;
+            internal static PayloadDelta? Capture(string beforeRaw,string afterRaw,string field,string beforeText,string afterText,SqlWriteChange proof)
             {
                 bool body=field==nameof(LetterDocument.Body);
-                if(body && beforeText.Length+afterText.Length>MaxRetainedBodyLiteralChars)return null;
+                if(body && beforeText.Length+afterText.Length>MaxRetainedLiteralChars)return null;
                 var original=JsonSerializer.Serialize(beforeText,LettersRules.Json);
                 var changed=JsonSerializer.Serialize(afterText,LettersRules.Json);
-                if(body && original.Length+changed.Length>MaxRetainedBodyLiteralChars)return null;
+                if(body && original.Length+changed.Length>MaxRetainedLiteralChars)return null;
+                return CaptureMember(beforeRaw,afterRaw,field,original,changed,JsonValueKind.String,proof);
+            }
+            internal static PayloadDelta? CaptureFiles(string beforeRaw,string afterRaw,IReadOnlyList<LetterAttachment> old,IReadOnlyList<LetterAttachment> next,SqlWriteChange proof)
+            {
+                // DraftFileMetadataDelta already proves immutable membership,
+                // path/hash and one scalar or adjacent swap. Bound retained
+                // bytes; do not even serialize large file collections here.
+                if(old.Count!=next.Count || old.Count>64)return null;
+                var original=JsonSerializer.Serialize(old,LettersRules.Json);
+                var changed=JsonSerializer.Serialize(next,LettersRules.Json);
+                if(original.Length+changed.Length>MaxRetainedLiteralChars)return null;
+                return CaptureMember(beforeRaw,afterRaw,nameof(LetterDocument.Files),original,changed,JsonValueKind.Array,proof);
+            }
+            private static PayloadDelta? CaptureMember(string beforeRaw,string afterRaw,string field,string original,string changed,JsonValueKind kind,SqlWriteChange proof)
+            {
                 var anchor=JsonSerializer.Serialize(field,LettersRules.Json)+":";
                 int start=beforeRaw.IndexOf(anchor,StringComparison.Ordinal);
                 if(start<0 || beforeRaw.IndexOf(anchor,start+anchor.Length,StringComparison.Ordinal)>=0)return null;
@@ -412,9 +425,16 @@ public sealed partial class SqlServerLetters
                 foreach(var p in json.RootElement.EnumerateObject())
                 {
                     if(!names.Add(p.Name))return null;
-                    if(p.Name==field)found=p.Value.ValueKind==JsonValueKind.String && p.Value.GetString()==beforeText;
+                    if(p.Name==field)found=p.Value.ValueKind==kind && p.Value.GetRawText()==original;
                 }
-                return found?new(offset,original,changed,DigestValue(proof.Expected),DigestValue(proof.Desired)):null;
+                if(!found)return null;
+                // Retain only the changed span of the proven member, not the
+                // whole Files list (or whole Body) when only a few bytes differ.
+                int prefix=0,suffix=0;
+                while(prefix<original.Length && prefix<changed.Length && original[prefix]==changed[prefix])prefix++;
+                while(suffix<original.Length-prefix && suffix<changed.Length-prefix && original[^(suffix+1)]==changed[^(suffix+1)])suffix++;
+                return new(offset+prefix,original.Substring(prefix,original.Length-prefix-suffix),
+                    changed.Substring(prefix,changed.Length-prefix-suffix),DigestValue(proof.Expected),DigestValue(proof.Desired),kind==JsonValueKind.Array);
             }
             internal string Restore(string current)
             {
@@ -424,29 +444,33 @@ public sealed partial class SqlServerLetters
         }
 
         // One contiguous own session, naturally bounded by the existing
-        // native draft history admission. A historical literal step retains only
-        // its exact literal delta and receipt/audit witness, not a second full
+        // native draft history admission. A historical member step retains only
+        // its exact raw delta and receipt/audit witness, not a second full
         // payload or history list. The one current confirmed basis is reused
         // for every new inverse; no older entry is walked/rebased on each save.
         internal sealed class OwnHistory(Guid session)
         {
-            private sealed record TextStep(TextDelta Delta,SqlWriteIntent Intent,SqlWriteExecutionResult Result,int Index,DraftHistory Witness)
+            private sealed record RetainedStep(PayloadDelta Delta,SqlWriteIntent Intent,SqlWriteExecutionResult Result,int Index,DraftHistory Witness)
             {
                 internal bool Owns(Guid owner,DraftBasis current,string digest)
                 {
                     return Delta.AfterDigest==digest && Index>=0 && Index<current.History.Count &&
                         current.History[Index]==Witness && Witness.Digest==Delta.AfterDigest &&
-                        Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Letter && c.Target.GuidId==current.Key.LetterId) &&
+                        Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Letter?c.Target.GuidId==current.Key.LetterId:
+                            Delta.Files && current.FileMetadataReady && c.Target.Entity==SqlWriteEntity.LetterFile &&
+                            c.Target.GuidId is {} file && (c.Target.Field is "title" or "included" || c.Target.Field=="position" && current.FileOrderReady) &&
+                            Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.LetterFile,file,"letter_id") &&
+                                e.Expected.MatchesNative(current.Key.LetterId))) &&
                         SqlWriteReceipt.IsConfirmed(owner,Intent,Result) && Result.Receipt!.GeneratedIdentity is {} payload &&
                         SqlWriteGeneratedIds.Decode(payload,Intent,current.Nonce,1).Single()==Witness.Id;
                 }
             }
-            private sealed record Entry(Confirmed? Single,TextStep? Text)
+            private sealed record Entry(Confirmed? Single,RetainedStep? Retained)
             {
                 internal static Entry From(Confirmed confirmed)
                 {
                     var command=confirmed.Command;var rows=confirmed.Basis.History;
-                    return command.textDelta.Value is {} delta && rows.Count!=0 && rows[^1].Id==confirmed.HistoryId &&
+                    return command.payloadDelta.Value is {} delta && rows.Count!=0 && rows[^1].Id==confirmed.HistoryId &&
                         confirmed.Result.Receipt!.GeneratedIdentity is not null
                         ?new(null,new(delta,command.Intent,confirmed.Result,rows.Count-1,rows[^1])):new(confirmed,null);
                 }
@@ -466,7 +490,7 @@ public sealed partial class SqlServerLetters
                 var entry=steps[^1];
                 if(entry.Single is {} single)
                     return ReferenceEquals(single,last)?single.Command.CreateInverse(session,single,operation):null;
-                var text=entry.Text!;
+                var text=entry.Retained!;
                 SqlWriteReceipt.RequireConfirmed(session,last.Command.Intent,last.Result);
                 if(!text.Owns(session,current,DigestValue(last.Command.PayloadChange.Desired)))throw Changed();
                 var command=new DraftCommand(current,text.Delta.Restore(current.Raw),operation,session,ownInverse:true);
@@ -485,7 +509,7 @@ public sealed partial class SqlServerLetters
                 if(direction==0)
                 {
                     redo.Clear();
-                    if(entry.Text is null || undo.Count!=0 && undo[^1].Text is null)undo.Clear();
+                    if(entry.Retained is null || undo.Count!=0 && undo[^1].Retained is null)undo.Clear();
                     undo.Add(entry);
                 }
                 else
@@ -497,13 +521,13 @@ public sealed partial class SqlServerLetters
                     {
                         if(!ReferenceEquals(single,anchor) || single.Command.before.Raw!=command.desired)throw Changed();
                     }
-                    else if(previous.Text is not {} text || !text.Owns(session,current,DigestValue(anchor.Command.PayloadChange.Desired)) ||
+                    else if(previous.Retained is not {} text || !text.Owns(session,current,DigestValue(anchor.Command.PayloadChange.Desired)) ||
                         text.Delta.BeforeDigest!=DigestValue(command.PayloadChange.Desired))throw Changed();
                     from.RemoveAt(from.Count-1);
-                    // A non-literal edit (or unavailable exact generated proof)
+                    // An unretained edit (or unavailable exact generated proof)
                     // never grants a wider history route. Keep one old step.
-                    if(entry.Text is null){from.Clear();to.Clear();}
-                    else if(to.Count!=0 && to[^1].Text is null)to.Clear();
+                    if(entry.Retained is null){from.Clear();to.Clear();}
+                    else if(to.Count!=0 && to[^1].Retained is null)to.Clear();
                     to.Add(entry);
                 }
                 LastAccepted=confirmed;

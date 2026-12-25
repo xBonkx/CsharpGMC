@@ -820,7 +820,11 @@ public partial class EstimateView
                     : null
                 : pending is null or { Adapter: SqlSectionCreateCommand or SqlAreaBySystemCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                     ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,
-                        cursor, pendingReadback?.Receipt.GeneratedIdentity, out systemTerminal);
+                        cursor, pendingReadback?.Receipt.GeneratedIdentity, out systemTerminal,
+                        pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand} ownSystemReadback &&
+                        !checkpoint.HistoryLost && requiredDisplayed is {} systemReadbackFloor &&
+                        checkpoint.MinimumValidVersion<=systemReadbackFloor.Version && cursor.IsCompletedContinuationOf(systemReadbackFloor) && enabled.Contains(ownSystemReadback.Command.Adapter.Kind)
+                        ? (ownSystemReadback.Receipt,nonce,literalSession) : null);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
             if (restoredIdentity is { } restored && structural is not null)

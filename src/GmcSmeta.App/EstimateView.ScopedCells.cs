@@ -1189,6 +1189,7 @@ public partial class EstimateView
     private bool AcceptScopedCellBurst(EditableEstimateRow row, string field, string input,
         SqlWritePreparedCommand prepared)
     {
+        using var acceptTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_accept_native_checks");
         if (_estimate is not { } document || _scopedCursor is not { IsPartial: false } cursor ||
             _scopedReadNonce is not { } nonce || !ScopedCellInputReady(document, row, field) ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
@@ -1218,6 +1219,7 @@ public partial class EstimateView
         if (precedingField is not null && (precedingField.Command.Adapter is not SqlPurchasePriceKeyCommand firstField ||
             prepared.Adapter is not SqlPurchasePriceKeyCommand nextField || !nextField.FollowsLiteralEstimateField(firstField,otherFieldOriginal!)))
             return false;
+        acceptTiming?.Dispose();
         return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
             () => BeginScopedPricePreview(row, field, input), estimateRow: row, afterMaterialPurchase: afterPurchase,
             predecessor: precedingField ?? RepeatEstimateNumber(burst,row.Id,field), reverse:reverse,otherFieldOriginal:otherFieldOriginal);
@@ -1407,6 +1409,7 @@ public partial class EstimateView
         (WarmTotalsRoot Prefix,Func<bool> Owner,Func<bool> ReadOwner)? totalsHandoff=null,FooterMixedPercent? footerHandoff=null,
         SqlScopedNumericCell? otherFieldOriginal=null,CrossNoteAdmission? noteHandoff=null,Func<bool>? noteTargetOwner=null)
     {
+        using var laneChecks=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_lane_checks");
         if (burst.CrossNotesJoined || burst.PurchasePair?.Projection?.MemberQuantity is not null) return false;
         var crossNoteNative=noteHandoff is null?null:CanAppendCrossTabNote(noteHandoff,burst,prepared);
         if (noteHandoff is not null && (crossNoteNative is null ||
@@ -1469,6 +1472,7 @@ public partial class EstimateView
                 return false;
             }
         }
+        laneChecks?.Dispose();
         using var queueInputTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_scoped_queue_reserve");
         var recovery = preparedRecovery ?? (groupPrice ? _cellRecovery.Begin(pair!.Members, field, input, name) : prepared.Adapter is SqlTotalsArticleCommand
             ? _cellRecovery.BeginContract(_contractId, field, input, name) : _cellRecovery.Begin([id], field, input, name));
@@ -1553,6 +1557,7 @@ public partial class EstimateView
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
         if (!burst.Running) StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
         acceptedTiming?.Dispose();
+        using var previewTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_preview");
         try
         {
             if(reverse is WarmEstimateArticle article)
@@ -1577,6 +1582,7 @@ public partial class EstimateView
                 ownPlan.Input.PricePreview+=BeginScopedPricePreview(ownPlan.Source,"purchase_price",ownPlan.Input.Recovery.Input);
                 if(_acceptedCellTab?.ReverseMaterials is { } ownReturn && ReferenceEquals(ownReturn.Prefix,ownPlan))_bulkMoneyBasis=ownPlan.Image;
             }
+            using var witnessTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_direct_money_witness");
             var directEdit=estimateRow is not null && prepared.Adapter is SqlPurchasePriceKeyCommand nativeNumber
                 ? nativeNumber.PreparedEstimatePreviewEdit(estimateRow.Id,field,input) : null;
             bool directNativeCovered=directEdit is not null;
@@ -1585,6 +1591,7 @@ public partial class EstimateView
             if(directEdit?.PreparedNumber is {} native && !native.MatchesBefore(burst.Document,estimateRow!.Source,priorNative))directEdit=null;
             var ordinarySale=directEdit?.PreparedNumber is not null && estimateRow is not null
                 ? AcceptedEstimateOrdinaryForecast(burst,accepted,estimateRow):null;
+            witnessTiming?.Dispose();
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
             if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true &&
@@ -1654,6 +1661,8 @@ public partial class EstimateView
             afterPreview?.Invoke();
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        previewTiming?.Dispose();
+        using var statusTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_status");
         if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();
         else SetStatus("Сохранение ячеек…", false);
         return true;
@@ -2585,6 +2594,7 @@ public partial class EstimateView
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null,
         Func<bool>? financialEditorCurrent=null)
     {
+        using var routeTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_route_probe");
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
         if(_scopedCellBurst is {} noteBurst && CrossTabNoteEditor(noteBurst,row,row.Id,field,"estimate") is not null && ownerBeforeAdmission?.Invoke()==false)return false;
         if(_scopedCellBurst is {} group && SameGroupQuantityEditorReady(group,row,field) && _scopedCells is {} groupCells)
@@ -2598,6 +2608,7 @@ public partial class EstimateView
             }
             catch(Exception ex){SetStatus(ex.Message,true);return false;}
         }
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_financial_probe"))
         if(field is ("price" or "purchase_price" or "qty") &&
             TrySubmitFinancialRoot(row,field,input,() => ownerBeforeAdmission?.Invoke()!=false &&
                 financialEditorCurrent?.Invoke()!=false,out var rootAccepted)) return rootAccepted;
@@ -2632,6 +2643,8 @@ public partial class EstimateView
             catch(Exception ex) { SetStatus(ex.Message,true); return false; }
         }
         if(_scopedCellBurst?.AddressedPurchaseLane==true)return false;
+        routeTiming?.Dispose();
+        using var ordinaryTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_ordinary_route");
         var originals = _scopedCells;
         try
         {
@@ -2675,6 +2688,8 @@ public partial class EstimateView
                 _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission, ordinaryGroup);
                 return true;
             }
+            ordinaryTiming?.Dispose();
+            using var writerTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_submit_native_writer");
             SqlWritePreparedCommand prepared;
             if (field is "note" or "basis" or "name" or "unit")
             {
@@ -2697,6 +2712,7 @@ public partial class EstimateView
                 prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
                     originals!, nonce, _scopedSession, formulaCreationFromEstimateEditor: true);
             }
+            writerTiming?.Dispose();
             if (prepared.Adapter is not SqlFinancialGraphCommand && !row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);
             _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);

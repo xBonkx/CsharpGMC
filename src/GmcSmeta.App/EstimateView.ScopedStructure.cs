@@ -345,7 +345,8 @@ public partial class EstimateView
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedStructureReceipt(
         SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct,
         out (long ObjectId, long? DocumentId)? restoredIdentity, out long? createdPosition,
-        SqlWriteFeedCursor cursor, byte[]? expectedGenerated, out SqlSystemSmrTransferOriginal? systemTerminal)
+        SqlWriteFeedCursor cursor, byte[]? expectedGenerated, out SqlSystemSmrTransferOriginal? systemTerminal,
+        (SqlWriteReceipt Receipt,string Nonce,Guid Session)? confirmedSystemReadback=null)
     {
         restoredIdentity = null;
         createdPosition = null;
@@ -360,7 +361,10 @@ public partial class EstimateView
                 return signature.ReadReceiptValues(conn, tx, contractId, ct);
             if (pending.Adapter is SqlSystemSmrTransferCommand smr)
             {
-                var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
+                var current=confirmedSystemReadback is {} own
+                    ? smr.TryReadConfirmedAggregate(conn,tx,contractId,cursor,ct,own.Receipt,own.Nonce,own.Session) : null;
+                if(current is not null)StartupTrace.Mark("estimate_scoped_system_smr_source_aggregate_reused");
+                current ??= SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
                     directSystemId: smr.DirectSystemId, legalDirect: smr.IsLegalDirect);
                 // Aggregate transfer and direct edit both require the original source scope.
                 if (!smr.MatchesReadbackScope(current)) return null;

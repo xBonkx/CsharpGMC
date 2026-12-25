@@ -670,8 +670,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
         SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsPriceClear = false,
         bool formulaCreationHistory = false, bool formulaCreationFromEstimateEditor = false, bool? areaClearJournalHistory = null,
-        bool directMaterialsPrice = false, SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false)
+        bool directMaterialsPrice = false, SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false,
+        Func<string,IDisposable?>? phase=null)
     {
+        using(phase?.Invoke("owned_number_classification"))
+        {
         this.preparedGroupMoney = preparedGroupMoney;
         if (preparedGroupMoney && originals.Length > SqlPurchasePriceWriteCommand.MaxPositions)
             PreparedBulkChanged = intent.Changes.Any(c => !c.Expected.Equals(c.Desired));
@@ -725,8 +728,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&
             RequiresInEstimate && (areaClearJournalHistory ??
                 (Changes(0).Price is { Expected.Value: double, Desired.Value: null }));
+        }
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
+        using(phase?.Invoke("owned_number_scope"))
+        {
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
             .Concat(originals.Where(o => o.Identity.ComponentNumeric).SelectMany(o =>
                 new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }.Select(role =>
@@ -742,12 +748,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))), estimateColorSelection: false, financialSelection: IsOwnedFinancialSelection);
         if (scope.Requests.Count + 2 > scope.RequestLimit)
             throw new SqlWriteDependencyException("Complete numeric group exceeds the transaction scope budget.");
+        }
+        using(phase?.Invoke("owned_number_audit"))
+        {
         details = new string[originals.Length];
         for (var i = 0; i < originals.Length; i++)
         {
             var o = originals[i];
             var (_, price) = Changes(i);
             details[i] = $"{o.Identity.ContractName} / {o.Identity.SystemName} / {o.Identity.Name.Value}: {SqlPositionNumericPolicy.Column(Field)}: «{FormatAuditValue(Field, price.Expected)}» → «{FormatAuditValue(Field, price.Desired)}»";
+        }
         }
     }
 
@@ -831,23 +841,23 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // reconstruction or fresh SQL rebase on a second edit.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogical(string nonce, SqlScopedNumericCell original,
         Guid operation, Guid session, string input, bool requireInEstimate = false, bool clearMaterialsPrice = false,
-        bool formulaCreationFromEstimateEditor = false, bool protectCostTabQuantity = false)
+        bool formulaCreationFromEstimateEditor = false, bool protectCostTabQuantity = false, Func<string,IDisposable?>? phase=null)
     {
         ArgumentNullException.ThrowIfNull(original);
         // A cost-tab literal quantity can become the first half of a dependent
         // warm pair only with the same terminal native journal proof as КП.
         // This does not admit a formula or broaden the cost-tab editor.
-        var terminalLiteral = protectCostTabQuantity && requireInEstimate &&
+        var terminalQuantityCandidate = protectCostTabQuantity && requireInEstimate &&
             original.Field==SqlPositionNumericField.Quantity &&
-            original.Identity is { ParentId:null, StageSourceId:null, ComponentNumeric:false } &&
-            original.FormulaEvidence.Value is null && SqlFormulaKeyEvidence.FromInput("qty",input).Value is null;
+            original.Identity is { ParentId:null, StageSourceId:null, ComponentNumeric:false } && original.FormulaEvidence.Value is null;
         return BuildOwnedLogical(nonce, [original], operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: requireInEstimate,
-            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor || terminalLiteral);
+            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor,
+            terminalQuantityCandidate:terminalQuantityCandidate,phase:phase);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialsRootPrice(string nonce, SqlScopedNumericCell original,
-        Guid operation, Guid session, string input, SqlProcurementFieldOriginal? fact = null)
+        Guid operation, Guid session, string input, SqlProcurementFieldOriginal? fact = null, Func<string,IDisposable?>? phase=null)
     {
         ArgumentNullException.ThrowIfNull(original);
         if (fact is not null && (!SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(fact) ||
@@ -857,7 +867,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Изменился исходный факт одиночной строки Материалов.");
         return BuildOwnedLogical(nonce, [original], operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: true,
-            directMaterialsPrice: true, materialFact: fact);
+            directMaterialsPrice: true, materialFact: fact,phase:phase);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
@@ -1136,18 +1146,25 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
         SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false,
         bool clearMaterialsPrice = false, bool formulaCreationFromEstimateEditor = false, bool directMaterialsPrice = false,
-        SqlProcurementFieldOriginal? materialFact = null, SqlClipboardPriceTargets? clipboardTargets = null)
+        SqlProcurementFieldOriginal? materialFact = null, SqlClipboardPriceTargets? clipboardTargets = null,
+        bool terminalQuantityCandidate=false,Func<string,IDisposable?>? phase=null)
     {
+        using var preparation=phase?.Invoke("owned_logical_prepare");
+        var single=rows.Length==1;
+        using(phase?.Invoke("owned_logical_validate"))
+        {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length < (group is null || mixedPart || displayGroup?.IsOwnedSummary == true ? 1 : 2) ||
             rows.Length > (group is null ? 1 : MaxOwnedPositions) ||
             rows.Any(o => o is null || !o.Identity.Schema32Fixture) ||
-            rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
-            rows.Select(o => o.ContractId).Distinct().Count() != 1 ||
-            rows.Select(o => o.Identity.ProtocolEpoch).Distinct().Count() != 1 ||
-            rows.Select(o => o.Field).Distinct().Count() != 1 ||
+            // For a valid singleton these four set/cardinality checks are
+            // tautologies. Keep the same bounded group proof for every other size.
+            !single && (rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
+                rows.Select(o => o.ContractId).Distinct().Count() != 1 ||
+                rows.Select(o => o.Identity.ProtocolEpoch).Distinct().Count() != 1 ||
+                rows.Select(o => o.Field).Distinct().Count() != 1) ||
             (keepUnspecified
                 ? displayGroup?.Mode != SqlCostGroupMode.EstimateCatalog || inputs.Count < 1 ||
                     inputs.Count >= rows.Length || inputs.Keys.Any(id => !rows.Any(row => row.PositionId == id))
@@ -1169,11 +1186,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 _ => true
             })))
             throw new ArgumentException("Exact owned Materials price clear required.");
-        var basis = rows.OrderBy(o => o.PositionId)
-            .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
+        }
+        Basis[] basis;
+        using(phase?.Invoke("owned_logical_basis"))
+            basis=single ? [new(rows[0].Identity,rows[0].Value,rows[0].FormulaEvidence,null)] :
+                rows.OrderBy(o => o.PositionId).Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
         return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate,
             clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor,
-            directMaterialsPrice: directMaterialsPrice, materialFact: materialFact, clipboardTargets: clipboardTargets);
+            directMaterialsPrice: directMaterialsPrice, materialFact: materialFact, clipboardTargets: clipboardTargets,
+            terminalQuantityCandidate:terminalQuantityCandidate,phase:phase);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
@@ -1263,12 +1284,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false,
         SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsPrice = false,
         bool formulaCreationFromEstimateEditor = false, SqlScopedNumericCell? materialPlan = null, bool directMaterialsPrice = false,
-        SqlClipboardPriceTargets? clipboardTargets = null)
+        SqlClipboardPriceTargets? clipboardTargets = null, bool terminalQuantityCandidate=false,Func<string,IDisposable?>? phase=null)
     {
-        if (originals.Any(o => o.Identity.ComponentNumeric) &&
+        using var timing=phase?.Invoke("owned_number_build");
+        var hasComponent=originals.Any(o => o.Identity.ComponentNumeric);
+        if (hasComponent &&
             (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
             throw new SqlWriteDependencyException("Component numeric writes require owned material scope.");
-        requireInEstimate |= originals.Any(o => o.Identity.ComponentNumeric);
+        requireInEstimate |= hasComponent;
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
         // The intent charges its canonical budget before requesting the next
@@ -1278,7 +1301,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             foreach (var original in originals)
             {
                 var formula = original.Formula;
-                var desired = clearMaterialsPrice && field == SqlPositionNumericField.SalePrice
+                (SqlWriteValue Value,SqlWriteValue Formula) desired;
+                using(phase?.Invoke("owned_number_prepare_value"))
+                    desired = clearMaterialsPrice && field == SqlPositionNumericField.SalePrice
                     ? PrepareMaterialsSaleClear(original.Price, formula) :
                     markupPercent is decimal percent
                     ? (Value: SqlPositionNumericPolicy.PrepareMarkup(original.Price, original.MarkupCost!, percent), Formula: formula)
@@ -1307,12 +1332,21 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (materialPlan is not null)
             dependencies = dependencies.Append(new(Target(originals[0], "purchase_price"), materialPlan.Value))
                 .Append(new(Target(originals[0], "formula_purchase_price"), materialPlan.FormulaEvidence));
-        var intent = new SqlWriteIntent(operationId, session,
-            fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
-            dependencies.Distinct(), group, originals[0].Identity.ProtocolEpoch);
-        return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsPrice,
-            formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor, directMaterialsPrice: directMaterialsPrice,
-            clipboardTargets: clipboardTargets);
+        SqlWriteIntent intent;
+        using(phase?.Invoke("owned_number_intent"))
+            intent = new(operationId, session,
+                fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
+                dependencies.Distinct(), group, originals[0].Identity.ProtocolEpoch);
+        // The same native formula was just prepared and validated by the common
+        // policy. Do not normalize/derive a second formula for cost-tab quantity
+        // history classification. The exact existing root/owner candidate is
+        // still mandatory; an actual formula (including JSON null) is not literal.
+        formulaCreationFromEstimateEditor |= terminalQuantityCandidate &&
+            intent.Changes is [{Target.Field:"formula_qty",Expected.Value:null,Desired.Value:null},_];
+        using(phase?.Invoke("owned_number_command"))
+            return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsPrice,
+                formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor, directMaterialsPrice: directMaterialsPrice,
+                clipboardTargets: clipboardTargets,phase:phase);
     }
 
     // ClearMaterialCells only alters an empty price when the formula key exists.

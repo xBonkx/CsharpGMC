@@ -152,6 +152,57 @@ public sealed class SqlSystemSmrTransferTests
     }
 
     [Fact]
+    public void ConfirmedOrdinarySystemReadbackRequiresSameNativeSourceAndOwnSystemsModeReceipt()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var owner=new SqlSectionIdentity(42,4,epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        SqlSystemSmrTransferOriginal Original(SqlSectionIdentity identity,string mode="systems",string? source="exact-native-proof",bool acts=false,bool stageGroup=false)
+        {
+            var articles=Enum.GetValues<SqlTotalsArticle>().Select(_=>V(null)).ToArray();
+            var article=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(flags).Single().Invoke(
+                [42L,4L,epoch,V("kp"),articles,V(identity.Locked),V(mode),true,null,identity,acts,stageGroup,false,false]);
+            return (SqlSystemSmrTransferOriginal)typeof(SqlSystemSmrTransferOriginal).GetConstructors(flags).Single().Invoke(
+                [article,new SqlSystemSmrTransfer.Entry[]{new(5,12m,V(null))},null,null,source,null]);
+        }
+        SqlSystemSmrTransferCommand Command(SqlSystemSmrTransferOriginal original)=>
+            SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid());
+        SqlWriteReceipt Receipt(SqlSystemSmrTransferCommand cmd)=>new(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var cursor=new SqlWriteFeedCursor(epoch,7,1,11);
+        var original=Original(owner);var command=Command(original);var receipt=Receipt(command);
+        Assert.True(command.CanReuseConfirmedAggregate(nonce,cursor,session,receipt));
+        Assert.False(command.CanReuseConfirmedAggregate(nonce,cursor,Guid.NewGuid(),receipt));
+        Assert.False(command.CanReuseConfirmedAggregate(Guid.NewGuid().ToString("N"),cursor,session,receipt));
+        Assert.False(command.CanReuseConfirmedAggregate(nonce,new(Guid.NewGuid(),7,1,11),session,receipt));
+        Assert.False(command.CanReuseConfirmedAggregate(nonce,cursor,session,Receipt(Command(original))));
+        Assert.False(Command(Original(owner,"pos")).CanReuseConfirmedAggregate(nonce,cursor,session,receipt));
+        Assert.False(Original(owner with {CompanyId=9}).OrdinarySystemsAggregate);
+        Assert.False(Original(owner with {Locked=true}).OrdinarySystemsAggregate);
+        Assert.False(Original(owner with {StageOf=2}).OrdinarySystemsAggregate);
+        Assert.False(Original(owner,acts:true).OrdinarySystemsAggregate);
+        Assert.False(Original(owner,stageGroup:true).OrdinarySystemsAggregate);
+        Assert.False(Original(owner,source:null).OrdinarySystemsAggregate);
+        Assert.False(original.SameSource(Original(owner,source:"different-native-proof")));
+
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        const string relative="src/GmcSmeta.Core/Db/SqlSystemSmrTransfer.cs";
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative)))root=root.Parent;
+        Assert.NotNull(root);
+        var read=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        Assert.Contains("readbackAggregate is not null ? AmountWitnessSql",read);
+        Assert.Contains("var captureSource = schema32Fixture && directSystemId is null && verifiedAggregate is null",read);
+        var branch=read.Split("if (readbackAggregate is not null)",StringSplitOptions.None)[1];
+        Assert.Contains("ReadVerifiedAggregateAmounts(reader, readbackAggregate.Entries, token)",branch);
+        Assert.Contains("ReadNativeProof(reader, [7], token)",branch);
+        Assert.Contains("!readbackAggregate.Identity.SameIdentity(identity)",branch);
+        Assert.Contains("source != readbackAggregate.SourceProof",branch);
+        var app=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.App/EstimateView.ScopedStructure.cs"));
+        Assert.Contains("smr.TryReadConfirmedAggregate(conn,tx,contractId,cursor,ct,own.Receipt,own.Nonce,own.Session)",app);
+        Assert.Contains("current ??= SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct",app);
+        Assert.Contains("if (!smr.MatchesReadbackScope(current)) return null;",app);
+    }
+    [Fact]
     public void OwnedAggregateReuseFollowsJournalAndFullIndependentPreservation()
     {
         const string relative="src/GmcSmeta.Core/Db/SqlSystemSmrTransferCommand.cs";

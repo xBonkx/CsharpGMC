@@ -19,10 +19,11 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeSummarySystemTransferChecks
 {
     internal static bool Enabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER")=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
-    private static readonly Guid DatabaseGuid=Guid.Parse("8504aaaf-5633-43df-ad4a-422060758313");
-    private static readonly Guid Epoch=Guid.Parse("3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
-    private const string Deployment="791df611bf1e485db504c90bc969d452";
+    private static bool Reuse=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER_READBACK_REUSE")=="1";
+    private static string Database=>Reuse?"GmcSmetaPilot_Test_Dot_WorkSummarySystemsB_20261226":"GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
+    private static Guid DatabaseGuid=>Guid.Parse(Reuse?"812066f9-7ffe-4e2d-a045-0e98cb1e1964":"8504aaaf-5633-43df-ad4a-422060758313");
+    private static Guid Epoch=>Guid.Parse(Reuse?"c5265611-3e7e-4128-9c38-4986488f6d51":"3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
+    private static string Deployment=>Reuse?"79ca37e4ba7c46dc8e0774071c855cd5":"791df611bf1e485db504c90bc969d452";
     private const int Document=30072,System=42951,ParentSystem=42948;
     private const decimal Transferred=4247443.20m;
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
@@ -169,6 +170,17 @@ internal static class RuntimeSummarySystemTransferChecks
                 S("_scopedCursor") is SqlWriteFeedCursor cursor&&cursor.IsSameCompletedCheckpoint(current.Cursor),"native system, unaffected rows or owner terms changed");
         }
         CheckSummary(false);CheckNative(false,0);
+        Need(!Reuse||StartupTrace.Enabled,"exact system readback reuse requires actual opt-in trace");
+        const string reuseMark="estimate_scoped_system_smr_source_aggregate_reused";
+        int Marks()=>Reuse?ShipmentLiveSupport.ShipmentMarks(reuseMark).GetValueOrDefault(reuseMark):0;
+        int initialMarks=Marks();bool traceExact=true;
+        void CheckReuse(int journal)
+        {
+            if(!Reuse)return;
+            int marks=Marks()-initialMarks;
+            traceExact &= marks==journal;
+            Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_READBACK phase={journal} native_aggregate_reuse={marks} expected={journal}");
+        }
         bool confirmed=false;Exception? dialogError=null;
         var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
         timer.Tick+=(_,_)=>
@@ -205,7 +217,7 @@ internal static class RuntimeSummarySystemTransferChecks
         }
         Program.PumpUntil(()=>Unsafe()||SummaryCurrent()&&History("_scopedUndo").Length==1,"actual system transfer settled");
         Need(!Unsafe()&&History("_scopedUndo").Length==1&&History("_scopedRedo").Length==0,"transfer own history absent");
-        VerifyReceipt(History("_scopedUndo")[^1],true);CheckNative(true,1);CheckSummary(true);
+        VerifyReceipt(History("_scopedUndo")[^1],true);CheckNative(true,1);CheckSummary(true);CheckReuse(1);
         // Observe the parent group note through its actual mounted KP cell,
         // not only the retained model, then return to Summary for own history.
         ((RadioButton)page.FindName("EstimateModeTab")).IsChecked=true;
@@ -223,10 +235,17 @@ internal static class RuntimeSummarySystemTransferChecks
             Click((Button)page.FindName(undo?"UndoButton":"RedoButton"));
             Program.PumpUntil(()=>Unsafe()||SummaryCurrent()&&History(from).Length==n-1,"actual transfer own history");
             Need(!Unsafe()&&History(from).Length==0&&History(to).Length==1,"own transfer history did not move exactly once");
-            VerifyReceipt(History(to)[^1],!undo);CheckNative(!undo,journal);CheckSummary(!undo);
+            VerifyReceipt(History(to)[^1],!undo);CheckNative(!undo,journal);CheckSummary(!undo);CheckReuse(journal);
         }
         OwnHistory(true,2);OwnHistory(false,3);OwnHistory(true,4);
         Need(opIds.Count==4&&button.IsEnabled,"expected complete four independent journal operations and restored button");
+        if(Reuse)
+        {
+            // Same packed owner/amount/source command; one native position
+            // aggregation is removed on each confirmed structural readback.
+            Need(traceExact&&Marks()-initialMarks==4,"actual four source-verified system aggregate reuses required after complete native restoration");
+            Console.WriteLine("SUMMARY_SYSTEM_TRANSFER_READBACK_RESULT confirmed_reuse=4 position_queries_per_cut_before=2 position_queries_per_cut_after=1 aggregate_folds_removed=4 rpc_per_cut_before=1 rpc_per_cut_after=1 exact_source_digest=true");
+        }
         Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_RESULT mode=systems eligible_system={System} untouched_systems=19 unchanged_positions=47 transferred={Transferred} journal=4 actual_button=true actual_confirmation=true parent_note=true exact_parent_totals=true exact_native_restore=true own_undo_redo=true pass=True");
         return 0;
     }

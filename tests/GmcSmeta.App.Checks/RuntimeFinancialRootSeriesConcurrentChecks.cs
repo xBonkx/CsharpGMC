@@ -31,6 +31,8 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             var document=int.Parse(Env("GMC_COST_DOCUMENT"),CultureInfo.InvariantCulture);
+            if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF")=="1")
+                return RuntimeOrdinaryTwoWpfClientsChecks.Run(cs,target,deployment,epoch,document);
             if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_ORDINARY")=="1")
                 return RunOrdinary(cs,target,deployment,epoch,document);
             var workMode=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WORK")=="1";

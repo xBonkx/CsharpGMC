@@ -34,8 +34,8 @@ internal static class RuntimeGuidLetterMetadataUiChecks
         ??throw new InvalidOperationException("Missing "+name);
     private static string ExactConnection(bool review,out string deployment,out Guid epoch)
     {
-        string database=review?RuntimeGuidLetterOpenReadOnlyChecks.ReviewDatabase:Database;
-        Guid databaseId=review?RuntimeGuidLetterOpenReadOnlyChecks.ReviewDatabaseId:DatabaseId;
+        string database=review?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabase:Database;
+        Guid databaseId=review?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabaseId:DatabaseId;
         deployment=Env("GMC_COST_DEPLOYMENT");epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
         Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES" && Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==databaseId &&
             (review?Guid.TryParseExact(deployment,"N",out _)&&epoch!=Guid.Empty:deployment==Deployment&&epoch==Epoch),"exact installed disposable fixture required");
@@ -129,7 +129,8 @@ internal static class RuntimeGuidLetterMetadataUiChecks
         bool open=false,closed=false;
         try
         {
-            bool review=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentReview;
+            bool review=RuntimeGuidLetterOpenReadOnlyChecks.ExistingArchiveFixture;
+            bool multi=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentMulti;
             int startRevision=review?1:StartRevision,startOperations=review?0:StartOperations;
             string cs=ExactConnection(review,out var deployment,out var epoch);
             if(review)RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
@@ -208,7 +209,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             Console.WriteLine("GUID_LETTER_METADATA_UI unchanged_rename zero_journal=True");
 
             Guid? uiSession=null;int operations=0;
-            void ActionCheck(string label,Action click,string expectedRaw,bool isUndo)
+            void ActionCheck(string label,Action click,string expectedRaw,bool isUndo,bool? canUndo=null,bool? canRedo=null)
             {
                 var prior=basis;
                 var expected=JsonSerializer.Deserialize<LetterDocument>(expectedRaw,LettersRules.Json)
@@ -252,7 +253,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                     basis.History[^1].Id==history&&basis.History[^1].Digest==basis.Digest,
                     label+" native root/file/history postimage mismatch");
                 VisibleExact(basis);
-                Need(undo.IsEnabled==!isUndo&&redo.IsEnabled==isUndo,label+" actual own history buttons mismatch");
+                Need(undo.IsEnabled==(canUndo??!isUndo)&&redo.IsEnabled==(canRedo??isUndo),label+" actual own history buttons mismatch");
                 known=ids;operations++;
                 Console.WriteLine($"GUID_LETTER_METADATA_UI operation={label} native_rows={expectedFiles.Count} receipt=exact history={history}");
             }
@@ -265,7 +266,24 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 ("up",Files[2],d=>(d.Files[1],d.Files[2])=(d.Files[2],d.Files[1]),()=>Click(up))
             };
             string? reviewRenamedRaw=null;
-            foreach(var (label,file,edit,click) in gestures.Take(review?1:gestures.Length))
+            if(multi)
+            {
+                // Two independent real metadata gestures without an inverse
+                // between them. The earlier isolated one-slot checks did not
+                // cover retaining both in the same native own session.
+                var included=basis.Document();included.Files[1].Included=true;string includeRaw=Json(included);
+                Select(Files[1]);ActionCheck("include_B",()=>Click(include),includeRaw,false,true,false);
+                var ordered=basis.Document();(ordered.Files[0],ordered.Files[1])=(ordered.Files[1],ordered.Files[0]);string orderRaw=Json(ordered);
+                Select(Files[0]);ActionCheck("down_A",()=>Click(down),orderRaw,false,true,false);
+                Need(grid.SelectedItem is LetterAttachment moved&&moved.Id==Files[0]&&grid.SelectedIndex==1,"actual selected file lost on adjacent move");
+                ActionCheck("undo_down",()=>Click(undo),includeRaw,true,true,true);
+                ActionCheck("undo_include",()=>Click(undo),original,true,false,true);
+                ActionCheck("redo_include",()=>Click(redo),includeRaw,false,true,true);
+                ActionCheck("redo_down",()=>Click(redo),orderRaw,false,true,false);
+                ActionCheck("restore_down",()=>Click(undo),includeRaw,true,true,true);
+                ActionCheck("restore_include",()=>Click(undo),original,true,false,true);
+            }
+            else foreach(var (label,file,edit,click) in gestures.Take(review?1:gestures.Length))
             {
                 string before=basis.Raw;var desired=basis.Document();edit(desired);string after=Json(desired);
                 if(review)reviewRenamedRaw=after;
@@ -276,11 +294,11 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 ActionCheck(label+"_restore",()=>Click(undo),before,true);
                 Need(basis.Raw==original,label+" did not restore exact initial payload");
             }
-            Need(operations==(review?4:16)&&basis.History.Count==startRevision+operations&&basis.Raw==original,
+            Need(operations==(multi?8:review?4:16)&&basis.History.Count==startRevision+operations&&basis.Raw==original,
                 "unexpected final native history sequence");
             if(review)
             {
-                Need(reviewRenamedRaw is not null,"missing exact synthetic rename history oracle");
+                Need(multi||reviewRenamedRaw is not null,"missing exact synthetic rename history oracle");
                 void Unchanged(string phase)
                 {
                     Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&
@@ -289,8 +307,12 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 }
                 Unchanged("restored attachment ready");
                 RuntimeGuidLetterOpenReadOnlyChecks.VerifyRestoredReviewOpen(editor,basis,ReadCard,value=>open=value,Unchanged);
-                RuntimeGuidLetterHistoryUiChecks.VerifyRestoredReviewHistory(editor,cs,lease.Nonce,basis,original,reviewRenamedRaw!,value=>open=value);
-                Unchanged("actual restored History modal");open=true;
+                if(!multi)
+                {
+                    RuntimeGuidLetterHistoryUiChecks.VerifyRestoredReviewHistory(editor,cs,lease.Nonce,basis,original,reviewRenamedRaw!,value=>open=value);
+                    Unchanged("actual restored History modal");
+                }
+                open=true;
                 VisibleExact(basis);
             }
             editor.Close();Program.PumpUntil(()=>closed,"normal unchanged editor close");
@@ -299,7 +321,9 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             if(review)
             {
                 RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
-                Console.WriteLine("GUID_LETTER_ATTACHMENT_REVIEW_RESULT rename_undo_redo_restore=true operations=4 history=5 exact_native=true restored_open_hash_path=true history_versions=5 read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false");
+                Console.WriteLine(multi
+                    ?"GUID_LETTER_ATTACHMENT_MULTI_RESULT include_then_down=true undo2_redo2_restore2=true operations=8 history=9 exact_native=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
+                    :"GUID_LETTER_ATTACHMENT_REVIEW_RESULT rename_undo_redo_restore=true operations=4 history=5 exact_native=true restored_open_hash_path=true history_versions=5 read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false");
             }
             else Console.WriteLine($"GUID_LETTER_METADATA_UI_RESULT operations={operations} exact_native=True restored=True routed_wpf_buttons=True physical_os_input=False");
             return 0;

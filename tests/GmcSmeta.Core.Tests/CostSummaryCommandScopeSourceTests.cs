@@ -78,10 +78,11 @@ public sealed class CostSummaryCommandScopeSourceTests
         var factoryEnd = common.IndexOf("private SqlWritePreparedCommand? PrepareConfirmedMixedNumber(", StringComparison.Ordinal);
         Assert.True(factoryStart >= 0 && factoryEnd > factoryStart);
         var factory = common[factoryStart..factoryEnd];
-        var direct = factory.IndexOf("directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input):", StringComparison.Ordinal);
+        Assert.Contains("Func<string,IDisposable?>? phase=timing is null?null:GridEditInteraction.MeasureEstimateRowInputPhase", factory);
+        var direct = factory.IndexOf("directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input,phase:phase):", StringComparison.Ordinal);
         var ordinary = factory.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation,session,input,requireInEstimate:true,", StringComparison.Ordinal);
         Assert.True(direct >= 0 && ordinary > direct);
-        Assert.Contains("formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity", factory[ordinary..]);
+        Assert.Contains("formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity,phase:phase", factory[ordinary..]);
         var materials = Source("EstimateView.Materials.cs");
         Assert.Contains(": CreateDirectScopedRootNumber(nonce,rows[0],operation,_scopedSession,value,", materials);
         Assert.Contains("directCostPrice:!clearSalePrice && rows[0].Identity is {ParentId:null,ComponentNumeric:false} &&", materials);

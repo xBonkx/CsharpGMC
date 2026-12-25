@@ -17,10 +17,10 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     private sealed record LargeOrdinaryFixture(string Database,Guid Guid,string Deployment,Guid Epoch);
-    private static readonly LargeOrdinaryFixture LargeDiagnostic=new("GmcSmetaPilot_Test_Dot_LargeInput5_20261226",
-        Guid.Parse("1199ef7d-9eac-4472-b528-fa13d451516f"),"b56256a288ce4250964b5b6e6165b0b4",Guid.Parse("1c53e323-9b9c-4916-b7a5-3901f4c8428a"));
-    private static readonly LargeOrdinaryFixture LargeClean=new("GmcSmetaPilot_Test_Dot_LargeInput4_20261226",
-        Guid.Parse("f283ecf4-afcc-4717-97a7-08d988f4880c"),"c0207230bfd34cdeb23225cec4d57e6f",Guid.Parse("5f55d4e6-e295-4945-83fd-b066d50d64f4"));
+    private static readonly LargeOrdinaryFixture LargeDiagnostic=new("GmcSmetaPilot_Test_Dot_LargeInput6_20261226",
+        Guid.Parse("26614c75-fccc-4b90-b210-1981a0386e02"),"57a255dc3bb4400eae82c0d0f0b7d05a",Guid.Parse("5708e15d-489b-4195-ae0d-3452e8943f46"));
+    private static readonly LargeOrdinaryFixture LargeClean=new("GmcSmetaPilot_Test_Dot_LargeInput7_20261226",
+        Guid.Parse("d1c94794-e885-47be-bd51-18607d3d0ce7"),"dc899842bb5d4a0ab03e6a2219c2bc0a",Guid.Parse("6a965946-51c8-433a-830d-ac017ebec8ad"));
     private const int LargeOrdinaryDocument=30072,LargeOrdinaryRoots=2547;
     private static bool LargeDiagnosticRun=>Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1" ||
         Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
