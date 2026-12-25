@@ -42,7 +42,7 @@ public partial class ActsEditorView
         var target=CaptureScopedReadTarget();
         if(sender is MenuItem item && (!item.IsEnabled || item.Tag is not ActMoreSnapshot snapshot ||
             target!=snapshot.Target || !ReferenceEquals(snapshot.Sheet,_sheet) ||
-            selectionRequired && !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(snapshot.Selection))) return null;
+            selectionRequired && !ActSelectedRows().SequenceEqual(snapshot.Selection))) return null;
         return target;
     }
 

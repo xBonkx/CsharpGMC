@@ -172,6 +172,24 @@ public sealed class KsWorkspaceReuseSourceTests
     }
 
     [Fact]
+    public void SameActPositionsReuseSharedIdentityAndNeverReplaceNativeRows()
+    {
+        var groups=Source("ActsEditorView.SameGroups.cs");
+        var editor=Source("ActsEditorView.xaml.cs");
+        var markup=Source("ActsEditorView.xaml");
+        Assert.Contains("CostViewGroups.InFirstSeenOrder",groups);
+        Assert.Contains("MaterialsMerge.IdentityKey(native[row.PositionId].Name, native[row.PositionId].Unit)",groups);
+        Assert.Contains("!row.IsSection && (filter is null || filter(row))",groups);
+        Assert.Contains("ActSameGroupHeader : INotifyPropertyChanged",groups);
+        Assert.Contains("GroupDescription",groups);
+        Assert.DoesNotContain("ActGrid.ItemsSource =",groups);
+        Assert.Contains("GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Where(row => !ActSameGroupRowCollapsed(row))",groups);
+        Assert.Contains("ActSameGroupRowCollapsed(groupRow)",editor);
+        Assert.Contains("VirtualizingPanel.IsVirtualizingWhenGrouping=\"True\"",markup);
+        Assert.Contains("TargetName=\"GroupRows\" Property=\"Visibility\" Value=\"Collapsed\"",markup);
+    }
+
+    [Fact]
     public void ViewportRestoresOnlyExactActAndSurvivingUniqueRows()
     {
         var editor = Source("ActsEditorView.xaml.cs");
@@ -182,7 +200,7 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("if (!keptOpeningView) RestoreActViewport(generation);", load);
         Assert.Contains("opening.Retain && opening.Interacted", view);
         Assert.Contains("ViewportKey(string Connection, int Document, long Act)", view);
-        Assert.Contains("GridRestoreIdentity.FindUnique(ActGrid.Items.OfType<KsRowVm>(), wanted,", view);
+        Assert.Contains("GridRestoreIdentity.FindUnique(ActGrid.Items.OfType<KsRowVm>().Where(row => !ActSameGroupRowCollapsed(row)), wanted,", view);
         Assert.Contains("GridSelectionScope.TryReplaceResolvedCellsAndCurrent(ActGrid,", view);
         Assert.Contains("GridViewportOffsets.CaptureReferenceAnchors(ActGrid,", view);
         Assert.Contains("RestoreReferenceAnchorDeferred(ActGrid,", view);

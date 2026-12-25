@@ -28,6 +28,65 @@ public sealed class NativeWarmSummaryTests
     ];
 
     [Theory]
+    [InlineData("ok")]
+    [InlineData("position")]
+    [InlineData("missing")]
+    [InlineData("extra")]
+    [InlineData("signed")]
+    [InlineData("stage-money")]
+    [InlineData("foreign")]
+    [InlineData("silent")]
+    public void FullLinkedSaleReadbackRetainsOnlyExactConfirmedGraphAndChangedPositions(string drift)
+    {
+        var native=NativeGraph();
+        native[0].Rows[0][3]="kp";native[0].Rows[1][6]=null;
+        using var sourceReader=ScriptedReader.Of(native);
+        var graph=Assert.IsType<SqlLinkedFinancialGraph.Snapshot>(SqlLinkedFinancialGraph.Read(Owner,sourceReader,null));
+        var owner=new SqlSectionIdentity(Owner,9,Epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var original=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),owner,graph){EstimateCells=true};
+        var session=Guid.NewGuid();
+        var command=SqlFinancialGraphCommand.CreateCells(original,"price",new Dictionary<long,string>{{11,"15.25"}},Guid.NewGuid(),session);
+        Assert.Equal(15.25d,command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,12,"price")].Value);
+        Assert.Equal(12d,command.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine,81,"price")].Value); // signed peer
+        Assert.Equal(11d,command.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine,82,"price")].Value); // foreign signed peer
+        SqlWriteReceipt Receipt(SqlFinancialGraphCommand cmd)=>new(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlFinancialGraphOriginal? Advance(SqlFinancialGraphCommand cmd,SqlFinancialGraphOriginal prior,long version,string fault)
+        {
+            var receipt=Receipt(cmd);
+            var floor=new SqlWriteFeedCursor(Epoch,version,1,7);var cursor=new SqlWriteFeedCursor(Epoch,version+1,1,7);
+            var page=new SqlWriteFeedPage(cursor,[new(fault=="foreign"?Guid.NewGuid():receipt.OperationId,session,Epoch,
+                receipt.RequestFingerprint,version+1,receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())],
+                silentJournalEntries:fault=="silent");
+            return cmd.AdvanceOwnLinkedSalePublication(original.FixtureNonce,prior,owner,floor,page,receipt,session,(expected,ids)=>
+            {
+                Assert.Equal(new[]{11L,12L},ids.Order());
+                var sets=NativeGraph();
+                SqlWriteEntity[] entities=[SqlWriteEntity.Contract,SqlWriteEntity.System,SqlWriteEntity.Position,
+                    SqlWriteEntity.Act,SqlWriteEntity.ActLine,SqlWriteEntity.Object,SqlWriteEntity.Tag];
+                for(int set=0;set<sets.Length;set++)
+                    foreach(var row in sets[set].Rows)
+                        for(int col=1;col<row.Length;col++)
+                            row[col]=expected.Cells[new(entities[set],(long)row[0]!,sets[set].Names[col])].Value;
+                if(fault=="position")sets[2].Rows[1][8]=Math.BitIncrement((double)sets[2].Rows[1][8]!);
+                if(fault=="missing")sets[2]=(sets[2].Names,[sets[2].Rows[0]]);
+                if(fault=="extra")sets[2]=(sets[2].Names,[..sets[2].Rows,sets[2].Rows[0]]);
+                if(fault=="signed")sets[4].Rows[1][3]=Math.BitIncrement(12d);
+                if(fault=="stage-money")sets[0].Rows[1][12]=Math.BitIncrement((double)sets[0].Rows[1][12]!);
+                using var reader=ScriptedReader.Of(sets[0],sets[1],sets[3],sets[4],sets[5],sets[6],sets[2]);
+                return SqlLinkedFinancialGraph.DecodeLinkedTerminalCurrent(reader,expected,ids,default);
+            });
+        }
+        var result=Advance(command,original,10,drift);
+        if(drift!="ok"){Assert.Null(result);return;}
+        var terminal=Assert.IsType<SqlFinancialGraphOriginal>(result);
+        Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph,terminal.Graph));
+        Assert.Equal(12.5d,graph.Cells[new(SqlWriteEntity.Position,12,"price")].Value);
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
+        var restored=Assert.IsType<SqlFinancialGraphOriginal>(Advance(inverse,terminal,11,"ok"));
+        Assert.True(SqlLinkedFinancialGraph.Same(graph,restored.Graph));
+    }
+
+    [Theory]
     [InlineData("both",true,true,true)]
     [InlineData("plan-only",true,false,true)]
     [InlineData("financial-only",true,true,false)]

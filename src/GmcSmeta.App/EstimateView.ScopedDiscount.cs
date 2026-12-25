@@ -136,10 +136,14 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
+        var systemReadbackKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand} &&
+            requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var markupReadbackKinds = pendingReadback is { HistoryOwnerCurrent:true,
             Command.Adapter:SqlFinancialGraphCommand {IsMaterialMarkupHistory:true} } &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed)
             ? _scopedFeedKinds : null;
+        var linkedFullReadbackKinds = pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand} &&
+            requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var areaUndo = CaptureScopedAreaHistoryProbe(undo: true);
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var areaExpand = CaptureScopedAreaExpansionProbe();
@@ -771,7 +775,31 @@ public partial class EstimateView
             Guid? rateTransferReadback = pendingReadback is { Command.Adapter: SqlServerRateTransfer.OwnedCommand rates } confirmedRates &&
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
-            var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
+            ScopedFinancialBasis? retainedSystemFinancial=null;
+            if(pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand systemWrite} systemAck &&
+                structureIdentity is {} systemReadbackOwner && structural is not null && displayedFinancial is {} systemBefore &&
+                requiredDisplayed is {} systemFloor && ReferenceEquals(systemBefore.Cursor,systemFloor) &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=systemFloor.Version &&
+                systemReadbackKinds is not null && enabled.SetEquals(systemReadbackKinds) &&
+                enabled.Contains(systemWrite.Kind) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                document.SmrMode=="systems")
+            {
+                try
+                {
+                    var window=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,systemFloor,token:ct);
+                    if(window.Cursor.IsSameCompletedCheckpoint(cursor) &&
+                        systemWrite.AdvanceOwnSystemReadback(nonce,systemBefore.Original,systemReadbackOwner,systemFloor,window,
+                            systemAck.Receipt,literalSession,structural,document,
+                            graph=>SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct)) is {} updatedSystem)
+                    {
+                        retainedSystemFinancial=new(cursor,updatedSystem);
+                        StartupTrace.Mark("estimate_scoped_system_smr_graph_retained");
+                    }
+                }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+                { /* mandatory complete native fallback */ }
+            }
+            var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                 () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
                     pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ||
                     checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
@@ -785,7 +813,30 @@ public partial class EstimateView
                     displayedFinancial is not null && requiredDisplayed is not null &&
                     ownMarkup.TryReadOwnMaterialMarkupPublicationGraph(conn,tx,nonce,displayedFinancial.Original,requiredDisplayed,
                         checkpoint,markupReadbackKinds,ack.Receipt,literalSession,ct) is {} advancedMarkup
-                        ? new(cursor,advancedMarkup) : null);
+                        ? new(cursor,advancedMarkup) : null,
+                () =>
+                {
+                    if(pendingReadback is not {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand fullSale} ownSale ||
+                        displayedFinancial is not {} linkedBefore || requiredDisplayed is not {} linkedFloor ||
+                        structureIdentity is not {} linkedOwner || checkpoint.HistoryLost ||
+                        checkpoint.MinimumValidVersion>linkedFloor.Version || linkedFullReadbackKinds is null ||
+                        !enabled.SetEquals(linkedFullReadbackKinds) || !ReferenceEquals(linkedBefore.Cursor,linkedFloor) ||
+                        !linkedBefore.Original.Graph.HasOtherContract || linkedOwner.CompanyId is not null)return null;
+                    try
+                    {
+                        var linkedPage=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,linkedFloor,token:ct);
+                        if(linkedPage.Cursor.IsSameCompletedCheckpoint(cursor) &&
+                            fullSale.ReadOwnLinkedSalePublication(conn,tx,nonce,linkedBefore.Original,linkedOwner,linkedFloor,
+                                linkedPage,ownSale.Receipt,literalSession,ct) is {} retainedLinked)
+                        {
+                            StartupTrace.Mark("estimate_scoped_full_linked_sale_graph_retained");
+                            return new(cursor,retainedLinked);
+                        }
+                    }
+                    catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+                    { /* existing complete native reader remains authoritative */ }
+                    return null;
+                });
             var reverseMixedProof=sameRowMixed.TextFirst && sameRowMixed.Number is {} reverseNumber && sameRowMixed.Text is {} reverseText &&
                 !checkpoint.HistoryLost && displayedIdentity is not null && cells?.Numbers.GetValueOrDefault((reverseNumber.Id,reverseNumber.Field)) is {} terminalNumber
                 ? new SqlEstimateIdentityCommand.MixedTextNumberReadback(reverseText.Command,reverseText.Completion.Result.ScopedResult!,sameRowMixed.Basis,

@@ -48,21 +48,7 @@ public sealed class EstimateSearchIndex
         }
         var words = GridSearchQuery.Words(query);
         var parents = _parents ??= BuildParents(token);
-        var visible = new bool[Rows.Count];
-        int? matchedLevel = null;
-        for (var i = 0; i < Rows.Count; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var row = Rows[i];
-            if (matchedLevel is int level && row.Level <= level) matchedLevel = null;
-            if (matchedLevel.HasValue) { visible[i] = true; continue; }
-
-            if (!GridSearchQuery.MatchesAll(words, row.Name)) continue;
-            visible[i] = true;
-            matchedLevel = row.Level;
-            for (var parent = parents[i]; parent >= 0 && !visible[parent]; parent = parents[parent])
-                visible[parent] = true;
-        }
+        var visible = GridSearchQuery.MatchHierarchy(Rows, words, parents, static row=>row.Name, token:token);
 
         var result = new List<EstimateRow>();
         for (var i = 0; i < Rows.Count; i++)

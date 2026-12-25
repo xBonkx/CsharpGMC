@@ -336,8 +336,12 @@ public partial class EstimateView
         SqlTransaction transaction, string nonce, int contract, SqlWriteFeedCursor cursor,
         IReadOnlySet<string> enabledKinds, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
-        Func<ScopedFinancialBasis?> tryOwnCell, Func<ScopedFinancialBasis?> tryOwnMarkup)
+        Func<ScopedFinancialBasis?> tryOwnCell, Func<ScopedFinancialBasis?> tryOwnMarkup,
+        Func<ScopedFinancialBasis?> tryOwnLinkedFull)
     {
+        if(!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            pending is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand} &&
+            tryOwnLinkedFull() is {} linkedFull)return linkedFull;
         if (!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             pending is { HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsMaterialMarkupHistory:true} } &&
             tryOwnMarkup() is { } ownMarkup) return ownMarkup;

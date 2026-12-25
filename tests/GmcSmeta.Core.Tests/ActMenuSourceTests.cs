@@ -79,7 +79,7 @@ public sealed class ActMenuSourceTests
         Assert.Contains("CanRead() && CanFillScopedSelection(menuRows);", code);
         Assert.Contains("if (CanFill()) FillRest_Click(sender, new RoutedEventArgs());", code);
         Assert.Contains("rest.IsEnabled = CanFill();", code);
-        Assert.Contains("scopedExport is not null && CanFillScopedSelection(GridSelectionScope.Rows(ActGrid)", code);
+        Assert.Contains("scopedExport is not null && CanFillScopedSelection(ActSelectedRows()", code);
         Assert.Contains("if (!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;", code);
         Assert.Contains("edits.Count > 0 && edits.All(edit => _scopedInputs!.Quantities.ContainsKey(edit.PositionId))", code);
 

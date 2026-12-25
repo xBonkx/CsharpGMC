@@ -131,11 +131,13 @@ internal static partial class SqlLinkedFinancialGraph
         (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
         ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n") + TagsSql + appended;
 
-    internal static readonly string Sql = BatchSql("""
+    private const string PositionGraphSql = """
         SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
         FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-        JOIN @owners o ON o.id=s.contract_id ORDER BY p.id;
-        """);
+        JOIN @owners o ON o.id=s.contract_id
+        """;
+
+    internal static readonly string Sql = BatchSql(PositionGraphSql + " ORDER BY p.id;");
 
     internal static Snapshot Read(SqlConnection conn, SqlTransaction tx, long ownerId)
     {
@@ -570,7 +572,7 @@ internal static partial class SqlLinkedFinancialGraph
     internal static readonly string WarmLinkedTermsSql=OwnersSql+"\n"+ContractsSql+"\n"+SystemGraphColumns+SystemsFrom+
         "\n"+ActsSql+"\n"+ActLinesSql+"\n"+ObjectsSql+"\n"+TagsSql;
 
-    internal static bool DecodeWarmLinkedTermsCurrent(DbDataReader reader,Snapshot graph,CancellationToken token)
+    internal static bool DecodeWarmLinkedTermsCurrent(DbDataReader reader,Snapshot graph,CancellationToken token,bool positionTail=false)
     {
         // A genuine native decoder already counted the exact membership
         // while reading it; do not rescan all position cells at opening.
@@ -605,7 +607,42 @@ internal static partial class SqlLinkedFinancialGraph
             }
             if(count!=counts[i]) return false;
         }
-        return !reader.NextResult();
+        return reader.NextResult()==positionTail;
+    }
+
+    // Full existing linked native terms, then ONLY the actual affected
+    // positions of the confirmed graph (same columns and exact raw decoder).
+    internal static bool LinkedTerminalCurrent(SqlConnection conn,SqlTransaction tx,Snapshot graph,
+        IReadOnlySet<long> ids,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(ids.Count is <1 or >64 || ids.Any(id=>id<=0))return false;
+        using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
+        cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=graph.OwnerId;
+        var names=ids.Order().Select((id,i)=>
+        {
+            var name="@changed"+i;cmd.Parameters.Add(name,SqlDbType.BigInt).Value=id;return name;
+        });
+        cmd.CommandText=WarmLinkedTermsSql+"\n"+PositionGraphSql+" WHERE p.id IN ("+string.Join(",",names)+") ORDER BY p.id;";
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        return DecodeLinkedTerminalCurrent(reader,graph,ids,token);
+    }
+
+    internal static bool DecodeLinkedTerminalCurrent(DbDataReader reader,Snapshot graph,
+        IReadOnlySet<long> ids,CancellationToken token)
+    {
+        if(!DecodeWarmLinkedTermsCurrent(reader,graph,token,positionTail:true) ||
+            !CanonicalShape(reader,SqlWriteEntity.Position))return false;
+        var remaining=ids.ToHashSet();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(reader.IsDBNull(0))return false;
+            var id=SqlInteger.ReadInt64(reader,0);
+            if(!remaining.Remove(id) || !MatchesTermCells(reader,graph,SqlWriteEntity.Position,id))return false;
+        }
+        return remaining.Count==0 && !reader.NextResult();
     }
 
     // Direct changes include the caller's exact formulas. Single-cell null price

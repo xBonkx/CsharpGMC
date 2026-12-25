@@ -2282,3 +2282,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1519 — Summary opening regression + native capture — CODE READY.** Actual owner-scoped opening call with three enabled kinds passed direct ClientCapture and was unconditionally rejected. Use same OpeningClientInputs native row capture and finish exactly once, metadata or direct (both refused); preserve native work/price/qty, same canonical header, missing-term full fallback, no extra position scan. All 4 SMR modes and both capture callers. Other 11.3.3/4 exact cost scalar/supplier/component maps remain.
 
 Общая проверка A1516–A1519: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 129/130, один исходный toolbar source test с exact same failure воспроизведён на прежнем main. Все новые проверки прошли. Новые пользовательские КС-сценарии WPF не запускались живьём; рабочая БД не открывалась.
+
+<a id="s01-accept-a1520"></a>
+
+- [ ] **A1520 — КС: общий поиск систем и позиций (пожелание владельца 25.12 16:23) — CODE READY.** One GridSearchQuery.MatchHierarchy reused by KP cached/uncached and KS native SystemId/ParentId ordinal map. All words match one name; matching system includes descendants allowed by active filter, matching position retains ancestors only/no sibling; non-preorder hierarchy, no SQL or re-sorting, current four filters composed. Live WPF separately.
+
+<a id="s01-accept-a1521"></a>
+
+- [ ] **A1521 — №14.4.4.1 — standalone systems-mode direct SMR/transfer exact readback — CODE READY (узкий набор).** Existing exact typed structural receipt + complete own-only event window retains previous native graph after full current system terms and canonical SMR equality check, 7→3 graph sets, direct/in-mode own inverse; full KP identity/document read remains. Company/linked/legal/other-mode inverse and uncertain/foreign event full fallback.
+
+<a id="s01-accept-a1522"></a>
+
+- [ ] **A1522 — Новая КС-2: общий стиль диалога (пожелание владельца 25.12 16:27) — CODE READY.** Existing DynamicFormLayout/common button styling; contract + muted hint, act date and period, centered compact form with default Enter/cancel Esc and proper initial focus. Shared named UiDateField extracted unchanged from existing ShipmentDateField (explicit opt-in both consumers; no implicit global theme), native calendar/date tracking and validation/create logic unchanged. Live WPF separately.
+
+<a id="s01-accept-a1523"></a>
+
+- [ ] **A1523 — №11.3.3/4 — exact raw cost scalars in Summary readback — CODE READY (узкий набор).** Existing owner-bound native row wrapper generalized and shared with sale qty/price, same mapper captures raw plan/work_cost/work_sell/fact FLOAT/NULL, no new SQL columns/read. Selected native delta rejects out-of-mask bit drift, retains addressed raw-only row despite equal display, reuses unaffected references/aggregate. Supplier ID and full native component/group/eligibility writer map remain.
+
+<a id="s01-accept-a1524"></a>
+
+- [ ] **A1524 — №14.4.4.2 — exact single linked native root sale readback — CODE READY (узкий набор).** Existing full graph writer/one own ACK and inverse, ordinary non-company linked root with actual stage own copy/money/unsigned act updates; same WarmLinkedTermsSql/decoder for exact contracts/systems/acts/lines/tags and bounded changed native position packet, retains expected untouched rows, no full position result. No extra write admission, full fallback for company/legal/partial/foreign/silent/multiroot; quantity/other shapes remain.
+
+<a id="s01-accept-a1525"></a>
+
+- [ ] **A1525 — КС: «Одинаковые вместе», раскрываемые группы (пожелание владельца 25.12 16:24) — CODE READY.** Same canonical physical rows, shared CostViewGroups.InFirstSeenOrder + MaterialsMerge.IdentityKey(native name/unit), after existing search/physical eligibility; ordinary duplicates across systems, extras/singletons separate. Native WPF view grouping, read-only virtualized group disclosure, raw aggregate qty/left/actual line amount; no invented unit price, no synthetic writer or redistribution. Actual expanded rows only selection/keyboard/export/batch, viewport/owner fences retained. Header aggregates actual native/legacy projected and confirmed raw source; transient scoped editor text is not parsed as confirmed, live accepted pending aggregate still subject to separate proof. Live WPF separately.
+
+Общая проверка A1520–A1525: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 324/326, оба прежних source failures воспроизведены на прежнем main (exact same test names). Исправлено имя новой локальной переменной и строковая проверка exact system fallback chain. Все новые проверки прошли. Три пользовательских изменения КС на живом WPF ещё не проверены. Рабочая БД не открывалась.

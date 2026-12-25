@@ -126,4 +126,54 @@ public static class GridSearchQuery
         }
         return true;
     }
+
+    // Match all words in a single node; a matched node reveals its subtree.
+    // Apply optional leaf/header eligibility before retaining ancestor context.
+    // Preorder (KP) and explicit parent IDs (KS, even out of order) use the
+    // same linear walk. A visible ancestor is context, not a subtree match.
+    internal static bool[] MatchHierarchy<T>(IReadOnlyList<T> rows, IReadOnlyList<string> words,
+        ReadOnlySpan<int> parents, Func<T,string> text, Func<T,bool>? eligible=null,
+        CancellationToken token=default)
+    {
+        if(parents.Length!=rows.Count) throw new ArgumentException("Incomplete search hierarchy.",nameof(parents));
+        token.ThrowIfCancellationRequested();
+        var visible=new bool[rows.Count];
+        var branch=words.Count==0 ? null : new byte[rows.Count]; // 0 unknown, 1 miss, 2 match, 3 visiting
+        var path=new List<int>();
+        for(var i=0;i<rows.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if(branch is not null && branch[i]==0)
+            {
+                var node=i;
+                while(node>=0 && branch[node]==0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    branch[node]=3; path.Add(node); node=parents[node];
+                }
+                var inherited=node>=0 && branch[node]==2;
+                // Bound malformed cyclic parent links as in the section view.
+                // All members of a cycle share any direct match in that cycle.
+                if(node>=0 && branch[node]==3)
+                    for(var j=path.Count-1;j>=0;j--)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        inherited=inherited || MatchesAll(words,text(rows[path[j]]));
+                        if(path[j]==node) break;
+                    }
+                for(var j=path.Count-1;j>=0;j--)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var index=path[j];
+                    inherited=inherited || MatchesAll(words,text(rows[index]));
+                    branch[index]=inherited?(byte)2:(byte)1;
+                }
+                path.Clear();
+            }
+            if(branch is not null && branch[i]!=2 || eligible is not null && !eligible(rows[i])) continue;
+            for(var parent=i;parent>=0 && !visible[parent];parent=parents[parent])
+                visible[parent]=true;
+        }
+        return visible;
+    }
 }

@@ -20,7 +20,7 @@ public static partial class SqlServerCostSummary
         };
         if (equivalent != preview ||
             !CostReadbackEquality.Ordered(preview.Systems, observed.Systems, token) ||
-            !CostReadbackEquality.Ordered(preview.Rows, observed.Rows, token,static (before,after)=>before.SameNativeSaleInputs(after)) ||
+            !CostReadbackEquality.Ordered(preview.Rows, observed.Rows, token,static (before,after)=>before.SameNativeInputs(after)) ||
             !CostReadbackEquality.Ordered(preview.Extra, observed.Extra, token) ||
             !CostReadbackEquality.Ordered(preview.Notes, observed.Notes, token) ||
             !CostReadbackEquality.Mapping(preview.SystemParents, observed.SystemParents, token))

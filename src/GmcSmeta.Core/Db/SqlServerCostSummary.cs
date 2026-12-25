@@ -16,9 +16,31 @@ public sealed record CostSummaryRow(
     bool Fact, decimal? Plan, bool Kids, bool Work, string CostColor = "", string CostNote = "",
     decimal? FactPrice = null)
 {
+    // Reader-only raw planning and invoice scalars: the same SQL FLOAT/NULL
+    // bit representation and row-reference owner as the existing client pair.
+    internal readonly record struct NativeCosts(long Plan,long WorkCost,long WorkSell,long Fact)
+    {
+        internal static NativeCosts? Read(object? plan,object? cost,object? sell,object? fact) =>
+            Totals.NativeClientValues.Bits(plan,out var p) && Totals.NativeClientValues.Bits(cost,out var c) &&
+            Totals.NativeClientValues.Bits(sell,out var s) && Totals.NativeClientValues.Bits(fact,out var f) ? new(p,c,s,f) : null;
+        internal bool UnchangedOutside(NativeCosts after,SqlPositionFeedFields fields) =>
+            ((fields & SqlPositionFeedFields.PurchasePrice)!=0 || Plan==after.Plan) &&
+            ((fields & SqlPositionFeedFields.WorkCost)!=0 || WorkCost==after.WorkCost) &&
+            ((fields & SqlPositionFeedFields.WorkSell)!=0 || WorkSell==after.WorkSell) &&
+            ((fields & SqlPositionFeedFields.FactCost)!=0 || Fact==after.Fact);
+    }
+    private NativeRowOperands<CostSummaryRow,NativeCosts> _nativeCosts;
+    internal NativeCosts? NativeCostValues=>_nativeCosts.For(this);
+    internal CostSummaryRow CaptureNativeCostInputs(object? plan,object? cost,object? sell,object? fact)
+    {
+        if(!_nativeCosts.Captured && NativeCosts.Read(plan,cost,sell,fact) is {} native) _nativeCosts=new(this,native);
+        return this;
+    }
+
     private NativeSaleOperands<CostSummaryRow> _native;
     internal Totals.NativeClientValues? NativeSaleValues=>_native.For(this);
     internal bool SameNativeSaleInputs(CostSummaryRow other)=>NativeSaleValues==other.NativeSaleValues;
+    internal bool SameNativeInputs(CostSummaryRow other)=>SameNativeSaleInputs(other) && NativeCostValues==other.NativeCostValues;
     internal CostSummaryRow CaptureNativeSaleInputs(object? qty,object? price)
     {
         if(!_native.Captured && !Work)_native=NativeSaleOperands<CostSummaryRow>.Capture(this,qty,price);
@@ -30,6 +52,10 @@ public sealed record CostSummaryRow(
         // these actual native operands. A detached 'with' row cannot attest.
         if(Id==original.Id && SystemId==original.SystemId && Qty==original.Qty && UPrice==original.UPrice && Work==original.Work)
             _native=original._native.Rebind(original,this);
+        if(Id==original.Id && SystemId==original.SystemId && Work==original.Work && Plan==original.Plan &&
+            FactPrice==original.FactPrice && UWcost==original.UWcost && UWsell==original.UWsell &&
+            NativeProcurementId==original.NativeProcurementId && ProcurementIdentityKnown==original.ProcurementIdentityKnown)
+            _nativeCosts=original._nativeCosts.Rebind(original,this);
         return this;
     }
 

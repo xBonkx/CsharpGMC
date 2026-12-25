@@ -1219,3 +1219,10 @@
 - КС · отдельный фильтр «Остатки вне акта» · [№A1517](S1_ACCEPT_A1000.md#s01-accept-a1517)
 - 02.5 durable exact V2 group reopen · [№A1518](S1_ACCEPT_A1000.md#s01-accept-a1518)
 - Сводная · exact opening native capture · [№A1519](S1_ACCEPT_A1000.md#s01-accept-a1519)
+
+- КС/КП · единый поиск систем и позиций · [№A1520](S1_ACCEPT_A1000.md#s01-accept-a1520)
+- 14.4.4.1 direct system-mode exact readback · [№A1521](S1_ACCEPT_A1000.md#s01-accept-a1521)
+- Новая КС-2 · общий стиль и поля дат · [№A1522](S1_ACCEPT_A1000.md#s01-accept-a1522)
+- 11.3.3/4 exact native cost scalars · [№A1523](S1_ACCEPT_A1000.md#s01-accept-a1523)
+- 14.4.4.2 exact linked single root sale readback · [№A1524](S1_ACCEPT_A1000.md#s01-accept-a1524)
+- КС · общая группировка одинаковых позиций · [№A1525](S1_ACCEPT_A1000.md#s01-accept-a1525)

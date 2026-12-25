@@ -13,39 +13,54 @@ internal static class KsCreateActDialog
     {
         var dialog = new Window
         {
-            Title = "Новая КС-2", Width = 460, SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = Window.GetWindow(owner),
+            Title = "Новая КС-2", Width = 460, MinWidth = 390,
+            SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.CanResize,
+            ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = Window.GetWindow(owner),
         };
         DynamicFormLayout.Apply(dialog);
         var body = new StackPanel();
-        body.Children.Add(new TextBlock
+        body.Children.Add(WorkspaceWindowUi.Heading("Новый акт КС-2"));
+        var contract = new TextBlock
         {
             Text = source, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+        };
+        contract.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
+        body.Children.Add(contract);
+        body.Children.Add(WorkspaceWindowUi.Hint(
+            "Номер присвоится автоматически. После создания откроется акт для заполнения объёмов."));
+        body.Children.Add(WorkspaceWindowUi.Heading("Даты и период"));
 
-        });
-        body.Children.Add(new TextBlock
+        (DatePicker Picker, StackPanel Panel) Field(string caption, DateTime value, int tab)
         {
-            Text = "Номер присвоится автоматически. После создания откроется акт для заполнения объёмов.",
-            TextWrapping = TextWrapping.Wrap,
-        });
-        DatePicker Field(string caption, DateTime value)
-        {
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.Children.Add(new TextBlock { Text = caption, VerticalAlignment = VerticalAlignment.Center });
-            var picker = new DatePicker { SelectedDate = value.Date, SelectedDateFormat = DatePickerFormat.Short };
+            var picker = new DatePicker
+            {
+                SelectedDate = value.Date, SelectedDateFormat = DatePickerFormat.Short,
+                TabIndex = tab, MinWidth = 0,
+            };
+            picker.SetResourceReference(FrameworkElement.StyleProperty, "UiDateField");
+            DynamicFormLayout.Field(picker);
             System.Windows.Automation.AutomationProperties.SetName(picker, caption);
-            Grid.SetColumn(picker, 1);
-            row.Children.Add(picker);
-            row.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
-            body.Children.Add(row);
-            return picker;
+            var panel = new StackPanel();
+            panel.Children.Add(DynamicFormLayout.Secondary(caption, "LayoutCompactCaptionGap"));
+            panel.Children.Add(picker);
+            panel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormFieldMargin");
+            return (picker, panel);
         }
         var today = DateTime.Today;
-        var date = Field("Дата акта", today);
-        var first = Field("Период с", KsCreationPeriod.SuggestStart(previousActs, contractStart, today));
-        var last = Field("Период по", today);
+        var (date, datePanel) = Field("Дата акта", today, 0);
+        var (first, firstPanel) = Field("Период с", KsCreationPeriod.SuggestStart(previousActs, contractStart, today), 1);
+        var (last, lastPanel) = Field("Период по", today, 2);
+        body.Children.Add(datePanel);
+        var period = new Grid();
+        period.ColumnDefinitions.Add(new ColumnDefinition());
+        period.ColumnDefinitions.Add(new ColumnDefinition());
+        var from = new Border { Child = firstPanel };
+        from.SetResourceReference(FrameworkElement.MarginProperty, "LayoutFormColumnGap");
+        period.Children.Add(from);
+        Grid.SetColumn(lastPanel, 1);
+        period.Children.Add(lastPanel);
+        body.Children.Add(period);
         var manualFrom = false;
         var manualTo = false;
         var syncing = false;
@@ -78,17 +93,27 @@ internal static class KsCreateActDialog
         var error = new TextBlock
         {
             Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap,
-
         };
         body.Children.Add(error);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Отмена", IsCancel = true };
-        var create = new Button { Content = "Создать акт" };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 84, TabIndex = 3 };
+        var create = new Button { Content = "Создать акт", IsDefault = true, MinWidth = 120, TabIndex = 4 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         DynamicFormLayout.StyleActions(create, cancel);
         buttons.Children.Add(cancel);
         buttons.Children.Add(create);
         dialog.Content = DynamicFormLayout.WithFooter(body, buttons);
+        dialog.Loaded += (_, _) =>
+        {
+            // Focus the normal editable part, not the calendar button.
+            date.ApplyTemplate();
+            if (date.Template?.FindName("PART_TextBox", date) is DatePickerTextBox input)
+            {
+                input.Focus();
+                input.SelectAll();
+            }
+            else date.Focus();
+        };
         KsCreationPeriod? result = null;
         create.Click += (_, _) =>
         {

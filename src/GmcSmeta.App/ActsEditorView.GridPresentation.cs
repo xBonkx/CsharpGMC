@@ -9,7 +9,7 @@ public partial class ActsEditorView
         NameWrapPreference.Current.SetEnabled(WrapNamesToggle.IsChecked == true);
 
     private long[] VisiblePositionOrder() => ActGrid.Items.OfType<KsRowVm>()
-        .Where(row => !row.IsSection).Select(row => row.PositionId).ToArray();
+        .Where(row => !row.IsSection && !ActSameGroupRowCollapsed(row)).Select(row => row.PositionId).ToArray();
 
     /// <summary>Navigate in the displayed order, not the underlying unsorted source.</summary>
     private void StepRow(long positionId, int step, long[] priorOrder, bool queued = false)
@@ -22,11 +22,11 @@ public partial class ActsEditorView
             ActGrid.Items.IndexOf(current) is var index && index>=0 && step!=0)
         {
             for(var i=index+Math.Sign(step);i>=0 && i<ActGrid.Items.Count;i+=Math.Sign(step))
-                if(ActGrid.Items[i] is KsRowVm {IsSection:false} next) { target=next; break; }
+                if(ActGrid.Items[i] is KsRowVm {IsSection:false} next && !ActSameGroupRowCollapsed(next)) { target=next; break; }
         }
         else
         {
-            var rows=ActGrid.Items.OfType<KsRowVm>().Where(r=>!r.IsSection).ToArray();
+            var rows=ActGrid.Items.OfType<KsRowVm>().Where(r=>!r.IsSection && !ActSameGroupRowCollapsed(r)).ToArray();
             var id=GmcSmeta.Core.Domain.KsGridNavigation.Next(positionId,step,rows.Select(r=>r.PositionId).ToArray(),priorOrder);
             target=rows.FirstOrDefault(r=>r.PositionId==id);
         }

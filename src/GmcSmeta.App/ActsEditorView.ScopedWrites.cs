@@ -1118,7 +1118,7 @@ public partial class ActsEditorView
         KsRowVm[] selection,List<(long PositionId,decimal Qty)> edits)
     {
         bool Current()=>IsCurrentReadCommand(target) && ReferenceEquals(_sheet,sheet) &&
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) &&
+            ActSelectedRows().SequenceEqual(selection) &&
             CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null &&
             KsBatchQuantities.Clear(SelectedPositionStates(selection)).SequenceEqual(edits);
         if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current() ||
@@ -1231,13 +1231,13 @@ public partial class ActsEditorView
     {
         if(!CanFillScopedIssued() || CaptureReadCommand(sender,selectionRequired:true) is not { } target ||
             _scopedInputs?.FormulaGraph is not { } graph || _sheet is not { } sheet) return;
-        var selection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+        var selection=ActSelectedRows().ToArray();
         var ids=SelectedPositionStates(selection).Where(row=>!row.OutOfKp && !row.Linked).Select(row=>row.PositionId).ToHashSet();
         if(ids.Count==0) { SetStatus("Выделите обычные строки или систему."); return; }
         var shown=sheet.Positions.Where(p=>ids.Contains(p.PositionId)).ToDictionary(p=>p.PositionId,p=>p.Issued);
         bool CurrentSelection()=>ScopedCanSubmit && IsCurrentReadCommand(target) && ReferenceEquals(graph,_scopedInputs?.FormulaGraph) &&
             ReferenceEquals(sheet,_sheet) && _details is {Signed:false,ContractLocked:false} &&
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) &&
+            ActSelectedRows().SequenceEqual(selection) &&
             !GridEditInteraction.HasPendingEdit(ActGrid) && !ScopedChargeHasPendingInput();
         Action? clearDraft=null;
         _issuedPreparing=true;

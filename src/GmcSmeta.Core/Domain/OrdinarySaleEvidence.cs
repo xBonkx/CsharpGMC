@@ -32,19 +32,33 @@ internal sealed class OrdinarySaleEvidence
 // Shared nullable native operands from the actual row decoder. Preserve
 // record/value equality (used by legacy exports and financial history);
 // authoritative readback and native preview compare this exact source instead.
-internal readonly struct NativeSaleOperands<TRow> : IEquatable<NativeSaleOperands<TRow>> where TRow:class
+internal readonly struct NativeRowOperands<TRow,TValues> : IEquatable<NativeRowOperands<TRow,TValues>>
+    where TRow:class where TValues:struct
 {
     private readonly TRow? source;
-    private readonly Totals.NativeClientValues values;
-    internal NativeSaleOperands(TRow source,Totals.NativeClientValues values)=>(this.source,this.values)=(source,values);
+    private readonly TValues values;
+    internal NativeRowOperands(TRow source,TValues values)=>(this.source,this.values)=(source,values);
     internal bool Captured=>source is not null;
-    internal Totals.NativeClientValues? For(TRow owner)=>ReferenceEquals(source,owner)?values:null;
-    internal NativeSaleOperands<TRow> Rebind(TRow owner,TRow final)=>For(owner) is {} v ? new(final,v):default;
+    internal TValues? For(TRow owner)=>ReferenceEquals(source,owner)?values:null;
+    internal NativeRowOperands<TRow,TValues> Rebind(TRow owner,TRow final)=>For(owner) is {} v ? new(final,v):default;
+    public bool Equals(NativeRowOperands<TRow,TValues> other)=>true;
+    public override bool Equals(object? other)=>other is NativeRowOperands<TRow,TValues>;
+    public override int GetHashCode()=>0;
+}
+
+internal readonly struct NativeSaleOperands<TRow> : IEquatable<NativeSaleOperands<TRow>> where TRow:class
+{
+    private readonly NativeRowOperands<TRow,Totals.NativeClientValues> input;
+    internal NativeSaleOperands(TRow source,Totals.NativeClientValues values)=>input=new(source,values);
+    private NativeSaleOperands(NativeRowOperands<TRow,Totals.NativeClientValues> input)=>this.input=input;
+    internal bool Captured=>input.Captured;
+    internal Totals.NativeClientValues? For(TRow owner)=>input.For(owner);
+    internal NativeSaleOperands<TRow> Rebind(TRow owner,TRow final)=>new(input.Rebind(owner,final));
     internal static NativeSaleOperands<TRow> Capture(TRow owner,object? qty,object? price) =>
         Totals.NativeClientValues.Read(qty,price,null) is {} v ? new(owner,v):default;
-    public bool Equals(NativeSaleOperands<TRow> other)=>true;
-    public override bool Equals(object? other)=>other is NativeSaleOperands<TRow>;
-    public override int GetHashCode()=>0;
+    public bool Equals(NativeSaleOperands<TRow> other)=>input.Equals(other.input);
+    public override bool Equals(object? other)=>other is NativeSaleOperands<TRow> value && Equals(value);
+    public override int GetHashCode()=>input.GetHashCode();
 }
 
 /// <summary>Source ownership is by reference, not record/value equality. A copied projection,

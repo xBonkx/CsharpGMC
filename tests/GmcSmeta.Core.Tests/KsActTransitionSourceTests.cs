@@ -95,6 +95,8 @@ public sealed class KsActTransitionSourceTests
         var editor=AppResourceSource.ReadSource("ActsEditorView.xaml.cs");
         Assert.Contains("(!restOutside || !r.InAct && r.RestRaw > 0.000001m)",editor);
         Assert.Contains("!rest && !restOutside",editor);
+        Assert.Contains("GridSearchQuery.MatchHierarchy(rows, words, parents,",editor);
+        Assert.Contains("system.Label",editor);
         Assert.Contains("OnlyRestOutsideToggle.IsChecked = false;",editor);
         Assert.Contains("OnlyRestOutsideToggle.IsChecked == true",editor);
         var opening=AppResourceSource.ReadSource("ActsEditorView.Viewport.cs");
@@ -160,8 +162,8 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("filter(row) != visible.Contains(row)", queue);
         Assert.Contains("PreserveQuantityViewport(() => view.Filter = filter)", queue);
         Assert.Contains("var filter = BuildActRowFilter();", queue);
-        Assert.Contains("KsActSheetProjection.IncludeSectionAncestors(", editor);
-        Assert.Contains("r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r)", editor);
+        Assert.Contains("GridSearchQuery.MatchHierarchy(rows, words, parents,", editor);
+        Assert.Contains("return o => o is KsRowVm r && matched.Contains(r);", editor);
         Assert.Contains("GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity)", queue);
         var viewport = queue[queue.IndexOf("private void PreserveQuantityViewport(Action refresh)", StringComparison.Ordinal)..
             queue.IndexOf("private void ShowQuantityRecovery", StringComparison.Ordinal)];

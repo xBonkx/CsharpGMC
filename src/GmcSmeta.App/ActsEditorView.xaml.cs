@@ -599,7 +599,7 @@ public partial class ActsEditorView : UserControl
                 foreach (var position in positionsBySystem.For(section.SystemId, token))
                 {
                     token.ThrowIfCancellationRequested();
-                    Add(PositionRow(position, sheet, roundRows));
+                    Add(PositionRow(position, sheet, roundRows, section.Name));
                 }
             }
         }
@@ -625,10 +625,10 @@ public partial class ActsEditorView : UserControl
         return CurrentGrid();
     }
 
-    private static KsRowVm PositionRow(SqlServerActs.ActSheetRow p, SqlServerActs.ActSheetData sheet, bool roundRows)
+    private static KsRowVm PositionRow(SqlServerActs.ActSheetRow p, SqlServerActs.ActSheetData sheet, bool roundRows, string sectionName)
     {
         var name = p.Name;
-        var tooltip = p.Name;
+        var tooltip = p.Name + (sectionName.Length == 0 ? "" : "\nРаздел: " + sectionName);
         if (p.OutOfKp)
         {
             name += "   ·   Вне сметы";
@@ -667,6 +667,7 @@ public partial class ActsEditorView : UserControl
             Issued = p.Issued == 0m ? "" : Qty(p.Issued),
             Price = Money.Format(inAct ? p.LinePrice : p.Price),
             Amount = inAct ? Money.Format(amount) : "",
+            AmountRaw = amount,
             InAct = inAct,
             Warn = warn,
             OverLeft = left < -0.000000001m,
@@ -684,13 +685,13 @@ public partial class ActsEditorView : UserControl
         else if (_actSearchPending) _actSearchDebounce?.Schedule(SearchBox.Text);
     }
 
-    private readonly record struct ActFilterState(string Search, bool OnlyAct, bool OnlyRest, bool OnlyRestOutside)
+    private readonly record struct ActFilterState(string Search, bool OnlyAct, bool OnlyRest, bool OnlyRestOutside, bool SameGroup)
     {
         internal bool Active => OnlyAct || OnlyRest || OnlyRestOutside || !string.IsNullOrWhiteSpace(Search);
     }
 
     private ActFilterState CaptureActFilter() => new(SearchBox.Text, OnlyActToggle.IsChecked == true,
-        OnlyRestToggle.IsChecked == true, OnlyRestOutsideToggle.IsChecked == true);
+        OnlyRestToggle.IsChecked == true, OnlyRestOutsideToggle.IsChecked == true, _actSameGroupEnabled);
 
     private void FilterRows(Func<bool>? isCurrent = null)
     {
@@ -699,6 +700,11 @@ public partial class ActsEditorView : UserControl
         if (view is null) return;
         _actSearchDebounce?.Stop();
         _actSearchPending = false;
+        if (ApplyActSameGroupView(view, isCurrent))
+        {
+            if (isCurrent?.Invoke() != false) UpdateSelectionQty();
+            return;
+        }
         // The source is already typed and ActGrid cannot add placeholder rows. On a
         // cold unfiltered bind, even assigning a pass-through filter forces a full refresh.
         if (_openingGrid is { Projection: { } staged, Source: not null } opening &&
@@ -731,19 +737,26 @@ public partial class ActsEditorView : UserControl
         IReadOnlyList<SqlServerActs.ActSheetSystem> systems, string[] words, bool onlyAct, bool rest, bool restOutside)
     {
         if (words.Length == 0 && !onlyAct && !rest && !restOutside) return o => o is KsRowVm;
-        var positions = rows.Where(r => !r.IsSection &&
-            r.MatchesSearch(words) &&
-            (!onlyAct || r.InAct) &&
-            (!rest || r.InAct || r.RestRaw > 0.000001m) &&
-            (!restOutside || !r.InAct && r.RestRaw > 0.000001m)).ToHashSet();
-        // An ordinary section has no quantity of its own. Include it only
-        // when a visible position belongs to it or a descendant section.
-        // On the other filters keep money-only section headers as before.
-        var directSections = positions.Select(r => r.SystemId).Concat(
-            rows.Where(r => r.IsSection && !rest && !restOutside &&
-                r.MatchesSearch(words) && (!onlyAct || r.InAct)).Select(r => r.SystemId));
-        var sectionIds = KsActSheetProjection.IncludeSectionAncestors(systems, directSections);
-        return o => o is KsRowVm r && (r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r));
+        // A KS sheet is ordered for display, not necessarily in a parent's
+        // preorder. Map its real section IDs to the shared search ordinals.
+        var bySystem=systems.ToDictionary(s=>s.SystemId);
+        var headers=new Dictionary<long,int>();
+        for(var i=0;i<rows.Count;i++)
+            if(rows[i].IsSection) headers.Add(rows[i].SystemId,i);
+        var parents=new int[rows.Count];
+        for(var i=0;i<rows.Count;i++)
+        {
+            var row=rows[i];
+            var parent=row.IsSection ? bySystem.GetValueOrDefault(row.SystemId)?.ParentId ?? 0 : row.SystemId;
+            parents[i]=parent>0 && headers.TryGetValue(parent,out var header) && header!=i ? header : -1;
+        }
+        var visible=GridSearchQuery.MatchHierarchy(rows, words, parents,
+            r=>r.IsSection && bySystem.TryGetValue(r.SystemId,out var system) ? system.Label : r.Name,
+            r=>r.IsSection ? !rest && !restOutside && (!onlyAct || r.InAct) :
+                (!onlyAct || r.InAct) && (!rest || r.InAct || r.RestRaw > 0.000001m) &&
+                (!restOutside || !r.InAct && r.RestRaw > 0.000001m));
+        var matched=rows.Where((_,i)=>visible[i]).ToHashSet();
+        return o => o is KsRowVm r && matched.Contains(r);
     }
 
     private void AllPositions_Click(object sender, RoutedEventArgs e)
@@ -906,6 +919,7 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_BeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
     {
+        if (e.Row.Item is KsRowVm groupRow && ActSameGroupRowCollapsed(groupRow)) { e.Cancel = true; return; }
         if(_scopedReadNonce is not null)
         {
             e.Cancel = _scopedExtraQuantityPreparing || e.Row.Item is not KsRowVm scopedRow ||
@@ -1160,6 +1174,8 @@ public partial class ActsEditorView : UserControl
                 vm.Issued = p.Issued == 0m ? "" : Qty(p.Issued);
                 vm.Price = Money.Format(inAct ? p.LinePrice : p.Price);
                 vm.Amount = inAct ? Money.Format(amount) : "";
+                vm.AmountRaw = amount;
+                RefreshActSameGroupQuantity(vm);
                 vm.InAct = inAct;
                 vm.Warn = p.TrackIssues && p.ClosedByOthers + p.LineQty - p.Issued > 0.000001m;
                 vm.OverLeft = left < -0.000000001m;
@@ -1191,7 +1207,7 @@ public partial class ActsEditorView : UserControl
     {
         _actSelectionQtyQueued = false;
         if (_rows is null || _building || ActGrid is null || SelectionQty is null) return;
-        var selected = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Where(r => !r.IsSection).ToList();
+        var selected = ActSelectedRows().Where(r => !r.IsSection).ToList();
         if (selected is null || selected.Count == 0)
         {
             SelectionQty.Text = "";
@@ -1208,6 +1224,7 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e)
     {
+        if (!_building) PruneActSameGroupSelection();
         if (_actSelectionQtyQueued || _building) return;
         _actSelectionQtyQueued = true;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
@@ -1218,7 +1235,7 @@ public partial class ActsEditorView : UserControl
     }
 
     // Owned loads revoke the legacy write flag even when the exact S-01 adapter is admitted.
-    private bool CanOpenExtraEdit(KsRowVm row) => !row.IsSection && row.OutOfKp && row.InAct &&
+    private bool CanOpenExtraEdit(KsRowVm row) => !row.IsSection && !ActSameGroupRowCollapsed(row) && row.OutOfKp && row.InAct &&
         (_scopedReadNonce is null ? !_signed && !_contractLocked : ScopedExtraEditRowAvailable(row));
 
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
@@ -1250,7 +1267,7 @@ public partial class ActsEditorView : UserControl
             return;
         }
         var hit = ContextMenuTarget.SelectCellRow<KsRowVm>(ActGrid, e);
-        if (_actId == 0 || _sheet is null || hit is null || _loadingAct || _loadFailed)
+        if (_actId == 0 || _sheet is null || hit is null || _loadingAct || _loadFailed || ActSameGroupRowCollapsed(hit))
         {
             e.Handled = true;
             return;
@@ -1263,13 +1280,13 @@ public partial class ActsEditorView : UserControl
         var menuConnection = _connectionString;
         var menuSheet = _sheet;
         var menuRevision = _revision;
-        var menuRows = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+        var menuRows = ActSelectedRows().ToArray();
         bool CanRead() => IsVisible && IsCurrentReadCommand(menuTarget) && IsLoaded && !_loadingAct && !_loadFailed &&
             !_building && !ActWritePending && _actId == menuActId &&
             _contractId == menuContractId && _connectionString == menuConnection &&
             ReferenceEquals(_sheet, menuSheet) &&
             (menuTarget.ScopedNonce is not null || !string.IsNullOrWhiteSpace(menuRevision) && _revision == menuRevision) &&
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
+            ActSelectedRows().SequenceEqual(menuRows);
         bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
         bool CanExtra() => CanRead() && CanOpenExtraEdit(hit);
         bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() &&
@@ -1305,7 +1322,7 @@ public partial class ActsEditorView : UserControl
                 menu.Items.Add(item);
             }
             AddCopy("Скопировать ссылку на объём", $"@{hit.PositionId}");
-            var selectedRefs = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>()
+            var selectedRefs = ActSelectedRows()
                 .Where(row => !row.IsSection && refs.ContainsKey(row.PositionId))
                 .Select(row => row.PositionId).Distinct().ToArray();
             if (selectedRefs.Length > 1)
@@ -1363,7 +1380,8 @@ public partial class ActsEditorView : UserControl
             _sheet.Positions.Select(p => new KsBatchPosition(p.PositionId, p.QtyByKp,
                 p.ClosedByOthers, p.LineQty, p.Price, p.OutOfKp, (p.LineFormula ?? "").Contains('@'))),
             _rows.Select(Row),
-            (selection??GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>()).Select(Row));
+            (selection??ActSelectedRows())
+                .Where(row=>!ActSameGroupRowCollapsed(row)).Select(Row));
     }
 
     private bool CanFillScopedSelection(IEnumerable<KsRowVm> rows)
@@ -1379,14 +1397,14 @@ public partial class ActsEditorView : UserControl
         if(_scopedReadNonce is not null)
         {
             if(CaptureReadCommand(sender,selectionRequired:true) is not { } scopedTarget) return;
-            var scopedSelection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+            var scopedSelection=ActSelectedRows().ToArray();
             await SaveScopedBatchAsync(scopedTarget,KsBatchQuantities.FillRemaining(SelectedPositionStates(scopedSelection)),scopedSelection);
             return;
         }
         var current = Current;
         var target = CaptureMoreCommand(sender, selectionRequired: true);
         var sheet = _sheet;
-        var selection = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+        var selection = ActSelectedRows().ToArray();
         if (current is null || current.Signed || target is null || sheet is null || _contractLocked) return;
         if (selection.Length == 0)
         {
@@ -1395,7 +1413,7 @@ public partial class ActsEditorView : UserControl
         }
         if (!GridEditInteraction.TryCommitEditor(ActGrid) || !IsCurrentActCommand(target) ||
             !ReferenceEquals(sheet, _sheet) ||
-            !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection))
+            !ActSelectedRows().SequenceEqual(selection))
         {
             SetStatus("Выбор или данные изменились. Повторите команду.", true);
             return;
@@ -1429,11 +1447,11 @@ public partial class ActsEditorView : UserControl
         if(_scopedReadNonce is not null)
         {
             if(CaptureReadCommand(sender,selectionRequired:true) is not { } scopedTarget) return;
-            var scopedSelection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+            var scopedSelection=ActSelectedRows().ToArray();
             if(scopedSelection is [var empty] && _sheet is { } emptySheet && CanDeleteSavedEmptyExtra(empty))
             {
                 bool SameEmptySelection()=>IsCurrentReadCommand(scopedTarget) && ReferenceEquals(_sheet,emptySheet) &&
-                    CanDeleteSavedEmptyExtra(empty) && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(scopedSelection);
+                    CanDeleteSavedEmptyExtra(empty) && ActSelectedRows().SequenceEqual(scopedSelection);
                 await DeleteScopedExtraAsync(empty,scopedTarget,SameEmptySelection);
                 return;
             }
@@ -1446,7 +1464,7 @@ public partial class ActsEditorView : UserControl
                 is { OutOfKp:true,InAct:true } extra && _sheet is { } scopedSheet)
             {
                 bool SameSelection()=>IsCurrentReadCommand(scopedTarget) && ReferenceEquals(_sheet,scopedSheet) &&
-                    GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(scopedSelection);
+                    ActSelectedRows().SequenceEqual(scopedSelection);
                 try
                 {
                     if(!ScopedExtraRowAvailable(extra) || !SameSelection() ||
@@ -1476,11 +1494,11 @@ public partial class ActsEditorView : UserControl
         var target = CaptureMoreCommand(sender, selectionRequired: true);
         var sheet = _sheet;
         var current = Current;
-        var selection = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+        var selection = ActSelectedRows().ToArray();
         if (target is null || sheet is null || current is null || current.Signed || _contractLocked) return;
         bool CurrentSelection() => IsCurrentActCommand(target) && ReferenceEquals(sheet, _sheet) &&
             Equals(Current, current) && !_signed && !_contractLocked &&
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection);
+            ActSelectedRows().SequenceEqual(selection);
         if (!GridEditInteraction.TryCommitEditor(ActGrid) || !CurrentSelection())
         {
             SetStatus("Сначала завершите сохранение текущего акта.", true);
@@ -1721,7 +1739,7 @@ public partial class ActsEditorView : UserControl
             !GridEditInteraction.HasPendingEdit(ActGrid) && GridEditInteraction.EditingCellContent(ActGrid) is null;
         if (selectedCells.Length == 0 || !CurrentView()) return;
         var restored = GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,
-            ActGrid.Items.OfType<KsRowVm>(), selectedCells, Identity,
+            ActGrid.Items.OfType<KsRowVm>().Where(row => !ActSameGroupRowCollapsed(row)), selectedCells, Identity,
             state.CurrentId is { } id && id != 0 && state.Column is { } column ? (id, column) : null,
             isCurrent: CurrentView);
         if (restored is not null && CurrentView()) ActGrid.ScrollIntoView(restored);
@@ -2325,7 +2343,7 @@ public partial class ActsEditorView : UserControl
         var target = CaptureActCommand();
         var ready = IsVisible && target is not null && current is not null && _sheet is not null;
         var snapshot = ready && target is not null && _sheet is not null
-            ? new ActMoreSnapshot(target, _sheet, GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray()) : null;
+            ? new ActMoreSnapshot(target, _sheet, ActSelectedRows().ToArray()) : null;
         if (sender is ContextMenu menu)
             foreach (var item in menu.Items.OfType<MenuItem>()) item.Tag = snapshot;
         var hasSelection = snapshot is { Selection.Length: > 0 };
@@ -2337,7 +2355,7 @@ public partial class ActsEditorView : UserControl
         if(scopedExport is not null && _sheet is not null)
         {
             var scopedSnapshot=new ActMoreSnapshot(scopedExport,_sheet,
-                GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
+                ActSelectedRows().ToArray());
             DeleteActMenuItem.Tag=PreSignMenuItem.Tag=ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=scopedSnapshot;
             FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;
             IssuedMenuItem.Tag=scopedSnapshot;
@@ -2358,9 +2376,9 @@ public partial class ActsEditorView : UserControl
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
         FillRestButton.IsEnabled = editable && hasSelection ||
-            scopedExport is not null && CanFillScopedSelection(GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>());
+            scopedExport is not null && CanFillScopedSelection(ActSelectedRows());
         ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled :
-            CanClearScopedSelection(GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
+            CanClearScopedSelection(ActSelectedRows().ToArray());
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||
             scopedBatch && _scopedInputs?.FullRest is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&

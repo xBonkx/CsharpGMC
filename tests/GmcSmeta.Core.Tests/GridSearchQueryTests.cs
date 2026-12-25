@@ -151,4 +151,48 @@ public sealed class GridSearchQueryTests
         Assert.True(GridSearchQuery.MatchesAll(GridSearchQuery.Words("ду клапан"), "Клапан ДУ"));
         Assert.False(GridSearchQuery.MatchesAll(GridSearchQuery.Words("клапан север"), "Клапан ДУ"));
     }
+
+    [Fact]
+    public void EstimateAndKsUseOneHierarchyMatcher()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core"))) root=root.Parent;
+        Assert.NotNull(root);
+        string Source(string file)=>File.ReadAllText(Path.Combine(root!.FullName,"src",file));
+        Assert.Contains("GridSearchQuery.MatchHierarchy(Rows, words, parents,",Source("GmcSmeta.Core/Domain/EstimateSearchIndex.cs"));
+        Assert.Contains("new EstimateSearchIndex(rows).Match(query)",Source("GmcSmeta.Core/Domain/Estimate.cs"));
+        Assert.Contains("GridSearchQuery.MatchHierarchy(rows, words, parents,",Source("GmcSmeta.App/ActsEditorView.xaml.cs"));
+    }
+
+    [Fact]
+    public void HierarchySearchSharesMatchesAcrossParentOrdersAndKeepsOnlyEligibleBranches()
+    {
+        // Child bands can precede their parent in a KS sheet. The same matching
+        // rule must work from actual parent identities, without renumbering.
+        var rows=new[]
+        {
+            (Id:11,Name:"Северная",Eligible:false), (Id:101,Name:"Насос открытый",Eligible:true),
+            (Id:102,Name:"Насос частичный",Eligible:false), (Id:12,Name:"Южная",Eligible:false),
+            (Id:103,Name:"Клапан",Eligible:true), (Id:10,Name:"Вентиляция П1",Eligible:false),
+            (Id:20,Name:"Отопление",Eligible:false),(Id:201,Name:"Радиатор",Eligible:true)
+        };
+        int[] parents=[5,0,0,5,3,-1,-1,6];
+        int[] Match(string query,bool eligible=false)
+        {
+            var visible=GridSearchQuery.MatchHierarchy(rows,GridSearchQuery.Words(query),parents,
+                r=>r.Name,eligible ? (r=>r.Eligible) : null);
+            return rows.Where((_,i)=>visible[i]).Select(r=>r.Id).Order().ToArray();
+        }
+        Assert.Equal(new[]{10,11,12,101,102,103},Match("п1 ВЕНТИЛЯЦИЯ"));
+        Assert.Equal(new[]{10,11,12,101,103},Match("Вентиляция",true));
+        Assert.Equal(new[]{10,11,101},Match("северная",true));
+        Assert.Equal(new[]{10,11,102},Match("частичный насос"));
+        Assert.Empty(Match("частичный насос",true));
+        Assert.Empty(Match("северная насос")); // words must match one name, as in KP.
+        Assert.Equal(new[]{20,201},Match("Отопление"));
+        Assert.Equal(rows.Select(r=>r.Id).Order(),Match(" "));
+        using var cts=new CancellationTokenSource(); cts.Cancel();
+        Assert.Throws<OperationCanceledException>(()=>GridSearchQuery.MatchHierarchy(rows,["насос"],parents,r=>r.Name,token:cts.Token));
+    }
+
 }

@@ -407,7 +407,7 @@ public static partial class SqlServerCostSummary
         {
             MarkupCostOverride=markupCost==workCost ? null : markupCost,
             ProcurementIdentityKnown=procurementKnown,NativeProcurementId=procurement
-        }.CaptureNativeSaleInputs(qty,sale);
+        }.CaptureNativeSaleInputs(qty,sale).CaptureNativeCostInputs(rawPlan,rawWorkCost,workSell,rawFact);
     }
 
     // Reader-private totals: no row clone per component and no entry for roots without

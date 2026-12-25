@@ -19,7 +19,7 @@ public partial class ActsEditorView
         if (!item.IsEnabled || item.Tag is not ActMoreSnapshot snapshot) return null;
         bool SameSnapshot() => IsVisible && IsCurrentActCommand(snapshot.Target) &&
             ReferenceEquals(snapshot.Sheet, _sheet) &&
-            (!selectionRequired || GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(snapshot.Selection));
+            (!selectionRequired || ActSelectedRows().SequenceEqual(snapshot.Selection));
         if (!SameSnapshot() || !GridEditInteraction.TryCommitEditor(ActGrid) || !SameSnapshot())
         {
             SetStatus("Данные или выделение изменились. Откройте меню заново.", true);
@@ -41,7 +41,7 @@ public partial class ActsEditorView
             ReferenceEquals(_sheet, sheet) && IsCurrentReadCommand(target) && Current is { Signed: false } && !_signed &&
             (scoped ? ScopedExtraCanSubmit && _details is { Signed: false, ContractLocked: false } : !_contractLocked);
         if (!CanAddHere()) return;
-        var selectedSystem = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().FirstOrDefault()?.SystemId;
+        var selectedSystem = ActSelectedRows().FirstOrDefault()?.SystemId;
         List<(long Id, string Label)> systems;
         try
         {

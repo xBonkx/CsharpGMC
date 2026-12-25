@@ -129,42 +129,8 @@ public sealed record EstimateStatistics(decimal Materials, decimal Smr, decimal 
 /// <summary>Поиск названия по всем словам, с сохранением родителей и совпавшей ветки.</summary>
 public static class EstimateFilter
 {
-    public static IReadOnlyList<EstimateRow> Apply(IReadOnlyList<EstimateRow> rows, string query)
-    {
-        var words = GridSearchQuery.Words(query);
-        if (words.Length == 0) return rows;
-        var visible = new bool[rows.Count];
-        var ancestors = new List<int>();
-        int? matchedLevel = null;
-        for (var i = 0; i < rows.Count; i++)
-        {
-            var row = rows[i];
-            while (ancestors.Count > 0 && rows[ancestors[^1]].Level >= row.Level)
-                ancestors.RemoveAt(ancestors.Count - 1);
-
-            // A matching parent reveals its entire subtree. Do not search or
-            // walk that subtree again for every matching descendant.
-            if (matchedLevel is int level && row.Level <= level)
-                matchedLevel = null;
-            if (matchedLevel.HasValue)
-                visible[i] = true;
-            else if (GridSearchQuery.MatchesAll(words, row.Name))
-            {
-                visible[i] = true;
-                matchedLevel = row.Level;
-                // Once an ancestor is visible, all of its ancestors are
-                // already visible as well. Each hidden ancestor is marked once.
-                for (var j = ancestors.Count - 1; j >= 0; j--)
-                {
-                    var parent = ancestors[j];
-                    if (visible[parent]) break;
-                    visible[parent] = true;
-                }
-            }
-            ancestors.Add(i);
-        }
-        return rows.Where((_, i) => visible[i]).ToList();
-    }
+    public static IReadOnlyList<EstimateRow> Apply(IReadOnlyList<EstimateRow> rows, string query) =>
+        string.IsNullOrWhiteSpace(query) ? rows : new EstimateSearchIndex(rows).Match(query);
 }
 
 /// <summary>

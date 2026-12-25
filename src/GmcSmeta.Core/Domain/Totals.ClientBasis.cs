@@ -12,7 +12,7 @@ public static partial class Totals
     {
         // A NaN cannot be an admitted native FLOAT, so reserve one pattern for SQL NULL.
         private const long NullBits=0x7ff8000000000000L;
-        private static bool Bits(object? raw,out long bits)
+        internal static bool Bits(object? raw,out long bits)
         {
             bits=NullBits;
             if (raw is null or DBNull) return true;

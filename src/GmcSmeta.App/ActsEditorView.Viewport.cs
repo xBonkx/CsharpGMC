@@ -279,7 +279,7 @@ public partial class ActsEditorView
         if (saved.Current is { } active) wanted.Add(active.Row);
         if (saved.CurrentAnchor is { } currentAnchor) wanted.Add(currentAnchor.Row);
         if (saved.TopAnchor is { } topAnchor) wanted.Add(topAnchor.Row);
-        var byKey = GridRestoreIdentity.FindUnique(ActGrid.Items.OfType<KsRowVm>(), wanted,
+        var byKey = GridRestoreIdentity.FindUnique(ActGrid.Items.OfType<KsRowVm>().Where(row => !ActSameGroupRowCollapsed(row)), wanted,
             row => ViewRowKey(row) ?? default);
         DataGridCellInfo? current = saved.Current is { } cell && byKey.TryGetValue(cell.Row, out var item) &&
             cell.Column.Visibility == Visibility.Visible && ActGrid.Columns.Contains(cell.Column)

@@ -672,7 +672,7 @@ public partial class ActsEditorView
                     _loadingAct && attachment == _exportAttachmentGeneration &&
                     ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor);
                 bool SameFilter() => CaptureActFilter() == filterState;
-                bool MayShowPrefix() => checkedOpening && SameVisit() && (_openingGrid is not null || !EditorRoot.IsEnabled) &&
+                bool MayShowPrefix() => !filterState.SameGroup && checkedOpening && SameVisit() && (_openingGrid is not null || !EditorRoot.IsEnabled) &&
                     SameFilter() && !GridEditInteraction.HasLayoutBlockingEdit(ActGrid);
                 var limit = MayShowPrefix() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight, chrome: 0,
                     rowHeight: OpeningGridRows.RowHeightBound(ActGrid)) : 0;

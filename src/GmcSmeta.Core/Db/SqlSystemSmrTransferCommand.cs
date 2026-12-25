@@ -1,4 +1,5 @@
 ﻿using Microsoft.Data.SqlClient;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
@@ -353,4 +354,61 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
 
     internal bool MatchesReadbackScope(SqlSystemSmrTransferOriginal current) =>
         original.SameSource(current);
+
+    // Reuse the already confirmed transfer's exact targets and the existing
+    // complete system terms packet. No new writer or amount calculation.
+    // The full linked/legal reader remains authoritative outside this owner.
+    internal SqlFinancialGraphOriginal? AdvanceOwnSystemReadback(string nonce,SqlFinancialGraphOriginal retained,
+        SqlSectionIdentity currentOwner,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
+        SqlWriteReceipt own,Guid session,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> structural,
+        EstimateDocument fresh,Func<SqlLinkedFinancialGraph.Snapshot,bool> termsCurrent)
+    {
+        var owner=retained.Identity;var graph=retained.Graph;
+        if(FixtureNonce!=nonce || retained.FixtureNonce!=nonce || !retained.EstimateCells ||
+            retained.SummaryLink is not null || retained.HistoricalSale is not null ||
+            retained.IndependentCompanyQuantities is not null || owner!=currentOwner ||
+            original.Identity.LegalOwner!=owner ||
+            owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,CompanyId:null,AgreementId:null,BaseContractId:null} ||
+            original.Identity.StageGroupAllocated || original.Identity.LegalHasActs ||
+            owner.ProtocolEpoch!=floor.ProtocolEpoch || Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
+            graph.OwnerId!=owner.ContractId || !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(graph,owner) ||
+            graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
+                (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null) ||
+            fresh.ContractId!=owner.ContractId || fresh.Form!=owner.Form || fresh.Locked ||
+            fresh.MoneyFromStages || fresh.SmrMode!="systems" || session==Guid.Empty ||
+            Intent.ClientSessionId!=session || own.ClientSessionId!=session ||
+            own.OperationId!=Intent.OperationId || own.RequestFingerprint!=Intent.RequestFingerprint ||
+            own.GeneratedIdentity is not null || structural.Count!=own.Changes.Count ||
+            !own.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) ||
+            floor.IsPartial || page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(floor) ||
+            page.Notifications is not [var notification] || !page.ContainsNotificationAfter(floor,notification) ||
+            notification.OperationId!=own.OperationId || notification.ClientSessionId!=session ||
+            notification.RequestFingerprint!=own.RequestFingerprint) return null;
+        var changes=new List<SqlWriteChange>();
+        foreach(var delta in own.Changes)
+        {
+            if(!graph.Cells.TryGetValue(delta.Target,out var before) || !before.Equals(delta.Before) ||
+                !structural.TryGetValue(delta.Target,out var terminal) || !terminal.Equals(delta.After)) return null;
+            if(delta.Target.Entity==SqlWriteEntity.System)
+            {
+                if(delta.Target.Field!="smr_amount" ||
+                    !graph.Cells.TryGetValue(new(SqlWriteEntity.System,delta.Target.Id,"contract_id"),out var sectionOwner) ||
+                    !sectionOwner.MatchesNative(owner.ContractId) ||
+                    delta.Before.Value is not (null or double) || delta.After.Value is not (null or double))return null;
+            }
+            else if(DirectSystemId is not null || delta.Target!=new SqlWriteTarget(SqlWriteEntity.Contract,owner.ContractId,"smr_mode") ||
+                !delta.After.MatchesNative("systems"))return null;
+            if(!delta.Before.Equals(delta.After))changes.Add(new(delta.Target,delta.Before,delta.After));
+        }
+        if(changes.Count==0 || !changes.Select(c=>c.Target).SequenceEqual(notification.Targets))return null;
+        var projected=changes.Count<=2 ? graph.ProjectCells(changes) :
+            SqlLinkedFinancialGraph.Project(graph,changes,false,false,[]);
+        if(!projected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner.ContractId,"smr_mode"),out var mode) ||
+            !mode.MatchesNative("systems"))return null;
+        var systems=projected.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"smr_amount"}).ToArray();
+        if(systems.Length!=fresh.Systems || systems.Any(p=>p.Value.Value is not (null or double)))return null;
+        var sum=systems.Sum(p=>p.Value.Value is double amount ? Money.FromDouble(amount) : 0m);
+        return fresh.Totals.Smr==Totals.SmrForMode("systems",fresh.Totals.Materials,0m,sum,0m,0m) && termsCurrent(projected)
+            ? retained with {Graph=projected} : null;
+    }
 }

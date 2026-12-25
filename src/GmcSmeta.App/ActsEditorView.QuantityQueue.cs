@@ -142,6 +142,8 @@ public partial class ActsEditorView
                 vm.InAct = projected.InAct;
                 vm.Price = projected.Price;
                 vm.Amount = projected.Amount;
+                vm.AmountRaw = projected.AmountRaw;
+                RefreshActSameGroupQuantity(vm);
                 vm.Warn = projected.Warn;
                 vm.OverLeft = projected.OverLeft;
             }
@@ -242,6 +244,7 @@ public partial class ActsEditorView
         var left = p.OutOfKp ? 0m : p.QtyByKp - p.ClosedByOthers - p.LineQty;
         var inAct = p.LineId.HasValue;
         var now = p.LineQty != 0m || shown.Length > 0 ? Qty(p.LineQty) : "";
+        var amount = inAct ? LineAmount(p.LineQty, p.LinePrice) : 0m;
         return new KsRowVm
         {
             Now = now, NowValue = p.LineQty,
@@ -249,7 +252,8 @@ public partial class ActsEditorView
             NowToolTip = shown, Left = p.OutOfKp ? "" : Math.Abs(left) > 0.000000001m ? Qty(left) : "—",
             LeftRaw = left, InAct = inAct,
             Price = Money.Format(inAct ? p.LinePrice : p.Price),
-            Amount = inAct ? Money.Format(LineAmount(p.LineQty, p.LinePrice)) : "",
+            Amount = inAct ? Money.Format(amount) : "",
+            AmountRaw = amount,
             Warn = p.TrackIssues && p.ClosedByOthers + p.LineQty - p.Issued > 0.000001m,
             OverLeft = left < -0.000000001m,
         };
@@ -384,6 +388,7 @@ public partial class ActsEditorView
         if (_rows is null) return;
         var view = System.Windows.Data.CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
         if (view is null) return;
+        if (RefreshActSameGroupAfterQuantity()) return;
         if (!CaptureActFilter().Active)
         {
             // All may have been selected while the quantity write was busy.
@@ -418,7 +423,7 @@ public partial class ActsEditorView
             CaptureActFilter() == filterState &&
             !GridEditInteraction.HasPendingEdit(ActGrid) && GridEditInteraction.EditingCellContent(ActGrid) is null;
         if (!CurrentView()) return;
-        GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>(),
+        GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>().Where(row => !ActSameGroupRowCollapsed(row)),
             state.Cells.Where(cell => cell.Id != 0).ToArray(), Identity,
             state.CurrentId is { } id && id != 0 && state.Column is { } column ? (id, column) : null,
             currentFirst: true, isCurrent: CurrentView);

@@ -234,4 +234,61 @@ public sealed class CostSummaryDeltaTests
         Assert.Equal(0,missing);
     }
 
+
+    private static CostSummaryRow NativeCostsRow(double? plan,double? cost,double? sell,double? fact) =>
+        SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(1,2,"QA","m",2d,10d,
+            plan,cost,sell,fact,"A","","",true,54));
+
+    [Theory]
+    [InlineData(SqlPositionFeedFields.PurchasePrice)]
+    [InlineData(SqlPositionFeedFields.WorkCost)]
+    [InlineData(SqlPositionFeedFields.WorkSell)]
+    [InlineData(SqlPositionFeedFields.FactCost)]
+    public void ActualNativePlanningAndInvoiceBitsCannotBeHiddenByEqualRoundedSummaryRows(SqlPositionFeedFields mask)
+    {
+        var before=NativeCostsRow(5d,3d,4d,6d);
+        var current=NativeCostsRow(mask==SqlPositionFeedFields.PurchasePrice?Math.BitIncrement(5d):5d,
+            mask==SqlPositionFeedFields.WorkCost?Math.BitIncrement(3d):3d,
+            mask==SqlPositionFeedFields.WorkSell?Math.BitIncrement(4d):4d,
+            mask==SqlPositionFeedFields.FactCost?Math.BitIncrement(6d):6d);
+        Assert.Equal(before,current);
+        Assert.True(before.SameNativeSaleInputs(current));
+        Assert.NotNull(before.NativeCostValues); Assert.NotNull(current.NativeCostValues);
+        Assert.False(before.SameNativeInputs(current));
+        Assert.Null((before with {}).NativeCostValues);
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(before,current,mask));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,current,SqlPositionFeedFields.Supplier));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before,current with {},mask));
+        var rows=SqlServerCostSummary.OwnFinancialRows(Enumerable.Range(1,2500)
+            .Select(i=>i==1?before:Row() with {Id=i}).ToArray(),default);
+        var data=new CostSummaryData([],rows,[],[],0m);
+        var amounts=CostSummaryAmounts.PrepareSnapshot(data);
+        var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,
+            new Dictionary<long,SqlPositionFeedFields>{{1,mask}},[current],out var missing));
+        Assert.Equal(0,missing);
+        Assert.Same(current,next.Rows[0]); Assert.Same(rows[2499],next.Rows[2499]);
+        Assert.Same(before,data.Rows[0]);
+        Assert.Equal(0,Assert.Single(GmcSmeta.Core.Domain.CostRowPreview.TryGetChangedIndices(data.Rows,next.Rows)!));
+        Assert.Same(amounts.Amounts,Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(amounts,next)).Amounts);
+        Assert.Null(SqlServerCostSummary.TryReuseEqualReadback(data,next));
+        var same=NativeCostsRow(5d,3d,4d,6d);
+        Assert.Same(data,SqlServerCostSummary.TryPatchPlanningRows(data,
+            new Dictionary<long,SqlPositionFeedFields>{{1,mask}},[same],out _));
+    }
+
+    [Fact]
+    public void InvoiceNativeNullZeroAndSignedZeroAreNotAPlannedPrice()
+    {
+        var plan=NativeCostsRow(5d,3d,4d,null);
+        var zero=NativeCostsRow(5d,3d,4d,0d);
+        var negative=NativeCostsRow(5d,3d,4d,BitConverter.Int64BitsToDouble(long.MinValue));
+        Assert.Null(plan.FactPrice); Assert.Equal(5m,plan.UCost);
+        Assert.True(zero.Fact); Assert.Equal(0m,zero.UCost); Assert.Equal(plan.Plan,zero.Plan);
+        Assert.Equal(zero,negative); Assert.False(zero.SameNativeInputs(negative));
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(plan,zero,SqlPositionFeedFields.FactCost));
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(zero,plan,SqlPositionFeedFields.FactCost));
+        Assert.True(SqlServerCostSummary.CanPatchPlanningRow(zero,negative,SqlPositionFeedFields.FactCost));
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(zero,negative,SqlPositionFeedFields.PurchasePrice));
+    }
+
 }

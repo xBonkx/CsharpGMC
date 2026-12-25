@@ -18,11 +18,22 @@ public sealed class ShipmentToolbarVisualSourceTests
         XElement Named(string name) => Assert.Single(view.Descendants()
             .Where(e => (string?)e.Attribute(x + "Name") == name));
         var date = Named("DateBox");
-        Assert.Equal("{StaticResource ShipmentDateField}", (string?)date.Attribute("Style"));
-        var dateStyle = Assert.Single(view.Descendants(p + "Style")
-            .Where(e => (string?)e.Attribute(x + "Key") == "ShipmentDateField"));
-        foreach (var part in new[] { "PART_TextBox", "PART_Button", "PART_Popup", "PART_ContentHost", "PART_Watermark" })
-            Assert.Single(dateStyle.Descendants().Where(e => (string?)e.Attribute(x + "Name") == part));
+        Assert.Equal("{StaticResource UiDateField}", (string?)date.Attribute("Style"));
+        Assert.Equal("142", (string?)date.Attribute("Width"));
+        Assert.Equal("32", (string?)date.Attribute("Height"));
+        Assert.Equal("Short", (string?)date.Attribute("SelectedDateFormat"));
+        Assert.DoesNotContain(view.Descendants(p + "Style"), e => (string?)e.Attribute("TargetType") == "DatePicker");
+        // Both actual consumers use the single explicit resource reachable
+        // from App.xaml, not a local clone or a global implicit DatePicker.
+        var resources = AppResourceSource.Load(Path.Combine(app, "App.xaml"));
+        var dateStyle = Assert.Single(resources.Descendants(p + "Style")
+            .Where(e => (string?)e.Attribute("TargetType") == "DatePicker"));
+        Assert.Equal("UiDateField", (string?)dateStyle.Attribute(x + "Key"));
+        foreach (var (part, type) in new[] { ("PART_TextBox", "DatePickerTextBox"), ("PART_Button", "Button"),
+                     ("PART_Popup", "Popup"), ("PART_ContentHost", "ScrollViewer"), ("PART_Watermark", "ContentControl") })
+            Assert.Equal(p + type, Assert.Single(dateStyle.Descendants().Where(e => (string?)e.Attribute(x + "Name") == part)).Name);
+        var popup = Assert.Single(dateStyle.Descendants(p + "Popup"));
+        Assert.Equal("{Binding ElementName=PART_TextBox}", (string?)popup.Attribute("PlacementTarget"));
         Assert.Contains(dateStyle.Descendants(p + "Border"), e => (string?)e.Attribute("CornerRadius") == "8");
         Assert.Contains(dateStyle.Descendants(p + "Trigger"), e => (string?)e.Attribute("Property") == "IsKeyboardFocusWithin");
         var search = Named("RowSearch");

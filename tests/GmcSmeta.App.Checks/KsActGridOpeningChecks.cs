@@ -9,6 +9,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.App;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -93,6 +94,7 @@ internal static class KsActGridOpeningChecks
             var outsideSheet=sheet with { Positions=positions.Select((p,i)=>i%2==0 ? p with {LineId=null,LineQty=0m} : p).ToArray() };
             CheckFilteredSortedLegacyOpening(outsideSheet, ActsEditorView.PrepareActGridRows(outsideSheet,null,false,default), dispatcher, outside:true);
             CheckOutsideActFilters();
+            CheckSameActGroups();
             CheckReadOnlyOpening(all);
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
@@ -110,16 +112,16 @@ internal static class KsActGridOpeningChecks
             var grid = (DataGrid)owner.FindName("ActGrid");
             ((Grid)owner.FindName("EditorRoot")).IsEnabled = false;
             var method = typeof(ActsEditorView).GetMethod("PrepareOpeningActView", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var words=GridSearchQuery.Words(outside ? "Раздел" : "позиция 2");
             var projection = (ActsEditorView.OpeningActView)method.Invoke(null, new object?[]
             {
-                all, sheet, GridSearchQuery.Words("позиция 2"), !outside, !outside, outside,
+                all, sheet, words, !outside, !outside, outside,
                 new[] { new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending) },
                 CultureInfo.CurrentCulture, 50, null
             })!;
             var expected = projection.Ordinals.Select(i => all[i]).ToArray();
             if (expected.Length <= 100 || !expected.Any(row => row.IsSection) ||
-                expected.Any(row => !row.IsSection && (!row.MatchesSearch(GridSearchQuery.Words("позиция 2")) ||
-                    outside && (row.InAct || row.RestRaw<=0.000001m))))
+                expected.Any(row => !row.IsSection && (outside ? row.InAct || row.RestRaw<=0.000001m : !row.MatchesSearch(words))))
                 throw new Exception("КС: projected filter must include exact matching leaves and their ancestor section.");
             var paint = owner.OfferActGridAsync(11, sheet, null, all, () => true, () => true,
                 () => Task.FromResult<IReadOnlyList<KsRowVm>>(all), "revision-legacy", 10, projection, () => true);
@@ -144,6 +146,33 @@ internal static class KsActGridOpeningChecks
         finally { window.Close(); }
     }
 
+    private static void CheckSameActGroups()
+    {
+        SqlServerActs.ActSheetRow P(long id, long system, string name, string unit, decimal now, decimal price, bool extra=false) =>
+            new(id,system,id.ToString(),name,unit,10m,price,0m,extra,"",id,now,"",price,0m,0m,0m,false);
+        var sheet=new SqlServerActs.ActSheetData([new(1,"А",false,0),new(2,"Б",false,0)],
+            [P(1,1,"Клапан","шт",2m,3m),P(2,2," клапан ","ШТ",-1m,5m),P(3,2,"Клапан","м",1m,4m),P(4,1,"Клапан","шт",1m,10m,true)],
+            new Dictionary<long,string>(),new Dictionary<long,string>(),false,"");
+        var rows=ActsEditorView.PrepareActGridRows(sheet,null,false,default);
+        KsRowVm R(long id)=>rows.Single(row=>!row.IsSection && row.PositionId==id);
+        var groups=ActsEditorView.BuildActSameGroups(rows,sheet,null)!;
+        var header=groups[R(1)];
+        if(groups.Count!=4 || !ReferenceEquals(header,groups[R(2)]) || ReferenceEquals(header,groups[R(3)]) ||
+            ReferenceEquals(header,groups[R(4)]) || groups[R(3)].Key is not null || groups[R(4)].Key is not null ||
+            header.Key!=MaterialsMerge.IdentityKey("Клапан","шт") ||
+            !header.Totals.Contains(Money.Format(1m)))
+            throw new Exception("КС: одинаковые позиции должны использовать точный общий ключ, реальные строки и исходные суммы.");
+        var original=header.Totals;
+        R(1).NowValue=4m; R(1).LeftRaw=6m; R(1).AmountRaw=12m;
+        header.Refresh(R(1));
+        if(header.Totals==original || !header.Totals.Contains(Money.Format(7m)))
+            throw new Exception("КС: итоги группы не следуют актуальному объёму и сумме строки.");
+        var filtered=ActsEditorView.BuildActSameGroups(rows,sheet,item=>item is KsRowVm row && row.SystemId==1)!;
+        if(filtered.Count!=2 || filtered[R(1)].Key is not null || filtered.ContainsKey(R(2)) ||
+            ActsEditorView.BuildActSameGroups(rows.Concat([R(1)]).ToArray(),sheet,null) is not null)
+            throw new Exception("КС: группировка нарушила точный состав фильтра либо приняла дублированную физическую строку.");
+    }
+
     private static void CheckOutsideActFilters()
     {
         SqlServerActs.ActSheetRow P(long id,long system,string name,decimal rest,long? line=null,decimal now=0m,bool extra=false) =>
@@ -165,6 +194,24 @@ internal static class KsActGridOpeningChecks
         Expect(source.Where(r=>outside(r)),1,8);
         if(!source.Where(r=>r.IsSection && outside(r)).Select(r=>r.SystemId).Order().SequenceEqual(new long[]{10,11}))
             throw new Exception("КС: фильтр вне акта потерял родителей или показал чужой раздел.");
+        // Same named system/subsystem subtree as KP; still obey quantity modes.
+        Predicate<object> SystemSearch(string query,bool onlyAct,bool rest,bool outside)=>
+            ActsEditorView.BuildActRowFilter(source,sheet.Systems,GridSearchQuery.Words(query),onlyAct,rest,outside);
+        var system=SystemSearch("подраздел",false,false,false);
+        Expect(source.Where(r=>system(r)),1,2,3,4,8,9,13);
+        var systemOutside=SystemSearch("родитель",false,false,true);
+        Expect(source.Where(r=>systemOutside(r)),1,8,9);
+        var systemInAct=SystemSearch("подраздел",true,false,false);
+        Expect(source.Where(r=>systemInAct(r)),2,3,4,13);
+        var systemRest=SystemSearch("родитель",false,true,false);
+        Expect(source.Where(r=>systemRest(r)),1,2,3,4,8,9,13);
+        var splitWords=SystemSearch("подраздел насос",false,false,false);
+        Expect(source.Where(r=>splitWords(r)));
+        var unordered=source.Reverse().ToArray();
+        var shuffled=ActsEditorView.BuildActRowFilter(unordered,sheet.Systems,GridSearchQuery.Words("родитель"),false,false,true);
+        Expect(unordered.Where(r=>shuffled(r)),1,8,9);
+        if(!unordered.Where(r=>r.IsSection && shuffled(r)).Select(r=>r.SystemId).Order().SequenceEqual(new long[]{10,11}))
+            throw new Exception("КС: поиск по системе зависит от порядка её строк.");
         var owner=new ActsEditorView();
         var window=new Window {Width=1000,Height=620,Content=owner,ShowInTaskbar=false};
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -187,6 +234,13 @@ internal static class KsActGridOpeningChecks
             Expect(grid.Items.OfType<KsRowVm>(),2,3,4,13); // preserve old independent toggles
             outOfAct.IsChecked=true;
             if(inAct.IsChecked==true || rest.IsChecked==true) throw new Exception("КС: противоречивые фильтры.");
+            Expect(grid.Items.OfType<KsRowVm>(),1,8,9);
+            search.Text="родитель";
+            // Toggle to the old mode and back, applying the pending text via
+            // the normal shared filter path without waiting for a timer.
+            rest.IsChecked=true;
+            Expect(grid.Items.OfType<KsRowVm>(),1,2,3,4,8,9,13);
+            outOfAct.IsChecked=true;
             Expect(grid.Items.OfType<KsRowVm>(),1,8,9);
             search.Text="насос";
             rest.IsChecked=true;

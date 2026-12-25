@@ -181,7 +181,7 @@ public static class CostRowPreview
             if (ids.Contains(oldId))
             {
                 var projected = project(old);
-                if (!comparer.Equals(old, projected) || !SameNativeSaleInputs(old, projected))
+                if (!comparer.Equals(old, projected) || !SameNativeInputs(old, projected))
                 {
                     next ??= owned?.Edit() ?? GridSnapshotBuffer<T>.CopyFrom(rows).Edit();
                     next[i] = updated = projected;
@@ -211,11 +211,11 @@ public static class CostRowPreview
 
     // Display equality intentionally ignores raw SQL operands. Do not retain the old
     // authoritative row when an equal-decimal pending projection has lost its witness.
-    private static bool SameNativeSaleInputs<T>(T before, T after) where T : class =>
+    private static bool SameNativeInputs<T>(T before, T after) where T : class =>
         ReferenceEquals(before, after) || ((before, after) switch
         {
             (CostMaterialsPosition a, CostMaterialsPosition b) => a.SameNativeSaleInputs(b),
-            (CostSummaryRow a, CostSummaryRow b) => a.SameNativeSaleInputs(b),
+            (CostSummaryRow a, CostSummaryRow b) => a.SameNativeInputs(b),
             _ => true,
         });
 

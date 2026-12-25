@@ -221,6 +221,9 @@
                             </Button.Style>
                         </Button>
                     </Grid>
+                    <ToggleButton x:Name="SamePositionsToggle" Content="Одинаковые вместе" Style="{StaticResource KsToolToggle}"
+                                  Margin="0,0,4,2" Checked="SamePositions_Changed" Unchecked="SamePositions_Changed"
+                                  ToolTip="Сгруппировать одинаковые позиции по наименованию и единице измерения"/>
                 <ToggleButton x:Name="WrapNamesToggle" Content="Перенос" Style="{StaticResource KsToolToggle}" Margin="0,0,4,2"
                               IsChecked="{Binding IsEnabled, Source={x:Static local:NameWrapPreference.Current}, Mode=OneWay}"
                               Click="WrapNames_Click" ToolTip="Переносить длинные наименования на несколько строк (общая настройка таблиц)"/>
@@ -241,13 +244,62 @@
                       Background="#FFFFFF" BorderBrush="#E4E8EF" BorderThickness="1"
                       SelectionMode="Extended" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader" AlternationCount="2"
                       EnableRowVirtualization="True" EnableColumnVirtualization="True"
-                      VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
+                      VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.IsVirtualizingWhenGrouping="True" VirtualizingPanel.ScrollUnit="Pixel"
                       BeginningEdit="ActGrid_BeginningEdit" PreparingCellForEdit="ActGrid_PreparingCellForEdit"
                       CellEditEnding="ActGrid_CellEditEnding" SelectedCellsChanged="ActGrid_SelectionChanged"
                       MouseDoubleClick="ActGrid_DoubleClick" ContextMenuOpening="ActGrid_ContextMenuOpening" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="False">
                 <DataGrid.Resources>
                     <Style TargetType="TextBox" BasedOn="{StaticResource CompactCostEditor}"/>
                 </DataGrid.Resources>
+            <DataGrid.GroupStyle>
+                <GroupStyle>
+                    <!-- Explicit virtualizing children for the grouped act grid.
+                         The named header participates in WPF hierarchical viewport measurement. -->
+                    <GroupStyle.Panel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel/>
+                        </ItemsPanelTemplate>
+                    </GroupStyle.Panel>
+                    <GroupStyle.ContainerStyle>
+                        <Style TargetType="{x:Type GroupItem}">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="{x:Type GroupItem}">
+                                        <StackPanel>
+                                            <Grid x:Name="PART_Header" MinHeight="27" Background="#F1F4F9">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <ToggleButton x:Name="GroupToggle" IsChecked="True" Cursor="Hand"
+                                                              Loaded="ActSameGroupDisclosure_Loaded" Click="ActSameGroupDisclosure_Click" DataContextChanged="ActSameGroupDisclosure_DataContextChanged"
+                                                              ToolTip="Свернуть или развернуть одинаковые позиции" Background="Transparent"
+                                                              BorderThickness="0" Padding="0" MinWidth="0" MinHeight="0">
+                                                    <ToggleButton.Template>
+                                                        <ControlTemplate TargetType="ToggleButton">
+                                                            <Border Background="Transparent"><Viewbox Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path x:Name="Chevron" Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphChevronDown}" Stroke="#475569"/></Canvas></Viewbox></Border>
+                                                            <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="False"><Setter TargetName="Chevron" Property="Data" Value="{StaticResource GlyphChevronRight}"/></Trigger></ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </ToggleButton.Template>
+                                                </ToggleButton>
+                                                <TextBlock Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Name.Caption}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name.Caption}"/>
+                                                <TextBlock Grid.Column="2" Margin="8,0,12,0" VerticalAlignment="Center" Foreground="{StaticResource UiMutedTextBrush}" Text="{Binding Name.Totals}"/>
+                                            </Grid>
+                                            <ItemsPresenter x:Name="GroupRows"/>
+                                        </StackPanel>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger SourceName="GroupToggle" Property="IsChecked" Value="False">
+                                                <Setter TargetName="GroupRows" Property="Visibility" Value="Collapsed"/>
+                                            </Trigger>
+                                            <DataTrigger Binding="{Binding ItemCount}" Value="1">
+                                                <Setter TargetName="PART_Header" Property="Visibility" Value="Collapsed"/>
+                                                <Setter TargetName="GroupRows" Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </GroupStyle.ContainerStyle>
+                </GroupStyle>
+            </DataGrid.GroupStyle>
                 <DataGrid.RowStyle>
                     <Style TargetType="DataGridRow" BasedOn="{StaticResource PythonTableRow}">
                         <Setter Property="Background" Value="White"/>

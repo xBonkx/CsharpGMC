@@ -7,6 +7,94 @@ public sealed class SqlLiteralFinancialReadbackTests
 {
     private static SqlWriteValue V(object? value) => SqlWriteValue.From(value);
 
+    [Theory]
+    [InlineData(true,"ok")]
+    [InlineData(false,"ok")]
+    [InlineData(true,"peer")]
+    [InlineData(true,"missing")]
+    [InlineData(true,"extra")]
+    [InlineData(true,"stale")]
+    [InlineData(true,"foreign")]
+    [InlineData(true,"silent")]
+    [InlineData(true,"signed")]
+    [InlineData(true,"linked")]
+    [InlineData(true,"structural")]
+    public void OwnSystemAmountOrTransferUsesExactWholeSystemPacketWithoutASecondGraph(bool direct,string drift)
+    {
+        const long id=1,objectId=2,section=3,other=7;
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var owner=new SqlSectionIdentity(id,objectId,epoch,"qa","kp",null,null,null,"",null,null,null,false,true);
+        var articleValues=Enum.GetValues<SqlTotalsArticle>().Select(_=>V(null)).ToArray();
+        var article=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+            [id,objectId,epoch,V("qa"),articleValues,V(false),V("systems"),true,null,owner,false,true,false,false]);
+        SqlSystemSmrTransfer.Entry[] entries=[new(section,12m,V(10d),direct?V("Раздел"):null)];
+        var original=(SqlSystemSmrTransferOriginal)typeof(SqlSystemSmrTransferOriginal).GetConstructors(
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+            [article,entries,direct?(long?)section:null,null,null]);
+        var write=direct ? SqlSystemSmrTransferCommand.CreateOwnedDirect(nonce,original,Guid.NewGuid(),session,12m) :
+            SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid());
+        var target=new SqlWriteTarget(SqlWriteEntity.System,section,"smr_amount");
+        var rawPeer=Math.BitIncrement(100d);
+        var basis=new Dictionary<SqlWriteTarget,SqlWriteValue>
+        {
+            [new(SqlWriteEntity.Contract,id,"object_id")]=V(objectId),
+            [new(SqlWriteEntity.Contract,id,"smr_mode")]=V("systems"),
+            [new(SqlWriteEntity.Contract,id,"material_tag_id")]=V(20L),
+            [new(SqlWriteEntity.Tag,20,"key")]=V("qa"),[new(SqlWriteEntity.Tag,20,"rules")]=V("{}"),
+            [new(SqlWriteEntity.Object,objectId,"archived")]=V(false),
+            [new(SqlWriteEntity.System,section,"name")]=V("Раздел"),
+            [new(SqlWriteEntity.System,section,"contract_id")]=V(id),
+            [new(SqlWriteEntity.System,section,"stage_sys_src")]=V(null),
+            [target]=V(drift=="stale"?Math.BitIncrement(10d):10d),
+            [new(SqlWriteEntity.System,other,"name")]=V("Другой"),
+            [new(SqlWriteEntity.System,other,"contract_id")]=V(id),
+            [new(SqlWriteEntity.System,other,"stage_sys_src")]=V(drift=="linked"?99L:null),
+            [new(SqlWriteEntity.System,other,"smr_amount")]=V(rawPeer),
+            [new(SqlWriteEntity.Position,4,"qty")]=V(1.005d),
+            [new(SqlWriteEntity.Position,4,"stage_src")]=V(null)
+        };
+        if(drift=="signed")basis[new(SqlWriteEntity.Act,8,"signed")]=V(true);
+        var retained=new SqlFinancialGraphOriginal(nonce,owner,new(id,basis)){EstimateCells=true};
+        SqlWriteReceipt Receipt(SqlSystemSmrTransferCommand command)=>new(command.Intent,
+            command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlFinancialGraphOriginal? Advance(SqlSystemSmrTransferCommand command,SqlFinancialGraphOriginal source,
+            long version,double expected,string mismatch)
+        {
+            var receipt=Receipt(command);
+            var floor=new SqlWriteFeedCursor(epoch,version,1,7);var next=new SqlWriteFeedCursor(epoch,version+1,1,7);
+            var page=new SqlWriteFeedPage(next,[new(mismatch=="foreign"?Guid.NewGuid():receipt.OperationId,
+                session,epoch,receipt.RequestFingerprint,version+1,
+                receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())],silentJournalEntries:mismatch=="silent");
+            var terminal=receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
+            if(mismatch=="structural")terminal[target]=V(Math.BitIncrement(expected));
+            var totals=new GmcSmeta.Core.Domain.ContractTotals((int)id,"kp","qa",0m,0m,(decimal)expected+100m,
+                (decimal)expected+100m,(decimal)expected+100m,0m,0);
+            var document=new GmcSmeta.Core.Domain.EstimateDocument((int)id,"","","","","qa",0m,false,false,"",2,0,[],[],totals)
+                {SmrMode="systems"};
+            object?[][] rows=mismatch=="missing" ? [[section,"Раздел",id,null,expected]] :
+                [[section,"Раздел",id,null,expected],[other,"Другой",id,null,mismatch=="peer"?100d:rawPeer]];
+            if(mismatch=="extra")rows=[..rows,[9L,"Новый",id,null,0d]];
+            return command.AdvanceOwnSystemReadback(nonce,source,owner,floor,page,receipt,session,terminal,document,projected=>
+            {
+                using var r=ScriptedReader.Of(
+                    (["id","object_id","smr_mode","material_tag_id"],[[id,objectId,"systems",20L]]),
+                    (["id","key","rules"],[[20L,"qa","{}"]]),
+                    (["id","name","contract_id","stage_sys_src","smr_amount"],rows));
+                return SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(r,projected,default,includeSystems:true);
+            });
+        }
+        var result=Advance(write,retained,10,12d,drift);
+        if(drift!="ok"){Assert.Null(result);return;}
+        var after=Assert.IsType<SqlFinancialGraphOriginal>(result);
+        Assert.Equal(V(12d),after.Graph.Cells[target]);
+        Assert.Equal(V(10d),retained.Graph.Cells[target]);
+        Assert.All(basis.Where(p=>p.Key!=target),p=>Assert.Equal(p.Value,after.Graph.Cells[p.Key]));
+        var inverse=write.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(write)),Guid.NewGuid());
+        var restored=Assert.IsType<SqlFinancialGraphOriginal>(Advance(inverse,after,11,10d,"ok"));
+        Assert.True(SqlLinkedFinancialGraph.Same(retained.Graph,restored.Graph));
+    }
+
     // Independent full native postimage vs. the single leaf advanced from the displayed graph.
     [Theory]
     [InlineData(SqlPositionNumericField.SalePrice, "ok", 1, 0)]
@@ -311,7 +399,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;",parent);
         Assert.Contains("if (companySparse is null && checkCells",parent);
         Assert.Contains("SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity",parent);
-        Assert.Contains("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? ReadScopedFinancialBasisForMarkupPublication",parent);
+        Assert.Contains("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? ReadScopedFinancialBasisForMarkupPublication",parent);
         Assert.Contains("companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands",parent);
         Assert.Contains("companySparse?.IdentityReceipts is null && companyGraphs.Length > 0",parent);
         Assert.Contains("SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootsCurrent,TermsCurrent)",sparse);

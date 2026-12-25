@@ -86,6 +86,7 @@ public sealed class KsRowVm : INotifyPropertyChanged
     public string Left { get => _left; set => SetField(ref _left, value); }
     public string Issued { get => _issued; set => SetField(ref _issued, value); }
     public string Price { get => _price; set => SetField(ref _price, value); }
+    internal decimal AmountRaw { get; set; }
     public string Amount { get => _amount; set { if (SetField(ref _amount, value)) Raise(nameof(DisplayAmount)); } }
     public bool InAct { get => _inAct; set { if (SetField(ref _inAct, value)) Raise(nameof(NowCellWeight)); } }
     public bool Warn { get => _warn; set { if (SetField(ref _warn, value)) Raise(nameof(NowCellFore)); } }

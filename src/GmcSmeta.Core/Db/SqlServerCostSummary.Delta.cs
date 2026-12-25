@@ -37,6 +37,10 @@ public static partial class SqlServerCostSummary
         var currentNative=observed.NativeSaleValues;
         if(priorNative is {} old ? currentNative is not {} current || !old.UnchangedOutside(current,fields) :
             currentNative.HasValue)return false;
+        var priorCosts=previous.NativeCostValues;
+        var currentCosts=observed.NativeCostValues;
+        if(priorCosts is {} oldCosts ? currentCosts is not {} newCosts || !oldCosts.UnchangedOutside(newCosts,fields) :
+            currentCosts.HasValue)return false;
         var purchase = (fields & SqlPositionFeedFields.PurchasePrice) != 0;
         var fact = (fields & SqlPositionFeedFields.FactCost) != 0;
         var supplier = (fields & SqlPositionFeedFields.Supplier) != 0;
@@ -102,7 +106,7 @@ public static partial class SqlServerCostSummary
             delta += (row.NoCost ? 1 : 0) - (previous.NoCost ? 1 : 0);
             // The common row buffer already understands native evidence.
             // Do not discard an addressed raw change before it sees the row.
-            return row == previous && row.SameNativeSaleInputs(previous) ? previous : row;
+            return row == previous && row.SameNativeInputs(previous) ? previous : row;
         });
         if (!valid || byId.Count != 0) return null;
         missingCostDelta = delta;
