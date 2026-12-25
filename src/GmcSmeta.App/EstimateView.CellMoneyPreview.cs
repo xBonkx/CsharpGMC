@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -25,6 +26,41 @@ public partial class EstimateView
     private ScopedCellBurst? _rootSaleBurst;
     private EstimateDeletePreview.RootSaleProjection? _rootSaleMoney;
     private int _rootSalePublished;
+    // Certified on the existing owned read worker, keyed by the exact DTO
+    // (not the document ID or displayed decimal). Never retain a global owner
+    // or an editable original from a provisional image.
+    private sealed record OrdinaryOpeningRootMoney(SqlWriteFeedCursor Cursor,ScopedCells Cells,
+        SqlEstimateIdentityOriginal Identity,string Nonce,EstimateDeletePreview.RootSaleProjection Projection);
+    private readonly ConditionalWeakTable<EstimateDocument,OrdinaryOpeningRootMoney> _ordinaryOpeningRootMoney=new();
+    private OrdinaryOpeningRootMoney? _ordinaryRootSaleBasis;
+
+    private void CaptureOrdinaryOpeningRootMoney(EstimateDocument document,DocRow metadata,SqlWriteFeedCursor cursor,
+        ScopedCells? cells,SqlEstimateIdentityOriginal? identity,string nonce,CancellationToken token)
+    {
+        if(document is not {Locked:false,MoneyFromStages:false,RoundRows:not null} || cursor.IsPartial ||
+            metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:null,BaseContractId:null} ||
+            document.ContractId!=metadata.Id || cells is null || identity is not {EstimateCells:true} || identity.Nonce!=nonce ||
+            identity.Owner is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,BaseContractId:null,CompanyId:null,AgreementId:null,AnnexNumber:""} ||
+            identity.Owner.ContractId!=document.ContractId || identity.Owner.ObjectId!=metadata.ObjectId ||
+            identity.Owner.ProtocolEpoch!=cursor.ProtocolEpoch || identity.Owner.Form!=document.Form ||
+            _ordinaryOpeningRootMoney.TryGetValue(document,out _))return;
+        using var timing=StartupTrace.MeasureElapsed("estimate_open_ordinary_root_sale_basis");
+        try
+        {
+            if(EstimateDeletePreview.RootSaleProjection.Capture(document,token) is {} prepared)
+                _ordinaryOpeningRootMoney.GetValue(document,_=>new(cursor,cells,identity,nonce,prepared));
+        }
+        catch(Exception ex) when(ex is ArgumentException or System.IO.InvalidDataException or OverflowException or InvalidOperationException)
+        { /* Optional display-only proof; preserve the ordinary fallback. */ }
+    }
+
+    private bool OrdinaryRootSaleCurrent(EstimateDocument snapshot,ScopedCellBurst burst,OrdinaryOpeningRootMoney basis) =>
+        OrdinaryEstimateMoneyOwner && OrdinaryCellMoneyView && _doc.CompanyId is null &&
+        burst is {FinancialRootBasis:null,LinkedPriceSeries:null,CostTabOwner:null,PurchasePair:null} &&
+        ReferenceEquals(basis.Projection.Source,snapshot) && ReferenceEquals(basis.Cursor,burst.Cursor) &&
+        ReferenceEquals(basis.Cursor,_scopedCursor) && ReferenceEquals(basis.Cells,_scopedCells) &&
+        ReferenceEquals(basis.Identity,_scopedEstimateIdentity) && ReferenceEquals(basis.Cursor,_scopedIdentityCursor) &&
+        basis.Nonce==burst.Nonce && basis.Identity.Owner==_scopedStructureIdentity && ScopedCellBurstCurrent(burst);
 
     private bool RootSaleOwner(EstimateDocument snapshot)
     {
@@ -36,6 +72,7 @@ public partial class EstimateView
             !ReferenceEquals(burst.Document,snapshot)||!ReferenceEquals(burst.Cursor,_scopedCursor)||
             _bulkMoneyBasis is not null||_pendingEstimateInserts.Count!=0||_bulkInsertPreview is not null||
             _draftDeleteHiddenIds.Count!=0||_cellMoneyUnknown)return false;
+        if(_ordinaryRootSaleBasis is {} plain) return OrdinaryRootSaleCurrent(snapshot,burst,plain);
         if(!snapshot.MoneyFromStages && burst.LinkedPriceSeries?.IsHistorical!=true)
             return OrdinaryEstimateMoneyOwner && burst.FinancialRootBasis?.FinancialRoots is not null &&
                 ReferenceEquals(burst.FinancialRootBasis,_scopedEstimateFinancial);
@@ -51,7 +88,7 @@ public partial class EstimateView
     private void AbandonRootSaleMoney()
     {
         if(!_rootSaleMode)return;
-        _rootSaleMode=false;_rootSaleBurst=null;_rootSaleMoney=null;_rootSalePublished=0;
+        _rootSaleMode=false;_rootSaleBurst=null;_rootSaleMoney=null;_rootSalePublished=0;_ordinaryRootSaleBasis=null;
         // A sparse waiting frame must not mask a newly uncertain full one.
         _cellMoneyWaiting=false;
     }
@@ -104,9 +141,10 @@ public partial class EstimateView
         }
         if(generation!=_cellMoneyGeneration)return true;
         if(!RootSaleOwner(projection.Source))return false;
-        // This lane deliberately has no NavigableCellTab; its exact header
-        // is the same canonical display result, not a new edit baseline.
-        PublishCellMoneyTotals(projection.Document,preserveEditor:true);
+        // The canonical display result is not a new editable baseline. The
+        // ordinary typed lane retains the existing accepted-tab handoff only
+        // after the actual row preview token is installed on this UI turn.
+        PublishCellMoneyTotals(projection.Document,preserveEditor:true,preserveLayout:_ordinaryRootSaleBasis is not null);
         if(generation==_cellMoneyGeneration&&RootSaleOwner(projection.Source))
             _rootSalePublished=projection.Applied;
         else if(_cellMoneyPreviewActive)
@@ -158,11 +196,62 @@ public partial class EstimateView
         }
     }
 
+    private bool TryTrackOrdinaryRootMoneyEdit(EstimateDocument snapshot,int rowId,string field,string input,EstimateEditPreview.Edit? edit)
+    {
+        if(field is not ("qty" or "price") || edit is not {PreparedNumber:{} native} || edit.PositionId!=rowId ||
+            edit.Field!=field || edit.Input!=input || _cellMoneyUnknown || _cellMoneyWorkerRunning ||
+            _scopedCellBurst is not {} burst || burst.Accepted.Count!=_cellMoneyEdits.Count+1 ||
+            burst.Accepted[^1] is not {} accepted || accepted.Id!=rowId || accepted.Field!=field ||
+            accepted.Command.Adapter is not SqlPurchasePriceKeyCommand || !PendingOrConfirmedPrice(accepted) ||
+            accepted.Command.Intent.Changes.Count!=2 || !accepted.Command.Intent.Changes.Contains(native.Change) ||
+            !accepted.Command.Intent.Changes.Contains(native.Formula) || native.Formula.Expected.Value is not null ||
+            native.Formula.Desired.Value is not null || native.Identity is not {} original ||
+            !_ordinaryOpeningRootMoney.TryGetValue(snapshot,out var basis) || !OrdinaryRootSaleCurrent(snapshot,burst,basis) ||
+            CurrentMoneyRowIndex?.MountedPosition(rowId)?.Source is not {} row ||
+            (uint)row.SortKey>=snapshot.Rows.Count || !ReferenceEquals(snapshot.Rows[row.SortKey],row) ||
+            !basis.Cells.Numbers.TryGetValue((rowId,field),out var cell) || !cell.Value.Equals(native.Change.Expected) ||
+            !cell.FormulaEvidence.Equals(native.Formula.Expected) || !SqlPlainPositionRead.SameIdentity(cell.Identity,original) ||
+            !basis.Identity.Rows.TryGetValue(rowId,out var ownerRow) || ownerRow is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} ||
+            basis.Identity.HasChildren(rowId) || ownerRow.System!=row.SystemId || !native.MatchesBefore(snapshot,row))return false;
+        var prior=_cellMoneyEdits.Count==0 && PreparedGroupMoneyReady && !_rootSaleMode ? basis.Projection :
+            _rootSaleMode && ReferenceEquals(_rootSaleBurst,burst) && ReferenceEquals(_ordinaryRootSaleBasis,basis) &&
+            _rootSaleMoney?.Applied==_cellMoneyEdits.Count && _rootSalePublished==_cellMoneyEdits.Count ? _rootSaleMoney:null;
+        // Both prior and the suffix are exact; a repeated/mixed/unsupported
+        // edit returns null and continues through the existing full path.
+        if(prior?.Append(edit) is not {} projected)return false;
+        _rootSaleMode=true;_rootSaleBurst=burst;_ordinaryRootSaleBasis=basis;
+        _cellMoneyEdits.Add(edit);
+        ++_cellMoneyGeneration;var generation=_cellMoneyGeneration;
+        _cellMoneyReady=null;_cellMoneyCalculation.Cancel();_cellMoneyPreviewActive=true;
+        if(!PublishRootSaleSections(projected,generation))
+        {
+            // The input is already owned. Keep the exact prefix once; never
+            // add it twice or expose a partial unsupported aggregate.
+            if(generation==_cellMoneyGeneration){AbandonRootSaleMoney();RequestCellMoneyPreview();}
+            return true;
+        }
+        if(generation!=_cellMoneyGeneration)return true;
+        StartupTrace.Mark("ui_input_EstimateGrid_ordinary_root_sale_sparse_publish");
+        _cellMoneyProjection.Schedule(Dispatcher,()=>
+        {
+            // Same accepted-tab lease semantics as the former worker; no
+            // repeat monetary fold, header paint, or separate writer queue.
+            if(generation!=_cellMoneyGeneration || _cellMoneyUnknown || _detached || _serverConflict || _saveError is not null ||
+                _scopedUnresolved is not null || !ReferenceEquals(_rootSaleMoney,projected) || _rootSalePublished!=projected.Applied ||
+                !ReferenceEquals(_estimate,snapshot) || !ReferenceEquals(_scopedCursor,basis.Cursor) || !ReferenceEquals(_scopedCellBurst,burst) ||
+                !ReferenceEquals(_scopedCells,basis.Cells) || !ReferenceEquals(_scopedEstimateIdentity,basis.Identity))return;
+            RetainAcceptedCellMoney(projected.Document);
+            FinishAcceptedCellMoney(projected.Document);
+        });
+        return true;
+    }
+
     private void TrackCellMoneyEdit(int rowId, string field, string input, EstimateEditPreview.Edit? prepared=null,OrdinarySaleForecast? ordinarySale=null)
     {
         if (_estimate is not {} snapshot || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
+            if(TryTrackOrdinaryRootMoneyEdit(snapshot,rowId,field,input,prepared))return;
             // An admitted native change can differ in row cents while every
             // canonical monetary contribution stays the same. For a tiny
             // complete document only, prove both canonical folds with the
@@ -521,14 +610,26 @@ public partial class EstimateView
         finally { _cellMoneyWorkerRunning = false; }
     }
 
-    private void PublishCellMoneyTotals(EstimateDocument result, bool preserveEditor = false)
+    private void RetainAcceptedCellMoney(EstimateDocument result)
     {
-        if (!preserveEditor && _acceptedCellTab is { Mode: "estimate" } tab)
+        if (_acceptedCellTab is { Mode: "estimate" } tab)
         {
             var generation = _cellMoneyGeneration;
             KeepAcceptedMoney(tab, result, () => generation == _cellMoneyGeneration && !_cellMoneyUnknown);
         }
-        PublishEstimateMoney(result, preserveEditor);
+    }
+
+    private void FinishAcceptedCellMoney(EstimateDocument result)
+    {
+        var generation=_cellMoneyGeneration;
+        CompleteNativeWarmWorkPlan(result,()=>generation==_cellMoneyGeneration && !_cellMoneyUnknown);
+        if (_acceptedCellTab is {} accepted) _=OfferRetainedMixedRootAsync(accepted);
+    }
+
+    private void PublishCellMoneyTotals(EstimateDocument result, bool preserveEditor = false,bool preserveLayout=false)
+    {
+        if(!preserveEditor)RetainAcceptedCellMoney(result);
+        PublishEstimateMoney(result, preserveEditor,preserveLayout);
         SourceCheckChip.Visibility = Visibility.Collapsed;
         SmrHintText.Text = result.MoneyFromStages ? "сумма СМР этапов и остатка · предварительно" : result.SmrMode == "percent"
             ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
@@ -537,12 +638,7 @@ public partial class EstimateView
         TotalCaption.Text += " (предварительно)";
         TotalsSummary.Text += " · Сверка с SQL Server…";
         _cellMoneyWaiting = false;
-        if(!preserveEditor)
-        {
-            var generation=_cellMoneyGeneration;
-            CompleteNativeWarmWorkPlan(result,()=>generation==_cellMoneyGeneration && !_cellMoneyUnknown);
-        }
-        if (!preserveEditor && _acceptedCellTab is {} accepted) _=OfferRetainedMixedRootAsync(accepted);
+        if(!preserveEditor)FinishAcceptedCellMoney(result);
     }
 
     private EstimateRowViewIndex? CurrentMoneyRowIndex => _rowViewIndex is { } index &&

@@ -1280,6 +1280,11 @@ public partial class EstimateView
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException)
                 { /* optional single-cell capability only; never withhold the read-only estimate */ }
             nativeHistoricalTiming?.Dispose();
+            // One optional exact monetary certificate on this same owned
+            // Snapshot worker and the exact DTO/cells that will be published.
+            // A refused/cancelled or differently published owner cannot use it.
+            if(enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
+                CaptureOrdinaryOpeningRootMoney(document,metadata,cursor,cells,identityCells,nonce,ct);
             using var nativeAreaTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_result_area") : null;
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,

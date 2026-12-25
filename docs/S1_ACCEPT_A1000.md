@@ -3007,3 +3007,31 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1690"></a>
 
 - [ ] **A1690 - Combined verification.** Initial common Release four test-local shadowing errors, corrected shared Release0 errors/16 warnings, final test-only diagnostic rebuild0 errors/16 warnings. Addressed Core938/938 incl legacy rollback-only index and metadata proofs 0 skipped, WPF6/6. Actual large30 strict latency not met but exact held/native restore; actual both large tabs, cold Summary note pair, letter mixed manual histories pass. Prod+88/-35 tests+922/-16, 41 open/13 parent queue unchanged. No version/release/work DB.
+
+<a id="s01-accept-a1691"></a>
+
+- [x] **A1691 - Exact common sparse ordinary KP prepared root money.** Existing full planner and RootSaleProjection use single ApplyPreparedMoney for actual accepted PreparedNumber raw identity/native before/desired; distinct literal qty/price NULL formula only, no reparse. Background same owned Snapshot certified canonical root/section/parent/contract basis keyed exact DTO/cells/cursor/identity/nonce; current same source only, fallback otherwise; affected visible groups/header through existing formatter, no edit/SQL/receipt admission change. Actual clean routed large2547: 30 independent inputs before held ACK, row+group immediate30/30 (group previously0), final local preparation1.3ms vs prior22ms, final preACK exact, native30 own receipts and30 own Undo restore all journal60. No strict timing acceptance: first/max Enter93.1 p95 35.1, next max146.5 p95 65.6 (prior57.7), visible28 max same, scroll1; transitions>50 seven→four but outliers worse. Actual immediate exact local amounts proven; next measure WPF Enter and dispatch/header phases, one final provisional header label vs base→suffix duplicate. No fake prewarm.
+
+<a id="s01-accept-a1692"></a>
+
+- [x] **A1692 - Actual large Summary SMR clean routed input.** Fresh exact large ordinary pos 2547 native roots, selected actual 30 distinct work_cost/work_sell roots, same one native FIFO via existing common runner, exact row/group/six tiles before held ACK,120 confirmed native own Save/Undo/Redo/restore all. Clean (not OS physical typing) Enter p95/max50.8/95.9ms, warm p95/max41.5/50.8, next p95/max56.0/153.3, strict50 false. All30 immediate rows, combined final local render124.6ms. No extra production route/duplicated seed; same native initial47 proof inside exact full roots.
+
+<a id="s01-accept-a1693"></a>
+
+- [x] **A1693 - Existing ordinary sum-mode Summary SMR actual acceptance.** Fresh isolated pre-runtime only native mode pos→sum, exact original other values and stored SMR raw unchanged. Actual six independent work unit fields held, all row/group/six tiles exact before ACK,24 own native receipts/UndoRedo/restore. Existing selected history18 and insertion19/SMR owner10 actual markers; diagnostic warm max27/next15, cold first124.3 not strict50. No production changes or optional capability activation.
+
+<a id="s01-accept-a1694"></a>
+
+- [ ] **A1694 - Reverse cold Summary note-to-KP native proof, pending Materials return.** Fresh N actual existing Materials cost_note A held→KP B independent qty: offer/switch/next editor/pair held true, cold Summary remains unmounted, KP sums exact preACK. Materials return conjunction false (individual row/tiles/hint not separately logged). Both exact native receipts and own inverse fully restore journal4, no unknown/replay. Existing own nonfinancial note token retained Count1 blocks existing warm Materials branch Count0/numeric reverse/discount alternatives; exact note token must remain and only exact distinct B canonical image authorized, no general count bypass. Contract hint additionally source-proven absent in existing branch; measure independent components next. Test-only reverse mode, no production activation.
+
+<a id="s01-accept-a1695"></a>
+
+- [x] **A1695 - Bound single Body literal and Subject own history.** Existing compact exact literal delta extends only one safe Body string with exact bytes outside it, combined encoded before/after <=16Ki chars; larger/escape-expanded/mixed/auto/file remain original single slot. Actual native bound draft Subject then actual Bold format-only Body, safe typed rich reopen/no-op, Undo2/Redo2/restore2 exact,8 receipts/history9/session1, original raw and native key/files/owner/company/contract/agreement exact unchanged. No external send/createfile, no per-field queue.
+
+<a id="s01-accept-a1696"></a>
+
+- [x] **A1696 - Actual explicit Excel review root/nested modal.** Real detached scoped preview and WPF root + nested children dialogs; duplicate normalized sections explicitly refused, no Mapping/Apply. Supported exact duplicate family roots, default No/no preselection, decline leaves mapping0/source/diffs unchanged; actual explicit one root21 children23,22 only, remaining sole unpinned still review required, cancel leaves mapping1; Apply disabled, SQL connections0, no workbook execution. Previous common exact source/native physical labels validated via actual modal. No production mapping mutation.
+
+<a id="s01-accept-a1697"></a>
+
+- [ ] **A1697 - Combined verification.** Shared Release0 errors539 warnings, Core971/971 zero skip incl rollback-only SQL tests, WPF6/6. Actual large immediate sums and native restore, large Summary, sum mode, Body and Excel UI passes; reverse Materials visual mismatch open. User strict50 not met. Prod+179/-37 tests+602/-69, 41 open/13 parent queue unchanged. No version/release/work DB.

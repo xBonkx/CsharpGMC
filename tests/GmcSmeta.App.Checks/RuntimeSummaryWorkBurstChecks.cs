@@ -62,8 +62,9 @@ internal static class RuntimeSummaryWorkBurstChecks
     {
         bool company=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1";
         bool ordinary30=RuntimeOrdinarySummaryWorkBurst30Checks.Enabled;
+        bool large=RuntimeLargeSummaryWorkInputChecks.Enabled;
         bool sameRootPair=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR")=="1";
-        bool positiveOrdinary=ordinary30||sameRootPair&&!company;
+        bool positiveOrdinary=ordinary30||large||sameRootPair&&!company;
         bool companyCold=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_COLD")=="1";
         bool companyTrace=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_TRACE")=="1";
         bool companyHistory=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_HISTORY")=="1";
@@ -72,6 +73,10 @@ internal static class RuntimeSummaryWorkBurstChecks
         bool ordinaryHistory=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST_30_HISTORY")=="1";
         bool insertReuse=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_INSERT_REUSE")=="1";
         bool smrOwnerReuse=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_SMR_OWNER_REUSE")=="1";
+        bool ordinarySum=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_SUM_MODE")=="1";
+        Need(!large||!company&&!ordinary30&&!ordinaryCold&&!ordinaryHistory&&!sameRootPair&&!insertReuse&&!smrOwnerReuse&&!ordinarySum&&
+            !companyCold&&!companyTrace&&!companyHistory&&!StartupTrace.Enabled,"large work mode is a separate clean untouched fixture");
+        Need(!ordinarySum||ordinaryHistory&&!insertReuse&&!smrOwnerReuse,"sum mode is its own exact ordinary history fixture");
         Need(!(insertReuse||smrOwnerReuse)||ordinaryHistory,"exact reuse fixture requires ordinary history trace");
         Need(!smrOwnerReuse||!insertReuse,"SMR owner reuse is its own untouched fixture");
         Need(!ordinaryHistory||ordinary30&&!ordinaryCold&&!company,"exact ordinary history fixture requires ordinary 30 trace only");
@@ -82,19 +87,22 @@ internal static class RuntimeSummaryWorkBurstChecks
             "select only one reviewed work burst fixture");
         Need(!traceMode||StartupTrace.Enabled,"work trace requires opt-in GMC_SMETA_STARTUP_TRACE_DIR before process start");
         Need(!(companyCold||ordinaryCold)||!StartupTrace.Enabled,"clean cold timing must have StartupTrace disabled");
-        bool coldOracle=companyCold||traceMode||ordinaryCold||sameRootPair;
-        string mode=smrOwnerReuse?"ordinary_history_smr_owner_reuse":insertReuse?"ordinary_history_insert_reuse":sameRootPair?(company?"company_pair":"ordinary_pair"):ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
-        string database=sameRootPair?(company?"GmcSmetaPilot_Test_Dot_WorkCompanyPair_20261225":"GmcSmetaPilot_Test_Dot_WorkSummaryPair_20261225"):companyHistory?"GmcSmetaPilot_Test_Dot_WorkCompanyHistory_20261225":companyTrace?CompanyTraceDatabase:companyCold?CompanyColdDatabase:company?CompanyDatabase:
-            smrOwnerReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryOwner_20261226":insertReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryInsert_20261225":ordinaryHistory?"GmcSmetaPilot_Test_Dot_WorkSummaryF_20261225":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
-        Guid databaseGuid=sameRootPair?Guid.Parse(company?"ee06bfc8-90e8-4136-90ef-7878eba216e1":"e3d6c3a3-ea5d-4f04-8dc1-29872f141466"):companyHistory?Guid.Parse("821aa2b7-34ec-47bf-a3ef-1e59ea3d5119"):companyTrace?CompanyTraceDatabaseGuid:companyCold?CompanyColdDatabaseGuid:company?CompanyDatabaseGuid:
-            smrOwnerReuse?Guid.Parse("3dc46942-7166-4be1-8f1b-4b03e9d9a937"):insertReuse?Guid.Parse("dad6d1ab-7814-4cf5-8e0b-067cf2da3ec4"):ordinaryHistory?Guid.Parse("89ca387f-2d4d-4b71-be05-dae1621cf69d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
-        Guid epoch=sameRootPair?Guid.Parse(company?"6684e7ec-3db2-4092-a4ae-284818ce0f99":"79564d5b-79f6-42e9-9b22-e4a59e52563f"):companyHistory?Guid.Parse("f286b425-5729-4c4b-9442-df0259b88931"):companyTrace?CompanyTraceEpoch:companyCold?CompanyColdEpoch:company?CompanyEpoch:
-            smrOwnerReuse?Guid.Parse("6904de7b-6874-4c91-be62-84536e1a125f"):insertReuse?Guid.Parse("b3d9134d-d516-4760-9c4c-a74dd50ceae3"):ordinaryHistory?Guid.Parse("67d309d9-e18a-4db6-bb16-8b89e08c225d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
-        string deployment=sameRootPair?(company?"89859f9af3984e8e831bd9c0fec1e8da":"cb2e6c3b2fc04adbb72cbcb50063c276"):companyHistory?"24ce56cd725246fb8150b073c20a70ad":companyTrace?CompanyTraceDeployment:companyCold?CompanyColdDeployment:company?CompanyDeployment:
-            smrOwnerReuse?"eaf0ae74a4234ae6999edcd491044152":insertReuse?"7d42ea772aad4766a8c033a5c823468b":ordinaryHistory?"fd34ca94b07940afbab3f20db75de139":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
-        int expectedDocument=company?CompanyDocument:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
-        long[] ids=company?CompanyIds:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
+        bool coldOracle=companyCold||traceMode||ordinaryCold||sameRootPair||large;
+        string mode=large?"ordinary_large_work":ordinarySum?"ordinary_sum_mode":smrOwnerReuse?"ordinary_history_smr_owner_reuse":insertReuse?"ordinary_history_insert_reuse":sameRootPair?(company?"company_pair":"ordinary_pair"):ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
+        string database=large?RuntimeLargeSummaryWorkInputChecks.Database:sameRootPair?(company?"GmcSmetaPilot_Test_Dot_WorkCompanyPair_20261225":"GmcSmetaPilot_Test_Dot_WorkSummaryPair_20261225"):companyHistory?"GmcSmetaPilot_Test_Dot_WorkCompanyHistory_20261225":companyTrace?CompanyTraceDatabase:companyCold?CompanyColdDatabase:company?CompanyDatabase:
+            ordinarySum?"GmcSmetaPilot_Test_Dot_WorkSummarySum_20261226":smrOwnerReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryOwner_20261226":insertReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryInsert_20261225":ordinaryHistory?"GmcSmetaPilot_Test_Dot_WorkSummaryF_20261225":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
+        Guid databaseGuid=large?RuntimeLargeSummaryWorkInputChecks.DatabaseGuid:sameRootPair?Guid.Parse(company?"ee06bfc8-90e8-4136-90ef-7878eba216e1":"e3d6c3a3-ea5d-4f04-8dc1-29872f141466"):companyHistory?Guid.Parse("821aa2b7-34ec-47bf-a3ef-1e59ea3d5119"):companyTrace?CompanyTraceDatabaseGuid:companyCold?CompanyColdDatabaseGuid:company?CompanyDatabaseGuid:
+            ordinarySum?Guid.Parse("e5734038-646e-496f-9682-287e9882b978"):smrOwnerReuse?Guid.Parse("3dc46942-7166-4be1-8f1b-4b03e9d9a937"):insertReuse?Guid.Parse("dad6d1ab-7814-4cf5-8e0b-067cf2da3ec4"):ordinaryHistory?Guid.Parse("89ca387f-2d4d-4b71-be05-dae1621cf69d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
+        Guid epoch=large?RuntimeLargeSummaryWorkInputChecks.Epoch:sameRootPair?Guid.Parse(company?"6684e7ec-3db2-4092-a4ae-284818ce0f99":"79564d5b-79f6-42e9-9b22-e4a59e52563f"):companyHistory?Guid.Parse("f286b425-5729-4c4b-9442-df0259b88931"):companyTrace?CompanyTraceEpoch:companyCold?CompanyColdEpoch:company?CompanyEpoch:
+            ordinarySum?Guid.Parse("d437d6e0-c34e-4cfb-9ae9-1676e9bfefc7"):smrOwnerReuse?Guid.Parse("6904de7b-6874-4c91-be62-84536e1a125f"):insertReuse?Guid.Parse("b3d9134d-d516-4760-9c4c-a74dd50ceae3"):ordinaryHistory?Guid.Parse("67d309d9-e18a-4db6-bb16-8b89e08c225d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
+        string deployment=large?RuntimeLargeSummaryWorkInputChecks.Deployment:sameRootPair?(company?"89859f9af3984e8e831bd9c0fec1e8da":"cb2e6c3b2fc04adbb72cbcb50063c276"):companyHistory?"24ce56cd725246fb8150b073c20a70ad":companyTrace?CompanyTraceDeployment:companyCold?CompanyColdDeployment:company?CompanyDeployment:
+            ordinarySum?"fc3ecf13524b4af59611f4c320821801":smrOwnerReuse?"eaf0ae74a4234ae6999edcd491044152":insertReuse?"7d42ea772aad4766a8c033a5c823468b":ordinaryHistory?"fd34ca94b07940afbab3f20db75de139":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
+        int expectedDocument=large?RuntimeLargeSummaryWorkInputChecks.Document:company?CompanyDocument:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
+        int expectedNativeRoots=large?RuntimeLargeSummaryWorkInputChecks.NativeRootCount:company?616:47;
+        string expectedSmrMode=large?RuntimeLargeSummaryWorkInputChecks.SmrMode:company||ordinarySum?"sum":"pos";
+        long[] ids=large?RuntimeLargeSummaryWorkInputChecks.Ids:company?CompanyIds:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
         if(sameRootPair)ids=ids.Take(3).ToArray();
+        if(ordinarySum)ids=ids.Take(6).ToArray();
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1" &&
             new SqlConnectionStringBuilder(connection).InitialCatalog==database && document==expectedDocument &&
@@ -107,7 +115,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string name)=>
             State(name) is IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)> h?h.ToArray():[];
         Need(Idle()&&!Unsafe()&&State("_estimate") is EstimateDocument {Locked:false} documentOwner &&
-            documentOwner.ContractId==expectedDocument&&documentOwner.SmrMode==(company?"sum":"pos")&&(!company||documentOwner.VatRate==22m)&&
+            documentOwner.ContractId==expectedDocument&&documentOwner.SmrMode==expectedSmrMode&&(!company||documentOwner.VatRate==22m)&&
             State("_scopedCursor") is SqlWriteFeedCursor floor&&floor.ProtocolEpoch==epoch&&!floor.IsPartial &&
             History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&JournalCount()==0,"fresh exact owner/history required");
         var session=(Guid)(State("_scopedSession")??throw new InvalidOperationException("Missing real session"));
@@ -122,7 +130,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         EstimateView.SummaryRow Row(long id)=>grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsPositionRow&&r.PositionId==id);
         Dictionary<string,SqlWriteValue>? nativeOwner=null;
         var original=ReadRows();
-        Need(original.Keys.Select(k=>k.Item1).Distinct().Count()==(company?616:47)&&ids.All(id=>
+        Need(original.Keys.Select(k=>k.Item1).Distinct().Count()==expectedNativeRoots&&ids.All(id=>
             original[(id,"parent_id")].Value is null&&original[(id,"stage_src")].Value is null&&original[(id,"out_of_kp")].MatchesNative(false)&&
             (positiveOrdinary||original[(id,"work_cost")].Value is null&&original[(id,"work_sell")].Value is null)&&
             original[(id,"procurement_count")].MatchesNative(0L)&&original[(id,"child_count")].MatchesNative(0L)&&
@@ -136,6 +144,9 @@ internal static class RuntimeSummaryWorkBurstChecks
             (company?Convert.ToInt64(nativeOwner["company_id"].Value,CultureInfo.InvariantCulture)==2&&nativeOwner["vat_rate"].MatchesNative(22d)&&
                 nativeOwner["form"].MatchesNative("")&&nativeOwner["smr_amount"].MatchesNative(0d)&&nativeOwner["smr_mode"].MatchesNative("sum"):nativeOwner["company_id"].Value is null),
             "native contract ownership/terms changed");
+        if(ordinarySum)Need(nativeOwner!["smr_mode"].MatchesNative("sum")&&
+            nativeOwner["smr_amount"].MatchesNative(BitConverter.Int64BitsToDouble(0x4061466666666666L))&&nativeOwner["smr_percent"].MatchesNative(0d),
+            "exact synthetic sum-mode terms not retained");
         if(company)Need(ids.All(id=>original[(id,"qty")].MatchesNative(1d)&&original[(id,"system_id")].MatchesNative(1640L))&&
             Enumerable.Range(15866,616).All(key=>
             original.TryGetValue((key,"qty"),out var qty)&&qty.Value is double q&&q>0&&original[(key,"price")].MatchesNative(0d)&&
@@ -144,7 +155,9 @@ internal static class RuntimeSummaryWorkBurstChecks
             original[(key,"system_id")].MatchesNative(1640L)&&original[(key,"procurement_count")].MatchesNative(0L)&&
             original[(key,"child_count")].MatchesNative(0L)&&original[(key,"linked_count")].MatchesNative(0L)&&original[(key,"act_count")].MatchesNative(0L)),
             "exact 616 company leaves changed");
-        if(positiveOrdinary)Need(RuntimeOrdinarySummaryWorkBurst30Checks.MatchesSeed(original,sameRootPair),"exact ordinary seed changed");
+        if(positiveOrdinary)Need(large?RuntimeLargeSummaryWorkInputChecks.MatchesSeed(original):
+            RuntimeOrdinarySummaryWorkBurst30Checks.MatchesSeed(original,sameRootPair),"exact ordinary seed changed");
+        if(large)Need(nativeOwner!["smr_mode"].MatchesNative(expectedSmrMode),"large exact native work mode changed");
         // Same physical root, different exact native fields. Both gestures
         // must be admitted before ACK; no same-field repeat or second FIFO.
         var gestureIds=sameRootPair?ids.SelectMany(id=>new[]{id,id}).ToArray():ids;
@@ -322,8 +335,8 @@ internal static class RuntimeSummaryWorkBurstChecks
             if(phase=="held")immediateTraceCount=immediateMarks;
             if((companyHistory||ordinaryHistory) && phase is ("undo" or "redo" or "restore"))historyOptimized &= historySparse==edits.Length && historyFull==0 && summarySparse==edits.Length && refusals.Sum(Delta)==0;
             if(phase=="forward_terminal")forwardSparse=sparse>0&&exact>0&&summarySparse>0&&full==0&&fallback==0&&refusals.Length==0;
-            if((insertReuse||smrOwnerReuse) && phase is ("undo" or "redo" or "restore"))insertOptimized &= insertReused==edits.Length;
-            if(smrOwnerReuse)
+            if((insertReuse||smrOwnerReuse||ordinarySum) && phase is ("undo" or "redo" or "restore"))insertOptimized &= insertReused==edits.Length;
+            if(smrOwnerReuse||ordinarySum)
             {
                 bool history=phase is ("undo" or "redo" or "restore");
                 int expectedOwner=phase=="forward_terminal"?1:history?edits.Count(e=>e.Field=="work_sell"):0;
@@ -501,12 +514,17 @@ internal static class RuntimeSummaryWorkBurstChecks
         ReportInputs();
         double maxEnter=times.Max(t=>t.Enter),maxNext=times.Skip(1).Max(t=>t.Next);
         double warmEnter=times.Skip(1).Max(t=>t.Enter);bool immediate=times.All(t=>t.RowPaint);
+        static double P95(IEnumerable<double> values)
+        {
+            var sorted=values.Order().ToArray();return sorted[(int)Math.Ceiling(sorted.Length*0.95)-1];
+        }
+        if(large)Console.WriteLine($"SUMMARY_WORK_LARGE_LATENCY roots={expectedNativeRoots} edits={edits.Length} enter_p95_ms={P95(times.Select(t=>t.Enter)):F1} enter_max_ms={maxEnter:F1} warm_enter_p95_ms={P95(times.Skip(1).Select(t=>t.Enter)):F1} warm_enter_max_ms={warmEnter:F1} next_p95_ms={P95(times.Skip(1).Select(t=>t.Next)):F1} next_max_ms={maxNext:F1} timing_kind=clean");
         bool cleanTiming=maxEnter<500&&maxNext<500;
-        bool allSmrOwners=smrOwnerOptimized&&smrOwnerCount==46&&insertCount==91;
+        bool allSmrOwners=smrOwnerOptimized&&smrOwnerCount==(ordinarySum?10:46)&&insertCount==(ordinarySum?19:91);
         bool pass=immediate&&(traceMode?traceReadable:cleanTiming)&&(!(companyHistory||ordinaryHistory)||historyOptimized)&&(!insertReuse||insertOptimized)&&
-            (!smrOwnerReuse||smrOwnerForward&&insertOptimized&&allSmrOwners&&opIds.Count==120);
+            (!(smrOwnerReuse||ordinarySum)||smrOwnerForward&&insertOptimized&&allSmrOwners&&opIds.Count==(ordinarySum?24:120));
         if(traceMode)Console.WriteLine($"SUMMARY_WORK_TRACE_RESULT actual_markers_readable={traceReadable} immediate_count={immediateTraceCount} immediate_all_markers={immediateTraceCount>=edits.Length} forward_sparse_exact={forwardSparse} history_sparse_all={historyOptimized} insert_reuse_all={insertOptimized} smr_owner_selected_forward={smrOwnerForward} smr_owner_reuse_all={allSmrOwners} smr_owner_count={smrOwnerCount} insert_reuse_count={insertCount} timing_kind=diagnostic_io_not_benchmark");
-        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} edits={edits.Length} company={company} physical_roots={ids.Length} same_root_pair={sameRootPair} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
+        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} client_smr_mode={expectedSmrMode} edits={edits.Length} company={company} physical_roots={ids.Length} same_root_pair={sameRootPair} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
         return pass?0:1;
 
         void ReportInputs()

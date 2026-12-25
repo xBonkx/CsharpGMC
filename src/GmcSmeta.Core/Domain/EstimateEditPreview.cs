@@ -187,6 +187,23 @@ public static class EstimateEditPreview
         return result with {Amount=Money.Amount(result.Qty,result.Price)};
     }
 
+    // Apply the exact already prepared scalar once. The full planner and
+    // certified ordinary distinct-root accumulator share native decoding and
+    // before/after validation; neither reparses the displayed literal.
+    internal static EstimateRow? ApplyPreparedMoney(EstimateDocument source,EstimateRow original,EstimateRow row,
+        Edit edit,PreparedNumberMoney? previous)
+    {
+        if(edit.PreparedNumber is not {} native || edit.PositionId!=row.Id || original.Id!=row.Id ||
+            edit.Field!=native.Change.Target.Field || !native.MatchesBefore(source,original,previous) ||
+            !ReaderNumber(native.Change.Desired,out var number) || edit.Field is not ("qty" or "price" or "work_price"))return null;
+        var next=edit.Field switch
+        {
+            "qty"=>row with {Qty=number},"price"=>row with {Price=number},
+            "work_price"=>row with {WorkPrice=native.Change.Desired.Value is null ? null : number},_=>row
+        };
+        return next with {Amount=Money.Amount(next.Qty,next.Price)};
+    }
+
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
         IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, IReadOnlyDictionary<int, int>? componentParents,
         int? independentSale = null,decimal? fixedSmr = null,bool smrDiscount = false)
@@ -275,19 +292,11 @@ public static class EstimateEditPreview
                 if(preparedLatest is not null && preparedIds!.Contains(edit.PositionId))
                 {
                     if(!AffectsMoney(edit.Field))continue;
-                    if(edit.PreparedNumber is not {} native || edit.Field!=native.Change.Target.Field ||
-                        !native.MatchesBefore(source,originals![row.Id],preparedLatest.GetValueOrDefault((row.Id,edit.Field))) ||
-                        !ReaderNumber(native.Change.Desired,out var number))return null;
-                    // The displayed new operand is decoded by the real reader;
-                    // retain the actual raw pair separately for the next own edit.
-                    row=edit.Field switch
-                    {
-                        "qty"=>row with {Qty=number},"price"=>row with {Price=number},
-                        "work_price"=>row with {WorkPrice=native.Change.Desired.Value is null ? null : number},_=>row
-                    };
-                    if(edit.Field is not ("qty" or "price" or "work_price"))return null;
+                    if(edit.PreparedNumber is not {} native || ApplyPreparedMoney(source,originals![row.Id],row,edit,
+                        preparedLatest.GetValueOrDefault((row.Id,edit.Field))) is not {} applied)return null;
+                    // Retain the actual raw pair separately for the next own edit.
                     preparedLatest[(row.Id,edit.Field)]=native;
-                    byId[row.Id]=row with {Amount=Money.Amount(row.Qty,row.Price)};
+                    byId[row.Id]=applied;
                     continue;
                 }
                 decimal? value;string trimmed="";

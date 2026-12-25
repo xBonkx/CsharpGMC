@@ -22,6 +22,9 @@ public static partial class EstimateDeletePreview
         // stage allocation, copy, act, or native writer postimage.
         private readonly EstimateEditPreview.LinkedPriceMoney? linkedOwner;
         private readonly ImmutableHashSet<int> linkedEdited;
+        // Ordinary prepared literal roots are exact DISTINCT rows. Do not
+        // reinterpret a pure/native/linked prefix or admit repeated fields.
+        private readonly ImmutableHashSet<int> preparedEdited;
         private readonly ImmutableList<(int Section,int? Parent)> affected;
         private readonly decimal material,work,workRows;
 
@@ -34,11 +37,11 @@ public static partial class EstimateDeletePreview
             ImmutableList<EstimateRow> rows,ImmutableList<EstimateRow> positionRows,
             ImmutableDictionary<int,FinancialReservation> nativeLatest,
             EstimateEditPreview.LinkedPriceMoney? linkedOwner,ImmutableHashSet<int> linkedEdited,
-            ImmutableList<(int Section,int? Parent)> affected,decimal material,decimal work,decimal workRows)
+            ImmutableHashSet<int> preparedEdited,ImmutableList<(int Section,int? Parent)> affected,decimal material,decimal work,decimal workRows)
         {
             Source=source;Document=document;this.positions=positions;this.sections=sections;
             this.rows=rows;this.positionRows=positionRows;this.nativeLatest=nativeLatest;
-            this.linkedOwner=linkedOwner;this.linkedEdited=linkedEdited;this.affected=affected;
+            this.linkedOwner=linkedOwner;this.linkedEdited=linkedEdited;this.preparedEdited=preparedEdited;this.affected=affected;
             this.material=material;this.work=work;this.workRows=workRows;
         }
 
@@ -104,7 +107,7 @@ public static partial class EstimateDeletePreview
                 }
                 return new(source,source,slots,sections,source.Rows.ToImmutableList(),positions.ToImmutableList(),
                     ImmutableDictionary<int,FinancialReservation>.Empty,linkedOwner,ImmutableHashSet<int>.Empty,
-                    ImmutableList<(int,int?)>.Empty,fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
+                    ImmutableHashSet<int>.Empty,ImmutableList<(int,int?)>.Empty,fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
             }
             catch(OverflowException){return null;}
         }
@@ -122,9 +125,20 @@ public static partial class EstimateDeletePreview
             }
             else if(edit.LinkedPrice is not null)return null;
             var reservation=edit.FinancialReservation;
+            var prepared=edit.PreparedNumber;
             // A pure display-only prefix may not be relabelled as a native
             // one (or vice versa). Same formatted amount is not token ownership.
-            if(Applied!=0&&(nativeLatest.Count!=0)!=(reservation is not null))return null;
+            if(Applied!=0&&((nativeLatest.Count!=0)!=(reservation is not null) ||
+                (preparedEdited.Count!=0)!=(prepared is not null)))return null;
+            var preparedRows=preparedEdited;
+            if(prepared is not null)
+            {
+                if(linkedOwner is not null||reservation is not null||edit.NativeChange is not null||
+                    prepared.Identity is not {Schema32Fixture:true,EstimateScalarOnly:false,ComponentNumeric:false,ParentId:null,StageSourceId:null}||
+                    prepared.Graph is not null||edit.Field is not ("qty" or "price")||prepared.Change.Desired.Value is not double||
+                    prepared.Formula.Expected.Value is not null||prepared.Formula.Desired.Value is not null||preparedEdited.Contains(edit.PositionId))return null;
+                preparedRows=preparedRows.Add(edit.PositionId);
+            }
             var latest=nativeLatest;
             if(reservation is not null)
             {
@@ -132,9 +146,13 @@ public static partial class EstimateDeletePreview
                 latest=nativeLatest.SetItem(edit.PositionId,reservation);
             }
             var before=rows[slot.Row];
+            // A typed ordinary prefix must originate from actual native FLOAT
+            // evidence, not an equal formatted decimal or missing operand.
+            if(prepared is not null && before.NativeReadValues is null)return null;
             try
             {
-                if(EstimateEditPreview.LiteralRootMoney(Source,before,edit) is not {} next)return null;
+                if((prepared is null?EstimateEditPreview.LiteralRootMoney(Source,before,edit):
+                    EstimateEditPreview.ApplyPreparedMoney(Source,before,before,edit,null)) is not {} next)return null;
                 var oldValue=Contribution(before,roundRows);
                 var newValue=Contribution(next,roundRows);
                 if(!oldValue.CanSumExactly||!newValue.CanSumExactly)return null;
@@ -159,7 +177,7 @@ public static partial class EstimateDeletePreview
                 var totals=Totals.FinishEstimateDeletePreview(Source,m,currentWork,Source.Positions);
                 var statistics=Source.MoneyFromStages?EstimateReader.Statistics(totals):Statistics(totals,w);
                 var document=Source with {Rows=nextRows,PositionsInOrder=nextPositions,Totals=totals,Statistics=statistics};
-                return new(Source,document,positions,sections,nextRows,nextPositions,latest,linkedOwner,edited,
+                return new(Source,document,positions,sections,nextRows,nextPositions,latest,linkedOwner,edited,preparedRows,
                     affected.Add((section.SystemId,section.ParentSystemId)),m,currentWork,w);
             }
             catch(OverflowException){return null;}

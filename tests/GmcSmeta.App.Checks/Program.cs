@@ -25,7 +25,12 @@ internal static class Program
             return 2;
         }
 #endif
-        if (args is ["--seed-guid-letter-metadata-fixture"]) return RuntimeGuidLetterMetadataChecks.Seed();
+        if (args is ["--excel-explicit-review-ui-check"])
+        {
+            var app=CreateApplication();
+            try{return ExcelExplicitReviewUiChecks.Run();}
+            finally{app.Shutdown();}
+        }        if (args is ["--seed-guid-letter-metadata-fixture"]) return RuntimeGuidLetterMetadataChecks.Seed();
         if (args is ["--seed-guid-letter-open-fixture"]) return RuntimeGuidLetterMetadataChecks.SeedOpen();
         if (args is ["--seed-guid-letter-header-fixture"]) return RuntimeGuidLetterMetadataChecks.SeedHeader();
         if (args is ["--runtime-guid-letter-header-ui-check"])

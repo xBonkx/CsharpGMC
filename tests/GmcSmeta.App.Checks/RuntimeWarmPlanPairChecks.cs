@@ -584,12 +584,16 @@ internal static class RuntimeWarmPlanPairChecks
     private static int RunColdSummaryNotePair(EstimateView page,string connection,string nonce,int document)
     {
         const long aId=71128,bId=71130;
-        const string noteText="S01 cold optional third-tab note";
+        bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_COLD_SUMMARY_NOTE_PAIR_REVERSE")=="1";
+        string noteText=reverse?"S01 cold optional third-tab cost note":"S01 cold optional third-tab note";
+        string noteField=reverse?"cost_note":"note",firstTab=reverse?"Materials":"Estimate",secondTab=reverse?"Estimate":"Materials";
+        string expectedDb=reverse?"GmcSmetaPilot_Test_Dot_PosPairN_20261226":"GmcSmetaPilot_Test_Dot_PosPairM_20261226";
+        var expectedGuid=Guid.Parse(reverse?"617ffb37-8c69-4836-86cc-785e3d0c92f2":"64f6d674-781d-4a24-b7b1-6d84d81c12cc");
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" && document==30072 &&
-            new SqlConnectionStringBuilder(connection).InitialCatalog=="GmcSmetaPilot_Test_Dot_PosPairM_20261226" &&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var actualGuid) && actualGuid==Guid.Parse("64f6d674-781d-4a24-b7b1-6d84d81c12cc") &&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")=="567991c4846141adab3cb0742f15e3f0" &&
-            Environment.GetEnvironmentVariable("GMC_COST_EPOCH")=="0b880f18-4ee2-4b17-a44b-4983e6961b39","exact fresh cold-third disposable fixture required");
+            new SqlConnectionStringBuilder(connection).InitialCatalog==expectedDb &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var actualGuid) && actualGuid==expectedGuid &&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==(reverse?"77df934dbf2c4a6987679d9d77f73c65":"567991c4846141adab3cb0742f15e3f0") &&
+            Environment.GetEnvironmentVariable("GMC_COST_EPOCH")==(reverse?"43d17293-90a5-47b1-bc2f-1c98b7dd71db":"0b880f18-4ee2-4b17-a44b-4983e6961b39"),"exact fresh cold-third disposable fixture required");
         object? State(string name)=>Member(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
@@ -611,7 +615,7 @@ internal static class RuntimeWarmPlanPairChecks
         var materials=panel.MaterialsGrid;Show("Estimate");
         EditableEstimateRow Kp(long id)=>kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==id&&!r.IsSystem);
         EstimateView.MaterialsRow Mat(long id)=>materials.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==id&&!r.IsSystemHeader);
-        var a=Kp(aId);var b=Mat(bId);var before=ReadRows();
+        var a=Kp(aId);var b=Mat(bId);var ma=Mat(aId);var kb=Kp(bId);var before=ReadRows();
         Need(Cold()&&JournalCount()==0&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0,"cold-third fixture used or Summary mounted; no replay");
         Need(State("_estimate") is EstimateDocument {ContractId:30072,SmrMode:"pos",Locked:false} parent && parent.PositionsInOrder.Count==47 &&
             State("OrdinaryEstimateMoneyOwner") is true&&State("SharedSaleLayout") is true &&
@@ -620,25 +624,37 @@ internal static class RuntimeWarmPlanPairChecks
             State("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal {EstimateCells:true} &&
             !a.IsVirtual&&!a.IsSystem&&!a.IsGroup&&!a.IsSub&&!a.IsAreaSummary&&!a.OutOfKp&&a.Note==""&&
             b.Source is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Qty:2m} &&
-            !b.HasChildren&&!b.HasFact&&!b.IsSub&&!b.IsGroup&&before[(aId,"note")].MatchesNative("")&&
+            !b.HasChildren&&!b.HasFact&&!b.IsSub&&!b.IsGroup&&before[(aId,noteField)].MatchesNative("")&&
+            (!reverse||ma.Source is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} && !ma.HasChildren&&!ma.HasFact&&!ma.IsSub&&!ma.IsGroup&&
+                ma.PendingNoteText==""&&!kb.IsVirtual&&!kb.IsSystem&&!kb.IsGroup&&!kb.IsSub&&!kb.IsAreaSummary&&!kb.OutOfKp)&&
             before[(aId,"procurement_count")].MatchesNative(0L)&&before[(bId,"procurement_count")].MatchesNative(0L)&&before[(bId,"qty")].MatchesNative(2d),
             "exact cold-third independent native pair unavailable");
         var identity=(SqlEstimateIdentityOriginal)State("_scopedEstimateIdentity")!;
-        var aNote=(Member(State("_scopedCells"),"Notes") as IReadOnlyDictionary<long,SqlNoteWriteBaseline>)?.GetValueOrDefault(aId);
-        var bNative=(Member(State("_scopedMaterialsCells"),"Numbers") as IReadOnlyDictionary<(long,string),SqlScopedNumericCell>)?.GetValueOrDefault((bId,"qty"));
-        Need(aNote is not null&&aNote.OriginalNote.Equals(before[(aId,"note")])&&
+        var aNote=reverse
+            ? (Member(State("_scopedMaterialsCells"),"AdditionalText") as IReadOnlyDictionary<(long,string),SqlNoteWriteBaseline>)?.GetValueOrDefault((aId,"cost_note"))
+            : (Member(State("_scopedCells"),"Notes") as IReadOnlyDictionary<long,SqlNoteWriteBaseline>)?.GetValueOrDefault(aId);
+        var bNative=(Member(State(reverse?"_scopedCells":"_scopedMaterialsCells"),"Numbers") as IReadOnlyDictionary<(long,string),SqlScopedNumericCell>)?.GetValueOrDefault((bId,"qty"));
+        Need(aNote is not null&&aNote.OriginalNote.Equals(before[(aId,noteField)])&&
             bNative is {FormulaEvidence.Value:null}&&bNative.Value.MatchesNative(2d),"actual displayed native note/quantity originals missing");
         var post=EstimateEditPreview.TryCreate((EstimateDocument)State("_estimate")!,[new(checked((int)bId),"qty","3")])
             ??throw new InvalidOperationException("No canonical independent quantity oracle");
         var data=(CostMaterialsData)State("_materialsData")!;
         var positions=data.Positions.Select(p=>p.Id==bId?p with{Qty=3m}:p).ToArray();
         var tiles=MaterialsTileTotals.IncludeTransport(MaterialsTileTotals.Count(positions),data.TransportAmount,data.TransportCost);
-        bool ExactMaterials()=>materials.IsVisible&&Mat(bId).PreviewQtyText==GmcSmeta.Core.NumberText.QtyText(3m)&&
+        bool ExactMaterials()=>materials.IsVisible&&(!reverse||Mat(aId).PendingNoteText==noteText)&&Mat(bId).PreviewQtyText==GmcSmeta.Core.NumberText.QtyText(3m)&&
             Mat(bId).PendingAmountText==Money.Format(3m)&&Mat(bId).PendingPurchaseAmount==Money.Format(9m)&&
             panel.MatTileRevValue.Text==Money.Format(tiles.Rev)&&panel.MatTileCostValue.Text==Money.Format(tiles.Cost)&&
             panel.MatContractPreview.Visibility==Visibility.Visible&&panel.MatContractPreview.Text.Contains(Money.Format(post.Totals.Total),StringComparison.Ordinal);
-        bool ExactKp()=>kp.IsVisible&&Kp(aId).Note==noteText&&Kp(bId).PreviewQtyText==EstimateVisualPolicy.Quantity(3m)&&
+        bool ExactKp()=>kp.IsVisible&&Kp(aId).Note==(reverse?"":noteText)&&Kp(bId).PreviewQtyText==EstimateVisualPolicy.Quantity(3m)&&
             ((TextBlock)page.FindName("TotalText")).Text==post.Totals.Total.ToString("N2",Ru);
+        bool AVisible()=>reverse?Mat(aId).PendingNoteText==noteText:Kp(aId).Note==noteText;
+        var firstGrid=reverse?materials:kp;var secondGrid=reverse?kp:materials;
+        object FirstRow()=>reverse?Mat(aId):Kp(aId);
+        object SecondRow()=>reverse?Kp(bId):Mat(bId);
+        var firstColumn=reverse?materials.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="cost_note"):kp.Columns.Single(c=>c.SortMemberPath=="note");
+        var secondColumn=reverse?kp.Columns.Single(c=>c.SortMemberPath=="qty"):materials.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="qty");
+        Show(firstTab);
+        Need(Cold(),"optional third page opened before first input");
         object? burst=null,queue=null;SqlWritePreparedCommand? firstCommand=null,secondCommand=null;
         SqlEstimateIdentityCommand.IndependentRootInput? firstProof=null,secondProof=null;
         bool offer=false,switched=false,bEditor=false,pairHeld=false,mathMaterials=false,mathKp=false,coldHeld=true;
@@ -683,17 +699,17 @@ internal static class RuntimeWarmPlanPairChecks
                 using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id)",conn,tx);
                 hold.Parameters.AddWithValue("@id",aId);hold.Parameters.AddWithValue("@doc",document);hold.CommandTimeout=5;
                 Need(Convert.ToInt64(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==aId,"native A lock not acquired");
-                Need(FirstKey(Cell(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="note")),kp,noteText),"actual note editor unavailable");
-                var clock=Stopwatch.StartNew();ScopedEnterHarness.Enter(kp);Capture();
+                Need(FirstKey(Cell(firstGrid,FirstRow(),firstColumn),firstGrid,noteText),"actual note editor unavailable");
+                var clock=Stopwatch.StartNew();ScopedEnterHarness.Enter(firstGrid);Capture();
                 Bounded("cold third A head",()=>{Capture();return Pending(1);});
-                offer=Pending(1)&&firstProof is not null&&Member(State("_acceptedCellTab"),"CrossNote") is not null&&a.Note==noteText;
+                offer=Pending(1)&&firstProof is not null&&Member(State("_acceptedCellTab"),"CrossNote") is not null&&AVisible();
                 coldHeld &= Cold();
                 Console.WriteLine($"COLD_SUMMARY_NOTE_A held={Pending(1)} native={firstProof is not null} offer={offer} cold={Cold()} enter_ms={clock.Elapsed.TotalMilliseconds:F1}");
                 if(Pending(1))
                 {
-                    clock.Restart();((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
-                    Bounded("cold third switch",()=>Equals(State("_visibleEstimateMode"),"materials")&&materials.IsVisible);
-                    switched=Equals(State("_visibleEstimateMode"),"materials")&&materials.IsVisible&&Pending(1);
+                    clock.Restart();((RadioButton)page.FindName(secondTab+"ModeTab")).IsChecked=true;
+                    Bounded("cold third switch",()=>Equals(State("_visibleEstimateMode"),secondTab.ToLowerInvariant())&&secondGrid.IsVisible);
+                    switched=Equals(State("_visibleEstimateMode"),secondTab.ToLowerInvariant())&&secondGrid.IsVisible&&Pending(1);
                     coldHeld &= Cold();
                     Console.WriteLine($"COLD_SUMMARY_NOTE_SWITCH held={switched} cold={Cold()} ms={clock.Elapsed.TotalMilliseconds:F1}");
                 }
@@ -701,26 +717,28 @@ internal static class RuntimeWarmPlanPairChecks
                 {
                     try
                     {
-                        clock.Restart();bEditor=FirstKey(Cell(materials,b,materials.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="qty")),materials,"3");
+                        clock.Restart();bEditor=FirstKey(Cell(secondGrid,SecondRow(),secondColumn),secondGrid,"3");
                         Console.WriteLine($"COLD_SUMMARY_NOTE_B first_key={bEditor} cold={Cold()} ready_ms={clock.Elapsed.TotalMilliseconds:F1}");
                         if(bEditor&&offer&&Pending(1)&&Cold())
                         {
-                            clock.Restart();ScopedEnterHarness.Enter(materials);Capture();
+                            clock.Restart();ScopedEnterHarness.Enter(secondGrid);Capture();
                             Bounded("cold third B accepted",()=>{Capture();return Pending(2);});
                             pairHeld=Pending(2)&&firstProof is not null&&secondProof is not null&&firstProof.CanPrecede(secondProof);
-                            Bounded("cold third material sums",()=>ExactMaterials()||!Pending(2));
-                            mathMaterials=Pending(2)&&ExactMaterials();coldHeld &= Cold();
-                            Console.WriteLine($"COLD_SUMMARY_NOTE_PAIR held={pairHeld} material_sums={mathMaterials} cold={Cold()}");
-                            if(mathMaterials)
+                            Bounded("cold third destination sums",()=>(reverse?ExactKp():ExactMaterials())||!Pending(2));
+                            if(reverse)mathKp=Pending(2)&&ExactKp();else mathMaterials=Pending(2)&&ExactMaterials();
+                            coldHeld &= Cold();
+                            Console.WriteLine($"COLD_SUMMARY_NOTE_PAIR reverse={reverse} held={pairHeld} material_sums={mathMaterials} kp_sums={mathKp} cold={Cold()} B_enter_ms={clock.Elapsed.TotalMilliseconds:F1}");
+                            if(reverse?mathKp:mathMaterials)
                             {
-                                ((RadioButton)page.FindName("EstimateModeTab")).IsChecked=true;
-                                Bounded("cold third KP return",()=>ExactKp()||!Pending(2));
-                                mathKp=Pending(2)&&ExactKp();coldHeld &= Cold();
+                                ((RadioButton)page.FindName(firstTab+"ModeTab")).IsChecked=true;
+                                Bounded("cold third original return",()=>(reverse?ExactMaterials():ExactKp())||!Pending(2));
+                                if(reverse)mathMaterials=Pending(2)&&ExactMaterials();else mathKp=Pending(2)&&ExactKp();
+                                coldHeld &= Cold();
                             }
-                            Console.WriteLine($"COLD_SUMMARY_NOTE_PENDING kp_sums={mathKp} cold={Cold()} held={Pending(2)}");
+                            Console.WriteLine($"COLD_SUMMARY_NOTE_PENDING reverse={reverse} kp_sums={mathKp} material_sums={mathMaterials} cold={Cold()} held={Pending(2)}");
                         }
                     }
-                    finally{if(GridEditInteraction.HasPendingEdit(materials)){materials.CancelEdit(DataGridEditingUnit.Cell);materials.CancelEdit(DataGridEditingUnit.Row);}}
+                    finally{if(GridEditInteraction.HasPendingEdit(secondGrid)){secondGrid.CancelEdit(DataGridEditingUnit.Cell);secondGrid.CancelEdit(DataGridEditingUnit.Row);}}
                 }
             }
             catch(Exception ex){observation=ex;Capture();}
@@ -733,8 +751,8 @@ internal static class RuntimeWarmPlanPairChecks
         Need(!Unsafe()&&history.Length is 1 or 2&&firstCommand is not null&&ReferenceEquals(history[0].Command,firstCommand)&&
             (history.Length==1?secondCommand is null:ReferenceEquals(history[1].Command,secondCommand)),"unknown or missing own receipt; no replay");
         var expected=new Dictionary<(long,string),SqlWriteValue>(before);var ops=new HashSet<Guid>();
-        Verify(history[0],aId,"note",before[(aId,"note")],SqlWriteValue.From(noteText));
-        expected[(aId,"note")]=SqlWriteValue.From(noteText);
+        Verify(history[0],aId,noteField,before[(aId,noteField)],SqlWriteValue.From(noteText));
+        expected[(aId,noteField)]=SqlWriteValue.From(noteText);
         bool aConfirmed=firstProof?.Confirmed(history[0].Result,session)==true,bConfirmed=false;
         if(history.Length==2)
         {
@@ -744,14 +762,14 @@ internal static class RuntimeWarmPlanPairChecks
         bool nativeExact=Same(expected,ReadRows());
         if(history.Length==2)
         {
-            Undo("Materials",history[1],1,bId,"qty",SqlWriteValue.From(3d),SqlWriteValue.From(2d));
+            Undo(secondTab,history[1],1,bId,"qty",SqlWriteValue.From(3d),SqlWriteValue.From(2d));
             expected[(bId,"qty")]=SqlWriteValue.From(2d);
             Need(Same(expected,ReadRows()),"quantity own inverse changed A note or native peer");
         }
-        Undo("Estimate",history[0],0,aId,"note",SqlWriteValue.From(noteText),before[(aId,"note")]);
+        Undo(firstTab,history[0],0,aId,noteField,SqlWriteValue.From(noteText),before[(aId,noteField)]);
         Need(Same(before,ReadRows())&&JournalCount()==history.Length*2&&ops.Count==history.Length*2,"exact original values not restored");
         bool pass=offer&&switched&&bEditor&&pairHeld&&mathMaterials&&mathKp&&coldHeld&&Cold()&&aConfirmed&&bConfirmed&&nativeExact&&history.Length==2;
-        Console.WriteLine($"COLD_SUMMARY_NOTE_RESULT offer={offer} switch={switched} editor={bEditor} pair_held={pairHeld} materials={mathMaterials} kp={mathKp} summary_cold={coldHeld&&Cold()} receipts={history.Length} restored=True journal_operations={ops.Count} feature_pass={pass}");
+        Console.WriteLine($"COLD_SUMMARY_NOTE_RESULT reverse={reverse} offer={offer} switch={switched} editor={bEditor} pair_held={pairHeld} materials={mathMaterials} kp={mathKp} summary_cold={coldHeld&&Cold()} receipts={history.Length} restored=True journal_operations={ops.Count} feature_pass={pass}");
         if(observation is not null)throw new InvalidOperationException("Cold third observation failed; known own writes restored",observation);
         return pass?0:1;
 
@@ -774,6 +792,7 @@ internal static class RuntimeWarmPlanPairChecks
                 receipt.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Id==id)&&
                 receipt.Changes.Count(c=>c.Target.Field==field&&c.Before.Equals(from)&&c.After.Equals(to))==1&&
                 (field=="note"?cmd.Adapter is SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true}&&receipt.Changes.Count==1:
+                 field=="cost_note"?cmd.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}&&receipt.Changes.Count==1:
                  cmd.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity}&&receipt.Changes.Count==2&&receipt.Changes.Count(c=>c.Target.Field=="formula_qty"&&c.Before.Equals(c.After))==1),"actual typed receipt mismatch");
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var sql=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);

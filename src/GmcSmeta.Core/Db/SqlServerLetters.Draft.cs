@@ -237,10 +237,13 @@ public sealed partial class SqlServerLetters
                     (field,original,changed)=(nameof(LetterDocument.Subject),old.Subject,next.Subject);
                 else if(old.Recipient!=next.Recipient && old.Subject==next.Subject)
                     (field,original,changed)=(nameof(LetterDocument.Recipient),old.Recipient,next.Recipient);
+                else if(old.Body!=next.Body)
+                    (field,original,changed)=(nameof(LetterDocument.Body),old.Body,next.Body);
             }
             // Retain a single manual date OR number literal through the same
             // exact contiguous own history. Allocated/auto, combined fields,
-            // body, storage and all other changes keep the old single slot.
+            // storage and all other changes keep the old single slot. A
+            // single Body literal uses the same bounded exact delta above.
             // The resulting inverse is still the native DraftCommand: exact
             // date/year/key admission and allocation/uniqueness locks apply.
             else if(basis.NumberingReady && !old.NumberAuto && !next.NumberAuto && !RequiresNumberAllocation)
@@ -375,16 +378,24 @@ public sealed partial class SqlServerLetters
         private SqlWriteChange PayloadChange=>Intent.Changes.Single(c=>c.Target.Field=="payload_digest");
         private static string DigestValue(SqlWriteValue value)=>(string)value.Value!;
 
-        // Only an exact replacement of one ordinary header or manual
-        // numbering string literal is eligible for retained history. Preserve all bytes outside that
-        // literal, including unknown JSON members, formatting and ordering.
+        // Only an exact replacement of one ordinary header, manual
+        // numbering, or bounded Body string literal is eligible for retained
+        // history. Preserve all bytes outside that literal, including unknown
+        // JSON members, formatting and ordering.
         // Noncanonical/ambiguous payloads keep the original single-step route.
         private sealed record TextDelta(int Offset,string Before,string After,string BeforeDigest,string AfterDigest)
         {
+            // Body can hold a large owned rich document. Do not retain two
+            // megabyte-scale literal copies per old history entry. Large or
+            // escape-expanded literals retain the existing exact one-slot Undo.
+            private const int MaxRetainedBodyLiteralChars=16*1024;
             internal static TextDelta? Capture(string beforeRaw,string afterRaw,string field,string beforeText,string afterText,SqlWriteChange proof)
             {
+                bool body=field==nameof(LetterDocument.Body);
+                if(body && beforeText.Length+afterText.Length>MaxRetainedBodyLiteralChars)return null;
                 var original=JsonSerializer.Serialize(beforeText,LettersRules.Json);
                 var changed=JsonSerializer.Serialize(afterText,LettersRules.Json);
+                if(body && original.Length+changed.Length>MaxRetainedBodyLiteralChars)return null;
                 var anchor=JsonSerializer.Serialize(field,LettersRules.Json)+":";
                 int start=beforeRaw.IndexOf(anchor,StringComparison.Ordinal);
                 if(start<0 || beforeRaw.IndexOf(anchor,start+anchor.Length,StringComparison.Ordinal)>=0)return null;

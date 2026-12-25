@@ -15,10 +15,10 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimePhysicalInputChecks
 {
-    private const string LargeOrdinaryDatabase="GmcSmetaPilot_Test_Dot_LargeInput_20261226";
-    private static readonly Guid LargeOrdinaryGuid=Guid.Parse("7e24abac-4028-4cc6-b76a-69e9346ef39a"),
-        LargeOrdinaryEpoch=Guid.Parse("13816457-0a49-4c6e-90f3-427d6d39f736");
-    private const string LargeOrdinaryDeployment="65954fc085944d0b9560438d356a899b";
+    private const string LargeOrdinaryDatabase="GmcSmetaPilot_Test_Dot_LargeInput2_20261226";
+    private static readonly Guid LargeOrdinaryGuid=Guid.Parse("e4a0fe8f-bb95-4c77-bdae-193b31e5ae9e"),
+        LargeOrdinaryEpoch=Guid.Parse("60b330ab-e462-489b-b2ed-5fb81f11ebbb");
+    private const string LargeOrdinaryDeployment="7f7bdc58d1494890a9b39b648e928544";
     private const int LargeOrdinaryDocument=30072,LargeOrdinaryRoots=2547;
 
     internal static void RequireLargeOrdinaryFixture(string cs,int document,string deployment,Guid epoch)=>

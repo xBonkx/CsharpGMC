@@ -477,13 +477,16 @@ public partial class EstimateView : UserControl
     }
 
 
-    private void PublishEstimateMoney(EstimateDocument est, bool preserveEditor = false)
+    private void PublishEstimateMoney(EstimateDocument est, bool preserveEditor = false,bool preserveLayout=false)
     {
         using var totalsTiming = StartupTrace.Measure("estimate_ui_header_totals");
+        bool keepLayout=preserveLayout && SmrCard.Visibility==(est.VatTop?Visibility.Collapsed:Visibility.Visible) &&
+            TransportCard.Visibility==Visibility.Visible &&
+            PnrCard.Visibility==(est.SmrMode=="pos"||est.Totals.Pnr!=0m?Visibility.Visible:Visibility.Collapsed);
         MaterialsText.Text = N2(est.VatTop ? est.Totals.Materials : est.Statistics.Materials);
         MaterialsCaption.Text = est.VatTop ? "Строки сметы (без НДС)" : "Материалы";
         SmrCard.Visibility = est.VatTop ? Visibility.Collapsed : Visibility.Visible;
-        LayoutTotalsCards();
+        if(!keepLayout)LayoutTotalsCards();
         if (est.VatTop)
             MaterialsText.ToolTip = "Работы и материалы — строками одной сметы, как у заказчика";
         else if (est.Statistics.WorkRows != 0)

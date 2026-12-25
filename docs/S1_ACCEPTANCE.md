@@ -1387,3 +1387,9 @@
 - 09.7.4 ordinary note→Materials qty, cold Summary not mounted, actual two receipts and own restore. - [A1686](S1_ACCEPT_A1000.md#s01-accept-a1686)
 - 07.3 exact mixed own manual numbering histories16. - [A1687](S1_ACCEPT_A1000.md#s01-accept-a1687)
 - 04.5.2 exact physical address review labels, no mutation. - [A1688](S1_ACCEPT_A1000.md#s01-accept-a1688)
+
+- 01.3/01.4 common exact prepared ordinary sparse visible groups30/30 (strict50 remains). - [A1691](S1_ACCEPT_A1000.md#s01-accept-a1691)
+- 01.7/11.4.3 actual large clean Summary30/120 and strict timing. - [A1692](S1_ACCEPT_A1000.md#s01-accept-a1692)
+- 11.4.3 exact ordinary sum-mode work6/24. - [A1693](S1_ACCEPT_A1000.md#s01-accept-a1693)
+- 07.3 exact bounded Body+Subject own8/history9. - [A1695](S1_ACCEPT_A1000.md#s01-accept-a1695)
+- 04.5.2 actual root/nested explicit review confirmation and no-write. - [A1696](S1_ACCEPT_A1000.md#s01-accept-a1696)
