@@ -234,3 +234,7 @@ Actual clean no-trace held Summary work_cost/work_sell 30/30 company616 and ordi
 ### 25.12.2026 23:52 - A1643
 
 Actual truly cold no producer oracle before first gesture, 30/30 company and ordinary held all sums. Company Enter p95/max53.9/63.3, next p95/max9.7/26.5, first63.3; ordinary Enter p95/max38.7/122.9, next p95/max32.4/35.3, first122.9. Strict50 FAIL; no seconds stalls. Each120 native receipts and exact restore. Separate diagnostic company actual header prepared bind1/fallback0; immediate30; forward exact sparse estimate1/Summary1, full fallback0/refusals0; history full90, not eliminated. Zero lost XE. Raw exact normal all3 and separate reverse refused as A1644/A1646.
+
+### 26.12.2026 00:09 - A1648/A1649/A1650
+
+Actual PosPairF trace both held ordinary work/plan directions8/8 each, reverse A Enter14.0ms switch6.1; B editor17.0/Enter28.3 and combined return4.7; B editor trace5970.114 before canonical A5985.073 (14.96ms), both warm exact preACK. No SQL wait. Actual company work history30+30+30 selected, full90->0, same 120 native receipts/restore; total diagnostic XE RPC3956->2291, batches493->403, transaction events798->618 incl harness, no latency comparison. Shared labels actual30 edits60 WPF PropertyChanged vs118 prior. Strict clean cold first still open.

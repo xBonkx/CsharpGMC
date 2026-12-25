@@ -537,6 +537,11 @@ public partial class EstimateView
         TotalCaption.Text += " (предварительно)";
         TotalsSummary.Text += " · Сверка с SQL Server…";
         _cellMoneyWaiting = false;
+        if(!preserveEditor)
+        {
+            var generation=_cellMoneyGeneration;
+            CompleteNativeWarmWorkPlan(result,()=>generation==_cellMoneyGeneration && !_cellMoneyUnknown);
+        }
         if (!preserveEditor && _acceptedCellTab is {} accepted) _=OfferRetainedMixedRootAsync(accepted);
     }
 

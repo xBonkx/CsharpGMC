@@ -108,6 +108,37 @@ public partial class EstimateView
             CaptureAddressedSummaryRead(parent,read,floor,session,Owner,cross:cross is not null,financialWork:financialWork);
     }
 
+    // Only the mounted company Summary's exact confirmed work inverse can
+    // reuse the current parent/tab publication. No forward reservation or
+    // historical graph is borrowed, and other history keeps the full reader.
+    private AddressedCostRead? CaptureConfirmedSummaryWorkHistoryRead(ScopedFinancialBasis? parent,SqlWriteFeedCursor? floor,
+        (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? pending)
+    {
+        if(pending is not {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand writer} own ||
+            !ReferenceEquals(own.Command.Intent,writer.Intent) || writer.OwnFinancialWorkHistoryValue(own.Receipt,_scopedSession) is not {} change ||
+            _scopedCellBurst is not null || _scopedCellReadbacks.Count!=0 || _scopedStageReadbacks.Count!=0 ||
+            !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not >0 || _summaryMode!="kp" || _summarySort!="kp" ||
+            !ScopedSummaryUnfiltered || !SummaryDisplayOwnerCurrent || _visibleEstimateMode!="summary" ||
+            floor is not {IsPartial:false} || !ReferenceEquals(floor,_scopedCursor) ||
+            parent is not {FinancialRoots:not null} || !ReferenceEquals(parent.Cursor,floor) ||
+            _scopedEstimateIdentity?.Owner!=parent.Original.Identity || _scopedCells is not {} cells ||
+            _estimate is not {Locked:false} document || document.MoneyFromStages ||
+            _scopedSummaryFinancial is not {FinancialRoots:not null} tab ||
+            _scopedSummaryCursor is not {} cursor || !ReferenceEquals(cursor,tab.Cursor) ||
+            !ReferenceEquals(cursor,_summaryFeedBasis) || !cursor.IsSameCompletedCheckpoint(floor) ||
+            _summaryFeedObserved?.IsSameCompletedCheckpoint(floor)!=true || !ReferenceEquals(_scopedSummaryOwner,floor) ||
+            _scopedFeedKinds is not {} kinds || _summaryFeedKinds?.SetEquals(kinds)!=true || !kinds.Contains(writer.Kind) ||
+            parent.Original.Identity!=tab.Original.Identity || writer.Original.Identity!=parent.Original.Identity ||
+            writer.FixtureNonce!=parent.Original.FixtureNonce || writer.FixtureNonce!=tab.Original.FixtureNonce ||
+            !parent.FinancialRoots.Operands.ContainsKey(change.Target.Id) || !tab.FinancialRoots.Operands.ContainsKey(change.Target.Id))
+            return null;
+        var nonce=_scopedReadNonce;var contract=_contractId;var connection=_sqlConnectionString;var session=_scopedSession;
+        bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
+            session==_scopedSession && !_serverConflict && _scopedUnresolved is null;
+        var read=new CellReadback(document,cells,[(writer,own.Receipt)],FinancialRootOriginal:tab.Original);
+        return CaptureAddressedSummaryRead(parent,read,floor,session,Owner,financialWork:true);
+    }
+
     private AddressedCostRead? CaptureAddressedMaterialsRead(ScopedFinancialBasis parent,CellReadback read,
         Guid session,Func<bool> Owner,bool cross=false,bool procurement=false,MaterialsSupplierPublication? supplierPublication=null)
     {
@@ -374,8 +405,12 @@ public partial class EstimateView
                 // the warm target was captured separately, and checks its
                 // own exact native operands against every receipt. Retain the
                 // typed candidate map, replacing only affected native roots.
-                var next=financialRead!.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?
-                    oldSeries!.RetainAfterOwnNotes(advanced.Original,noteOnly):oldSeries!.AdvanceOwn(advanced.Original,financialRead.Writes,financialRead.Operands,source.Session);
+                var next=financialRead!.WorkHistoryPage is {} history && financialRead.Writes is [var inverse] &&
+                    financialRead.Operands.Values.SingleOrDefault() is {} nativeHistory
+                    ? oldSeries!.AdvanceOwnWorkHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,
+                        nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor)
+                    : financialRead.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?
+                        oldSeries!.RetainAfterOwnNotes(advanced.Original,noteOnly):oldSeries!.AdvanceOwn(advanced.Original,financialRead.Writes,financialRead.Operands,source.Session);
                 return next is not null?advanced with {FinancialRoots=next}:
                     throw new InvalidDataException("Unproved cost financial root continuation");
             }

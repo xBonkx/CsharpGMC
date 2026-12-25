@@ -25,17 +25,20 @@ internal static class RuntimeGuidLetterMetadataChecks
     }
     private static string Env(string name)=>Environment.GetEnvironmentVariable(name)
         ??throw new InvalidOperationException("Missing "+name);
-    private static string ExactConnection()
+    private static string ExactConnection()=>ExactConnection(Database,DatabaseId);
+    private static string ExactConnection(string database,Guid databaseId)
     {
-        Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId,
+        Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==databaseId,
             "exact disposable copy approval and GUID required");
         string cs=Env("GMC_SMETA_SQL_CONNECTION");
-        var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+        var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
         using var conn=new SqlConnection(target.ConnectionString);conn.Open();target.RequireIdentity(conn);
         return cs;
     }
     private static string Json(LetterDocument document)=>JsonSerializer.Serialize(document,LettersRules.Json);
-    internal static int Seed()
+    internal static int Seed()=>SeedCore(open:false);
+    internal static int SeedOpen()=>SeedCore(open:true);
+    private static int SeedCore(bool open)
     {
         try
         {
@@ -43,13 +46,16 @@ internal static class RuntimeGuidLetterMetadataChecks
             // legacy SqlServerDatabase.Open. Seed only these known synthetic
             // IDs as an installer prerequisite; never change its schema or
             // bypass an installed runtime guard. Verify in the SAME tx.
-            string cs=ExactConnection();
-            var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+            string database=open?RuntimeGuidLetterOpenReadOnlyChecks.Database:Database;
+            Guid databaseId=open?RuntimeGuidLetterOpenReadOnlyChecks.DatabaseId:DatabaseId;
+            string cs=ExactConnection(database,databaseId);
+            var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
             using var conn=new SqlConnection(target.ConnectionString);conn.Open();
             using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
             target.RequireIdentity(conn,tx);
             var letter=new LetterDocument{Id=LetterId,ObjectId=Owner,ContractId=Document,Date="25.12.2026",
-                NumberAuto=false,Number="S01-GUID-METADATA-25122026",Subject="S01 synthetic metadata only",
+                NumberAuto=false,Number=open?"S01-GUID-OPEN-25122026":"S01-GUID-METADATA-25122026",
+                Subject=open?"S01 synthetic open only":"S01 synthetic metadata only",
                 Recipient="S01 QA recipient",Sender="S01 QA sender",Body="S01 QA body",Signer="S01 QA signer"};
             using(var cmd=new SqlCommand("""
                 SELECT CASE WHEN OBJECT_ID(N'dbo.gmc_write_adapters',N'U') IS NULL
@@ -82,7 +88,7 @@ internal static class RuntimeGuidLetterMetadataChecks
             for(int i=0;i<Files.Length;i++)
                 letter.Files.Add(new LetterAttachment{Id=Files[i],Title=i==0?"  A  ":i==1?"B":"C",
                     Path="files/"+Files[i].ToString("N")+".pdf",Pages=i+1,
-                    Sha256=new string("ABC"[i],64),Included=i!=1});
+                    Sha256=open?RuntimeGuidLetterOpenReadOnlyChecks.ExpectedHashes[i]:new string("ABC"[i],64),Included=i!=1});
             LettersRules.Validate(letter);
             string raw=Json(letter);DateTime day=LettersRules.ParseDate(letter.Date);
             using(var root=new SqlCommand("""

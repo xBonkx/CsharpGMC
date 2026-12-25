@@ -283,6 +283,11 @@ public partial class EstimateView
     private async void RefreshMaterialsAggregate()
     {
         _materialsAggregateQueued = false;
+        // The native plan has already been accepted independently. Do not
+        // calculate (or borrow a previous contract sum) until the sole KP
+        // worker lends A's canonical image; it will queue this same aggregate.
+        if(_acceptedCellTab is {Mode:"materials",Burst.AdoptedPrefix:{WorkPlan:{Image:null}}} deferred &&
+            ExactWarmPlanTail(deferred.Burst))return;
         using var request = _materialsAggregateWork.Begin();
         var data = _materialsData; var built = _materialsBuilt; var visit = _materialsFeedVisit; var mode = _materialsMode;
         var order = _materialsOrderVersion; var sort = _materialsSort;
@@ -370,7 +375,7 @@ public partial class EstimateView
             // The first native image/suffix was frozen while the source was
             // visible. A verified return lease may publish the completed image
             // to КП, never start a new source edit or paint a hidden grid.
-            bool Carried() => prepared is {} && ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.InitialImage) &&
+            bool Carried() => prepared is {} && ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.CanonicalInitialImage) &&
                 CarriedWarmPair(tab,tab?.Burst.AdoptedPrefix);
             var series = PendingRootMoneySeries("materials",batches.Select(b=>b.Inputs!).ToArray(),out var seriesCurrent,out var exactMixedMoney);
             var mixedRoot=_scopedCellBurst;

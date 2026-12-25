@@ -7,7 +7,33 @@ namespace GmcSmeta.Core.Db;
 
 public sealed partial class SqlServerLetters
 {
-    internal static Task<(LetterDocument Letter, SqlWriteFeedCursor Cursor,DraftBasis? Draft)> ObjectLetterCardAsync(
+    // An opaque reader-only view of the exact native draft history. A
+    // disabled writer must not leak its DraftBasis as edit admission.
+    internal sealed class ReadOnlyDraftHistory
+    {
+        private readonly DraftBasis basis;
+        private ReadOnlyDraftHistory(DraftBasis basis)=>this.basis=basis;
+        internal IReadOnlyList<DraftHistory> History=>basis.History;
+        internal bool Owns(LetterDocument snapshot)=>!basis.Cursor.IsPartial &&
+            basis.Key is {Revision:>0,BoundContract:>0} key && key.LetterId!=Guid.Empty &&
+            key.BoundObject==key.ObjectId && basis.Header.Status=="Черновик" &&
+            snapshot.Id==key.LetterId && snapshot.Revision==key.Revision &&
+            snapshot.ObjectId==key.BoundObject && snapshot.ContractId==key.BoundContract &&
+            snapshot.Status=="Черновик" && snapshot.Sent is null && snapshot.Releases.Count==0;
+
+        internal static ReadOnlyDraftHistory Create(DraftBasis exact,LetterDocument snapshot)
+        {
+            var result=new ReadOnlyDraftHistory(exact);
+            if(!result.Owns(snapshot) || exact.History.SingleOrDefault(h=>h.Revision==exact.Key.Revision) is not {} latest ||
+                latest.Bytes!=exact.Raw.Length*2L || latest.Digest!=exact.Digest)throw Changed();
+            return result;
+        }
+
+        internal Task<HistoricalVersion> ReadVersionAsync(string connection,DraftHistory witness,CancellationToken token)
+            =>ReadScopedDraftHistoryVersionAsync(connection,basis,witness,token);
+    }
+
+    internal static Task<(LetterDocument Letter, SqlWriteFeedCursor Cursor,DraftBasis? Draft,ReadOnlyDraftHistory? History)> ObjectLetterCardAsync(
         string connection, string nonce, SqlWriteFeedCursor floor, ObjectLetterHeader header, CancellationToken token)
     {
         if (header.Key is not { Revision: > 0, ObjectId: > 0 } key || key.LetterId == Guid.Empty ||
@@ -16,15 +42,24 @@ public sealed partial class SqlServerLetters
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
-            if(SqlRuntimeAdmission.GuidReaderReady && header.Status=="Черновик" &&
-                SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(DraftCommand.FixtureKind))
+            if(SqlRuntimeAdmission.GuidReaderReady && header.Status=="Черновик")
+            {
+                var writable=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(DraftCommand.FixtureKind);
                 try
                 {
-                    var editable=ReadDraftImage(conn,tx,nonce,cursor,key,ct);
-                    if(editable.Key==key && editable.Header==(header with {ObjectName="",Key=null}))
-                        return (editable.Document(),cursor,editable);
+                    // Same native owner/range/children/history proof even when
+                    // the writer kind is disabled. ReadDraftImage uses this
+                    // Snapshot only, not the writer's locked transaction.
+                    var exact=ReadDraftImage(conn,tx,nonce,cursor,key,ct);
+                    if(exact.Key==key && exact.Header==(header with {ObjectName="",Key=null}))
+                    {
+                        var document=exact.Document();
+                        if(writable)return (document,cursor,(DraftBasis?)exact,(ReadOnlyDraftHistory?)null);
+                        return (document,cursor,(DraftBasis?)null,(ReadOnlyDraftHistory?)ReadOnlyDraftHistory.Create(exact,document));
+                    }
                 }
                 catch(SqlWriteDependencyException) { /* preserve actual read-only card fallback */ }
+            }
             using var cmd = new SqlCommand("""
                 SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,l.object_name,
                        CASE WHEN DATALENGTH(l.payload_json)<=8388608 THEN l.payload_json END
@@ -50,7 +85,7 @@ public sealed partial class SqlServerLetters
                 """ + "\n" + ReadNativeSending;
             using var rows = SqlReadCancellation.ExecuteReader(cmd, ct);
             if (!CardChildrenMatch(rows, letter, ct)) throw Changed();
-            return (letter, cursor,(DraftBasis?)null);
+            return (letter, cursor,(DraftBasis?)null,(ReadOnlyDraftHistory?)null);
         }, token);
     }
 

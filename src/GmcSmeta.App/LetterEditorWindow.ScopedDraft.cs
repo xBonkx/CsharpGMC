@@ -41,6 +41,11 @@ public partial class LetterEditorWindow
     private DraftHeaders CurrentDraftHeaders()=>new(ObjectBox.Text,SubjectBox.Text,SenderBox.Text,
         RecipientBox.Text,GreetingBox.Text,SignerBox.Text,DateBox.Text,NumberBox.Text);
     private readonly ScopedDraftEditor? _scopedDraft;
+    private sealed record ScopedHistoryViewer(SqlServerLetters.ReadOnlyDraftHistory View,Func<bool> Owner);
+    private readonly ScopedHistoryViewer? _scopedHistoryOnly;
+    private bool ScopedHistoryCurrent=>SnapshotOnly && !_closed &&
+        _scopedHistoryOnly is {} history && SqlRuntimeAdmission.GuidReaderReady &&
+        history.Owner() && history.View.Owns(_letter);
     private Button? _draftUndo,_draftRedo;
     private string? _scopedOpenRoot;
     private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?
@@ -52,6 +57,10 @@ public partial class LetterEditorWindow
 
     internal static LetterEditorWindow EditScopedDraft(SqlServerLetters.DraftBasis basis,string plain,string connection,
         OrderedWriteGate order,Func<bool> owner)=>new(null,basis.Document(),connection,plain,new(basis,order,owner));
+
+    internal static LetterEditorWindow ViewHistorySnapshot(LetterDocument snapshot,string plain,string connection,
+        SqlServerLetters.ReadOnlyDraftHistory history,Func<bool> owner)
+        =>new(null,snapshot,connection,plain,scopedHistory:new(history,owner));
 
     private void ConfigureScopedDraftEditor()
     {

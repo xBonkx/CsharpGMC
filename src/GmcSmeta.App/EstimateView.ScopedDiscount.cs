@@ -141,6 +141,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
             confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
+        var capturedWorkHistory=CaptureConfirmedSummaryWorkHistoryRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var mixedSupplierKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlMaterialSupplierCreateCommand {IsSummaryMixed:true}} &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
         var mixedSupplierDocument=mixedSupplierKinds is null?null:_estimate;
@@ -218,10 +219,12 @@ public partial class EstimateView
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkMarkup = markupReadbackKinds is not null && requiredDisplayed is not null &&
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
+            var checkWorkHistory=capturedWorkHistory is not null && requiredDisplayed is not null &&
+                requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                displayed: mayReuse || checkCells || checkMarkup ? null : recoveryBasis,
-                probeCursor: checkCells || checkMarkup ? requiredDisplayed : mayReuse ? probeCursor : null,
-                probeKinds: checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
+                displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory ? null : recoveryBasis,
+                probeCursor: checkCells || checkMarkup || checkWorkHistory ? requiredDisplayed : mayReuse ? probeCursor : null,
+                probeKinds: checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
                 retainedDisplayed: requiredDisplayed);
             var cursor = checkpoint.Cursor;
             // A full read (including a fallback after lost feed history) must
@@ -233,9 +236,9 @@ public partial class EstimateView
                 (requiredObserved is not null && !cursor.IsCompletedContinuationOf(requiredObserved)))
                 throw new SqlWriteDependencyException("Изменилось поколение истории S-01. Повторно откройте документ.");
             var enabled = checkpoint.EnabledKinds;
-            // Keep addressed financial-root history on the authoritative
-            // complete reader. Its exact old scalar mask is not the
-            // procurement-bearing current native proof.
+            // History may not fall through to the older scalar reader. Its
+            // work-only selected branch below proves the current native range;
+            // other history and every failed proof use the complete reader.
             bool financialRootHistoryRead=pending?.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true};
             if(financialRootHistoryRead)checkCells=false;
             if (mayReuse && checkpoint.Unchanged)
@@ -349,6 +352,23 @@ public partial class EstimateView
             AddressedCostReadback? addressedCost=null;
             OwnFinancialRootRead? financialRootRead=null;
             OwnLinkedSaleRead? linkedSaleRead=null;
+            if(document is null && checkWorkHistory && capturedWorkHistory is {} history &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=history.Parent.Cursor.Version &&
+                enabled.SetEquals(history.Kinds) && checkpoint.Window is {} historyPage)
+            {
+                var nativeHistory=ReadOwnSummaryWorkHistory(conn,tx,nonce,history,historyPage,cursor,ct);
+                if(nativeHistory is {} exact && TryProjectOwnFinancialRootRead(conn,tx,nonce,_contractId,history.Parent.Cursor,cursor,
+                    history.Readback,displayedIdentity,history.Parent,exact,ct) is {} projected &&
+                    PrepareAddressedCostRead(history,projected.Sparse,enabled,ct,financialRead:exact,conn:conn,tx:tx) is {} selected)
+                {
+                    // Both parent and mounted Summary must own this exact cut.
+                    // Only then retire the full history reader and carry its ACK.
+                    financialRootRead=exact;companySparse=projected.Sparse;document=companySparse.Document;
+                    metadata=companySparse.Metadata;sparseCells=projected.Cells;addressedCost=selected;
+                    StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_exact");
+                }
+                else StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_refused");
+            }
             bool linkedSaleHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand ownSale} confirmedSale &&
                 (ownSale.IsAddressedLinkedSale || ownSale.IsHistoricalSale) &&
                 sparse?.Writes is [(var saleAdapter,var saleReceipt)] && ReferenceEquals(saleAdapter,ownSale) && ReferenceEquals(saleReceipt,confirmedSale.Receipt);
@@ -1095,13 +1115,15 @@ public partial class EstimateView
                 {
                     if(financialRootRead is {} exact && identityBurstProof?.SetEquals(exact.Operations)==true &&
                         displayedFinancial?.FinancialRoots is {} retained)
-                        financialBasis=financialBasis with {FinancialRoots=exact.Writes.Length==0 && exact.MixedNotes is {} noteOnly?retained.RetainAfterOwnNotes(financialBasis.Original,noteOnly):
+                        financialBasis=financialBasis with {FinancialRoots=exact.WorkHistoryPage is not null?exact.Financial.FinancialRoots:
+                            exact.Writes.Length==0 && exact.MixedNotes is {} noteOnly?retained.RetainAfterOwnNotes(financialBasis.Original,noteOnly):
                             retained.AdvanceOwn(financialBasis.Original,exact.Writes,exact.Operands,literalSession)};
                 }
                 else
                     financialBasis=financialBasis with {FinancialRoots=SqlFinancialGraphCommand.FinancialRootSeries.CaptureNative(conn,tx,financialBasis.Original,ct)};
             }
-            Guid? financialRootHistoryOperation=null;
+            Guid? financialRootHistoryOperation=financialRootRead is {WorkHistoryPage:not null,Writes:[var selectedHistory]} &&
+                addressedCost is not null && companySparse is not null?selectedHistory.Receipt.OperationId:null;
             // Do not preserve an own history suffix merely because the full
             // graph happens to compare equal. The existing procurement row,
             // NULL fact and each root's full native operands are also mandatory.

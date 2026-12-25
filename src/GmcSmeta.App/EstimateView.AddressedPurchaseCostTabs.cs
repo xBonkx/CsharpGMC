@@ -416,24 +416,7 @@ public partial class EstimateView
         }
         // Invalidate prior idle-frame publication, not SQL or the accepted FIFO.
         version=++_summaryDraftGeneration;
-        foreach(var old in _summaryPaintedGroups.ToArray())
-        {
-            if(!Current())return false;
-            if(labels.ContainsKey(old))continue;
-            _summaryPaintedGroups.RemoveAll(p=>ReferenceEquals(p,old));
-            SummaryAggregateLabels.Remove(old);
-            old.NotifyAggregateMoney();
-        }
-        foreach(var (r,label) in labels)
-        {
-            if(!Current())return false;
-            if(SummaryAggregateLabels.TryGetValue(r,out var previous) && previous==label)continue;
-            if(!_summaryPaintedGroups.Any(p=>ReferenceEquals(p,r)))_summaryPaintedGroups.Add(r);
-            SummaryAggregateLabels.Remove(r);
-            SummaryAggregateLabels.Add(r,label);
-            r.NotifyAggregateMoney();
-        }
-        if(!Current())return false;
+        if(!PublishSummaryAggregateLabels(SummaryAggregateLabels,_summaryPaintedGroups,labels,Current))return false;
         _summaryDisplayMissing=_summaryMissingIndex; // flags are proven unchanged
         var painted=SummaryFillTiles(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,
             data,amounts,false,_summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),

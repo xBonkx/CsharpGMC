@@ -26,6 +26,13 @@ internal static class Program
         }
 #endif
         if (args is ["--seed-guid-letter-metadata-fixture"]) return RuntimeGuidLetterMetadataChecks.Seed();
+        if (args is ["--seed-guid-letter-open-fixture"]) return RuntimeGuidLetterMetadataChecks.SeedOpen();
+        if (args is ["--runtime-guid-letter-open-readonly-check"])
+        {
+            var app=CreateApplication();
+            try{return RuntimeGuidLetterOpenReadOnlyChecks.Run();}
+            finally{app.Shutdown();}
+        }
         if (args is ["--runtime-guid-letter-metadata-check"]) return RuntimeGuidLetterMetadataChecks.Run();
         if (args is ["--runtime-guid-letter-metadata-ui-check"])
         {
@@ -43,6 +50,13 @@ internal static class Program
         {
             var app = CreateApplication();
             try { ScopedLetterEditorChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
+        if (args is ["--summary-row-sequence-check"])
+        {
+            var app=CreateApplication();
+            try { SummaryRowSequenceChecks.Run(); return 0; }
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }

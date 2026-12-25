@@ -45,6 +45,20 @@ public sealed class SqlLiteralFinancialReadbackTests
     [InlineData(true,"structural",true)]
     [InlineData(true,"foreign",true)]
     [InlineData(true,"silent",true)]
+    [InlineData(true,"peer-null",false)]
+    [InlineData(true,"peer-null",true)]
+    [InlineData(true,"peer-null-zero",false)]
+    [InlineData(true,"peer-null-zero",true)]
+    [InlineData(true,"position-source",false)]
+    [InlineData(true,"position-source",true)]
+    [InlineData(true,"other-owner",false)]
+    [InlineData(true,"other-owner",true)]
+    [InlineData(true,"archived",false)]
+    [InlineData(true,"archived",true)]
+    [InlineData(true,"missing-amount-key",false)]
+    [InlineData(true,"missing-amount-key",true)]
+    [InlineData(false,"peer-null",true)]
+    [InlineData(false,"position-source",true)]
     public void OwnSystemAmountOrTransferUsesExactWholeSystemPacketWithoutASecondGraph(bool direct,string drift,bool company)
     {
         const long id=1,objectId=2,section=3,other=7;
@@ -67,7 +81,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         var write=direct ? SqlSystemSmrTransferCommand.CreateOwnedDirect(nonce,original,Guid.NewGuid(),session,12m) :
             SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid());
         var target=new SqlWriteTarget(SqlWriteEntity.System,section,"smr_amount");
-        var rawPeer=Math.BitIncrement(100d);
+        double? rawPeer=drift is ("peer-null" or "peer-null-zero")?null:Math.BitIncrement(100d);
         var basis=new Dictionary<SqlWriteTarget,SqlWriteValue>
         {
             [new(SqlWriteEntity.Contract,id,"object_id")]=V(objectId),
@@ -97,6 +111,10 @@ public sealed class SqlLiteralFinancialReadbackTests
             [new(SqlWriteEntity.Position,4,"stage_src")]=V(null)
         };
         if(drift=="signed")basis[new(SqlWriteEntity.Act,8,"signed")]=V(true);
+        if(drift=="position-source")basis[new(SqlWriteEntity.Position,4,"stage_src")]=V(999L);
+        if(drift=="other-owner")basis[new(SqlWriteEntity.Contract,55,"stage_of")]=V(id);
+        if(drift=="archived")basis[new(SqlWriteEntity.Object,objectId,"archived")]=V(true);
+        if(drift=="missing-amount-key")basis.Remove(new(SqlWriteEntity.System,other,"smr_amount"));
         var retained=new SqlFinancialGraphOriginal(nonce,owner,new(id,basis)){EstimateCells=true,IndependentCompanyQuantities=company?new HashSet<long>{4L}:null};
         SqlWriteReceipt Receipt(SqlSystemSmrTransferCommand command)=>new(command.Intent,
             command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
@@ -112,7 +130,7 @@ public sealed class SqlLiteralFinancialReadbackTests
             if(mismatch=="structural")terminal[target]=V(Math.BitIncrement(expected));
             var terminalMode=command.Intent.Changes.SingleOrDefault(c=>c.Target.Entity==SqlWriteEntity.Contract)?.Desired.Value as string??"systems";
             var totals=Totals.CalculateOne(new TagRules(),new((int)id,"kp",form,0m,terminalMode,20m,10m,0m,0m),
-                [new((int)section,(decimal)expected),new((int)other,100m)],[new((int)section,1m,10m,3m,false,false)],1);
+                [new((int)section,(decimal)expected),new((int)other,rawPeer is null?0m:100m)],[new((int)section,1m,10m,3m,false,false)],1);
             var row=new EstimateRow(RowKind.Position,1,1,4,false,"1","Позиция","шт",1m,10m,10m,null,false,"")
                 {SystemId=(int)section,WorkPrice=3m};
             row.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(1d,10d,null));
@@ -123,7 +141,7 @@ public sealed class SqlLiteralFinancialReadbackTests
                 {SmrMode=terminalMode,RoundRows=false,RowRounding=TagRules.ParseRoundRows("{}"),FormRuleEvidence=new(true,"{}"),
                     NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[4]=((int)section,null,null,null,false)}};
             object?[][] rows=mismatch=="missing" ? [[section,"Раздел",id,null,expected]] :
-                [[section,"Раздел",id,null,expected],[other,"Другой",id,null,mismatch=="peer"?100d:rawPeer]];
+                [[section,"Раздел",id,null,expected],[other,"Другой",id,null,mismatch=="peer"?100d:mismatch=="peer-null-zero"?0d:rawPeer]];
             if(mismatch=="extra")rows=[..rows,[9L,"Новый",id,null,0d]];
             var current=Native(Article(mismatch=="company-owner"?owner with {CompanyId=9L}:owner,
                 mismatch=="company-act",stageGroup:!company || mismatch=="company-stage",mode:terminalMode),
@@ -139,7 +157,7 @@ public sealed class SqlLiteralFinancialReadbackTests
                 new HashSet<long>{mismatch=="company-membership"?9L:4L});
         }
         var result=Advance(write,retained,10,12d,drift);
-        if(drift!="ok" && originalMode=="systems"){Assert.Null(result);return;}
+        if(drift is not ("ok" or "peer-null") && originalMode=="systems"){Assert.Null(result);return;}
         var after=Assert.IsType<SqlFinancialGraphOriginal>(result);
         Assert.Equal(V(12d),after.Graph.Cells[target]);
         Assert.Equal(V(10d),retained.Graph.Cells[target]);

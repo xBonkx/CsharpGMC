@@ -290,7 +290,60 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("nativeImage=updated",warm);
         Assert.Contains("batch,firstImage,image,Basis",warm);
         Assert.Contains("{Prepared=(1,image,Basis)}",warm);
-        Assert.Contains("WarmInputPrefix material=>material.InitialImage",warm);
+        Assert.Contains("WarmInputPrefix material=>material.CanonicalInitialImage",warm);
+    }
+
+    [Fact]
+    public void WarmOrdinaryWorkPlanAdmitsNativeInputBeforeCanonicalWorkerButNeverBorrowsAnOldImage()
+    {
+        var money=Read("EstimateView.AcceptedMoney.cs");
+        var capture=money.Split("private WarmInputPrefix? CaptureNativeWarmWorkPlanPrefix(")[1]
+            .Split("private bool BindNativeWarmWorkPlanImage(")[0];
+        foreach(var guard in new[]{"Accepted:[var first]","first.Field!=\"work_price\"","first.Completion.IsCompleted",
+            "HasMixedRootDraft(first,allowWaiting:true)","UnsignedMaterialOwner(first.Command,_contractId)",
+            "burst.Document.SmrMode!=\"pos\"","SameFinancialReuseTerms(burst.Document,burst.Document)",
+            "AgreementId:null,BaseContractId:null,StageOf:null","Parent:null,StageSource:null,SourceOwner:null",
+            "HasPublishedIndependentLeaf(first.Id,floor,burst.Nonce)","ExactKpWorkValue(burst,first,source.Source,kp,out var desired)",
+            "source.OwnsRootNumberPreview(\"work_price\",desired)","NativeProcurementId:null,Fact:null",
+            "SameWarmMaterialPlanNative(burst,source.Source,cost)","matFloor.IsSameCompletedCheckpoint(floor)",
+            "CaptureWarmThirdMaterials(burst,source.Source","generation==_cellMoneyGeneration",
+            "ReferenceEquals(source.Source,original)","ReferenceEquals(row.Source,cost)",
+            "MaterialMoneyBatch(unchanged,unchanged)","batch,data,null,Basis,Owns","WorkPlan=new(MatchesCanonical)"})
+            Assert.Contains(guard,capture);
+        Assert.DoesNotContain("Task.Run",capture);
+        Assert.DoesNotContain("EstimateEditPreview.TryCreate",capture);
+        var show=money.Split("private async Task ShowAcceptedMoneyAsync(")[1];
+        var native=show.IndexOf("ShowNativeWarmWorkPlan(tab)",StringComparison.Ordinal);
+        var image=show.IndexOf("if (tab.Image is not { } image",StringComparison.Ordinal);
+        Assert.True(native>=0 && image>native);
+        var bind=money.Split("private bool BindNativeWarmWorkPlanImage(")[1].Split("private bool ShowNativeWarmWorkPlan(")[0];
+        Assert.Contains("!current() || !prefix.Basis() || !plan.Matches(image)",bind);
+        Assert.Contains("if(plan.Image is {} known)return ReferenceEquals(known,image)",bind);
+        Assert.Contains("prefix.Prepared=(1,image,()=>current() && prefix.Basis())",bind);
+        var complete=money.Split("private void CompleteNativeWarmWorkPlan(")[1].Split("private async Task ShowAcceptedMoneyAsync(")[0];
+        Assert.Contains("!ExactWarmPlanTail(tab.Burst)",complete);
+        Assert.Contains("ArmAcceptedPairReturn(tab)",complete);
+        Assert.Contains("QueueMaterialsAggregate()",complete);
+        Assert.Contains("CompleteNativeWarmWorkPlan(result,()=>generation==_cellMoneyGeneration && !_cellMoneyUnknown)",
+            Read("EstimateView.CellMoneyPreview.cs"));
+        var aggregate=Read("EstimateView.Materials.Aggregates.cs");
+        Assert.Contains("Burst.AdoptedPrefix:{WorkPlan:{Image:null}}",aggregate);
+        Assert.Contains("ExactWarmPlanTail(deferred.Burst))return",aggregate);
+        var cells=Read("EstimateView.ScopedCells.cs");
+        Assert.Contains("CanonicalInitialImage => InitialImage ?? WorkPlan?.Image",cells);
+        Assert.Contains("ExactWarmPaints(tab,prefix,confirmed,carried:false)",cells);
+        var guardSource=Read("EstimateView.Materials.PricePreview.cs").Split("private bool WarmOrdinaryMaterialPlanOriginReady(")[1]
+            .Split("private bool MaterialsComponentBurstReady(")[0];
+        Assert.Contains("_scopedCellBurst is null && PreparedGroupMoneyReady",guardSource);
+        Assert.Contains("WarmMaterialPlanPeer(burst,prefix,native)",guardSource);
+        Assert.Contains("identity.Owner==_scopedStructureIdentity",guardSource);
+        var targets=Read("EstimateView.Materials.cs").Split("private long[]? ScopedMaterialsTargets(")[1]
+            .Split("private bool MaterialsBurstScalarReady(")[0];
+        var candidate=targets.IndexOf("field==\"purchase_price\" && active.Accepted is [{Field:\"work_price\"}]",StringComparison.Ordinal);
+        var sameBurst=targets.IndexOf("NavigableCellTab is {InputPrefix:WarmInputPrefix {WorkPlan:not null}} planTab && ReferenceEquals(planTab.Burst,active)",StringComparison.Ordinal);
+        var full=targets.IndexOf("MaterialsBurstScalarReady(row, field)",sameBurst,StringComparison.Ordinal);
+        Assert.True(candidate>=0 && sameBurst>candidate && full>sameBurst);
+        Assert.Contains("WarmSiblingInput(burst,\"materials\") is WarmInputPrefix prefix && WarmMaterialNumber(burst,prefix)",Read("EstimateView.Materials.cs"));
     }
 
     [Fact]
@@ -469,9 +522,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         foreach(var guard in new[]{"tab.MaterialsOriginReturn=ArmAcceptedCostVisits(tab,\"materials\",Stable)",
             "ReferenceEquals(a,tab.Burst.Accepted[i])","PendingOrConfirmedPrice(a)","OwnCellReceipt(tab.Burst,a)",
             "filter==ExportFilter()","ReferenceEquals(tab.Rows,tab.Grid.ItemsSource)",
-            "ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.InitialImage)",
+            "ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.CanonicalInitialImage)",
             "PublishMaterialsAggregate(aggregate,aggregate.Tiles,Owner)"}) Assert.Contains(guard,aggregate);
-        Assert.Contains("WarmInputPrefix material=>material.InitialImage",money);
+        Assert.Contains("WarmInputPrefix material=>material.CanonicalInitialImage",money);
         var share=Read("EstimateView.PricePreview.cs").Split("private void ShareCostPriceWithEstimate(")[1]
             .Split("// The common accepted-money frame")[0];
         Assert.Contains("displayOnly:retained",share);

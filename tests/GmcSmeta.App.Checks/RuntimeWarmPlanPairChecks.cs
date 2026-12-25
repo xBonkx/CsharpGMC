@@ -32,13 +32,15 @@ internal static class RuntimeWarmPlanPairChecks
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
         bool diagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_DIAGNOSTIC")=="1";
+        bool repeat=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_F") == "1";
+        if(diagnostic&&repeat)throw new InvalidOperationException("Select exact one reviewed pos-pair fixture");
         // Separate fresh restore: never replay the already confirmed A on the
         // original PosPair fixture.
-        string expectedDb=diagnostic?"GmcSmetaPilot_Test_Dot_PosPairB_20261225":"GmcSmetaPilot_Test_Dot_PosPairC_20261225";
-        Guid expectedGuid=Guid.Parse(diagnostic?"efc99e8b-2e67-4af6-b2f1-15a6a6fba52c":"40853932-5ef9-4a10-a0d2-5d352e31430f");
+        string expectedDb=repeat?"GmcSmetaPilot_Test_Dot_PosPairF_20261225":diagnostic?"GmcSmetaPilot_Test_Dot_PosPairB_20261225":"GmcSmetaPilot_Test_Dot_PosPairC_20261225";
+        Guid expectedGuid=Guid.Parse(repeat?"7f59fd94-36ea-42c5-83c4-4699b95a7c4a":diagnostic?"efc99e8b-2e67-4af6-b2f1-15a6a6fba52c":"40853932-5ef9-4a10-a0d2-5d352e31430f");
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || document!=30072 ||
             new SqlConnectionStringBuilder(connection).InitialCatalog!=expectedDb ||
-            !Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var actualGuid) || actualGuid!=expectedGuid)
+            !Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var actualGuid) || actualGuid!=expectedGuid || repeat && (Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")!="63f19dca3faa47108e27b513b9349f3e" || Environment.GetEnvironmentVariable("GMC_COST_EPOCH")!="f54dcb77-26bb-4146-bb05-157ca4f0bdf7"))
             throw new InvalidOperationException("Reviewed fresh disposable pos-mode pair fixture required.");
         if(diagnostic&&!StartupTrace.Enabled)
             throw new InvalidOperationException("Diagnostic requires GMC_SMETA_STARTUP_TRACE_DIR.");

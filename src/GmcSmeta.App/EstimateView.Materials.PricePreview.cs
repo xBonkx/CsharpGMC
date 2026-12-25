@@ -487,8 +487,12 @@ public partial class EstimateView
     // freeze the stronger expectation before the FIRST plan ticket. The
     // actual next independent KP editor still proves its own native scope.
     private bool WarmOrdinaryMaterialPlanOriginReady(MaterialsRow root) =>
-        _scopedCellBurst is null && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
-        !_refreshing && _reloadCancellation is null && !_estimateProjectionPublishing && PreparedGroupMoneyReady &&
+        (_scopedCellBurst is null && PreparedGroupMoneyReady ||
+         _scopedCellBurst is {Accepted:[{Field:"work_price"} first]} burst &&
+         HasMixedRootDraft(first,allowWaiting:true) && WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix &&
+         root.Source is {} native && WarmMaterialPlanPeer(burst,prefix,native)) &&
+        OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+        !_refreshing && _reloadCancellation is null && !_estimateProjectionPublishing &&
         _publishedEstimateRevision == _serverRevision && _materialsRevision == _serverRevision &&
         _materialsData is { Locked:false } data && _materialsKpContract == _contractId &&
         ReferenceEquals(data,_materialsKpPublished) && _materialsById.Count == data.Positions.Count &&

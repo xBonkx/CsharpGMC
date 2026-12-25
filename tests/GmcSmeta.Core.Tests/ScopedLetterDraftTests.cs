@@ -189,6 +189,74 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Fact]
+    public async Task ReadOnlyDraftHistoryOwnsExactUnsignedCardAndNeverNeedsWriterForLatest()
+    {
+        var (doc,basis)=Basis();
+        var view=SqlServerLetters.ReadOnlyDraftHistory.Create(basis,basis.Document());
+        Assert.True(view.Owns(basis.Document()));
+        Assert.Equal(basis.History,view.History);
+        var latest=view.History.Single(h=>h.Revision==basis.Key.Revision);
+        var version=await view.ReadVersionAsync("must-not-open-a-connection",latest,default);
+        Assert.Equal(latest.Revision,version.Revision);
+        Assert.Equal(doc.Subject,version.Snapshot.Subject);
+        Assert.Equal(basis.Raw,JsonSerializer.Serialize(version.Snapshot,LettersRules.Json));
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(()=>
+            view.ReadVersionAsync("must-not-open-a-connection",latest with {Id=latest.Id+1},default));
+
+        var foreign=basis.Document();foreign.ContractId=88;
+        Assert.False(view.Owns(foreign));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ReadOnlyDraftHistory.Create(basis,foreign));
+        var unbound=basis.Document();unbound.ObjectId=null;unbound.ContractId=null;
+        Assert.False(view.Owns(unbound));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ReadOnlyDraftHistory.Create(
+            basis with {Key=basis.Key with {BoundObject=null,BoundContract=null}},unbound));
+        var stale=basis.Document();stale.Revision++;
+        Assert.False(view.Owns(stale));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ReadOnlyDraftHistory.Create(basis,stale));
+        var sent=basis.Document();sent.Sent=new();
+        Assert.False(view.Owns(sent));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ReadOnlyDraftHistory.Create(basis,sent));
+        var released=basis.Document();released.Releases.Add("exports/old.pdf");
+        Assert.False(view.Owns(released));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ReadOnlyDraftHistory.Create(basis,released));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.ReadOnlyDraftHistory.Create(
+            basis with {History=Array.Empty<SqlServerLetters.DraftHistory>()},basis.Document()));
+    }
+
+    [Fact]
+    public void ReadOnlyHistoryCapabilityDoesNotEnableTheDraftWriterOrOtherSnapshotActions()
+    {
+        var card=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerLetters.Card.cs");
+        Assert.Contains("if(SqlRuntimeAdmission.GuidReaderReady && header.Status==\"Черновик\")",card);
+        Assert.Contains("var exact=ReadDraftImage(conn,tx,nonce,cursor,key,ct);",card);
+        Assert.Contains("if(writable)return (document,cursor,(DraftBasis?)exact,(ReadOnlyDraftHistory?)null);",card);
+        Assert.Contains("return (document,cursor,(DraftBasis?)null,(ReadOnlyDraftHistory?)ReadOnlyDraftHistory.Create(exact,document));",card);
+        Assert.Contains("return (letter, cursor,(DraftBasis?)null,(ReadOnlyDraftHistory?)null);",card);
+        var capability=card[card.IndexOf("internal sealed class ReadOnlyDraftHistory",StringComparison.Ordinal)..
+            card.IndexOf("internal static Task<(LetterDocument Letter,",StringComparison.Ordinal)];
+        Assert.Contains("private readonly DraftBasis basis;",capability);
+        Assert.Contains("ReadScopedDraftHistoryVersionAsync(connection,basis,witness,token)",capability);
+        Assert.DoesNotContain("DraftCommand",capability);
+        Assert.DoesNotContain("internal DraftBasis",capability);
+
+        var route=AppResourceSource.ReadSource("MainWindow.ObjectLetterHeaders.cs");
+        Assert.Contains("bool DetailCurrent()=>!ended && current() && ReferenceEquals(grid.SelectedItem,row);",route);
+        Assert.Contains("card.History is {} history?LetterEditorWindow.ViewHistorySnapshot(card.Letter,plain,connection,history,DetailCurrent)",route);
+        var scoped=AppResourceSource.ReadSource("LetterEditorWindow.ScopedDraft.cs");
+        Assert.Contains("SqlRuntimeAdmission.GuidReaderReady",scoped);
+        Assert.Contains("history.Owner() && history.View.Owns(_letter)",scoped);
+        Assert.Contains("=>new(null,snapshot,connection,plain,scopedHistory:new(history,owner));",scoped);
+        var editor=AppResourceSource.ReadSource("LetterEditorWindow.xaml.cs");
+        Assert.Contains("SnapshotOnly => _legacyArchive is null && _scopedDraft is null",editor);
+        Assert.Contains("bool history=action==HistoryButton && ScopedHistoryCurrent;",editor);
+        Assert.Contains("action.IsEnabled=history;",editor);
+        Assert.Contains("SnapshotOnly && !(allowReadOnly && allowHistorySnapshot && ScopedHistoryCurrent)",editor);
+        Assert.Equal(1,editor.Split("allowHistorySnapshot:true",StringSplitOptions.None).Length-1);
+        Assert.Contains("ReferenceEquals(historyOnly,_scopedHistoryOnly) && ScopedHistoryCurrent",editor);
+        Assert.Contains("historyOnly!.View.ReadVersionAsync(_connectionString,witnessed[index],token)",editor);
+    }
+
+    [Fact]
     public void HistoricalDraftPayloadRequiresExactNativeRowAndSameBoundOwner()
     {
         var (doc,basis)=Basis();
@@ -228,7 +296,8 @@ public sealed class ScopedLetterDraftTests
         var editor=AppResourceSource.ReadSource("LetterEditorWindow.xaml.cs");
         var graph=editor[editor.IndexOf("private async void History_Click",StringComparison.Ordinal)..
             editor.IndexOf("private void Close_Click",StringComparison.Ordinal)];
-        Assert.Contains("retained.History.OrderByDescending",graph);
+        Assert.Contains("(basis?.History??historyOnly!.View.History)",graph);
+        Assert.Contains(".OrderByDescending(h=>h.Revision).ThenByDescending(h=>h.Id)",graph);
         Assert.Contains("ReadScopedDraftHistoryVersionAsync",graph);
         Assert.Contains("ReferenceEquals(draft.Basis,basis)",graph);
         Assert.Contains("ReferenceEquals(active,request)",graph);

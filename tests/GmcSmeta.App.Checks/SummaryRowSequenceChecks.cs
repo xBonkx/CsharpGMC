@@ -71,10 +71,55 @@ internal static class SummaryRowSequenceChecks
             "The same leaf formatter must not overwrite a group.");
     }
 
+    private static void CheckAggregateLabelPublication()
+    {
+        var group=new Row {Kind="system",SystemId=4,MemberIds=[1,2]};
+        var total=new Row {Kind="total"};
+        var cache=new System.Runtime.CompilerServices.ConditionalWeakTable<Row,Row>();
+        var painted=new List<Row>();
+        var labels=new Dictionary<Row,Row>(ReferenceEqualityComparer.Instance);
+        var count=0;var exact=true;
+        foreach(var row in new[]{group,total})
+            row.PropertyChanged+=(sender,e)=>
+            {
+                if(e.PropertyName!=nameof(Row.ShownMoney))return;
+                count++;
+                exact&=labels.TryGetValue(row,out var expected) ?
+                    cache.TryGetValue(row,out var actual) && ReferenceEquals(actual,expected):
+                    !cache.TryGetValue(row,out _);
+            };
+        for(var i=1;i<=30;i++)
+        {
+            labels[group]=new Row {WCostText=i.ToString(),TotalCostText=i.ToString()};
+            labels[total]=new Row {WCostText=i.ToString(),TotalCostText=i.ToString()};
+            Require(EstimateView.PublishSummaryAggregateLabels(cache,painted,labels,()=>true,_=>true),
+                "Current aggregate publication refused.");
+            Require(exact && count==i*2 && painted.Count==2,"An aggregate subscriber saw an old intermediate label or redundant event.");
+        }
+        // Equal visible fields still bind the exact new frame reference; no
+        // redundant event or stale cross-tab reference may survive.
+        labels[group]=labels[group] with {};
+        labels[total]=labels[total] with {};
+        Require(EstimateView.PublishSummaryAggregateLabels(cache,painted,labels,()=>true,_=>true) &&
+            ReferenceEquals(cache.GetValue(group,_=>throw new InvalidOperationException()),labels[group]) &&
+            count==60,"Same visible amounts must bind the exact new label without republishing.");
+        var before=labels[group];
+        labels[group]=new Row {WCostText="999"};
+        Require(!EstimateView.PublishSummaryAggregateLabels(cache,painted,labels,()=>false,_=>true) &&
+            cache.TryGetValue(group,out var old) && ReferenceEquals(old,before) && count==60,
+            "Retired owner changed mounted labels.");
+        labels.Remove(group);
+        Require(EstimateView.PublishSummaryAggregateLabels(cache,painted,labels,()=>true,_=>true) &&
+            exact && count==61 && painted.Count==1 && !cache.TryGetValue(group,out _),
+            "Only the removed group may notify on layout retirement.");
+        Console.WriteLine("SUMMARY_AGGREGATE_LABEL_EVENTS edits=30 published=60 previous_clear_repaint=118 stale_owner_refused=true");
+    }
+
     internal static void Run()
     {
         CheckPendingOrder();
         CheckRawLeafLabels();
+        CheckAggregateLabelPublication();
         var original = Enumerable.Range(1, 25000).Select(i => new Row
         {
             PositionId = i, MemberIds = new long[] { i }, Name = "Позиция",

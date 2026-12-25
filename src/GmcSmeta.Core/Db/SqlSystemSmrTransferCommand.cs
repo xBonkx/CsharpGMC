@@ -379,6 +379,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         var linkedModel=DirectSystemId is null && !company && graph.HasOtherContract &&
             retained.ClientStageMoney?.Owns(graph)==true ? retained.ClientStageMoney : null;
         bool linked=linkedModel is not null;
+        IReadOnlyList<SqlWriteTarget>? leafSystemAmounts=null;
         if(linked && (currentSystem is null || !original.SameSource(currentSystem) || currentSystem.Identity.LegalOwner!=owner ||
             !original.Identity.StageGroup || original.Identity.StageGroupAllocated || original.Identity.StageHasTarget ||
             currentSystem.Identity.StageGroupAllocated || currentSystem.Identity.StageHasTarget || currentSystem.Identity.LegalHasActs ||
@@ -405,9 +406,8 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,CompanyId:null or >0,AgreementId:null,BaseContractId:null} ||
             original.Identity.StageGroupAllocated || original.Identity.LegalHasActs ||
             owner.ProtocolEpoch!=floor.ProtocolEpoch || Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
-            graph.OwnerId!=owner.ContractId || !linked && (!SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(graph,owner) ||
-                graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
-                    (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null)) ||
+            graph.OwnerId!=owner.ContractId || !linked &&
+                (leafSystemAmounts=SqlLinkedFinancialGraph.OwnUnlinkedSystemAmountTargets(graph,owner)) is null ||
             fresh.ContractId!=owner.ContractId || fresh.Form!=owner.Form || fresh.Locked ||
             fresh.MoneyFromStages || fresh.SmrMode is not ("systems" or "sum" or "pos" or "percent") || session==Guid.Empty ||
             Intent.ClientSessionId!=session || own.ClientSessionId!=session ||
@@ -440,10 +440,11 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             SqlLinkedFinancialGraph.Project(graph,changes,false,false,[]);
         if(!projected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner.ContractId,"smr_mode"),out var mode) ||
             !mode.MatchesNative(fresh.SmrMode))return null;
-        var systems=projected.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"smr_amount"} &&
-            (!linked || projected.Cells.GetValueOrDefault(new(SqlWriteEntity.System,p.Key.Id,"contract_id"))?.MatchesNative(owner.ContractId)==true)).ToArray();
-        if(systems.Length!=fresh.Systems || systems.Any(p=>p.Value.Value is not (null or double)))return null;
-        var sum=systems.Sum(p=>p.Value.Value is double amount ? Money.FromDouble(amount) : 0m);
+        var systems=linked ? projected.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"smr_amount"} &&
+            projected.Cells.GetValueOrDefault(new(SqlWriteEntity.System,p.Key.Id,"contract_id"))?.MatchesNative(owner.ContractId)==true)
+            .Select(p=>p.Value).ToArray() : leafSystemAmounts!.Select(target=>projected.Cells[target]).ToArray();
+        if(systems.Length!=fresh.Systems || systems.Any(value=>value.Value is not (null or double)))return null;
+        var sum=systems.Sum(value=>value.Value is double amount ? Money.FromDouble(amount) : 0m);
         if(linked)
         {
             // Every own physical operand/order still agrees with the actual

@@ -21,9 +21,14 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("queue.EnqueueScoped(prepared, reservation)",burst);
         Assert.Contains("!identity.HasChildren(id)",roots);
         Assert.Contains("!_scopedWritePending && _scopedConfirmedReadback is null",roots);
-        Assert.Contains("series.OwnsCommand(command,basis.Original,id,field,reservations[burst.Accepted.Count])",roots);
+        Assert.Contains("if(!textNext && (ordinal>=reservations.Count || next.Adapter is not SqlFinancialGraphCommand command ||",roots);
+        Assert.Contains("!series.OwnsCommand(command,basis.Original,id,field,reservations[ordinal])",roots);
+        Assert.Contains("!series.OwnsCommand(previous,basis.Original,a.Id,a.Field,reservations[ordinal++])",roots);
+        Assert.Contains("!series.OwnsReceipt(previous,receipt!,_scopedSession))return false",roots);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession,a.Command.Intent",roots);
-        Assert.Contains("a.Id!=id && a.Command.DomainScope.ConflictsWith(next.DomainScope)",roots);
+        Assert.Contains("a.Id!=id && !IndependentFinancialRootScopes(basis,a.Command,next))return false",roots);
+        Assert.Contains("SqlEstimateIdentityCommand.IndependentTextScopes(basis.Original.Identity,a.DomainScope,b.DomainScope)",roots);
+        Assert.Contains("!a.DomainScope.ConflictsWith(b.DomainScope)",roots);
     }
 
     [Fact]
@@ -31,7 +36,9 @@ public sealed class FinancialRootFifoAdmissionTests
     {
         var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
         var burst=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
-        Assert.Contains("lease.Count==burst.FinancialReservations!.Count && InputVisitCurrent(lease)",roots);
+        Assert.Contains("lease.Mode==mode && ReferenceEquals(lease.Burst,burst)",roots);
+        Assert.Contains("lease.Count==FinancialRootSlotCount(burst) && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst)",roots);
+        Assert.Contains("(burst.FinancialReservations?.Count??0)+(burst.FinancialTextReservations?.Count??0)",roots);
         Assert.Contains("FinancialRootReservationSlot(burst,id)",roots);
         Assert.Contains("series.OwnsReceipt(graph,own!,_scopedSession)",roots);
         Assert.Contains("FinancialRootOriginal:financialBasis.Original",burst);
@@ -63,7 +70,7 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("SqlFormulaKeyEvidence.Read(row.Formulas,\"qty\").Value is null",formulas);
         Assert.Contains("financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent()",cells);
         Assert.Contains("financialEditorCurrent?.Invoke()!=false,out var rootAccepted",burst);
-        Assert.Contains("FinancialRootReservationCurrent(basis!,id,field,input,financialReservation!) || financialEditorCurrent?.Invoke()==false",queue);
+        Assert.Contains("!FinancialRootAvailable(id,mode,basis!,field) || !FinancialRootReservationCurrent(basis!,id,field,input,financialReservation!)) || financialEditorCurrent?.Invoke()==false",queue);
     }
 
     [Fact]
@@ -79,14 +86,20 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("burst.FinancialReservations!.Add(financialReservation!)",queue);
         Assert.Contains("burst.LastFinancialReservation![id]=financialReservation!",queue);
         Assert.Contains("burst.Pending.Add((id,field))",queue);
-        Assert.Contains("burst.FinancialReservations!.Count!=reservedBefore",queue);
+        Assert.Contains("int reservedBefore=FinancialRootSlotCount(burst)",queue);
+        Assert.Contains("!ReferenceEquals(heldBurst,_scopedCellBurst) || FinancialRootSlotCount(burst)!=reservedBefore",queue);
+        Assert.Contains("(burst.FinancialReservations?.Count??0)+(burst.FinancialTextReservations?.Count??0)",roots);
         Assert.Contains("OwnsReservation(source.Original,reservation,prior)",roots);
         Assert.Contains("TryProject(source.Original,id,field,input,prior,out reservation)",roots);
         Assert.Contains("FollowsConfirmedPrefix(command,prior,_scopedSession)",roots);
-        Assert.Contains("a.Id!=id && a.Command.DomainScope.ConflictsWith(next.DomainScope)",roots);
-        Assert.Contains("terminal[own!.Changes[0].Target]=(graph,own)",roots);
+        Assert.Contains("a.Id!=id && !IndependentFinancialRootScopes(basis,a.Command,next))return false",roots);
+        Assert.Contains("SqlEstimateIdentityCommand.IndependentTextScopes(basis.Original.Identity,a.DomainScope,b.DomainScope)",roots);
+        Assert.Contains("!a.DomainScope.ConflictsWith(b.DomainScope)",roots);
+        Assert.Contains("else if(!OwnFinancialRootText(burst,a,own!))return false",roots);
+        Assert.Contains("terminal[own!.Changes[0].Target]=(a.Command.Adapter,own)",roots);
+        Assert.Contains("ordinal!=reservations.Count",roots);
         Assert.Contains("terminal.Count==_scopedCellReadbacks.Count",roots);
-        Assert.Contains("!reservations.Skip(burst.Next).Any(a=>a.Position==item.Id && a.Field==item.Field)",burst);
+        Assert.Contains("if(!reservations.Skip(burst.Accepted.Take(burst.Next).Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)).Any(a=>a.Position==item.Id && a.Field==item.Field))",burst);
         Assert.Contains("TryFinancialRootProjection(financial,id,field,out var value,out var map,out var latest)",formulas);
         Assert.Contains("ReferenceEquals(pinned,latest)",formulas);
         Assert.Contains("reservedBinding.UpdateTarget()",cells);

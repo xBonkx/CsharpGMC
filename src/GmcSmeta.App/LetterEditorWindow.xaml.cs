@@ -49,9 +49,11 @@ public partial class LetterEditorWindow : Window
 
     internal static LetterEditorWindow ViewSnapshot(LetterDocument letter, string plainBody) => new(null, letter, "", plainBody);
 
-    private LetterEditorWindow(LettersArchive? archive, LetterDocument letter, string connectionString, string? plainBody,ScopedDraftEditor? scopedDraft=null)
+    private LetterEditorWindow(LettersArchive? archive, LetterDocument letter, string connectionString, string? plainBody,
+        ScopedDraftEditor? scopedDraft=null,ScopedHistoryViewer? scopedHistory=null)
     {
         _scopedDraft=scopedDraft;
+        _scopedHistoryOnly=scopedHistory;
         _legacyArchive = archive;
         _letter = letter;
         _loading = true;
@@ -61,9 +63,16 @@ public partial class LetterEditorWindow : Window
         if (SnapshotOnly)
         {
             foreach (UIElement action in EditorActions.Children)
-                if (action != CloseButton) action.Visibility = Visibility.Collapsed;
+            {
+                if(action==CloseButton)continue;
+                bool history=action==HistoryButton && ScopedHistoryCurrent;
+                action.Visibility=history?Visibility.Visible:Visibility.Collapsed;
+                action.IsEnabled=history;
+            }
             NumberButton.Visibility = FormattingBar.Visibility = CompanyButton.Visibility = ObjectButton.Visibility =
                 FileCommands.Visibility = CombineBox.Visibility = Visibility.Collapsed;
+            NumberButton.IsEnabled=FormattingBar.IsEnabled=CompanyButton.IsEnabled=ObjectButton.IsEnabled=
+                FileCommands.IsEnabled=CombineBox.IsEnabled=false;
             ReleasesLabel.Text = "Зарегистрированные выпуски:";
             Title += " · просмотр";
             StatusText.Text = $"Сохранённая версия {letter.Revision} · только просмотр. " +
@@ -549,27 +558,32 @@ public partial class LetterEditorWindow : Window
 
 
     private async void History_Click(object sender, RoutedEventArgs e)
-    => await RunAsync(async () =>
+    => await RunAsync(allowHistorySnapshot:true,action:async () =>
     {
         try
         {
             var attempt = _pendingSaveAttempt;
             var draft=_scopedDraft;
             var basis=draft?.Basis;
+            var historyOnly=_scopedHistoryOnly;
             IReadOnlyList<(long Revision,DateTime SavedUtc)> versions;
             Func<int,CancellationToken,Task<SqlServerLetters.HistoricalVersion>> readVersion;
             bool matchedAttempt=false;
-            bool Current()=>EditorWriteAdmissionCurrent && (draft is null || ReferenceEquals(draft.Basis,basis));
-            if(draft is not null)
+            bool Current()=>historyOnly is not null?
+                ReferenceEquals(historyOnly,_scopedHistoryOnly) && ScopedHistoryCurrent:
+                EditorWriteAdmissionCurrent && (draft is null || ReferenceEquals(draft.Basis,basis));
+            if(draft is not null || historyOnly is not null)
             {
                 if(!Current())return;
-                // Retain the proven history metadata; newest body is already
-                // in the exact current basis. Read only a selected older PK.
-                var retained=draft.Basis;
-                var witnessed=retained.History.OrderByDescending(h=>h.Revision).ThenByDescending(h=>h.Id).ToArray();
+                // Both authorized views use the exact same native witnesses;
+                // the read-only capability cannot become an editable basis,
+                // allocate a writer or recover pending mutations.
+                var witnessed=(basis?.History??historyOnly!.View.History)
+                    .OrderByDescending(h=>h.Revision).ThenByDescending(h=>h.Id).ToArray();
                 versions=witnessed.Select(h=>(h.Revision,h.SavedUtc)).ToArray();
-                readVersion=(index,token)=>SqlServerLetters.ReadScopedDraftHistoryVersionAsync(
-                    _connectionString,retained,witnessed[index],token);
+                readVersion=basis is {} retained?
+                    (index,token)=>SqlServerLetters.ReadScopedDraftHistoryVersionAsync(_connectionString,retained,witnessed[index],token):
+                    (index,token)=>historyOnly!.View.ReadVersionAsync(_connectionString,witnessed[index],token);
             }
             else
             {
@@ -698,9 +712,9 @@ public partial class LetterEditorWindow : Window
         Dispatcher.BeginInvoke(new Action(Close));
     }
 
-    private async Task RunAsync(Func<Task> action, bool allowReadOnly = false)
+    private async Task RunAsync(Func<Task> action, bool allowReadOnly = false,bool allowHistorySnapshot=false)
     {
-        if (SnapshotOnly || _busy || _closed) return;
+        if (_busy || _closed || SnapshotOnly && !(allowReadOnly && allowHistorySnapshot && ScopedHistoryCurrent)) return;
         if (!allowReadOnly && (_commitUncertain || _revisionConflict || !EditorWriteAdmissionCurrent))
         {
             MessageBox.Show(this, "Запись заблокирована. Откройте письмо заново после проверки истории.", "Письмо");

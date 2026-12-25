@@ -387,9 +387,32 @@ internal static partial class SqlLinkedFinancialGraph
     }
 
     internal static bool HasOwnLeafTermsBasis(Snapshot graph,SqlSectionIdentity owner) =>
-        IsGraphValue(graph, SqlWriteEntity.Object, owner.ObjectId, "archived", false) &&
-        !graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
-            k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId);
+        HasOwnLeafTermsBasis(graph,owner,null);
+
+    // A native system receipt changes only already present amounts/mode, never
+    // membership. Collect the amount targets during the same leaf guard pass;
+    // the projected graph can read those values directly without visiting all
+    // position cells a second or third time. SQL still checks the exact set.
+    internal static IReadOnlyList<SqlWriteTarget>? OwnUnlinkedSystemAmountTargets(Snapshot graph,SqlSectionIdentity owner)
+    {
+        var amounts=new List<SqlWriteTarget>();
+        return HasOwnLeafTermsBasis(graph,owner,amounts)?amounts:null;
+    }
+
+    private static bool HasOwnLeafTermsBasis(Snapshot graph,SqlSectionIdentity owner,List<SqlWriteTarget>? systemAmounts)
+    {
+        if(!IsGraphValue(graph,SqlWriteEntity.Object,owner.ObjectId,"archived",false))return false;
+        foreach(var key in graph.Cells.Keys)
+        {
+            if(key.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
+                key.Entity==SqlWriteEntity.Contract && key.Id!=graph.OwnerId)return false;
+            if(systemAmounts is null)continue;
+            if((key.Entity,key.Field) is (SqlWriteEntity.Position,"stage_src") or (SqlWriteEntity.System,"stage_sys_src") &&
+                graph.Cells[key].Value is not null)return false;
+            if(key is {Entity:SqlWriteEntity.System,Field:"smr_amount"})systemAmounts.Add(key);
+        }
+        return true;
+    }
 
     internal static bool OwnLeafTermsCurrent(Snapshot graph, SqlSectionIdentity owner, Func<bool> termsCurrent) =>
         HasOwnLeafTermsBasis(graph,owner) && termsCurrent();

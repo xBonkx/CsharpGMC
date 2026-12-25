@@ -305,7 +305,7 @@ public partial class EstimateView
 
     private static EstimateDocument? FirstWarmPairImage(AcceptedCellTab tab) => tab.Burst.Arrival switch
     {
-        WarmInputPrefix material=>material.InitialImage,
+        WarmInputPrefix material=>material.CanonicalInitialImage,
         WarmSummaryRoot prior=>prior.Image,
         _=>null
     };
@@ -1061,6 +1061,135 @@ public partial class EstimateView
         }
     }
 
+    // Work on an ordinary, native KP root does not change any Materials row.
+    // Admit the independent native plan target from that retained snapshot now;
+    // the existing KP worker will lend its real canonical image when ready.
+    private WarmInputPrefix? CaptureNativeWarmWorkPlanPrefix(AcceptedCellTab tab)
+    {
+        var burst=tab.Burst;
+        if(tab.Mode!="estimate" || _visibleEstimateMode!="materials" || !tab.Navigated ||
+            burst is not {Running:true,CostTabOwner:null,Arrival:null,Accepted:[var first]} ||
+            first.Completion.IsCompleted || first.ConfirmedReceipt is not null || first.Field!="work_price")return null;
+        if(first.PricePreview is null || !HasMixedRootDraft(first,allowWaiting:true) ||
+            !ReferenceEquals(burst.Document,_estimate) || !ReferenceEquals(tab,NavigableCellTab) ||
+            !SqlServerCostSummary.UnsignedMaterialOwner(first.Command,_contractId) ||
+            burst.Document.SmrMode!="pos" || !EstimateReader.SameFinancialReuseTerms(burst.Document,burst.Document) ||
+            burst.Document.RoundRows is null || burst.Document.RowRounding?.Rule==TagRules.RoundRowsRule.Malformed ||
+            _doc.CompanyId is not null || _scopedCursor is not {IsPartial:false} floor || !ReferenceEquals(floor,burst.Cursor) ||
+            _scopedEstimateIdentity is not {Owner:{Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,
+                AgreementId:null,BaseContractId:null,StageOf:null}} identity ||
+            identity.Owner!=_scopedStructureIdentity || identity.Owner.ContractId!=_contractId ||
+            identity.Owner.ObjectId!=_objectId || identity.Owner.ProtocolEpoch!=floor.ProtocolEpoch ||
+            !ReferenceEquals(_scopedIdentityCursor,floor) || identity.Nonce!=burst.Nonce ||
+            identity.Rows.GetValueOrDefault(first.Id) is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true})
+        { StartupTrace.Mark("warm_work_plan_native_refused_owner"); return null; }
+        if(first.Id is <=0 or >int.MaxValue || _scopedCells is not {} kp ||
+            _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows) ||
+            index.MountedPosition((int)first.Id) is not {IsVirtual:false,IsSystem:false,IsGroup:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} source ||
+            !ReferenceEquals(tab.Row,source) || !HasPublishedIndependentLeaf(first.Id,floor,burst.Nonce) ||
+            !CanProjectIndependentLeaf(source.Source,"work_price",kp) || !ExactKpWorkValue(burst,first,source.Source,kp,out var desired) ||
+            !source.OwnsRootNumberPreview("work_price",desired))
+        { StartupTrace.Mark("warm_work_plan_native_refused_root"); return null; }
+
+        if(_materialsData is not {Locked:false} data || _materialsKpContract!=_contractId ||
+            !ReferenceEquals(data,_materialsKpPublished) || _materialsMode!="kp" || _materialsSort!="kp" ||
+            _materialsKpCounts is not {} counts || !ReferenceEquals(counts.Source,data.Positions) ||
+            _materialsById.Count!=data.Positions.Count || _materialsById.GetValueOrDefault(first.Id) is not
+                {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Supplier.Length:0} cost ||
+            !SameWarmMaterialPlanNative(burst,source.Source,cost) || MaterialsGrid is not {} grid ||
+            _scopedMaterialsCursor is not {IsPartial:false} matFloor || !matFloor.IsSameCompletedCheckpoint(floor) ||
+            _scopedMaterialsCells is not {} matCells || !ReferenceEquals(matFloor,_materialsFeedBasis) ||
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(floor)!=true || _materialsFeedKinds is not {} kinds ||
+            _scopedFeedKinds?.SetEquals(kinds)!=true || HasGridEdit(grid) ||
+            CaptureWarmThirdMaterials(burst,source.Source,()=>ReferenceEquals(tab,NavigableCellTab))?.Owner()!=true)
+        { StartupTrace.Mark("warm_work_plan_native_refused_material"); return null; }
+
+        var built=_materialsBuilt;
+        if(_materialsKpRowIndex?.Matches(built)!=true)_materialsKpRowIndex=new MaterialsKpRowIndex(built);
+        if(_materialsKpRowIndex.Position(first.Id) is not {IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false} row ||
+            !ReferenceEquals(row.Source,cost) || !grid.Items.Contains(row))
+        { StartupTrace.Mark("warm_work_plan_native_refused_mount"); return null; }
+        var items=grid.ItemsSource; var visit=_materialsFeedVisit; var order=_materialsOrderVersion;
+        var filter=ExportFilter(); var seen=_materialsFeedObserved; var generation=_cellMoneyGeneration;
+        var session=_scopedSession; var queue=_scopedQueue; var original=source.Source;
+        bool Basis()=>generation==_cellMoneyGeneration && HasMixedRootDraft(first,allowWaiting:true) &&
+            OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && ReferenceEquals(burst,_scopedCellBurst) &&
+            burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString && session==_scopedSession &&
+            ReferenceEquals(queue,_scopedQueue) && _scopedQueue is {Blocked:false} && !_serverConflict && _scopedUnresolved is null &&
+            _saveError is null && !_detached && PendingOrConfirmedPrice(first) &&
+            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+            ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            ReferenceEquals(index.MountedPosition(source.Id),source) && ReferenceEquals(source.Source,original) &&
+            source.OwnsRootNumberPreview("work_price",desired) &&
+            ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(floor,_scopedIdentityCursor) &&
+            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(matCells,_scopedMaterialsCells) &&
+            ReferenceEquals(tab.Grid.ItemsSource,tab.Rows) && _publishedEstimateRevision==_serverRevision &&
+            _materialsRevision==_serverRevision && !_materialsLoading && !_materialsBusy && !_materialsSearchDirty &&
+            !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
+            _materialsMode=="kp" && _materialsSort=="kp" && order==_materialsOrderVersion && filter==ExportFilter() &&
+            visit==_materialsFeedVisit && ReferenceEquals(data,_materialsData) && ReferenceEquals(data,_materialsKpPublished) &&
+            ReferenceEquals(counts,_materialsKpCounts) && ReferenceEquals(built,_materialsBuilt) &&
+            ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
+            ReferenceEquals(matFloor,_scopedMaterialsCursor) && ReferenceEquals(matFloor,_materialsFeedBasis) &&
+            ReferenceEquals(seen,_materialsFeedObserved) && (_scopedFeedCursor??floor).IsSameCompletedCheckpoint(floor) &&
+            ReferenceEquals(kinds,_materialsFeedKinds) && _scopedFeedKinds?.SetEquals(kinds)==true &&
+            ReferenceEquals(row.Source,cost) && ReferenceEquals(cost,_materialsById.GetValueOrDefault(first.Id));
+        bool Owns()=>ReferenceEquals(tab,NavigableCellTab) && _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible &&
+            burst is {Running:true,CostTabOwner:null,Arrival:null,Accepted:[var sole]} && ReferenceEquals(sole,first) &&
+            Basis() && _materialsSalePreviews.Count==0 && !first.Completion.IsCompleted;
+        bool MatchesCanonical(EstimateDocument image)=>EstimateReader.SameFinancialReuseTerms(burst.Document,image) &&
+            original.SortKey>=0 && original.SortKey<image.Rows.Count &&
+            image.Rows[original.SortKey]==(original with {WorkPrice=desired});
+        if(!Owns() || tab.Image is {} known && !MatchesCanonical(known))
+        { StartupTrace.Mark("warm_work_plan_native_refused_lease"); return null; }
+        var unchanged=new Dictionary<long,CostMaterialsPosition>{{first.Id,cost}};
+        var batch=new MaterialMoneyBatch(unchanged,unchanged){Inputs=first.Command.Intent.Changes,NativeWriter=first.Command};
+        return new WarmInputPrefix("materials",first,source,row,row,batch,data,null,Basis,Owns)
+            {WorkPlan=new(MatchesCanonical)};
+    }
+
+    private bool BindNativeWarmWorkPlanImage(WarmInputPrefix prefix,EstimateDocument image,Func<bool> current)
+    {
+        if(prefix.WorkPlan is not {} plan || !current() || !prefix.Basis() || !plan.Matches(image))return false;
+        if(plan.Image is {} known)return ReferenceEquals(known,image);
+        plan.Image=image;
+        prefix.Prepared=(1,image,()=>current() && prefix.Basis());
+        StartupTrace.Mark("warm_work_plan_canonical_lent");
+        return true;
+    }
+
+    private bool ShowNativeWarmWorkPlan(AcceptedCellTab tab)
+    {
+        var prefix=tab.InputPrefix as WarmInputPrefix;
+        if(prefix?.WorkPlan is null || !prefix.Owns())
+        {
+            prefix=CaptureNativeWarmWorkPlanPrefix(tab);
+            if(prefix is null)return false;
+            tab.InputPrefix=prefix;
+            StartupTrace.Mark("warm_work_plan_native_input_ready");
+        }
+        // While A's local calculation runs, there is no invented contract sum
+        // or fabricated image. Only the exact native B editor is admitted.
+        if(tab.Image is {} image && tab.ImageCurrent is {} current && BindNativeWarmWorkPlanImage(prefix,image,current))
+        {
+            tab.SharedPrice=()=>{if(ReferenceEquals(prefix.NativeImage,_materialsData))HideMaterialsContractPreview();};
+            PaintMaterialsContractPreview(image.Totals,image,publicationCurrent:prefix.Owns);
+        }
+        return true;
+    }
+
+    // The original canonical worker is still the sole calculator after B
+    // adopts the prefix (and thus replaces A's display tab object).
+    private void CompleteNativeWarmWorkPlan(EstimateDocument image,Func<bool> current)
+    {
+        if(NavigableCellTab is not {Mode:"materials",Burst.AdoptedPrefix:{WorkPlan:{Image:null}} prefix} tab ||
+            !ExactWarmPlanTail(tab.Burst))return;
+        if(!BindNativeWarmWorkPlanImage(prefix,image,current))
+        { StartupTrace.Mark("warm_work_plan_canonical_refused"); return; }
+        ArmAcceptedPairReturn(tab);
+        QueueMaterialsAggregate();
+    }
+
     private async Task ShowAcceptedMoneyAsync(AcceptedCellTab tab)
     {
         var mode = _visibleEstimateMode;
@@ -1093,6 +1222,7 @@ public partial class EstimateView
             SetStatus("Идёт запись скидки и факта по счёту. Суммы вкладки обновятся после сверки.",false);
             return;
         }
+        if(mode=="materials" && ShowNativeWarmWorkPlan(tab))return;
         if (tab.Image is null && tab.Mode == "estimate" && (burst.Accepted.All(a => a.Field == "purchase_price") ||
             ExactCrossNoteMoneyTail(burst)?.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.PurchasePrice}))
         {

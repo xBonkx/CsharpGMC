@@ -333,6 +333,37 @@ public partial class EstimateView
         };
     }
 
+    // The existing sparse purchase and linked/company Summary paths own
+    // the same mounted labels. Replace an affected label once, instead of
+    // clearing it to the old confirmed amount and immediately notifying it
+    // again. Keep the new reference even when its visible fields are equal:
+    // exact cross-tab paint witnesses compare the reference, not the text.
+    internal static bool PublishSummaryAggregateLabels(ConditionalWeakTable<SummaryRow,SummaryRow> cache,
+        List<SummaryRow> painted,IReadOnlyDictionary<SummaryRow,SummaryRow> labels,Func<bool> current,
+        Func<SummaryRow,bool>? mounted=null)
+    {
+        if(!current())return false;
+        foreach(var old in painted.ToArray())
+        {
+            if(!current())return false;
+            if(labels.ContainsKey(old))continue;
+            painted.RemoveAll(p=>ReferenceEquals(p,old));
+            cache.Remove(old);
+            old.NotifyAggregateMoney();
+        }
+        foreach(var (row,label) in labels)
+        {
+            if(!current() || mounted?.Invoke(row)==false)return false;
+            cache.TryGetValue(row,out var previous);
+            if(!painted.Any(p=>ReferenceEquals(p,row)))painted.Add(row);
+            if(ReferenceEquals(previous,label))continue;
+            cache.Remove(row);
+            cache.Add(row,label);
+            if(previous!=label)row.NotifyAggregateMoney();
+        }
+        return current();
+    }
+
     private void ClearSummaryAggregateLabels()
     {
         // Detach first, so a reentrant publication cannot clear a later set of labels.

@@ -360,6 +360,8 @@ public partial class EstimateView
                 PendingFirstMaterialSupplier(row) is not null || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
                 _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
+                     field=="purchase_price" && active.Accepted is [{Field:"work_price"}] &&
+                        NavigableCellTab is {InputPrefix:WarmInputPrefix {WorkPlan:not null}} planTab && ReferenceEquals(planTab.Burst,active) ||
                      CrossTabNoteEditor(active,row,row.PositionId,field,"materials") is not null ||
                      _scopedMaterialsFinancial is {} crossTab && CrossFinancialRootOffer("materials",crossTab) is not null) &&
                 MaterialsBurstScalarReady(row, field)) ||

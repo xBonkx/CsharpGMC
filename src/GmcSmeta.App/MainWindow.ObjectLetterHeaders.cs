@@ -89,8 +89,10 @@ public partial class MainWindow
                     status.Text = "Выбор или источник изменился. Откройте список заново.";
                     return;
                 }
-                var detail=card.Draft is {} draft?LetterEditorWindow.EditScopedDraft(draft,plain,connection,_shellTrashOrder,
-                    ()=>!ended && current() && ReferenceEquals(grid.SelectedItem,row)):LetterEditorWindow.ViewSnapshot(card.Letter,plain);
+                bool DetailCurrent()=>!ended && current() && ReferenceEquals(grid.SelectedItem,row);
+                var detail=card.Draft is {} draft?LetterEditorWindow.EditScopedDraft(draft,plain,connection,_shellTrashOrder,DetailCurrent):
+                    card.History is {} history?LetterEditorWindow.ViewHistorySnapshot(card.Letter,plain,connection,history,DetailCurrent):
+                    LetterEditorWindow.ViewSnapshot(card.Letter,plain);
                 detail.Owner=window;
                 status.Text=card.Draft is null?"Письма · только просмотр.":"Правка подтверждённого черновика.";
                 detail.ShowDialog();

@@ -175,11 +175,39 @@ public partial class EstimateView
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,
         FinancialRootEffects Effects,
         (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] Writes,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? Notes=null,
-        IReadOnlySet<Guid>? AllOperations=null,SqlFinancialGraphCommand.FinancialRootNoteRead? MixedNotes=null)
+        IReadOnlySet<Guid>? AllOperations=null,SqlFinancialGraphCommand.FinancialRootNoteRead? MixedNotes=null,SqlWriteFeedPage? WorkHistoryPage=null)
     {
         internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> Values=>Effects.Values;
         internal IReadOnlyDictionary<long,SqlWriteAppliedChange> FormulaMaps=>Effects.FormulaMaps;
         internal IReadOnlySet<Guid> Operations=>AllOperations??Effects.Operations;
+    }
+
+    private static OwnFinancialRootRead? ReadOwnSummaryWorkHistory(SqlConnection conn,SqlTransaction tx,string nonce,
+        AddressedCostRead source,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        var prior=source.Parent;var floor=prior.Cursor;var displayed=prior.Original;
+        if(source.Summary is null || source.Readback.Writes is not [(SqlFinancialGraphCommand writer,var receipt)] ||
+            !ReferenceEquals(source.Readback.FinancialRootOriginal,source.Tab.Original) ||
+            prior.FinancialRoots is not {} retained || displayed.FixtureNonce!=nonce ||
+            writer.OwnFinancialWorkHistoryValue(receipt,source.Session) is not {} change ||
+            !cursor.IsSameCompletedCheckpoint(page.Cursor) || !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
+            CaptureFinancialRootEffects([(writer,receipt)],source.Session,token) is not {} effects)return null;
+        try
+        {
+            // The one actual native operand includes both work fields, qty,
+            // sale/plan and procurement absence. The old command's graph is
+            // not a readback source; only its own receipt/typed range is used.
+            var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,displayed.Identity.ContractId,[change.Target.Id],
+                snapshotRead:true,token:token,includeQuantity:true,includeWork:true).ToDictionary(o=>o.PositionId);
+            if(operands.Count!=1 || !operands.TryGetValue(change.Target.Id,out var actual) ||
+                SqlFinancialGraphCommand.ReadOwnFinancialWorkHistory(conn,tx,displayed,writer,receipt,actual,
+                    source.Session,floor,page,cursor,token) is not {} terminal ||
+                retained.AdvanceOwnWorkHistory(displayed,terminal,writer,receipt,actual,source.Session,floor,page,cursor) is not {} series)
+                return null;
+            return new(new(cursor,terminal){FinancialRoots=series},operands,effects,[(writer,receipt)],WorkHistoryPage:page);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
+        {return null;}
     }
 
     private static OwnFinancialRootRead? ReadOwnFinancialRootReadback(SqlConnection conn,SqlTransaction tx,string nonce,int contract,

@@ -1354,3 +1354,7 @@
 - 13.1.5.1 exact ordinary false/absent property tagged normal across all three, whole transfer. - [A1644](S1_ACCEPT_A1000.md#s01-accept-a1644)
 - 01.3/01.7 exact opening and selected Summary work ACK actual trace; strict cold remains open. - [A1643](S1_ACCEPT_A1000.md#s01-accept-a1643)
 - 07.5 existing protected local file Open offline WPF seam. - [A1645](S1_ACCEPT_A1000.md#s01-accept-a1645)
+
+- 09.7.1 exact ordinary warm bidirectional work/plan combined preACK return, whole transfer. - [A1648](S1_ACCEPT_A1000.md#s01-accept-a1648)
+- 01.6/11.3.3/11.3.4 company work-only history90/90 selected exact. - [A1649](S1_ACCEPT_A1000.md#s01-accept-a1649)
+- 01.3/01.7 common mounted Summary labels60 vs118 WPF events. - [A1650](S1_ACCEPT_A1000.md#s01-accept-a1650)

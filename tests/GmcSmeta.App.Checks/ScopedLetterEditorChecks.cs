@@ -207,6 +207,37 @@ internal static class ScopedLetterEditorChecks
             finally{CloseOffline(view);}
         }
     }
+    private static void CheckHistoryOnlySnapshot(SqlServerLetters.DraftBasis basis)
+    {
+        var snapshot=basis.Document();
+        var history=SqlServerLetters.ReadOnlyDraftHistory.Create(basis,snapshot);
+        // No live runtime grant here: the actual snapshot UI must not gain
+        // any editor command, and an unavailable owner cannot open a modal.
+        var window=LetterEditorWindow.ViewHistorySnapshot(snapshot,LettersPdf.SnapshotBodyText(snapshot.Body),
+            "must-not-open-connection",history,()=>false);
+        try
+        {
+            Check((bool)typeof(LetterEditorWindow).GetProperty("SnapshotOnly",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(window)! &&
+                typeof(LetterEditorWindow).GetField("_scopedDraft",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(window) is null,
+                "Reader-only history snapshot acquired a draft writer.");
+            foreach(UIElement action in ((WrapPanel)window.FindName("EditorActions")).Children)
+                if(!ReferenceEquals(action,window.FindName("CloseButton")))
+                    Check(action.Visibility==Visibility.Collapsed&&!action.IsEnabled,"Revoked history owner acquired an action.");
+            Check(((RichTextBox)window.FindName("BodyBox")).IsReadOnly &&
+                ((TextBox)window.FindName("SubjectBox")).IsReadOnly &&
+                ((Button)window.FindName("NumberButton")).Visibility==Visibility.Collapsed &&
+                ((WrapPanel)window.FindName("FileCommands")).Visibility==Visibility.Collapsed,
+                "Snapshot became writable through a history-only capability.");
+            ((Button)window.FindName("HistoryButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var latest=history.ReadVersionAsync("must-not-open-connection",history.History.Single(h=>h.Revision==basis.Key.Revision),default)
+                .GetAwaiter().GetResult();
+            Check(latest.Snapshot.Id==snapshot.Id&&latest.Revision==snapshot.Revision&&
+                LetterEditorWindow.HistoryDetails(latest).Contains(snapshot.Body),
+                "Read-only history did not use the exact retained revision.");
+        }
+        finally{CloseOffline(window);}
+    }
+
     internal static void Run()
     {
         // This is the real scoped window/formatting button and the command
@@ -229,6 +260,7 @@ internal static class ScopedLetterEditorChecks
                 "Bound draft company picker was not reachable.");
             Check(((Button)window.FindName("HistoryButton")).Visibility==Visibility.Visible,
                 "Bound draft history button was not reachable.");
+            CheckHistoryOnlySnapshot(basis);
             var latest=SqlServerLetters.ReadScopedDraftHistoryVersionAsync("must-not-open-connection",basis,basis.History.Single()).GetAwaiter().GetResult();
             Check(LetterEditorWindow.HistoryDetails(latest).Contains(doc.Body) && latest.Snapshot.Subject==doc.Subject,
                 "First history card did not use the exact retained payload.");

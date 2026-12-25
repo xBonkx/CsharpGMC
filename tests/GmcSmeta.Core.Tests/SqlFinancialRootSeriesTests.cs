@@ -1328,6 +1328,48 @@ public sealed class SqlFinancialRootSeriesTests
             roots=>roots.SequenceEqual(new[]{(3L,(long?)null)})));
         Assert.Equal(V(17d),observed.Graph.Cells[P(3,"work_sell")]);
         actualOperands[3]=inverseOperand with {WorkCost=V(0d)};Assert.False(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,actualOperands,latest,session,_=>true));
+        // Strict selected history uses the CURRENT mounted graph, not the
+        // inverse's old graph. Both the later own work_sell and another row
+        // remain exact; a peer event not in the displayed floor refuses it.
+        var inverseReceipt=Receipt(inverse);
+        var historyEnd=new SqlWriteFeedCursor(epoch,14,1,7);
+        var historyEvent=SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(inverseReceipt,epoch),
+            inverseReceipt.OperationId,session,epoch,inverseReceipt.RequestFingerprint,14);
+        var historyPage=new SqlWriteFeedPage(historyEnd,[historyEvent]);
+        SqlFinancialGraphOriginal? History(SqlMaterialMarkupOriginal native,SqlWriteFeedPage current,
+            bool terms=true,bool ranges=true)=>SqlFinancialGraphCommand.AfterOwnFinancialWorkHistory(terminal,inverse,inverseReceipt,native,
+                session,end,current,current.Cursor,()=>terms,_=>ranges);
+        var history=History(inverseOperand,historyPage);Assert.NotNull(history);
+        Assert.True(SqlLinkedFinancialGraph.Same(observed.Graph,history.Graph));
+        Assert.False(SqlLinkedFinancialGraph.Same(inverse.ExpectedGraph,history.Graph));
+        Assert.Equal(V(17d),history.Graph.Cells[P(3,"work_sell")]);
+        Assert.Equal(V(6d),history.Graph.Cells[P(4,"work_sell")]);
+        var historySeries=advanced.AdvanceOwnWorkHistory(terminal,history,inverse,inverseReceipt,inverseOperand,
+            session,end,historyPage,historyEnd);
+        Assert.NotNull(historySeries);
+        Assert.Same(advanced.Operands[4],historySeries.Operands[4]);
+        Assert.Same(advanced.Operands[5],historySeries.Operands[5]);
+        Assert.Equal(V(null),historySeries.Operands[3].WorkCost);
+        Assert.Equal(V(17d),historySeries.Operands[3].WorkSell);
+        Assert.Null(History(inverseOperand with {WorkSell=V(18d)},historyPage));
+        Assert.Null(History(inverseOperand,historyPage,terms:false));
+        Assert.Null(History(inverseOperand,historyPage,ranges:false));
+        Assert.Null(History(inverseOperand,new(historyEnd,[historyEvent],silentJournalEntries:true)));
+        Assert.Null(first.OwnFinancialWorkHistoryValue(Receipt(first),session));
+        Assert.Null(advanced.AdvanceOwnWorkHistory(terminal,history with {Graph=inverse.ExpectedGraph},inverse,inverseReceipt,
+            inverseOperand,session,end,historyPage,historyEnd));
+
+        var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());
+        var redoReceipt=Receipt(redo);var redoEnd=new SqlWriteFeedCursor(epoch,15,1,7);
+        var redoEvent=SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(redoReceipt,epoch),
+            redoReceipt.OperationId,session,epoch,redoReceipt.RequestFingerprint,15);
+        var redoPage=new SqlWriteFeedPage(redoEnd,[redoEvent]);
+        var redoNative=inverseOperand with {WorkCost=V(0d)};
+        var redone=SqlFinancialGraphCommand.AfterOwnFinancialWorkHistory(history,redo,redoReceipt,redoNative,
+            session,historyEnd,redoPage,redoEnd,()=>true,_=>true);
+        Assert.NotNull(redone);Assert.True(SqlLinkedFinancialGraph.Same(terminal.Graph,redone.Graph));
+        Assert.NotNull(historySeries.AdvanceOwnWorkHistory(history,redone,redo,redoReceipt,redoNative,
+            session,historyEnd,redoPage,redoEnd));
     }
 
     [Fact]

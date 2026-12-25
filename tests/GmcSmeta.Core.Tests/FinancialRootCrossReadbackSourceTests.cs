@@ -33,7 +33,10 @@ public sealed class FinancialRootCrossReadbackSourceTests
         Assert.Contains("!ReferenceEquals(read.Writes[1].Receipt,target.ConfirmedReceipt)",cost);
         Assert.Contains("!ExactFinancialRootPrefix(burst)",cost);
         Assert.Contains("source.CrossTab?source.Parent.Original:source.Tab.Original",cost);
-        Assert.Contains("financialRead!.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?",cost);
+        Assert.Contains("financialRead!.WorkHistoryPage is {} history && financialRead.Writes is [var inverse]",cost);
+        Assert.Contains("oldSeries!.AdvanceOwnWorkHistory(source.Parent.Original,advanced.Original,inverse.Command,inverse.Receipt,",cost);
+        Assert.Contains("nativeHistory,source.Session,source.Parent.Cursor,history,verified.Financial.Cursor)",cost);
+        Assert.Contains("financialRead.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?",cost);
         Assert.Contains("oldSeries!.RetainAfterOwnNotes(advanced.Original,noteOnly):oldSeries!.AdvanceOwn(advanced.Original,financialRead.Writes,financialRead.Operands,source.Session)",cost);
         Assert.Contains("return next is not null?advanced with {FinancialRoots=next}",cost);
         Assert.Contains("!readback.Source.ViewCurrent()",cost);

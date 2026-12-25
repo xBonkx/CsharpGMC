@@ -24,16 +24,8 @@ public partial class EstimateView
     private bool PublishCrossSummaryMoney(SummaryProjection projection,CostMissingPriceIndex missing,
         IReadOnlyDictionary<SummaryRow,SummaryRow> labels,ContractTotals? contract,Func<bool> owner)
     {
-        if(!owner())return false;
-        ClearSummaryAggregateLabels();
-        foreach(var (row,label) in labels)
-        {
-            if(!owner() || !GridSelectionScope.IsCurrentRow(SummaryGrid,row))return false;
-            SummaryAggregateLabels.Add(row,label);
-            _summaryPaintedGroups.Add(row);
-            row.NotifyAggregateMoney();
-        }
-        if(!owner())return false;
+        if(!PublishSummaryAggregateLabels(SummaryAggregateLabels,_summaryPaintedGroups,labels,owner,
+            row=>GridSelectionScope.IsCurrentRow(SummaryGrid,row)))return false;
         _summaryDisplayMissing=missing;
         if(!PaintSummaryTileValues(projection,missing,publicationCurrent:owner,provisionalContract:contract))return false;
         if(owner())ShowSummaryMissingCaption();

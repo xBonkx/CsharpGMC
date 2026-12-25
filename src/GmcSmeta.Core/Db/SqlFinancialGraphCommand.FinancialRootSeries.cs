@@ -483,6 +483,40 @@ internal sealed partial class SqlFinancialGraphCommand
             return new(terminal,roots.Where(p=>p.Key!=changed.Target.Id).ToDictionary());
         }
 
+        // One exact, already verified history edge on the CURRENT mounted
+        // parent graph. The original inverse may have been created earlier
+        // in a series; its graph cannot overwrite independent roots or the
+        // opposite work field. Preserve the existing candidate roles.
+        internal FinancialRootSeries? AdvanceOwnWorkHistory(SqlFinancialGraphOriginal parentBefore,
+            SqlFinancialGraphOriginal terminal,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,
+            SqlMaterialMarkupOriginal actual,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor)
+        {
+            if(command.OwnFinancialWorkHistoryValue(receipt,session) is not {} change ||
+                parentBefore.Identity!=basis.Identity || terminal.Identity!=basis.Identity ||
+                parentBefore.FixtureNonce!=basis.FixtureNonce || terminal.FixtureNonce!=basis.FixtureNonce ||
+                basis.SummaryLink is not null || terminal.SummaryLink is not null ||
+                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) ||
+                floor.ProtocolEpoch!=basis.Identity.ProtocolEpoch || !cursor.IsSameCompletedCheckpoint(page.Cursor) ||
+                !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
+                !SqlLinkedFinancialGraph.Same(basis.Graph,parentBefore.Graph) ||
+                !SqlLinkedFinancialGraph.IsExactCellChange(parentBefore.Graph,terminal.Graph,
+                    new(change.Target,change.Before,change.After)) ||
+                !roots.TryGetValue(change.Target.Id,out var prior) || !prior.Work ||
+                actual.PositionId!=change.Target.Id || actual.ProcurementId is not null ||
+                prior.Row.ProcurementId is not null || prior.Row.WorkCost is null || prior.Row.WorkSell is null ||
+                actual.WorkCost is null || actual.WorkSell is null ||
+                !AddressedFinancialRoot.MatchesGraph(basis,prior.Row) ||
+                !AddressedFinancialRoot.MatchesGraph(terminal,actual))return null;
+            var cost=change.Target.Field=="work_cost";
+            if(!(cost?prior.Row.WorkCost:prior.Row.WorkSell).Equals(change.Before) ||
+                !(cost?actual.WorkCost:actual.WorkSell).Equals(change.After) ||
+                !SameFinancialRootOperands(prior.Row,cost?actual with {WorkCost=prior.Row.WorkCost}:
+                    actual with {WorkSell=prior.Row.WorkSell}))return null;
+            var next=roots.ToDictionary(p=>p.Key,p=>p.Value);
+            next[actual.PositionId]=prior with {Row=actual};
+            return new(terminal,next);
+        }
+
         // Only a verified own-read terminal graph is handed back here. Reuse
         // untouched candidates, replacing one final native operand per affected
         // root, while the actual ordered chain retains every own receipt.

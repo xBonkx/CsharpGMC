@@ -28,6 +28,50 @@ internal sealed partial class SqlFinancialGraphCommand
                 !amount.Before.Equals(amount.After) && formula.Before.Equals(formula.After)) ? amount:null;
     }
 
+    // History owns a different proof from a forward reservation. Only a
+    // real inverse/redo of the guarded, single physical work field can use
+    // the current mounted graph. Its historical graph is NEVER substituted.
+    internal SqlWriteAppliedChange? OwnFinancialWorkHistoryValue(SqlWriteReceipt receipt,Guid session) =>
+        inverse && OwnFinancialRootValue(receipt,session) is {} change &&
+        change.Target.Field is ("work_cost" or "work_sell") ? change:null;
+
+    internal static SqlFinancialGraphOriginal? AfterOwnFinancialWorkHistory(SqlFinancialGraphOriginal displayed,
+        SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
+        Func<bool> termsCurrent,Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots)
+    {
+        if(!displayed.EstimateCells || displayed.SummaryLink is not null || displayed.Graph.HasOtherContract ||
+            !IsIndependentCompanyQuantityOwner(displayed.Identity) || command.Original.Identity!=displayed.Identity ||
+            command.FixtureNonce!=displayed.FixtureNonce || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
+            command.Intent.ProtocolEpoch!=floor.ProtocolEpoch || !cursor.IsSameCompletedCheckpoint(page.Cursor) ||
+            !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
+            command.OwnFinancialWorkHistoryValue(receipt,session) is not {} change || actual.PositionId!=change.Target.Id ||
+            actual.ProcurementId is not null || actual.WorkCost is null || actual.WorkSell is null ||
+            !displayed.Graph.Cells.TryGetValue(change.Target,out var before) || !before.Equals(change.Before))return null;
+        try
+        {
+            var terminal=displayed with {Graph=displayed.Graph.ProjectCell(new(change.Target,change.Before,change.After))};
+            if(!termsCurrent() || !VerifyAddressedFinancialRootReceipts(terminal,
+                new Dictionary<long,SqlMaterialMarkupOriginal>{{actual.PositionId,actual}},
+                new Dictionary<long,(SqlFinancialGraphCommand,SqlWriteReceipt)>{{actual.PositionId,(command,receipt)}},
+                session,currentRoots))return null;
+            return terminal;
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
+    internal static SqlFinancialGraphOriginal? ReadOwnFinancialWorkHistory(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal displayed,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,SqlMaterialMarkupOriginal actual,
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        return AfterOwnFinancialWorkHistory(displayed,command,receipt,actual,session,floor,page,cursor,
+            ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,displayed.Graph,token),
+            roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,
+                new Dictionary<long,SqlMaterialMarkupOriginal>{{actual.PositionId,actual}},roots,token));
+    }
+
     private static bool ExactFinancialRootLink(FinancialRootSeries series,SqlFinancialGraphOriginal displayed,
         SqlFinancialGraphCommand command,SqlLinkedFinancialGraph.Snapshot graph,
         ImmutableDictionary<long,FinancialRootSeries.Reservation> latest,ImmutableHashSet<Guid> operations,
