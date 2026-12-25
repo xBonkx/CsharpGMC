@@ -36,7 +36,7 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
             (history is null
                 ? !source.MergeReady || !a.UnusedWithoutHistory || !b.UnusedWithoutHistory
                 : !source.HistoryMergeReady || history.SourceCount<0 || history.TargetCount<0 ||
-                    (long)history.SourceCount+history.TargetCount is <1 or >SqlCatalogRenameCommand.MaxLinks ||
+                    (long)history.SourceCount+history.TargetCount is <1 or >SqlCatalogRenameCommand.MaxHistoryRows ||
                     new[]{history.SourceDigest,history.TargetDigest,history.MergedDigest,history.MergedLinks}.Any(d=>d.Length!=64)))
             throw Changed();
         Original=source;
@@ -134,8 +134,8 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
             """;
         return sql+$"""
              THEN 0 ELSE 1 END;
-            SELECT TOP(257) {SqlCatalogRenameCommand.HistoryColumns} FROM dbo.price_history {h} WHERE item_id=@source ORDER BY id;
-            SELECT TOP(257) {SqlCatalogRenameCommand.HistoryColumns} FROM dbo.price_history {h} WHERE item_id=@target ORDER BY id;
+            SELECT TOP({SqlCatalogRenameCommand.MaxHistoryRows+1}) {SqlCatalogRenameCommand.HistoryColumns} FROM dbo.price_history {h} WHERE item_id=@source ORDER BY id;
+            SELECT TOP({SqlCatalogRenameCommand.MaxHistoryRows+1}) {SqlCatalogRenameCommand.HistoryColumns} FROM dbo.price_history {h} WHERE item_id=@target ORDER BY id;
             """;
     }
     private static Pair ReadPair(SqlConnection conn,SqlTransaction tx,long source,long target,
@@ -166,10 +166,10 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
             return new(a,b,empty);
         }
         if(!empty || !r.NextResult()) throw Changed(); // actual positions must be absent
-        var ah=SqlCatalogRenameCommand.Rows(r,token);
+        var ah=SqlCatalogRenameCommand.Rows(r,token,SqlCatalogRenameCommand.MaxHistoryRows);
         if(ah is null || !r.NextResult()) throw Changed();
-        var bh=SqlCatalogRenameCommand.Rows(r,token);
-        if(bh is null || r.NextResult() || ah.Count+bh.Count>SqlCatalogRenameCommand.MaxLinks) throw Changed();
+        var bh=SqlCatalogRenameCommand.Rows(r,token,SqlCatalogRenameCommand.MaxHistoryRows);
+        if(bh is null || r.NextResult() || ah.Count+bh.Count>SqlCatalogRenameCommand.MaxHistoryRows) throw Changed();
         if(a is not null) a=a with { Links=SqlCatalogRenameCommand.DigestLinks([],ah) };
         if(b is not null) b=b with { Links=SqlCatalogRenameCommand.DigestLinks([],bh) };
         return new(a,b,ah.Count==0&&bh.Count==0,new(ah,bh));
@@ -205,7 +205,7 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
     internal static HistoryReview ReviewHistory(NativeHistory history)
     {
         var rows=history.Source.Concat(history.Target).ToArray();
-        if(rows.Length is <1 or >SqlCatalogRenameCommand.MaxLinks || rows.Any(row=>row.Length!=6)) throw Changed();
+        if(rows.Length is <1 or >SqlCatalogRenameCommand.MaxHistoryRows || rows.Any(row=>row.Length!=6)) throw Changed();
         var combined=rows.OrderBy(HistoryId).ToArray();
         if(combined.Any(row=>HistoryId(row)<=0) || combined.Select(HistoryId).Distinct().Count()!=combined.Length)
             throw Changed();

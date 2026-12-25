@@ -1462,7 +1462,27 @@ public partial class EstimateView
         if (_serverConflict && burst.MixedArticleRead is not null && _totalsPendingDisplay is {} pending && ReferenceEquals(pending.Writer,burst))
             ClearTotalsPendingDisplay(pending);
         InvalidateMaterialsComponentBurstMoney(burst);
-        if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
+        if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst))
+        {
+            _clearPreparedGroupPricePreview?.Invoke();
+            // Cancel in-flight aggregate projections before any reconciliation
+            // awaits SQL. Their old values do not prove the pending COMMIT.
+            if(_materialsSalePreviews.Values.Any(p=>p.Financial))ResetMaterialsAggregate(restoreTiles:true);
+            if(_summaryAggregateBaseline is {} baseline)
+            {
+                bool invalidate=false;
+                foreach(var entry in burst.Accepted)
+                    if(_summaryMoneyDrafts.TryGetValue(entry.Command.Intent.OperationId,out var draft) && draft.Complete)
+                    { _summaryMoneyDrafts[entry.Command.Intent.OperationId]=draft with {Complete=false};invalidate=true; }
+                if(invalidate)RefreshSummaryMoneyDrafts(baseline,discardPrevious:true);
+            }
+            // Retain the scalar input/outcome token, not its derived tiles.
+            if(_totalsPendingDisplay is {} figures && ReferenceEquals(figures.Writer,burst))
+            {
+                figures.ClearFigures?.Invoke();
+                if(ReferenceEquals(figures,_totalsPendingDisplay))figures.RestoreTiles?.Invoke();
+            }
+        }
         if ((burst.CostTabOwner is null || burst.HasCrossTabSale || burst.FooterMixed is not null) && ReferenceEquals(burst.Document, _estimate) && !_detached &&
             (_visibleEstimateMode == "estimate" || burst.HasCrossTabSale) && _cellMoneyPreviewActive && !_cellMoneyUnknown)
             InvalidateCellMoneyPreview();
@@ -1493,11 +1513,14 @@ public partial class EstimateView
                     var receipt = await item.Completion;
                     var confirmed = receipt.ScopedResult;
                     var unknown = receipt.RequiresScopedReconciliation(_scopedSession, item.Command.Intent);
+                    bool uncertainPaint=unknown;
                     if (unknown)
                     {
                         // Only the exact operation, after the accepted FIFO
                         // prefix has reached its fence. No replay.
                         _serverConflict = true;
+                        FenceFailedCrossFinancialRoot(burst,PendingCellOutcome.Uncertain);
+                        NotifyPendingCellOutcome(item.PricePreview,PendingCellOutcome.Uncertain);
                         InvalidateScopedBurstMoney(burst);
                         await queue.SealScopedAndDrainAsync();
                         try
@@ -1555,8 +1578,14 @@ public partial class EstimateView
                         burst.Pending.Remove((item.Id, item.Field));
                     var outcome=unknown ? PendingCellOutcome.Uncertain :
                         saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected;
-                    FenceFailedCrossFinancialRoot(burst,outcome);
-                    NotifyPendingCellOutcome(item.PricePreview,outcome);
+                    // A recovered positive receipt authorizes history only
+                    // after native readback, not restoration of the retired
+                    // monetary forecast. A proved rejection may clear its token.
+                    if(!uncertainPaint || outcome==PendingCellOutcome.Rejected)
+                    {
+                        FenceFailedCrossFinancialRoot(burst,outcome);
+                        NotifyPendingCellOutcome(item.PricePreview,outcome);
+                    }
                 }
                 await burst.Preparation;
                 await queue.WhenIdleAsync();
@@ -1596,6 +1625,84 @@ public partial class EstimateView
         _scopedCellBurst is not { Running: true } && !_scopedWritePending &&
         Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0;
 
+    // Failure is not permission to move an editor to another snapshot. The
+    // same parent/FIFO owner may retire an UNSUBMITTED text only after its
+    // exact raw input has reached the recovery ledger (not another writer).
+    private bool FailedScopedBurstOwnsReadback(ScopedCellBurst burst) =>
+        !burst.Running && ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
+        ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce==_scopedReadNonce && burst.Connection==_sqlConnectionString &&
+        ReferenceEquals(burst.StageSnapshot,_inlineStagesOn?_inlineStagesData:null) &&
+        (_serverConflict || _saveError is not null || _scopedUnresolved is not null || _scopedQueue?.Blocked==true);
+
+    private void PreserveFailedScopedEditor(ScopedCellBurst burst,IReadOnlyList<long> ids,string field,string rawInput,string label,int? contract=null)
+    {
+        bool SameTarget(CellEditRecoveryLedger.Attempt attempt)=>attempt.Field==field && attempt.ContractId==contract &&
+            attempt.PositionIds.SequenceEqual(ids);
+        var prior=burst.Accepted.LastOrDefault(a=>SameTarget(a.Recovery));
+        if(prior?.Recovery.Input==rawInput || burst.UnfinishedRecovery is {} retained && SameTarget(retained) && retained.Input==rawInput)return;
+        var attempt=contract is int id?_cellRecovery.BeginContract(id,field,rawInput,label):_cellRecovery.Begin(ids,field,rawInput,label);
+        _cellRecovery.RecordFailure(attempt,false,"Правка не отправлена: предыдущая запись требует сверки. Сравните ввод с сервером.");
+        burst.UnfinishedRecovery=attempt;
+        AttachSaveCloseGuard();
+    }
+
+    private bool TryFinishScopedCostEditorForReadback()
+    {
+        if(!HasActiveCostGridEdit())return true;
+        if(_scopedReadNonce is null || !_saveAwaitingReadback || _detached || !IsLoaded || _scopedWritePending ||
+            Volatile.Read(ref _pendingWrites)!=0 || ScopedQueuePending!=0 ||
+            _scopedCellBurst is not {} burst || !FailedScopedBurstOwnsReadback(burst))return false;
+        var grid=_visibleEstimateMode switch {"materials"=>MaterialsGrid,"summary"=>SummaryGrid,"totals"=>TotalsGrid,_=>null};
+        if(grid is null || !HasGridEdit(grid) || new[]{MaterialsGrid,SummaryGrid,TotalsGrid}.Any(g=>!ReferenceEquals(g,grid) && HasGridEdit(g)))return false;
+        if(GridEditInteraction.EditingCellContent(grid) is {} content)
+        {
+            if(grid.CurrentCell.Column is not {} column || GridEditInteraction.FindTextEditor(content) is not {} editor)return false;
+            var raw=editor.Text;
+            var addressed=ReferenceEquals(grid,MaterialsGrid)?_addressedMaterialsPurchase:ReferenceEquals(grid,SummaryGrid)?_addressedSummaryPurchase:null;
+            if(addressed is {} purchase && ReferenceEquals(purchase.Row,grid.CurrentCell.Item) && ReferenceEquals(purchase.Column,column) &&
+                ReferenceEquals(purchase.Parent,_scopedEstimateFinancial) && ReferenceEquals(purchase.Parent.Cursor,burst.Cursor) && purchase.Id>0)
+            {
+                if(raw!=purchase.OpenText)PreserveFailedScopedEditor(burst,[purchase.Id],"purchase_price",raw,purchase.Name);
+            }
+            else if(ReferenceEquals(grid,MaterialsGrid) && _scopedMaterialsEditor is {} material &&
+                ReferenceEquals(material.Row,grid.CurrentCell.Item) && ReferenceEquals(material.Column,column) &&
+                material.Nonce==burst.Nonce && material.Contract==_contractId && material.Visit==_materialsFeedVisit &&
+                ReferenceEquals(material.Cursor,_scopedMaterialsCursor) && ReferenceEquals(material.Snapshot,_materialsData) &&
+                ReferenceEquals(material.Originals,_scopedMaterialsCells) && material.Ids.Length>0 && material.Ids.All(id=>id>0))
+            {
+                if(!CostEditorUnchanged(material.NativeLiteral,material.Input,raw))
+                    PreserveFailedScopedEditor(burst,material.Ids,material.Field,raw,material.Row.Name);
+            }
+            else if(ReferenceEquals(grid,SummaryGrid) && _scopedSummaryInlineEdit is {} summary &&
+                ReferenceEquals(summary.Row,grid.CurrentCell.Item) && ReferenceEquals(summary.Column,column) &&
+                summary.Nonce==burst.Nonce && summary.Connection==burst.Connection && summary.Contract==_contractId &&
+                summary.Visit==_summaryFeedVisit && summary.LoadVersion==_summaryLoadVersion && ReferenceEquals(summary.Owner,burst.Cursor) &&
+                ReferenceEquals(summary.Cursor,_scopedSummaryCursor) && ReferenceEquals(summary.Data,_costSummaryData) &&
+                ReferenceEquals(summary.NumericOriginals,_scopedSummaryNumbers) && summary.MemberIds.All(id=>id>0) &&
+                (summary.MemberIds.Length>0 || summary.Row.IsTransport))
+            {
+                if(!CostEditorUnchanged(summary.NativeLiteral,summary.OriginalText,raw))
+                    PreserveFailedScopedEditor(burst,summary.MemberIds,ScopedSummaryNumericField(summary.Field)??
+                            ScopedSummaryIdentityTextField(summary.Field)??summary.Field,raw,summary.RecoveryLabel,
+                            summary.MemberIds.Length==0?_contractId:null);
+            }
+            else if(ReferenceEquals(grid,TotalsGrid) && _totalsTransportInput is {Direct:true} totals &&
+                ReferenceEquals(totals.Row,grid.CurrentCell.Item) && ReferenceEquals(totals.Column,column) &&
+                ReferenceEquals(totals.Original,_scopedTotalsGridOriginal) && totals.Original.ContractId==_contractId &&
+                totals.Original.ProtocolEpoch==burst.Cursor.ProtocolEpoch && ReferenceEquals(_totalsFeedOwner,burst.Cursor) &&
+                ReferenceEquals(column.GetCellContent(totals.Row),content) && ReferenceEquals(content.Tag,totals))
+            {
+                if(raw!=(column.SortMemberPath=="cost"?totals.Row.CostRaw:totals.Row.SellRaw))
+                    PreserveFailedScopedEditor(burst,[],SqlTotalsArticlePolicy.Column(totals.Article),raw,"Итоги",_contractId);
+            }
+            else return false; // unknown/retired editor still belongs to the user
+            try { if(!grid.CancelEdit(DataGridEditingUnit.Cell))return false; }
+            catch(InvalidOperationException ex){SetStatus("Не удалось закрыть редактор: "+ex.Message,true);return false;}
+        }
+        try { return GridEditInteraction.FinishIdleRowEdit(grid) && !HasActiveCostGridEdit(); }
+        catch(InvalidOperationException ex){SetStatus("Не удалось завершить строку: "+ex.Message,true);return false;}
+    }
+
     private bool TryFinishScopedEstimateEditorForReadback()
     {
         if (EditingPendingPercentHeader) return false;
@@ -1607,34 +1714,14 @@ public partial class EstimateView
             // A successful burst leaves the next real editor alone. A failed
             // burst cannot admit that input anymore: retain it before closing
             // the editor, without dispatching or claiming an unknown COMMIT.
-            if (_scopedCellBurst is not { Running: false } burst ||
-                !ReferenceEquals(burst.Document, _estimate) ||
-                !ReferenceEquals(burst.Cursor, _scopedCursor) ||
-                burst.Nonce != _scopedReadNonce || burst.Connection != _sqlConnectionString ||
-                !ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) ||
-                !(_serverConflict || _saveError is not null ||
-                  _scopedUnresolved is not null || _scopedQueue?.Blocked == true) ||
+            if (_scopedCellBurst is not {} burst || !FailedScopedBurstOwnsReadback(burst) ||
                 EstimateGrid.CurrentCell.Item is not EditableEstimateRow row ||
                 row.Id <= 0 || row.IsVirtual || row.IsGroup || row.IsSystem ||
                 EstimateGrid.CurrentCell.Column is not { } column ||
                 Field(column) is not { } field || !(IsScopedBurstField(field) || field is "name" or "unit") ||
                 GridEditInteraction.FindTextEditor(content) is not { } editor)
                 return false;
-            var rawInput = editor.Text;
-            var previous = burst.Accepted.LastOrDefault(item => item.Id == row.Id && item.Field == field);
-            // If WPF left the accepted cell editor open, its exact text is
-            // already owned by a confirmed receipt or the retained attempt.
-            var retained = burst.UnfinishedRecovery;
-            if (previous?.Recovery.Input != rawInput &&
-                !(retained is not null && retained.PositionIds[0] == row.Id &&
-                  retained.Field == field && retained.Input == rawInput))
-            {
-                var attempt = _cellRecovery.Begin([(long)row.Id], field, rawInput, row.Source.Name);
-                _cellRecovery.RecordFailure(attempt, false,
-                    "Правка не отправлена: предыдущая запись требует сверки. Сравните ввод с сервером.");
-                burst.UnfinishedRecovery = attempt;
-                AttachSaveCloseGuard();
-            }
+            PreserveFailedScopedEditor(burst,[(long)row.Id],field,editor.Text,row.Source.Name);
             // Preserve first, even if WPF cancellation fails or throws.
             try
             {

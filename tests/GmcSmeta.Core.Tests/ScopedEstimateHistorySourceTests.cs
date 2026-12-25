@@ -15,12 +15,38 @@ public sealed class ScopedEstimateHistorySourceTests
         var end = source.IndexOf("private void ResetScopedQueue()", start, StringComparison.Ordinal);
         var route = source[start..end];
         var awaitReconcile = route.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent)", StringComparison.Ordinal);
-        var owner = route.IndexOf("if (_detached || visit != _scopedEstimateVisit) return false;", StringComparison.Ordinal);
+        var owner = route.IndexOf("if (_detached || visit != _scopedEstimateVisit || !ReferenceEquals(_scopedUnresolved,pending)", StringComparison.Ordinal);
         var history = route.IndexOf("RecordScopedFinancialHistory(pending.Command, result", StringComparison.Ordinal);
         var release = route.IndexOf("_scopedUnresolved = null;", StringComparison.Ordinal);
         Assert.True(awaitReconcile >= 0 && owner > awaitReconcile && history > owner && release > history);
+        Assert.Contains("!ReferenceEquals(cursor,_scopedCursor)",route[owner..history]);
+        Assert.Contains("ScopedQueueIntentCurrent(pending.Command,connectionString,nonce,cursor.ProtocolEpoch)",route[owner..history]);
         var reload = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.xaml.cs"));
         Assert.Contains("await ReconcileScopedFinancialAsync(scopedNonce, visit)", reload);
+    }
+
+    [Fact]
+    public void UnknownReceiptRevokesCalculatedPaintBeforeJournalAndNeverReplaysTheCommand()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        const string relative="src/GmcSmeta.App/EstimateView.ScopedCells.cs";
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative)))root=root.Parent;
+        var cells=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        var begin=cells.IndexOf("private async Task CollectScopedCellReceiptsAsync",StringComparison.Ordinal);
+        var end=cells.IndexOf("private bool ScopedEstimateEditorReadbackPending",begin,StringComparison.Ordinal);
+        var fifo=cells[begin..end];
+        var uncertain=fifo.IndexOf("NotifyPendingCellOutcome(item.PricePreview,PendingCellOutcome.Uncertain)",StringComparison.Ordinal);
+        var invalidate=fifo.IndexOf("InvalidateScopedBurstMoney(burst)",uncertain,StringComparison.Ordinal);
+        var journal=fifo.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(",StringComparison.Ordinal);
+        var history=fifo.IndexOf("RecordScopedFinancialHistory(item.Command, confirmed",StringComparison.Ordinal);
+        Assert.True(uncertain>=0 && invalidate>uncertain && journal>invalidate && history>journal);
+        Assert.Contains("if(!uncertainPaint || outcome==PendingCellOutcome.Rejected)",fifo[history..]);
+        Assert.DoesNotContain("queue.EnqueueScoped",fifo);
+        var recovery=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedDiscount.cs"));
+        var dispatch=recovery[recovery.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync",StringComparison.Ordinal)..
+            recovery.IndexOf("private bool VerifyScopedFinancialReadback",StringComparison.Ordinal)];
+        Assert.True(dispatch.IndexOf("awaitingReconciliation?.Invoke()",StringComparison.Ordinal)<dispatch.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32",StringComparison.Ordinal));
+        Assert.Contains("if(!uncertainPaint || !unknown && confirmed is null)",recovery);
     }
 
     [Fact]

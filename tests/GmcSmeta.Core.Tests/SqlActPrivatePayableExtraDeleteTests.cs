@@ -7,14 +7,15 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActPrivatePayableExtraDeleteTests
 {
-    private static SqlActExtraCommand.Original Basis(bool top=false,bool rowsExact=true,string allocation="",bool bySystem=false)
+    private static SqlActExtraCommand.Original Basis(bool top=false,bool rowsExact=true,string allocation="",bool bySystem=false,
+        string mode="sum",double discount=0d,long cents=12345,bool linked=false,long adjustment=0)
     {
         const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
         var date=new DateTime(2026,12,22);
         var key=top ? "dns" : "";
-        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C",key,"1",date,date,date,"sum","main",
-            null,"",null,false,DiscountOverride:true,ManualTotalCents:12345,SectionJson:allocation,SmrBySystem:bySystem,
-            SpecialForm:top ? SqlActChargeOriginal.RequireSpecialForm(key,9,key,"{}",20d,rowsExact) : null);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C",key,"1",date,date,date,mode,linked ? "dop" : "main",
+            linked ? 6L : null,"",linked ? "C" : null,false,Discount:discount,DiscountOverride:true,ManualTotalCents:cents,SectionJson:allocation,SmrBySystem:bySystem,
+            SpecialForm:top ? SqlActChargeOriginal.RequireSpecialForm(key,9,key,"{}",20d,rowsExact) : null) {GrossAdjustmentCents=adjustment};
         var h=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(hidden).Single().Invoke([
             scope,4L,SqlActChargeField.Pnr,SqlWriteValue.From(7d),true,new[]{SqlWriteValue.From(5d),SqlWriteValue.From(3d)},
             null,((long?)BitConverter.DoubleToInt64Bits(20d),(bool?)rowsExact)]);
@@ -22,11 +23,11 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         var p=new SqlActExtraCommand.Position(7,1,"Доп","шт",3,10.005,true,true,false,true,false,"",false,0,"",false,SystemId:5);
         var line=new SqlActExtraCommand.Line(8,p.Id,3,"",10.005,0);
         var other=p with {Id=11,Order=0,Extra=false,Qty=1,Price=50.985};
-        var a=KsFinancialPolicy.Calculate(81m,3m,5m,7m,20m,top,manualTotalCents:12345);
+        var a=KsFinancialPolicy.Calculate(81m,3m,5m,7m,20m,top,adjustment,discountPercent:(decimal)discount,manualTotalCents:cents);
         var act=new SqlServerActs.ActInfo(4,"1",date,date,date,false,2,a.Gross,ContractId:2,Ks3Net:a.Ks3Net,
             Vat:a.Vat,Materials:a.Materials,Smr:3m,Transport:5m,Pnr:7m,VatRate:20m,VatOnTop:top,
-            RowsExact:rowsExact,DiscountOverride:true,ManualTotalCents:12345,SectionAmountsJson:allocation,SmrBySystem:bySystem);
-        return new(h,5,"system",3,5,[p,other],[line,line with {Id=12,PositionId=11,Qty=1,Price=50.985}],[],
+            GrossAdjustmentCents:adjustment,RowsExact:rowsExact,DiscountPercent:(decimal)discount,DiscountOverride:true,ManualTotalCents:cents,SectionAmountsJson:allocation,SmrBySystem:bySystem);
+        return new(h,5,"system",3,5,[p,other],[line,line with {Id=12,PositionId=11,Qty=1,Price=50.985,WorkPrice=mode=="pos" ? 3d : 0d}],[],
             LinkedDeletionTarget:7,ProtectedDeletion:new(0,"empty"))
         {
             AllowDeletionFinancialMetadata=true,PayableAct=act,PayableTag=new(2,key,top ? 9L : null,top ? key : null,top ? "{}" : null,false),
@@ -36,6 +37,82 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
 
     private static SqlActExtraCommand Delete(SqlActExtraCommand.Original o)=>
         SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),o,7,Guid.NewGuid(),Guid.NewGuid());
+
+    private static SqlServerKsContractScope.Scope LegalScope(SqlActExtraCommand.Original o,
+        SqlServerActs.ActInfo? peer=null)
+    {
+        var own=o.PayableAct! with {SourceName="ДС"};
+        var documents=new SqlServerKsContractScope.Document[]{new(6,1,"main","C","",null,"",20m,""),
+            new(2,1,"dop","C","",6,o.Header.Identity.Form,20m,"")};
+        return new(2,"C",documents,peer is null ? [own] : [peer,own]) {LegalAgreementId=3,
+            Storage=new(null,null,null)};
+    }
+
+    private static SqlActExtraCommand.PayableLegalProof Legal(SqlServerKsContractScope.Scope scope,string peer="native-peer") =>
+        new(scope,new("headers","",peer,""),4);
+
+    [Theory]
+    [InlineData("sum",12345L)]
+    [InlineData("percent",12345L)]
+    [InlineData("systems",12345L)]
+    [InlineData("pos",12345L)]
+    [InlineData("percent",-1L)]
+    [InlineData("systems",-1L)]
+    [InlineData("pos",-1L)]
+    public void LinkedDraftDeletionUsesExistingNativeAmountsForAllModes(string mode,long cents)
+    {
+        var json=mode=="pos" ? "{\"transport\":{\"5\":2.25}}" : "{\"smr\":{\"5\":3},\"transport\":{\"5\":2.25}}";
+        var o=Basis(allocation:json,bySystem:true,mode:mode,discount:12.5d,cents:cents,linked:true);
+        var lines=o.Lines.Select(l=>l.PositionId==7 ? l with {Formula="@11*3"} : l).ToList().AsReadOnly();
+        var graph=lines.ToDictionary(l=>l.PositionId,l=>(l.Formula,Money.FromDouble(l.Qty)));
+        var calculated=ActQuantityFormulas.Calculate(graph,graph.ToDictionary(x=>x.Key,x=>(x.Value.Item2,x.Value.Formula)),new HashSet<long>{11});
+        o=o with {Lines=lines,HasLinkedExtras=true,PayableFormulas=SqlActExtraCommand.PayableFormulaProof.FromCalculated(lines,calculated),
+            AllocationSystems=new HashSet<long>{5},AllocationOwners=mode=="pos" ? [new(7,5,0),new(11,5,0)] : null};
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o,7)); // linked owner alone is not financial authority
+        var scope=LegalScope(o); var legal=Legal(scope); o=o with {PayableLegal=legal};
+        var command=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
+        var amounts=KsFinancialPolicy.Calculate(50.99m,3m,5m,7m,20m,false,discountPercent:12.5m,manualTotalCents:cents);
+        Assert.Equal(amounts,command.PayableAfter);
+        Assert.False(command.SupportsStructuralHistory);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="section_amounts_json" && e.Expected.MatchesNative(json));
+        Assert.True(command.PrepareScope(command.Intent).TryGetMode(new(SqlWriteEntity.Agreement,3,SqlWriteScopeRole.Aggregate),out var aggregate));
+        Assert.Equal(SqlWriteLockMode.Exclusive,aggregate);
+        var saved=scope.Acts[0] with {Lines=1,Materials=amounts.Materials,Vat=amounts.Vat,Ks3Net=amounts.Ks3Net,Total=amounts.Gross};
+        var after=scope with {Acts=[saved]};
+        Assert.True(legal.MatchesAfter(Legal(after),o.PayableAct!,amounts));
+        Assert.False(legal.MatchesAfter(Legal(after,"changed native peer"),o.PayableAct!,amounts));
+        Assert.False(legal.MatchesAfter(Legal(after with {Acts=[saved with {Materials=saved.Materials+0.01m}]}),o.PayableAct!,amounts));
+        if(mode=="pos") Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {AllocationOwners=null},7));
+    }
+
+    [Fact]
+    public void AdjustedSpecialAnnexKeepsGrossAdjustmentAndNativeChargeWitness()
+    {
+        var o=Basis(top:true,allocation:"{\"transport\":{\"5\":2.25}}",cents:-1,linked:true,adjustment:125);
+        o=o with {AllocationSystems=new HashSet<long>{5},PayableLegal=Legal(LegalScope(o))};
+        var command=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
+        Assert.Equal(KsFinancialPolicy.Calculate(50.99m,3m,5m,7m,20m,true,125),command.PayableAfter);
+        Assert.Equal(125L,command.ReceiptGrossAdjustmentCents);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="gross_adjustment_cents" && e.Expected.MatchesNative(125L));
+    }
+
+    [Fact]
+    public void PrivateDeletionCannotChangeSignedGroupOrLaterSignedHistory()
+    {
+        var o=Basis(top:true,linked:true);
+        var peer=o.PayableAct! with {Id=41,ContractId=6,Signed=true,Number="2",Date=o.PayableAct.Date.AddDays(-1)};
+        var scope=LegalScope(o,peer);
+        Assert.NotNull(SqlActExtraCommand.PrivatePayableAfter(o with {PayableLegal=Legal(scope)},7));
+        // Both actual selected/KС-3 and following signed cumulative history are protected.
+        var mixed=scope with {Acts=[peer with {Number="1",Date=o.PayableAct.Date},scope.Acts[1]]};
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {PayableLegal=Legal(mixed)},7));
+        var later=scope with {Acts=[peer with {Date=o.PayableAct.Date.AddDays(1)},scope.Acts[1]]};
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {PayableLegal=Legal(later)},7));
+        // A VAT-included manual total with unchanged gross/net/VAT keeps later history identical.
+        var included=Basis(linked:true);
+        var includedScope=LegalScope(included,peer with {Date=included.PayableAct!.Date.AddDays(1)});
+        Assert.NotNull(SqlActExtraCommand.PrivatePayableAfter(included with {PayableLegal=Legal(includedScope)},7));
+    }
 
     [Theory]
     [InlineData(false,@"{""smr"":{},""transport"":{""5"":2.25,""0"":1}}")]

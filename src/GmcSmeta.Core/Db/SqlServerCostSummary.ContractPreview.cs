@@ -298,34 +298,42 @@ public static partial class SqlServerCostSummary
             if (money.Target.Field == "price") saleEdit = new(priceId.Value,"price",price.ToString(CultureInfo.InvariantCulture));
             parents.Add(money.Target.Id);
         }
-        var family = new Dictionary<long, CostMaterialsPosition>();
-        foreach (var p in materials.Positions)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!parents.Contains(p.Id) && !(p.ParentId is long owner && parents.Contains(owner))) continue;
-            if (priceId is int targetRoot && p.ParentId == targetRoot || p.Id is <= 0 or > int.MaxValue || p.IsAreaSummary || p.Work ||
-                (parents.Contains(p.Id) && p.ParentId is not null) || !family.TryAdd(p.Id, p)) return null;
-        }
-        if (parents.Any(parent => !family.ContainsKey(parent))) return null;
-        if (priceId is int priceRow && !MatchesRootPriceSnapshot(rootPrice!,family[priceRow])) return null;
+        if (ReadOrdinaryMaterialFamilies(estimate, materials, parents, token) is not { } family) return null;
+        if (priceId is int priceRow && (family.Values.Any(p => p.ParentId == priceRow) ||
+            !MatchesRootPriceSnapshot(rootPrice!,family[priceRow]))) return null;
         if (standaloneFormula || parents.Count >= 3 || rootPrice is not null)
             foreach (var writer in witnesses)
                 if (!family.TryGetValue(writer.Intent.Changes[0].Target.Id, out var source) ||
                     !MatchesComponentSnapshot(writer, source, standaloneFormula: standaloneFormula) || !UnsignedMaterialOwner(writer, estimate.ContractId)) return null;
         foreach (var (child, before) in beforeQty)
             if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != owners[child] || leaf.Qty != before) return null;
-        foreach (var p in materials.Positions)
-        {
-            token.ThrowIfCancellationRequested();
-            if (p.ParentId is long owner && !parents.Contains(owner) && family.ContainsKey(owner) ||
-                family.TryGetValue(p.Id, out var member) && !ReferenceEquals(member, p)) return null;
-        }
-
-        if (!MatchesEstimateFamily(estimate, family, parents, token)) return null;
         var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token, saleEdit);
         if (projected is null || saleEdit is null && projected.Totals != estimate.Totals) return null;
         share?.Invoke(projected);
         return saleEdit is null ? estimate.Totals : projected.Totals;
+    }
+
+    // The preview and its later Summary consumer must validate the exact same
+    // unchanged parent and all direct siblings, not just edited child money.
+    internal static Dictionary<long,CostMaterialsPosition>? ReadOrdinaryMaterialFamilies(EstimateDocument estimate,
+        CostMaterialsData materials,HashSet<long> parents,CancellationToken token)
+    {
+        var family = new Dictionary<long,CostMaterialsPosition>();
+        foreach(var p in materials.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!parents.Contains(p.Id) && !(p.ParentId is long owner && parents.Contains(owner)))continue;
+            if(p.Id is <=0 or >int.MaxValue || p.IsAreaSummary || p.Work ||
+                parents.Contains(p.Id) && p.ParentId is not null || !family.TryAdd(p.Id,p))return null;
+        }
+        if(parents.Any(parent=>!family.ContainsKey(parent)))return null;
+        foreach(var p in materials.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if(p.ParentId is long owner && !parents.Contains(owner) && family.ContainsKey(owner) ||
+                family.TryGetValue(p.Id,out var member) && !ReferenceEquals(member,p))return null;
+        }
+        return MatchesEstimateFamily(estimate,family,parents,token)?family:null;
     }
 
     private static bool MatchesEstimateFamily(EstimateDocument estimate, IReadOnlyDictionary<long, CostMaterialsPosition> family,

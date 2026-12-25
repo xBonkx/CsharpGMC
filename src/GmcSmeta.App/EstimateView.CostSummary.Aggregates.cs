@@ -584,11 +584,11 @@ public partial class EstimateView
                 // Never quote totals for a different cohort or a guessed contractual sale/SMR.
                 if (showTotal && knownDocument)
                 {
-                    PaintSummaryTileValues(computed.View!.Result, missing, computed.View.Result.Shown);
+                    PaintSummaryTileValues(computed.View!.Result, missing, computed.View.Result.Shown, publicationCurrent: Current);
                     if (Current() && !computed.View.Result.Filtered && computed.Contract is { } contract)
-                        PaintSummaryContractPreview(contract);
+                        PaintSummaryContractPreview(contract, Current);
                 }
-                else PaintSummaryTileValues(baseline, _summaryMissingIndex, computed.View?.Result.Shown);
+                else PaintSummaryTileValues(baseline, _summaryMissingIndex, computed.View?.Result.Shown, publicationCurrent: Current);
                 if (Current()) ShowSummaryMissingCaption();
             }
         }

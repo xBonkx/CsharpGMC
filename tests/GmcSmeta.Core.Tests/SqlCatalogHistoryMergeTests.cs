@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -70,7 +71,62 @@ public sealed class SqlCatalogHistoryMergeTests
         Assert.True(command.MatchesAfter(new(null,command.Confirmed.Target,false,new([],[target]))));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogUnusedMergeCommand.ReviewHistory(new([target],[target])));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlCatalogUnusedMergeCommand.ReviewHistory(
-            new(Enumerable.Range(1,SqlCatalogRenameCommand.MaxLinks).Select(i=>Price(i)).ToArray(),[Price(999)])));
+            new(Enumerable.Range(1,SqlCatalogRenameCommand.MaxHistoryRows).Select(i=>Price(i)).ToArray(),[Price(3000)])));
+    }
+
+    [Theory]
+    [InlineData(257,0)]
+    [InlineData(1025,1023)]
+    [InlineData(2048,0)]
+    [InlineData(0,2048)]
+    public void WideHistoryUsesOneExactPairDigestReceiptAndSameCatalogScopes(int sourceCount,int targetCount)
+    {
+        var source=Enumerable.Range(targetCount+1,sourceCount).Select(i=>Price(i,contract:null)).ToArray();
+        var target=Enumerable.Range(1,targetCount).Select(i=>Price(i,purchase:0L)).ToArray();
+        var command=Command(new(source,target));
+        var a=command.Original.Item;
+        var b=command.Confirmed.Target;
+        var merged=target.Concat(source).ToArray();
+        var expected=Card(20,b.Name,merged);
+        Assert.True(command.MatchesBefore(new(a,b,false,new(source,target))));
+        Assert.True(command.MatchesAfter(new(null,expected,false,new([],merged))));
+        var changed=merged.ToArray();
+        changed[^1]=Price(sourceCount+targetCount,bits:12L);
+        Assert.False(command.MatchesAfter(new(null,expected,false,new([],changed))));
+        Assert.Equal(sourceCount>0?2:1,command.Intent.Changes.Count);
+        Assert.Equal(4,command.PrepareScope(command.Intent).Requests.Count);
+        Assert.Equal(nonce,SqlWriteExecutor.Prepare(command.Intent,command).FixtureNonce);
+    }
+
+    [Fact]
+    public void HistoryReaderAndRedirectShareBoundWithoutRelaxingPositionLimit()
+    {
+        var max=SqlCatalogRenameCommand.MaxHistoryRows;
+        Assert.Equal(2048,max);
+        Assert.Equal(SqlCatalogFillWorkRanges.MaxHistoryTotal,max);
+        Assert.Equal(256,SqlCatalogRenameCommand.MaxLinks);
+        using var table=new DataTable();
+        table.Columns.Add("id",typeof(long));
+        foreach(var id in Enumerable.Range(1,max)) table.Rows.Add((long)id);
+        using(var reader=table.CreateDataReader())
+            Assert.Equal(max,SqlCatalogRenameCommand.Rows(reader,default,max)!.Count);
+        using(var reader=table.CreateDataReader())
+            Assert.Null(SqlCatalogRenameCommand.Rows(reader,default));
+        table.Rows.Add((long)max+1);
+        using(var reader=table.CreateDataReader())
+            Assert.Null(SqlCatalogRenameCommand.Rows(reader,default,max));
+
+        // The real exact redirect has only two fixed parameters and one
+        // parameter per physical history ID, in the same derived VALUES list.
+        using var cmd=new SqlCommand();
+        cmd.Parameters.Add("@other",SqlDbType.BigInt).Value=20L;
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=10L;
+        SqlCatalogFillWorkRanges.BindKeys(cmd,Enumerable.Range(1,max).Select(i=>(long)i).ToArray());
+        var values=SqlCatalogFillWorkRanges.Values(max);
+        Assert.Equal(2050,cmd.Parameters.Count);
+        Assert.True(cmd.Parameters.Count<2100);
+        Assert.Equal((long)max,cmd.Parameters["@id"+(max-1)].Value);
+        Assert.EndsWith("(@id"+(max-1)+")",values);
     }
 
     [Fact]
@@ -79,7 +135,8 @@ public sealed class SqlCatalogHistoryMergeTests
         var sql=SqlCatalogUnusedMergeCommand.PairSql("pos","history",true,history:true);
         Assert.Contains("dbo.positions WITH (HOLDLOCK,ROWLOCK,FORCESEEK ([pos] (catalog_item_id))) WHERE catalog_item_id=@source",sql);
         Assert.Contains("dbo.positions WITH (HOLDLOCK,ROWLOCK,FORCESEEK ([pos] (catalog_item_id))) WHERE catalog_item_id=@target",sql);
-        Assert.Contains(SqlCatalogRenameCommand.HistoryColumns,sql);
+        Assert.Contains("SELECT TOP(2049) "+SqlCatalogRenameCommand.HistoryColumns,sql);
+        Assert.Equal(2,sql.Split("SELECT TOP(2049)").Length-1);
         Assert.Contains("dbo.price_history WITH (HOLDLOCK,ROWLOCK,FORCESEEK ([history] (item_id))) WHERE item_id=@source ORDER BY id",sql);
         Assert.Contains("dbo.price_history WITH (HOLDLOCK,ROWLOCK,FORCESEEK ([history] (item_id))) WHERE item_id=@target ORDER BY id",sql);
         Assert.Contains("COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.price_history',N'U'))=7",SqlCatalogUnusedMergeCommand.HistoryShapeSql);
@@ -91,6 +148,11 @@ public sealed class SqlCatalogHistoryMergeTests
         Assert.Contains("UPDATE dbo.price_history SET item_id=@other WHERE item_id=@id",old);
         Assert.Contains("AND id IN (SELECT id FROM (VALUES ",old);
         Assert.Contains("affected!=exactIds.Count",old);
+        Assert.Contains("exactIds.Count>SqlCatalogRenameCommand.MaxHistoryRows",old);
+        var rename=File.ReadAllText(Path.Combine(db,"SqlCatalogRenameCommand.cs"));
+        Assert.Contains("SELECT TOP(257) id,system_id,parent_id",rename);
+        Assert.Contains("SELECT TOP({MaxHistoryRows+1}) {HistoryColumns}",rename);
+        Assert.Contains("var prices=Rows(r,ct,MaxHistoryRows)",rename);
         var source=File.ReadAllText(Path.Combine(db,"SqlCatalogUnusedMergeCommand.cs"));
         var apply=source.Split("internal SqlWriteReceipt ApplyAndRecord(")[1].Split("internal Task<")[0];
         var before=apply.IndexOf("MatchesBefore(pair)",StringComparison.Ordinal);

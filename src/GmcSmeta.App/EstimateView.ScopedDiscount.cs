@@ -1489,11 +1489,14 @@ public partial class EstimateView
     {
         if (_scopedUnresolved is not { } pending) return true;
         var connectionString = _sqlConnectionString;
+        var cursor = _scopedCursor;
+        if(cursor is null || !ScopedQueueIntentCurrent(pending.Command,connectionString,nonce,cursor.ProtocolEpoch))return false;
         var result = await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent));
         // A recovery read must not publish history or release the pending guard
         // into a detached or newer visit of this editor.
-        if (_detached || visit != _scopedEstimateVisit) return false;
+        if (_detached || visit != _scopedEstimateVisit || !ReferenceEquals(_scopedUnresolved,pending) ||
+            !ReferenceEquals(cursor,_scopedCursor) || !ScopedQueueIntentCurrent(pending.Command,connectionString,nonce,cursor.ProtocolEpoch))return false;
         if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
         {
             RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst,
@@ -1646,13 +1649,20 @@ public partial class EstimateView
         var unknown = false;
         var directConflict = false;
         var ownerRefused = false;
+        var uncertainPaint = false;
         try
         {
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
-                field != "price" || cellOutcome is null ? null :
+                field is not ("price" or "cost_price") || cellOutcome is null ? null :
                 historyDirection==0 && _visibleEstimateMode == "materials" ? completion => CaptureAdmittedMaterialGroup(prepared, completion, recovery, cellOutcome) :
                 discountImage is not null && (historyDirection==0 || checkedInverseBasis is not null) ?
-                    completion => CaptureAdmittedDiscount(prepared, completion, recovery, cellOutcome, discountImage,checkedInverseBasis) : null);
+                    completion => CaptureAdmittedDiscount(prepared, completion, recovery, cellOutcome, discountImage,checkedInverseBasis) : null,
+                awaitingReconciliation: () =>
+                {
+                    uncertainPaint=true;
+                    if(ScopedQueueIntentCurrent(prepared,connectionString,nonce,cursor.ProtocolEpoch))_serverConflict=true;
+                    NotifyPendingCellOutcome(cellOutcome,PendingCellOutcome.Uncertain);
+                });
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
             failure = outcome.Failure;
@@ -1661,8 +1671,9 @@ public partial class EstimateView
         }
         finally
         {
-            NotifyPendingCellOutcome(cellOutcome, unknown ? PendingCellOutcome.Uncertain :
-                confirmed is not null ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
+            if(!uncertainPaint || !unknown && confirmed is null)
+                NotifyPendingCellOutcome(cellOutcome, unknown ? PendingCellOutcome.Uncertain :
+                    confirmed is not null ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
             _scopedWritePending = false;
             var remaining = Interlocked.Decrement(ref _pendingWrites);
             if (ownerRefused)
@@ -1763,7 +1774,7 @@ public partial class EstimateView
 
     private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
         string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null, Action? displayAccepted = null,
-        Action<Task<ContractCellSaveQueue.Receipt>>? admitted = null)
+        Action<Task<ContractCellSaveQueue.Receipt>>? admitted = null,Action? awaitingReconciliation=null)
     {
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
@@ -1811,6 +1822,11 @@ public partial class EstimateView
                 prepared.Adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null } &&
                 execution.ErrorType == nameof(SqlCostGroupOriginal.SupplierTransition.BeforeInverseMembershipChangedException) &&
                 SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: false);
+            // Retire the unknown visual result immediately, even while the
+            // journal/fence query or queue drain is waiting on the server.
+            if(unknown)
+                try { awaitingReconciliation?.Invoke(); }
+                catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
             // An explicit FIFO refusal has no SQL dispatch and no possible
             // COMMIT. Preserve the entered input without inserting a fence.
             // Retire a failed queue even if journal reconciliation later fails.

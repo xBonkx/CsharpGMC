@@ -13,6 +13,7 @@ internal static class SummaryEnterChecks
     {
         Scenario("kp",workRead:"w_usell"); Scenario("kp",workRead:"m_uprice");
         Scenario("kp",discardDraft:true);
+        Scenario("kp",failedDraft:true);Scenario("kp",failedDraft:true,draftUnknown:true);
         Scenario("kp",precise:"qty"); Scenario("kp",precise:"price"); Scenario("kp");
         Scenario("sup");
         Scenario("kp",false); Scenario("kp",true);
@@ -48,7 +49,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,string? workRead=null,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -168,6 +169,16 @@ internal static class SummaryEnterChecks
         {
             h.CheckCostLiteral(grid, rows[0], grid.Columns.Single(c=>c.SortMemberPath==(precise=="qty" ? "qty" : "m_uprice")),
                 "_scopedSummaryCursor", precise, precise=="qty" ? rows[0].QtyRaw : rows[0].PriceUnitRaw, 2.675d);
+            return;
+        }
+        if(failedDraft)
+        {
+            h.Window.Activate();Edit(0,"qty","3");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"Summary first native quantity held");
+            var draft=Begin(rows[1],"m_uprice")??throw new Exception("Independent Summary draft unavailable");
+            draft.Text="23,456";
+            h.FailWithUnsubmittedCostDraft(grid,rows[1].PositionId,"price",draft.Text,draftUnknown);
+            Check(panel.SummaryTileSellValue.Text==Money.Format(start),"failed first write must not retain predicted Summary totals");
             return;
         }
         if(discardDraft)

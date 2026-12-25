@@ -117,7 +117,7 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-04)
 
-- [ ] 05.4 Смешанный XLSX реквизитов/поставщика и специальных форм; ordinary plan+sale при факте и точная локальная плановая формула готовы [№A1335](S1_ACCEPT_A1000.md#s01-accept-a1335)
+- [ ] 05.4 Смешанный XLSX реквизитов/поставщика и специальных форм: composite typed operation still absent (identity/catalog retarget, per-row supplier create/reassign/clear, procurement/financial DML, one native receipt/inverse); ordinary plan+sale при факте и точная локальная плановая формула готовы [№A1335](S1_ACCEPT_A1000.md#s01-accept-a1335)
 - [ ] 05.5 Связанные формы/этапы, legal MAIN/ДС с актами/комплектующими, sale/transport; план exact ordinary MAIN numbered/unnumbered и ДС при факте готов [№A1329](S1_ACCEPT_A1000.md#s01-accept-a1329)
 
 **Условия и подтверждения**
@@ -132,8 +132,8 @@
 
 [В приёмке](S1_ACCEPTANCE.md#steps-2412-05)
 
-- [ ] 06.3 Проверить ручные итоги остальных строк при связанном @-графе и распределении; независимые точные формулы выбранной и остальных приватных строк готовы [№A1316](S1_ACCEPT_A1000.md#s01-accept-a1316)
-- [ ] 06.4 Сверить распределённые начисления
+- [ ] 06.3 Проверить ручные итоги остальных строк при связанном @-графе и распределении: private native linked draft legal payable case all SMR modes ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471); shared/retained/procurement-dependent targets with allocated/manual total still lack combined financial postimage + inbound @ proof; независимые точные формулы выбранной и остальных приватных строк готовы [№A1316](S1_ACCEPT_A1000.md#s01-accept-a1316)
+- [ ] 06.4 Сверить распределённые начисления: private extra delete distribution with/without manual total, all supported SMR modes, discount and legal peer proof ready [A1471](S1_ACCEPT_A1000.md#s01-accept-a1471). Remaining shared/protected allocation and non-private graph as 06.3.
 
 **Условия и подтверждения**
 
@@ -174,7 +174,7 @@
 - [ ] 09.2 Остальные требования штатной схемы (редактирование организаций/цен/слияние)
 - [ ] 09.4 Юридические поля используемых организаций: КС и КП читают часть реквизитов из live companies; immutable historical proof отсутствует. Неиспользуемые готовы [№A1308](S1_ACCEPT_A1000.md#s01-accept-a1308)
 - [ ] 09.5 Справочные цены: старый UI показывает последние цены связанных позиций, самостоятельного нативного writer нет; требуется согласовать отдельный сценарий, не создавать фиктивное поле
-- [ ] 09.6 Пакеты за пределами существующего 998-budget, связанные/этапные/company позиции, смешанные истории и история >256; точные ordinary independent листья нескольких владельцев в фактическом бюджете готовы [№A1331](S1_ACCEPT_A1000.md#s01-accept-a1331)
+- [ ] 09.6 Пакеты за пределами существующего 998-budget, связанные/этапные/company позиции, смешанные истории и история >2048; history-only 257–2048 exact native merge ready [A1473](S1_ACCEPT_A1000.md#s01-accept-a1473); точные ordinary independent листья нескольких владельцев в фактическом бюджете готовы [№A1331](S1_ACCEPT_A1000.md#s01-accept-a1331)
 
 **Условия и подтверждения**
 
@@ -194,9 +194,9 @@
 - [ ] 10.3.2 Более длинные смешанные серии: shared warm opposing pair plus third qty and fourth independent sale on distinct roots ready [A1460](S1_ACCEPT_A1000.md#s01-accept-a1460); same-root/repeated field/dependent and reverse borrowed КП editor remain. Existing A1338 pair preserved.
 - [ ] 10.4.1 Длинные зависимые серии/cold/linked/Totals, прочие назначения; ordinary warm pair КП/Материалы/Сводная и третий переход в любых этих порядках готовы [№A1330](S1_ACCEPT_A1000.md#s01-accept-a1330)
 - [ ] 10.4.2 Не применять оставшиеся зависимые межвкладочные/длинные серии при конфликте первой
-- [ ] 10.5.1 Пересчитать работы после принятия ввода
-- [ ] 10.5.2 Обновить суммы затронутой системы
-- [ ] 10.5.3 Показать изменения фактической закупки
+10.5.1 передан [A1470](S1_ACCEPT_A1000.md#s01-accept-a1470): shared existing native work row/aggregate rules, all four SMR modes and proof of unchanged contractual SMR semantics.
+10.5.2 передан [A1470](S1_ACCEPT_A1000.md#s01-accept-a1470): exact affected system common finalizer and unchanged other system rows, same accepted visible aggregate.
+- [ ] 10.5.3 Показать изменения фактической закупки: actual native fact root/component NULL→0 and clear in Materials plus exact warm ordinary Summary/Totals achieved [A1470](S1_ACCEPT_A1000.md#s01-accept-a1470); cold/filtered/linked/mixed discount+fact not yet admitted.
 - [ ] 10.6.1 Показать принятый ввод при первом открытии другой вкладки
 - [ ] 10.6.2 Обновить зависимые видимые суммы до завершения записи
 - [ ] 10.6.3 Сверить результат при завершении фоновой загрузки
@@ -237,8 +237,8 @@
 - [ ] 13.5.1 Подтвердить смешанные пакеты за границами уже проверенных сочетаний
 - [ ] 13.5.2 Проверить загрузку родительского КП при остальных режимах и повторах
 13.6.3 передан [A1456](S1_ACCEPT_A1000.md#s01-accept-a1456): exact prior/terminal peer financial witness + current native charge graph for admitted corrections/own inverse; missing authority/witness safe full fallback.
-- [ ] 13.7.1 При чужой записи перейти к полной сверке без потери своего ввода
-- [ ] 13.7.2 При неопределённом результате сохранения не подменять расчёт и отмену
+- [ ] 13.7.1 При чужой записи перейти к полной сверке без потери своего ввода: ordinary KP/Materials/Summary/Totals exact pending draft recovery ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); complex group/KS retired or stale-owner draft capture not completely proved.
+- [ ] 13.7.2 При неопределённом результате сохранения не подменять расчёт и отмену: ordinary exact uncertain preview revoke before reconciliation ready [A1468](S1_ACCEPT_A1000.md#s01-accept-a1468); KS/complex group immediate withdrawal still not fully proved, existing reconcile-only no replay retained.
 13.7.3 передан [A1461](S1_ACCEPT_A1000.md#s01-accept-a1461): oldest authoritative parent/cost floor from same snapshot min-valid metadata; expired parent fenced, existing authoritative fresh reload deferred until active input/receipts settle; fresh exact witnesses, no extra SQL.
 
 **Условия и подтверждения**
@@ -260,7 +260,7 @@
 - [ ] 14.8.1 Перенос скрытых/свёрнутых/вложенных групп внутри этапа или между его разделами; плоские mixed и полностью раскрытые direct families в одном разделе Материалов готовы [№A1339](S1_ACCEPT_A1000.md#s01-accept-a1339)
 14.8.2 передан [A1465](S1_ACCEPT_A1000.md#s01-accept-a1465): actual atomic selected full quantity transfer between two stages by same native full source IDs; both sections/owner, source zero and target addition, exact other allocations, old common allocation writer/own inverse. Protected or noncanonical types still refuse.
 14.9.1 передан [A1457](S1_ACCEPT_A1000.md#s01-accept-a1457): multiple selected linked stage roots/direct families → ordinary KP with exact source links and legacy standalone destination; no stage allocation changes.
-- [ ] 14.9.2 Проверить восстановление исходных связей при отмене
+14.9.2 передан [A1472](S1_ACCEPT_A1000.md#s01-accept-a1472): existing typed source witness and own created ID map for first/existing ordinary section; own undo/redo and stage volume inverse preserve exact source links and unrelated allocations, no production changes.
 
 **Условия и подтверждения**
 
@@ -276,8 +276,8 @@
 - [ ] 15.5.1 Передать подтверждённое количество в последующую правку цены одной группы
 - [ ] 15.5.2 Проверить обратный порядок изменения цены и количества
 - [ ] 15.6 Разобрать ввод плана первым при неполном снимке
-- [ ] 15.7.1 Сверить пересчёт по площади в м²
-- [ ] 15.7.2 Проверить сумму родителя при изменении вложенной комплектующей
+- [ ] 15.7.1 Сверить пересчёт по площади в м²: existing KP native area writer/own inverse exact; Materials component qty area parent admission deliberately blocked, requires shared native identity/projection route.
+15.7.2 передан [A1469](S1_ACCEPT_A1000.md#s01-accept-a1469): supported direct family exact full native parent/siblings, ordering, actual plan/fact and common row finalizer; 16 code checks, area-parent and deeper model separate.
 - [ ] 15.8.1 Сверить суммы изменённого этапа
 - [ ] 15.8.2 Проверить влияние этапа на общий итог договора
 

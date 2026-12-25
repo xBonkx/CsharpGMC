@@ -492,7 +492,7 @@ public static class SqlServerCatalog
     {
         if(itemId<=0 || mergeInto<=0 || itemId==mergeInto ||
             exactIds is not null && (string.IsNullOrEmpty(historyIndex) ||
-                exactIds.Count>SqlCatalogRenameCommand.MaxLinks || exactIds.Any(id=>id<=0) ||
+                exactIds.Count>SqlCatalogRenameCommand.MaxHistoryRows || exactIds.Any(id=>id<=0) ||
                 exactIds.Distinct().Count()!=exactIds.Count))
             throw new SqlWriteDependencyException("Недоступен точный состав истории цен.");
         if(exactIds?.Count==0) return;

@@ -104,6 +104,23 @@ internal sealed class ScopedEnterHarness : IDisposable
             throw new Exception("Discarding draft lost the original command's required receipt readback.");
     }
 
+    internal void FailWithUnsubmittedCostDraft(DataGrid grid,long? position,string field,string input,bool unknown)
+    {
+        if(GridEditInteraction.EditingCellContent(grid) is not {} content ||
+            GridEditInteraction.FindTextEditor(content)?.Text!=input || Submitted.Length!=1)
+            throw new InvalidOperationException("Expected the next unsent cost editor while first SQL is held");
+        RejectNext(unknown);
+        Wait(()=>Get("_scopedWritePending") is false && GridEditInteraction.EditingCellContent(grid) is null,
+            "failed cost FIFO preserved and closed its actual next draft");
+        var ledger=(CellEditRecoveryLedger)Get("_cellRecovery")!;
+        var attempts=ledger.Snapshot().Where(e=>e.Edit.Field==field && e.Edit.Input==input &&
+            (position is long id?e.Edit.PositionIds.SequenceEqual([id]):e.Edit.ContractId is >0)).ToArray();
+        if(attempts.Length!=1 || attempts[0].UnknownCommit || Submitted.Length!=1 || Get("_saveAwaitingReadback") is not true)
+            throw new InvalidOperationException("Unsubmitted cost draft was lost, replayed or classified as an unknown COMMIT");
+        if(((List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)Get("_scopedUndo")!).Count!=0)
+            throw new InvalidOperationException("Refused/uncertain first SQL received fabricated Undo");
+    }
+
     internal void AckNext() => Finish(true,false);
     internal void RejectNext(bool unknown=false) => Finish(false,unknown);
     private void Finish(bool ack,bool unknown)

@@ -249,7 +249,8 @@ public partial class EstimateView
             (tab.WarmPairReturn?.Owner() ?? tab.MaterialsOriginReturn?.Invoke())==true && tab.ImageCurrent?.Invoke()==true;
         if(tab.Image is not {} image || tab.MaterialsPrepared is not {} aggregate || !Owner()) return;
         PublishMaterialsAggregate(aggregate,aggregate.Tiles,Owner);
-        if(Owner()) PaintMaterialsContractPreview(image.Totals,image,publicationCurrent:Owner);
+        if(Owner() && !(tab.Delta is { IsCompletedSuccessfully: true } ready && ready.Result?.HasMaterialFacts == true))
+            PaintMaterialsContractPreview(image.Totals,image,publicationCurrent:Owner);
     }
 
     private async void RefreshMaterialsAggregate()
@@ -441,7 +442,8 @@ public partial class EstimateView
                     batches.Any(b => ReferenceEquals(b.Inputs, a.Command.Intent.Changes))))
             {
                 if (groupImage is not null) tab.Delta = Task.FromResult<AcceptedMoneyImage?>(groupImage);
-                if (tab.StandaloneCurrent is null || groupImage is not null)
+                if (tab.StandaloneCurrent is null || groupImage is not null ||
+                    tab.Delta is { IsCompletedSuccessfully: true } facts && facts.Result?.HasMaterialFacts == true)
                 {
                     if (tab.Burst.Accepted.Count==1 || CarriedVisit()) tab.MaterialsPrepared=projected;
                     KeepAcceptedMoney(tab, image, () => SameContractBasis() && retained.All(p => !p.Value.Uncertain &&

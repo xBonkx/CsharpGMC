@@ -145,7 +145,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         var exit = refresh.IndexOf("return;", busy, StringComparison.Ordinal);
         Assert.True(busy >= 0 && retry > busy && exit > retry);
         Assert.Contains("DraftDeleteConfirmationOpen || _stageCellConfirmation is not null || _moveOwnedReadback", refresh);
-        Assert.Contains("HasActiveCostGridEdit()", refresh);
+        Assert.Contains("!TryFinishScopedCostEditorForReadback()", refresh);
         Assert.DoesNotContain("_reloadTimer.Start();", refresh);
         Assert.True(refresh.IndexOf("await ReloadDocumentAsync();", StringComparison.Ordinal) > exit);
         Assert.Contains("if (acquired) _reloadLock.Release();\n            if (_reloadCancellation is null) _reloadTimer.Wake();", source);

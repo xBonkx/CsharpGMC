@@ -12,6 +12,11 @@ public partial class EstimateView
     private void CaptureAdmittedMaterialGroup(SqlWritePreparedCommand writer, Task<ContractCellSaveQueue.Receipt> completion,
         CellEditRecoveryLedger.Attempt recovery, Action<PendingCellOutcome> settled)
     {
+        if (writer.Adapter is SqlProcurementFieldCommand { IsMaterialInvoiceFact: true })
+        {
+            CaptureAdmittedMaterialFacts(writer, completion, recovery, settled);
+            return;
+        }
         if (completion.IsCompleted || _scopedCellBurst is not null || _acceptedCellTab is not null || !OrdinaryEstimateMoneyOwner ||
             _visibleEstimateMode != "materials" || _materialsMode != "same" || !MaterialsPanel.IsVisible ||
             _estimate is not { } doc || _scopedCursor is not { IsPartial:false } owner || _scopedReadNonce is not { } nonce ||
@@ -46,11 +51,11 @@ public partial class EstimateView
 
     private AcceptedCellTab? StartStandaloneMoney(EstimateDocument doc,SqlWriteFeedCursor owner,string nonce,long id,
         SqlWritePreparedCommand writer,Task<ContractCellSaveQueue.Receipt> completion,CellEditRecoveryLedger.Attempt recovery,
-        Action<PendingCellOutcome> settled,Func<bool> owns)
+        Action<PendingCellOutcome> settled,Func<bool> owns,string field="price")
     {
         if (_scopedCellBurst is not null || _acceptedCellTab is not null || !owns()) return null;
         var display = new ScopedCellBurst(doc,owner,nonce,_sqlConnectionString,null) { Running=true };
-        display.Accepted.Add(new(id, "price",writer,recovery,completion) { PricePreview=settled });
+        display.Accepted.Add(new(id, field,writer,recovery,completion) { PricePreview=settled });
         CaptureAcceptedCellTab(display);
         if (_acceptedCellTab is not { } tab || !ReferenceEquals(tab.Burst,display)) return null;
         tab.StandaloneCurrent=owns;
@@ -60,19 +65,21 @@ public partial class EstimateView
     // Normal feed visits always advance, including during our own visibility setters.
     // The local display lease can follow only a synchronous, observed old→new transition.
     // Inside IsVisibleChanged the source may already be hidden while the target is still hidden.
-    internal sealed class AcceptedCostVisits(Func<(long Estimate,long Materials,long Summary)> read,Func<string,bool> visible)
+    internal sealed class AcceptedCostVisits(Func<(long Estimate,long Materials,long Summary)> read,Func<string,bool> visible,
+        Func<long>? totalsRead = null)
     {
         private (long Estimate,long Materials,long Summary) floor=read();
+        private long totalsFloor=totalsRead?.Invoke() ?? 0;
         private (string From,string To)? move;
         private bool retired;
 
-        private static bool Cost(string page) => page is "estimate" or "materials" or "summary";
+        private bool Cost(string page) => page is "estimate" or "materials" or "summary" || totalsRead is not null && page=="totals";
         private bool Only(string page) => visible("estimate")==(page=="estimate") &&
-            visible("materials")==(page=="materials") && visible("summary")==(page=="summary");
+            visible("materials")==(page=="materials") && visible("summary")==(page=="summary") && (totalsRead is null || visible("totals")==(page=="totals"));
         private bool Observed(bool finished)
         {
             var now=read();
-            if (move is not {} own) return now==floor;
+            if (move is not {} own) return now==floor && (totalsRead is null || totalsRead()==totalsFloor);
             bool Cell(string page,long before,long count)
             {
                 var old=page==own.From; var next=page==own.To; var shown=visible(page);
@@ -80,7 +87,7 @@ public partial class EstimateView
                     count==unchecked(before+1) && shown==next || !finished && count==before && shown==old;
             }
             return Cell("estimate",floor.Estimate,now.Estimate) && Cell("materials",floor.Materials,now.Materials) &&
-                Cell("summary",floor.Summary,now.Summary);
+                Cell("summary",floor.Summary,now.Summary) && (totalsRead is null || Cell("totals",totalsFloor,totalsRead()));
         }
         internal bool Current => !retired && Observed(false);
         internal Action? Begin(string from,string to,Func<bool> owner)
@@ -92,7 +99,7 @@ public partial class EstimateView
             {
                 if (!active) return;
                 active=false;
-                if (owner() && Observed(true)) floor=read();
+                if (owner() && Observed(true)) { floor=read(); totalsFloor=totalsRead?.Invoke() ?? 0; }
                 else retired=true;
                 move=null;
             };
@@ -214,7 +221,8 @@ public partial class EstimateView
         if (mode == tab.Mode) return true;
         if (mode=="materials" && _submittedDiscountNote is {Tail.Accepted:[{Field:"cost_price"}]} invoice &&
             ReferenceEquals(invoice.Tab,tab) && invoice.Owner()) return true;
-        if (tab.Mode=="estimate") return tab.WarmDiscountTarget?.Invoke(mode)==true;
+        if (tab.Mode=="estimate" || tab.Delta is { IsCompletedSuccessfully:true } material && material.Result?.HasMaterialFacts==true)
+            return tab.WarmDiscountTarget?.Invoke(mode)==true;
         if (mode != "estimate" || tab.Delta is not { IsCompletedSuccessfully:true } ready || ready.Result is not { } delta ||
             !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing || HasActiveEstimateEdit() ||
             _rowViewIndex is not { } index || !ReferenceEquals(index.Rows,_rows)) return false;
@@ -1290,6 +1298,11 @@ public partial class EstimateView
                 var prior = ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
                 var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
+                if (delta.HasMaterialFacts && !ReferenceEquals(tab.MaterialFactSummarySource,source))
+                {
+                    tab.SummaryAmounts=null; // only the very same native source may retain derived costs
+                    tab.MaterialFactSummarySource=source;
+                }
                 var coldTotals = mode == "totals" && cold is { Empty: true };
                 var coldSummary = mode == "summary" && cold is { Empty: true };
                 var checkedCold=standalone && coldSummary;
@@ -1426,7 +1439,7 @@ public partial class EstimateView
                     var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
                     if (!Owns() || HasGridEdit(SummaryGrid) || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
                     var labels = projection.Result.Rows.ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
-                    var touched = delta.Positions.Values.Select(p => (long)(p.Before.ParentPositionId ?? p.Before.Id)).ToHashSet();
+                    var touched = delta.AffectedSummaryIds.ToHashSet();
                     var targets = shown.Where(row => row.IsTotalRow || delta.HasArticles && row.Kind == "extra" || row.MemberIds.Any(touched.Contains)).ToArray();
                     if (targets.Any(row => !labels.ContainsKey(SummaryRowSequence.Identity(row)))) return;
                     var returning=tab.WarmPairReturn?.Owner()==true ? tab.ReverseSummary : null;

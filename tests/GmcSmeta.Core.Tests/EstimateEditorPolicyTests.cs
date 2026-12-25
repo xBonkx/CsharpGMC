@@ -92,7 +92,7 @@ public sealed class EstimateEditorPolicyTests
         var refresh = shell[shell.IndexOf("private async void RefreshAfterSave(", StringComparison.Ordinal)..
             shell.IndexOf("private async Task ReloadDocumentAsync(", StringComparison.Ordinal)];
         Assert.Contains("Volatile.Read(ref _pendingWrites) > 0", refresh);
-        Assert.Contains("HasActiveCostGridEdit()", refresh);
+        Assert.Contains("!TryFinishScopedCostEditorForReadback()", refresh);
         Assert.Contains("TryFinishScopedEstimateEditorForReadback()", refresh);
     }
 
@@ -182,19 +182,29 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("TryFinishScopedEstimateEditorForReadback()", owner);
         Assert.Contains("GridEditInteraction.FinishIdleRowEdit(EstimateGrid)", owner);
         Assert.Contains("GridEditInteraction.EditingCellContent(EstimateGrid)", owner);
-        var recovery = owner.IndexOf("private bool TryFinishScopedEstimateEditorForReadback()", StringComparison.Ordinal);
-        var capture = owner.IndexOf("var rawInput = editor.Text;", recovery, StringComparison.Ordinal);
-        var retain = owner.IndexOf("_cellRecovery.RecordFailure(attempt, false", capture, StringComparison.Ordinal);
-        var cancel = owner.IndexOf("EstimateGrid.CancelEdit(DataGridEditingUnit.Cell)", retain, StringComparison.Ordinal);
-        Assert.True(recovery >= 0 && capture > recovery && retain > capture && cancel > retain);
-        Assert.Contains("burst.Accepted.LastOrDefault", owner[recovery..retain]);
-        Assert.Contains("burst.UnfinishedRecovery", owner[recovery..cancel]);
-        Assert.Contains("ReferenceEquals(burst.Document, _estimate)", owner[recovery..capture]);
-        Assert.Contains("_scopedCellBurst is not { Running: false } burst", owner[recovery..capture]);
-        Assert.DoesNotContain("EnqueueScoped", owner[recovery..cancel]);
+        var failed=owner.IndexOf("private bool FailedScopedBurstOwnsReadback",StringComparison.Ordinal);
+        var retain=owner.IndexOf("private void PreserveFailedScopedEditor",failed,StringComparison.Ordinal);
+        var cost=owner.IndexOf("private bool TryFinishScopedCostEditorForReadback()",retain,StringComparison.Ordinal);
+        var recovery=owner.IndexOf("private bool TryFinishScopedEstimateEditorForReadback()",cost,StringComparison.Ordinal);
+        Assert.True(failed>=0 && retain>failed && cost>retain && recovery>cost);
+        Assert.Contains("ReferenceEquals(burst.Document,_estimate)",owner[failed..retain]);
+        Assert.Contains("ReferenceEquals(burst.Cursor,_scopedCursor)",owner[failed..retain]);
+        Assert.Contains("burst.Accepted.LastOrDefault(a=>SameTarget(a.Recovery))",owner[retain..cost]);
+        Assert.Contains("burst.UnfinishedRecovery",owner[retain..cost]);
+        Assert.Contains("_cellRecovery.RecordFailure(attempt,false",owner[retain..cost]);
+        var costCancel=owner.IndexOf("grid.CancelEdit(DataGridEditingUnit.Cell)",cost,StringComparison.Ordinal);
+        Assert.Contains("PreserveFailedScopedEditor(burst",owner[cost..costCancel]);
+        Assert.Contains("!FailedScopedBurstOwnsReadback(burst)",owner[cost..costCancel]);
+        Assert.Contains("ReferenceEquals(material.Column,column)",owner[cost..costCancel]);
+        Assert.Contains("ReferenceEquals(summary.Owner,burst.Cursor)",owner[cost..costCancel]);
+        Assert.Contains("ReferenceEquals(content.Tag,totals)",owner[cost..costCancel]);
+        var cancel=owner.IndexOf("EstimateGrid.CancelEdit(DataGridEditingUnit.Cell)",recovery,StringComparison.Ordinal);
+        Assert.Contains("PreserveFailedScopedEditor(burst,[(long)row.Id],field,editor.Text,row.Source.Name)",owner[recovery..cancel]);
+        Assert.DoesNotContain("EnqueueScoped",owner[retain..cancel]);
         var reload = Source("EstimateView.xaml.cs");
         Assert.Contains("ScopedEstimateEditorReadbackPending", reload);
         Assert.Contains("!TryFinishScopedEstimateEditorForReadback()", reload);
+        Assert.Contains("!TryFinishScopedCostEditorForReadback()", reload);
         Assert.Contains("estimateNoteIds: document.Locked ? null", owner);
         Assert.Contains("noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", owner);
         Assert.Contains("estimateScalarOnly: true, allowIneligible: true", owner);

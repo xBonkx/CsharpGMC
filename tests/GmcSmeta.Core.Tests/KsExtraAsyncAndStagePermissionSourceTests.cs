@@ -417,8 +417,9 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     public void ManualPayableDeletionUsesExactNativeGraphAndWholeActProof()
     {
         var scoped=AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
-        Assert.Contains("(!hasFormula || details.ManualTotalCents>0)",scoped);
-        Assert.Contains("var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first) || hasFormula",scoped);
+        Assert.Contains("details.ManualTotalCents>=0 || details.SmrBySystem || !string.IsNullOrEmpty(details.SectionAmountsJson)",scoped);
+        Assert.Contains("var payable=!legacyEmptyOnly",scoped);
+        Assert.Contains("native.PayableLegal?.MatchesBasis(act)!=true",scoped);
         Assert.Contains("capturePayableTag:payable",scoped);
         Assert.Contains("RequireDisplayedExtraLines(null,sheet,native)",scoped);
         var core=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlActExtraCommand.cs");
@@ -431,5 +432,12 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("bits.Qty==0L && row.QtyByKp==0m",scoped);
         Assert.Contains("!original.RemainingFormulaValuesExact || original.FormulaDeletion is not null",core);
         Assert.Contains("SameNativeSequence(after.Lines.Where(l=>l.PositionId!=id)",core);
+        Assert.Contains("original.PayableLegal is { } legal && !legal.Matches(current.PayableLegal)",core);
+        Assert.Contains("priorLegal.MatchesAfter(after.PayableLegal,original.PayableAct,PayableAfter!)",core);
+        var legal=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlActExtraCommand.PayableLegal.cs");
+        Assert.Contains("requireOverview:true,readModel:readModel",legal);
+        Assert.Contains("ReadLegalNativeGraph(conn,tx,legal,header.ActId,token)",legal);
+        Assert.Contains("KsExplicitGroups.RequireSignedHistoryUnchanged(scope,Project(amounts))",legal);
+        Assert.Contains("foreach(var (row,_) in previous) row.Amount=next[row.SystemId]",scoped);
     }
 }

@@ -769,6 +769,7 @@ public partial class EstimateView : UserControl
         internal Action? SharedPrice;
         internal EstimateDocument? Image;
         internal CostSummaryAmounts.Snapshot? SummaryAmounts;
+        internal CostSummaryData? MaterialFactSummarySource;
         internal CostMaterialsData? ColdMaterials;
         internal CostSummaryData? ColdSummary;
         internal TagRules? ColdRules;
@@ -1627,7 +1628,7 @@ public partial class EstimateView : UserControl
             _reloadTimer.Defer();
             return;
         }
-        if (HasActiveCostGridEdit() ||
+        if (!TryFinishScopedCostEditorForReadback() ||
             (ScopedEstimateEditorReadbackPending
                 ? !TryFinishScopedEstimateEditorForReadback()
                 : HasActiveEstimateEdit() || Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid)))
@@ -1711,7 +1712,7 @@ public partial class EstimateView : UserControl
             if (prefetchedScoped is not null && visit != _scopedEstimateVisit) return;
             if (Volatile.Read(ref _pendingWrites) != (ownedMoveReadback ? 1 : 0) ||
                 (ownedMoveReadback && _queuedMoveSteps.Count != 0) ||
-                HasActiveCostGridEdit() ||
+                !TryFinishScopedCostEditorForReadback() ||
                 (HasActiveEstimateEdit() &&
                     (!ScopedEstimateEditorReadbackPending || !TryFinishScopedEstimateEditorForReadback())))
             {

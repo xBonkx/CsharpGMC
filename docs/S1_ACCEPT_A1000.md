@@ -2056,3 +2056,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1467 — №12 parent — unified cascade of first actual viewport — CODE READY, live acceptance pending.** All enumerated 12 substeps transferred: КП/Материалы [A1443](#s01-accept-a1443), Итоги [A1436](#s01-accept-a1436), Сводная [A1431–A1432](#s01-accept-a1431), all-contract KS actual tree [A1455](#s01-accept-a1455), remaining KS editor/report/history [A1463](#s01-accept-a1463), repeat financial prep [A1449](#s01-accept-a1449) and [A1464](#s01-accept-a1464). Shared real viewport + small reserve and same collection/background tail; exact owner/checkpoint, cancel obsolete portions, no premature command admission. Original full criteria and earlier proof references in pre-close [S1_START](https://github.com/xBonkx/CsharpGMC/blob/adb588cb41d84474ff74f5a912f684fb69fa08cf/docs/S1_START.md). Actual speed, WPF deep scroll, filter/equal-sort rows, and retained input on 2500+/10000 positions remain live acceptance (№785); not a release claim.
 
 Общая проверка A1461–A1467: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 538/547, все 9 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Fixed sum reclassification at zero now keeps canonical fixed SMR without extra rounding; all new partial-group and stage-transfer tests pass. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1468"></a>
+
+- [ ] **A1468 — №13.7.1/2 — ordinary peer/failure/unknown exact recovery — CODE READY (узкий набор).** KP/Materials/Summary/Totals preserve exact bound unsent draft in shared recovery ledger before CancelEdit, leave successful active editor alone. Unknown ACK immediately revokes optimistic totals/tiles before journal lookup, reconcile-only no replay, exact owner/session/cursor and authoritative reread before positive history. Complex group/KS immediate forecast withdrawal and retired owner draft not globally proved.
+
+<a id="s01-accept-a1469"></a>
+
+- [ ] **A1469 — №15.7.2 — exact parent sum after direct component input — CODE READY.** Same shared ordinary full family witness in Materials preview and AcceptedMoneyImage.Summary, exact parent and sibling order/identity/name/unit/qty/price/plan/fact/procurement/rounding; common canonical FinalizeRow before/after. Unchanged contract parent price/qty, true component subtotal and закуп amount, 16 financial combinations. Unsupported deeper and area families separate.
+
+<a id="s01-accept-a1470"></a>
+
+- [ ] **A1470 — №10.5.1/2 and 10.5.3 (partial) — shared accepted works/system/fact — CODE READY.** Existing common accepted work and affected system projection verified across four SMR modes, retail works separate from contractual SMR. Exact admitted actual native procurement fact image for ordinary root/component, NULL/0/clear and ordered component accumulator, warm plain Summary/Totals and Materials; no plan proxy. Cold/filtered/linked/mixed discount+fact remains 10.5.3.
+
+<a id="s01-accept-a1471"></a>
+
+- [ ] **A1471 — №06.3/4 — private extra deletion manual/allocated charges — CODE READY (узкий набор).** Existing exact private physical removal, no invented inverse; all four SMR modes, saved discount, distributions with/without manual total and linked legal draft owner/peer/aggregate lock. Native pos work proof zero for physically removed extra, exact all surviving section totals, signed history/native raw opening/deduction digest guarded. Shared/retained/procurement-dependent targets with external @ proof still missing combined financial postimage.
+
+<a id="s01-accept-a1472"></a>
+
+- [ ] **A1472 — №14.9.2 — source links and own inverse verified — CODE READY.** Existing linked clipboard value-copy to ordinary first/existing section, exact immutable source stage/full/root/child witnesses and generated target receipt; own Undo/Redo preserves source and uses fresh generated IDs. Native stage allocation inverse restores source/section/parent and unrelated allocation untouched; foreign/unknown refused. Tests only, no production change. Unsupported linked-target copy separately not admitted as legacy.
+
+<a id="s01-accept-a1473"></a>
+
+- [ ] **A1473 — №09.6 — history-only catalog merge 257–2048 — CODE READY (узкий набор).** Existing native exact history ledger shared bound 2048, same locks, digest receipt, physical redirect IDs and 2050 SQL parameters max, 256 position cap unchanged; >2048 and mixed/linked/stage/company cases remain. No new writer.
+
+Общая проверка A1468–A1473: App.Checks Release (cross-target) 0 ошибок; Core.Tests 522/531, все 9 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). All new checks pass; native owned sparse proof and plain full fallback separately verified. Живой WPF/SQL отдельно.

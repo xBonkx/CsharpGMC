@@ -31,6 +31,10 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal const int MaxLinks = 256;
+    // History rows have their own bounded, reviewed native storage. This
+    // existing catalog history budget fits the exact redirect's one native ID
+    // parameter per row plus source/target (<2100), without widening positions.
+    internal const int MaxHistoryRows = SqlCatalogFillWorkRanges.MaxHistoryTotal;
 
     internal static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
         row.Name.Length is >0 and <=2000 && !string.IsNullOrWhiteSpace(row.Name) && row.Name.Trim(' ')==row.Name.Trim() &&
@@ -269,7 +273,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 CONVERT(binary(8),purchase_price),CONVERT(binary(8),work_price),
                 HASHBYTES('SHA2_256',CONVERT(varbinary(max),name)),unit
                 FROM dbo.positions {positionsSeek} WHERE catalog_item_id=@id ORDER BY id;
-            SELECT TOP(257) {HistoryColumns}
+            SELECT TOP({MaxHistoryRows+1}) {HistoryColumns}
                 FROM dbo.price_history {pricesSeek} WHERE item_id=@id ORDER BY id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
@@ -280,18 +284,18 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         if (r.Read() || !r.NextResult()) return null;
         var positions=Rows(r,ct);
         if (positions is null || !r.NextResult()) return null;
-        var prices=Rows(r,ct);
+        var prices=Rows(r,ct,MaxHistoryRows);
         if (prices is null || r.NextResult()) return null;
         return new(id,key,name,unit,positions.Count,DigestLinks(positions,prices));
     }
 
-    internal static List<object?[]>? Rows(DbDataReader r,CancellationToken ct)
+    internal static List<object?[]>? Rows(DbDataReader r,CancellationToken ct,int maxRows=MaxLinks)
     {
         var result=new List<object?[]>();
         while (r.Read())
         {
             ct.ThrowIfCancellationRequested();
-            if (result.Count==MaxLinks) return null;
+            if (result.Count==maxRows) return null;
             result.Add(Enumerable.Range(0,r.FieldCount).Select(i=>r.IsDBNull(i) ? null : r.GetValue(i)).ToArray());
         }
         return result;

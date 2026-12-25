@@ -54,6 +54,73 @@ public sealed class ScopedStageTransferTests
         Assert.NotEmpty(command.Intent.Expectations);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConfirmedTransferUndoRestoresNativeSourceEdgesAndRedoUsesOnlyNewOwnRows(bool existing)
+    {
+        var session=Guid.NewGuid();
+        var basis=Basis(existing);
+        var row=basis.Rows[0];
+        var sections=basis.Sections.ToDictionary();
+        sections[(Full,SourceSection)]=sections[(Full,SourceSection)] with {CopyDigest="canonical section"};
+        basis=basis with {Sections=sections,Rows=[row with {Allocations=row.Allocations.OrderBy(a=>a.Stage).ToArray()}]};
+        row=basis.Rows[0];
+        var command=Assert.IsType<SqlStageAllocationCommand>(SqlStageAllocationCommand.CreateTransferOwnedSchema32(
+            Nonce,basis,From,To,Guid.NewGuid(),session));
+        SqlWriteExecutionResult Confirm(SqlStageAllocationCommand c,SqlStageAllocationCommand.Original image)
+        {
+            // Supply the already verified transactional native image just as
+            // ConfirmedHistoryRestoresPhysicalNativeQuantityAndFormula does.
+            typeof(SqlStageAllocationCommand).GetField("confirmedReadback",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(c,image);
+            var receipt=new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+            return new(SqlWriteExecutionState.ConfirmedApplied,SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(receipt),c.Intent));
+        }
+        SqlStageAllocationCommand.Node Apply(SqlStageAllocationCommand.Node n,SqlStageAllocationCommand c,long stage)=>n with
+        {
+            Quantity=c.Intent.Changes.Single(x=>x.Target.Id==n.SourceId && x.Target.Field==$"stage_{stage}_qty").Desired,
+            Formulas=c.Intent.Changes.Single(x=>x.Target.Id==n.SourceId && x.Target.Field==$"stage_{stage}_formulas").Desired
+        };
+        var movedRoot=existing?row.Destination(To)[0]:row.Source[0] with {Id=301,SourceId=Source,SystemId=8,SourceSystem=SourceSection};
+        var movedChild=existing?row.Destination(To)[1]:row.Source[1] with {Id=302,SourceId=Child,ParentId=301,SystemId=8,SourceSystem=SourceSection};
+        movedRoot=Apply(movedRoot,command,To); movedChild=Apply(movedChild,command,To);
+        var movedSections=sections.ToDictionary();
+        if(!existing) movedSections[(To,SourceSection)]=new(8,null,"new target") {CopyDigest="canonical section",EmptySourceNumber=true};
+        var peer=row.Allocations.Single(a=>a.Stage==22);
+        var moved=basis with {Sections=movedSections,Rows=[row with {
+            Destinations=new Dictionary<long,IReadOnlyList<SqlStageAllocationCommand.Node>>{[To]=[movedRoot,movedChild]},
+            Allocations=[new(To,movedRoot.Id,movedRoot.Quantity),peer]}]};
+        var ack=Confirm(command,moved);
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var undo=command.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.Equal(1,undo.TransferPositionCount);
+        Assert.Equal(2,undo.Intent.Changes.Select(c=>c.Target.Id).Distinct().Count());
+        foreach(var change in undo.Intent.Changes)
+        {
+            var forward=command.Intent.Changes.Single(c=>c.Target==change.Target);
+            Assert.Equal(forward.Desired,change.Expected); Assert.Equal(forward.Expected,change.Desired);
+        }
+        // Undo reinstates the same full position/section identities but never
+        // resurrects the removed physical stage IDs; existing target IDs stay.
+        var restoredRoot=Apply(row.Destination(From)[0] with {Id=501},undo,From);
+        var restoredChild=Apply(row.Destination(From)[1] with {Id=502,ParentId=501},undo,From);
+        var restoredGraphs=row.Destinations.ToDictionary(); restoredGraphs[From]=[restoredRoot,restoredChild];
+        var restored=basis with {Rows=[row with {Destinations=restoredGraphs,Allocations=row.Allocations.Select(a=>a.Stage==From?
+            a with {Id=restoredRoot.Id}:a).ToArray()}]};
+        Assert.Equal(Source,restoredRoot.SourceId); Assert.Equal(Child,restoredChild.SourceId);
+        Assert.Equal(restoredRoot.Id,restoredChild.ParentId); Assert.Equal(SourceSection,restoredChild.SourceSystem);
+        Assert.Equal(peer,restored.Rows[0].Allocations.Single(a=>a.Stage==22));
+        var redo=undo.CreateInverse(session,Confirm(undo,restored),Guid.NewGuid());
+        Assert.Equal(command.Intent.Changes.ToArray(),redo.Intent.Changes.ToArray());
+        // The native evidence includes the new own physical source row IDs;
+        // a redo cannot be replayed against the pre-move physical image.
+        Assert.NotEqual(command.Intent.Expectations.Single(x=>x.Target.Field=="stage_allocation_original").Expected,
+            redo.Intent.Expectations.Single(x=>x.Target.Field=="stage_allocation_original").Expected);
+        Assert.DoesNotContain(redo.Intent.Changes,c=>c.Target.Field.StartsWith("stage_22_"));
+    }
+
     [Fact]
     public void MoveRejectsNoncanonicalSourceCommitmentShapeFormulasAndRoundingLoss()
     {
@@ -99,9 +166,19 @@ public sealed class ScopedStageTransferTests
         var write=apply.IndexOf("ApplyScopedAllocations(",StringComparison.Ordinal);
         Assert.True(first>=0 && first<write && apply.LastIndexOf("RequireSemanticDeletionEdges(",StringComparison.Ordinal)>write);
         Assert.Contains("batchTransferRemovals:stageTransfer",apply);
+        Assert.Contains("!before.Source.SequenceEqual(saved.Source)",apply);
+        Assert.Contains("!before.Allocations.Where(q => !touched.Contains(q.Stage)).SequenceEqual(saved.Allocations.Where(q => !touched.Contains(q.Stage)))",apply);
+        Assert.Contains("RequireCreatedIdentity(createdPhysicalIds, input.StageId, node.Id, next.Id)",apply);
+        Assert.Contains("next.Id != previous.Id",apply);
+        Assert.Contains("d[0].SourceId != id",core);
+        Assert.Contains("n.SourceSystem != a[0].SystemId",core);
+        Assert.Contains("n.ParentId != d[0].Id || !children.Contains(n.SourceId!.Value)",core);
         Assert.Contains("stageTransfer:stageTransfer",core.Split("internal SqlStageAllocationCommand CreateInverse",2)[1]);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerStages.ScopedAllocation.cs");
         Assert.Contains("else if(batchTransferRemovals)",sql);
         Assert.Contains("DeleteScopedAllocationBatch(conn,tx,edits.Where",sql);
+        Assert.Contains("CopyStageRow(conn, tx, stage, system, root.Id, wantedRoot.NativeQuantity, null, wantedRoot)",sql);
+        Assert.Contains("CopyStageRow(conn, tx, stage, system, child.Id, value.NativeQuantity, parent, value)",sql);
+        Assert.Contains("onCreated?.Invoke(stage, child.Id, id)",sql);
     }
 }

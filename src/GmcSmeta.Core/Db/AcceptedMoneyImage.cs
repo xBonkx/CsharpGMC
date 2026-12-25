@@ -3,7 +3,7 @@ using GmcSmeta.Core.Domain;
 namespace GmcSmeta.Core.Db;
 
 // Immutable display delta. Never advance an editor original, cursor or receipt from this object.
-internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocument Document,
+internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocument Document,
     IReadOnlyDictionary<long, (EstimateRow Before, EstimateRow After)> Positions,
     IReadOnlyList<(EstimateRow Before, EstimateRow After)> Sections, SqlWriteChange[] Changes)
 {
@@ -500,6 +500,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     internal CostMaterialsData? Materials(CostMaterialsData source, CancellationToken token)
     {
+        if (MaterialFacts is not null) return ProjectMaterialFacts(source, token);
         if (Prefix is {} prefix)
             return prefix.Materials(source,token) is {} after ? (this with {Prefix=null,Basis=prefix.Document}).Materials(after,token) : null;
         if (source.Locked || source.TransportAmount != Basis.Totals.Transport ||
@@ -531,6 +532,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     internal CostSummaryData? Summary(CostSummaryData source, CancellationToken token, CostMaterialsData? materials = null)
     {
+        if (MaterialFacts is not null) return ProjectMaterialFactsSummary(source, materials, token);
         if (Prefix is {} prefix)
             return prefix.Summary(source,token) is {} after ? (this with {Prefix=null,Basis=prefix.Document}).Summary(after,token) : null;
         if (source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr ||
@@ -575,30 +577,42 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         if (children.Count > 0)
         {
             // Summary rounds after each component in SQL order. A subtotal delta would lose pennies.
-            if (materials is null || Materials(materials, token) is not { } updated) return null;
-            var leaves = updated.Positions.Where(p => p.ParentId is long parent && children.Contains(parent))
-                .ToDictionary(p => p.Id);
+            if (materials is null || Basis.RoundRows is not bool roundRows || source.RoundClientRows!=roundRows ||
+                source.RowRounding is { } rule && Basis.RowRounding!=rule ||
+                SqlServerCostSummary.ReadOrdinaryMaterialFamilies(Basis,materials,children,token) is not { } family ||
+                Materials(materials, token) is not { } updated) return null;
+            var ordered = updated.Positions.Where(p => p.ParentId is long parent && children.Contains(parent))
+                .GroupBy(p=>p.ParentId!.Value).ToDictionary(g=>g.Key,g=>new Queue<CostMaterialsPosition>(g));
             var expected = new SqlServerCostSummary.SummaryComponentCosts();
             var projected = new SqlServerCostSummary.SummaryComponentCosts();
             foreach (var member in source.PlanComponents)
             {
                 token.ThrowIfCancellationRequested();
                 if (!children.Contains(member.Parent)) continue;
-                if (!leaves.Remove(member.Id, out var leaf) || leaf.ParentId != member.Parent || leaf.SystemId != member.System ||
+                // Both readers preserve p.[order],p.id within a physical parent.
+                // Equal old subtotal alone cannot prove this non-associative fold.
+                if (!ordered.TryGetValue(member.Parent,out var siblings) || !siblings.TryDequeue(out var leaf) ||
+                    leaf.Id!=member.Id || leaf.SystemId != member.System ||
                     leaf.NativeProcurementId != member.Procurement || leaf.Fact.HasValue != member.Fact) return null;
                 if (leaf.UnitCost is not decimal cost) continue;
                 expected.Add(member.Parent, Positions.TryGetValue(member.Id, out var pair) ? pair.Before.Qty : leaf.Qty, cost);
                 projected.Add(member.Parent, leaf.Qty, cost);
             }
-            if (leaves.Count != 0) return null;
+            if (ordered.Values.Any(siblings=>siblings.Count!=0)) return null;
             var affected = new Dictionary<long, CostSummaryRow>();
             foreach (var root in source.Rows)
             {
                 token.ThrowIfCancellationRequested();
                 if (!children.Contains(root.Id)) continue;
-                if (root.ComponentCost != (expected.For(root.Id) ?? 0m) ||
+                var parent=family[root.Id];
+                var oldCost=expected.For(root.Id);
+                if (root.Work || root.SystemId!=parent.SystemId || root.Name!=parent.Name || root.Unit!=parent.Unit ||
+                    root.Qty!=parent.Qty || root.UPrice!=parent.Price || root.Plan!=parent.Plan || root.FactPrice!=parent.Fact ||
+                    root.Fact!=parent.Fact.HasValue || root.UCost!=parent.UnitCost || root.NativeProcurementId!=parent.NativeProcurementId ||
+                    parent.NativeProcurementId.HasValue && !root.ProcurementIdentityKnown ||
+                    root!=SqlServerCostSummary.FinalizeRow(root with {MCost=0m,ComponentCost=0m,Kids=false},oldCost,roundRows) ||
                     !affected.TryAdd(root.Id, projected.For(root.Id) is decimal cost
-                        ? SqlServerCostSummary.FinalizeRow(root, cost, source.RoundClientRows) : root)) return null;
+                        ? SqlServerCostSummary.FinalizeRow(root, cost, roundRows) : root)) return null;
             }
             if (affected.Count != children.Count ||
                 SqlServerCostSummary.OverlaySummaryMoney(source, [affected], CostMissingPrice.None, out _, token) is not { } withChildren) return null;

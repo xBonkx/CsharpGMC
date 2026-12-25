@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
 {
@@ -189,6 +191,56 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("materialSupplier || materialInvoiceFact, materialInvoiceFact", commandSource);
         var read = Source("Core/Db/SqlPlainPositionRead.cs");
         Assert.Contains("if (materialInvoiceFact) materialTemplate = materialTemplate.Replace(MaterialSupplierDerivedOwner, \"1=0\"", read);
+    }
+
+    [Theory]
+    [InlineData(false, null, "0", 0)]
+    [InlineData(false, 4.0, "", 6)]
+    [InlineData(true, null, "0", 0)]
+    [InlineData(true, 4.0, "", 6)]
+    public void ActualFactReprojectsCompleteNativeMaterialAndSummaryAmounts(bool component, double? previous,
+        string input, int effective)
+    {
+        var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
+        var rootId=41L; var leafId=component ? 42L : rootId;
+        var original=NativeFact(leafId,85,previous,epoch,component ? rootId : null);
+        var command=SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFact(nonce,original,Guid.NewGuid(),session,input);
+        var writer=SqlWriteExecutor.Prepare(command.Intent,command);
+        var native=Money.FromDouble(previous ?? 0d);
+        decimal? old=previous.HasValue ? native : null;
+        var leaf=new CostMaterialsPosition(leafId,14,component ? rootId : null,"Фланец","шт",3m,10m,6m,old,"","","",false)
+            {NativeProcurementId=85};
+        var root=component ? leaf with {Id=rootId,ParentId=null,Fact=null,Plan=2m,NativeProcurementId=null,Qty=2m} : leaf;
+        var materials=new CostMaterialsData([(14,"Система",false,null)],component ? [root,leaf] : [leaf],0m,null,false);
+        var terms=new TotalsContract(12,"kp","test",20m,"sum",0m,7m,0m,0m,0m);
+        var contract=Totals.CalculateOne(new TagRules(),terms,[new TotalsSystem(14,0m)],[new TotalsPosition(14,root.Qty,root.Price,0m,false,false)],1);
+        var doc=new EstimateDocument(12,"","","","","test",20m,false,false,"",1,1,[],[],contract);
+        var next=leaf with {Fact=input=="" ? null : 0m};
+        var image=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromMaterialFacts(doc,materials,writer,
+            new Dictionary<long,SqlProcurementFieldOriginal>{{leafId,original}},new Dictionary<long,CostMaterialsPosition>{{leafId,leaf}},
+            new Dictionary<long,CostMaterialsPosition>{{leafId,next}},default));
+        Assert.Same(doc,image.Document);
+        var expected=component ? root.Qty*root.Plan!.Value + leaf.Qty*effective : leaf.Qty*effective;
+        var raw=new CostSummaryRow(rootId,14,"Фланец","шт",root.Qty,"",0,0,0,0,false,false,false,false,
+            root.UnitCost,root.Price,2m,8m,root.Fact.HasValue,root.Plan,false,false,FactPrice:root.Fact)
+            {ProcurementIdentityKnown=true,NativeProcurementId=root.NativeProcurementId};
+        var summaryRow=SqlServerCostSummary.FinalizeRow(raw,component ? leaf.Qty*leaf.UnitCost!.Value : null);
+        var summary=new CostSummaryData([(14,"Система",false)],[summaryRow],[],[],contract.Smr)
+        {DocumentTotals=contract,PlanComponents=component ? [new(leafId,rootId,14,85,old.HasValue)] : []};
+        var projected=Assert.IsType<CostSummaryAmounts.Snapshot>(image.ProjectSummary(summary,CostSummaryAmounts.PrepareSnapshot(summary),default,materials));
+        Assert.Equal(expected,projected.Amounts.MaterialCost);
+        Assert.Equal(summaryRow.WCost,projected.Amounts.WorkCost);
+        Assert.Equal(summaryRow.WSell,projected.Amounts.WorkSell);
+        Assert.Same(contract,projected.Data.DocumentTotals);
+        var priorTotals=SqlServerCostTotals.ProjectTotals(summary.Amounts,contract,0,false,false,false,0,0,0,0,0,0,0);
+        var nextTotals=image.TotalsView(priorTotals,projected);
+        Assert.Equal(expected,Assert.Single(nextTotals.Lines.Where(r=>r.Key=="mat")).Cost);
+        Assert.Equal(priorTotals.Lines.Single(r=>r.Key=="smr"),nextTotals.Lines.Single(r=>r.Key=="smr"));
+        var materialImage=Assert.IsType<CostMaterialsData>(image.Materials(materials,default));
+        Assert.Equal(expected,MaterialsTileTotals.CountBySystem(materialImage.Positions).BySystem[14].Cost);
+        Assert.Null(image.Summary(summary,default,materials with {}));
+        if(component) Assert.Null(image.Summary(summary with {PlanComponents=[]},default,materials));
+        else Assert.Null(image.Summary(summary with {Rows=[summaryRow with {NativeProcurementId=999}]},default,materials));
     }
 
     private static SqlProcurementFieldOriginal NativeFact(long position, long procurement, double? value, Guid epoch,

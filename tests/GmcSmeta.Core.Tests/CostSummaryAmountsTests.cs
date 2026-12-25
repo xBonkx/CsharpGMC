@@ -77,6 +77,43 @@ public sealed class CostSummaryAmountsTests
         Assert.Equal(400m, data.Amounts.PositionSell);
     }
 
+    [Theory]
+    [InlineData("sum", 250)]
+    [InlineData("percent", 75)]
+    [InlineData("systems", 180)]
+    [InlineData("pos", 100)]
+    public void AcceptedWorkRetailEditsUseTheSameRowSystemAndTotalsAmounts(string mode,int smr)
+    {
+        var root=SqlServerCostSummary.FinalizeRow(Raw("Воздуховод"));
+        var untouched=SqlServerCostSummary.FinalizeRow(Raw("Монтаж") with {Id=2,SystemId=2});
+        var contract=Totals.CalculateOne(new TagRules(),new TotalsContract(1,"kp","",0m,mode,250m,25m,0m,0m),
+            [new TotalsSystem(1,180m)],[new TotalsPosition(1,2m,150m,50m,false,false)],1);
+        var data=new CostSummaryData([(1,"П1",false),(2,"П2",false)],
+            SqlServerCostSummary.OwnFinancialRows([root,untouched],default),[],[],smr){DocumentTotals=contract};
+        SqlWriteChange Change(string field,double before,double after)=>new(new(SqlWriteEntity.Position,1,field),SqlWriteValue.From(before),SqlWriteValue.From(after));
+        var rows=SqlServerCostSummary.PreparedMoneyRows(data,[1],[Change("work_cost",30,34.125),Change("work_sell",50,73.125)]);
+        Assert.True(SqlServerCostSummary.CompleteSummaryMoneyScope([Change("work_cost",30,34.125),Change("work_sell",50,73.125)],rows,out var fixedContract));
+        Assert.True(fixedContract);
+        var next=Assert.IsType<CostSummaryData>(SqlServerCostSummary.OverlaySummaryMoney(data,[rows],CostMissingPrice.None,out _,default));
+        Assert.Equal(68.25m,next.Rows[0].WCost); Assert.Equal(146.25m,next.Rows[0].WSell);
+        Assert.Same(untouched,next.Rows[1]);
+        var snapshot=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(CostSummaryAmounts.PrepareSnapshot(data),next));
+        Assert.Equal(CostSummaryAmounts.Calculate(next),snapshot.Amounts);
+        // A plain borrowed array has no predecessor proof. The production
+        // projection must fully prepare it instead of claiming a sparse delta.
+        var borrowed=data with {Rows=data.Rows.ToArray()};
+        var borrowedNext=Assert.IsType<CostSummaryData>(SqlServerCostSummary.OverlaySummaryMoney(borrowed,[rows],CostMissingPrice.None,out _,default));
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(CostSummaryAmounts.PrepareSnapshot(borrowed),borrowedNext));
+        Assert.Equal(snapshot.Amounts,CostSummaryAmounts.PrepareSnapshot(borrowedNext).Amounts);
+        var systems=CostSummaryPresentation.Build(next).Where(r=>r.IsSystem).ToArray();
+        Assert.Equal(68.25m,systems[0].WorkCost); Assert.Equal(146.25m,systems[0].WorkSell);
+        Assert.Equal(untouched.WCost,systems[1].WorkCost); Assert.Equal(untouched.WSell,systems[1].WorkSell);
+        var totals=SqlServerCostTotals.ProjectTotals(snapshot.Amounts,contract,0,false,false,false,0,0,0,0,0,0,0);
+        var work=Assert.Single(totals.Lines.Where(r=>r.Key=="smr"));
+        Assert.Equal(snapshot.Amounts.WorkCost,work.Cost);
+        Assert.Equal((decimal)smr,work.Sell); // contractual SMR, never retail WSell
+    }
+
     [Fact]
     public void OnePassAmountsMatchIndependentSumsAndFreshPreview()
     {

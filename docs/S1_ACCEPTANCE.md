@@ -1158,3 +1158,10 @@
 - 14.8.2 atomic volume move between stages · [№A1465](S1_ACCEPT_A1000.md#s01-accept-a1465)
 - 11.6 stale complex group editor recovery · [№A1466](S1_ACCEPT_A1000.md#s01-accept-a1466)
 - **№12 parent** unified actual viewport cascade · [№A1467](S1_ACCEPT_A1000.md#s01-accept-a1467); live acceptance remains separate.
+
+- 13.7.1/2 ordinary recovery · [№A1468](S1_ACCEPT_A1000.md#s01-accept-a1468)
+- 15.7.2 native component parent sums · [№A1469](S1_ACCEPT_A1000.md#s01-accept-a1469)
+- 10.5.1/2/3 works/system/actual fact · [№A1470](S1_ACCEPT_A1000.md#s01-accept-a1470)
+- 06.3/4 private native allocated extra deletion · [№A1471](S1_ACCEPT_A1000.md#s01-accept-a1471)
+- 14.9.2 source links own Undo/Redo · [№A1472](S1_ACCEPT_A1000.md#s01-accept-a1472)
+- 09.6 history-only native merge · [№A1473](S1_ACCEPT_A1000.md#s01-accept-a1473)
