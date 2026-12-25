@@ -2618,3 +2618,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1596 — №07.3/4 — Existing bound letter draft + append-only own history.** Узкий набор: explicit fresh gen2 registered typed draft, eligible existing ordinary draft body/header editor uses common queue, exact native pre/post journal+history ID, append-only own Undo/Redo, unknown reconcile-only. Existing shared DML, no legacy Save; new draft, date/number, file/send, foreign rich body and full history remaining.
 
 Общая проверка A1593–A1596: App.Checks cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 521/537 (16 прежних source failures воспроизведены на прежнем main, exact names match). 48→45 подпунктов, 13 основных; 12.4.4–6 целиком. Живая WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1597"></a>
+
+- [ ] **A1597 - 01.3/01.6/01.7 - Company numeric FIFO including exact absent procurement (narrow live verified, timing not done).** Owner physical diagnostic on 6cf4f48 PID32488, 119 routed next_input/32 editor_ready (not unique physical key count), first attempt to ready median 346.166/max 640.917 ms, admitted event to ready max 22.768 ms, legacy company sparse 11 and 10 full reads; common FinancialRootSeries originally required positive procurement ID. Same exact native FIFO now supports witnessed absence/NULL fact or existing exact NULL fact; common scoped range/membership, no fictional ID, preserve native receipts and own inverse. Test copy restored from owner's backup with exact 17-column lossless storage normalization (6268 native values/defaults verified), official installer verified 40 tables/72711 rows before commit. Doc37 616 roots absent, actual routed click commits 4/4, 3/3 independent next editors while first SQL held, native journal/Undo/Redo true, zero XE events dropped; p95/max 64.1 ms, strict budget FAIL, no Enter events. Two real SQL clients independent B commits while A blocked; 43/43 scopes, 447.6/93.2 ms SQL (not UI); stale overlap, own inverse, foreign Undo, unknown ACK recovered without replay, independent peer preserved. Company peer first procurement create not admitted; no claimed proof. Full five-tab/30-input clean and hardware acceptance, old single ACK retaining untouched fast series, complex roots/linked/fact remain.
+
+<a id="s01-accept-a1598"></a>
+
+- [ ] **A1598 - 01.3/01.7 - Reuse exact mounted grid row.** Common GridEditInteraction in all five grids uses actual mounted row for first-symbol and PreparingCellForEdit, no redundant lookup by item on gesture; native current owner/row/editor checks after callbacks remain. Real routed WPF 2500-row grid entry passed; no independent timing claim.
+
+<a id="s01-accept-a1599"></a>
+
+- [ ] **A1599 - 07.4 - Bound letter draft native no-op/format.** Save/Close retain unchanged native spaces; own format-only save and inverse retain exact JSON, foreign markup remains read-only. Real WPF window check passed (no SQL). Date/number/auto needs exact unique native year/normalized index, same transactional allocator, exact requested and inverse receipt; not closed.
+
+<a id="s01-accept-a1600"></a>
+
+- [ ] **A1600 - 12.8.1 - Shared immutable linked client money frame.** Existing prepared graph calculates once across current parent/stage cost views, exact fresh raw VAT/discount/order plus same native graph on own ACK/inverse permits reuse; fallback remains authoritative. No extra SQL. Actual nonfixed scalar pending footer and parent allocation receipt still open.
+
+<a id="s01-accept-a1601"></a>
+
+- [ ] **A1601 - 11.3.1 - Existing one-row Material supplier generated ACK.** Shared native generated reassignment mapper with Summary, exact before/after procurement ID, NULL/retained fact, native supplier roles, root/direct child and own inverse; selected row publication no separate changed row SQL, complete role maps still rebuilt. Complex transition, mixed/burst, linked/company remain.
+
+<a id="s01-accept-a1602"></a>
+
+- [ ] **A1602 - 11.3.3 - Summary existing supplier change retaining exact fact.** Same shared published-row witness for known/clear/by-name and exact raw NULL/0/bit-level fact; exact selected delta/role maps and own native journal. Actual fact mutation, linked/component/higher mixed remain.
+
+Проверки A1597-A1602: combined App.Checks/Core.Tests/RuntimeSetup Release 0 errors / 522 warnings; addressed Core 229/240, all 11 exact old source assertions independently reproduced against 6cf4f48, new runtime-unit tests passed. WPF grid-entry and scoped letter editor 2/2. Doc37 live click functional PASS (strict timing FAIL); two-client absent PASS; no release/version. 45→45 open steps / 13 parents. Actual old object restore (06.4) lacks durable complete old→new map + verified acts; 06.5 protected Forget lacks group receipt; 04.5.2 qty-only reviewed family preimage missing; 08.6 budget 52→53 leaves 997→1016, no safe larger scope; 10.6 composite supplier/linked/draft membership proof missing; 12.8.2 parent allocation writer does not receipt parent SMR/transport. No unsafe partial activation. Working DB untouched.

@@ -150,7 +150,8 @@ internal static class GridEditInteraction
         // Only the focused current cell may start an edit, not a header or nested grid.
         var cell = PassiveCell(e.OriginalSource as DependencyObject);
         if (cell is null || cell.IsReadOnly || !cell.IsEnabled || Ancestor<DataGrid>(cell) != grid ||
-            cell.Column != column || !ReferenceEquals(cell.DataContext, current.Item)) return;
+            cell.Column != column || !ReferenceEquals(cell.DataContext, current.Item) ||
+            Ancestor<DataGridRow>(cell) is not {} mountedRow) return;
         // Reuse the native row/lock/revision guards and the existing edit transaction.
         // Template editors need the typing event for formula/selection policy; native
         // text columns must not consume the same character a second time.
@@ -175,7 +176,7 @@ internal static class GridEditInteraction
                 e.Handled = true;
                 return;
             }
-            if (!began || EditingCellContent(grid) is not { } candidate) return;
+            if (!began || EditingCellContent(grid,mountedRow,cell) is not { } candidate) return;
             content=candidate;
         }
         if (content is ContentPresenter presenter)
@@ -183,7 +184,7 @@ internal static class GridEditInteraction
         TextBox? found;
         using(MeasureInputPhase(grid,"typing_find_editor"))
         {
-            if (!SameCell() || !ReferenceEquals(EditingCellContent(grid), content))
+            if (!SameCell() || !ReferenceEquals(EditingCellContent(grid,mountedRow,cell), content))
             {
                 e.Handled = true;
                 return;
@@ -193,7 +194,7 @@ internal static class GridEditInteraction
         if (found is not {} editor) return;
         bool SameEditor() => SameCell() &&
             editor is { IsVisible: true, IsEnabled: true, IsReadOnly: false } &&
-            ReferenceEquals(EditingCellContent(grid), content) &&
+            ReferenceEquals(EditingCellContent(grid,mountedRow,cell), content) &&
             ReferenceEquals(FindTextEditor(content), editor);
         // From here the first character belongs to this editor. A routed
         // callback changing ownership must not send it to the replacement.
@@ -308,7 +309,7 @@ internal static class GridEditInteraction
         bool OwnsEdit() => OwnsSelection() &&
             Ancestor<DataGridCell>(element) is { IsEditing: true, IsEnabled: true, IsReadOnly: false } cell &&
             cell.Column == column && Ancestor<DataGrid>(cell) == grid &&
-            ReferenceEquals(EditingCellContent(grid), element);
+            ReferenceEquals(EditingCellContent(grid,row,cell), element);
         // Retry only while the same edit is realizing its template. Focus,
         // like template creation, can synchronously replace its owner.
         bool FocusCurrentEditor(bool retry = false)
@@ -507,13 +508,22 @@ internal static class GridEditInteraction
 
     // Unlike keyboard input routing, cache reconciliation must also detect
     // an editor that has lost focus or is on a disabled cached page.
-    internal static FrameworkElement? EditingCellContent(DataGrid grid)
+    internal static FrameworkElement? EditingCellContent(DataGrid grid) => EditingCellContent(grid,null,null);
+
+    // Input and PreparingCellForEdit already have a realized row and cell. Use the
+    // column's row overload instead of searching the grid generator by item on
+    // every ownership check. No pin survives the gesture; a recycled or replaced
+    // container must fail closed even if the item/column happen to compare equal.
+    private static FrameworkElement? EditingCellContent(DataGrid grid, DataGridRow? mounted, DataGridCell? expected)
     {
-        if (grid.CurrentCell is not { IsValid: true, Column: { } column } current ||
-            column.GetCellContent(current.Item) is not { } element ||
-            Ancestor<DataGridCell>(element) is not { IsEditing: true } cell ||
-            cell.Column != column || Ancestor<DataGrid>(cell) != grid ||
-            !ReferenceEquals(cell.DataContext, current.Item)) return null;
+        if (grid.CurrentCell is not { IsValid: true, Column: { } column } current) return null;
+        if (mounted is not null && (!ReferenceEquals(mounted.Item,current.Item) ||
+            !ReferenceEquals(grid.ItemContainerGenerator.ItemFromContainer(mounted),current.Item))) return null;
+        InputObservation(grid)?.Record(mounted is null ? "editor_lookup_by_item" : "editor_lookup_mounted",0);
+        var element = mounted is null ? column.GetCellContent(current.Item) : column.GetCellContent(mounted);
+        if (element is null || Ancestor<DataGridCell>(element) is not { IsEditing: true } cell ||
+            expected is not null && !ReferenceEquals(cell,expected) || cell.Column != column ||
+            Ancestor<DataGrid>(cell) != grid || !ReferenceEquals(cell.DataContext,current.Item)) return null;
         return element;
     }
 

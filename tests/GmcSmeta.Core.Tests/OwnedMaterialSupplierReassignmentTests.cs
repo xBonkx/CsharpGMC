@@ -194,4 +194,86 @@ public sealed class OwnedMaterialSupplierReassignmentTests
             nonce, many, "Новый", request, session));
 
     }
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void SingleMaterialNameReassignmentUsesProtectedNativeIdentityThroughOwnUndo(bool component,bool wasUnassigned)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(identity,value);
+        Set("Field","supplier");Set("ProtocolEpoch",epoch);Set("Schema32Fixture",true);
+        Set("ContractId",5L);Set("SystemId",10L);Set("ObjectId",6L);Set("PositionId",30L);
+        Set("Name",SqlWriteValue.From("Material"));Set("Unit",SqlWriteValue.From("pcs"));
+        Set("CatalogId",SqlWriteValue.From(null));Set("Form",SqlWriteValue.From("kp"));
+        long? parent=component?21L:null;
+        var prior=new SqlProcurementFieldOriginal(identity,100,SqlProcurementField.Supplier,SqlWriteValue.From(wasUnassigned?(long?)null:31L),
+            SqlWriteValue.From("shop"),wasUnassigned?null:"Old",nativeParentId:parent,materialSupplier:true);
+        var command=component?SqlMaterialSupplierCreateCommand.ReassignComponentByName(nonce,prior,"New",Guid.NewGuid(),session):
+            SqlMaterialSupplierCreateCommand.ReassignByName(nonce,[prior],"New",Guid.NewGuid(),session);
+        Assert.True(command.IsOwnedMaterialReassignment);
+        Assert.False(command.IsOwnedSummaryReassignment);
+        Assert.True(command.MayCreateMaterialReassignmentSupplier);
+        var proof=new SqlMaterialSupplierCreateCommand.CreatedProof(100,default,"",new(55,"New"));
+        SqlWriteReceipt Receipt(SqlMaterialSupplierCreateCommand writer)=>new(writer.Intent,
+            writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) {GeneratedIdentity=writer.EncodeProof(writer.Intent,proof)};
+        var applied=Receipt(command);
+        var now=prior.WithConfirmed(SqlWriteValue.From(55L),prior.Companion,"New");
+        var forward=Assert.Single(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,[now])!);
+        Assert.Same(prior,forward.Before);Assert.Same(now,forward.After);
+        Assert.Null(command.ConfirmedSummaryReassignment(applied,applied.GeneratedIdentity!,[now]));
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,[prior]));
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,
+            [now.WithConfirmed(SqlWriteValue.From(56L),now.Companion,"New")]));
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,
+            [now.WithConfirmed(now.Value,SqlWriteValue.From("peer"),"New")]));
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,
+            [new SqlProcurementFieldOriginal(identity,101,SqlProcurementField.Supplier,now.Value,now.Companion,"New",
+                nativeParentId:parent,materialSupplier:true)]));
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,
+            [new SqlProcurementFieldOriginal(identity,100,SqlProcurementField.Supplier,now.Value,now.Companion,"New",
+                nativeParentId:component?22L:21L,materialSupplier:true)]));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,applied),Guid.NewGuid());
+        var reversed=Receipt(undo);
+        Assert.True(undo.IsOwnedMaterialReassignment);Assert.False(undo.MayCreateMaterialReassignmentSupplier);
+        var inverse=Assert.Single(undo.ConfirmedMaterialReassignment(reversed,reversed.GeneratedIdentity!,[prior])!);
+        Assert.True(inverse.Before.SameEvidence(now));Assert.Same(prior,inverse.After);
+        Assert.Null(undo.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,[prior]));
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,reversed.GeneratedIdentity!,[now]));
+        Assert.Null(command.ConfirmedMaterialReassignment(new(command.Intent,applied.Changes),applied.GeneratedIdentity!,[now]));
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,reversed),Guid.NewGuid());
+        var retried=Receipt(redo);
+        Assert.False(redo.MayCreateMaterialReassignmentSupplier);
+        Assert.NotNull(redo.ConfirmedMaterialReassignment(retried,retried.GeneratedIdentity!,[now]));
+        _=SqlWriteExecutor.Prepare(command.Intent,command);
+    }
+
+    [Fact]
+    public void NativeSingleNameAckUsesExistingMaterialsSparseProjectionAndExactDirectoryRoles()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App")))root=root.Parent;
+        Assert.NotNull(root);
+        var src=Path.Combine(root!.FullName,"src");
+        var ack=File.ReadAllText(Path.Combine(src,"GmcSmeta.App","EstimateView.ScopedMaterialsAckReadback.cs"));
+        Assert.Contains("create.IsOwnedMaterialReassignment",ack);
+        Assert.Contains("native is not {Count:1}",ack);
+        Assert.Contains("material_supplier_reassignment",ack);
+        Assert.Contains("row.ConfirmProcurementReadback(prior,current,sale,plan)",ack);
+        Assert.Contains("!create!.MayCreateMaterialReassignmentSupplier",ack);
+        Assert.Contains("directory.Any(choice=>choice.Id==key)",ack);
+        Assert.Contains("Directory=directory",ack);
+        Assert.Contains("isReassignment || (current.SupplierName?.Length??0)",ack);
+        Assert.Contains("!MatchesMaterialSupplierRoles(roles,refreshed)",ack);
+        var command=File.ReadAllText(Path.Combine(src,"GmcSmeta.Core","Db","SqlMaterialSupplierCreateCommand.cs"));
+        Assert.Contains("ConfirmedMaterialReassignment(ownedReceipt,payload,current)",command);
+        Assert.Contains("ConfirmedReassignment(receipt,payload,current)",command);
+        Assert.Contains("materialGroup is null && summaryFacts is null",command);
+    }
 }

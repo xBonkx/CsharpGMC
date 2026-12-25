@@ -489,10 +489,10 @@ internal sealed partial class SqlFinancialGraphCommand
         "\nIF @@ROWCOUNT <> 1 RETURN;\n" + SqlMaterialMarkupOriginal.PointOperandSql(includeQuantity);
 
     private static SqlMaterialMarkupOriginal RequireAddressedFinancialRootCurrent(SqlConnection conn,SqlTransaction tx,
-        SqlFinancialGraphOriginal basis,long position,long procurement,bool includeQuantity)
+        SqlFinancialGraphOriginal basis,long position,long? procurement,bool includeQuantity)
     {
         var owner=basis.Identity;
-        if(!IsIndependentCompanyQuantityOwner(owner) || basis.SummaryLink is not null || position<=0 || procurement<=0 ||
+        if(!IsIndependentCompanyQuantityOwner(owner) || basis.SummaryLink is not null || position<=0 || procurement is <=0 ||
             !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
             throw InvalidRoot();
         using var cmd=CompanyQuantityCommand(conn,tx,owner,position,retainedRootPlan:procurement);

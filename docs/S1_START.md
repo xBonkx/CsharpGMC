@@ -1,5 +1,8 @@
 # S‑01 · Недоступные штатные команды
 
+**25.12.2026 21:07 — владелец: мгновенный numeric ввод во всех вкладках — P0; свободные агенты берут простые целые S-01 подпункты.** [A1597-A1602](S1_ACCEPT_A1000.md#s01-accept-a1597): actual trace confirms legacy company input admission gap; shared absent procurement FIFO now verified narrow doc37, max 64.1 ms (target 50 not met). Keep 01.3/01.6/01.7 and related 09/11 open; old single-scalar ACK must preserve untouched root series. 45 open / 13 parents unchanged.
+
+
 Единая очередь открытых команд из матрицы охвата. Она идёт перед P0–P2; номера R-ID и claims сохраняются. Ожидание записи и штатная защита подписанных документов не считаются пропущенными командами.
 
 **25.12.2026 17:34 · Решение владельца:** [новые возможности отдельно](S1_FUTURE_FEATURES.md), не считать их закрытыми кодом. Шесть чисто новых остатков перенесены; три обнаруженных старых сценария (06.6 single regular stage copy, 12.6.4 replace и 12.7.3 section delete) остаются/возвращены в очереди. Оптимизация, безопасность и Python/C# parity остаются в S‑01.

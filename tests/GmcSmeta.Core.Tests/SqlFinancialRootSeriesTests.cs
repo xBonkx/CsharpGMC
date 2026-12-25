@@ -114,7 +114,7 @@ public sealed class SqlFinancialRootSeriesTests
             IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? nativeNote=null,bool missingNote=false)=>
             SqlFinancialGraphCommand.AfterOwnFinancialRootMixedSeries(displayed,series,window,native??changed,notes,actor??session,floor,actual,end,
                 ids=>ids.SequenceEqual(new[]{4L})?new Dictionary<long,SqlNoteWriteBaseline>{{4,current??Native(4,"changed")}}:new Dictionary<long,SqlNoteWriteBaseline>(),
-                ()=>true,ids=>ids.SequenceEqual(new[]{(3L,503L),(5L,505L)}),proofBasis:basis,noteOperands:missingNote?null:nativeNote??noteOperands);
+                ()=>true,ids=>ids.SequenceEqual(new[]{(3L,(long?)503L),(5L,505L)}),proofBasis:basis,noteOperands:missingNote?null:nativeNote??noteOperands);
         var terminal=Read(page);Assert.NotNull(terminal);Assert.Same(next.ExpectedGraph,terminal.Original.Graph);
         Assert.Equal(3,terminal.Operations.Count);Assert.Equal(V("changed"),terminal.Notes[4].OriginalNote);
         Assert.Equal(V(Raw),terminal.Original.Graph.Cells[P(4,"formulas")]);Assert.Equal(V("old"),original.OriginalNote);
@@ -526,7 +526,7 @@ public sealed class SqlFinancialRootSeriesTests
             IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? current=null,SqlWriteFeedCursor? cursor=null,
             bool terms=true,bool roots=true)=>
             SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,current??changed,session,floor,actual,cursor??end,
-                ()=>terms,r=>roots && r.SequenceEqual(new[]{(3L,503L),(4L,504L)}));
+                ()=>terms,r=>roots && r.SequenceEqual(new[]{(3L,(long?)503L),(4L,(long?)504L)}));
         var terminal=Read(page);Assert.NotNull(terminal);
         Assert.Same(second.ExpectedGraph,terminal.Graph);
         var next=series.AdvanceOwn(terminal,writes,changed,session);Assert.NotNull(next);
@@ -561,7 +561,7 @@ public sealed class SqlFinancialRootSeriesTests
         var events=writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(
             SqlWriteNotificationCodec.Encode(w.Item2,epoch),w.Item2.OperationId,session,epoch,w.Item2.RequestFingerprint,11+i)).ToArray();
         var terminal=SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,new(end,events),end,
-            ()=>true,roots=>roots.SequenceEqual(new[]{(3L,503L),(4L,504L)}));
+            ()=>true,roots=>roots.SequenceEqual(new[]{(3L,(long?)503L),(4L,(long?)504L)}));
         Assert.NotNull(terminal);
 
         // A warm sibling may have its own immutable graph and native
@@ -614,6 +614,73 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.False(series.CanReserve(basis,5,"price"));
         Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis with {Identity=basis.Identity with {Locked=true}},operands));
         Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis with {Identity=basis.Identity with {CompanyId=null}},operands));
+    }
+
+    [Fact]
+    public void AbsentProcurementIsAnExactRootInTheSameNativeFifoAndUndo()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        operands[3]=operands[3] with {ProcurementId=null,Quantity=V(8d)};
+        operands[4]=operands[4] with {Quantity=V(8d)};
+        operands[5]=operands[5] with {ProcurementId=null,Quantity=V(8d)};
+        // A NULL operand alone is not proof of an independent absent range.
+        basis=basis with {IndependentCompanyQuantities=new HashSet<long>{3L}};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.True(series.CanReserve(basis,3,"qty"));
+        Assert.True(series.CanReserve(basis,3,"price"));
+        Assert.True(series.CanReserve(basis,3,"purchase_price"));
+        Assert.False(series.CanReserve(basis,5,"price"));
+        Assert.False(series.MatchesNoteNative(basis,3,CompanyNote(basis,3))); // no unrelated text expansion
+        Assert.True(series.TryProject(basis,3,"price","18",null,out var a));
+        Assert.True(series.TryProject(basis,4,"qty","9",null,out var b)); // reserved before A has any receipt
+        var first=series.Prepare(basis,a!,Guid.NewGuid(),session);
+        var second=series.Prepare(basis,b!,Guid.NewGuid(),session,first,Confirm(first));
+        Assert.Equal(V(null),first.Intent.Expectations.Single(e=>e.Target==P(3,"financial_root_procurement_id")).Expected);
+        Assert.DoesNotContain(first.Intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Procurement);
+        var scope=first.PrepareScope(first.Intent);
+        Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,3,SqlWriteScopeRole.Membership) && r.Mode==SqlWriteLockMode.Shared);
+        Assert.True(scope.ConflictsWith(new SqlWriteScopePlan([new(new(SqlWriteEntity.Position,3,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)])));
+        Assert.False(scope.ConflictsWith(second.PrepareScope(second.Intent)));
+
+        var writes=new[]{(first,Receipt(first)),(second,Receipt(second))};
+        var end=new SqlWriteFeedCursor(epoch,12,1,7);var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(end,writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(w.Item2,epoch),w.Item2.OperationId,session,epoch,w.Item2.RequestFingerprint,11+i)));
+        var changed=new Dictionary<long,SqlMaterialMarkupOriginal>{{3,a!.After},{4,b!.After}};
+        bool Native(IReadOnlyList<(long Position,long? Procurement)> roots,bool appeared=false,bool fact=false)
+        {
+            Assert.Equal(new[]{(3L,(long?)null),(4L,(long?)504L)},roots);
+            var targets=roots.ToDictionary(r=>r.Position,r=>new SqlFinancialGraphCommand.SummaryPlanClearTarget(
+                new(r.Position,22L,"root"+r.Position,"m"),r.Procurement));
+            // Same actual decoder as the SQL guard, with absence NULL, not 0.
+            using var reader=ScriptedReader.Of((["id","extra","catalog","proc","fact","supplier","source","name"],
+                new object?[][]{[3L,"{}",null,appeared?999L:null,fact?0d:null,null,null,null],
+                    [4L,"{}",null,504L,null,null,"manual",null]}));
+            return SqlFinancialGraphCommand.DecodeExactIndependentCompanyRows(reader,[3L,4L],planFacts:targets);
+        }
+        SqlFinancialGraphOriginal? Read(bool appeared=false,bool fact=false) =>
+            SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,page,end,()=>true,
+                roots=>Native(roots,appeared,fact));
+        var terminal=Read();Assert.NotNull(terminal);
+        Assert.Null(Read(appeared:true));Assert.Null(Read(fact:true));
+        var next=series.AdvanceOwn(terminal,writes,changed,session);Assert.NotNull(next);
+        Assert.Null(next.Operands[3].ProcurementId);
+        Assert.Equal(V(18d),next.Operands[3].Sale.Price);
+        Assert.True(next.CanReserve(terminal,3,"qty"));
+        changed[3]=a.After with {ProcurementId=999L};Assert.Null(Read());
+        changed[3]=a.After;
+
+        var inverse=first.CreateInverse(session,Confirm(first),Guid.NewGuid());
+        Assert.True(inverse.IsAddressedFinancialRoot);
+        var latest=new Dictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>{{3L,(inverse,Receipt(inverse))}};
+        var observed=basis with {Graph=terminal.Graph.ProjectCells(inverse.Intent.Changes)};
+        Assert.True(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,operands,latest,session,
+            roots=>roots.SequenceEqual(new[]{(3L,(long?)null)})));
+        Assert.Equal(V(9d),observed.Graph.Cells[P(4,"qty")]);
+        Assert.Equal(V(12d),observed.Graph.Cells[P(3,"price")]);
+        var absentSql=SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,exactPosition:true);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.procurement pr WITH(HOLDLOCK) WHERE pr.position_id=p.id)",absentSql);
+        Assert.DoesNotContain("@retainedRootPlan",absentSql);
     }
 
     [Theory]
@@ -671,7 +738,7 @@ public sealed class SqlFinancialRootSeriesTests
         };
         SqlFinancialGraphOriginal? Read(SqlWriteFeedPage actual)=>
             SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,actual,end,
-                ()=>true,roots=>roots.SequenceEqual(new[]{(4L,504L),(3L,503L)}));
+                ()=>true,roots=>roots.SequenceEqual(new[]{(4L,(long?)504L),(3L,(long?)503L)}));
         var terminal=Read(page);Assert.NotNull(terminal);
         Assert.Same(qty.ExpectedGraph,terminal.Graph);
         var next=series.AdvanceOwn(terminal,writes,changed,session);
@@ -789,7 +856,7 @@ public sealed class SqlFinancialRootSeriesTests
         var changed=new Dictionary<long,SqlMaterialMarkupOriginal>{[3]=row,[4]=Operand(epoch,4,sale:19) with {Quantity=V(8d)}};
         SqlFinancialGraphOriginal? Read(SqlWriteFeedPage actual)=>
             SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,actual,end,
-                ()=>true,roots=>roots.SequenceEqual(new[]{(3L,503L),(4L,504L)}));
+                ()=>true,roots=>roots.SequenceEqual(new[]{(3L,(long?)503L),(4L,(long?)504L)}));
         var terminal=Read(page);Assert.NotNull(terminal);Assert.Same(last.ExpectedGraph,terminal.Graph);
         var advanced=series.AdvanceOwn(terminal,writes,changed,session);Assert.NotNull(advanced);
         Assert.True(advanced.CanReserve(terminal,3,"qty"));
@@ -901,7 +968,7 @@ public sealed class SqlFinancialRootSeriesTests
             mode=="session"?Guid.NewGuid():session,roots=>
             {
                 reads++;
-                Assert.True(roots.SequenceEqual(originalRoots.Select(id=>(id,id+500))));
+                Assert.True(roots.SequenceEqual(originalRoots.Select(id=>(id,(long?)(id+500)))));
                 // Actual shared SQL decoder, including exact TOP(2) membership
                 // and NULL fact proof; result order is irrelevant to this set.
                 var targets=roots.ToDictionary(r=>r.Position,r=>new SqlFinancialGraphCommand.SummaryPlanClearTarget(
@@ -933,7 +1000,7 @@ public sealed class SqlFinancialRootSeriesTests
         var latest=new Dictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>{{3L,(inverse,Receipt(inverse))}};
         var observed=basis with {Graph=new(10,inverse.ExpectedGraph.Cells.ToDictionary())};
         Assert.True(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,operands,latest,session,
-            roots=>roots.SequenceEqual(new[]{(3L,503L)})));
+            roots=>roots.SequenceEqual(new[]{(3L,(long?)503L)})));
         Assert.False(SqlFinancialGraphCommand.VerifyAddressedFinancialRootReceipts(observed,operands,latest,session,_=>false));
     }
 

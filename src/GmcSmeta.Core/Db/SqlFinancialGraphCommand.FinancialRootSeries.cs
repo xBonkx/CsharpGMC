@@ -16,8 +16,8 @@ internal sealed partial class SqlFinancialGraphCommand
     private Guid? financialRootPrevious;
     internal bool IsAddressedFinancialRoot=>addressedFinancialRoot is not null;
 
-    // One company KP, ordinary independent roots with an existing procurement
-    // row and NULL invoice fact. No sale/plan writer is inferred from visible
+    // One company KP, ordinary independent roots with exact procurement
+    // absence or an existing row and NULL invoice fact. No sale/plan writer is inferred from visible
     // text, and the same raw formula map survives a literal change.
     internal sealed class FinancialRootSeries
     {
@@ -142,7 +142,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal bool MatchesNoteNative(SqlFinancialGraphOriginal original,long id,SqlNoteWriteBaseline note) =>
             ReferenceEquals(basis,original) && (note.IsIndependentCompanyRootNote || note.IsIndependentCompanyRootMaterialNote) && note.NoteOwner==original.Identity &&
             !original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,note.Field)) && roots.TryGetValue(id,out var root) &&
-            root.Row.Sale.Identity is {} native && note.PositionId==id && note.ContractId==native.ContractId &&
+            root.Row.ProcurementId is >0 && root.Row.Sale.Identity is {} native && note.PositionId==id && note.ContractId==native.ContractId &&
             note.ObjectId==native.ObjectId && note.ProtocolEpoch==native.ProtocolEpoch && note.SystemId==native.SystemId &&
             note.Name.Equals(native.Name) && note.Unit.Equals(native.Unit) && note.CatalogId.Equals(native.CatalogId) && note.Form.Equals(native.Form);
 
@@ -212,7 +212,7 @@ internal sealed partial class SqlFinancialGraphCommand
             SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) &&
             source.Rows.TryGetValue(id,out var row) && row is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} &&
             row.Manual.Value is null && !EstimateStatistics.IsWorkName(row.Name.Value as string??"") &&
-            roots.TryGetValue(id,out var root) && root.Row.Sale.Identity is {} native &&
+            roots.TryGetValue(id,out var root) && root.Row.ProcurementId is >0 && root.Row.Sale.Identity is {} native &&
             row.System==native.SystemId && row.Name.Equals(native.Name) && row.Unit.Equals(native.Unit) &&
             row.Catalog.Equals(native.CatalogId) && row.Formulas.Equals(root.Row.Plan.Formulas) &&
             (root.Row.Quantity?.Equals(row.Quantity) ?? original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty) && qty.Equals(row.Quantity));

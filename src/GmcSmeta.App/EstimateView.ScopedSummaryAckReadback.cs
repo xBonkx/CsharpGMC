@@ -183,12 +183,10 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();var id=before.PositionId;
             if(!ids.Contains(id) || !seen.Add(id) || !procurements.TryAdd(before.ProcurementId,id) ||
-                !originalSuppliers.TryGetValue(id,out var witness) || witness.NativeInvoiceFact is not null ||
-                !witness.Matches(before,terminal.Cursor.ProtocolEpoch,owner.ContractId,id) ||
+                !originalSuppliers.TryGetValue(id,out var witness) ||
+                !witness.Matches(before,terminal.Cursor.ProtocolEpoch,owner.ContractId,id) || !before.SameOwnership(after) ||
                 !CostRowPreview.TryGetUniqueById(old.Data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row,token) ||
-                row is not {ProcurementIdentityKnown:true,Work:false,Kids:false,Fact:false,FactPrice:null,NativeComponents:{Complete:true,Count:0},
-                    NativeCostValues:{SupplierKnown:true} raw,NativeSaleValues:not null} ||
-                row.NativeProcurementId!=before.ProcurementId || raw.SupplierId!=witness.SupplierId || row.Supplier!=(witness.SupplierName??"") ||
+                !SummaryProcurementRowMatches(row,witness) ||
                 after.Companion?.Value is not string sourceName || after.Value.Value is not (null or long))return null;
             var next=witness with {SupplierId=(long?)after.Value.Value,SupplierName=after.SupplierName,Source=sourceName};
             if(!next.Matches(after,terminal.Cursor.ProtocolEpoch,owner.ContractId,id))return null;
@@ -206,8 +204,10 @@ public partial class EstimateView
         }
         var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurements),
             ids,token,roundClientRows:old.Data.RoundClientRows);
-        if(observed.Any(r=>r.NativeCostValues is not {SupplierKnown:true} raw || !suppliers.TryGetValue(r.Id,out var w) ||
-            raw.SupplierId!=w.SupplierId || r.Supplier!=(w.SupplierName??"")))return null;
+        // The supplier route already verified every native retained fact in
+        // its receipt reader. The addressed row must prove the same exact
+        // fact and all other operands again, in this very Snapshot.
+        if(observed.Any(r=>!suppliers.TryGetValue(r.Id,out var w) || !SummaryProcurementRowMatches(r,w)))return null;
         if(SqlServerCostSummary.TryPatchPlanningRows(old.Data,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.Supplier),observed,out _,token) is not {} projected)return null;
         // Existing procurement identity and fact did not change. Plain
         // eligibility (NoProcurement) and purchase-plan selection are fixed.
@@ -266,12 +266,7 @@ public partial class EstimateView
     }
 
     private static bool SummaryProcurementRowMatches(CostSummaryRow row,SqlServerCostSummary.SummarySupplierWitness witness)=>
-        row is {ProcurementIdentityKnown:true,Work:false,Kids:false,NativeComponents:{Complete:true,Count:0},
-            NativeSaleValues:not null,NativeCostValues:{SupplierKnown:true} raw} && row.SystemId==witness.SystemId &&
-        row.Name==(witness.PositionName??"") && row.Unit==(witness.Unit??"") &&
-        row.NativeProcurementId==(witness.IsProcurementAbsent?null:witness.ProcurementId) &&
-        raw.SupplierId==witness.SupplierId && row.Supplier==(witness.SupplierName??"") &&
-        row.Fact==witness.NativeInvoiceFact.HasValue && raw.MatchesBefore("cost_price",SqlWriteValue.From(witness.NativeInvoiceFact));
+        witness.MatchesPublishedRow(row);
 
     private static AddressedCostReadback? PrepareConfirmedSummaryCreationRead(SqlConnection conn,SqlTransaction tx,string nonce,
         AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,

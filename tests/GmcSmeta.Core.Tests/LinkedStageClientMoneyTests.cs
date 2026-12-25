@@ -127,6 +127,43 @@ public sealed class LinkedStageClientMoneyTests
             Assert.Equal(own.Totals.VatRate,preview.Parent.Totals.VatRate);
             Assert.Equal(preview.Owners.After[id].Totals,preview.Parent.Totals);
             Assert.Equal(id==1?2:1,preview.Owners.After.Count);
+            // Real Materials/Summary contract display entry points, not another
+            // calculation in the test. The complete writer intent reaches both.
+            var material=new CostMaterialsPosition(position,sy,null,row.Name,row.Unit,row.Qty,row.Price,null,null,"","","",false)
+                .CaptureNativeSaleInputs(qty,25.125d);
+            var summaryRow=SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(
+                position,sy,row.Name,row.Unit,qty,25.125d,null,null,3d,null,"","","",true,null),roundClientRows:round);
+            var materials=new CostMaterialsData([], [material],own.Totals.Transport,null,false)
+                {NativeRowRounding=new(form,document.RowRounding)};
+            var summary=new CostSummaryData([], [summaryRow],[],[],own.Totals.Smr)
+                {DocumentTotals=own.Totals,RowRounding=document.RowRounding,RoundClientRows=round};
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            Assert.Equal(preview.Parent.Totals,SqlServerCostSummary.PreviewMaterialsContract(document,materials,
+                [prepared.Intent.Changes],default,rootWriter:prepared));
+            Assert.Equal(preview.Parent.Totals,SqlServerCostSummary.PreviewContract(document,summary,
+                [prepared.Intent.Changes],default,rootWriter:prepared));
+            var beforeModel=basis.ClientStageMoney!;
+            Assert.Same(preview.Owners,beforeModel.Project(ownerGraph,command.ExpectedGraph,default));
+            var exactTerms=terms.Where(x=>id==1 || x.Key==id).ToDictionary();
+            var exactOrders=orders.Where(x=>id==1 || x.Key==position).ToDictionary();
+            LinkedStageClientMoney Fresh(SqlLinkedFinancialGraph.Snapshot g)=>Assert.IsType<LinkedStageClientMoney>(
+                LinkedStageClientMoney.FromNative(g,exactTerms,exactOrders));
+            var terminal=Fresh(command.ExpectedGraph);
+            Assert.True(terminal.TryReuseTerminalCalculation(command,default));
+            Assert.Same(preview.Owners.After,terminal.Project(command.ExpectedGraph,command.ExpectedGraph,default)!.Before);
+            var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+            var inverse=command.CreateInverse(command.Intent.ClientSessionId,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+            Assert.Same(ownerGraph,inverse.ExpectedGraph);
+            var restored=Fresh(inverse.ExpectedGraph);
+            Assert.True(restored.TryReuseTerminalCalculation(inverse,default));
+            Assert.Same(preview.Owners.Before,restored.Project(ownerGraph,ownerGraph,default)!.Before);
+            Assert.False(Fresh(new(command.ExpectedGraph.OwnerId,command.ExpectedGraph.Cells.ToDictionary())).TryReuseTerminalCalculation(command,default));
+            exactTerms[id]=(SqlWriteValue.From(Math.BitIncrement((double)terms[id].Vat.Value!)),terms[id].Discount);
+            Assert.False(Fresh(command.ExpectedGraph).TryReuseTerminalCalculation(command,default));
+            exactTerms[id]=(terms[id].Vat,SqlWriteValue.From(Math.BitIncrement((double)terms[id].Discount.Value!)));
+            Assert.False(Fresh(command.ExpectedGraph).TryReuseTerminalCalculation(command,default));
+            exactTerms[id]=terms[id];exactOrders[position]=2;
+            Assert.False(Fresh(command.ExpectedGraph).TryReuseTerminalCalculation(command,default));
             Assert.Null(command.PreviewLinkedClientMoney(document with {MoneyFromStages=true},default,selected:[position]));
         }
         Assert.Null(model.Project(after,projected,default)); // exact original reference

@@ -13,7 +13,8 @@ public partial class EstimateView
         if(pending is not {HistoryOwnerCurrent:true} own ||
             !(own.Command.Adapter is SqlProcurementFieldCommand {MaterialSupplierTransition:null,IsOwnedSummarySupplier:false} writer &&
                 (writer.IsMaterialInvoiceFact || writer.IsMaterialSupplier) && ReferenceEquals(writer.Intent,own.Command.Intent) ||
-              own.Command.Adapter is SqlMaterialSupplierCreateCommand {IsOwnedMaterialCreation:true} create && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+              own.Command.Adapter is SqlMaterialSupplierCreateCommand create &&
+                (create.IsOwnedMaterialCreation || create.IsOwnedMaterialReassignment) && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
             _visibleEstimateMode!="materials" || parent is null || floor is null || !ReferenceEquals(parent.Cursor,floor) ||
             !ReferenceEquals(floor,_scopedCursor) || _scopedEstimateIdentity?.Owner!=parent.Original.Identity ||
             _scopedCells is not {} cells || _estimate is not {} document || _scopedMaterialsCursor is not {} cursor ||
@@ -47,10 +48,12 @@ public partial class EstimateView
         if(source.Materials is not {} material || source.Readback.Writes is not [(var adapter,var receipt)])return null;
         var writer=adapter as SqlProcurementFieldCommand;var create=adapter as SqlMaterialSupplierCreateCommand;
         var isCreation=create is {IsOwnedMaterialCreation:true};
+        var isReassignment=create is {IsOwnedMaterialReassignment:true};
         if(isCreation ? creation is not {Created.Count:>0,Existing.Count:0} || receipt.GeneratedIdentity is null || create!.FixtureNonce!=nonce :
+            isReassignment ? native is not {Count:1} || receipt.GeneratedIdentity is null || create!.FixtureNonce!=nonce :
             native is null || writer is not {MaterialSupplierTransition:null,IsOwnedSummarySupplier:false} ||
             !writer.IsMaterialInvoiceFact && !writer.IsMaterialSupplier || writer.FixtureNonce!=nonce || receipt.GeneratedIdentity is not null)return null;
-        var intent=isCreation?create!.Intent:writer!.Intent;
+        var intent=isCreation || isReassignment?create!.Intent:writer!.Intent;
         var isFact=writer?.IsMaterialInvoiceFact==true;
         if(intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch || intent.ClientSessionId!=source.Session ||
             receipt.ClientSessionId!=source.Session || receipt.OperationId!=intent.OperationId ||
@@ -61,8 +64,9 @@ public partial class EstimateView
             notification.OperationId!=receipt.OperationId || notification.ClientSessionId!=source.Session ||
             notification.RequestFingerprint!=receipt.RequestFingerprint ||
             !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets) ||
-            (isCreation ? !receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) :
-                receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement ||
+            ((isCreation || isReassignment) && !receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))) ||
+            (isReassignment ? receipt.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"material_supplier_reassignment"}}] :
+                !isCreation && receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement ||
                     (isFact ? c.Target.Field!="cost_price" : c.Target.Field is not ("supplier_id" or "source")))))return null;
         var old=material.Original;var before=source.Parent.Original;var after=terminal.Original;var tab=source.Tab.Original;
         if(old.Suppliers is not {} supplier || !ReferenceEquals(old.Financial,source.Tab) ||
@@ -77,11 +81,13 @@ public partial class EstimateView
             old.Data.TransportAmount!=document.Totals.Transport || !old.Data.MatchesRowRounding(document))return null;
         var invoice=supplier.InvoiceFact;var facts=invoice is null?null:new Dictionary<long,SqlProcurementFieldOriginal>(invoice.Originals);
         var suppliers=new Dictionary<long,SqlProcurementFieldOriginal>(supplier.Originals);
+        var directory=supplier.Directory;
         var markups=old.Markup is {} markup?new Dictionary<long,SqlMaterialMarkupOriginal>(markup.Originals):null;
-        var ids=(isCreation?creation!.Created.Select(c=>c.Absence.PositionId):writer!.PositionIds).ToHashSet();
+        var ids=(isCreation?creation!.Created.Select(c=>c.Absence.PositionId):
+            isReassignment?intent.Changes.Select(c=>c.Target.Id):writer!.PositionIds).ToHashSet();
         if(ids.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions ||
             (isCreation ? creation!.Created.Count!=ids.Count || creation.Created.Select(c=>c.Proof.Id).Distinct().Count()!=ids.Count :
-                native!.Count!=ids.Count || receipt.Changes.Count!=ids.Count*(isFact?1:2)))return null;
+                native!.Count!=ids.Count || receipt.Changes.Count!=ids.Count*(isFact || isReassignment?1:2)))return null;
         var priorRows=new Dictionary<long,CostMaterialsPosition>();
         foreach(var row in CostRowPreview.IndexedCandidatesOrAll(old.Data.Positions,ids,p=>p.Id))
         {
@@ -116,11 +122,19 @@ public partial class EstimateView
             }
             else
             {
-                if(!supplierOriginal.SameEvidence(prior) || supplier.Directory is null ||
-                    current.Companion?.Value is not string newSource || prior.Companion?.Value is not string oldSource ||
-                    current.Value.Value is long key && !supplier.Directory.Any(choice=>choice.Id==key &&
-                        choice.Name==current.SupplierName && choice.ProtocolEpoch==terminal.Cursor.ProtocolEpoch))return null;
-                rebuildSupplierRoles |= (current.SupplierName?.Length??0)>(prior.SupplierName?.Length??0) ||
+                if(!supplierOriginal.SameEvidence(prior) || directory is null ||
+                    current.Companion?.Value is not string newSource || prior.Companion?.Value is not string oldSource)return null;
+                if(current.Value.Value is long key && !directory.Any(choice=>choice.Id==key &&
+                        choice.Name==current.SupplierName && choice.ProtocolEpoch==terminal.Cursor.ProtocolEpoch))
+                {
+                    // By-name only: the native generated-ID read proved the
+                    // actual directory identity. A prior receipt (Undo/Redo)
+                    // cannot add a supplier, nor can a repeated ID be renamed.
+                    if(!isReassignment || !create!.MayCreateMaterialReassignmentSupplier ||
+                        directory.Any(choice=>choice.Id==key) || current.SupplierName is not {Length:>0} name)return null;
+                    directory=directory.Append(new SqlSupplierChoice(key,name,terminal.Cursor.ProtocolEpoch)).OrderBy(c=>c.Id).ToArray();
+                }
+                rebuildSupplierRoles |= isReassignment || (current.SupplierName?.Length??0)>(prior.SupplierName?.Length??0) ||
                     newSource.Length>oldSource.Length;
                 suppliers[id]=current;
             }
@@ -151,7 +165,7 @@ public partial class EstimateView
         }
         if(!actual.Keys.ToHashSet().SetEquals(ids))return null;
         var projected=MaterialsProjection.PreviewRows(old.Data,ids,p=>actual[p.Id]);
-        var roles=supplier with {Cursor=terminal.Cursor,Originals=suppliers,
+        var roles=supplier with {Cursor=terminal.Cursor,Originals=suppliers,Directory=directory,
             InvoiceFact=invoice is null?null:invoice with {Cursor=terminal.Cursor,Originals=facts!}};
         if(rebuildSupplierRoles || isCreation)
         {

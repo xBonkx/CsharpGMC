@@ -83,7 +83,7 @@ public partial class EstimateView
             SummaryGrid is not {ItemsSource:{} items} grid || _summaryPublishedKpGroups is not {} groups ||
             MountedSummaryHeaders(baseline,grid,groups,_summaryViewRestoreGeneration) is not {} mounted ||
             !CostRowPreview.TryGetUniqueById(data.Rows,source.Ticket.Position,SqlServerCostSummary.PreviewRowId,out var native) ||
-            native is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,Fact:false,FactPrice:null,Kids:false,Work:false} ||
+            native is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
             native.NativeProcurementId!=source.Ticket.Before.ProcurementId ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Quantity,native.Qty,true) ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Sale.Price,native.UPrice,true) ||
@@ -243,7 +243,7 @@ public partial class EstimateView
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
             _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var native) ||
-            native is not {ProcurementIdentityKnown:true,NativeProcurementId:>0,FactPrice:null,Fact:false,Kids:false,Work:false} ||
+            native is not {ProcurementIdentityKnown:true,FactPrice:null,Fact:false,Kids:false,Work:false} ||
             native.NativeProcurementId!=operand.ProcurementId || operand.Fact.Value is not null ||
             native.SystemId!=row.SystemId || native.Name!=row.Name || native.Unit!=row.Unit || row.SupplierRaw!=native.Supplier ||
             row.QtyRaw!=NumberText.QtyText(native.Qty) ||

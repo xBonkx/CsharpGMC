@@ -18,15 +18,17 @@ internal static partial class RuntimePhysicalInputChecks
     // Hold the first physical SQL row lock while every distinct real editor
     // is opened and committed. No test-generated writer or synthetic ACK.
     private static int RunMixedIndependentSeries(EstimateView page,string connection,string nonce,int document,
-        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab,bool financialRootNotes=false,bool financialRootIdentity=false)
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab,bool financialRootNotes=false,bool financialRootIdentity=false,bool clickCommit=false)
     {
-        bool company=financialRootNotes || financialRootIdentity;
-        if(document!=(company?20066:30072) || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
+        bool company=financialRootNotes || financialRootIdentity || clickCommit &&
+            state("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal clickIdentity && clickIdentity.Owner.CompanyId.HasValue;
+        if((!clickCommit && document!=(company?20066:30072)) || clickCommit && tab!="Estimate" ||
+            Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
             throw new InvalidOperationException("Only the reviewed disposable documents 20066/30072 are supported.");
-        int Fail(string reason){Console.WriteLine("MIXED_INDEPENDENT_BLOCKED "+tab+" "+reason);return 1;}
+        int Fail(string reason){Console.WriteLine((clickCommit?"CLICK_COMMIT_BLOCKED ":"MIXED_INDEPENDENT_BLOCKED ")+tab+" "+reason);return 1;}
         ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
         Program.PumpUntil(()=>idle()&&(tab=="Estimate" || (tab=="Materials"?state("_materialsData"):state("_costSummaryData")) is not null),"independent mixed open");
-        if(tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)purchase.IsChecked=true;
+        if(!clickCommit && tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)purchase.IsChecked=true;
         var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):
             (DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
         DataGridColumn? Col(string f)=>grid.Columns.FirstOrDefault(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
@@ -39,8 +41,13 @@ internal static partial class RuntimePhysicalInputChecks
         if(beforePrepare && reverse)throw new InvalidOperationException("The unprepared-head check requires numeric before text.");
         if(company && reverse) (fields[0],fields[1])=(fields[1],fields[0]);
         if(!company && tab!="Summary")fields.Insert(2,tab=="Estimate"?"note":"cost_note");
+        if(clickCommit)fields=["qty","price","qty","price"];
         if(fields.Any(f=>Col(f) is null) || state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity ||
             state("_scopedSession") is not Guid session)return Fail("native owner/columns");
+        if(clickCommit && (identity.Nonce!=nonce || identity.Owner is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
+            AgreementId:null,BaseContractId:null} owner || owner.ContractId!=document || owner.CompanyId.HasValue!=company))
+            return Fail("exact ordinary standalone native owner");
+        if(clickCommit)grid.UpdateLayout();
         bool Leaf(object row)
         {
             var id=PhysicalId(row);
@@ -53,7 +60,10 @@ internal static partial class RuntimePhysicalInputChecks
                     EditableEstimateRow=>true,_=>false
                 });
         }
-        var roots=grid.Items.Cast<object>().Where(Leaf).Take(fields.Count+1).ToArray();
+        // The click-commit scenario is a visible-cell test, not a scroll test.
+        // Never realize/scroll the destination while its predecessor is editing.
+        bool Visible(object row)=>!clickCommit || fields.Distinct().All(f=>ScopedEnterHarness.VisibleCell(grid,row,Col(f)!) is not null);
+        var roots=grid.Items.Cast<object>().Where(row=>Leaf(row)&&Visible(row)).Take(fields.Count+1).ToArray();
         if(company)
         {
             if(state(tab=="Materials"?"_scopedMaterialsFinancial":tab=="Summary"?"_scopedSummaryFinancial":"_scopedEstimateFinancial") is not {} basis ||
@@ -63,7 +73,7 @@ internal static partial class RuntimePhysicalInputChecks
                 text.Where(p=>p.Key.Field==noteField).ToDictionary(p=>p.Key.Id,p=>p.Value):
                 Member(cells,"Notes") as IReadOnlyDictionary<long,SqlNoteWriteBaseline>;
             if(financialRootNotes && notes is null)return Fail("financial note originals");
-            var candidates=grid.Items.Cast<object>().Where(Leaf).ToArray();var selected=new List<object>();
+            var candidates=grid.Items.Cast<object>().Where(row=>Leaf(row)&&Visible(row)).ToArray();var selected=new List<object>();
             foreach(var field in fields)
             {
                 bool IdentityCandidate(long id)
@@ -81,12 +91,19 @@ internal static partial class RuntimePhysicalInputChecks
             }
             var control=candidates.FirstOrDefault(row=>!selected.Contains(row));if(control is null)return Fail("control");selected.Add(control);roots=selected.ToArray();
         }
-        if(roots.Length!=fields.Count+1)return Fail("ordinary roots");
+        if(roots.Length!=fields.Count+1)return Fail(clickCommit?"five actually visible independent roots":"ordinary roots");
+        if(clickCommit && roots.Select(PhysicalId).Distinct().Count()!=roots.Length)return Fail("distinct native visible roots");
         var ids=roots.Select(PhysicalId).ToArray();var before=ReadNative(connection,nonce,document,ids,includeNotes:true,includeCatalog:financialRootIdentity);
         var samples=fields.Select((f,i)=>new Sample(new(i+1,f,ids[i],true)){Input=InputFor(new(i+1,f,ids[i],true),before[(ids[i],f)],"independent")}).ToArray();
-        if(!company)samples[0].Input="="+samples[0].Input+"+0";
+        if(!company && !clickCommit)samples[0].Input="="+samples[0].Input+"+0";
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History()=>((IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)>)state("_scopedUndo")!).ToArray();
         int count=History().Length;object? burst=null,queue=null;
+        var currentOwner=state("_estimate");var currentCursor=state("_scopedCursor");
+        if(clickCommit && (currentOwner is not EstimateDocument {Locked:false} shown || shown.ContractId!=document ||
+            currentCursor is not SqlWriteFeedCursor {IsPartial:false} cursor || cursor.ProtocolEpoch!=identity.Owner.ProtocolEpoch))
+            return Fail("exact displayed owner/checkpoint");
+        var procBefore=clickCommit?ClickCommitProcurement(connection,nonce,document,ids):null;
+        bool withinBudget=true;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(System.Data.IsolationLevel.Serializable))
         {
@@ -95,7 +112,28 @@ internal static partial class RuntimePhysicalInputChecks
             if(Convert.ToInt64(cmd.ExecuteScalar())!=ids[0])return Fail("held native root");
             try
             {
-                for(int i=0;i<samples.Length;i++)
+                if(clickCommit)
+                {
+                    bool Pending(int accepted)
+                    {
+                        burst??=state("_scopedCellBurst");queue??=state("_scopedQueue");
+                        return burst is not null && queue is ContractCellSaveQueue {Blocked:false} &&
+                            ReferenceEquals(burst,state("_scopedCellBurst")) && ReferenceEquals(queue,state("_scopedQueue")) &&
+                            ReferenceEquals(currentOwner,state("_estimate")) && ReferenceEquals(currentCursor,state("_scopedCursor")) &&
+                            ReferenceEquals(currentOwner,Member(burst,"Document")) && ReferenceEquals(currentCursor,Member(burst,"Cursor")) &&
+                            History().Length==count && !unsafeState() && Member(burst,"Accepted") is IList entries &&
+                            entries.Cast<object>().All(e=>Member(e,"Completion") is Task {IsCompleted:false}) &&
+                            (!company?entries.Count==accepted:Member(burst,"CompanyRows") is HashSet<long> reserved &&
+                             reserved.SetEquals(samples.Take(accepted).Select(s=>s.Slot.Id)) &&
+                             Member(burst,"FinancialReservations") is IList reservations && reservations.Count==accepted);
+                    }
+                    if(!ClickCommitGestures(grid,roots,fields.Select(f=>Col(f)!).Append(Col("qty")!).ToArray(),samples,Pending,out withinBudget))
+                        return Fail("visible click/commit/editor/FIFO before ACK");
+                    Program.PumpUntil(()=>unsafeState()||burst is not null && Member(burst,"Accepted") is IList {Count:>0},
+                        "actual first native writer while click series lock held");
+                    if(!Pending(samples.Length) || queue is not ContractCellSaveQueue {PendingCount:>0})return Fail("held actual writer/FIFO");
+                }
+                else for(int i=0;i<samples.Length;i++)
                 {
                     if(!Gesture(grid,roots[i],Col(fields[i])!,samples[i]))return Fail("pre-ACK editor "+fields[i]);
                     burst??=state("_scopedCellBurst");queue??=state("_scopedQueue");
@@ -133,12 +171,16 @@ internal static partial class RuntimePhysicalInputChecks
                 var next=SqlFormulaKeyEvidence.Patch(map,field,key,desired);
                 return (changes.Contains(numeric)?next:SqlFormulaKeyEvidence.Patch(next,field,desired,key)).MatchesNative(value);
             }
+            if(clickCommit && (procBefore is null || !SameClickProcurement(procBefore,ClickCommitProcurement(connection,nonce,document,ids))))
+                return false;
             return after.Count==before.Count && before.All(p=>after.TryGetValue(p.Key,out var value) &&
                 (p.Key.Field=="catalog_item_id"?
                     SqlWriteValue.From(changes.Any(sample=>sample.Slot.Id==p.Key.Id && sample.Slot.Field is ("name" or "unit"))?catalogs[p.Key.Id]:p.Value).MatchesNative(value):
                 p.Key.Field=="formulas" && samples.SingleOrDefault(sample=>sample.Slot.Id==p.Key.Id && sample.Slot.Field is ("qty" or "price" or "purchase_price")) is {} numeric?
                     Map(p,value,numeric): changes.SingleOrDefault(sample=>p.Key==(sample.Slot.Id,sample.Slot.Field)) is {} changed?
-                        MatchesNative(changed.Slot.Field,value,NumberText.FormulaText(changed.Input) is not null && changed.Slot.Field is ("qty" or "price" or "purchase_price")?NumberText.Parse(changed.Input)!.Value.ToString(CultureInfo.InvariantCulture):changed.Input):Equals(value,p.Value)));
+                        (clickCommit?SqlWriteValue.From(double.Parse(changed.Input,CultureInfo.InvariantCulture)).MatchesNative(value):
+                            MatchesNative(changed.Slot.Field,value,NumberText.FormulaText(changed.Input) is not null && changed.Slot.Field is ("qty" or "price" or "purchase_price")?NumberText.Parse(changed.Input)!.Value.ToString(CultureInfo.InvariantCulture):changed.Input)):
+                            clickCommit?SqlWriteValue.From(p.Value).MatchesNative(value):Equals(value,p.Value)));
         }
         if(unsafeState() || History().Length!=count+samples.Length || !Native(samples) || !History().Skip(count).Zip(samples).All(pair=>
             SqlWriteReceipt.IsConfirmed(session,pair.First.Command.Intent,pair.First.Result) && pair.First.Command.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,pair.Second.Slot.Id,pair.Second.Slot.Field))))return Fail("terminal receipts/native");
@@ -146,13 +188,18 @@ internal static partial class RuntimePhysicalInputChecks
         {
             if(page.FindName("UndoButton") is not Button {IsEnabled:true} button)return Fail("own undo");
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Program.PumpUntil(()=>idle()||unsafeState(),"independent undo");
-            if(unsafeState() || !Native(samples.Take(i).ToArray()))return Fail("undo native");
+            if(unsafeState() || clickCommit && History().Length!=count+i || !Native(samples.Take(i).ToArray()))return Fail("undo native");
         }
         for(int i=1;i<=samples.Length;i++)
         {
             if(page.FindName("RedoButton") is not Button {IsEnabled:true} button)return Fail("own redo");
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Program.PumpUntil(()=>idle()||unsafeState(),"independent redo");
-            if(unsafeState() || !Native(samples.Take(i).ToArray()))return Fail("redo native");
+            if(unsafeState() || clickCommit && History().Length!=count+i || !Native(samples.Take(i).ToArray()))return Fail("redo native");
+        }
+        if(clickCommit)
+        {
+            Console.WriteLine($"CLICK_COMMIT_RESULT {tab} document={document} company={company} native_receipts_undo_redo=True budget={withinBudget} held_writer=True edits={samples.Length} independent_next={samples.Length-1}");
+            return withinBudget?0:1;
         }
         Console.WriteLine($"PASS MIXED_INDEPENDENT {tab} {samples.Length} distinct real editors before first ACK, one FIFO, native control/receipt/Undo/Redo exact"+(beforePrepare?", text reserved before first writer preparation":""));return 0;
     }

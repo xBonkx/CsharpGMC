@@ -5,8 +5,8 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    // Exact standalone company root with one EXISTING, unpriced procurement
-    // row. The same canonical material/sale DML and full raw map receipt are
+    // Exact standalone company root with either witnessed procurement absence
+    // or one existing unpriced procurement row. The same canonical material/sale DML and full raw map receipt are
     // reused; only the irrelevant graph-wide dependencies are removed.
     private sealed class AddressedFinancialRoot(SqlFinancialGraphOriginal basis,SqlMaterialMarkupOriginal row,string rootField)
     {
@@ -35,7 +35,8 @@ internal sealed partial class SqlFinancialGraphCommand
             var owner=original.Identity;var identity=row.Sale.Identity;var id=row.PositionId;
             if(!IsIndependentCompanyQuantityOwner(owner) || original.SummaryLink is not null ||
                 original.Graph.OwnerId!=owner.ContractId || original.Graph.HasOtherContract ||
-                row.ProcurementId is not >0 || row.Fact.Value is not null ||
+                row.ProcurementId is <=0 || row.Fact.Value is not null ||
+                row.ProcurementId is null && original.IndependentCompanyQuantities?.Contains(id)!=true ||
                 row.Sale.Field!=SqlPositionNumericField.SalePrice || row.Plan.Field!=SqlPositionNumericField.PurchasePrice ||
                 identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
                 !SqlPlainPositionRead.SameIdentity(identity,row.Plan.Identity) ||
@@ -95,10 +96,13 @@ internal sealed partial class SqlFinancialGraphCommand
                 P("financial_root_independent",true),P("financial_root_procurement_id",row.ProcurementId),
                 new SqlWriteExpectation(new(SqlWriteEntity.System,id.SystemId,"contract_id"),SqlWriteValue.From(id.ContractId)),
                 new SqlWriteExpectation(new(SqlWriteEntity.System,id.SystemId,"name"),SqlWriteValue.From(id.SystemName)),
-                new SqlWriteExpectation(new(SqlWriteEntity.Contract,id.ContractId,"name"),SqlWriteValue.From(id.ContractName)),
-                new SqlWriteExpectation(new(SqlWriteEntity.Procurement,row.ProcurementId!.Value,"cost_price"),row.Fact)
+                new SqlWriteExpectation(new(SqlWriteEntity.Contract,id.ContractId,"name"),SqlWriteValue.From(id.ContractName))
             };
             var native=row.Quantity is null ? values.AsEnumerable() : values.Append(P("qty",row.Quantity.Value));
+            // NULL is an exact absence witness, not a fictional procurement id.
+            // Only a real retained row contributes an entity/fact dependency.
+            if(row.ProcurementId is long plan)
+                native=native.Append(new(new(SqlWriteEntity.Procurement,plan,"cost_price"),row.Fact));
             return (rootField=="qty"?native.Append(P("area_summary",false)):native).Where(e=>!writes.Contains(e.Target));
         }
 
@@ -106,9 +110,12 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             var id=row.Sale.Identity;
             var read=Dependencies(writes).Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared));
-            var membership=new[]{(SqlWriteEntity.System,id.SystemId),(SqlWriteEntity.Position,id.PositionId),
-                (SqlWriteEntity.Procurement,row.ProcurementId!.Value)}
-                .SelectMany(item=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure}
+            // Shared Position membership still conflicts with a supplier create,
+            // even when there is no Procurement entity to pin. The native
+            // guard also locks the position_id absence range before and after DML.
+            var members=new List<(SqlWriteEntity,long)>{(SqlWriteEntity.System,id.SystemId),(SqlWriteEntity.Position,id.PositionId)};
+            if(row.ProcurementId is long plan)members.Add((SqlWriteEntity.Procurement,plan));
+            var membership=members.SelectMany(item=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure}
                     .Select(role=>new SqlWriteScopeRequest(new(item.Item1,item.Item2,role),SqlWriteLockMode.Shared)));
             return new(basis.Identity.IdentityScopes(false).Concat(membership).Concat(read)
                 .Concat(basis.Identity.Dependencies().Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
@@ -118,14 +125,14 @@ internal sealed partial class SqlFinancialGraphCommand
         internal bool MatchesNative(SqlMaterialMarkupOriginal actual)=>SameOperands(row,actual) &&
             (row.Quantity is null ? rootField!="qty" : row.Quantity.Equals(actual.Quantity));
 
-        // Existing independent-company guard has exactly this retained-plan
-        // exception; it locks the root and all native absence ranges. The
-        // existing operand reader verifies the retained row, NULL fact, both
+        // The existing independent-company guard locks the root and absence
+        // ranges (including procurement), allowing only the exact retained
+        // row if it exists. The operand reader verifies NULL fact, both
         // scalars, native catalog/identity and raw formula bytes. A captured
         // quantity remains a peer CAS witness even in a later sale/plan edit.
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
         {
-            var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId!.Value,includeQuantity:row.Quantity is not null);
+            var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId,includeQuantity:row.Quantity is not null);
             if(!MatchesNative(actual))throw InvalidRoot();
         }
 

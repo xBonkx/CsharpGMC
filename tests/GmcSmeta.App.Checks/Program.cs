@@ -25,6 +25,13 @@ internal static class Program
             return 2;
         }
 #endif
+        if (args is ["--letter-draft-editor-check"])
+        {
+            var app = CreateApplication();
+            try { ScopedLetterEditorChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--estimate-frame-reopen-check"])
         {
             var app = CreateApplication();

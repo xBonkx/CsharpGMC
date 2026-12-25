@@ -295,10 +295,11 @@ internal static class GridEditingChecks
 
     private static void RunPassiveCellEntry()
     {
-        var rows = new[] { new Row(), new Row() };
+        var rows = Enumerable.Range(0,2500).Select(_ => new Row()).ToArray();
         var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false,
             SelectionUnit = DataGridSelectionUnit.Cell, SelectionMode = DataGridSelectionMode.Extended,
             ItemsSource = rows };
+        grid.PreparingCellForEdit += (_,e) => GridEditInteraction.FocusTextEditor(grid,e);
         var column = new DataGridTextColumn { SortMemberPath = "cost", Binding = new Binding(nameof(Row.Value)) };
         grid.Columns.Add(column);
         var host = new Window { Content = grid, Width = 400, Height = 200, ShowInTaskbar = false };
@@ -306,17 +307,23 @@ internal static class GridEditingChecks
         try
         {
             host.UpdateLayout();
-            var cells = rows.Select(row => Descendants<DataGridCell>(grid).Single(c => ReferenceEquals(c.DataContext, row))).ToArray();
+            grid.ScrollIntoView(rows[^1],column);
+            host.UpdateLayout();
+            var cells = rows.TakeLast(2).Select(row => Descendants<DataGridCell>(grid).Single(c => ReferenceEquals(c.DataContext,row))).ToArray();
             foreach (var name in new[] { "EstimateGrid", "MaterialsGrid", "SummaryGrid", "TotalsGrid", "ActGrid" })
             {
                 grid.Name = name;
-                grid.CurrentCell = new DataGridCellInfo(rows[0], column); cells[0].Focus();
+                grid.CurrentCell = new DataGridCellInfo(rows[^2], column); cells[0].Focus();
                 Click(cells[1], 1); Click(cells[1], 1);
                 Require(cells[1].IsSelected && cells[1].IsKeyboardFocusWithin && !cells[1].IsEditing &&
-                    ReferenceEquals(grid.CurrentCell.Item, rows[1]) && !grid.BeginEdit(MouseClickArgs(1)),
+                    ReferenceEquals(grid.CurrentCell.Item, rows[^1]) && !grid.BeginEdit(MouseClickArgs(1)),
                     name + ": initial and repeated single click select without edit");
-                Require(TypeAtCell(cells[1], "7").Handled && GridEditInteraction.FindTextEditor(cells[1])?.Text == "7",
-                    name + ": the first digit starts the guarded editor without loss");
+                int mounted=0,byItem=0;
+                using(GridEditInteraction.ObserveInputPhases(grid,(phase,_) =>
+                    { if(phase=="editor_lookup_mounted") mounted++; if(phase=="editor_lookup_by_item") byItem++; }))
+                    Require(TypeAtCell(cells[1], "7").Handled && GridEditInteraction.FindTextEditor(cells[1])?.Text == "7",
+                        name + ": the first digit starts the guarded editor without loss");
+                Require(mounted>0 && byItem==0,name + ": first digit reuses only the realized row at the end of 2500 rows");
                 grid.CancelEdit(DataGridEditingUnit.Row);
                 Click(cells[1], 2);
                 Require(cells[1].IsEditing, name + ": double click starts editing");

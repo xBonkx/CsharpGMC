@@ -8,7 +8,7 @@ using Series = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries;
 
 namespace GmcSmeta.App.Checks;
 
-// Deliberately only for a GUID-pinned disposable copy of ordinary KP 20066.
+// Deliberately only for a GUID-pinned disposable copy of ordinary KP 20066 or explicit absent-mode KP 37/38.
 // Every mutation goes through the actual prepared financial writer, journal
 // and confirmed inverse. Holding the root itself uses the existing native
 // range guard in a transaction that does no DML.
@@ -31,7 +31,9 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             var document=int.Parse(Env("GMC_COST_DOCUMENT"),CultureInfo.InvariantCulture);
-            if(document!=20066)throw new InvalidOperationException("This reviewed test is only on disposable ordinary KP 20066");
+            var absenceMode=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_ABSENT")=="1";
+            if(absenceMode ? document is not (37 or 38) : document!=20066)
+                throw new InvalidOperationException("This reviewed test is only on disposable ordinary KP 20066, or explicit absent-mode 37/38");
             var positions=Env("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS").Split(',').Select(s=>long.Parse(s,CultureInfo.InvariantCulture)).ToArray();
             if(positions.Length!=2 || positions.Any(id=>id<=0) || positions.Distinct().Count()!=2)
                 throw new InvalidOperationException("Exactly two distinct ordinary physical roots required");
@@ -53,9 +55,13 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
                 var roots=Series.CaptureNative(conn,tx,basis)??throw new InvalidOperationException("Native financial root capture refused");
                 foreach(var id in positions)
                 {
-                    if(!roots.Operands.TryGetValue(id,out var row) || row.ProcurementId is not >0 || row.Fact.Value is not null ||
-                        row.Quantity is null || new[]{"qty","price","purchase_price"}.Any(f=>!roots.CanReserve(basis,id,f)))
-                        throw new InvalidOperationException($"Root {id} outside the exact retained-plan literal scope");
+                    if(!roots.Operands.TryGetValue(id,out var row) || row.ProcurementId is <=0 ||
+                        (!absenceMode && row.ProcurementId is null) ||
+                        (absenceMode && row.ProcurementId is not null) ||
+                        (row.ProcurementId is null && basis.IndependentCompanyQuantities?.Contains(id)!=true) ||
+                        row.Fact.Value is not null || row.Quantity is null ||
+                        new[]{"qty","price","purchase_price"}.Any(f=>!roots.CanReserve(basis,id,f)))
+                        throw new InvalidOperationException($"Root {id} outside the exact captured procurement/absence literal scope");
                     SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,basis.Identity,id,
                         retainedRootPlan:row.ProcurementId);
                 }
@@ -327,6 +333,23 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
                 throw new InvalidOperationException($"Missing unknown operation not fenced: {fence.State}; no replay");
             Same(baseline.Original.Graph,"Unknown never-submitted operation fenced without native DML");
             Console.WriteLine("PASS middle peer conflict rejected, later reservation and stale own Undo denied, missing exact intent durably fenced without replay");
+
+            if(absenceMode)
+            {
+                // In the current application the first-procurement writer still
+                // requires company_id IS NULL. Verify the actual admission on
+                // this company root instead of fabricating a peer receipt or
+                // mutating procurement directly to claim a false concurrency PASS.
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+                var absences=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,document,[aId,bId],
+                    projectFirstAssignment:true);
+                if(absences.Any(r=>r.OrdinaryRootForm is not null))
+                    throw new InvalidOperationException("Company procurement creation admission changed; add the real typed peer receipt/Undo test");
+                tx.Commit();
+                Console.WriteLine("PASS ABSENT actual two-client numeric hold, own FIFO qty/price/purchase, stale overlap, own inverse and no unknown replay");
+                Console.WriteLine("GAP ABSENT: actual first procurement create is not admitted for company owner; no peer creation/Undo receipt claim");
+            }
             return 0;
         }
         catch(Exception ex)

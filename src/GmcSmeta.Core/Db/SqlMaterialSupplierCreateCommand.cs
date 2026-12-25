@@ -822,10 +822,14 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             pair.Second.Value.Equals(SqlWriteValue.From(pair.Third?.Id)) &&
             string.Equals(pair.Second.SupplierName, pair.Third?.Name, StringComparison.Ordinal));
 
-    // Directory-backed reassignment of existing Summary procurement only.
-    // First INSERT, mixed creation/deletion, procurement and Materials retain their complete readers.
+    // Directory-backed reassignment of existing procurement. The Materials
+    // addressed ACK admits one physical independent row; groups and mixed
+    // changes retain their authoritative complete reader.
     internal bool IsOwnedSummaryReassignment => summaryLeaves && !procurementAssignment && rows.Length!=0 &&
-        createTargets.Length==0 && requestedName is not null && summaryFacts is null;
+        createTargets.Length==0 && requestedName is not null;
+    internal bool IsOwnedMaterialReassignment => !summaryLeaves && !procurementAssignment && rows.Length==1 &&
+        createTargets.Length==0 && requestedName is not null && materialGroup is null && summaryFacts is null;
+    internal bool MayCreateMaterialReassignmentSupplier => IsOwnedMaterialReassignment && previous is null && !delete;
     internal IEnumerable<long> SummaryReassignmentPositionIds => rows.Select(r=>r.PositionId);
     internal bool IsOwnedSummaryCreation => summaryLeaves && !procurementAssignment && (rows.Length==0 || IsSummaryMixed) && summaryFirstName is not null;
     internal bool IsOwnedMaterialCreation => !summaryLeaves && !procurementAssignment && rows.Length==0 && summaryFirstName is null;
@@ -864,12 +868,23 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? ConfirmedSummaryReassignment(
         SqlWriteReceipt receipt, byte[] payload, IReadOnlyList<SqlProcurementFieldOriginal> current)
     {
-        if(!IsOwnedSummaryReassignment || receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+        return IsOwnedSummaryReassignment ? ConfirmedReassignment(receipt,payload,current) : null;
+    }
+
+    internal IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? ConfirmedMaterialReassignment(
+        SqlWriteReceipt receipt, byte[] payload, IReadOnlyList<SqlProcurementFieldOriginal> current) =>
+        IsOwnedMaterialReassignment ? ConfirmedReassignment(receipt,payload,current) : null;
+
+    private IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? ConfirmedReassignment(
+        SqlWriteReceipt receipt, byte[] payload, IReadOnlyList<SqlProcurementFieldOriginal> current)
+    {
+        if(receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
             receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.GeneratedIdentity is not {} generated ||
             !generated.AsSpan().SequenceEqual(payload) ||
             !receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
         var proof=DecodeProof(payload,new(Intent));
-        if(proof.Id!=rows[0].ProcurementId || !MatchesReassignment(current,delete?rows.Select(OldSupplier).ToArray():AssignedToAll(proof.Supplier)))return null;
+        if(proof.Id!=rows[0].ProcurementId || !MatchesReassignment(current,delete?rows.Select(OldSupplier).ToArray():AssignedToAll(proof.Supplier)) ||
+            !summaryLeaves && current.Zip(rows).Any(pair=>!Equals(pair.First.Companion,pair.Second.Companion)))return null;
         return rows.Zip(current,(before,after)=>(Before:delete?before.WithConfirmed(SqlWriteValue.From(proof.Supplier.Id),before.Companion,proof.Supplier.Name):before,
             After:after)).ToArray();
     }
@@ -1014,7 +1029,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             RequireDirectory(conn, tx, old, proof.Supplier);
             if (proof.Id != row.ProcurementId || !MatchesReassignment(conn, tx, delete ? old : AssignedToAll(proof.Supplier),out var current))
                 return null;
-            if(ownedReceipt is not null)summaryNative=ConfirmedSummaryReassignment(ownedReceipt,payload,current);
+            if(ownedReceipt is not null)
+                summaryNative=ConfirmedSummaryReassignment(ownedReceipt,payload,current) ??
+                    ConfirmedMaterialReassignment(ownedReceipt,payload,current);
         }
         else
         {

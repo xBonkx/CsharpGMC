@@ -281,7 +281,7 @@ public partial class EstimateView
                     if(!oldPlans!.TryGetValue(id,out var operand) ||
                         !oldSeries!.Operands.TryGetValue(id,out var priorOperand) || !ReferenceEquals(operand,priorOperand) ||
                         !financialRead.Operands.TryGetValue(id,out var actual) ||
-                        operand.ProcurementId is not >0 || operand.ProcurementId!=actual.ProcurementId ||
+                        operand.ProcurementId is <=0 || operand.ProcurementId!=actual.ProcurementId ||
                         operand.Fact.Value is not null || actual.Fact.Value is not null ||
                         !SqlPlainPositionRead.SameIdentity(operand.Plan.Identity,actual.Plan.Identity) ||
                         !SqlPlainPositionRead.SameIdentity(operand.Sale.Identity,actual.Sale.Identity) ||

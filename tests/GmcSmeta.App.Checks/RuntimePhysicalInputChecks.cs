@@ -254,6 +254,8 @@ internal static partial class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES")=="1")
+            return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,"Estimate",clickCommit:true);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_SAME_ROW") is {} companyPairTab &&
             companyPairTab is ("Estimate" or "Materials" or "Summary"))
             return RunMixedIdentityMatrix(page,connection,nonce,document,State,Idle,Unsafe,companyPairTab,company:true);

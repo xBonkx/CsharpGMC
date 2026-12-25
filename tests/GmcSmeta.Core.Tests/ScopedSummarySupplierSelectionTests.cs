@@ -193,7 +193,7 @@ public sealed class ScopedSummarySupplierSelectionTests
         var named=Named(facts);
         Check(named,named.Intent);
         Assert.All(named.Intent.Changes,c=>Assert.Equal("material_supplier_reassignment",c.Target.Field));
-        Assert.False(named.IsOwnedSummaryReassignment); // fact-aware path retains authoritative readback
+        Assert.True(named.IsOwnedSummaryReassignment); // retained native fact can use addressed ACK
         var proof=new SqlMaterialSupplierCreateCommand.CreatedProof(rows[0].ProcurementId,default,"",new(55,"Новый"));
         var namedReceipt=new SqlWriteReceipt(named.Intent,named.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
             {GeneratedIdentity=named.EncodeProof(named.Intent,proof)};
@@ -201,6 +201,17 @@ public sealed class ScopedSummarySupplierSelectionTests
         Check(namedUndo,namedUndo.Intent);
         Assert.All(namedUndo.Intent.Changes,c=>Assert.Equal("Прежний",c.Desired.Value));
         Assert.Equal(proof,namedUndo.DecodeProof(namedReceipt.GeneratedIdentity!,new(named.Intent)));
+        var now=rows.Select(r=>r.WithConfirmed(SqlWriteValue.From(proof.Supplier.Id),r.Companion,proof.Supplier.Name)).ToArray();
+        var exact=Assert.IsAssignableFrom<IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>>(
+            named.ConfirmedSummaryReassignment(namedReceipt,namedReceipt.GeneratedIdentity!,now));
+        Assert.Equal(rows.Length,exact.Count);
+        for(int i=0;i<rows.Length;i++) { Assert.Same(rows[i],exact[i].Before);Assert.Same(now[i],exact[i].After); }
+        var undoReceipt=new SqlWriteReceipt(namedUndo.Intent,namedUndo.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=namedUndo.EncodeProof(namedUndo.Intent,proof)};
+        var restored=Assert.IsAssignableFrom<IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>>(
+            namedUndo.ConfirmedSummaryReassignment(undoReceipt,undoReceipt.GeneratedIdentity!,rows));
+        for(int i=0;i<rows.Length;i++) { Assert.True(restored[i].Before.SameEvidence(now[i]));Assert.Same(rows[i],restored[i].After); }
+        Assert.Null(named.ConfirmedSummaryReassignment(namedReceipt,namedReceipt.GeneratedIdentity!,rows));
         var bad=facts.ToArray();bad[0]=bad[0] with {ProcurementId=99};
         Assert.Throws<SqlWriteDependencyException>(()=>Known(bad));Assert.Throws<SqlWriteDependencyException>(()=>Named(bad));
         bad=facts.ToArray();bad[0]=bad[0] with {Value=null};

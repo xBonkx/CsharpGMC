@@ -16,9 +16,34 @@ public partial class LetterEditorWindow
         internal readonly Guid Session=Guid.NewGuid();
         internal PendingDraft? Pending;
         internal SqlServerLetters.DraftCommand.Confirmed? Undo,Redo;
-        internal string InitialBody="",OwnBody="";
+        internal DraftHeaders? InitialHeaders;
+        internal string? InitialRichBody,OwnBody,PreviousOwnBody;
+        internal bool Authored(string body)=>body==OwnBody || body==PreviousOwnBody;
+        internal void AdoptAuthored(string prior,string current,string? submitted)
+        {
+            if(submitted is null || submitted!=current)return;
+            PreviousOwnBody=Authored(prior)?prior:null;
+            OwnBody=current;
+        }
     }
-    private sealed record PendingDraft(SqlServerLetters.DraftCommand Command,int Direction,SqlWriteExecutionResult? Result=null);
+    private sealed record PendingDraft(SqlServerLetters.DraftCommand Command,int Direction,string? AuthoredBody=null,
+        SqlWriteExecutionResult? Result=null);
+    private sealed record DraftHeaders(string Object,string Subject,string Sender,string Recipient,string Greeting,string Signer)
+    {
+        internal void Apply(LetterDocument document,DraftHeaders initial)
+        {
+            // Use the display baseline (including any WPF newline normalization).
+            // Merely opening or saving must not normalize untouched native text.
+            if(Object!=initial.Object)document.Object=Object.Trim();
+            if(Subject!=initial.Subject)document.Subject=Subject.Trim();
+            if(Sender!=initial.Sender)document.Sender=Sender.Trim();
+            if(Recipient!=initial.Recipient)document.Recipient=Recipient.Trim();
+            if(Greeting!=initial.Greeting)document.Greeting=Greeting.Trim();
+            if(Signer!=initial.Signer)document.Signer=Signer.Trim();
+        }
+    }
+    private DraftHeaders CurrentDraftHeaders()=>new(ObjectBox.Text,SubjectBox.Text,SenderBox.Text,
+        RecipientBox.Text,GreetingBox.Text,SignerBox.Text);
     private readonly ScopedDraftEditor? _scopedDraft;
     private Button? _draftUndo,_draftRedo;
     private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?
@@ -31,7 +56,7 @@ public partial class LetterEditorWindow
     {
         foreach(UIElement action in EditorActions.Children)
             if(action!=CloseButton && action!=SaveButton)action.Visibility=Visibility.Collapsed;
-        NumberButton.Visibility=FormattingBar.Visibility=CompanyButton.Visibility=ObjectButton.Visibility=
+        NumberButton.Visibility=CompanyButton.Visibility=ObjectButton.Visibility=
             FileCommands.Visibility=CombineBox.Visibility=Visibility.Collapsed;
         FilesGrid.IsEnabled=false;RoleBox.IsEnabled=false;
         _draftUndo=new Button{Content="Отменить сохранение"};
@@ -44,7 +69,7 @@ public partial class LetterEditorWindow
     }
 
     private bool CanEditDraftBody=>_scopedDraft is {} draft &&
-        (!_letter.Body.StartsWith("xaml:",StringComparison.Ordinal) || draft.OwnBody==_letter.Body);
+        (!_letter.Body.StartsWith("xaml:",StringComparison.Ordinal) || draft.Authored(_letter.Body));
     private FlowDocument ScopedDraftBody(string? plain)
     {
         // Never instantiate arbitrary stored XAML in an S-01 card. An exact
@@ -57,7 +82,9 @@ public partial class LetterEditorWindow
         if(_scopedDraft is not {} draft)return;
         NumberBox.IsReadOnly=DateBox.IsReadOnly=true;
         BodyBox.IsReadOnly=!CanEditDraftBody;
-        draft.InitialBody=new TextRange(BodyBox.Document.ContentStart,BodyBox.Document.ContentEnd).Text;
+        FormattingBar.Visibility=CanEditDraftBody?Visibility.Visible:Visibility.Collapsed;
+        draft.InitialHeaders=CurrentDraftHeaders();
+        draft.InitialRichBody=CanEditDraftBody?LettersPdf.SaveBody(BodyBox.Document):null;
         StatusText.Text=$"Черновик · версия {_letter.Revision}. "+
             (CanEditDraftBody?"Номер, дата и файлы сохраняются без изменений.":"Форматированный текст сохранён без изменений; доступны реквизиты.");
         RefreshDraftButtons();
@@ -70,15 +97,19 @@ public partial class LetterEditorWindow
         if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && draft.Redo is not null;
     }
 
-    private LetterDocument DraftInput()
+    internal LetterDocument DraftInput()
     {
         var draft=_scopedDraft!;
         var proposed=draft.Basis.Document();
-        proposed.Object=ObjectBox.Text.Trim();proposed.Subject=SubjectBox.Text.Trim();
-        proposed.Sender=SenderBox.Text.Trim();proposed.Recipient=RecipientBox.Text.Trim();
-        proposed.Greeting=GreetingBox.Text.Trim();proposed.Signer=SignerBox.Text.Trim();proposed.UseScan=ScanMode.IsChecked==true;
-        if(CanEditDraftBody && new TextRange(BodyBox.Document.ContentStart,BodyBox.Document.ContentEnd).Text!=draft.InitialBody)
-            proposed.Body=draft.OwnBody=LettersPdf.SaveBody(BodyBox.Document);
+        CurrentDraftHeaders().Apply(proposed,draft.InitialHeaders!);
+        proposed.UseScan=ScanMode.IsChecked==true;
+        if(CanEditDraftBody && draft.InitialRichBody is {} initial)
+        {
+            var current=LettersPdf.SaveBody(BodyBox.Document);
+            // Compare the local rich projection, not just its text. If unchanged,
+            // keep the original (including plain/imported) body byte for byte.
+            if(current!=initial)proposed.Body=current;
+        }
         return proposed;
     }
 
@@ -87,8 +118,10 @@ public partial class LetterEditorWindow
         var draft=_scopedDraft!;
         if(!EditorWriteAdmissionCurrent || _revisionConflict)return false;
         if(draft.Pending is not null)return await ResolveDraftAsync();
-        var command=SqlServerLetters.DraftCommand.Create(draft.Basis,DraftInput(),Guid.NewGuid(),draft.Session);
-        return command is null || await SubmitDraftAsync(command,0);
+        var proposed=DraftInput();
+        var command=SqlServerLetters.DraftCommand.Create(draft.Basis,proposed,Guid.NewGuid(),draft.Session);
+        return command is null || await SubmitDraftAsync(command,0,
+            CanEditDraftBody && proposed.Body!=_letter.Body?proposed.Body:null);
     }
 
     private async Task RunDraftHistoryAsync(bool undo)
@@ -105,14 +138,14 @@ public partial class LetterEditorWindow
         await SubmitDraftAsync(previous.Command.CreateInverse(draft.Session,previous,Guid.NewGuid()),undo?-1:1);
     }
 
-    private async Task<bool> SubmitDraftAsync(SqlServerLetters.DraftCommand command,int direction)
+    private async Task<bool> SubmitDraftAsync(SqlServerLetters.DraftCommand command,int direction,string? authoredBody=null)
     {
         var draft=_scopedDraft!;
         if(draft.Pending is not null || !EditorWriteAdmissionCurrent)return false;
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(draft.Session,command.Intent.ProtocolEpoch!.Value,
             submitted=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,submitted))));
-        var pending=new PendingDraft(command,direction);
+        var pending=new PendingDraft(command,direction,authoredBody);
         draft.Pending=pending;RefreshDraftButtons();
         OrderedWriteGate.Ticket? ticket=null;
         try
@@ -165,7 +198,9 @@ public partial class LetterEditorWindow
             draft.Basis=confirmed.Basis;
             if(pending.Direction<0){draft.Undo=null;draft.Redo=confirmed;}
             else {draft.Undo=confirmed;draft.Redo=null;}
+            var priorBody=_letter.Body;
             _letter=confirmed.Basis.Document();
+            draft.AdoptAuthored(priorBody,_letter.Body,pending.AuthoredBody);
             draft.Pending=null;
             LoadLetter();
             return true;

@@ -366,6 +366,18 @@ public static partial class SqlServerCostSummary
 
         internal bool IsProcurementAbsent => ProcurementId == 0;
 
+        // Both existing-supplier ACK and procurement-presence ACK must bind
+        // the retained native fact (including SQL NULL vs real zero) to the
+        // exact reader-owned row. Supplier display text alone is never proof.
+        internal bool MatchesPublishedRow(CostSummaryRow row) =>
+            row is {ProcurementIdentityKnown:true,Work:false,Kids:false,NativeComponents:{Complete:true,Count:0},
+                NativeSaleValues:not null,NativeCostValues:{SupplierKnown:true} raw} &&
+            row.SystemId==SystemId && row.Name==(PositionName??"") && row.Unit==(Unit??"") &&
+            row.NativeProcurementId==(IsProcurementAbsent?null:ProcurementId) &&
+            raw.SupplierId==SupplierId && row.Supplier==(SupplierName??"") &&
+            row.Fact==NativeInvoiceFact.HasValue && row.FactPrice.HasValue==NativeInvoiceFact.HasValue &&
+            raw.MatchesBefore("cost_price",SqlWriteValue.From(NativeInvoiceFact));
+
         internal bool MatchesAbsence(SqlMaterialSupplierAbsence current, Guid epoch, long contract, long position) =>
             IsProcurementAbsent && current.ProtocolEpoch == epoch && current.ContractId == contract &&
             current.PositionId == position && current.ParentId is null && !current.Locked &&

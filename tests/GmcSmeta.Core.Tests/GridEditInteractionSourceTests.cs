@@ -54,8 +54,8 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("grid.Name is not (\"EstimateGrid\" or \"SummaryGrid\" or \"MaterialsGrid\"", shared);
         Assert.Contains("ReferenceEquals(cell.DataContext, current.Item)", shared);
         Assert.Contains("column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit()", shared);
-        Assert.Contains("EditingCellContent(grid) is not { } content", shared);
-        Assert.Contains("if (retry && editor.IsKeyboardFocusWithin) return true;", shared);
+        Assert.Contains("EditingCellContent(grid,mountedRow,cell) is not { } candidate", shared);
+        Assert.Contains("if (retry && editor.IsKeyboardFocusWithin)", shared);
         Assert.Contains("FocusCurrentEditor(retry: true);", shared);
         Assert.Contains("editor.CaretIndex = start + e.Text.Length;", shared);
     }
@@ -68,7 +68,7 @@ public sealed class GridEditInteractionSourceTests
         var to = shared.IndexOf("private static bool IsTotalsArticleCell", from, StringComparison.Ordinal);
         var route = shared[from..to];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route);
-        Assert.Contains("ReferenceEquals(EditingCellContent(grid), content)", route);
+        Assert.Contains("ReferenceEquals(EditingCellContent(grid,mountedRow,cell), content)", route);
         Assert.Contains("ReferenceEquals(FindTextEditor(content), editor)", route);
         var focus = route.IndexOf("editor.Focus()", StringComparison.Ordinal);
         var selection = route.IndexOf("editor.SelectAll()", StringComparison.Ordinal);
@@ -144,9 +144,9 @@ public sealed class GridEditInteractionSourceTests
         var to = shared.IndexOf("internal static bool TryPasteInEditingCell", from, StringComparison.Ordinal);
         var route = shared[from..to];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route);
-        Assert.Contains("ReferenceEquals(EditingCellContent(grid), element)", route);
+        Assert.Contains("ReferenceEquals(EditingCellContent(grid,row,cell), element)", route);
         Assert.Contains("ReferenceEquals(pinnedEditor, editor)", route);
-        var template = route.IndexOf("presenter.ApplyTemplate();", StringComparison.Ordinal);
+        var template = route.IndexOf("ApplyInputTemplate(grid,presenter,", StringComparison.Ordinal);
         var focus = route.IndexOf("editor.Focus()", StringComparison.Ordinal);
         var select = route.IndexOf("editor.SelectAll();", StringComparison.Ordinal);
         var retry = route.IndexOf("DispatcherPriority.Loaded", StringComparison.Ordinal);

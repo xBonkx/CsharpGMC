@@ -17,6 +17,11 @@ internal sealed partial class LinkedStageClientMoney
     private readonly long[] owners;
     private readonly TagRules rules;
     private IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney>? currentMoney;
+    // One immutable native postimage for this model, shared by the three views.
+    // Never use value-equal input, a different graph reference or the writer's
+    // prediction alone as evidence of a SQL commit.
+    private sealed record PreparedMoney(SqlLinkedFinancialGraph.Snapshot Graph,Frame Frame);
+    private PreparedMoney? preparedMoney;
     private const SqlWriteEntity C=SqlWriteEntity.Contract,S=SqlWriteEntity.System,P=SqlWriteEntity.Position;
 
     private LinkedStageClientMoney(SqlLinkedFinancialGraph.Snapshot source,
@@ -38,13 +43,43 @@ internal sealed partial class LinkedStageClientMoney
     internal static LinkedStageClientMoney? TryReadOwnTerminal(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
         SqlFinancialGraphCommand writer,SqlWriteReceipt own,Guid session,CancellationToken token)
     {
-        if(!ReferenceEquals(original.Graph,writer.ExpectedGraph) || original.Identity!=writer.Original.Identity ||
+        if(session==Guid.Empty || own.GeneratedIdentity is not null || !ReferenceEquals(original.Graph,writer.ExpectedGraph) || original.Identity!=writer.Original.Identity ||
             own.OperationId!=writer.Intent.OperationId || own.RequestFingerprint!=writer.Intent.RequestFingerprint ||
             own.ClientSessionId!=session || writer.Intent.ClientSessionId!=session ||
             !own.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
-        try{return Read(conn,tx,original,token,ownTerminal:true);}
+        try
+        {
+            var fresh=Read(conn,tx,original,token,ownTerminal:true);
+            fresh?.TryReuseTerminalCalculation(writer,token);
+            return fresh;
+        }
         catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException)
         {return null;}
+    }
+
+    // The existing terminal reader has independently verified the native graph
+    // and reread the sidecar (VAT, discount and order are not writer cells).
+    // Only reuse a calculation. No change to write authority, conflict checks
+    // or Undo if a peer changed a sidecar field after our receipt.
+    internal bool TryReuseTerminalCalculation(SqlFinancialGraphCommand writer,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!ReferenceEquals(source,writer.ExpectedGraph) || writer.Original.ClientStageMoney is not {} prior)return false;
+        // An inverse returns to the exact original graph; otherwise only the
+        // specific prepared postimage from that writer's preimage can transfer.
+        var money=prior.Owns(source)?Volatile.Read(ref prior.currentMoney):
+            prior.Owns(writer.Original.Graph) && Volatile.Read(ref prior.preparedMoney) is {} p &&
+            ReferenceEquals(p.Graph,source)?p.Frame.After:null;
+        if(money is null || terms.Count!=prior.terms.Count || orders.Count!=prior.orders.Count)return false;
+        foreach(var (id,value) in terms)
+            if(!prior.terms.TryGetValue(id,out var old) || !value.Equals(old))return false;
+        foreach(var (id,value) in orders)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!prior.orders.TryGetValue(id,out var old) || value!=old)return false;
+        }
+        Interlocked.CompareExchange(ref currentMoney,money,null);
+        return true;
     }
 
     // One small sidecar read in the very same Snapshot as the graph. Only
@@ -169,7 +204,9 @@ internal sealed partial class LinkedStageClientMoney
 
     internal Frame? Project(SqlLinkedFinancialGraph.Snapshot before,SqlLinkedFinancialGraph.Snapshot after,CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if(!Owns(before) || before.OwnerId!=after.OwnerId || before.Cells.Count!=after.Cells.Count)return null;
+        if(Volatile.Read(ref preparedMoney) is {} cached && ReferenceEquals(cached.Graph,after))return cached.Frame;
         try
         {
             // Expected is the existing writer's immutable postimage. Reject
@@ -183,7 +220,10 @@ internal sealed partial class LinkedStageClientMoney
                 if(!IsClientEffect(pair.Key))return null;
             }
             var current=CurrentMoney(token);
-            return new(current,ReferenceEquals(before,after)?current:Calculate(after,token));
+            if(ReferenceEquals(before,after))return new(current,current);
+            var frame=new Frame(current,Calculate(after,token));
+            Interlocked.Exchange(ref preparedMoney,new(after,frame));
+            return frame;
         }
         catch(Exception ex) when(ex is KeyNotFoundException or OverflowException or ArgumentException or SqlWriteDependencyException)
         {return null;}

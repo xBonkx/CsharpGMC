@@ -16,7 +16,7 @@ public partial class EstimateView
         if(_crossMaterialsFinancialFrame is not null || _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible ||
             _materialsMode!="kp" || _materialsData is not {Locked:false} data || _materialsKpCounts is not {ExactDeltaSafe:true} grouped ||
             !ReferenceEquals(data,_materialsKpPublished) || MaterialsGrid is not {ItemsSource:{} items} grid ||
-            _materialsById.GetValueOrDefault(source.Ticket.Position) is not {ParentId:null,NativeProcurementId:>0,Fact:null,Work:false,IsAreaSummary:false} native ||
+            _materialsById.GetValueOrDefault(source.Ticket.Position) is not {ParentId:null,Fact:null,Work:false,IsAreaSummary:false} native ||
             _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,source.Tab.Cursor) ||
             !MatchesScopedMaterialsMarkup(native.Id,markup) || native.NativeProcurementId!=source.Ticket.Before.ProcurementId ||
             !CrossFinancialAmountMatches(source.Ticket.Before.Quantity,native.Qty,true) ||
@@ -112,7 +112,7 @@ public partial class EstimateView
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
-                Source:{ParentId:null,NativeProcurementId:>0,Fact:null,Work:false,IsAreaSummary:false} source } ||
+                Source:{ParentId:null,Fact:null,Work:false,IsAreaSummary:false} source } ||
             source.Id!=row.PositionId || _scopedMaterialsFinancial is not {} basis ||
             !FinancialBasisCurrent(basis,cursor) ||
             (field=="cost_note"?_scopedMaterialsCells?.AdditionalText.TryGetValue((row.PositionId,field),out var note)!=true ||

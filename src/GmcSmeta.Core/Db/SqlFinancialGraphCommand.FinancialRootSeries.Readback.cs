@@ -97,7 +97,7 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,Guid session,SqlWriteFeedCursor floor,
         SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,Func<bool> termsCurrent,
-        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots)
+        Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots)
     {
         return AfterOwnFinancialRootSeriesCore(displayed,writes,currentOperands,session,floor,page,currentCursor,termsCurrent,currentRoots,null);
     }
@@ -106,7 +106,7 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,Guid session,SqlWriteFeedCursor floor,
         SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,Func<bool> termsCurrent,
-        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots,IReadOnlyList<SqlWriteReceipt>? verifiedWindow,IReadOnlyList<SqlWriteReceipt>? materialNotes=null)
+        Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots,IReadOnlyList<SqlWriteReceipt>? verifiedWindow,IReadOnlyList<SqlWriteReceipt>? materialNotes=null)
     {
         if(writes.Count==0)
             return verifiedWindow is {Count:>0} && currentOperands.Count==0 && floor.ProtocolEpoch==displayed.Identity.ProtocolEpoch &&
@@ -118,7 +118,7 @@ internal sealed partial class SqlFinancialGraphCommand
         // order from the already verified FIFO; never use dictionary order
         // to infer receipt order or accept a missing/reordered operation.
         var roots=writes.Select(w=>w.Command.addressedFinancialRoot!.Position).Distinct()
-            .Select(id=>(Position:id,Procurement:currentOperands[id].ProcurementId!.Value)).ToArray();
+            .Select(id=>(Position:id,Procurement:currentOperands[id].ProcurementId)).ToArray();
         if(!termsCurrent() || !currentRoots(roots))return null;
         // Exact full calculation is already owned by the command chain; the
         // display reader still owns actual rows and visible canonical totals.
@@ -153,7 +153,7 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static bool RequireCurrentFinancialRootRanges(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal displayed,
-        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,IReadOnlyList<(long Position,long Procurement)> roots,CancellationToken token)
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,IReadOnlyList<(long Position,long? Procurement)> roots,CancellationToken token)
     {
         var targets=roots.Select(r=>
         {
@@ -191,7 +191,7 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline> originals,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
         Func<IReadOnlyList<long>,IReadOnlyDictionary<long,SqlNoteWriteBaseline>> readNotes,Func<bool> termsCurrent,
-        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots,SqlFinancialGraphOriginal? proofBasis=null,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? noteOperands=null)
+        Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots,SqlFinancialGraphOriginal? proofBasis=null,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? noteOperands=null)
     {
         proofBasis??=displayed;
         if(proofBasis.Identity!=displayed.Identity || proofBasis.FixtureNonce!=displayed.FixtureNonce ||
@@ -405,7 +405,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 session,floor,page,cursor,originalNotes,observedNotes) is not {} operations)return null;
             var ids=window.Select(w=>w.Receipt.Changes.First(c=>c.Target.Field!="formulas").Target.Id).Distinct().ToArray();
             return SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,current.Graph,token) &&
-                RequireCurrentFinancialRootRanges(conn,tx,current,operands,ids.Select(id=>(id,operands[id].ProcurementId!.Value)).ToArray(),token)?operations:null;
+                RequireCurrentFinancialRootRanges(conn,tx,current,operands,ids.Select(id=>(id,operands[id].ProcurementId)).ToArray(),token)?operations:null;
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException){return null;}
     }
@@ -454,10 +454,10 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static bool VerifyAddressedFinancialRootReceipts(SqlFinancialGraphOriginal current,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,
         IReadOnlyDictionary<long,(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> latest,Guid session,
-        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots,CancellationToken token=default)
+        Func<IReadOnlyList<(long Position,long? Procurement)>,bool> currentRoots,CancellationToken token=default)
     {
         if(latest.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty)return false;
-        var roots=new List<(long Position,long Procurement)>(latest.Count);
+        var roots=new List<(long Position,long? Procurement)>(latest.Count);
         var operations=new HashSet<Guid>();
         foreach(var (id,last) in latest)
         {
@@ -466,9 +466,9 @@ internal sealed partial class SqlFinancialGraphCommand
             if(command.addressedFinancialRoot is not { } proof || proof.Position!=id ||
                 !operations.Add(receipt.OperationId) || command.OwnFinancialRootValue(receipt,session) is null ||
                 current.Identity!=command.original.Identity || current.FixtureNonce!=command.FixtureNonce ||
-                !operands.TryGetValue(id,out var operand) || operand.ProcurementId is not >0 ||
+                !operands.TryGetValue(id,out var operand) || operand.ProcurementId is <=0 ||
                 !proof.Advance(command.expected).MatchesNative(operand) || !AddressedFinancialRoot.MatchesGraph(current,operand))return false;
-            roots.Add((id,operand.ProcurementId.Value));
+            roots.Add((id,operand.ProcurementId));
         }
         return currentRoots(roots);
     }

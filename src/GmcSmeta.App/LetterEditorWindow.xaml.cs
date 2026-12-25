@@ -618,7 +618,13 @@ public partial class LetterEditorWindow : Window
         finally
         {
             _busy = false;
-            if (!_closed) LetterTabs.IsEnabled = EditorActions.IsEnabled = true;
+            if (!_closed)
+            {
+                // A later click on Save may only reconcile the outstanding
+                // draft. Do not let that readback discard a second edit.
+                LetterTabs.IsEnabled = _scopedDraft is null || _scopedDraft.Pending is null && !_revisionConflict;
+                EditorActions.IsEnabled = true;
+            }
         }
     }
 
