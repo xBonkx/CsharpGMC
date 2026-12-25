@@ -1551,11 +1551,13 @@ public partial class EstimateView
             planOwner.InputPrefix=retainedPlan;
             planOwner.Image??=retainedPlan.Image;
         }
-        if(!keepNumericOrigin)CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber ?? retainedPlan);
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_accepted_tab_capture"))
+            if(!keepNumericOrigin)CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber ?? retainedPlan);
         burst.FinishCostRow = finishIdleRow;
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
-        if (!burst.Running) StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_start_cell_burst"))
+            if (!burst.Running) StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
         acceptedTiming?.Dispose();
         using var previewTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_enqueue_preview");
         try
@@ -1588,7 +1590,8 @@ public partial class EstimateView
             bool directNativeCovered=directEdit is not null;
             var priorNative=predecessor is not null && predecessor.Field==field && predecessor.Command.Adapter is SqlPurchasePriceKeyCommand priorNumber
                 ? priorNumber.PreparedEstimatePreviewEdit(predecessor.Id,field,predecessor.Recovery.Input)?.PreparedNumber : null;
-            if(directEdit?.PreparedNumber is {} native && !native.MatchesBefore(burst.Document,estimateRow!.Source,priorNative))directEdit=null;
+            using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_native_before_capture"))
+                if(directEdit?.PreparedNumber is not null)directEdit=directEdit.BindPreparedBefore(burst.Document,estimateRow!.Source,priorNative);
             var ordinarySale=directEdit?.PreparedNumber is not null && estimateRow is not null
                 ? AcceptedEstimateOrdinaryForecast(burst,accepted,estimateRow):null;
             witnessTiming?.Dispose();
@@ -1657,7 +1660,8 @@ public partial class EstimateView
                 }
             }
             else accepted.PricePreview = beginPreview();
-            if (_acceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst)) { ArmAcceptedPairReturn(tab); ArmCrossTabNotes(tab); }
+            using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_arm_accepted_return"))
+                if (_acceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst)) { ArmAcceptedPairReturn(tab); ArmCrossTabNotes(tab); }
             afterPreview?.Invoke();
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }

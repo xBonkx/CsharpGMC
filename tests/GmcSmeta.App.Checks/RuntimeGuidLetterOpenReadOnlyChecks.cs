@@ -30,9 +30,13 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
     internal static readonly Guid MultiDatabaseId=Guid.Parse("ede6fb20-2452-4dca-ad87-f83178c71ac1");
     private const string MultiArchiveRoot=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidAttachmentMulti-archive";
     internal static bool AttachmentMulti=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_ATTACHMENT_MULTI")=="1";
-    internal static bool ExistingArchiveFixture=>AttachmentReview||AttachmentMulti;
-    internal static string SelectedSeedDatabase=>AttachmentMulti?MultiDatabase:AttachmentReview?ReviewDatabase:Database;
-    internal static Guid SelectedSeedDatabaseId=>AttachmentMulti?MultiDatabaseId:AttachmentReview?ReviewDatabaseId:DatabaseId;
+    internal const string MixedDatabase="GmcSmetaPilot_Test_Dot_LetterGuidAttachmentMixed_20261226";
+    internal static readonly Guid MixedDatabaseId=Guid.Parse("f633ad90-d804-49e8-8b35-91f9b5f426d4");
+    private const string MixedArchiveRoot=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidAttachmentMixed-archive";
+    internal static bool AttachmentMixed=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_ATTACHMENT_MIXED")=="1";
+    internal static bool ExistingArchiveFixture=>AttachmentReview||AttachmentMulti||AttachmentMixed;
+    internal static string SelectedSeedDatabase=>AttachmentMixed?MixedDatabase:AttachmentMulti?MultiDatabase:AttachmentReview?ReviewDatabase:Database;
+    internal static Guid SelectedSeedDatabaseId=>AttachmentMixed?MixedDatabaseId:AttachmentMulti?MultiDatabaseId:AttachmentReview?ReviewDatabaseId:DatabaseId;
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -233,8 +237,8 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
     // root. No production path, no directory creation or external launch.
     internal static string RequireReviewArchive()
     {
-        string archive=AttachmentMulti?MultiArchiveRoot:ReviewArchiveRoot;
-        Need(ExistingArchiveFixture&&!(AttachmentMulti&&AttachmentReview)&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedSeedDatabaseId&&
+        string archive=AttachmentMixed?MixedArchiveRoot:AttachmentMulti?MultiArchiveRoot:ReviewArchiveRoot;
+        Need(new[]{AttachmentReview,AttachmentMulti,AttachmentMixed}.Count(x=>x)==1&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedSeedDatabaseId&&
             Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT")==archive,"exact attachment review fixture required");
         string root=LettersArchive.RequireExistingOpenRoot(archive);
         Need(root==archive&&LettersWindow.ExistingArchiveRoot()==root&&!Directory.Exists(Path.Combine(root,"exports")),
@@ -254,7 +258,7 @@ internal static class RuntimeGuidLetterOpenReadOnlyChecks
         var root=RequireReviewArchive();var grid=(DataGrid)editor.FindName("FilesGrid");var open=(Button)editor.FindName("FileOpenButton");
         var selected=grid.Items.OfType<LetterAttachment>().Single(f=>f.Id==Files[0]);
         grid.SelectedItem=selected;grid.UpdateLayout();
-        int revision=AttachmentMulti?9:5;
+        int revision=AttachmentMixed?13:AttachmentMulti?9:5;
         Need(basis.Key.LetterId==LetterId&&basis.Key.Revision==revision&&basis.History.Count==revision&&
             selected.Title=="  A  "&&selected.Sha256==ExpectedHashes[0]&&ReferenceEquals(grid.SelectedItem,selected)&&open.IsVisible&&open.IsEnabled,
             "actual restored native A selection/Open capability missing");

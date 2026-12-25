@@ -41,6 +41,7 @@ public partial class EstimateView
         var financial = !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind);
         // Таблица, операнды наценки и финансовый граф читают позиции одним пакетом; без допуска
         // графа наценка недоступна так же, как прежде, и остаётся один пакет таблицы.
+        StartupTrace.Mark("materials_scoped_native_full_read");
         var common = SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,
             captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind),
             graphAndMarkup: financial, displayReady: displayReady,

@@ -363,7 +363,9 @@ public partial class EstimateView
             {
                 var current=confirmedSystemReadback is {} own
                     ? smr.TryReadConfirmedAggregate(conn,tx,contractId,cursor,ct,own.Receipt,own.Nonce,own.Session) : null;
-                if(current is not null)StartupTrace.Mark("estimate_scoped_system_smr_source_aggregate_reused");
+                if(current is not null)StartupTrace.Mark(current.CompanySystemsAggregate
+                    ? "estimate_scoped_company_system_smr_source_aggregate_reused"
+                    : "estimate_scoped_system_smr_source_aggregate_reused");
                 current ??= SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
                     directSystemId: smr.DirectSystemId, legalDirect: smr.IsLegalDirect);
                 // Aggregate transfer and direct edit both require the original source scope.

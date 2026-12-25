@@ -703,6 +703,52 @@ public sealed class ScopedLetterDraftTests
         Assert.Equal(initial.History.Count+8,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
     }
 
+    [Fact]
+    public void SubjectIncludeManualDateUseOneContiguousOwnReceiptHistory()
+    {
+        var initial=ManualNumberingHistoryBasis();var current=initial;var session=Guid.NewGuid();long id=8;
+        var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        var files=initial.Document().Files.Select(f=>(f.Id,f.Title,f.Path,f.Sha256,f.Kind,f.Pages)).ToArray();
+        void Apply(SqlServerLetters.DraftCommand command,string raw,int direction,bool fileChange)
+        {
+            var expected=JsonSerializer.Deserialize<LetterDocument>(raw,LettersRules.Json)!;
+            Assert.False(command.RequiresNumberAllocation);Assert.False(expected.NumberAuto);
+            Assert.Equal(new[]{LettersRules.ParseDate(current.Document().Date).Year,LettersRules.ParseDate(expected.Date).Year}.Distinct().Order(),command.NumberingYears);
+            Assert.Equal(fileChange?3:2,command.Intent.Changes.Count);
+            if(fileChange)
+            {
+                var change=Assert.Single(command.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile));
+                Assert.Equal(new SqlWriteTarget(SqlWriteEntity.LetterFile,files[1].Id,"included"),change.Target);
+                Assert.True(change.Expected.MatchesNative(current.Document().Files[1].Included)&&change.Desired.MatchesNative(expected.Files[1].Included));
+                Assert.Contains(command.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.LetterFile,files[1].Id,"letter_id")&&e.Expected.MatchesNative(current.Key.LetterId));
+            }
+            Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest"&&c.Expected.MatchesNative(current.Digest)&&c.Desired.MatchesNative(Hash(raw)));
+            var observed=ConfirmHeaderCommand(command,current,raw,++id);
+            history.Accept(current,observed,direction);
+            Assert.Same(observed,history.LastAccepted);Assert.Equal(current.History,observed.Basis.History.Take(current.History.Count));
+            current=observed.Basis;
+            Assert.Equal(initial.Header.Number,current.Header.Number);Assert.Equal(expected.Date,current.Header.Date);
+            Assert.Equal(initial.Document().Body,current.Document().Body);
+            Assert.Equal(files,current.Document().Files.Select(f=>(f.Id,f.Title,f.Path,f.Sha256,f.Kind,f.Pages)));
+        }
+        string Save(Action<LetterDocument> edit,bool fileChange=false)
+        {
+            var doc=current.Document();edit(doc);var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+            Apply(SqlServerLetters.DraftCommand.Create(current,doc,Guid.NewGuid(),session)!,raw,0,fileChange);return raw;
+        }
+        void Move(bool undo,string raw,bool fileChange=false)=>Apply(Assert.IsType<SqlServerLetters.DraftCommand>(history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1,fileChange);
+        string a=Save(d=>d.Subject="mixed attachment subject");
+        string b=Save(d=>d.Files[1].Included=!d.Files[1].Included,true);
+        string c=Save(d=>d.Date="02.01.2027");
+        Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
+        Move(true,b);Move(true,a,true);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
+        Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        Move(false,a);Move(false,b,true);Move(false,c);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        Move(true,b);Move(true,a,true);Move(true,initial.Raw);
+        Assert.Equal(initial.Raw,current.Raw);Assert.Equal(initial.Key.Revision+12,current.Key.Revision);
+        Assert.Equal(initial.History.Count+12,current.History.Count);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+    }
+
     [Theory]
     [InlineData(false)] // metadata and another raw member change together
     [InlineData(true)] // bounded retained metadata cannot hold a large collection

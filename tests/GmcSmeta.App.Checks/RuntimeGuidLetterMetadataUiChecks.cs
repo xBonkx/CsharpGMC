@@ -131,6 +131,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
         {
             bool review=RuntimeGuidLetterOpenReadOnlyChecks.ExistingArchiveFixture;
             bool multi=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentMulti;
+            bool mixed=RuntimeGuidLetterOpenReadOnlyChecks.AttachmentMixed;
             int startRevision=review?1:StartRevision,startOperations=review?0:StartOperations;
             string cs=ExactConnection(review,out var deployment,out var epoch);
             if(review)RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
@@ -147,7 +148,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 var card=AwaitResult(SqlServerLetters.ObjectLetterCardAsync(cs,lease.Nonce,headers.Cursor,headers.Headers[0],default),"native letter card");
                 var current=card.Draft??throw new InvalidOperationException("Actual card is read-only");
                 Need(current.FileMetadataReady&&current.FileOrderReady&&current.Key.BoundObject==Owner&&current.Key.BoundContract==Document&&
-                    current.Cursor.IsCompletedContinuationOf(floor),"exact native scoped metadata/order proof missing");
+                    current.Cursor.IsCompletedContinuationOf(floor)&&(!mixed||current.NumberingReady),"exact native scoped metadata/order proof missing");
                 return current;
             }
             var basis=ReadCard(lease.Cursor);
@@ -208,6 +209,23 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             VisibleExact(basis);
             Console.WriteLine("GUID_LETTER_METADATA_UI unchanged_rename zero_journal=True");
 
+            // The real card validates the current root and every native file;
+            // only in the mixed fixture also read the actual computed year/key
+            // to prove cross-year manual number uniqueness, not an allocated ID.
+            void CheckNativeNumber(LetterDocument expected)
+            {
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                using var cmd=new SqlCommand("""
+                    SELECT l.outgoing_number,l.letter_date,l.letter_year,l.normalized_number,
+                           (SELECT COUNT_BIG(*) FROM dbo.gmc_letters n WHERE n.letter_year=l.letter_year
+                              AND n.normalized_number=l.normalized_number AND n.outgoing_number<>N'')
+                    FROM dbo.gmc_letters l WHERE l.id=@letter;
+                    """,conn);
+                cmd.Parameters.AddWithValue("@letter",LetterId);using var r=cmd.ExecuteReader();
+                var day=LettersRules.ParseDate(expected.Date);
+                Need(r.Read()&&r.GetString(0)==expected.Number&&r.GetDateTime(1)==day&&r.GetInt32(2)==day.Year&&
+                    r.GetString(3)==LettersRules.NormalizeNumber(expected.Number)&&r.GetInt64(4)==1&&!r.Read(),"exact native manual number/year unique key mismatch");
+            }
             Guid? uiSession=null;int operations=0;
             void ActionCheck(string label,Action click,string expectedRaw,bool isUndo,bool? canUndo=null,bool? canRedo=null)
             {
@@ -226,7 +244,10 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                     if(file.Included!=desired.Included)expectedFiles.Add((new(SqlWriteEntity.LetterFile,file.Id,"included"),file.Included,desired.Included));
                     if(next!=i)expectedFiles.Add((new(SqlWriteEntity.LetterFile,file.Id,"position"),i,next));
                 }
-                Need(expectedFiles.Count is 1 or 2&&Idle(),"invalid owned action or previous action incomplete");
+                bool headerOnly=mixed&&expectedFiles.Count==0&&
+                    (previous.Subject!=expected.Subject ^ previous.Date!=expected.Date)&&previous.Number==expected.Number&&
+                    !previous.NumberAuto&&!expected.NumberAuto;
+                Need((expectedFiles.Count is 1 or 2||headerOnly)&&Idle(),"invalid owned action or previous action incomplete");
                 click();
                 Program.PumpUntil(Idle,label+" editor ACK");
                 var ids=JournalIds(cs,lease.Nonce);
@@ -241,18 +262,28 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 var expectedCommand=SqlServerLetters.DraftCommand.Create(prior,expected,row.Operation,row.Session)
                     ??throw new InvalidOperationException("Expected nontrivial metadata change");
                 var intent=expectedCommand.Intent;
-                Need(row.Fingerprint.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)),label+" exact request fingerprint mismatch");
+                Need(row.Fingerprint.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))&&(!mixed||!expectedCommand.RequiresNumberAllocation),label+" exact request fingerprint/numbering mismatch");
                 var receipt=SqlWriteReceiptCodec.Decode(row.Receipt,intent);
                 Need(receipt.Changes.Count==expectedFiles.Count+2&&expectedFiles.All(e=>
-                    receipt.Changes.Count(c=>c.Target==e.Target&&c.Before.MatchesNative(e.Before)&&c.After.MatchesNative(e.After))==1),
+                    receipt.Changes.Count(c=>c.Target==e.Target&&c.Before.MatchesNative(e.Before)&&c.After.MatchesNative(e.After))==1)&&
+                    receipt.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Letter,LetterId,"payload_digest")&&c.Before.MatchesNative(prior.Digest)&&c.After.MatchesNative(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.Unicode.GetBytes(expectedRaw)))))&&
+                    receipt.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Letter,LetterId,"revision")&&c.Before.MatchesNative(prior.Key.Revision)&&c.After.MatchesNative(prior.Key.Revision+1)),
                     label+" exact GUID file receipt mismatch");
                 var history=SqlWriteGeneratedIds.Decode(row.Generated,intent,lease.Nonce,1).Single();
                 basis=ReadCard(prior.Cursor);
-                Need(basis.Key.Revision==prior.Key.Revision+1&&basis.Created==prior.Created&&basis.Raw==expectedRaw&&
+                Need(basis.Key==(prior.Key with {Revision=prior.Key.Revision+1})&&basis.Created==prior.Created&&basis.Raw==expectedRaw&&
                     basis.History.Count==prior.History.Count+1&&basis.History.Take(prior.History.Count).SequenceEqual(prior.History)&&
                     basis.History[^1].Id==history&&basis.History[^1].Digest==basis.Digest,
                     label+" native root/file/history postimage mismatch");
                 VisibleExact(basis);
+                if(mixed)
+                {
+                    CheckNativeNumber(expected);
+                    Need(basis.Header.Number==expected.Number&&basis.Header.Date==expected.Date&&basis.Header.Subject==expected.Subject&&
+                        ((TextBox)editor.FindName("DateBox")).Text==expected.Date&&((TextBox)editor.FindName("SubjectBox")).Text==expected.Subject&&
+                        ((TextBox)editor.FindName("NumberBox")).Text==expected.Number,
+                        "actual confirmed mixed header fields not published");
+                }
                 Need(undo.IsEnabled==(canUndo??!isUndo)&&redo.IsEnabled==(canRedo??isUndo),label+" actual own history buttons mismatch");
                 known=ids;operations++;
                 Console.WriteLine($"GUID_LETTER_METADATA_UI operation={label} native_rows={expectedFiles.Count} receipt=exact history={history}");
@@ -266,7 +297,38 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 ("up",Files[2],d=>(d.Files[1],d.Files[2])=(d.Files[2],d.Files[1]),()=>Click(up))
             };
             string? reviewRenamedRaw=null;
-            if(multi)
+            if(mixed)
+            {
+                Need(seed.Date=="25.12.2026"&&!seed.NumberAuto,"exact manual numbering starting point required");
+                CheckNativeNumber(seed);
+                void HeaderInput(string name,string value)
+                {
+                    tabs.SelectedIndex=0;var input=(TextBox)editor.FindName(name);
+                    Program.PumpUntil(()=>input.IsVisible,"actual header tab for "+name);
+                    Need(input.IsEnabled&&!input.IsReadOnly,"actual header input unavailable: "+name);
+                    input.Focus();input.Text=value;Need(input.Text==value,"actual text entry lost: "+name);
+                }
+                var subject=basis.Document();subject.Subject="S01 mixed header and attachment history";string subjectRaw=Json(subject);
+                HeaderInput("SubjectBox",subject.Subject);Need(Json(editor.DraftInput())==subjectRaw,"subject proposal changed another member");
+                ActionCheck("subject",()=>Click(ButtonNamed("SaveButton")),subjectRaw,false,true,false);
+                tabs.SelectedIndex=2;Program.PumpUntil(()=>grid.IsVisible,"actual attachment tab after subject Save");
+                var included=basis.Document();included.Files[1].Included=true;string includeRaw=Json(included);
+                Select(Files[1]);ActionCheck("include_B",()=>Click(include),includeRaw,false,true,false);
+                var dated=basis.Document();dated.Date="02.01.2027";string dateRaw=Json(dated);
+                HeaderInput("DateBox",dated.Date);Need(!dated.NumberAuto&&dated.Number==seed.Number&&Json(editor.DraftInput())==dateRaw,"manual date proposal changed another member");
+                ActionCheck("manual_date",()=>Click(ButtonNamed("SaveButton")),dateRaw,false,true,false);
+                ActionCheck("undo_date",()=>Click(undo),includeRaw,true,true,true);
+                ActionCheck("undo_include",()=>Click(undo),subjectRaw,true,true,true);
+                ActionCheck("undo_subject",()=>Click(undo),original,true,false,true);
+                ActionCheck("redo_subject",()=>Click(redo),subjectRaw,false,true,true);
+                ActionCheck("redo_include",()=>Click(redo),includeRaw,false,true,true);
+                ActionCheck("redo_date",()=>Click(redo),dateRaw,false,true,false);
+                ActionCheck("restore_date",()=>Click(undo),includeRaw,true,true,true);
+                ActionCheck("restore_include",()=>Click(undo),subjectRaw,true,true,true);
+                ActionCheck("restore_subject",()=>Click(undo),original,true,false,true);
+                tabs.SelectedIndex=2;Program.PumpUntil(()=>grid.IsVisible,"actual restored attachment tab");
+            }
+            else if(multi)
             {
                 // Two independent real metadata gestures without an inverse
                 // between them. The earlier isolated one-slot checks did not
@@ -294,11 +356,11 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 ActionCheck(label+"_restore",()=>Click(undo),before,true);
                 Need(basis.Raw==original,label+" did not restore exact initial payload");
             }
-            Need(operations==(multi?8:review?4:16)&&basis.History.Count==startRevision+operations&&basis.Raw==original,
+            Need(operations==(mixed?12:multi?8:review?4:16)&&basis.History.Count==startRevision+operations&&basis.Raw==original,
                 "unexpected final native history sequence");
             if(review)
             {
-                Need(multi||reviewRenamedRaw is not null,"missing exact synthetic rename history oracle");
+                Need(mixed||multi||reviewRenamedRaw is not null,"missing exact synthetic rename history oracle");
                 void Unchanged(string phase)
                 {
                     Need(known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&
@@ -307,7 +369,7 @@ internal static class RuntimeGuidLetterMetadataUiChecks
                 }
                 Unchanged("restored attachment ready");
                 RuntimeGuidLetterOpenReadOnlyChecks.VerifyRestoredReviewOpen(editor,basis,ReadCard,value=>open=value,Unchanged);
-                if(!multi)
+                if(!multi&&!mixed)
                 {
                     RuntimeGuidLetterHistoryUiChecks.VerifyRestoredReviewHistory(editor,cs,lease.Nonce,basis,original,reviewRenamedRaw!,value=>open=value);
                     Unchanged("actual restored History modal");
@@ -321,7 +383,9 @@ internal static class RuntimeGuidLetterMetadataUiChecks
             if(review)
             {
                 RuntimeGuidLetterOpenReadOnlyChecks.RequireReviewArchive();
-                Console.WriteLine(multi
+                Console.WriteLine(mixed
+                    ?"GUID_LETTER_ATTACHMENT_MIXED_RESULT subject_include_B_manual_date=true undo3_redo3_restore3=true operations=12 history=13 exact_native=true unique_native_number_key=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
+                    :multi
                     ?"GUID_LETTER_ATTACHMENT_MULTI_RESULT include_then_down=true undo2_redo2_restore2=true operations=8 history=9 exact_native=true restored_open_hash_path=true read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false"
                     :"GUID_LETTER_ATTACHMENT_REVIEW_RESULT rename_undo_redo_restore=true operations=4 history=5 exact_native=true restored_open_hash_path=true history_versions=5 read_only_journal_delta=0 stale_owner_refused=true external_shell_launched=false");
             }

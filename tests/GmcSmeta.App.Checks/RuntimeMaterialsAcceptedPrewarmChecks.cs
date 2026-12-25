@@ -40,8 +40,132 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
         return result;
     }
 
+    // Real completed native packet; priority only selects the natural gap before
+    // the hidden dispatcher formatter has published. No SQL hold, edit or DML.
+    private static int RunClean(EstimateView page,string connection,string nonce,int document)
+    {
+        // The 2,547-root fixture intentionally exceeds the existing 2,500
+        // Materials cells budget. This separate exact 47-root source has the
+        // complete native originals; the production cap is not relaxed.
+        const string database="GmcSmetaPilot_Test_Dot_MaterialsCleanPrewarmB_20261226",deploy="dc482f37ce6d4a52beb12053808608e0";
+        Guid guid=Guid.Parse("baa3ffc8-2e65-4b37-8edc-211c410dd145"),epoch=Guid.Parse("de0be2c1-f8e7-4994-ace9-014129ce5193");
+        Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1" &&
+            Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM_PENDING")!="1" &&
+            new SqlConnectionStringBuilder(connection).InitialCatalog==database && document==Document &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var suppliedGuid) && suppliedGuid==guid &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var suppliedEpoch) && suppliedEpoch==epoch &&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==deploy &&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) && StartupTrace.Enabled,"exact reviewed clean prewarm fixture only");
+        long Journal()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn);
+            return Convert.ToInt64(cmd.ExecuteScalar(),CultureInfo.InvariantCulture);
+        }
+        object? State(string name)=>Member(page,name);
+        bool Unsafe()=>page.HasUnsettledCacheWrites || State("_scopedUnresolved") is not null ||
+            State("_saveError") is not null || State("_serverConflict") is true;
+        var floor=State("_scopedCursor") as SqlWriteFeedCursor;
+        var doc=State("_estimate") as EstimateDocument;
+        var revision=page.ServerRevision;
+        Need(Journal()==0 && floor is {IsPartial:false} && floor.ProtocolEpoch==epoch &&
+            doc is {Locked:false,MoneyFromStages:false} && doc.PositionsInOrder.Count==47 && !Unsafe(),"exact fresh native owner");
+        var baseline=ReadNative(connection,nonce);
+        Need(Same(baseline[(A,"qty")],2d)&&Same(baseline[(A,"price")],11d)&&Same(baseline[(B,"qty")],2d)&&Same(baseline[(B,"price")],0d),"exact native baseline changed");
+        bool Current()=>!Unsafe() && ReferenceEquals(floor,State("_scopedCursor")) &&
+            ReferenceEquals(doc,State("_estimate")) && revision==page.ServerRevision;
+        EstimateMaterialsPanel? panel()=>((Border)page.FindName("MaterialsPanel")).Child as EstimateMaterialsPanel;
+        bool Unpublished()=>State("_materialsData") is null && panel()?.MaterialsGrid.ItemsSource is null;
+        Program.PumpUntil(()=>Unsafe()||State("_materialsAcceptedPrewarm") is not null||!Unpublished(),"actual hidden native task starts");
+        var prewarm=State("_materialsAcceptedPrewarm");
+        Need(Current() && prewarm is not null && Unpublished() && Member(prewarm,"Read") is Task,"actual hidden prewarm not exercised");
+        var task=(Task)Member(prewarm,"Read")!;
+        bool done=false;Exception? failure=null;
+        Action exercise=()=>
+        {
+            try
+            {
+                Need(Current() && task.IsCompletedSuccessfully && ReferenceEquals(prewarm,State("_materialsAcceptedPrewarm")) &&
+                    Unpublished() && State("_materialsLoading") is true && ReferenceEquals(floor,Member(prewarm,"Owner")),
+                    "natural completed-unpublished native packet not exercised");
+                var packet=Member(task,"Result");
+                var data=Member(packet,"Data") as CostMaterialsData;
+                var cursor=Member(packet,"Cursor") as SqlWriteFeedCursor;
+                var cells=Member(packet,"Cells");
+                var financial=Member(packet,"Financial");
+                var checkpoint=(Member(prewarm,"Checkpoint") as Func<SqlFeedSnapshot.OwnedProjectionCheckpoint?>)?.Invoke();
+                Need(data is not null && data.Positions.Count==47 && cells is not null && financial is not null &&
+                    checkpoint is not null && ReferenceEquals(cursor,checkpoint.Cursor) &&
+                    checkpoint.MatchesDisplayFloor(floor!,State("_scopedFeedKinds") as IReadOnlySet<string>),
+                    $"complete exact Materials native packet missing: rows={data?.Positions.Count} cells={cells is not null} financial={financial is not null} checkpoint={checkpoint is not null} cursor_ref={ReferenceEquals(cursor,checkpoint?.Cursor)} floor={checkpoint?.MatchesDisplayFloor(floor!,State("_scopedFeedKinds") as IReadOnlySet<string>)}");
+                var a=data!.Positions.Single(p=>p.Id==A);var b=data.Positions.Single(p=>p.Id==B);
+                Need(a.Qty==2m&&a.Price==11m&&b.Qty==2m&&b.Price==0m &&
+                    a.NativeReadValues?.SalePair is {} rawA && b.NativeReadValues?.SalePair is {} rawB &&
+                    Same(rawA.Qty,baseline[(A,"qty")]) && Same(rawA.Price,baseline[(A,"price")]) &&
+                    Same(rawB.Qty,baseline[(B,"qty")]) && Same(rawB.Price,baseline[(B,"price")]),"native control bits changed");
+                var oldLoad=(int)State("_materialsLoadVersion")!;
+                ((RadioButton)page.FindName("SummaryModeTab")).IsChecked=true;
+                Need(Current() && Equals(State("_visibleEstimateMode"),"summary") && Unpublished() &&
+                    State("_materialsAcceptedPrewarm") is null && ReferenceEquals(prewarm,State("_materialsCleanPrewarm")),
+                    $"clean completed task not retained: version={State("_materialsLoadVersion")} old={oldLoad} loading={State("_materialsLoading")}");
+                Program.PumpUntil(()=>Unsafe() || State("_summaryLoading") is false && State("_costSummaryData") is CostSummaryData,
+                    "actual Summary publishes independently");
+                Need(Current() && Unpublished() && ReferenceEquals(prewarm,State("_materialsCleanPrewarm")) &&
+                    State("_scopedSummaryCursor") is SqlWriteFeedCursor sum && sum.IsSameCompletedCheckpoint(floor!),
+                    "Summary replaced parent floor or Materials packet");
+                var timer=System.Diagnostics.Stopwatch.StartNew();
+                ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
+                Need(Current() && Equals(State("_visibleEstimateMode"),"materials"),"actual first Materials switch refused");
+                Program.PumpUntil(()=>Unsafe()|| State("_materialsLoading") is false && State("_materialsData") is CostMaterialsData &&
+                    Equals(State("_materialsRevision"),revision),"first authoritative Materials publication");
+                var ms=timer.Elapsed.TotalMilliseconds;
+                Need(Current() && State("_materialsCleanPrewarm") is null &&
+                    ReferenceEquals(data,State("_materialsData")) && ReferenceEquals(cursor,State("_scopedMaterialsCursor")) &&
+                    ReferenceEquals(cells,State("_scopedMaterialsCells")) && ReferenceEquals(financial,State("_scopedMaterialsFinancial")) &&
+                    (int)State("_materialsLoadVersion")==unchecked(oldLoad+2),"native data/cursor/originals were replaced rather than retained");
+                var view=panel()!;var grid=view.MaterialsGrid;
+                var rows=GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.MaterialsRow>()
+                    .Where(r=>r.Source is not null&&!r.IsSub).ToArray();
+                var native=data.Positions.ToDictionary(p=>p.Id);
+                var raw=OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(data);
+                Need(grid.IsVisible&&rows.Length>0&&rows.All(r=>
+                {
+                    var p=r.Source!;var value=MaterialsProjection.Position(p);
+                    return ReferenceEquals(native[p.Id],p) && r.QtyText==NumberText.QtyText(p.Qty) &&
+                        r.PriceText==Money.Format(p.Price) && r.PendingAmountText==Money.Format(raw?.Invoke(p)?.Amount??value.Amount) &&
+                        r.PendingPurchaseAmount==(value.CostSum is decimal cost?Money.Format(cost):"");
+                }),"visible Materials native leaf amounts differ");
+                var totals=MaterialsTileTotals.IncludeTransport(MaterialsTileTotals.Count(data.Positions),data.TransportAmount,data.TransportCost);
+                var margin=view.MatTileMarginValue.Text;
+                Need(view.MatTileRevValue.Text==Money.Format(totals.Rev) &&
+                    view.MatTileCostValue.Text==(totals.Cost==0m?"\u043d\u0435 \u0432\u043d\u0435\u0441\u0435\u043d\u0430":Money.Format(totals.Cost)) &&
+                    (totals.Cov==0m?margin=="-":margin.StartsWith(Money.Format(totals.Cov-totals.Cost),StringComparison.Ordinal) &&
+                        margin.EndsWith(((totals.Cov-totals.Cost)/totals.Cov*100m).ToString("0.0",CultureInfo.GetCultureInfo("ru-RU"))+"%",StringComparison.Ordinal)),
+                    "Materials tiles differ from exact native packet");
+                var traces=System.IO.Directory.GetFiles(Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")!,$"startup-{Environment.ProcessId}-*.csv")
+                    .SelectMany(System.IO.File.ReadLines).ToArray();
+                int Count(string key)=>traces.Count(s=>s.Contains(","+key+",",StringComparison.Ordinal));
+                int full=Count("materials_scoped_native_full_read"),reused=Count("materials_clean_prewarm_native_reused"),retained=Count("materials_clean_prewarm_retained");
+                var nativeEnd=ReadNative(connection,nonce);
+                Need(full==1 && retained==1 && reused==1 && Journal()==0 &&
+                    baseline.All(p=>nativeEnd.TryGetValue(p.Key,out var value)&&Same(p.Value,value)),
+                    "expected one full native read, one guarded reuse, no writes");
+                Console.WriteLine($"CLEAN_PREWARM_RESULT full_reads={full} retained={retained} guarded_reuse={reused} native_ref=True cursor_ref=True originals_ref=True visible={rows.Length} exact_tiles=True journal=0 ready_ms={ms:F1} pass=True");
+            }
+            catch(Exception ex){failure=ex;}
+            finally{done=true;}
+        };
+        _=task.ContinueWith(_=>page.Dispatcher.InvokeAsync(exercise,DispatcherPriority.Send),TaskContinuationOptions.ExecuteSynchronously);
+        Program.PumpUntil(()=>done,"clean prewarm real tab navigation");
+        if(failure is not null)throw new InvalidOperationException("Clean prewarm scenario failed or was not exercised; no writes",failure);
+        return 0;
+    }
+
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_CLEAN_PREWARM") == "1")
+            return RunClean(page,connection,nonce,document);
         bool pendingMode=Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM_PENDING")=="1";
         string database=pendingMode?"GmcSmetaPilot_Test_Dot_PosPairPendingLarge_20261225":Database;
         string deployment=pendingMode?"f392a2cc96d04c05a3cdec90e00bc550":Deployment;

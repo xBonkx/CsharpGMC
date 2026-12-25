@@ -1411,3 +1411,9 @@
 - 13.4.4.1/11.5.2 reuse authoritative systems SMR aggregate. - [A1714](S1_ACCEPT_A1000.md#s01-accept-a1714)
 - 07.5 exact bounded attachment multi-step own history. - [A1715](S1_ACCEPT_A1000.md#s01-accept-a1715)
 - 04.5.2 exact ordinary Excel quantity-only actual Apply. - [A1716](S1_ACCEPT_A1000.md#s01-accept-a1716)
+
+- 01.3/01.4 exact display-only native before witness. - [A1718](S1_ACCEPT_A1000.md#s01-accept-a1718)
+- 13.2/09.6.1 completed Materials snapshot reuse across clean tabs. - [A1719](S1_ACCEPT_A1000.md#s01-accept-a1719)
+- 01.6 actual same-target stale WPF conflict and recovery. - [A1720](S1_ACCEPT_A1000.md#s01-accept-a1720)
+- 13.4.4.1 company systems confirmed aggregate reuse. - [A1721](S1_ACCEPT_A1000.md#s01-accept-a1721)
+- 07.3/07.5 mixed existing letter Subject/file/manual Date history. - [A1722](S1_ACCEPT_A1000.md#s01-accept-a1722)

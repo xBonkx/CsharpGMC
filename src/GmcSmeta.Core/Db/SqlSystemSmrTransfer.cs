@@ -99,8 +99,8 @@ internal static partial class SqlSystemSmrTransfer
             throw new ArgumentException("Exact verified native aggregate required.");
         if (readbackAggregate is not null && (!schema32Fixture || directSystemId is not null ||
             captureUntargetedAmounts || verifiedAggregate is not null || tx.IsolationLevel != IsolationLevel.Snapshot ||
-            readbackAggregate.ContractId != contractId || !readbackAggregate.OrdinarySystemsAggregate))
-            throw new ArgumentException("Exact ordinary systems-mode readback required.");
+            readbackAggregate.ContractId != contractId || !readbackAggregate.ReadbackSystemsAggregate))
+            throw new ArgumentException("Exact independent systems-mode readback required.");
         var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
             includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect,
             captureUntargetedAmounts: captureUntargetedAmounts, verifiedAggregate: verifiedAggregate, readbackAggregate: readbackAggregate);
@@ -198,8 +198,8 @@ internal static partial class SqlSystemSmrTransfer
             var (terminal, _) = ReadVerifiedAggregateAmounts(reader, readbackAggregate.Entries, token);
             if (!reader.NextResult()) throw new InvalidDataException("Missing SMR readback source witness.");
             var source = ReadNativeProof(reader, [7], token);
-            if (identity is null || !readbackAggregate.Identity.SameIdentity(identity) ||
-                !SqlSystemSmrTransferOriginal.OrdinarySystemsOwner(identity) || source != readbackAggregate.SourceProof)
+            if (identity is null || !readbackAggregate.MatchesReadbackSystemsOwner(identity) ||
+                source != readbackAggregate.SourceProof)
                 throw new SqlWriteDependencyException("SMR readback source or owner changed.");
             return (identity, terminal, null, source);
         }

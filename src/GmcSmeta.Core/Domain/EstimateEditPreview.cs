@@ -16,6 +16,34 @@ public static class EstimateEditPreview
         // only for its sealed addressed-only (no stage/copy effects) capability.
         internal LinkedPriceMoney? LinkedPrice { get; init; }
         internal PreparedNumberMoney? PreparedNumber { get; init; }
+
+        // Display-only preimage proof. A native row already published with its
+        // raw sale operands is immutable; only its exact DTO, row and typed
+        // command references can reuse this check. Copies with a new edit,
+        // predecessor, source or row fall back to the original validation.
+        private sealed record BeforeProof(EstimateDocument Source,EstimateRow Row,PreparedNumberMoney Native,
+            int Position,string Field,string Input,Totals.NativeClientValues Raw);
+        private BeforeProof? Before {get;init;}
+
+        internal Edit? BindPreparedBefore(EstimateDocument source,EstimateRow row,PreparedNumberMoney? previous=null)
+        {
+            if(PreparedNumber is not {} native || !native.MatchesBefore(source,row,previous))return null;
+            if(previous is not null || source.Locked || source.MoneyFromStages || source.RoundRows is null ||
+                Field is not ("qty" or "price") || PositionId!=row.Id || native.Change.Target.Field!=Field ||
+                native.Identity is not {Schema32Fixture:true,EstimateScalarOnly:false,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
+                native.Graph is not null || native.Formula.Expected.Value is not null || native.Formula.Desired.Value is not null ||
+                row.NativeReadValues is not {} raw || (uint)row.SortKey>=source.Rows.Count || !ReferenceEquals(source.Rows[row.SortKey],row))return this;
+            return this with {Before=new(source,row,native,PositionId,Field,Input,raw)};
+        }
+
+        internal bool HasCurrentPreparedBefore(EstimateDocument source,EstimateRow row,PreparedNumberMoney? previous=null) =>
+            previous is null && Before is {} proof && ReferenceEquals(proof.Source,source) && ReferenceEquals(proof.Row,row) &&
+            ReferenceEquals(proof.Native,PreparedNumber) && proof.Position==PositionId && row.Id==PositionId && proof.Field==Field && proof.Input==Input &&
+            row.NativeReadValues==proof.Raw && (uint)row.SortKey<source.Rows.Count && ReferenceEquals(source.Rows[row.SortKey],row);
+
+        internal bool MatchesPreparedBefore(EstimateDocument source,EstimateRow row,PreparedNumberMoney? previous=null) =>
+            PreparedNumber is {} native && (HasCurrentPreparedBefore(source,row,previous) || native.MatchesBefore(source,row,previous));
+
         // Already checked addressed operand from the common cost-view parent
         // projection. It is not a writer or SQL readback authority.
         internal SqlWriteChange? NativeChange { get; init; }
@@ -194,7 +222,7 @@ public static class EstimateEditPreview
         Edit edit,PreparedNumberMoney? previous)
     {
         if(edit.PreparedNumber is not {} native || edit.PositionId!=row.Id || original.Id!=row.Id ||
-            edit.Field!=native.Change.Target.Field || !native.MatchesBefore(source,original,previous) ||
+            edit.Field!=native.Change.Target.Field || !edit.MatchesPreparedBefore(source,original,previous) ||
             !ReaderNumber(native.Change.Desired,out var number) || edit.Field is not ("qty" or "price" or "work_price"))return null;
         var next=edit.Field switch
         {

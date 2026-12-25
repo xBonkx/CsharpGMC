@@ -1020,11 +1020,11 @@ public partial class EstimateView : UserControl
         return false;
     }
 
-    private void CancelInactiveCostReads(string active)
+    private void CancelInactiveCostReads(string active,bool cleanTabMove=false)
     {
         UpdateEstimateSearchActivity(active);
         if (active != "summary" && !_summaryBusy) CancelSummaryRead();
-        if (active != "materials") CancelMaterialsRead();
+        if (active != "materials") CancelMaterialsRead(retainCompletedForSummary:cleanTabMove && active=="summary");
         if (active != "totals") CancelTotalsRead();
     }
 
@@ -1075,7 +1075,7 @@ public partial class EstimateView : UserControl
                 RefreshMaterialsAggregate();
             if (mode == "estimate" && accepted is not null) ShareCostPriceWithEstimate(accepted);
         }
-        CancelInactiveCostReads(mode);
+        CancelInactiveCostReads(mode,cleanTabMove:!passive && accepted is null && mode!=_visibleEstimateMode);
         var changing=mode!=_visibleEstimateMode && accepted?.BeginOwnMove is not null;
         var finish=changing ? accepted!.BeginOwnMove!(_visibleEstimateMode,mode) : null;
         if (changing && finish is null) return;

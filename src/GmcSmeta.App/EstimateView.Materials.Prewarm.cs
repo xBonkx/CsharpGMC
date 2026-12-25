@@ -3,6 +3,7 @@ using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
@@ -30,6 +31,83 @@ public partial class EstimateView
         internal Func<ScopedMaterialsSnapshot,bool>? AcceptedFormatterOwner;
     }
     private MaterialsAcceptedPrewarm? _materialsAcceptedPrewarm;
+    // One completed, unpublished native packet may survive exactly KP -> Summary ->
+    // first Materials. No active reader, formatter or second writer crosses the edge.
+    private MaterialsAcceptedPrewarm? _materialsCleanPrewarm;
+
+    private bool CleanMaterialsPrewarmOwner(MaterialsAcceptedPrewarm held) =>
+        _isKp && !_detached && IsLoaded && IsVisible && !_inlineStagesOn &&
+        _doc is {Kind:"kp",CompanyId:null,StageOf:null,StageRest:false,IsKpArchived:false,BaseContractId:null} &&
+        _doc.LegalIdentity is {AgreementId:null,AnnexNumber:""} &&
+        _estimate is {Locked:false,MoneyFromStages:false} document &&
+        ReferenceEquals(held.Document,document) && ReferenceEquals(held.Owner,_scopedCursor) &&
+        held.Contract==_contractId && held.Connection==_sqlConnectionString && held.Nonce==_scopedReadNonce &&
+        held.Revision==_serverRevision && held.Revision==_publishedEstimateRevision && held.Session==_scopedSession &&
+        _scopedFeedKinds is {} kinds && held.Kinds.SetEquals(kinds) &&
+        !_serverConflict && !_reloadAfterAttach && !_reloadTimer.IsEnabled &&
+        !_scopedWritePending && _scopedCellBurst is null && _scopedConfirmedReadback is null && _scopedUnresolved is null &&
+        !HasCellRecovery && !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasActiveCostGridEdit() &&
+        !_materialsBusy && _materialsData is null && _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null &&
+        _materialsFeedBasis is null && _materialsFeedObserved is null && _scopedMaterialsCursor is null &&
+        _scopedMaterialsCells is null && _scopedMaterialsInvoiceFact is null && _materialsSupplierPublication is null &&
+        _materialsPendingOrder is null && _materialsSalePreviews.Count==0 &&
+        Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId,_objectId,this);
+
+    private MaterialsAcceptedPrewarm? CaptureCompletedCleanMaterialsPrewarm() =>
+        _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && !MaterialsPanel.IsVisible &&
+        _materialsLoading && _materialsLoadingAsPrewarm && _materialsLoadRequest.IsPending &&
+        IsSettledForRead(allowHiddenMaterialsPrewarm:true) &&
+        _materialsAcceptedPrewarm is {AcceptedFormatterOwner:null} held && held.Read.IsCompletedSuccessfully &&
+        held.Version==_materialsLoadVersion && held.Visit==_materialsFeedVisit && CleanMaterialsPrewarmOwner(held) &&
+        MatchAcceptedPrewarmPacket(held,held.Read.Result,held.Owner,_scopedFeedKinds) is not null
+            ? held:null;
+
+    private MaterialsAcceptedPrewarm? TakeCompletedCleanMaterialsPrewarm()
+    {
+        var held=_materialsCleanPrewarm;
+        _materialsCleanPrewarm=null; // at most one first visit; all failures use the normal read
+        return held is not null && _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible &&
+            !_materialsLoading && IsSettledForRead(allowHiddenMaterialsPrewarm:false) &&
+            _materialsLoadVersion==unchecked(held.Version+1) && _materialsFeedVisit==unchecked(held.Visit+1) &&
+            CleanMaterialsPrewarmOwner(held) ? held:null;
+    }
+
+    // The old packet already proved each native writer role independently. A
+    // fresh, guarded *identical completed* checkpoint proves their preimages
+    // are still the same, not just an equal DTO. Recheck current unsigned
+    // document/links, exact native terms and field admission independently.
+    // Return the original packet with its original cursor (never recertify its
+    // graph to this transaction or rebind originals to a new journal floor).
+    private static ScopedMaterialsSnapshot? ReuseCompletedCleanMaterialsPrewarm(MaterialsAcceptedPrewarm held,
+        SqlConnection conn,SqlTransaction tx,SqlFeedSnapshot.OwnedProjectionCheckpoint current,CancellationToken token)
+    {
+        if(!held.Read.IsCompletedSuccessfully || !current.MatchesDisplayFloor(held.Owner,held.Kinds))return null;
+        var packet=held.Read.Result;
+        if(MatchAcceptedPrewarmPacket(held,packet,held.Owner,held.Kinds) is not {} saved ||
+            !current.MatchesDisplayFloor(saved.Cursor,packet.EnabledKinds) || packet.Cells is null ||
+            packet.Financial is not {Original:var native} finance || !ReferenceEquals(finance.Cursor,packet.Cursor) ||
+            native.FixtureNonce!=held.Nonce || native.Identity is not {Schema32Fixture:true,Kind:"kp",CompanyId:null,
+                AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,AnnexNumber:"",Form:"" or "kp"} identity ||
+            identity.ContractId!=held.Contract || identity.ProtocolEpoch!=packet.Cursor.ProtocolEpoch ||
+            // The shared Materials reader supplies its graph with the display.
+            // Its completed native task is the authority here, not the separate
+            // canonical graph-only decoder's HasCompleteNativeSnapshot seal.
+            native.Graph is not {HasOtherContract:false} graph ||
+            graph.OwnerId!=held.Contract || !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(graph,identity))return null;
+        try
+        {
+            var fields=SqlPositionFeedProjection.MaterialsDraftFields | SqlPositionFeedFields.Note;
+            if(packet.Suppliers is not null)fields |= SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
+            if(packet.Articles is not null && packet.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
+                fields |= SqlPositionFeedFields.ContractTotalsArticles;
+            if(!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,fields,token) ||
+                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,held.Contract,token)!=identity ||
+                !SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,graph,token))return null;
+            token.ThrowIfCancellationRequested();
+            return packet;
+        }
+        catch(SqlWriteDependencyException){return null;}
+    }
 
     private static SqlFeedSnapshot.OwnedProjectionCheckpoint? MatchAcceptedPrewarmPacket(MaterialsAcceptedPrewarm prewarm,
         ScopedMaterialsSnapshot snapshot,SqlWriteFeedCursor floor,IReadOnlySet<string>? kinds) =>

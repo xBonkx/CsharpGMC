@@ -86,4 +86,54 @@ public sealed class EstimatePreparedOrdinaryRootPreviewTests
         Assert.Null(prepared.Append(Prepared(first,"price","17")));
         Assert.Null(prepared.Append(new(next.Id,"price","17")));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OneExactBeforeProofServesBothExistingCalculatorsAndNeverRelabelsCopies(bool roundRows)
+    {
+        var source=Source(roundRows);
+        var opening=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(EstimateDeletePreview.RootSaleProjection.Capture(source,default));
+        var projection=opening;var withoutProof=opening;var edits=new List<EstimateEditPreview.Edit>();
+        foreach(var row in source.PositionsInOrder.Take(30))
+        {
+            var field=row.Id%2==0?"price":"qty";var unbound=Prepared(row,field,"50.25");
+            Assert.False(unbound.HasCurrentPreparedBefore(source,row));
+            var bound=Assert.IsType<EstimateEditPreview.Edit>(unbound.BindPreparedBefore(source,row));
+            Assert.True(bound.HasCurrentPreparedBefore(source,row));
+            Assert.True(bound.MatchesPreparedBefore(source,row));
+            Assert.Same(unbound.PreparedNumber,bound.PreparedNumber);
+            edits.Add(bound);
+            projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(projection.Append(bound));
+            withoutProof=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(withoutProof.Append(unbound));
+            var full=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,edits));
+            Assert.Equal(withoutProof.Document.Totals,projection.Document.Totals);
+            Assert.Equal(withoutProof.Document.Statistics,projection.Document.Statistics);
+            Assert.Equal(withoutProof.Document.Rows.ToArray(),projection.Document.Rows.ToArray());
+            Assert.Equal(full.Rows.ToArray(),projection.Document.Rows.ToArray());
+            Assert.Equal(full.Totals,projection.Document.Totals);
+        }
+        var first=source.PositionsInOrder[0];var exact=edits[0];var native=exact.PreparedNumber!;
+        Assert.False(exact.HasCurrentPreparedBefore(source with {},first));
+        Assert.False(exact.HasCurrentPreparedBefore(source,first with {}));
+        Assert.False(exact.HasCurrentPreparedBefore(source,first,native));
+        Assert.False(exact.HasCurrentPreparedBefore(source,first,Prepared(first,"qty","19").PreparedNumber));
+        Assert.False((exact with {Input="different label"}).HasCurrentPreparedBefore(source,first));
+        Assert.False((exact with {PreparedNumber=native with {}}).HasCurrentPreparedBefore(source,first));
+        var stale=exact with {PreparedNumber=Prepared(first,"qty","50.25",Math.BitIncrement((double)first.Qty)).PreparedNumber};
+        Assert.False(stale.HasCurrentPreparedBefore(source,first));
+        Assert.False(stale.MatchesPreparedBefore(source,first));
+        Assert.Null(stale.BindPreparedBefore(source,first));
+        Assert.Null(opening.Append(stale));
+        var formulaChanged=first with {Formulas="{\"qty\":\"=2+2\"}"};
+        Assert.False(exact.HasCurrentPreparedBefore(source,formulaChanged));
+        Assert.False(exact.MatchesPreparedBefore(source,formulaChanged));
+        Assert.Null(exact.BindPreparedBefore(source,formulaChanged));
+        var missing=Source(roundRows,native:false);var missingRow=missing.PositionsInOrder[0];
+        var legacy=Assert.IsType<EstimateEditPreview.Edit>(Prepared(missingRow,"qty","19").BindPreparedBefore(missing,missingRow));
+        Assert.False(legacy.HasCurrentPreparedBefore(missing,missingRow));
+        Assert.Null(EstimateDeletePreview.RootSaleProjection.Capture(missing,default)!.Append(legacy));
+        Assert.Null(projection.Append(exact)); // still reject a repeated root even with an old valid proof
+    }
+
 }

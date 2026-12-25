@@ -112,6 +112,20 @@ public sealed class SqlSystemSmrTransferOriginal
     internal bool OrdinarySystemsAggregate => DirectSystemId is null && SourceProof is not null &&
         Entries.Count>0 && OrdinarySystemsOwner(Identity);
 
+    // Independent company readback is a separate existing authority. It is
+    // not the no-company owner and does not authorize quantity/plan writes.
+    internal static bool CompanySystemsOwner(SqlTotalsArticleOriginal owner) =>
+        SqlTotalsArticleCommand.CompanyClientReadback(owner) &&
+        owner is {SmrMode.Value:"systems",LegalOwner:{Form:"" or "kp",AnnexNumber:""}};
+
+    internal bool CompanySystemsAggregate => DirectSystemId is null && SourceProof is not null &&
+        Entries.Count>0 && CompanySystemsOwner(Identity);
+
+    internal bool ReadbackSystemsAggregate => OrdinarySystemsAggregate || CompanySystemsAggregate;
+    internal bool MatchesReadbackSystemsOwner(SqlTotalsArticleOriginal current) =>
+        Identity.SameIdentity(current) && (OrdinarySystemsAggregate && OrdinarySystemsOwner(current) ||
+            CompanySystemsAggregate && CompanySystemsOwner(current));
+
     internal bool SameSource(SqlSystemSmrTransferOriginal other)
     {
         if (!Identity.SameIdentity(other.Identity) || DirectSystemId != other.DirectSystemId ||
@@ -388,7 +402,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     // calculated source amounts across Snapshots. The native source digest
     // and selected system postimages are still read in the new Snapshot.
     internal bool CanReuseConfirmedAggregate(string nonce,SqlWriteFeedCursor cursor,Guid session,SqlWriteReceipt receipt) =>
-        FixtureNonce==nonce && original.OrdinarySystemsAggregate && session!=Guid.Empty &&
+        FixtureNonce==nonce && original.ReadbackSystemsAggregate && session!=Guid.Empty &&
         !cursor.IsPartial && cursor.ProtocolEpoch==original.ProtocolEpoch && Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
         Intent.ClientSessionId==session && receipt.ClientSessionId==session &&
         receipt.OperationId==Intent.OperationId && receipt.RequestFingerprint==Intent.RequestFingerprint &&

@@ -1302,8 +1302,10 @@ public partial class EstimateView
     private static string MatMoney(decimal v) => Money.Format(v);
 
     // ------------------------------------------------------------------ load
-    private void CancelMaterialsRead()
+    private void CancelMaterialsRead(bool retainCompletedForSummary=false)
     {
+        _materialsCleanPrewarm=retainCompletedForSummary?CaptureCompletedCleanMaterialsPrewarm():null;
+        if(_materialsCleanPrewarm is not null)StartupTrace.Mark("materials_clean_prewarm_retained");
         _materialsAcceptedPrewarm=null;
         _materialsExcelCancellation?.Cancel();
         _materialsSearchDebounce?.Stop();
@@ -1343,6 +1345,8 @@ public partial class EstimateView
                 () => PollScopedMaterialsAsync(foreground: true));
             return;
         }
+        var cleanPrewarm=!force && supplierRetry is null && !prewarm ? TakeCompletedCleanMaterialsPrewarm() : null;
+        _materialsCleanPrewarm=null;
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -1417,6 +1421,12 @@ public partial class EstimateView
                 {
                     var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
                     capturedCheckpoint=checkpoint;
+                    if(cleanPrewarm is not null && ReuseCompletedCleanMaterialsPrewarm(cleanPrewarm,conn,tx,checkpoint,ct) is {} reused)
+                    {
+                        if(source is not null)OfferSource(reused.Data);
+                        StartupTrace.Mark("materials_clean_prewarm_native_reused");
+                        return reused;
+                    }
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
                         source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null,ordinaryHint);
                 }, token);

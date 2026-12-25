@@ -216,7 +216,9 @@ public partial class EstimateView
             !basis.Cells.Numbers.TryGetValue((rowId,field),out var cell) || !cell.Value.Equals(native.Change.Expected) ||
             !cell.FormulaEvidence.Equals(native.Formula.Expected) || !SqlPlainPositionRead.SameIdentity(cell.Identity,original) ||
             !basis.Identity.Rows.TryGetValue(rowId,out var ownerRow) || ownerRow is not {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} ||
-            basis.Identity.HasChildren(rowId) || ownerRow.System!=row.SystemId || !native.MatchesBefore(snapshot,row))return false;
+            basis.Identity.HasChildren(rowId) || ownerRow.System!=row.SystemId)return false;
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"ordinary_root_before_match"))
+            if(!edit.MatchesPreparedBefore(snapshot,row))return false;
         var prior=_cellMoneyEdits.Count==0 && PreparedGroupMoneyReady && !_rootSaleMode ? basis.Projection :
             _rootSaleMode && ReferenceEquals(_rootSaleBurst,burst) && ReferenceEquals(_ordinaryRootSaleBasis,basis) &&
             _rootSaleMoney?.Applied==_cellMoneyEdits.Count && _rootSalePublished==_cellMoneyEdits.Count ? _rootSaleMoney:null;

@@ -5,6 +5,9 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -33,13 +36,18 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
     internal static int Run(string cs,SqlRuntimeInstallTarget target,string deployment,Guid epoch,int document)
     {
         var role=Environment.GetEnvironmentVariable("GMC_ORDINARY_WPF_ROLE");
-        Need(role is "a" or "b" && target.Database==Db && target.DatabaseGuid==DbGuid &&
-            deployment=="4f1642f69da34cb7817f76b8801569af" && epoch==Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021") &&
+        bool stale=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_STALE")=="1";
+        var expectedDb=stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
+        var expectedGuid=stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
+        var expectedDeployment=stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
+        var expectedEpoch=stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
+        Need(role is "a" or "b" && target.Database==expectedDb && target.DatabaseGuid==expectedGuid &&
+            deployment==expectedDeployment && epoch==expectedEpoch &&
             document==30072 && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")=="71128,71130",
             "require exact fresh two-process disposable fixture and role");
         bool first=role=="a";string peer=first?"b":"a";
         var barriers=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "GMC_S01_Dot_20261225","pospairPeerWpf-barriers-"+DbGuid.ToString("N"));
+            "GMC_S01_Dot_20261225",(stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
         Directory.CreateDirectory(barriers);
         string Marker(string owner,string phase)=>Path.Combine(barriers,owner+"-"+phase);
         // Preflight before either role submits. A stale role cannot reuse this
@@ -52,16 +60,17 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 output.WriteLine(payload);
             File.Move(temp,path);
         }
-        void WaitFor(Func<bool> condition,string phase,int seconds=15)
+        void WaitFor(Func<bool> condition,string phase,int seconds=15,bool cleanup=false)
         {
             var clock=Stopwatch.StartNew();
-            Program.PumpUntil(()=>condition()||File.Exists(Marker(peer,"failed"))||clock.Elapsed>TimeSpan.FromSeconds(seconds),phase);
-            Need(condition()&&!File.Exists(Marker(peer,"failed")),phase+" refused, failed or timed out; do not replay");
+            bool PeerFailed()=>!cleanup&&File.Exists(Marker(peer,"failed"));
+            Program.PumpUntil(()=>condition()||PeerFailed()||clock.Elapsed>TimeSpan.FromSeconds(seconds),phase);
+            Need(condition()&&!PeerFailed(),phase+" refused, failed or timed out; do not replay");
         }
-        string Wait(string phase,int seconds=15)
+        string Wait(string phase,int seconds=15,bool cleanup=false)
         {
             var marker=Marker(peer,phase);
-            WaitFor(()=>File.Exists(marker),"peer "+phase,seconds);
+            WaitFor(()=>File.Exists(marker),"peer "+phase,seconds,cleanup);
             return File.ReadAllText(marker).Trim();
         }
 
@@ -145,16 +154,17 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 if(b!=1m)edits.Add(new((int)B,"price",b.ToString(CultureInfo.InvariantCulture)));
                 return (EstimateEditPreview.TryCreate(source,edits)??throw new InvalidOperationException("Missing canonical total oracle")).Totals.Total;
             }
-            var totals=new[]{(1m,1m),(2m,1m),(1m,4m),(2m,4m)}.ToDictionary(x=>x,x=>Calculate(x.Item1,x.Item2));
+            var totals=(stale?new[]{(1m,1m),(2m,1m),(3m,1m)}:new[]{(1m,1m),(2m,1m),(1m,4m),(2m,4m)})
+                .ToDictionary(x=>x,x=>Calculate(x.Item1,x.Item2));
             bool Exact(decimal a,decimal b)=>grid.IsVisible&&Row(A).PreviewQtyText==EstimateVisualPolicy.Quantity(a)&&
                 Row(B).PreviewPriceText==EstimateVisualPolicy.Money(b)&&Row(A).DisplayAmount==Money.Amount(a,1183m)&&
                 Row(B).DisplayAmount==Money.Amount(2m,b)&&footer.Text==totals[(a,b)].ToString("N2",Ru);
-            void Observe(decimal a,decimal b,string phase)
+            void Observe(decimal a,decimal b,string phase,bool cleanup=false)
             {
                 // A foreground peer poll uses the existing real Window.IsActive
                 // guard. Both processes take turns; never change that guard.
                 if(!Exact(a,b)||!Idle())window.Activate();
-                WaitFor(()=>Unsafe()||Idle()&&Exact(a,b),phase,20);
+                WaitFor(()=>Unsafe()||Idle()&&Exact(a,b),phase,20,cleanup);
                 Need(!Unsafe()&&Exact(a,b)&&Idle(),phase+" local authoritative peer values differ");
             }
             Need(Exact(1m,1m),"opening canonical UI differs");
@@ -164,9 +174,9 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 int.TryParse(peerReady[1],out var pid)&&pid!=Environment.ProcessId&&
                 peerReady[2]==opening.Version.ToString(CultureInfo.InvariantCulture),"two independent WPF process sessions and opening checkpoints");
             string Tag(Guid owner,Guid op)=>owner.ToString("N")+"|"+op.ToString("N");
-            Guid PeerOperation(string phase)
+            Guid PeerOperation(string phase,bool cleanup=false)
             {
-                var marker=Wait(phase).Split('|');
+                var marker=Wait(phase,cleanup:cleanup).Split('|');
                 if(marker.Length!=2||marker[0]!=peerReady[0]||!Guid.TryParseExact(marker[1],"N",out var op)||op==Guid.Empty)
                     throw new InvalidOperationException("Missing exact peer operation identity for "+phase);
                 return op;
@@ -178,6 +188,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 q.Parameters.Add("@op",SqlDbType.UniqueIdentifier).Value=op;q.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=owner;
                 Need(Convert.ToInt64(q.ExecuteScalar())==1,"actual exact peer durable receipt absent");
             }
+            Task<ContractCellSaveQueue.Receipt>? enteredCompletion=null;
             SqlWritePreparedCommand Enter(long id,string field,string input)
             {
                 window.Activate();var row=Row(id);
@@ -192,10 +203,11 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 var burst=State("_scopedCellBurst");
                 var entries=(Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().ToArray();
                 var prepared=entries is [var entry]?Member(entry,"Command") as SqlWritePreparedCommand:null;
-                Need(prepared?.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} writer&&
+                enteredCompletion=entries is [var pending]?Member(pending,"Completion") as Task<ContractCellSaveQueue.Receipt>:null;
+                Need(enteredCompletion is not null&&prepared?.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} writer&&
                     writer.PositionIds.SequenceEqual([id])&&prepared.Intent.ClientSessionId==session&&prepared.Intent.ProtocolEpoch==epoch&&
                     prepared.Intent.Changes.Count==2&&prepared.Intent.Changes.Any(c=>c.Target==Target(id,field)&&
-                        c.Desired.MatchesNative(double.Parse(input,CultureInfo.InvariantCulture))),"actual Enter did not create exact ordinary common writer");
+                        c.Expected.MatchesNative(1d)&&c.Desired.MatchesNative(double.Parse(input,CultureInfo.InvariantCulture))),"actual Enter did not create exact ordinary common writer");
                 Console.WriteLine($"WPF_PEER_INPUT role={role} id={id} field={field} ready_ms={ready:F1} enter_ms={watch.Elapsed.TotalMilliseconds:F1}");
                 return prepared!;
             }
@@ -224,9 +236,9 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 Need(blocked&&Pending(command)&&Exact(a,b),"pending SQL lock and exact visible own amount/total not simultaneously proved");
                 Console.WriteLine($"WPF_PEER_HELD role={role} native_blocked=True own_visible=True ack=False");
             }
-            (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) Confirm(SqlWritePreparedCommand prepared)
+            (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) Confirm(SqlWritePreparedCommand prepared,bool cleanup=false)
             {
-                WaitFor(()=>Unsafe()||History("_scopedUndo").Length==1,"actual own WPF receipt");
+                WaitFor(()=>Unsafe()||History("_scopedUndo").Length==1,"actual own WPF receipt",cleanup:cleanup);
                 var history=History("_scopedUndo");
                 Need(!Unsafe()&&history.Length==1&&ReferenceEquals(history[0].Command,prepared)&&
                     SqlWriteReceipt.IsConfirmed(session,prepared.Intent,history[0].Result),"missing exact own confirmed WPF history; no replay");
@@ -246,16 +258,102 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     recovered.Receipt!.Changes.SequenceEqual(history[0].Result.Receipt!.Changes),"exact durable ACK reconciliation failed");
                 return history[0];
             }
-            Guid Undo((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) own,long id,string field,double previous,double restored)
+            Guid Undo((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) own,long id,string field,double previous,double restored,bool cleanup=false)
             {
                 var button=(Button)page.FindName("UndoButton");
                 Need(Idle()&&!Unsafe()&&button.IsEnabled&&History("_scopedUndo") is [var h]&&ReferenceEquals(h.Command,own.Command),"actual own Undo unavailable");
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                WaitFor(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==0,"actual own WPF inverse");
+                WaitFor(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==0,"actual own WPF inverse",cleanup:cleanup);
                 var redo=History("_scopedRedo");
                 Need(!Unsafe()&&redo.Length==1&&SqlWriteReceipt.IsConfirmed(session,redo[0].Command.Intent,redo[0].Result)&&
                     redo[0].Command.Intent.Changes.Any(c=>c.Target==Target(id,field)&&c.Expected.MatchesNative(previous)&&c.Desired.MatchesNative(restored)),"missing exact own inverse receipt");
                 VerifyJournal(redo[0].Command.Intent.OperationId,session);return redo[0].Command.Intent.OperationId;
+            }
+
+
+            if(stale)
+            {
+                // Both actual owners opened the same checkpoint and target.
+                // B's actual FIFO command must retain old native qty=1 even
+                // while A owns the native row lock. No synthetic stale intent.
+                if(first)
+                {
+                    SqlWritePreparedCommand? staleA=null;Guid staleB=Guid.Empty;
+                    Hold(A,(conn,tx)=>
+                    {
+                        staleA=Enter(A,"qty","2");Held(conn,tx,staleA,2m,1m);
+                        Mark("held",Tag(session,staleA.Intent.OperationId));
+                        staleB=PeerOperation("pending");
+                        Need(Pending(staleA)&&NativeExact(1d,1d)&&Applied()==0,"both actual stale commands not held before A ACK");
+                    });
+                    Need(staleA is not null&&staleB!=Guid.Empty,"missing actual stale contenders");
+                    var winner=Confirm(staleA!,cleanup:true);Observe(2m,1m,"A won exact qty",cleanup:true);
+                    Mark("applied",Tag(session,winner.Command.Intent.OperationId));
+                    // If B's presentation fails after its *definite* refusal,
+                    // own A inverse can still restore this isolated fixture.
+                    // Never restore while peer outcome remains unknown.
+                    var definite=PeerOperation("definite",cleanup:true);
+                    Need(definite==staleB&&NativeExact(2d,1d)&&Applied()==1,"B did not definitively refuse its stale actual writer");
+                    Exception? recoveryFailure=null;
+                    try{Need(PeerOperation("recovered")==staleB,"B recovery referred to another operation");}
+                    catch(Exception ex){recoveryFailure=ex;}
+                    Need(NativeExact(2d,1d)&&Applied()==1,"peer changed qty after refusal; no inverse");
+                    var inverse=Undo(winner,A,"qty",2d,1d,cleanup:true);
+                    Need(NativeExact(1d,1d)&&Applied()==2,"A own inverse failed exact restore");
+                    Mark("inverse",Tag(session,inverse));
+                    if(recoveryFailure is not null)throw new InvalidOperationException("B recovery not proved; A known inverse restored",recoveryFailure);
+                    Need(PeerOperation("restored")==staleB,"B recovery/restore did not finish exact stale operation");
+                    Console.WriteLine("PASS WPF_STALE role=a own_winner=True peer_rejected=True own_inverse=True native_restored=True applied=2");
+                }
+                else
+                {
+                    var winnerOp=PeerOperation("held");
+                    var losing=Enter(A,"qty","3");
+                    var completion=enteredCompletion??throw new InvalidOperationException("Missing actual FIFO completion");
+                    WaitFor(()=>Pending(losing)&&Exact(3m,1m)||completion.IsCompleted,"B actual held stale preview",5);
+                    Need(Pending(losing)&&!completion.IsCompleted&&Exact(3m,1m)&&NativeExact(1d,1d)&&Applied()==0,
+                        "B did not retain original qty and visible stale proposal before A ACK");
+                    Mark("pending",Tag(session,losing.Intent.OperationId));
+                    WaitFor(()=>completion.IsCompleted,"B actual same-target rejection");
+                    Need(completion.IsCompletedSuccessfully,"B FIFO completion not settled");
+                    var receipt=completion.Result;var refused=receipt.ScopedResult;
+                    Need(!receipt.Saved&&!receipt.UnknownCommit&&ReferenceEquals(receipt.ScopedIntent,losing.Intent)&&
+                        SqlWriteReceipt.IsConfirmedNonApplication(session,losing.Intent,refused,journalOnly:false)&&
+                        refused is {State:SqlWriteExecutionState.Rejected,Conflict:{} conflict}&&
+                        conflict.Target==Target(A,"qty")&&conflict.Expected.MatchesNative(1d)&&
+                        conflict.Current.MatchesNative(2d)&&conflict.Entered.MatchesNative(3d),
+                        "B exact three-way stale conflict not definitively proved; no replay");
+                    VerifyJournal(winnerOp,Guid.ParseExact(peerReady[0],"N"));
+                    Need(NativeExact(2d,1d)&&Applied()==1,"B actually overwrote winning native quantity");
+                    Mark("definite",Tag(session,losing.Intent.OperationId));
+                    var ledger=(CellEditRecoveryLedger)(State("_cellRecovery")??throw new InvalidOperationException("Missing actual recovery ledger"));
+                    WaitFor(()=>Idle()&&!Unsafe()&&Exact(2m,1m)&&ledger.Count==1,"B actual authoritative recovery",20);
+                    var failures=ledger.Snapshot();
+                    Need(failures is [var failure]&&!failure.UnknownCommit&&failure.Edit.PositionIds.SequenceEqual([A])&&
+                        failure.Edit.Field=="qty"&&failure.Edit.Input=="3"&&
+                        History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&
+                        page.FindName("UndoButton") is Button {IsEnabled:false},
+                        "stale input/definite recovery or foreign Undo protection lost");
+                    // Show the actual report and choose Later. This preserves
+                    // the typed text and permits the real foreground poll.
+                    ReviewRecovery(window,page,discard:false);
+                    Need(ledger.Count==1&&page.HasCellRecovery&&ledger.Snapshot()[0].Edit.Input=="3"&&
+                        History("_scopedUndo").Length==0&&page.FindName("UndoButton") is Button {IsEnabled:false},
+                        "postponed recovery lost exact input or acquired peer Undo");
+                    Mark("recovered",Tag(session,losing.Intent.OperationId));
+                    var inverse=PeerOperation("inverse");VerifyJournal(inverse,Guid.ParseExact(peerReady[0],"N"));
+                    window.Activate();Observe(1m,1m,"B sees winner's own inverse");
+                    Need(NativeExact(1d,1d)&&Applied()==2&&ledger.Count==1&&ledger.Snapshot()[0].Edit.Input=="3"&&
+                        page.FindName("UndoButton") is Button {IsEnabled:false},"peer restore or retained stale input differs");
+                    // Only the known synthetic test text is discarded, through
+                    // that exact report's existing explicit default-No prompt.
+                    ReviewRecovery(window,page,discard:true);
+                    Need(ledger.Count==0&&!page.HasCellRecovery&&Idle()&&NativeExact(1d,1d)&&Applied()==2,
+                        "explicit disposable recovery cleanup altered native state");
+                    Mark("restored",Tag(session,losing.Intent.OperationId));
+                    Console.WriteLine("PASS WPF_STALE role=b exact_three_way=1/2/3 authoritative_restore=True recovery_retained=True foreign_undo_disabled=True native_restored=True applied=2");
+                }
+                return 0;
             }
 
             SqlWritePreparedCommand? command=null;
@@ -319,4 +417,70 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
             app?.Shutdown();
         }
     }
+
+    // Only the actual owned recovery report for this isolated B owner.
+    // No OS-wide input, clipboard, forced ledger acknowledgement or guard bypass.
+    private static void ReviewRecovery(MainWindow owner,EstimateView page,bool discard)
+    {
+        const string title="\u041D\u0435\u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u0435 \u043F\u0440\u0430\u0432\u043A\u0438";
+        const string later="\u041E\u0442\u043B\u043E\u0436\u0438\u0442\u044C";
+        const string drop="\u041E\u0442\u0431\u0440\u043E\u0441\u0438\u0442\u044C";
+        const string yes="\u0414\u0430",no="\u041D\u0435\u0442";
+        Window? report=null;
+        bool selected=false,confirmed=false;
+        Exception? error=null;
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        var clock=Stopwatch.StartNew();
+        void Invoke(Button button)=>((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        timer.Tick+=(_,_) =>
+        {
+            try
+            {
+                report??=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>
+                    ReferenceEquals(w.Owner,owner)&&w.IsVisible&&w.Title==title);
+                if(report is null)return;
+                if(!selected)
+                {
+                    var panel=report.Content as DockPanel??throw new InvalidOperationException("Unexpected recovery report layout");
+                    var text=panel.Children.OfType<TextBox>().Single();
+                    Need(text.IsReadOnly&&text.Text.Contains("71128",StringComparison.Ordinal)&&
+                        text.Text.Split('\n').Any(line=>line.Trim()=="3"),"recovery report did not display exact rejected input");
+                    var button=panel.Children.OfType<StackPanel>().Single().Children.OfType<Button>()
+                        .Single(b=>Equals(b.Content,discard?drop:later));
+                    Need(discard||button.IsCancel,"postpone must be safe cancel");
+                    selected=true;
+                    if(!discard)timer.Stop();
+                    Invoke(button);return;
+                }
+                if(discard&&!confirmed)
+                {
+                    var prompt=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>
+                        ReferenceEquals(w.Owner,report)&&w.IsVisible&&w.Title==title);
+                    if(prompt is not null)
+                    {
+                        var buttons=((DockPanel)prompt.Content).Children.OfType<Border>()
+                            .Select(x=>x.Child).OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+                        var accept=buttons.Single(b=>Equals(b.Content,yes));var decline=buttons.Single(b=>Equals(b.Content,no));
+                        Need(!accept.IsDefault&&decline.IsDefault,"discard confirmation not default-No");
+                        confirmed=true;timer.Stop();Invoke(accept);return;
+                    }
+                }
+                if(clock.Elapsed>TimeSpan.FromSeconds(5))
+                    throw new TimeoutException("Exact recovery confirmation not observed");
+            }
+            catch(Exception ex)
+            {
+                error=ex;timer.Stop();
+                // Close only this exact report, retaining its input; never
+                // answer any unrelated confirmation on a failing check.
+                if(report is {IsVisible:true}&&Application.Current.Windows.OfType<Window>().All(w=>!ReferenceEquals(w.Owner,report)||!w.IsVisible))
+                    report.Close();
+            }
+        };
+        timer.Start();
+        try{page.ShowCellRecoveryReport(owner);}finally{timer.Stop();}
+        if(error is not null)throw new InvalidOperationException("Actual recovery report action failed",error);
+        Need(selected&&(!discard||confirmed),"exact actual recovery report action not observed");
+    }
+
 }

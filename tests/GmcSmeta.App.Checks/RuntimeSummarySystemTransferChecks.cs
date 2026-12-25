@@ -13,19 +13,36 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// Real Summary toolbar transfer in an existing systems-mode unsigned KP.
-// This fixture has one eligible child system and 19 retained NULL systems.
-// Only the routed toolbar, actual owned confirmation and history buttons write.
+// Real Summary toolbar transfer in exact existing systems-mode unsigned KP.
+// Ordinary one-child and company 154-root shapes share the same button,
+// receipt, native digest, canonical totals and own history checks.
 internal static class RuntimeSummarySystemTransferChecks
 {
     internal static bool Enabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER")=="1";
-    private static bool Reuse=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER_READBACK_REUSE")=="1";
-    private static string Database=>Reuse?"GmcSmetaPilot_Test_Dot_WorkSummarySystemsB_20261226":"GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
-    private static Guid DatabaseGuid=>Guid.Parse(Reuse?"812066f9-7ffe-4e2d-a045-0e98cb1e1964":"8504aaaf-5633-43df-ad4a-422060758313");
-    private static Guid Epoch=>Guid.Parse(Reuse?"c5265611-3e7e-4128-9c38-4986488f6d51":"3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
-    private static string Deployment=>Reuse?"79ca37e4ba7c46dc8e0774071c855cd5":"791df611bf1e485db504c90bc969d452";
-    private const int Document=30072,System=42951,ParentSystem=42948;
-    private const decimal Transferred=4247443.20m;
+    private static bool Company=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_SYSTEM_TRANSFER")=="1";
+    private static bool Reuse=>Company||Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_SYSTEM_TRANSFER_READBACK_REUSE")=="1";
+    private static string Database=>Company?"GmcSmetaPilot_Test_Dot_WorkSummaryCompanySystems_20261226":Reuse?"GmcSmetaPilot_Test_Dot_WorkSummarySystemsB_20261226":"GmcSmetaPilot_Test_Dot_WorkSummarySystems_20261226";
+    private static Guid DatabaseGuid=>Guid.Parse(Company?"ebc8af7e-bf3d-4d3e-a860-fa7ccb9b02ca":Reuse?"812066f9-7ffe-4e2d-a045-0e98cb1e1964":"8504aaaf-5633-43df-ad4a-422060758313");
+    private static Guid Epoch=>Guid.Parse(Company?"b8f0916a-be4e-43e6-98a5-c2da4e915c32":Reuse?"c5265611-3e7e-4128-9c38-4986488f6d51":"3926ea11-2f31-40b5-b2fe-1298fcfbaf72");
+    private static string Deployment=>Company?"5e95ddf9e12141bbb88fbba24ff4bec8":Reuse?"79ca37e4ba7c46dc8e0774071c855cd5":"791df611bf1e485db504c90bc969d452";
+    private static int Document=>Company?27:30072;
+    private static int Systems=>Company?154:20;
+    private static int Positions=>Company?2323:47;
+    private static int FirstSystem=>Company?1194:42948;
+    private static int NoteSystem=>Company?1198:ParentSystem;
+    private const int System=42951,ParentSystem=42948;
+    private static decimal Transferred=>Company?17753829.05m:4247443.20m;
+    private static decimal OriginalSmr=>Company?17650539.05m:0m;
+    // Independently measured from SQL-native FLOAT inputs in the exact
+    // pre-runtime clone, with legacy Python rounding. All other 145 are exact no-ops.
+    private static readonly Dictionary<long,(long Before,long After)> CompanyChanges=new()
+    {
+        [1198]=(0x40D87BE28F5C28F6,0x40E09F3147AE147B),[1212]=(0x40E09683D70A3D71,0x40E4F7C3D70A3D71),
+        [1213]=(0x40D0608000000000,0x40D9230000000000),[1214]=(0x40D6426333333333,0x40DF04E333333333),
+        [1215]=(0x40E2D0351EB851EC,0x40E731751EB851EC),[1225]=(0x40E49076B851EB85,0x40E8F1B6B851EB85),
+        [1323]=(0x40D47BF0A3D70A3D,0x40DD3E70A3D70A3D),[1339]=(0x410654471EB851EC,0x4108CD171EB851EC),
+        [1341]=(0x411CE1E20A3D70A4,0x411E1E4A0A3D70A4)
+    };
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static void Need(bool condition,string why)
     {if(!condition)throw new InvalidOperationException("SUMMARY_SYSTEM_TRANSFER: "+why);}
@@ -70,12 +87,14 @@ internal static class RuntimeSummarySystemTransferChecks
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
         Need(cursor.ProtocolEpoch==Epoch&&!cursor.IsPartial,"native generation changed");
         var transfer=SqlSystemSmrTransferOriginal.Read(conn,tx,Document,schema32Fixture:true);
-        Need(transfer.Identity.LegalOwner is {Kind:"kp",CompanyId:null,AgreementId:null,BaseContractId:null,StageOf:null}&&
-            !transfer.Identity.LegalHasActs&&!transfer.Identity.StageGroup&&transfer.Identity.Locked.MatchesNative(false)&&
-            transfer.Identity.SmrMode.MatchesNative("systems")&&transfer.Entries is [var entry]&&entry.Id==System&&
-            entry.Amount==Transferred&&transfer.SourceProof is not null,"exact native system transfer source changed");
+        Need(transfer.Identity.LegalOwner is {Kind:"kp",AgreementId:null,BaseContractId:null,StageOf:null} owner&&
+            owner.CompanyId==(Company?2L:(long?)null)&&!transfer.Identity.LegalHasActs&&!transfer.Identity.StageGroup&&
+            transfer.Identity.Locked.MatchesNative(false)&&transfer.Identity.SmrMode.MatchesNative("systems")&&
+            transfer.Entries.Count==(Company?Systems:1)&&transfer.Total==Transferred&&transfer.SourceProof is not null&&
+            (Company?transfer.CompanySystemsAggregate:transfer.OrdinarySystemsAggregate),"exact native system transfer source changed");
+        if(!Company)Need(transfer.Entries.Single().Id==System,"exact ordinary transfer child changed");
         using var sql=new SqlCommand("""
-            SELECT c.* FROM dbo.contracts c WHERE c.id=@doc AND c.kind=N'kp' AND c.locked=0 AND c.company_id IS NULL
+            SELECT c.* FROM dbo.contracts c WHERE c.id=@doc AND c.kind=N'kp' AND c.locked=0 AND ((@company IS NULL AND c.company_id IS NULL) OR c.company_id=@company)
                 AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND c.stage_of IS NULL AND c.stage_sum IS NULL
                 AND c.smr_mode=N'systems' AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
                 AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id);
@@ -84,15 +103,16 @@ internal static class RuntimeSummarySystemTransferChecks
             SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;
             """,conn,tx);
         sql.Parameters.AddWithValue("@doc",Document);
+        sql.Parameters.Add("@company",SqlDbType.BigInt).Value=Company?(object)2L:DBNull.Value;
         using var r=sql.ExecuteReader();
         var header=Digest(r,null,null,out int owners);Need(owners==1&&r.NextResult(),"exact unsigned independent owner missing");
         var systems=new Dictionary<long,SystemValue>();
         int id=r.GetOrdinal("id"),parent=r.GetOrdinal("parent_id"),amount=r.GetOrdinal("smr_amount");
         var systemMetadata=Digest(r,"smr_amount",row=>systems.Add(row.GetInt64(id),
             new(row.IsDBNull(parent)?null:row.GetInt64(parent),SqlWriteValue.From(row.IsDBNull(amount)?null:row.GetValue(amount)))),out int systemCount);
-        Need(systemCount==20&&systems.Keys.Order().SequenceEqual(Enumerable.Range(42948,20).Select(v=>(long)v))&&
-            systems[System].Parent==ParentSystem&&r.NextResult(),"native system membership drifted");
-        var positions=Digest(r,null,null,out int positionCount);Need(positionCount==47&&r.NextResult()&&r.Read(),"native position membership or journal absent");
+        Need(systemCount==Systems&&systems.Keys.Order().SequenceEqual(Enumerable.Range(FirstSystem,Systems).Select(v=>(long)v))&&
+            (Company?systems.Values.All(v=>v.Parent is null):systems[System].Parent==ParentSystem)&&r.NextResult(),"native system membership drifted");
+        var positions=Digest(r,null,null,out int positionCount);Need(positionCount==Positions&&r.NextResult()&&r.Read(),"native position membership or journal absent");
         long journal=r.GetInt64(0);Need(!r.Read()&&!r.NextResult(),"ambiguous native snapshot");
         r.Close();tx.Commit();return new(cursor,transfer,systems,header,systemMetadata,positions,journal);
     }
@@ -112,10 +132,19 @@ internal static class RuntimeSummarySystemTransferChecks
             S(name) is IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)> h?h.ToArray():[];
         Need(Idle()&&!Unsafe()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0,"fresh UI history required");
         var before=Read(connection,nonce);
-        Need(before.Journal==0&&before.Systems.Values.All(v=>v.Amount.Value is null)&&before.Transfer.Entries.Single().Original.Value is null,
-            "fixture was already used; no replay");
+        Need(before.Journal==0,"fixture was already used; no replay");
+        var calculated=before.Transfer.Entries.ToDictionary(e=>e.Id,e=>SqlWriteValue.From((double)e.Amount));
+        var changed=calculated.Where(p=>!p.Value.Equals(before.Systems[p.Key].Amount)).Select(p=>p.Key).Order().ToArray();
+        if(Company)
+        {
+            Need(changed.SequenceEqual(CompanyChanges.Keys.Order())&&before.Systems.Values.All(v=>v.Amount.Value is double)&&
+                CompanyChanges.All(p=>before.Systems[p.Key].Amount.Value is double old&&calculated[p.Key].Value is double next&&
+                    BitConverter.DoubleToInt64Bits(old)==p.Value.Before&&BitConverter.DoubleToInt64Bits(next)==p.Value.After),"exact nine native company change bits differ");
+            Need(Money.Round2(before.Systems.Values.Sum(v=>Money.FromDouble((double)v.Amount.Value!)))==OriginalSmr,"exact initial company SMR changed");
+        }
+        else Need(changed.SequenceEqual(new[]{(long)System})&&before.Systems.Values.All(v=>v.Amount.Value is null),"ordinary baseline changed");
         var opening=(EstimateDocument)S("_estimate")!;
-        Need(opening.ContractId==Document&&opening.SmrMode=="systems"&&opening.Totals.Smr==0m&&opening.Totals.Materials>0m&&
+        Need(opening.ContractId==Document&&opening.SmrMode=="systems"&&opening.Totals.Smr==OriginalSmr&&opening.Totals.Materials>0m&&
             !opening.Locked&&!opening.MoneyFromStages&&S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor),
             "exact canonical parent opening required");
         var session=(Guid)S("_scopedSession")!;
@@ -132,11 +161,11 @@ internal static class RuntimeSummarySystemTransferChecks
         var pane=(FrameworkElement)((Border)page.FindName("SummaryPanel")).Child;
         var button=(Button)pane.FindName("SummaryTransferSmrButton");
         Need(S("_scopedSummaryTransfer") is SqlSystemSmrTransferOriginal mounted&&mounted.SameSource(before.Transfer)&&
-            mounted.Entries.Single().Original.Equals(before.Transfer.Entries.Single().Original),"toolbar did not retain the native transfer witness");
-        decimal Sum(bool applied)=>applied?Transferred:0m;
+            mounted.Entries.All(e=>before.Systems[e.Id].Amount.Equals(e.Original)),"toolbar did not retain the native transfer witness");
+        decimal Sum(bool applied)=>applied?Transferred:OriginalSmr;
         ContractTotals ExpectedTotals(bool applied)=>Totals.WithClientArticles(opening.Totals with {Smr=Sum(applied)},opening.VatTop,
             opening.Totals.Transport,opening.Totals.Pnr);
-        SqlWriteValue ExpectedAmount(long id,bool applied)=>id==System&&applied?SqlWriteValue.From((double)Transferred):before.Systems[id].Amount;
+        SqlWriteValue ExpectedAmount(long id,bool applied)=>applied&&calculated.TryGetValue(id,out var amount)?amount:before.Systems[id].Amount;
         decimal NativeAmount(long id,bool applied)=>ExpectedAmount(id,applied).Value is double v?Money.FromDouble(v):0m;
         string Note(long id,bool applied)
         {
@@ -148,7 +177,7 @@ internal static class RuntimeSummarySystemTransferChecks
             var parent=(EstimateDocument)S("_estimate")!;
             Need(parent.ContractId==Document&&parent.SmrMode=="systems"&&parent.Totals==ExpectedTotals(applied),"canonical KP system sum or other terms differ");
             var sections=parent.Rows.Where(r=>r.IsSystem).ToArray();
-            Need(sections.Length==20&&sections.All(r=>before.Systems.ContainsKey(r.SystemId)&&r.Note==Note(r.SystemId,applied)),"system or parent group note differs");
+            Need(sections.Length==Systems&&sections.All(r=>before.Systems.ContainsKey(r.SystemId)&&r.Note==Note(r.SystemId,applied)),"system or parent group note differs");
         }
         void CheckSummary(bool applied)
         {
@@ -171,7 +200,7 @@ internal static class RuntimeSummarySystemTransferChecks
         }
         CheckSummary(false);CheckNative(false,0);
         Need(!Reuse||StartupTrace.Enabled,"exact system readback reuse requires actual opt-in trace");
-        const string reuseMark="estimate_scoped_system_smr_source_aggregate_reused";
+        string reuseMark=Company?"estimate_scoped_company_system_smr_source_aggregate_reused":"estimate_scoped_system_smr_source_aggregate_reused";
         int Marks()=>Reuse?ShipmentLiveSupport.ShipmentMarks(reuseMark).GetValueOrDefault(reuseMark):0;
         int initialMarks=Marks();bool traceExact=true;
         void CheckReuse(int journal)
@@ -202,12 +231,14 @@ internal static class RuntimeSummarySystemTransferChecks
         void VerifyReceipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,bool applied)
         {
             var cmd=step.Command;var receipt=step.Result.Receipt;
-            var target=new SqlWriteTarget(SqlWriteEntity.System,System,"smr_amount");var mode=new SqlWriteTarget(SqlWriteEntity.Contract,Document,"smr_mode");
-            var nativeBefore=ExpectedAmount(System,!applied);var nativeAfter=ExpectedAmount(System,applied);
+            var mode=new SqlWriteTarget(SqlWriteEntity.Contract,Document,"smr_mode");
             Need(cmd.Adapter is SqlSystemSmrTransferCommand {DirectSystemId:null}&&cmd.Intent.AtomicGroupId is not null&&
-                opIds.Add(cmd.Intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&receipt is not null&&receipt.Changes.Count==2&&
-                receipt.Changes.Any(c=>c.Target==target&&c.Before.Equals(nativeBefore)&&c.After.Equals(nativeAfter))&&
+                opIds.Add(cmd.Intent.OperationId)&&SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result)&&receipt is not null&&receipt.Changes.Count==calculated.Count+1&&
                 receipt.Changes.Any(c=>c.Target==mode&&c.Before.MatchesNative("systems")&&c.After.MatchesNative("systems")),"expected exact system-only receipt and unchanged mode");
+            var native=receipt!.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.System).ToDictionary(c=>c.Target.Id);
+            Need(native.Count==calculated.Count&&calculated.Keys.All(id=>native.TryGetValue(id,out var change)&&change.Target.Field=="smr_amount"&&
+                change.Before.Equals(ExpectedAmount(id,!applied))&&change.After.Equals(ExpectedAmount(id,applied)))&&
+                native.Values.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target.Id).Order().SequenceEqual(changed),"exact changed and unchanged system targets differ");
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var sql=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
             sql.Parameters.AddWithValue("@op",cmd.Intent.OperationId);sql.Parameters.AddWithValue("@session",session);
@@ -223,10 +254,10 @@ internal static class RuntimeSummarySystemTransferChecks
         ((RadioButton)page.FindName("EstimateModeTab")).IsChecked=true;
         Program.PumpUntil(()=>Unsafe()||Idle()&&Equals(S("_visibleEstimateMode"),"estimate"),"actual KP after system transfer");
         Need(!Unsafe(),"return to KP failed");CheckParent(true);
-        var grid=(DataGrid)page.FindName("EstimateGrid");var group=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem&&r.Source.SystemId==ParentSystem);
+        var grid=(DataGrid)page.FindName("EstimateGrid");var group=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem&&r.Source.SystemId==NoteSystem);
         var col=grid.Columns.Single(c=>c.SortMemberPath=="note");grid.ScrollIntoView(group,col);grid.UpdateLayout();
-        Need(group.DisplayNote==Note(ParentSystem,true)&&ScopedEnterHarness.VisibleCell(grid,group,col) is {} cell&&
-            Visuals<TextBlock>(cell).Any(t=>t.IsVisible&&t.Text==Note(ParentSystem,true)),"actual KP parent group note not rendered");
+        Need(group.DisplayNote==Note(NoteSystem,true)&&ScopedEnterHarness.VisibleCell(grid,group,col) is {} cell&&
+            Visuals<TextBlock>(cell).Any(t=>t.IsVisible&&t.Text==Note(NoteSystem,true)),"actual KP parent group note not rendered");
         OpenSummary();CheckSummary(true);
         void OwnHistory(bool undo,int journal)
         {
@@ -246,7 +277,7 @@ internal static class RuntimeSummarySystemTransferChecks
             Need(traceExact&&Marks()-initialMarks==4,"actual four source-verified system aggregate reuses required after complete native restoration");
             Console.WriteLine("SUMMARY_SYSTEM_TRANSFER_READBACK_RESULT confirmed_reuse=4 position_queries_per_cut_before=2 position_queries_per_cut_after=1 aggregate_folds_removed=4 rpc_per_cut_before=1 rpc_per_cut_after=1 exact_source_digest=true");
         }
-        Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_RESULT mode=systems eligible_system={System} untouched_systems=19 unchanged_positions=47 transferred={Transferred} journal=4 actual_button=true actual_confirmation=true parent_note=true exact_parent_totals=true exact_native_restore=true own_undo_redo=true pass=True");
+        Console.WriteLine($"SUMMARY_SYSTEM_TRANSFER_RESULT mode=systems company={Company} eligible_systems={calculated.Count} changed_systems={changed.Length} untouched_systems={Systems-changed.Length} unchanged_positions={Positions} original_smr={OriginalSmr} transferred={Transferred} journal=4 actual_button=true actual_confirmation=true system_note=true exact_parent_totals=true exact_native_restore=true own_undo_redo=true pass=True");
         return 0;
     }
 }
