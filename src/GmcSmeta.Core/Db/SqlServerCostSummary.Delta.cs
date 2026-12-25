@@ -26,8 +26,17 @@ public static partial class SqlServerCostSummary
     // complete financial view. Normalize their display effects together,
     // preserving every other observed field (including component subtotal).
     internal static bool CanPatchPlanningRow(CostSummaryRow previous, CostSummaryRow observed,
-        SqlPositionFeedFields fields)
+        SqlPositionFeedFields fields,(long? Before,long? After)? procurementTransition=null)
     {
+        if(procurementTransition is {} transition && ((fields & SqlPositionFeedFields.Supplier)==0 ||
+            !previous.ProcurementIdentityKnown || !observed.ProcurementIdentityKnown ||
+            previous.NativeProcurementId!=transition.Before || observed.NativeProcurementId!=transition.After ||
+            transition.Before==transition.After || transition.Before.HasValue==transition.After.HasValue ||
+            transition.Before is <=0 || transition.After is <=0 || previous.Fact || observed.Fact ||
+            previous.FactPrice is not null || observed.FactPrice is not null || previous.Work || observed.Work ||
+            previous.NativeComponents!=NativeSummaryComponents.Empty || observed.NativeComponents!=NativeSummaryComponents.Empty ||
+            previous.NativeReadValues is null || observed.NativeReadValues is null ||
+            previous.NativeCostValues is not {SupplierKnown:true} || observed.NativeCostValues is not {SupplierKnown:true}))return false;
         if (fields == 0 || (fields & ~(SqlNoteFeedView.FinancialProjectionFields | SqlNoteFeedView.FinancialClientFields)) != 0) return false;
         // A rounded-equal row can have a different native qty/price. Reuse
         // the same operand-mask proof as the exact client basis; a missing
@@ -69,6 +78,7 @@ public static partial class SqlServerCostSummary
             FactPrice = fact ? previous.FactPrice : observed.FactPrice,
             Fact = fact ? previous.Fact : observed.Fact,
             Supplier = supplier ? previous.Supplier : observed.Supplier,
+            NativeProcurementId=procurementTransition is null ? observed.NativeProcurementId : previous.NativeProcurementId,
             UWcost = workCost ? previous.UWcost : observed.UWcost,
             WCost = workCost || qty ? previous.WCost : observed.WCost,
             NowCost = workCost ? previous.NowCost : observed.NowCost,
@@ -88,10 +98,12 @@ public static partial class SqlServerCostSummary
 
     internal static CostSummaryData? TryPatchPlanningRows(CostSummaryData baseline,
         IReadOnlyDictionary<long, SqlPositionFeedFields> fields, IReadOnlyList<CostSummaryRow> observed,
-        out int missingCostDelta, CancellationToken token = default)
+        out int missingCostDelta, CancellationToken token = default,
+        IReadOnlyDictionary<long,(long? Before,long? After)>? procurementTransitions=null)
     {
         token.ThrowIfCancellationRequested();
         missingCostDelta = 0;
+        if(procurementTransitions is not null && procurementTransitions.Keys.Any(id=>!fields.ContainsKey(id)))return null;
         if (fields.Count != observed.Count || fields.Count > SqlNoteWriteBaseline.MaxRefreshPositions)
             return null;
         if (fields.Count == 0) return baseline;
@@ -109,7 +121,9 @@ public static partial class SqlServerCostSummary
             token.ThrowIfCancellationRequested();
             // The private dictionary is also the outstanding membership proof.
             // Removing once detects repeated baseline IDs without a second set.
-            if (!byId.Remove(previous.Id, out var row) || !CanPatchPlanningRow(previous, row, fields[previous.Id]))
+            (long? Before,long? After)? transition=null;
+            if(procurementTransitions is not null && procurementTransitions.TryGetValue(previous.Id,out var change))transition=change;
+            if (!byId.Remove(previous.Id, out var row) || !CanPatchPlanningRow(previous, row, fields[previous.Id],transition))
             {
                 valid = false;
                 return previous;
@@ -183,7 +197,7 @@ public static partial class SqlServerCostSummary
 
     internal static IReadOnlyList<CostSummaryRow> ReadFinancialRootRows(SqlConnection conn, SqlTransaction tx,
         SqlNoteFeedView view, IEnumerable<long> positionIds, CancellationToken token,
-        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false)
+        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var ids = ValidateCostRowSelection(view.ContractId, positionIds);
@@ -191,7 +205,12 @@ public static partial class SqlServerCostSummary
             throw new SqlWriteDependencyException("Financial root membership changed.");
         if (clientRows is not null && (!view.FinancialClientAmounts || view.FinancialProcurementsByRow is null || clientRows.Count != 0))
             throw new ArgumentException("Fresh client evidence requires exact client projection.", nameof(clientRows));
-        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows, roundClientRows) ??
+        if(saleProbe is not null)
+        {
+            if(view.FinancialProcurementsByRow is null || clientRows is not null)throw new ArgumentException("Exact selected native sale projection required.");
+            saleProbe.Begin(tx,checked((int)view.ContractId));
+        }
+        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows, roundClientRows,saleProbe) ??
             throw new SqlWriteDependencyException("Financial row or procurement identity changed.");
     }
 
@@ -201,7 +220,7 @@ public static partial class SqlServerCostSummary
     private static IReadOnlyList<CostSummaryRow>? ReadSelectedCostRowsCore(SqlConnection conn, SqlTransaction? tx,
         long contractId, long[] ids, CancellationToken token,
         IReadOnlyDictionary<long, long>? procurementsByRow = null,
-        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false)
+        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -214,7 +233,8 @@ public static partial class SqlServerCostSummary
         }
         var selection = "(" + string.Join(",", parameters) + ")";
         var rootSql = clientRows is not null ? SummaryPositionColumns + ", pr.id, p.work_price, pr.supplier_id" + SummaryPositionFromSql :
-            procurementsByRow is null ? SummaryPositionsSelectSql : FinancialPositionsSelectSql;
+            procurementsByRow is null ? SummaryPositionsSelectSql : saleProbe is not null ?
+                SummaryPositionColumns+", pr.id, pr.supplier_id"+SummaryLiteralSaleNoAreaSql+SummaryPositionFromSql : FinancialPositionsSelectSql;
         cmd.CommandText = rootSql +
             " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
             (procurementsByRow is null ? SummaryComponentsSelectSql : NativeSummaryComponentsSelectSql) +
@@ -237,7 +257,9 @@ public static partial class SqlServerCostSummary
                 budget.Charge(reader, 14);
                 budget.Charge(reader, 15);
             }
-            var row = MapSummaryPosition(reader,supplierIdOrdinal: clientRows is not null ? 18 : procurementsByRow is not null ? 17 : -1);
+            var row = MapSummaryPosition(reader,saleProbe,saleOperands:saleProbe is not null,
+                supplierIdOrdinal: clientRows is not null ? 18 : procurementsByRow is not null ? 17 : -1);
+            PlainProbeExclusions.ObserveCandidate(row,saleProbe);
             if (!expected.Contains(row.Id) || !rows.TryAdd(row.Id, row)) return null;
             if (procurementsByRow is not null)
             {

@@ -20,14 +20,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
                 != current.Length + absent.Length)
             throw new SqlWriteDependencyException("Недоступен полный состав закупок выделенных строк.");
         var existing = current.OrderBy(row => row.PositionId).ToArray();
-        // Only a mixed assignment has both a new row and an existing fact.
-        // Every existing physical procurement (including NULL and real zero)
-        // must be named by the same frozen published Summary witness.
-        var facts=exactFacts?.OrderBy(f=>f.PositionId).ToArray();
-        if(facts is not null && (facts.Length!=existing.Length || !facts.Any(f=>f.Value.HasValue) ||
-            facts.Where((f,i)=>f.PositionId!=existing[i].PositionId || f.ProcurementId!=existing[i].ProcurementId ||
-                f.Value is double value && !double.IsFinite(value)).Any()))
-            throw new SqlWriteDependencyException("Не подтверждён точный исходный факт всех существующих закупок.");
+        var facts=SqlProcurementFieldCommand.ExactSummaryFacts(existing,exactFacts);
         var first = existing[0];
         var identity = first.Identity;
         var owner = new SqlMaterialSupplierAbsence(first.ContractId, first.PositionId, first.ProtocolEpoch,
@@ -94,14 +87,18 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         return receipt;
     }
 
-    private bool MatchesSummaryMixedResult(SqlConnection conn, SqlTransaction tx, CreatedProof[] proofs, CancellationToken token)
+    private bool MatchesSummaryMixedResult(SqlConnection conn, SqlTransaction tx, CreatedProof[] proofs, CancellationToken token) =>
+        MatchesSummaryMixedResult(conn,tx,proofs,token,out _);
+
+    private bool MatchesSummaryMixedResult(SqlConnection conn, SqlTransaction tx, CreatedProof[] proofs,CancellationToken token,
+        out SqlProcurementFieldOriginal[] current)
     {
         materialGroup?.RequireCurrent(conn, tx);
         RequireSummaryLeaf(conn, tx, token);
         var supplier = proofs[0].Supplier;
         var old = rows.Select(OldSupplier).ToArray();
         RequireDirectory(conn, tx, old, supplier);
-        return MatchesReassignment(conn, tx, delete ? old : AssignedToAll(supplier)) &&
+        return MatchesReassignment(conn, tx, delete ? old : AssignedToAll(supplier),out current) &&
             ReadNativeBatch(conn, tx, delete ? null : proofs, token, supplier);
     }
 }

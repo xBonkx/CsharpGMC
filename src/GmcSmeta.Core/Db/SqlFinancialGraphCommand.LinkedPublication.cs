@@ -4,7 +4,14 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    // Full (non-addressed) linked root sale/quantity already verifies its
+    private static (string Field,long[] Positions)? FullLinkedCellSelection(SqlFinancialGraphOriginal basis,string field,IEnumerable<long> ids)
+    {
+        if(basis.Identity.Kind!="kp" || basis.Identity.StageOf is not null || !basis.Graph.HasOtherContract)return null;
+        var selected=ids.Take(SqlLinkedFinancialGraph.MaxLinkedTerminalPositions+1).ToArray();
+        return selected.Length is >0 and <=SqlLinkedFinancialGraph.MaxLinkedTerminalPositions?(field,selected):null;
+    }
+
+    // Full (non-addressed) linked cell writers already verify their
     // entire native graph AFTER the journal. Only its exact own event can
     // retain that terminal graph; no new writer or linked authority.
     internal SqlFinancialGraphOriginal? AdvanceOwnLinkedRootPublication(string nonce,SqlFinancialGraphOriginal displayed,
@@ -12,15 +19,15 @@ internal sealed partial class SqlFinancialGraphCommand
         Func<SqlLinkedFinancialGraph.Snapshot,IReadOnlySet<long>,bool> terminalCurrent)
     {
         var owner=displayed.Identity;
-        if(!displayed.EstimateCells || !original.EstimateCells || displayed.Identity!=original.Identity || current!=owner ||
-            owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,CompanyId:null,AgreementId:null,BaseContractId:null} ||
+        if(!displayed.EstimateCells || displayed.Identity!=original.Identity || current!=owner ||
+            owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,AgreementId:null,BaseContractId:null} || owner.CompanyId is <=0 ||
             nonce!=FixtureNonce || displayed.FixtureNonce!=nonce || displayed.SummaryLink is not null || original.SummaryLink is not null ||
-            displayed.IndependentCompanyQuantities is not null || displayed.AddressedPurchases is not null ||
             historical is not null || addressedPurchase is not null || addressedLinkedSale is not null ||
             addressedFinancialRoot is not null || linkedSale is not null || group is not null ||
             (estimateRootQuantity is null ? externalGuard is not null || extraDependencies.Length!=0 :
                 directCompanyQuantity || externalGuard is null || extraDependencies.Length!=2) ||
-            materialMarkup is not null || PriceDiscountSmrMode is not null ||
+            materialMarkup is not null || PriceDiscountSmrMode is not null || materialsPlannedPurchase is not null ||
+            summaryPlanClear is not null || IsSummaryWorkClear || IsSummaryMainSaleClear || independentWorkbookGuard || catalogPurchase ||
             !displayed.Graph.HasOtherContract || displayed.Graph.OwnerId!=owner.ContractId ||
             !SqlLinkedFinancialGraph.Same(displayed.Graph,original.Graph) ||
             floor.IsPartial || page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(floor) ||
@@ -56,42 +63,71 @@ internal sealed partial class SqlFinancialGraphCommand
                     new(SqlWriteEntity.Position,quantityRoot,"formulas")
                 }) ||
                 !terminalCurrent(expected,new HashSet<long>{quantityRoot})) return null;
-            return displayed with {Graph=expected};
+            return RetainedGraph();
         }
-        var roots=changes.Where(c=>c.Target is {Entity:SqlWriteEntity.Position,Field:"price"} && PositionOwner(c.Target.Id)==owner.ContractId).ToArray();
-        if(roots is not [var root] || V(SqlWriteEntity.Position,root.Target.Id,"parent_id") is not null ||
-            V(SqlWriteEntity.Position,root.Target.Id,"stage_src") is not null ||
-            !Equals(V(SqlWriteEntity.Position,root.Target.Id,"out_of_kp"),false))return null;
-        long rootId=root.Target.Id;
+        // A full-cell command is classified by the actual typed factory, not
+        // by guessing the editor from whichever receipt field happened to move.
+        if(fullCellSelection is not { } selection || selection.Field is not ("price" or "purchase_price" or "work_price") ||
+            selection.Positions.Length is <1 or >SqlLinkedFinancialGraph.MaxLinkedTerminalPositions) return null;
+        var field=selection.Field;
+        var selected=selection.Positions.ToHashSet();
+        if(selected.Count!=selection.Positions.Length || selected.Any(id=>id<=0 || PositionOwner(id)!=owner.ContractId ||
+            V(SqlWriteEntity.Position,id,"stage_src") is not null || !Equals(V(SqlWriteEntity.Position,id,"out_of_kp"),false) ||
+            (V(SqlWriteEntity.Position,id,"parent_id") is long parent && (field!="purchase_price" || PositionOwner(parent)!=owner.ContractId)) ||
+            !graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,field)) ||
+            !graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,"formulas")))) return null;
         var positions=new HashSet<long>();
         bool Stage(long id)=>id!=owner.ContractId && Equals(V(SqlWriteEntity.Contract,id,"stage_of"),owner.ContractId);
+        bool StageCopy(long id)=>V(SqlWriteEntity.Position,id,"stage_src") is long root && selected.Contains(root) &&
+            PositionOwner(id) is long stage && Stage(stage);
+        bool UnsignedAct(long id,long contract)=>Equals(V(SqlWriteEntity.Act,id,"signed"),false) &&
+            Equals(V(SqlWriteEntity.Act,id,"contract_id"),contract);
         foreach(var change in changes)
         {
             var target=change.Target;
             switch(target.Entity)
             {
-                case SqlWriteEntity.Position when target.Id==rootId && target.Field is "price" or "formulas":
-                case SqlWriteEntity.Position when target.Field=="price" && Equals(V(SqlWriteEntity.Position,target.Id,"stage_src"),rootId) &&
-                    PositionOwner(target.Id) is long stage && Stage(stage):
+                case SqlWriteEntity.Position when selected.Contains(target.Id) && (target.Field==field || target.Field=="formulas"):
+                case SqlWriteEntity.Position when field=="price" && target.Field=="price" && StageCopy(target.Id):
                     positions.Add(target.Id);break;
-                case SqlWriteEntity.ActLine when target.Field=="price" && V(SqlWriteEntity.ActLine,target.Id,"act_id") is long act &&
-                    Equals(V(SqlWriteEntity.Act,act,"signed"),false):
+                case SqlWriteEntity.ActLine when field is "price" or "work_price" && target.Field==field &&
+                    V(SqlWriteEntity.ActLine,target.Id,"act_id") is long act &&
+                    V(SqlWriteEntity.ActLine,target.Id,"position_id") is long position &&
+                    PositionOwner(position) is long actOwner && UnsignedAct(act,actOwner) &&
+                    (selected.Contains(position) || field=="price" && StageCopy(position)):
                     break;
-                case SqlWriteEntity.Contract when Stage(target.Id) && target.Field is "smr_amount" or "transport_amount" or "pnr_amount":
+                case SqlWriteEntity.Act when field=="work_price" && target.Field=="smr_amount" && UnsignedAct(target.Id,owner.ContractId):
                     break;
-                case SqlWriteEntity.System when target.Field=="smr_amount" && SystemOwner(target.Id) is long ownerId && Stage(ownerId):
+                case SqlWriteEntity.Contract when field=="price" && Stage(target.Id) && target.Field is "smr_amount" or "transport_amount" or "pnr_amount":
+                    break;
+                case SqlWriteEntity.System when field=="price" && target.Field=="smr_amount" && SystemOwner(target.Id) is long ownerId && Stage(ownerId):
                     break;
                 default:return null;
             }
         }
-        if(positions.Count is <1 or >64 || !terminalCurrent(expected,positions))return null;
-        return displayed with {Graph=expected};
+        if(positions.Count is <1 or >SqlLinkedFinancialGraph.MaxLinkedTerminalPositions || !terminalCurrent(expected,positions))return null;
+        return RetainedGraph();
+
+        // Companion capabilities are not graph cells. A company snapshot may
+        // contain a separate addressed purchase proof, and the linked client
+        // projection has independent VAT/discount/order witnesses. Never
+        // attach either old capability to a different graph reference.
+        SqlFinancialGraphOriginal RetainedGraph()=>displayed with {Graph=expected,
+            IndependentCompanyQuantities=null,AddressedPurchases=null,ClientStageMoney=null};
     }
 
     internal SqlFinancialGraphOriginal? ReadOwnLinkedRootPublication(SqlConnection conn,SqlTransaction tx,string nonce,
         SqlFinancialGraphOriginal displayed,SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
-        SqlWriteReceipt own,Guid session,CancellationToken token) =>
-        AdvanceOwnLinkedRootPublication(nonce,displayed,current,floor,page,own,session,
-            (graph,ids)=>
-                SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token));
+        SqlWriteReceipt own,Guid session,CancellationToken token)
+    {
+        var retained=AdvanceOwnLinkedRootPublication(nonce,displayed,current,floor,page,own,session,
+            (graph,ids)=>SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token));
+        if(retained is null)return null;
+        // Same independent read routes used by Capture: refresh native
+        // company eligibility and complete addressed purchase witnesses from
+        // this Snapshot, not from stale capability maps or display amounts.
+        retained=retained with {IndependentCompanyQuantities=ReadIndependentCompanyQuantities(conn,tx,current,token:token)};
+        retained=retained with {AddressedPurchases=AddressedPurchase.CaptureAll(conn,tx,retained,token)};
+        return retained with {ClientStageMoney=LinkedStageClientMoney.TryRead(conn,tx,retained,token)};
+    }
 }

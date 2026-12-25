@@ -686,13 +686,14 @@ public partial class EstimateView
             long? createdPosition = null;
             SqlSystemSmrTransferOriginal? systemTerminal = null;
             IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summarySupplierNative=null;
+            SqlMaterialSupplierCreateCommand.CreationReadback? supplierCreationNative=null;
             var structural = pending?.Adapter is SqlEstimateIdentityCommand identity
                 ? companySparse?.StructuralReceipt ?? identity.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialComponentUnitCommand unit
                 ? unit.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
                 ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct,
-                    pendingReadback is {HistoryOwnerCurrent:true} summaryGeneratedSupplierReceipt ? summaryGeneratedSupplierReceipt.Receipt : null,out summarySupplierNative)
+                    pendingReadback is {HistoryOwnerCurrent:true} summaryGeneratedSupplierReceipt ? summaryGeneratedSupplierReceipt.Receipt : null,out summarySupplierNative,out supplierCreationNative)
                 : pendingReadback is { Command.Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: null } procurement } materialAck &&
                     (procurement.IsMaterialInvoiceFact || procurement.IsMaterialSupplier)
                 ? enabled.Contains(SqlProcurementFieldCommand.FixtureKind)
@@ -815,8 +816,8 @@ public partial class EstimateView
                     if(window.Cursor.IsSameCompletedCheckpoint(cursor) &&
                         systemWrite.AdvanceOwnSystemReadback(nonce,systemBefore.Original,systemReadbackOwner,systemFloor,window,
                             systemAck.Receipt,literalSession,structural,document,
-                            graph=>document.SmrMode=="systems" ? SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct) :
-                                SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct,allowOtherModes:true),systemTerminal,
+                            graph=>graph.HasOtherContract ? SqlLinkedFinancialGraph.WarmLinkedTermsCurrent(conn,tx,graph,ct) :
+                                SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,ct,allowOtherModes:document.SmrMode!="systems"),systemTerminal,
                             ()=>SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,systemReadbackOwner,token:ct)) is {} updatedSystem)
                     {
                         retainedSystemFinancial=new(cursor,updatedSystem);
@@ -848,7 +849,7 @@ public partial class EstimateView
                         structureIdentity is not {} linkedOwner || checkpoint.HistoryLost ||
                         checkpoint.MinimumValidVersion>linkedFloor.Version || linkedFullReadbackKinds is null ||
                         !enabled.SetEquals(linkedFullReadbackKinds) || !ReferenceEquals(linkedBefore.Cursor,linkedFloor) ||
-                        !linkedBefore.Original.Graph.HasOtherContract || linkedOwner.CompanyId is not null)return null;
+                        !linkedBefore.Original.Graph.HasOtherContract)return null;
                     try
                     {
                         var linkedPage=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,linkedFloor,token:ct);
@@ -857,7 +858,10 @@ public partial class EstimateView
                                 linkedPage,ownSale.Receipt,literalSession,ct) is {} retainedLinked)
                         {
                             StartupTrace.Mark(fullSale.Intent.Changes.Any(c=>c.Target.Field=="qty") ?
-                                "estimate_scoped_full_linked_quantity_graph_retained" : "estimate_scoped_full_linked_sale_graph_retained");
+                                "estimate_scoped_full_linked_quantity_graph_retained" :
+                                fullSale.Intent.Changes.Any(c=>c.Target.Field=="work_price") ? "estimate_scoped_full_linked_work_graph_retained" :
+                                fullSale.Intent.Changes.Any(c=>c.Target.Field=="purchase_price") ? "estimate_scoped_full_linked_purchase_graph_retained" :
+                                "estimate_scoped_full_linked_sale_graph_retained");
                             return new(cursor,retainedLinked);
                         }
                     }
@@ -880,6 +884,8 @@ public partial class EstimateView
                             PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
                         SqlMaterialSupplierCreateCommand {IsOwnedSummaryReassignment:true} when structural is not null=>
                             PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct),
+                        SqlMaterialSupplierCreateCommand {IsOwnedSummaryCreation:true} when structural is not null=>
+                            PrepareConfirmedSummaryCreationRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,supplierCreationNative,ct),
                         _=>null
                     };
                 }
@@ -893,7 +899,7 @@ public partial class EstimateView
                 try
                 {
                     var page=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,materialProcurement.Parent.Cursor,token:ct);
-                    addressedCost=PrepareConfirmedMaterialsProcurementRead(nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,ct);
+                    addressedCost=PrepareConfirmedMaterialsProcurementRead(conn,tx,nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,supplierCreationNative,ct);
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
                 { /* authoritative complete Materials fallback */ }

@@ -89,7 +89,16 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("SqlLinkedFinancialGraph.Same(before.Graph,after.Graph)",src);
         Assert.Contains("captured.SameEvidence(prior)",src);
         Assert.Contains("supplierOriginal.SameEvidence(prior)",src);
-        Assert.Contains("StableMaterialInvoiceOperands(prior,current)",src);
+        Assert.Contains("rebuildSupplierRoles |= !StableMaterialInvoiceOperands(prior,current)",src);
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn,tx,checked((int)owner.ContractId),projected,terminal.Cursor,kinds,token)",src);
+        Assert.Contains("!MatchesMaterialSupplierRoles(roles,refreshed)",src);
+        Assert.Contains("roles=refreshed;",src);
+        Assert.Contains("pair.Value.SameEvidence(value)",src);
+        Assert.Contains("OriginalsMatch(expected.InvoiceFact.Originals,actual.InvoiceFact.Originals)",src);
+        Assert.Contains("expected.Absent.All(pair=>actual.Absent.TryGetValue(pair.Key,out var value) && pair.Value==value)",src);
+        Assert.Contains("row.ConfirmSupplierCreationReadback(absence,proof,creation.Delete,sale,plan)",src);
+        Assert.Contains("!MatchesMaterialCreationRoles(roles,refreshed,creation!,ids)",src);
+        Assert.Contains("ReadScopedMaterialsCells(conn,tx,nonce,checked((int)owner.ContractId),common,terminal.Cursor",src);
         Assert.Contains("row.ConfirmProcurementReadback(prior,current,sale,plan)",src);
         Assert.Contains("Originals=facts!",src);
         Assert.Contains("Originals=suppliers",src);
@@ -98,7 +107,7 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts)",src);
         var route=Source("App/EstimateView.ScopedDiscount.cs");
         Assert.Contains("structural is not null)",route);
-        Assert.Contains("PrepareConfirmedMaterialsProcurementRead(nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,ct)",route);
+        Assert.Contains("PrepareConfirmedMaterialsProcurementRead(conn,tx,nonce,materialProcurement,materialTerminal,document,page,enabled,summarySupplierNative,supplierCreationNative,ct)",route);
         Assert.Contains("authoritative complete Materials fallback",route);
     }
 

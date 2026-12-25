@@ -86,13 +86,15 @@ public static partial class SqlServerCostSummary
     // Two unused display slots carry the original work price and physical component ID.
     // Supplier ordinals (including the plain shape's ABSENCE of procurement identity)
     // are unchanged. Only the complete owned opening uses these projections.
+    private const string SummaryLiteralSaleNoAreaSql=", CAST(CASE WHEN p.area_manual IS NULL AND (p.extra_json IS NULL OR " +
+        "DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=DATALENGTH(N'{}') AND p.extra_json COLLATE Latin1_General_100_BIN2=N'{}')) " +
+        "THEN 1 ELSE 0 END AS bit) AS literal_sale_no_area";
+
     internal static string OpeningSummaryBatch(bool suppliers, bool procurement, bool totalsMetadata = false, bool saleOperands = false) =>
         "SELECT id,name,parent_id,smr_amount" + SummarySystemsFrom + ";" +
         SummaryPositionPrefix + "p.work_price" + SummaryPositionTail +
         (suppliers ? SupplierEvidenceColumns : procurement ? ", pr.id" : "") +
-        (saleOperands && (suppliers || procurement) ? ", CAST(CASE WHEN p.area_manual IS NULL AND (p.extra_json IS NULL OR " +
-            "DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=DATALENGTH(N'{}') AND p.extra_json COLLATE Latin1_General_100_BIN2=N'{}')) " +
-            "THEN 1 ELSE 0 END AS bit) AS literal_sale_no_area" : "") +
+        (saleOperands && (suppliers || procurement) ? SummaryLiteralSaleNoAreaSql : "") +
         SummaryPositionFromSql + SummaryPositionsOrderSql + ";" +
         (procurement || suppliers ? NativeSummaryComponentsSelectSql : SummaryComponentPrefix + "p.id" + SummaryComponentTail) +
         SummaryComponentsOrderSql + ";" +

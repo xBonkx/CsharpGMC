@@ -457,4 +457,24 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("PrepareConfirmedSummarySupplierRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct)",parent);
     }
 
+    [Fact]
+    public void ConfirmedSummaryCreationUsesProtectedNativeReadbackAndCurrentRoleReadersNotFullSummary()
+    {
+        var source=Source("EstimateView.ScopedSummaryAckReadback.cs");
+        var proof=source.Split("private static AddressedCostReadback? PrepareConfirmedSummaryCreationRead(")[1].Split("// WPF's row transaction")[0];
+        foreach(var guard in new[]{"IsOwnedSummaryCreation:true","page.HasSilentJournalEntries","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document,rebuildRoles:true)",
+            "witness!=(native.Delete?present:absent)","SummaryProcurementRowMatches","procurementTransitions:transitions","ReadFinancialRootRows",
+            "ReadScopedSummaryNumbers","SummarySupplierWorkTargets","AppendExactRegroupedSummaryWork","SummaryPlanCandidates","ReadScopedSummaryPlans",
+            "WithFinancialRootSeries","AdvanceOrdinarySummaryPlanRole","CaptureOrdinarySales","CarrySummaryPlanningSales"})Assert.Contains(guard,proof);
+        Assert.DoesNotContain("SqlServerCostSummary.Summary(",proof);
+        var writer=Source("Db/SqlMaterialSupplierCreateCommand.cs","GmcSmeta.Core");
+        Assert.Contains("!generated.AsSpan().SequenceEqual(payload)",writer);
+        Assert.Contains("creation=ConfirmedCreation(ownedReceipt,mixedPayload,current)",writer);
+        Assert.Contains("creation=ConfirmedCreation(ownedReceipt,batchPayload)",writer);
+        Assert.Contains("creation=ConfirmedCreation(ownedReceipt,payload)",writer);
+        var parent=Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("out summarySupplierNative,out supplierCreationNative",parent);
+        Assert.Contains("PrepareConfirmedSummaryCreationRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,supplierCreationNative,ct)",parent);
+    }
+
 }

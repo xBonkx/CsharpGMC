@@ -50,8 +50,7 @@ public partial class EstimateView
             // Optional exact linked client display proof; an unsupported
             // graph must not revoke the existing writer.
             if(original.Graph.HasOtherContract)
-                try { original=original with {ClientStageMoney=LinkedStageClientMoney.Read(connection,transaction,original,token)}; }
-                catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException) { }
+                original=original with {ClientStageMoney=LinkedStageClientMoney.TryRead(connection,transaction,original,token)};
             return new(cursor, original);
         }
         catch (SqlWriteDependencyException) { return null; }

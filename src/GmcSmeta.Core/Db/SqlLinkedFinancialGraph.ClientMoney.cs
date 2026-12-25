@@ -22,12 +22,21 @@ internal sealed class LinkedStageClientMoney
         Dictionary<long,(SqlWriteValue Vat,SqlWriteValue Discount)> terms,Dictionary<long,long?> orders,long[] owners,TagRules rules)
         =>(this.source,this.terms,this.orders,this.owners,this.rules)=(source,terms,orders,owners,rules);
 
+    // Optional on both full reads and proven exact own readback. A refused
+    // sidecar does not revoke the existing financial writer.
+    internal static LinkedStageClientMoney? TryRead(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
+    {
+        try{return Read(conn,tx,original,token);}
+        catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException)
+        {return null;}
+    }
+
     // One small sidecar read in the very same Snapshot as the graph. Only
     // missing terms/order columns, not a second position-price/quantity read.
     internal static LinkedStageClientMoney? Read(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
     {
         if(original.Identity is not {Kind:"kp",StageOf:null,Locked:false,AgreementId:null,BaseContractId:null,Schema32Fixture:true} ||
-            original.SummaryLink is not null || !EligibleOwners(original.Graph,out _))return null;
+            original.SummaryLink is not null || !original.Graph.HasCompleteNativeSnapshot || !EligibleOwners(original.Graph,out _))return null;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         using var cmd=new SqlCommand("""
             DECLARE @clientOwners TABLE(id bigint PRIMARY KEY);
@@ -117,6 +126,20 @@ internal sealed class LinkedStageClientMoney
     internal bool Owns(SqlLinkedFinancialGraph.Snapshot graph)=>ReferenceEquals(source,graph);
     internal bool MatchesOrder(long id,int? order)=>orders.TryGetValue(id,out var raw)&&raw==order;
     internal bool MatchesRules(EstimateDocument document)=>document.RowRounding==rules.RowRounding(document.Form);
+    // Only the confirmed aggregate system readback calls this after its exact
+    // own receipt, retained native peer terms and ClientBasis check. The
+    // existing complete supplemental terms/order remain attached to its
+    // projected graph, never granting that graph native Snapshot provenance.
+    internal LinkedStageClientMoney? AfterOwnSystemReadback(SqlLinkedFinancialGraph.Snapshot before,
+        SqlLinkedFinancialGraph.Snapshot after,EstimateDocument document)
+    {
+        if(!Owns(before) || before.OwnerId!=after.OwnerId || before.Cells.Count!=after.Cells.Count ||
+            !terms.TryGetValue(document.ContractId,out var own) || document.ContractId!=before.OwnerId ||
+            !Equals(own.Vat,document.NativeVatRate) || !Equals(own.Discount,document.NativeDiscountRate) ||
+            document.FormRuleEvidence!=rules.ExactForm(document.Form) || !MatchesRules(document) ||
+            rules.Has(document.Form,"vat_top")!=document.VatTop)return null;
+        return new(after,terms,orders,owners,rules);
+    }
     internal static bool IsClientEffect(SqlWriteTarget target)=>
         (target.Entity,target.Field) is (P,"price") or (P,"qty") or (P,"work_price") or (P,"formulas")
             or (S,"smr_amount") or (C,"smr_amount") or (C,"smr_mode") or (C,"smr_percent") or (C,"transport_amount") or (C,"pnr_amount");

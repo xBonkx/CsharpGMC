@@ -357,7 +357,9 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
 
     // Reuse the already confirmed transfer's exact targets and the existing
     // complete system terms packet. No new writer or amount calculation.
-    // Complete linked/legal and company aggregate readers remain authoritative outside the exact direct company scope.
+    // Complete legal, stage-child and linked direct readers remain authoritative.
+    // The existing all-owner aggregate preservation also proves the ordinary
+    // nonfixed linked parent when its native client model is retained.
     internal SqlFinancialGraphOriginal? AdvanceOwnSystemReadback(string nonce,SqlFinancialGraphOriginal retained,
         SqlSectionIdentity currentOwner,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteReceipt own,Guid session,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> structural,
@@ -366,6 +368,15 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     {
         var owner=retained.Identity;var graph=retained.Graph;
         bool company=owner.CompanyId is >0;
+        var linkedModel=DirectSystemId is null && !company && graph.HasOtherContract &&
+            retained.ClientStageMoney?.Owns(graph)==true ? retained.ClientStageMoney : null;
+        bool linked=linkedModel is not null;
+        if(linked && (currentSystem is null || !original.SameSource(currentSystem) || currentSystem.Identity.LegalOwner!=owner ||
+            !original.Identity.StageGroup || original.Identity.StageGroupAllocated || original.Identity.StageHasTarget ||
+            currentSystem.Identity.StageGroupAllocated || currentSystem.Identity.StageHasTarget || currentSystem.Identity.LegalHasActs ||
+            original.SourceProof is null || currentSystem.SourceProof!=original.SourceProof ||
+            currentSystem.Entries.Count+1!=structural.Count || currentSystem.Entries.Any(e=>!structural.TryGetValue(
+                new(SqlWriteEntity.System,e.Id,"smr_amount"),out var value) || !e.Original.Equals(value))))return null;
         // The same native terminal adapter readback covers the company direct
         // and aggregate writers. Aggregate additionally owns the entire exact
         // calculated transfer source digest and every selected system amount.
@@ -386,9 +397,9 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             owner is not {Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,CompanyId:null or >0,AgreementId:null,BaseContractId:null} ||
             original.Identity.StageGroupAllocated || original.Identity.LegalHasActs ||
             owner.ProtocolEpoch!=floor.ProtocolEpoch || Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
-            graph.OwnerId!=owner.ContractId || !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(graph,owner) ||
-            graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
-                (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null) ||
+            graph.OwnerId!=owner.ContractId || !linked && (!SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(graph,owner) ||
+                graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
+                    (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null)) ||
             fresh.ContractId!=owner.ContractId || fresh.Form!=owner.Form || fresh.Locked ||
             fresh.MoneyFromStages || fresh.SmrMode is not ("systems" or "sum" or "pos" or "percent") || session==Guid.Empty ||
             Intent.ClientSessionId!=session || own.ClientSessionId!=session ||
@@ -421,9 +432,20 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             SqlLinkedFinancialGraph.Project(graph,changes,false,false,[]);
         if(!projected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner.ContractId,"smr_mode"),out var mode) ||
             !mode.MatchesNative(fresh.SmrMode))return null;
-        var systems=projected.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"smr_amount"}).ToArray();
+        var systems=projected.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"smr_amount"} &&
+            (!linked || projected.Cells.GetValueOrDefault(new(SqlWriteEntity.System,p.Key.Id,"contract_id"))?.MatchesNative(owner.ContractId)==true)).ToArray();
         if(systems.Length!=fresh.Systems || systems.Any(p=>p.Value.Value is not (null or double)))return null;
         var sum=systems.Sum(p=>p.Value.Value is double amount ? Money.FromDouble(amount) : 0m);
+        if(linked)
+        {
+            // Every own physical operand/order still agrees with the actual
+            // document read. Related native positions were protected by the
+            // aggregate's existing full pre/post-journal witness; unlike a
+            // selected-system write, that witness spans the whole stage group.
+            if(currentSystem is null || !MatchesInverseClientTotals(projected,currentSystem.Identity,fresh,sum,linkedModel) ||
+                !termsCurrent(projected) || linkedModel!.AfterOwnSystemReadback(graph,projected,fresh) is not {} retainedModel)return null;
+            return retained with {Graph=projected,ClientStageMoney=retainedModel};
+        }
         if(fresh.SmrMode=="systems" ? fresh.Totals.Smr!=Totals.SmrForMode("systems",fresh.Totals.Materials,0m,sum,0m,0m) :
             DirectSystemId is not null || currentSystem is null || original.SourceProof is null || !original.SameSource(currentSystem) ||
             !currentSystem.Identity.SmrMode.MatchesNative(fresh.SmrMode) ||
@@ -442,7 +464,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     // those raw operands to the retained graph and use the canonical ClientBasis
     // accumulator, including positional work and exact row-rounding proof.
     private static bool MatchesInverseClientTotals(SqlLinkedFinancialGraph.Snapshot graph,SqlTotalsArticleOriginal article,
-        EstimateDocument fresh,decimal systemSum)
+        EstimateDocument fresh,decimal systemSum,LinkedStageClientMoney? linkedModel=null)
     {
         if(fresh.RoundRows is not bool round || graph.RowRounding(fresh.Form) is not {} rounding ||
             rounding.Rule==TagRules.RoundRowsRule.Malformed || rounding.Effective!=round || fresh.RowRounding!=rounding ||
@@ -465,7 +487,10 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         }
         if(Term(SqlTotalsArticle.SmrAmount) is not decimal smr || Term(SqlTotalsArticle.SmrPercent) is not decimal percent ||
             Term(SqlTotalsArticle.TransportAmount) is not decimal transport || Term(SqlTotalsArticle.PnrAmount) is not decimal pnr)return false;
-        var ids=graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Position && k.Field=="system_id").Select(k=>k.Id).ToHashSet();
+        var ownerSystems=graph.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.System,Field:"contract_id"} &&
+            p.Value.MatchesNative(graph.OwnerId)).Select(p=>p.Key.Id).ToHashSet();
+        var ids=graph.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"system_id"} &&
+            (linkedModel is null || p.Value.Value is long system && ownerSystems.Contains(system))).Select(p=>p.Key.Id).ToHashSet();
         if(ids.Count!=fresh.PositionsInOrder.Count)return false;
         var rows=new List<Totals.ClientRow>();
         foreach(var row in fresh.PositionsInOrder)
@@ -474,7 +499,8 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             bool NativeId(string field,long? expected)=>Raw(field) is {} cell && (expected is null ? cell.Value is null :
                 cell.Value is (byte or short or int or long) && SqlInteger.RequireInt64(cell.Value)==expected.Value);
             if(!ids.Remove(row.Id) || !nativeOwners.TryGetValue(row.Id,out var own) || own.SystemId!=row.SystemId ||
-                own.ParentId!=row.ParentPositionId || own.StageSource is not null || !NativeId("system_id",own.SystemId) ||
+                own.ParentId!=row.ParentPositionId || own.StageSource is not null || linkedModel is not null && !linkedModel.MatchesOrder(row.Id,own.Order) ||
+                !NativeId("system_id",own.SystemId) ||
                 !NativeId("parent_id",own.ParentId) || Raw("out_of_kp")?.MatchesNative(own.Outside)!=true ||
                 (own.Outside??false)!=row.OutOfKp || row.IsSub!=(own.ParentId is not null) ||
                 Raw("stage_src")?.MatchesNative(null)!=true ||

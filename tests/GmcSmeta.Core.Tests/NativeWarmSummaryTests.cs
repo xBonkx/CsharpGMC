@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -48,19 +49,51 @@ public sealed class NativeWarmSummaryTests
     [InlineData("qty","systems","stage-money")]
     [InlineData("qty","systems","foreign")]
     [InlineData("qty","systems","silent")]
+    [InlineData("price-company","sum","ok")]
+    [InlineData("price-company","systems","foreign")]
+    [InlineData("price-company-group","sum","ok")]
+    [InlineData("price-company-group","systems","position")]
+    [InlineData("work_price","pos","ok")]
+    [InlineData("work_price","pos","signed")]
+    [InlineData("work_price-company","pos","ok")]
+    [InlineData("work_price-company-group","pos","ok")]
+    [InlineData("work_price-company-group","pos","act-work")]
+    [InlineData("work_price-company-group","pos","formulas")]
+    [InlineData("purchase_price-company-group","sum","ok")]
+    [InlineData("purchase_price-company-group","sum","missing")]
+    [InlineData("purchase_price-company-book","sum","ok")]
+    [InlineData("work_price-company-group","pos","receipt")]
     public void FullLinkedRootReadbackRetainsOnlyExactConfirmedGraphAndChangedPositions(string field,string mode,string drift)
     {
-        var native=NativeGraph();
-        native[0].Rows[0][3]="kp";native[0].Rows[0][9]=mode;
-        if(field=="price")native[0].Rows[1][6]=null;
+        var company=field.Contains("-company");var group=field.EndsWith("-group");var book=field.EndsWith("-book");
+        field=field.Split('-')[0];
+        (string[] Names,object?[][] Rows)[] Native()
+        {
+            var rows=NativeGraph();
+            rows[0].Rows[0][3]="kp";rows[0].Rows[0][9]=mode;
+            if(field=="price")rows[0].Rows[1][6]=null;
+            if(group)rows[2]=(rows[2].Names,[..rows[2].Rows,
+                [13L,"Второй материал","шт",5L,null,null,false,2d,7d,4d,null,0d,0d,0d]]);
+            return rows;
+        }
+        var native=Native();
         using var sourceReader=ScriptedReader.Of(native);
         var graph=Assert.IsType<SqlLinkedFinancialGraph.Snapshot>(SqlLinkedFinancialGraph.Read(Owner,sourceReader,null));
-        var owner=new SqlSectionIdentity(Owner,9,Epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var owner=new SqlSectionIdentity(Owner,9,Epoch,"kp","kp",company?3L:null,null,null,"",null,null,null,false,true);
         var original=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),owner,graph){EstimateCells=true};
+        // Company/display companion proofs are separate; an exact full graph
+        // must never publish an old capability map under its new reference.
+        if(company) original=original with {IndependentCompanyQuantities=new HashSet<long>(),
+            AddressedPurchases=new Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase>()};
         var session=Guid.NewGuid();
+        var inputs=new Dictionary<long,string>{{11,"15.25"}};
+        if(group)inputs.Add(13,"15.25");
+        // Cost tab may have its own stricter writer authority; only the
+        // original parent *display* retains EstimateCells, not the command.
+        var writer=book?original with {EstimateCells=false}:original;
         var command=field=="qty" ?
-            SqlFinancialGraphCommand.CreateEstimateRootQuantity(original,11,"3.25",Guid.NewGuid(),session) :
-            SqlFinancialGraphCommand.CreateCells(original,"price",new Dictionary<long,string>{{11,"15.25"}},Guid.NewGuid(),session);
+            SqlFinancialGraphCommand.CreateEstimateRootQuantity(writer,11,"3.25",Guid.NewGuid(),session) :
+            SqlFinancialGraphCommand.CreateCells(writer,field,inputs,Guid.NewGuid(),session);
         Assert.Equal(field=="price"?15.25d:12.5d,command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,12,"price")].Value);
         if(field=="qty")
         {
@@ -69,6 +102,14 @@ public sealed class NativeWarmSummaryTests
                 if(target.Id!=11 || target.Entity!=SqlWriteEntity.Position || target.Field is not ("qty" or "formulas"))
                     Assert.Equal(value,command.ExpectedGraph.Cells[target]); // signed/other stage, KS and all articles
         }
+        if(field=="work_price")
+        {
+            Assert.Equal(15.25d,command.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine,80,"work_price")].Value);
+            Assert.Equal(15.25d,command.ExpectedGraph.Cells[new(SqlWriteEntity.Act,40,"smr_amount")].Value);
+            Assert.Equal(0d,command.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine,81,"work_price")].Value);
+            Assert.Equal(0d,command.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine,82,"work_price")].Value);
+        }
+        if(group)Assert.Equal(15.25d,command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,13,field)].Value);
         Assert.Equal(12d,command.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine,81,"price")].Value); // signed peer
         Assert.Equal(11d,command.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine,82,"price")].Value); // foreign signed peer
         SqlWriteReceipt Receipt(SqlFinancialGraphCommand cmd)=>new(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
@@ -76,13 +117,17 @@ public sealed class NativeWarmSummaryTests
         {
             var receipt=Receipt(cmd);
             var floor=new SqlWriteFeedCursor(Epoch,version,1,7);var cursor=new SqlWriteFeedCursor(Epoch,version+1,1,7);
+            var targets=receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray();
+            if(fault=="receipt")targets=targets.SkipLast(1).ToArray();
             var page=new SqlWriteFeedPage(cursor,[new(fault=="foreign"?Guid.NewGuid():receipt.OperationId,session,Epoch,
-                receipt.RequestFingerprint,version+1,receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())],
+                receipt.RequestFingerprint,version+1,targets)],
                 silentJournalEntries:fault=="silent");
             return cmd.AdvanceOwnLinkedRootPublication(original.FixtureNonce,prior,owner,floor,page,receipt,session,(expected,ids)=>
             {
-                Assert.Equal(field=="qty"?new[]{11L}:new[]{11L,12L},ids.Order());
-                var sets=NativeGraph();
+                var addressed=field=="price"?new List<long>{11,12}:new List<long>{11};
+                if(group)addressed.Add(13);
+                Assert.Equal(addressed,ids.Order());
+                var sets=Native();
                 SqlWriteEntity[] entities=[SqlWriteEntity.Contract,SqlWriteEntity.System,SqlWriteEntity.Position,
                     SqlWriteEntity.Act,SqlWriteEntity.ActLine,SqlWriteEntity.Object,SqlWriteEntity.Tag];
                 for(int set=0;set<sets.Length;set++)
@@ -92,7 +137,7 @@ public sealed class NativeWarmSummaryTests
                 if(fault=="position")
                 {
                     var r=sets[2].Rows[field=="qty"?0:1];
-                    var col=field=="qty"?7:8;
+                    var col=Array.IndexOf(PositionColumns,field);
                     r[col]=Math.BitIncrement((double)r[col]!);
                 }
                 if(fault=="formulas")sets[2].Rows[0][10]="{ }";
@@ -100,6 +145,7 @@ public sealed class NativeWarmSummaryTests
                 if(fault=="missing")sets[2]=(sets[2].Names,sets[2].Rows.SkipLast(1).ToArray());
                 if(fault=="extra")sets[2]=(sets[2].Names,[..sets[2].Rows,sets[2].Rows[0]]);
                 if(fault=="signed")sets[4].Rows[1][3]=Math.BitIncrement(12d);
+                if(fault=="act-work")sets[3].Rows[0][3]=Math.BitIncrement((double)sets[3].Rows[0][3]!);
                 if(fault=="stage-money")sets[0].Rows[1][12]=Math.BitIncrement((double)sets[0].Rows[1][12]!);
                 using var reader=ScriptedReader.Of(sets[0],sets[1],sets[3],sets[4],sets[5],sets[6],sets[2]);
                 return SqlLinkedFinancialGraph.DecodeLinkedTerminalCurrent(reader,expected,ids,default);
@@ -109,10 +155,130 @@ public sealed class NativeWarmSummaryTests
         if(drift!="ok"){Assert.Null(result);return;}
         var terminal=Assert.IsType<SqlFinancialGraphOriginal>(result);
         Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph,terminal.Graph));
+        Assert.True(terminal.EstimateCells);
+        Assert.Null(terminal.AddressedPurchases);Assert.Null(terminal.IndependentCompanyQuantities);
+        Assert.Null(terminal.ClientStageMoney); // independent native sidecar is captured by SQL wrapper
         Assert.Equal(12.5d,graph.Cells[new(SqlWriteEntity.Position,12,"price")].Value);
         var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
         var restored=Assert.IsType<SqlFinancialGraphOriginal>(Advance(inverse,terminal,11,"ok"));
         Assert.True(SqlLinkedFinancialGraph.Same(graph,restored.Graph));
+    }
+
+    [Fact]
+    public void FullLinkedPublicationUsesOneTerminalGraphAndFreshIndependentCapabilities()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var core=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var reader=File.ReadAllText(Path.Combine(core,"SqlFinancialGraphCommand.LinkedPublication.cs"));
+        var read=reader.Split("internal SqlFinancialGraphOriginal? ReadOwnLinkedRootPublication(")[1];
+        Assert.Contains("SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token)",read);
+        Assert.DoesNotContain("SqlLinkedFinancialGraph.Read(conn,tx",read);
+        Assert.Contains("ReadIndependentCompanyQuantities(conn,tx,current,token:token)",read);
+        Assert.Contains("AddressedPurchase.CaptureAll(conn,tx,retained,token)",read);
+        Assert.Contains("LinkedStageClientMoney.TryRead(conn,tx,retained,token)",read);
+        var sql=File.ReadAllText(Path.Combine(core,"SqlLinkedFinancialGraph.cs"));
+        Assert.Contains("WarmLinkedTermsSql+\"\\n\"+PositionGraphSql+\" WHERE p.id IN (\"",sql);
+        var ui=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedDiscount.cs"));
+        var branch=ui.Split("if(pendingReadback is not {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand fullSale}")[1]
+            .Split("if(addressedCost is null && capturedSummaryPlanning")[0];
+        Assert.Contains("linkedPage.Cursor.IsSameCompletedCheckpoint(cursor)",branch);
+        Assert.Contains("fullSale.ReadOwnLinkedRootPublication(conn,tx,nonce,linkedBefore.Original,linkedOwner,linkedFloor,",branch);
+        Assert.DoesNotContain("linkedOwner.CompanyId is not null",branch);
+        Assert.Contains("return new(cursor,retainedLinked);",branch);
+    }
+
+    [Theory]
+    [InlineData("systems","ok")]
+    [InlineData("sum","ok")]
+    [InlineData("pos","ok")]
+    [InlineData("percent","ok")]
+    [InlineData("systems","stage-system")]
+    [InlineData("systems","stage-header")]
+    [InlineData("systems","source")]
+    [InlineData("systems","order")]
+    [InlineData("systems","rate")]
+    [InlineData("systems","raw-position")]
+    [InlineData("systems","foreign")]
+    [InlineData("systems","direct")]
+    public void LinkedAggregateSystemReadbackKeepsExactStageModelAndOwnInverse(string mode,string drift)
+    {
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        var native=NativeGraph();
+        native[0].Rows[0][3]="kp";native[0].Rows[0][9]=mode;
+        native[0].Rows[1][6]=null;
+        native[1]=(native[1].Names,[..native[1].Rows,[7L,"Другой",Owner,null,Math.BitIncrement(100d)]]);
+        native[3]=(native[3].Names,[]);native[4]=(native[4].Names,[]);
+        using var sourceReader=ScriptedReader.Of(native);
+        var graph=Assert.IsType<SqlLinkedFinancialGraph.Snapshot>(SqlLinkedFinancialGraph.Read(Owner,sourceReader,null));
+        var owner=new SqlSectionIdentity(Owner,9,Epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var terms=new Dictionary<long,(SqlWriteValue Vat,SqlWriteValue Discount)>{{Owner,(V(20d),V(5d))},{18,(V(10d),V(3d))}};
+        var orders=new Dictionary<long,long?>{{11,1},{12,2}};
+        var model=Assert.IsType<LinkedStageClientMoney>(LinkedStageClientMoney.FromNative(graph,terms,orders));
+        var original=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),owner,graph){EstimateCells=true,ClientStageMoney=model};
+        var session=Guid.NewGuid();var direct=drift=="direct";
+        var articleValues=Enum.GetValues<SqlTotalsArticle>().Select(_=>V(null)).ToArray();
+        articleValues[(int)SqlTotalsArticle.SmrAmount]=V(3d);articleValues[(int)SqlTotalsArticle.SmrPercent]=V(0d);
+        articleValues[(int)SqlTotalsArticle.TransportAmount]=V(4d);articleValues[(int)SqlTotalsArticle.PnrAmount]=V(5d);
+        SqlSystemSmrTransferOriginal Native(string currentMode,double currentAmount,bool staleSource=false)
+        {
+            var article=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+                [Owner,9L,Epoch,V("kp"),articleValues,V(false),V(currentMode),true,null,owner,false,true,false,false]);
+            return (SqlSystemSmrTransferOriginal)typeof(SqlSystemSmrTransferOriginal).GetConstructors(
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+                [article,new SqlSystemSmrTransfer.Entry[]{new(5,direct?0m:12m,V(currentAmount),direct?V("Раздел"):null)},
+                    direct?(long?)5:null,null,direct?null:staleSource?"different-source":"native-source"]);
+        }
+        var start=Native(mode,3d);
+        var command=direct?SqlSystemSmrTransferCommand.CreateOwnedDirect(original.FixtureNonce,start,Guid.NewGuid(),session,12m):
+            SqlSystemSmrTransferCommand.CreateOwnedSchema32(original.FixtureNonce,start,Guid.NewGuid(),session,Guid.NewGuid());
+        SqlWriteReceipt Receipt(SqlSystemSmrTransferCommand cmd)=>new(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlFinancialGraphOriginal? Advance(SqlSystemSmrTransferCommand cmd,SqlFinancialGraphOriginal prior,long version,string fault)
+        {
+            var receipt=Receipt(cmd);
+            var floor=new SqlWriteFeedCursor(Epoch,version,1,7);var cursor=new SqlWriteFeedCursor(Epoch,version+1,1,7);
+            var page=new SqlWriteFeedPage(cursor,[new(fault=="foreign"?Guid.NewGuid():receipt.OperationId,session,Epoch,
+                receipt.RequestFingerprint,version+1,receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())]);
+            var actual=receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
+            double system=(double)actual[new(SqlWriteEntity.System,5,"smr_amount")].Value!;
+            var terminalMode=actual.GetValueOrDefault(new(SqlWriteEntity.Contract,Owner,"smr_mode"))?.Value as string??"systems";
+            var totals=Totals.CalculateOne(new TagRules(),new((int)Owner,"kp","kp",20m,terminalMode,3m,0m,4m,5m,5m),
+                [new(5,(decimal)system),new(7,100m)],[new(5,2m,12.5m,0m,false,false)],1);
+            var row=new EstimateRow(RowKind.Position,1,1,11,false,"1","Материал","шт",2m,12.5m,25m,9m,false,"")
+                {SystemId=5,WorkPrice=0m};
+            row.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(2d,fault=="raw-position"?12.5d:Math.BitIncrement(12.5d),null));
+            Totals.NativeClientValues.Bits(0d,out var bits);row.CaptureNativeWorkBits(bits);
+            var document=new EstimateDocument((int)Owner,"","","","","kp",20m,false,false,"",2,1,[row],[row],totals)
+            {SmrMode=terminalMode,RoundRows=false,RowRounding=TagRules.ParseRoundRows("{}"),FormRuleEvidence=new(true,"{}"),
+                NativeVatRate=V(fault=="rate"?Math.BitIncrement(20d):20d),NativeDiscountRate=V(5d),
+                NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{{11,(5,null,fault=="order"?3:1,null,false)}}};
+            return cmd.AdvanceOwnSystemReadback(original.FixtureNonce,prior,owner,floor,page,receipt,session,actual,document,projected=>
+            {
+                var sets=NativeGraph();sets[1]=(sets[1].Names,[..sets[1].Rows,[7L,"Другой",Owner,null,0d]]);
+                sets[3]=(sets[3].Names,[]);sets[4]=(sets[4].Names,[]);
+                SqlWriteEntity[] entities=[SqlWriteEntity.Contract,SqlWriteEntity.System,SqlWriteEntity.Position,
+                    SqlWriteEntity.Act,SqlWriteEntity.ActLine,SqlWriteEntity.Object,SqlWriteEntity.Tag];
+                for(int set=0;set<sets.Length;set++)
+                    foreach(var raw in sets[set].Rows)
+                        for(int col=1;col<raw.Length;col++)raw[col]=projected.Cells[new(entities[set],(long)raw[0]!,sets[set].Names[col])].Value;
+                if(fault=="stage-system")sets[1].Rows[1][4]=Math.BitIncrement(1d);
+                if(fault=="stage-header")sets[0].Rows[1][12]=Math.BitIncrement(2d);
+                using var reader=ScriptedReader.Of(sets[0],sets[1],sets[3],sets[4],sets[5],sets[6]);
+                return SqlLinkedFinancialGraph.DecodeWarmLinkedTermsCurrent(reader,projected,default);
+            },Native(terminalMode,system,fault=="source"));
+        }
+        var result=Advance(command,original,10,drift);
+        if(drift!="ok"){Assert.Null(result);return;}
+        var terminal=Assert.IsType<SqlFinancialGraphOriginal>(result);
+        Assert.True(terminal.ClientStageMoney!.Owns(terminal.Graph));
+        Assert.False(terminal.Graph.HasCompleteNativeSnapshot);
+        Assert.Equal(V(12d),terminal.Graph.Cells[new(SqlWriteEntity.System,5,"smr_amount")]);
+        Assert.Equal(V(1d),terminal.Graph.Cells[new(SqlWriteEntity.System,6,"smr_amount")]);
+        Assert.Equal(V(Math.BitIncrement(100d)),terminal.Graph.Cells[new(SqlWriteEntity.System,7,"smr_amount")]);
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
+        var restored=Assert.IsType<SqlFinancialGraphOriginal>(Advance(inverse,terminal,11,"ok"));
+        Assert.True(SqlLinkedFinancialGraph.Same(graph,restored.Graph));
+        Assert.True(restored.ClientStageMoney!.Owns(restored.Graph));
     }
 
     [Theory]

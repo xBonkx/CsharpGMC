@@ -319,6 +319,58 @@ public sealed class PreparedEstimateSaleGroupTests
         Assert.DoesNotContain(inverses.Single(c=>c.Field==Sale).Intent.Changes,c=>c.Target.Field=="qty");
     }
 
+    [Theory]
+    [InlineData(true)] [InlineData(false)]
+    public void ConfirmedPreparedPriceAdmitsOnlyExactOrdinaryMemberQuantityBeforeFullRead(bool roundRows)
+    {
+        const int count=9, member=1;
+        var ids=Enumerable.Range(1,count).Select(i=>(long)i).ToArray();
+        var identity=new SqlEstimateIdentityOriginal(nonce,Owner,ids.Append(100L).Select(Root)){EstimateCells=true};
+        var doc=Document(count,roundRows);
+        var cells=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var id in ids.Append(100L))
+        {
+            cells[(id,"qty")]=Cell(id,Qty,.5d);cells[(id,"price")]=Cell(id,Sale,2d);
+            cells[(id,"work_price")]=Cell(id,Work,4d);cells[(id,"area_manual")]=Cell(id,SqlPositionNumericField.ManualArea,null);
+        }
+        var group=Group(count);
+        var proof=Assert.IsType<SqlPurchasePriceKeyCommand.PreparedEstimateGroup>(
+            SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,identity,key,doc,count,cells));
+        group=proof.Command;
+        var next=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cells[(member,"qty")],Guid.NewGuid(),session,
+            "4.00000049",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var own=Confirm(group.Intent);
+        Assert.Null(proof.ComposeConfirmedMemberQuantity(identity,key,cells,null,next));
+        Assert.Null(proof.ComposeConfirmedMemberQuantity(identity,key,cells,new(SqlWriteExecutionState.Unconfirmed),next));
+        Assert.Null(proof.ComposeConfirmedMemberQuantity(identity,key,cells,new(SqlWriteExecutionState.Rejected),next));
+        Assert.Null(proof.ComposeConfirmedMemberQuantity(identity,key,cells,Confirm(next.Intent),next));
+        Assert.Null(proof.ComposeConfirmedMemberQuantity(Snapshot(ids.Append(10L).Select(Root)),key,cells,own,next));
+        Assert.Null(proof.ComposeConfirmedMemberQuantity(identity,key,cells,own,
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cells[(100L,"qty")],Guid.NewGuid(),session,"4",
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true)));
+        var bad=new Dictionary<(long,string),SqlScopedNumericCell>(cells){[(2L,"qty")]=Cell(2,Qty,Math.BitIncrement(.5d))};
+        Assert.Null(proof.ComposeConfirmedMemberQuantity(identity,key,bad,own,next));
+        var tail=Assert.IsType<SqlPurchasePriceKeyCommand.PreparedEstimateGroup.ConfirmedMemberQuantity>(
+            proof.ComposeConfirmedMemberQuantity(identity,key,cells,own,next));
+        Assert.Equal(8m,tail.Quantity);Assert.Equal(16.12m,tail.Amount);
+        var edits=group.PreparedEstimatePreviewEdits("price","2.00999951")!;
+        var quantity=Assert.IsType<EstimateEditPreview.Edit>(next.PreparedEstimatePreviewEdit(member,"qty","4.00000049"));
+        var image=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,[..edits,quantity]));
+        var header=EstimateGroups.Prepare(image.Rows).Groups.Single(g=>g.Key==key);
+        Assert.Equal(header.Quantity,tail.Quantity);Assert.Equal(header.Amount,tail.Amount);
+        var native=new Dictionary<(long,string),SqlScopedNumericCell>(cells);
+        foreach(var c in own.Receipt!.Changes.Where(c=>c.Target.Field=="price"))native[(c.Target.Id,"price")]=Cell(c.Target.Id,Sale,(double)c.After.Value!);
+        native[(member,"qty")]=tail.After;
+        var qtyOwn=Confirm(next.Intent);
+        Assert.True(group.MatchesOwnedReadback(own.Receipt!,native));Assert.True(next.MatchesOwnedReadback(qtyOwn.Receipt!,native));
+        Assert.True(tail.Matches(native));
+        native[(2L,"qty")]=Cell(2,Qty,Math.BitIncrement(.5d));Assert.False(tail.Matches(native));native[(2L,"qty")]=cells[(2L,"qty")];
+        native[(member,"work_price")]=Cell(member,Work,Math.BitIncrement(4d));Assert.False(tail.Matches(native));native[(member,"work_price")]=cells[(member,"work_price")];
+        native[(member,"price")]=Cell(member,Sale,2.01d);Assert.False(tail.Matches(native));
+        Assert.Single(next.CreateInverse(session,qtyOwn,Guid.NewGuid()).Intent.Changes.Where(c=>c.Target.Field=="qty"));
+        Assert.DoesNotContain(group.CreateInverse(session,own,Guid.NewGuid()).Intent.Changes,c=>c.Target.Field=="qty");
+    }
+
     [Fact]
     public void TerminalVerificationAndViewportAreTheExistingOwnedPaths()
     {

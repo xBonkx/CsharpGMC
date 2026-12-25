@@ -1,6 +1,7 @@
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
@@ -9,20 +10,21 @@ public partial class EstimateView
     private AddressedCostRead? CaptureConfirmedMaterialsProcurementRead(ScopedFinancialBasis? parent,SqlWriteFeedCursor? floor,
         (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? pending)
     {
-        if(pending is not {HistoryOwnerCurrent:true,Command.Adapter:SqlProcurementFieldCommand {MaterialSupplierTransition:null} writer} own ||
-            !writer.IsMaterialInvoiceFact && (!writer.IsMaterialSupplier || writer.IsOwnedSummarySupplier) ||
-            !ReferenceEquals(writer.Intent,own.Command.Intent) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+        if(pending is not {HistoryOwnerCurrent:true} own ||
+            !(own.Command.Adapter is SqlProcurementFieldCommand {MaterialSupplierTransition:null,IsOwnedSummarySupplier:false} writer &&
+                (writer.IsMaterialInvoiceFact || writer.IsMaterialSupplier) && ReferenceEquals(writer.Intent,own.Command.Intent) ||
+              own.Command.Adapter is SqlMaterialSupplierCreateCommand {IsOwnedMaterialCreation:true} create && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
             _visibleEstimateMode!="materials" || parent is null || floor is null || !ReferenceEquals(parent.Cursor,floor) ||
             !ReferenceEquals(floor,_scopedCursor) || _scopedEstimateIdentity?.Owner!=parent.Original.Identity ||
             _scopedCells is not {} cells || _estimate is not {} document || _scopedMaterialsCursor is not {} cursor ||
             !cursor.IsSameCompletedCheckpoint(floor) || _materialsFeedObserved?.IsSameCompletedCheckpoint(floor)!=true ||
             _scopedMaterialsFinancial is not {} financial || !ReferenceEquals(cursor,financial.Cursor) ||
             !ReferenceEquals(cursor,_materialsFeedBasis) || _scopedFeedKinds is not {} kinds ||
-            _materialsFeedKinds?.SetEquals(kinds)!=true || !kinds.Contains(writer.Kind))return null;
+            _materialsFeedKinds?.SetEquals(kinds)!=true || !kinds.Contains(own.Command.Adapter.Kind))return null;
         var nonce=_scopedReadNonce;var contract=_contractId;var connection=_sqlConnectionString;var session=_scopedSession;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
             session==_scopedSession && !_serverConflict && _scopedUnresolved is null;
-        return CaptureAddressedMaterialsRead(parent,new(document,cells,[(writer,own.Receipt)]),session,Owner,procurement:true);
+        return CaptureAddressedMaterialsRead(parent,new(document,cells,[(own.Command.Adapter,own.Receipt)]),session,Owner,procurement:true);
     }
 
     // Different NULL/zero/nonzero root operands participate in different
@@ -37,24 +39,31 @@ public partial class EstimateView
         return a>=0 && b>=0 && (before.NativeParentId is not null || a==b);
     }
 
-    private static AddressedCostReadback? PrepareConfirmedMaterialsProcurementRead(string nonce,AddressedCostRead source,
+    private static AddressedCostReadback? PrepareConfirmedMaterialsProcurementRead(SqlConnection conn,SqlTransaction tx,string nonce,AddressedCostRead source,
         ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,IReadOnlySet<string> kinds,
-        IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,CancellationToken token)
+        IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,
+        SqlMaterialSupplierCreateCommand.CreationReadback? creation,CancellationToken token)
     {
-        if(source.Materials is not {} material || source.Readback.Writes is not [(SqlProcurementFieldCommand writer,var receipt)] ||
-            native is null || writer.MaterialSupplierTransition is not null || writer.IsOwnedSummarySupplier ||
-            !writer.IsMaterialInvoiceFact && !writer.IsMaterialSupplier || writer.FixtureNonce!=nonce ||
-            writer.Intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch || writer.Intent.ClientSessionId!=source.Session ||
-            receipt.ClientSessionId!=source.Session || receipt.GeneratedIdentity is not null || receipt.OperationId!=writer.Intent.OperationId ||
-            receipt.RequestFingerprint!=writer.Intent.RequestFingerprint || !source.Kinds.SetEquals(kinds) ||
+        if(source.Materials is not {} material || source.Readback.Writes is not [(var adapter,var receipt)])return null;
+        var writer=adapter as SqlProcurementFieldCommand;var create=adapter as SqlMaterialSupplierCreateCommand;
+        var isCreation=create is {IsOwnedMaterialCreation:true};
+        if(isCreation ? creation is not {Created.Count:>0,Existing.Count:0} || receipt.GeneratedIdentity is null || create!.FixtureNonce!=nonce :
+            native is null || writer is not {MaterialSupplierTransition:null,IsOwnedSummarySupplier:false} ||
+            !writer.IsMaterialInvoiceFact && !writer.IsMaterialSupplier || writer.FixtureNonce!=nonce || receipt.GeneratedIdentity is not null)return null;
+        var intent=isCreation?create!.Intent:writer!.Intent;
+        var isFact=writer?.IsMaterialInvoiceFact==true;
+        if(intent.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch || intent.ClientSessionId!=source.Session ||
+            receipt.ClientSessionId!=source.Session || receipt.OperationId!=intent.OperationId ||
+            receipt.RequestFingerprint!=intent.RequestFingerprint || !source.Kinds.SetEquals(kinds) ||
             !page.Cursor.IsSameCompletedCheckpoint(terminal.Cursor) || source.Parent.Cursor.IsPartial ||
             page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(source.Parent.Cursor) ||
             page.Notifications is not [var notification] || !page.ContainsNotificationAfter(source.Parent.Cursor,notification) ||
             notification.OperationId!=receipt.OperationId || notification.ClientSessionId!=source.Session ||
             notification.RequestFingerprint!=receipt.RequestFingerprint ||
             !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets) ||
-            receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement ||
-                (writer.IsMaterialInvoiceFact ? c.Target.Field!="cost_price" : c.Target.Field is not ("supplier_id" or "source"))))return null;
+            (isCreation ? !receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) :
+                receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement ||
+                    (isFact ? c.Target.Field!="cost_price" : c.Target.Field is not ("supplier_id" or "source")))))return null;
         var old=material.Original;var before=source.Parent.Original;var after=terminal.Original;var tab=source.Tab.Original;
         if(old.Suppliers is not {} supplier || !ReferenceEquals(old.Financial,source.Tab) ||
             before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,StageOf:null,
@@ -69,9 +78,10 @@ public partial class EstimateView
         var invoice=supplier.InvoiceFact;var facts=invoice is null?null:new Dictionary<long,SqlProcurementFieldOriginal>(invoice.Originals);
         var suppliers=new Dictionary<long,SqlProcurementFieldOriginal>(supplier.Originals);
         var markups=old.Markup is {} markup?new Dictionary<long,SqlMaterialMarkupOriginal>(markup.Originals):null;
-        var ids=writer.PositionIds.ToHashSet();
-        if(ids.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions || native.Count!=ids.Count ||
-            receipt.Changes.Count!=ids.Count*(writer.IsMaterialInvoiceFact?1:2))return null;
+        var ids=(isCreation?creation!.Created.Select(c=>c.Absence.PositionId):writer!.PositionIds).ToHashSet();
+        if(ids.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions ||
+            (isCreation ? creation!.Created.Count!=ids.Count || creation.Created.Select(c=>c.Proof.Id).Distinct().Count()!=ids.Count :
+                native!.Count!=ids.Count || receipt.Changes.Count!=ids.Count*(isFact?1:2)))return null;
         var priorRows=new Dictionary<long,CostMaterialsPosition>();
         foreach(var row in CostRowPreview.IndexedCandidatesOrAll(old.Data.Positions,ids,p=>p.Id))
         {
@@ -80,7 +90,8 @@ public partial class EstimateView
         }
         if(priorRows.Count!=ids.Count)return null;
         var actual=new Dictionary<long,CostMaterialsPosition>();
-        foreach(var (prior,current) in native)
+        var rebuildSupplierRoles=false;
+        foreach(var (prior,current) in native??[])
         {
             token.ThrowIfCancellationRequested();var id=prior.PositionId;
             if(!ids.Contains(id) || actual.ContainsKey(id) || prior.ContractId!=owner.ContractId || prior.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
@@ -91,10 +102,10 @@ public partial class EstimateView
                 Totals.NativeClientValues.ReadSale(after.Graph,id) is not {} sale ||
                 !after.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"purchase_price"),out var plan) ||
                 row.ConfirmProcurementReadback(prior,current,sale,plan) is not {} next)return null;
-            if(writer.IsMaterialInvoiceFact)
+            if(isFact)
             {
-                if(facts is null || !facts.TryGetValue(id,out var captured) || !captured.SameEvidence(prior) ||
-                    !StableMaterialInvoiceOperands(prior,current))return null;
+                if(facts is null || !facts.TryGetValue(id,out var captured) || !captured.SameEvidence(prior))return null;
+                rebuildSupplierRoles |= !StableMaterialInvoiceOperands(prior,current);
                 facts[id]=current;
                 if(markups?.TryGetValue(id,out var operand)==true)
                 {
@@ -105,21 +116,53 @@ public partial class EstimateView
             }
             else
             {
-                // No directory mutation or new string budget can be inferred.
-                // The old complete captured budget remains valid when neither
-                // of the two addressed native strings grows.
                 if(!supplierOriginal.SameEvidence(prior) || supplier.Directory is null ||
-                    (current.SupplierName?.Length??0)>(prior.SupplierName?.Length??0) ||
                     current.Companion?.Value is not string newSource || prior.Companion?.Value is not string oldSource ||
-                    newSource.Length>oldSource.Length ||
                     current.Value.Value is long key && !supplier.Directory.Any(choice=>choice.Id==key &&
                         choice.Name==current.SupplierName && choice.ProtocolEpoch==terminal.Cursor.ProtocolEpoch))return null;
+                rebuildSupplierRoles |= (current.SupplierName?.Length??0)>(prior.SupplierName?.Length??0) ||
+                    newSource.Length>oldSource.Length;
                 suppliers[id]=current;
             }
             actual.Add(id,next);
         }
+        if(isCreation)
+        {
+            // Exact physical IDs from the existing protected generated receipt.
+            foreach(var (absence,_,proof) in creation!.Created)
+            {
+                token.ThrowIfCancellationRequested();var id=absence.PositionId;
+                if(absence.ContractId!=owner.ContractId || absence.ObjectId!=owner.ObjectId || absence.ProtocolEpoch!=terminal.Cursor.ProtocolEpoch ||
+                    absence.OrdinaryRootForm!=owner.Form || !priorRows.TryGetValue(id,out var row) ||
+                    Totals.NativeClientValues.ReadSale(after.Graph,id) is not {} sale ||
+                    !after.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"purchase_price"),out var plan) ||
+                    row.ConfirmSupplierCreationReadback(absence,proof,creation.Delete,sale,plan) is not {} next)return null;
+                if(creation.Delete ? !supplier.Originals.TryGetValue(id,out var captured) || captured.ProcurementId!=proof.Id ||
+                        !captured.Value.MatchesNative(proof.Supplier.Id) || captured.SupplierName!=proof.Supplier.Name ||
+                        invoice is null || !invoice.Originals.TryGetValue(id,out var fact) || fact.ProcurementId!=proof.Id || fact.Value.Value is not null :
+                    !supplier.Absent.TryGetValue(id,out var expectedAbsence) || expectedAbsence!=absence || supplier.Originals.ContainsKey(id))return null;
+                if(markups?.TryGetValue(id,out var operand)==true)
+                {
+                    if(operand.ProcurementId!=row.NativeProcurementId || operand.Fact.Value is not null)return null;
+                    markups[id]=operand with {ProcurementId=next.NativeProcurementId};
+                }
+                if(!actual.TryAdd(id,next))return null;
+            }
+        }
         if(!actual.Keys.ToHashSet().SetEquals(ids))return null;
         var projected=MaterialsProjection.PreviewRows(old.Data,ids,p=>actual[p.Id]);
+        var roles=supplier with {Cursor=terminal.Cursor,Originals=suppliers,
+            InvoiceFact=invoice is null?null:invoice with {Cursor=terminal.Cursor,Originals=facts!}};
+        if(rebuildSupplierRoles || isCreation)
+        {
+            // NULL/zero/nonzero changes move formula budgets and optional plan
+            // eligibility. Reuse opening's exact role reader and bounded maps
+            // in the ACK Snapshot, not the table/graph/calculations.
+            var refreshed=ReadScopedMaterialsSuppliers(conn,tx,checked((int)owner.ContractId),projected,terminal.Cursor,kinds,token);
+            if(refreshed is null || (isCreation ? !MatchesMaterialCreationRoles(roles,refreshed,creation!,ids) :
+                !MatchesMaterialSupplierRoles(roles,refreshed)))return null;
+            roles=refreshed;
+        }
         // Reattach the same read-side native sale proof to exact replacement
         // row references; no changed sale/qty or pending preview is borrowed.
         OrdinarySalePublication<CostMaterialsPosition>? sales=null;
@@ -138,11 +181,65 @@ public partial class EstimateView
         }
         var leaf=old.PlanLeaf is {} held?held with {Leaf=actual.GetValueOrDefault(held.Leaf.Id,held.Leaf),
             Parent=actual.GetValueOrDefault(held.Parent.Id,held.Parent)}:null;
+        var cells=old.Cells;
+        var palette=old.Palette is {} heldPalette?heldPalette with {Cursor=terminal.Cursor}:null;
+        if(isCreation)
+        {
+            // Procurement presence changes ordinary number/text eligibility.
+            // Read only exact native role maps, with existing opening reader.
+            var common=new SqlMaterialsSnapshotRead.Result(projected) {Graph=after.Graph,GraphRequested=true};
+            var notes=kinds.Contains(SqlSchema32NoteCommand.CommandKind) && MaterialsEditPolicy.AllowsOwnedNoteSnapshot(owner.Kind,false,false);
+            cells=ReadScopedMaterialsCells(conn,tx,nonce,checked((int)owner.ContractId),common,terminal.Cursor,token,notes,out leaf);
+            if(cells is null)return null;
+            palette=ReadMaterialsPalette(conn,tx,checked((int)owner.ContractId),owner.Kind,projected,cells,terminal.Cursor,kinds,token,false);
+        }
         var snapshot=old with {Cursor=terminal.Cursor,Data=projected,Financial=financial,Markup=newMarkup,PlanLeaf=leaf,
-            Suppliers=supplier with {Cursor=terminal.Cursor,Originals=suppliers,
-                InvoiceFact=invoice is null?null:invoice with {Cursor=terminal.Cursor,Originals=facts!}},
-            Palette=old.Palette is {} palette?palette with {Cursor=terminal.Cursor}:null,OrdinarySales=sales};
+            Suppliers=roles,Cells=cells,Palette=palette,OrdinarySales=sales};
         var prepared=PrepareMaterialsProjection(projected,material.Options,token,previousCounts:material.Counts);
         return new(source,terminal,Materials:snapshot,MaterialsProjection:prepared);
     }
+    private static bool MatchesMaterialCreationRoles(ScopedMaterialsSupplierBasis before,ScopedMaterialsSupplierBasis after,
+        SqlMaterialSupplierCreateCommand.CreationReadback creation,IReadOnlySet<long> changed)
+    {
+        static IReadOnlyDictionary<long,SqlProcurementFieldOriginal> Without(IReadOnlyDictionary<long,SqlProcurementFieldOriginal>? map,IReadOnlySet<long> ids) =>
+            map?.Where(pair=>!ids.Contains(pair.Key)).ToDictionary(pair=>pair.Key,pair=>pair.Value) ?? new Dictionary<long,SqlProcurementFieldOriginal>();
+        if(!OriginalsMatch(Without(before.Originals,changed),Without(after.Originals,changed)) ||
+            !OriginalsMatch(Without(before.InvoiceFact?.Originals,changed),Without(after.InvoiceFact?.Originals,changed)) ||
+            !before.Absent.Where(c=>!changed.Contains(c.Key)).OrderBy(c=>c.Key).SequenceEqual(after.Absent.Where(c=>!changed.Contains(c.Key)).OrderBy(c=>c.Key)) ||
+            before.Locked!=after.Locked || before.CanReassignByName!=after.CanReassignByName)return false;
+        foreach(var (absence,_,proof) in creation.Created)
+        {
+            var id=absence.PositionId;
+            if(creation.Delete)
+            {
+                if(after.Originals.ContainsKey(id) || after.InvoiceFact?.Originals.ContainsKey(id)==true ||
+                    !after.Absent.TryGetValue(id,out var absent) || absent!=absence)return false;
+            }
+            else if(after.Absent.ContainsKey(id) || !after.Originals.TryGetValue(id,out var current) ||
+                current.ProcurementId!=proof.Id || !current.Value.MatchesNative(proof.Supplier.Id) || current.SupplierName!=proof.Supplier.Name ||
+                current.Companion?.Value is not "buy" || current.ContractId!=absence.ContractId || current.NativeParentId!=absence.ParentId ||
+                current.Identity.SystemId!=absence.SystemId || current.Identity.ObjectId!=absence.ObjectId || current.DocumentLocked || current.LegalOwner is not null ||
+                !current.Identity.Name.MatchesNative(absence.Name) || !current.Identity.Unit.MatchesNative(absence.Unit) ||
+                after.InvoiceFact is null || !after.InvoiceFact.Originals.TryGetValue(id,out var fact) || fact.ProcurementId!=proof.Id || fact.Value.Value is not null ||
+                !SqlPlainPositionRead.SameIdentity(fact.Identity,current.Identity))return false;
+        }
+        if(before.Directory is null || after.Directory is null)return false;
+        var allowed=before.Directory.Select(c=>(c.Id,c.Name,c.ProtocolEpoch)).ToHashSet();
+        if(!creation.Delete)foreach(var row in creation.Created)allowed.Add((row.Proof.Supplier.Id,row.Proof.Supplier.Name,row.Absence.ProtocolEpoch));
+        return allowed.SetEquals(after.Directory.Select(c=>(c.Id,c.Name,c.ProtocolEpoch)));
+    }
+
+    private static bool OriginalsMatch(IReadOnlyDictionary<long,SqlProcurementFieldOriginal> expected,
+        IReadOnlyDictionary<long,SqlProcurementFieldOriginal> actual) => expected.Count==actual.Count &&
+        expected.All(pair=>actual.TryGetValue(pair.Key,out var value) && pair.Value.SameEvidence(value));
+
+    private static bool MatchesMaterialSupplierRoles(ScopedMaterialsSupplierBasis expected,ScopedMaterialsSupplierBasis actual) =>
+        ReferenceEquals(expected.Cursor,actual.Cursor) && expected.Locked==actual.Locked &&
+        expected.CanCreateSupplierRow==actual.CanCreateSupplierRow && expected.CanReassignByName==actual.CanReassignByName &&
+        OriginalsMatch(expected.Originals,actual.Originals) && expected.Absent.Count==actual.Absent.Count &&
+        expected.Absent.All(pair=>actual.Absent.TryGetValue(pair.Key,out var value) && pair.Value==value) &&
+        (expected.InvoiceFact is null ? actual.InvoiceFact is null : actual.InvoiceFact is not null &&
+            OriginalsMatch(expected.InvoiceFact.Originals,actual.InvoiceFact.Originals)) &&
+        (expected.Directory is null ? actual.Directory is null : actual.Directory is not null &&
+            expected.Directory.Select(c=>(c.Id,c.Name,c.ProtocolEpoch)).SequenceEqual(actual.Directory.Select(c=>(c.Id,c.Name,c.ProtocolEpoch))));
 }

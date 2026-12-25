@@ -112,6 +112,76 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         internal bool MatchesOwner(SqlEstimateIdentityOriginal? identity,string key) =>
             identity is not null && Command.ProvesPreparedPrice(identity,key,Command.Field,out _,bulk:IsBulk);
 
+        // The prepared journal route has proved the complete selector again at its terminal native read.
+        // A later member quantity may borrow that exact confirmed group prefix, never a quick display pair.
+        private bool ConfirmedMemberBasis(SqlEstimateIdentityOriginal identity,string key,
+            IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells,SqlWriteExecutionResult? result,
+            long id,out SqlScopedNumericCell quantity,out SqlScopedNumericCell saleAfter)
+        {
+            quantity=null!;saleAfter=null!;
+            if(IsBulk || !Command.preparedGroupMoney || Command.Field!=SqlPositionNumericField.SalePrice ||
+                !Command.RequiresOwnedFormulaCreationJournalProof || identity.Owner.CompanyId is not null ||
+                identity.Owner.AgreementId is not null || !MatchesOwner(identity,key) || !Matches(cells) ||
+                !SqlWriteReceipt.IsConfirmed(Command.Intent.ClientSessionId,Command.Intent,result))return false;
+            int member=Command.MemberIndex(id);
+            if(member<0 || member>=quantities.Length)return false;
+            try
+            {
+                var actual=Command.AdvanceBasis(result.Receipt!);
+                for(int i=0;i<actual.Length;i++)
+                {
+                    var original=Command.originals[i];
+                    if(!cells.TryGetValue((original.Identity.PositionId,"price"),out var old) || old.Field!=SqlPositionNumericField.SalePrice ||
+                        !SqlPlainPositionRead.SameIdentity(original.Identity,old.Identity) || !old.Value.Equals(original.Price) ||
+                        !old.FormulaEvidence.Equals(original.Formula) || original.Formula.Value is not null || actual[i].Formula.Value is not null ||
+                        actual[i].Price.Value is not double) return false;
+                }
+                quantity=quantities[member];var post=actual[member];
+                saleAfter=new(post.Identity,SqlPositionNumericField.SalePrice,post.Price,post.Formula);
+                return true;
+            }
+            catch(InvalidOperationException){return false;}
+        }
+
+        internal bool CanFollowConfirmedMemberQuantity(SqlEstimateIdentityOriginal identity,string key,
+            IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells,SqlWriteExecutionResult? result,long id) =>
+            ConfirmedMemberBasis(identity,key,cells,result,id,out _,out _);
+
+        internal sealed record ConfirmedMemberQuantity(PreparedEstimateGroup Group,SqlPurchasePriceKeyCommand Next,
+            SqlScopedNumericCell After,EstimateLeafProof Leaf,decimal Quantity,decimal Amount)
+        {
+            internal bool Matches(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current)
+            {
+                for(int i=0;i<Group.quantities.Length;i++)
+                {
+                    var old=Group.quantities[i];
+                    if(!Group.Command.MatchesSaleQuantity(i,old.PositionId==After.PositionId?After:old,current))return false;
+                }
+                return Leaf.Matches(current);
+            }
+        }
+        internal ConfirmedMemberQuantity? ComposeConfirmedMemberQuantity(SqlEstimateIdentityOriginal identity,string key,
+            IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells,SqlWriteExecutionResult? result,SqlPurchasePriceKeyCommand next)
+        {
+            if(next.Field!=SqlPositionNumericField.Quantity || next.ProjectLiteralEstimateNumber() is not {} after ||
+                next.FixtureNonce!=Command.FixtureNonce || next.Intent.ProtocolEpoch!=Command.Intent.ProtocolEpoch ||
+                next.Intent.ClientSessionId!=Command.Intent.ClientSessionId || next.Intent.OperationId==Command.Intent.OperationId ||
+                !ConfirmedMemberBasis(identity,key,cells,result,after.PositionId,out var before,out var sale) ||
+                !SqlPlainPositionRead.SameIdentity(before.Identity,after.Identity) || !next.Changes(0).Price.Expected.Equals(before.Value) ||
+                before.Value.Value is not double old || after.Value.Value is not double desired || Amount is not decimal amount ||
+                !cells.TryGetValue((after.PositionId,"work_price"),out var work) || work.Field!=SqlPositionNumericField.WorkPrice ||
+                work.Value.Value is not null && !(work.Value.Value is double w && w>=0 && w<=(double)NumberText.MaxNumber) ||
+                !cells.TryGetValue((after.PositionId,"area_manual"),out var area) || area.Field!=SqlPositionNumericField.ManualArea || area.Value.Value is not null ||
+                Area.AutoArea(after.Identity.Name.Value as string,after.Identity.Unit.Value as string).Value is not null ||
+                !next.MatchesAmountDependency(0,work,cells) || !next.MatchesAmountDependency(0,area,cells) ||
+                WritesDependency(Command.Intent,next.Intent) || WritesDependency(next.Intent,Command.Intent))return null;
+            decimal q=Money.FromDouble(desired), prior=Money.FromDouble(old);
+            // Same canonical per-line amount as the existing group projection, never qty*group price.
+            return new(this,next,after,new EstimateLeafProof(next,[sale,work,area]),
+                quantities.Sum(n=>Money.FromDouble((double)n.Value.Value!))-prior+q,
+                amount-Money.Amount(prior,Price)+Money.Amount(q,Price));
+        }
+
         internal static PreparedEstimateGroup? From(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity, string key) =>
             command.ProvesPreparedPrice(identity,key,SqlPositionNumericField.PurchasePrice,out var price) ? new(command,price,[]) : null;
 

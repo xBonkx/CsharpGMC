@@ -118,11 +118,7 @@ public partial class EstimateView
         if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
-        var planCandidates = !locked && document.Kind == "kp" && !cursor.IsPartial &&
-            enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
-            ? summary.Rows.Where(row => !row.Fact && !row.Kids &&
-                numbers?.Numbers.ContainsKey((row.Id, "purchase_price")) != true)
-                .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray() : [];
+        var planCandidates=SummaryPlanCandidates(summary,numbers,locked,document.Kind,cursor,enabledKinds);
         var sharedPlans = !checkpoint.HistoryLost && planCandidates.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null or > 0) &&
             planCandidates.Select(row => row.Id).Distinct().Count() == planCandidates.Length
@@ -280,6 +276,12 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { return null; } // no partial publication
         return numbers;
     }
+
+    private static CostSummaryRow[] SummaryPlanCandidates(CostSummaryData summary,ScopedCells? numbers,bool locked,string kind,
+        SqlWriteFeedCursor cursor,IReadOnlySet<string> enabledKinds)=>!locked && kind=="kp" && !cursor.IsPartial &&
+        enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+            ? summary.Rows.Where(row=>!row.Fact && !row.Kids && numbers?.Numbers.ContainsKey((row.Id,"purchase_price"))!=true)
+                .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions+1).ToArray():[];
 
     private static decimal? SummaryPlanDisplay(SqlWriteValue price) => SqlMaterialMarkupOriginal.SummaryPlanDisplay(price);
 

@@ -67,6 +67,23 @@ public sealed record CostMaterialsPosition(
         return next;
     }
 
+    // Exact clean procurement INSERT/delete owned by the generated-ID receipt.
+    internal CostMaterialsPosition? ConfirmSupplierCreationReadback(SqlMaterialSupplierAbsence absence,
+        SqlMaterialSupplierCreateCommand.CreatedProof proof,bool delete,Totals.NativeClientValues sale,SqlWriteValue nativePlan)
+    {
+        if(absence.PositionId!=Id || absence.SystemId!=SystemId || absence.ParentId!=ParentId ||
+            absence.Name!=Name || absence.Unit!=Unit || absence.Locked || absence.OrdinaryRootForm is null || Work || IsAreaSummary ||
+            proof.Id<=0 || proof.Supplier.Id<=0 || Fact is not null || NativeReadValues!=sale || !sale.MatchesSaleDisplay(Qty,Price) ||
+            NativeCostValues is not {SupplierKnown:true} costs || !costs.MatchesBefore("purchase_price",nativePlan) ||
+            !costs.MatchesBefore("cost_price",SqlWriteValue.From(null)) || Plan!=(nativePlan.Value is double raw?Money.FromDouble(raw):null) ||
+            (delete ? NativeProcurementId!=proof.Id || costs.SupplierId!=proof.Supplier.Id || Supplier!=proof.Supplier.Name :
+                NativeProcurementId is not null || costs.SupplierId is not null || Supplier.Length!=0))return null;
+        var next=this with {NativeProcurementId=delete?null:proof.Id,Supplier=delete?"":proof.Supplier.Name};
+        next._native=_native.Rebind(this,next);
+        next._nativeCosts=new(next,costs with {SupplierId=delete?null:proof.Supplier.Id});
+        return next;
+    }
+
     // Called only during construction, before the row can leave the decoder.
     internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty,object? price)
     {

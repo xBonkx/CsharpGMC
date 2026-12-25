@@ -2522,3 +2522,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1574 — №14.1.5.1 — Diagnostic early ordinary native sale evidence — CODE READY.** Узкий подготовительный набор: one packed header proof in each current reader only existing explicit diagnostic case ordinary_sale_opening; shares exact raw qty/price and rule, preserves canonical contract and signed policy. No ordinary-mode query overhead or active cents change, pending/ACK/Undo and actual three-tab publication remain.
 
 Общая проверка A1569–A1574: App.Checks Release cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 667/676 (9 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. Целиком 12.6.4 (supported safe old route); 51→50 открытых подпунктов, 14 родителей. Живая WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1575"></a>
+
+- [ ] **A1575 — №03.7 — Summary existing procurement supplier with invoice fact — CODE READY (узкий набор).** Узкий набор: exact ordinary singleton/explicit/full identical group known/clear/by-name with existing native fact, preserve native invoice/order/paid/due, 12 untouched raw fields, same ID and exact own Undo. Movement/linked/legal/Materials group remain.
+
+<a id="s01-accept-a1576"></a>
+
+- [ ] **A1576 — №11.3.1/2 — Materials addressed procurement presence and fact transitions — CODE READY (узкий набор).** Узкий набор: root NULL/0/nonzero, longer supplier and generated first/multi native clean ordinary procurement INSERT/own DELETE; exact same role/number/palette rebuild from existing native role selection only when necessary. Special supplier regroup, generated existing-only reassignment, mixed/linked/company/burst still full fallback.
+
+<a id="s01-accept-a1577"></a>
+
+- [ ] **A1577 — №11.3.3/4 — Summary addressed generated procurement presence — CODE READY (узкий набор).** Узкий набор: native generated single/batch/mixed INSERT and own inverse/Redo, exact selected procurement ids and unchanged native row fields, existing common role rebuild and sparse affected group. Actual fact changes, component digest and multiple first receipts remain.
+
+<a id="s01-accept-a1578"></a>
+
+- [ ] **A1578 — №14.4.4.1 — Linked ordinary aggregate system SMR readback — CODE READY (узкий набор).** Узкий набор: source-bound exact original linked parent graph references, same aggregate preservation scan adds actual missing native names/units/work/purchase/order; shared ClientStageMoney and WarmLinkedTerms, own inverse four modes. Direct/child/legal/acts distinct proof remains.
+
+<a id="s01-accept-a1579"></a>
+
+- [ ] **A1579 — №14.4.4.2 — Ordinary linked financial changed-position readback — CODE READY (узкий набор).** Узкий набор: full actual typed scalar price/work/purchase incl bounded groups and company current parent, prior noncompany qty; WarmLinkedTerms batch addresses only changed physical IDs, fresh companion role proofs. Legal/workbook/material-markup/structure remain.
+
+<a id="s01-accept-a1580"></a>
+
+- [ ] **A1580 — №13.5.2 — Confirmed prepared group price to member quantity — CODE READY (узкий набор).** Узкий набор: exact prepared nonbulk positive own ACK and complete native group member proof, ordinary expanded qty next via existing FIFO and exact independent expected native value, same common group amount and own separate receipts/Undo; rejected/unknown blocked, third tail waits. Short quick and reverse remain.
+
+Общая проверка A1575–A1580: App.Checks Release cross-target 0 ошибок; Core.Tests 669/683 (14 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 50→50 открытых подпунктов, 14 родителей; целые критерии пока не завершены. Живая WPF/SQL отдельно, working DB untouched.

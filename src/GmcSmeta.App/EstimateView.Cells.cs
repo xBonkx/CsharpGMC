@@ -182,6 +182,8 @@ public partial class EstimateView
             (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _) ||
              field=="note" && AddressedNoteEditorReady(row,out _,out _)))
             TryContinueScopedInputReadback("estimate",row.Id);
+        if (_refreshing && _scopedCellBurst is {} group && SameGroupQuantityEditorReady(group,row,field,readingOwn:true))
+            TryContinueScopedInputReadback("estimate",row.Id);
         // Only a new real editor may interrupt its own read-only ACK snapshot. Never
         // do this in CanExecute or formula/text getters (they also run during layout).
         if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null, FinancialRootBasis:null } burst &&

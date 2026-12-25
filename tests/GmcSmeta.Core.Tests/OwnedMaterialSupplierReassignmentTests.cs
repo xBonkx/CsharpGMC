@@ -187,8 +187,11 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         _ = SqlWriteExecutor.Prepare(wideUndo.Intent, wideUndo);
         Assert.Equal(many[..141].Select(r => r.SupplierName), wideUndo.Intent.Changes.Select(c => c.Desired.Value));
         Assert.Throws<SqlWriteDependencyException>(() => Prepare(many));
+        var summaryWide=SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce,many[..141],"Новый",request,session);
+        Assert.Equal(141,summaryWide.Intent.Changes.Count);
+        _=SqlWriteExecutor.Prepare(summaryWide.Intent,summaryWide);
         Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(
-            nonce, many[..33], "Новый", request, session));
+            nonce, many, "Новый", request, session));
 
     }
 }

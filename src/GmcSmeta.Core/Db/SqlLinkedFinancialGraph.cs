@@ -574,6 +574,16 @@ internal static partial class SqlLinkedFinancialGraph
     internal static readonly string WarmLinkedTermsSql=OwnersSql+"\n"+ContractsSql+"\n"+SystemGraphColumns+SystemsFrom+
         "\n"+ActsSql+"\n"+ActLinesSql+"\n"+ObjectsSql+"\n"+TagsSql;
 
+    internal static bool WarmLinkedTermsCurrent(SqlConnection conn,SqlTransaction tx,Snapshot graph,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        using var cmd=new SqlCommand(WarmLinkedTermsSql,conn,tx);
+        cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=graph.OwnerId;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        return DecodeWarmLinkedTermsCurrent(reader,graph,token);
+    }
+
     internal static bool DecodeWarmLinkedTermsCurrent(DbDataReader reader,Snapshot graph,CancellationToken token,bool positionTail=false)
     {
         // A genuine native decoder already counted the exact membership
@@ -614,11 +624,12 @@ internal static partial class SqlLinkedFinancialGraph
 
     // Full existing linked native terms, then ONLY the actual affected
     // positions of the confirmed graph (same columns and exact raw decoder).
+    internal const int MaxLinkedTerminalPositions=64;
     internal static bool LinkedTerminalCurrent(SqlConnection conn,SqlTransaction tx,Snapshot graph,
         IReadOnlySet<long> ids,CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
-        if(ids.Count is <1 or >64 || ids.Any(id=>id<=0))return false;
+        if(ids.Count is <1 or >MaxLinkedTerminalPositions || ids.Any(id=>id<=0))return false;
         using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=graph.OwnerId;
         var names=ids.Order().Select((id,i)=>

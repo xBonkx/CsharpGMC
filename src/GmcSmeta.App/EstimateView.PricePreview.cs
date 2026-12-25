@@ -357,14 +357,16 @@ public partial class EstimateView
         return BeginAdmittedGroupPricePreview(header, field, pair.Members, pair.Key, witness.IsBulk, witness.Amount,
             witness.Price, pair.Contains, _ => witness.Price,
             () => ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
-                ReferenceEquals(burst.Cursor, _scopedCursor));
+                ReferenceEquals(burst.Cursor, _scopedCursor),
+            sameQuantity:()=>burst.PurchasePair?.Projection?.MemberQuantity);
     }
 
     // Both the prepared FIFO group and an exclusively admitted group share
     // the same real viewport tokens, including recycled/expanded members.
     private Action<PendingCellOutcome> BeginAdmittedGroupPricePreview(EditableEstimateRow header, string field,
         IReadOnlyList<long> members, string key, bool bulk, decimal? groupAmount, decimal? uniform,
-        Func<long, bool> contains, Func<long, decimal?> rate, Func<bool> ownerCurrent)
+        Func<long, bool> contains, Func<long, decimal?> rate, Func<bool> ownerCurrent,
+        Func<SqlPurchasePriceKeyCommand.PreparedEstimateGroup.ConfirmedMemberQuantity?>? sameQuantity=null)
     {
         _clearPreparedGroupPricePreview?.Invoke();
         var visit = _scopedEstimateVisit;
@@ -443,7 +445,16 @@ public partial class EstimateView
             // Native NULL is still retained in the prepared intent. The zero
             // below is only the existing display number for a cleared amount.
             var settle = item.BeginNumericPreview(field, Text(value), item.IsGroup ? null : value ?? 0m);
-            if (item.IsGroup && groupAmount is decimal amount) item.SetEditAmountPreview(false,amount);
+            if (item.IsGroup && sameQuantity?.Invoke() is {} member)
+            {
+                // Recycled header uses the same admitted native aggregate; its
+                // qty token is never settled merely by the previous price ACK.
+                var quantitySettle=item.BeginNumericPreview("qty",EstimateVisualPolicy.Quantity(member.Quantity),member.Quantity);
+                var priceSettle=settle;
+                settle=outcome=>{priceSettle(outcome);if(outcome!=PendingCellOutcome.Confirmed)quantitySettle(outcome);};
+                item.SetEditAmountPreview(false,member.Amount);
+            }
+            else if (item.IsGroup && groupAmount is decimal amount) item.SetEditAmountPreview(false,amount);
             if (!Current() || !ReferenceEquals(container.Item,item) || !painted.TryAdd(container,(item,settle)))
                 NotifyPendingCellOutcome(settle,PendingCellOutcome.Rejected);
             else if (confirmed) NotifyPendingCellOutcome(settle,PendingCellOutcome.Confirmed);

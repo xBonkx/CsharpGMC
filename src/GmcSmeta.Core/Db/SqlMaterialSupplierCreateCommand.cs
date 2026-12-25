@@ -112,6 +112,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         existing >= 0 && missing > 0 &&
         (exactFacts?8L:7L) * existing + 4L * missing + 5 <= SqlWriteScopeLocks.MaxDomainRequests;
 
+    internal static bool FitsFactReassignmentScope(int existing) =>
+        existing>0 && 8L*existing+5<=SqlWriteScopeLocks.MaxDomainRequests;
+
     // A displayed explicit selection needs both a complete Snapshot preflight and all
     // per-position locks in a single transaction. No splitting into independent writes.
     internal static bool FitsSummaryCreation(int count) =>
@@ -207,21 +210,23 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         ReassignByNameCore(nonce, [original], name, operation, session, summaryLeaves: false, component: true);
 
     internal static SqlMaterialSupplierCreateCommand ReassignSummaryByName(string nonce, SqlProcurementFieldOriginal original,
-        string name, Guid operation, Guid session) =>
-        ReassignByNameCore(nonce, [original], name, operation, session, summaryLeaves: true);
+        string name, Guid operation, Guid session,IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? exactFacts=null) =>
+        ReassignByNameCore(nonce, [original], name, operation, session, summaryLeaves: true,exactFacts:exactFacts);
 
     internal static SqlMaterialSupplierCreateCommand ReassignSummaryBatchByName(string nonce,
         SqlProcurementFieldOriginal[] selection, string name, Guid operation, Guid session,
-        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null,
+        IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? exactFacts=null)
     {
         if (selection.Length < 2)
             throw new SqlWriteDependencyException("Требуются несколько отдельных строк Сводной.");
-        return ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: true, sameGroups: sameGroups);
+        return ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: true, sameGroups: sameGroups,exactFacts:exactFacts);
     }
 
     private static SqlMaterialSupplierCreateCommand ReassignByNameCore(string nonce, SqlProcurementFieldOriginal[] selection,
         string name, Guid operation, Guid session, bool summaryLeaves, bool component = false,
-        (string Name, string Unit)? groupKey = null, IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
+        (string Name, string Unit)? groupKey = null, IReadOnlyList<(string Name, string Unit)>? sameGroups = null,
+        IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? exactFacts=null)
     {
         if (groupKey.HasValue && sameGroups is not null) throw new SqlWriteDependencyException("Повторный выбор группы.");
         if (component ? selection.Length != 1 || !CanReassignComponent(selection[0]) :
@@ -229,6 +234,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                     row.Identity.ParentId is not null || row.LegalBase is not null || row.LegalOutOfKp == true)))
             throw new SqlWriteDependencyException("Нет подтверждённой закупки для назначения поставщика.");
         var rows = selection.OrderBy(r => r.PositionId).ToArray();
+        if (exactFacts is not null && (!summaryLeaves || component || !FitsFactReassignmentScope(rows.Length)))
+            throw new SqlWriteDependencyException("Недоступен полный исходный состав фактических закупок.");
+        var facts=SqlProcurementFieldCommand.ExactSummaryFacts(rows,exactFacts);
         var row = rows[0];
         var identity = row.Identity;
         var owner = new SqlMaterialSupplierAbsence(row.ContractId, row.PositionId, row.ProtocolEpoch,
@@ -242,7 +250,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             target.Identity.Name.Value as string, target.Identity.Unit.Value as string, null)))
             throw new SqlWriteDependencyException("Выбраны строки за пределами отображаемой группы.");
         return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows,
-            summaryLeaves: summaryLeaves, materialGroup: group);
+            summaryLeaves: summaryLeaves, materialGroup: group,summaryFacts:facts);
     }
 
     private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false)
@@ -722,17 +730,28 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             "IF @@ROWCOUNT<>@count THROW 51006,'Exact supplier assignment changed',1;";
     }
 
-    private void BindPairs(SqlCommand cmd)
+    private void BindPairs(SqlCommand cmd)=>BindPairs(cmd,rows);
+
+    private static void BindPairs(SqlCommand cmd,IReadOnlyList<SqlProcurementFieldOriginal> rows)
     {
-        for (var i = 0; i < rows.Length; i++)
+        for (var i = 0; i < rows.Count; i++)
         {
             cmd.Parameters.Add($"@procurement{i}", SqlDbType.BigInt).Value = rows[i].ProcurementId;
             cmd.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = rows[i].PositionId;
         }
     }
 
-    private object?[] ReadReassignmentNative(SqlConnection conn, SqlTransaction tx)
+    private object?[] ReadReassignmentNative(SqlConnection conn, SqlTransaction tx)=>ReadRetainedSupplierNative(conn,tx,rows);
+
+    // Both existing-ID and free-name fact reassignment retain the exact
+    // native procurement history. No separate partial history decoder.
+    internal static object?[] ReadRetainedSupplierNative(SqlConnection conn,SqlTransaction tx,IReadOnlyList<SqlProcurementFieldOriginal> rows)
     {
+        if (!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted ||
+            rows.Count is <1 or >MaxMaterialsReassignmentPositions ||
+            rows.Select(r=>r.PositionId).Distinct().Count()!=rows.Count || rows.Select(r=>r.ProcurementId).Distinct().Count()!=rows.Count)
+            throw new SqlWriteDependencyException("Требуется полный нативный состав закупок.");
+
         // One payload budget across the selected rows, excluding only the
         // assigned supplier and the touch columns updated by the legacy DML.
         using var cmd = new SqlCommand($"""
@@ -741,13 +760,19 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
               FROM (SELECT pr.*, SUM(CONVERT(bigint,COALESCE(DATALENGTH(replacement),0))+
                          COALESCE(DATALENGTH(note),0)+COALESCE(DATALENGTH(buy_name),0)) OVER () AS payload_bytes
                       FROM dbo.procurement pr WITH(UPDLOCK,HOLDLOCK)
-                     WHERE {ExactPairs(rows.Length)}) AS selected
+                     WHERE {ExactPairs(rows.Count)}) AS selected
              WHERE payload_bytes<=@maxBytes ORDER BY id;
             """, conn, tx);
-        BindPairs(cmd);
+        BindPairs(cmd,rows);
         cmd.Parameters.Add("@maxBytes", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxPayloadBytes;
         using var reader = cmd.ExecuteReader();
-        var proof = new object?[12 * rows.Length];
+        return DecodeRetainedSupplierNative(reader,rows.Count);
+    }
+
+    internal static object?[] DecodeRetainedSupplierNative(System.Data.Common.DbDataReader reader,int count)
+    {
+        if (count is <1 or >MaxMaterialsReassignmentPositions) throw new ArgumentOutOfRangeException(nameof(count));
+        var proof = new object?[12 * count];
         for (var offset = 0; offset < proof.Length; offset += 12)
         {
             if (reader.FieldCount != 12 || !reader.Read())
@@ -802,6 +827,34 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal bool IsOwnedSummaryReassignment => summaryLeaves && !procurementAssignment && rows.Length!=0 &&
         createTargets.Length==0 && requestedName is not null && summaryFacts is null;
     internal IEnumerable<long> SummaryReassignmentPositionIds => rows.Select(r=>r.PositionId);
+    internal bool IsOwnedSummaryCreation => summaryLeaves && !procurementAssignment && (rows.Length==0 || IsSummaryMixed) && summaryFirstName is not null;
+    internal bool IsOwnedMaterialCreation => !summaryLeaves && !procurementAssignment && rows.Length==0 && summaryFirstName is null;
+    internal sealed record CreationReadback(bool Delete,
+        IReadOnlyList<(SqlMaterialSupplierAbsence Absence,long? CatalogId,CreatedProof Proof)> Created,
+        IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)> Existing,
+        IReadOnlyList<SqlProcurementFieldCommand.SummaryFactWitness>? ExistingFacts);
+
+    // Only the same persisted generated payload and exact terminal native read can
+    // expose this transition. No name-to-ID guess, receipt replay or second SELECT.
+    internal CreationReadback? ConfirmedCreation(SqlWriteReceipt receipt,byte[] payload,
+        IReadOnlyList<SqlProcurementFieldOriginal>? existing=null)
+    {
+        if(!IsOwnedSummaryCreation && !IsOwnedMaterialCreation || receipt.OperationId!=Intent.OperationId ||
+            receipt.ClientSessionId!=Intent.ClientSessionId || receipt.RequestFingerprint!=Intent.RequestFingerprint ||
+            receipt.GeneratedIdentity is not {} generated || !generated.AsSpan().SequenceEqual(payload) ||
+            !receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
+        var targets=createTargets.Length==0?new[]{original}:createTargets;
+        var proofs=createTargets.Length==0?new[]{DecodeProof(payload,new(Intent))}:DecodeBatchProof(payload,new(Intent));
+        if(proofs.Length!=targets.Length || proofs.Any(p=>p.Id<=0 || p.Supplier.Id<=0 || p.Supplier!=proofs[0].Supplier) ||
+            proofs.Select(p=>p.Id).Distinct().Count()!=proofs.Length ||
+            proofs.Any(p=>rows.Any(r=>r.ProcurementId==p.Id)))return null;
+        existing??=[];
+        if(existing.Count!=rows.Length || !MatchesReassignment(existing,delete?rows.Select(OldSupplier).ToArray():AssignedToAll(proofs[0].Supplier)))return null;
+        var changed=rows.Zip(existing,(before,after)=>(Before:delete?before.WithConfirmed(SqlWriteValue.From(proofs[0].Supplier.Id),before.Companion,proofs[0].Supplier.Name):before,
+            After:after)).ToArray();
+        var created=targets.Select((absence,i)=>(Absence:absence,CatalogId:summaryBatchCatalogIds is null?summaryCatalogId:summaryBatchCatalogIds[absence.PositionId],Proof:proofs[i])).ToArray();
+        return new(delete,created,changed,summaryFacts);
+    }
 
     // Called with the protected payload and current native rows already read in this Snapshot.
     // Inverse's true before is the previously assigned generated native ID, not its name.
@@ -880,33 +933,42 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, long contract, CancellationToken token, byte[]? expectedFirstProof = null) =>
-        ReadReceiptValues(conn,tx,contract,token,expectedFirstProof,null,out _);
+        ReadReceiptValues(conn,tx,contract,token,expectedFirstProof,null,out _,out _);
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
         SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token,SqlWriteReceipt? ownedReceipt,
         out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative) =>
-        ReadReceiptValues(conn,tx,contract,token,null,ownedReceipt,out summaryNative);
+        ReadReceiptValues(conn,tx,contract,token,null,ownedReceipt,out summaryNative,out _);
+
+    internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadReceiptValues(
+        SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token,SqlWriteReceipt? ownedReceipt,
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,
+        out CreationReadback? creation) => ReadReceiptValues(conn,tx,contract,token,null,ownedReceipt,out summaryNative,out creation);
 
     private IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
         SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token,byte[]? expectedFirstProof,SqlWriteReceipt? ownedReceipt,
-        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative)
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,out CreationReadback? creation)
     {
-        summaryNative=null;
+        summaryNative=null;creation=null;
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (contract != original.ContractId || expectedFirstProof is not null &&
             !(IsKnownFirstSummaryRoot || IsKnownFirstMaterialRoot)) return null;
         if (IsSummaryMixed)
         {
-            var mixed = ReadBatchProof(conn, tx, new(Intent), token);
-            return MatchesSummaryMixedResult(conn, tx, mixed, token)
-                ? Intent.Changes.ToDictionary(c => c.Target, c => c.Desired) : null;
+            var mixedPayload=ReadProofPayload(conn,tx,new(Intent),token,BatchProofBytes);
+            var mixed=DecodeBatchProof(mixedPayload,new(Intent));
+            if(!MatchesSummaryMixedResult(conn,tx,mixed,token,out var current))return null;
+            if(ownedReceipt is not null)creation=ConfirmedCreation(ownedReceipt,mixedPayload,current);
+            return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
         }
         if (createTargets.Length > 1)
         {
-            var proofs = ReadBatchProof(conn, tx, new(Intent), token);
+            var batchPayload=ReadProofPayload(conn,tx,new(Intent),token,BatchProofBytes);
+            var proofs=DecodeBatchProof(batchPayload,new(Intent));
             materialGroup?.RequireCurrent(conn, tx);
-            return ReadNativeBatch(conn, tx, delete ? null : proofs, token, proofs[0].Supplier)
-                ? Intent.Changes.ToDictionary(c => c.Target, c => c.Desired) : null;
+            if(!ReadNativeBatch(conn, tx, delete ? null : proofs, token, proofs[0].Supplier))return null;
+            if(ownedReceipt is not null)creation=ConfirmedCreation(ownedReceipt,batchPayload);
+            return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
         }
         var request = new SqlWriteGeneratedIds.RequestIdentity(Intent);
         var payload = ReadProofPayload(conn, tx, request, token, ProofBytes);
@@ -922,8 +984,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 return null;
             if(ownedReceipt is not null)summaryNative=ConfirmedSummaryReassignment(ownedReceipt,payload,current);
         }
-        else if (!ReadNative(conn, tx, delete ? null : proof, token, proof.Supplier)) return null;
-        return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
+        else
+        {
+            if(!ReadNative(conn,tx,delete?null:proof,token,proof.Supplier))return null;
+            if(ownedReceipt is not null)creation=ConfirmedCreation(ownedReceipt,payload);
+        }
+        return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
     }
 
     // Reuse the protected generated-ID header (intent+epoch+nonce), with an exact fixed native touch tail.

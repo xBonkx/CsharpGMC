@@ -276,6 +276,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly SqlWriteExpectation[] extraDependencies;
     private readonly long? estimateRootQuantity;
     private readonly bool directCompanyQuantity;
+    // The actual full-cell writer's selection. Stage/act effects are not selected parent rows.
+    private (string Field,long[] Positions)? fullCellSelection { get; init; }
     private bool directCompanySale { get; init; } // ordinary single-cell editor and its own history
     private readonly bool numberedMainPrice;
     private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
@@ -451,7 +453,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             var saved=SqlServerDatabase.SaveCellCore(conn,tx,position,o.Identity.ContractId,field,input,numeric,trimmed,value,"",out _,linked);
             if(!saved.Saved) throw new SqlWriteDependencyException(saved.Error??"Финансовая запись отклонена.");
             if(linked.Count>0) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linked,money,scopedIds:true);
-        });
+        }) {fullCellSelection=FullLinkedCellSelection(o,field,[position])};
     }
 
     internal static SqlFinancialGraphCommand CreateEstimateRootQuantity(SqlFinancialGraphOriginal o,long position,
@@ -563,7 +565,10 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
             summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear,
             independentWorkbookGuard:companySaleRows is not null,addressedPurchase:addressedPurchase,addressedLinkedSale:addressedLinkedSale,addressedFinancialRoot:addressedFinancialRoot,historical:historical,linkedSale:legalSale)
-            { directCompanySale=field=="price" && inputs.Count==1 && linkedSaleBasis is null && nullActPriceIsZero && summaryPlan is null &&
+            { fullCellSelection=companySaleRows is null && summaryPlan is null && materialsPlan is null &&
+                !summaryMainSaleClear && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null &&
+                historical is null && legalSale is null ? FullLinkedCellSelection(o,field,inputs.Keys) : null,
+                directCompanySale=field=="price" && inputs.Count==1 && linkedSaleBasis is null && nullActPriceIsZero && summaryPlan is null &&
                 materialsPlan is null && !summaryMainSaleClear && companySaleRows is null && o.Identity.CompanyId is >0 };
     }
 
@@ -685,7 +690,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         var refresh=field=="price";
         var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,false,refresh);
         return new(o,expected,operation,session,(conn,tx,money)=>SqlServerPriceLike.ApplyPriceLikeCore(conn,tx,o.Identity.ContractId,
-            o.Identity.ObjectId,"",field,plan,money,formulas),group);
+            o.Identity.ObjectId,"",field,plan,money,formulas),group)
+            {fullCellSelection=group is null?FullLinkedCellSelection(o,field,plan.TargetIds):null};
     }
 
     internal static SqlFinancialGraphCommand CreateSummaryMarkup(SqlFinancialGraphOriginal o,IReadOnlyCollection<long> ids,decimal percent,
@@ -798,7 +804,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
             summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase,
             independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected),addressedFinancialRoot:addressedFinancialRoot?.Advance(expected),historical:historical?.Advance(expected),linkedSale:linkedSale?.Reverse())
-            {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale};
+            {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale,fullCellSelection=fullCellSelection};
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
     {

@@ -11,7 +11,7 @@ public partial class EstimateView
     private IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? _scopedSummarySuppliers;
     private bool _summarySupplierReadPending;
 
-    private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row,bool allowExistingFact=false)
+    private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row,bool allowExistingFact=true)
     {
         if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true ||
@@ -27,7 +27,7 @@ public partial class EstimateView
     internal static bool SummarySupplierLeafMode(string mode, bool plainDocument, SummaryRow row,
         SqlServerCostSummary.SummarySupplierWitness witness,bool allowExistingFact=false) => MatchesScopedSummarySupplierRow(row, witness) &&
         row.IsFact == witness.NativeInvoiceFact.HasValue &&
-        (witness.NativeInvoiceFact is null || allowExistingFact && double.IsFinite(witness.NativeInvoiceFact.Value)) &&
+        (witness.NativeInvoiceFact is null || allowExistingFact && plainDocument && double.IsFinite(witness.NativeInvoiceFact.Value)) &&
         (!witness.IsProcurementAbsent || VacantSummarySupplier(witness) && witness.Source.Length == 0) &&
         (mode == "kp" || mode == "sup" && plainDocument && row is
             { IsIndented: true, IsTransport: false, SupplierGroupKey: null } &&
@@ -170,6 +170,9 @@ public partial class EstimateView
 
         var proposedName = input.Trim();
         if (frozen.IsProcurementAbsent && proposedName.Length == 0) return;
+        var exactFacts=frozen.NativeInvoiceFact.HasValue
+            ? new[]{new SqlProcurementFieldCommand.SummaryFactWitness(position,frozen.ProcurementId,frozen.NativeInvoiceFact)}
+            : null;
         var creationAdmitted = _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
         var peers = CaptureFirstSupplierPeers(edit);
         _summarySupplierReadPending = true;
@@ -206,6 +209,8 @@ public partial class EstimateView
                         SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true).Single();
                     if (!frozen.Matches(original, edit.Cursor.ProtocolEpoch, edit.Contract, position))
                         throw new SqlWriteDependencyException("Исходный поставщик или строка закупки изменились. Обновите сводную.");
+                    if (exactFacts is not null)
+                        SqlProcurementFieldCommand.RequireSummaryLeafSelection(conn,tx,[position],token,exactFacts:exactFacts);
                 }
                 var directory = proposedName.Length == 0 ? null :
                     SqlSupplierChoice.ReadDirectory(conn, tx, edit.Cursor.ProtocolEpoch, token);
@@ -298,14 +303,14 @@ public partial class EstimateView
             SqlWritePreparedCommand PrepareNewSupplier()
             {
                 var command = SqlMaterialSupplierCreateCommand.ReassignSummaryByName(edit.Nonce, result.Original!,
-                    proposedName, operation, session);
+                    proposedName, operation, session,exactFacts);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
 
             SqlWritePreparedCommand PrepareKnownSupplier()
             {
                 var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(edit.Nonce, [result.Original!],
-                    operation, session, result.Choice, Guid.NewGuid(), groups: [], summarySingleton: true);
+                    operation, session, result.Choice, Guid.NewGuid(), groups: [], summarySingleton: true,exactFacts:exactFacts);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
         }
@@ -376,9 +381,10 @@ public partial class EstimateView
     {
         var missing = targets.Count(t => t.SelectedOriginal.IsProcurementAbsent);
         var hasFacts=targets.Any(t=>t.SelectedOriginal.NativeInvoiceFact.HasValue);
-        // The fact-aware route creates only missing rows. All-existing fact
-        // reassignment is a separate command, not a way to create a duplicate.
-        return missing == 0 ? !hasFacts : SqlMaterialSupplierCreateCommand.FitsCreationScope(targets.Count - missing, missing,hasFacts);
+        // All-existing facts retain the same native supplier assignment and
+        // exact fact evidence as mixed creation, without a new procurement.
+        return missing == 0 ? !hasFacts || SqlMaterialSupplierCreateCommand.FitsFactReassignmentScope(targets.Count)
+            : SqlMaterialSupplierCreateCommand.FitsCreationScope(targets.Count - missing, missing,hasFacts);
     }
 
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
@@ -388,9 +394,11 @@ public partial class EstimateView
             if (!SummarySupplierSelectionDocument ||
                 _summarySupplierReadPending || _scopedWritePending || _estimate is not { Locked: false } doc ||
                 !ScopedSummaryInputReady(doc) || _scopedSummarySuppliers is not { } native ||
-                _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true ||
-                !_summaryFeedKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)) return null;
-            return CaptureFirstSummaryGroups(selection, native);
+                _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true) return null;
+            var groups=CaptureFirstSummaryGroups(selection,native);
+            return groups is not null && (_summaryFeedKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) ||
+                groups.All(t=>!t.SelectedOriginal.IsProcurementAbsent) && groups.Any(t=>t.SelectedOriginal.NativeInvoiceFact.HasValue))
+                    ? groups : null;
         }
         if (_summaryMode is not ("kp" or "sup") || _scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
             !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions)
@@ -545,14 +553,16 @@ public partial class EstimateView
                             directory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
                             throw new InvalidOperationException("Назначение возможно только для однозначного имени из справочника.");
                         var typed = SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce, native.ToArray(),
-                            input, Guid.NewGuid(), session, groupKeys);
+                            input, Guid.NewGuid(), session, groupKeys,exactFacts);
+                        if(hasFacts) typed.RequireMixedSummaryFactSnapshot(conn,tx,token);
                         return SqlWriteExecutor.Prepare(typed.Intent, typed);
                     }
                     if (native.All(row => Equals(row.Value.Value, choice?.Id))) return null;
                     resolvedName = choice?.Name ?? "";
                     resolvedId = choice?.Id;
                     var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, native,
-                        Guid.NewGuid(), session, choice, Guid.NewGuid(), groupKeys);
+                        Guid.NewGuid(), session, choice, Guid.NewGuid(), groupKeys,exactFacts);
+                    if(hasFacts) command.RequireSummaryFactSnapshot(conn,tx,token);
                     return SqlWriteExecutor.Prepare(command.Intent, command);
 
                     IReadOnlyList<SqlProcurementFieldOriginal> ReadExisting()

@@ -41,6 +41,31 @@ public sealed class CostSummaryDeltaTests
         Assert.False(SqlServerCostSummary.CompleteSummarySupplierWorkPairs(expected,[]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProcurementPresenceNeedsExactGeneratedNativeIdentityAndPreservesAllOtherOperands(bool delete)
+    {
+        CostSummaryRow Read(long id,long? procurement,double plan=5d,double? fact=null,double qty=2d)=>
+            SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(id,2,"QA","m",qty,10d,plan,3d,4d,fact,
+                procurement.HasValue?"A":"","","",true,procurement,true,procurement.HasValue?55L:null))
+                .CaptureNativeComponents(NativeSummaryComponents.Empty);
+        var absent=Read(1,null);var present=Read(1,99);var unrelated=Read(2,null);
+        var old=delete?present:absent;var next=delete?absent:present;
+        var mask=new Dictionary<long,SqlPositionFeedFields>{{1,SqlPositionFeedFields.Supplier}};
+        var exact=new Dictionary<long,(long?,long?)>{{1,(old.NativeProcurementId,next.NativeProcurementId)}};
+        var data=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([old,unrelated],default),[],[],0m);
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[next],out _));
+        var patched=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[next],out var delta,procurementTransitions:exact));
+        Assert.Equal(0,delta);Assert.Same(next,patched.Rows[0]);Assert.Same(unrelated,patched.Rows[1]);Assert.Same(old,data.Rows[0]);
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[next],out _,procurementTransitions:new Dictionary<long,(long?,long?)>{{1,(old.NativeProcurementId,123)}}));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[Read(1,next.NativeProcurementId,Math.BitIncrement(5d))],out _,procurementTransitions:exact));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[Read(1,next.NativeProcurementId,5d,0d)],out _,procurementTransitions:exact));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[Read(1,next.NativeProcurementId,5d,null,Math.BitIncrement(2d))],out _,procurementTransitions:exact));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data,mask,[next with {}],out _,procurementTransitions:exact));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data,new Dictionary<long,SqlPositionFeedFields>{{1,SqlPositionFeedFields.PurchasePrice}},[next],out _,procurementTransitions:exact));
+    }
+
     [Fact]
     public void OnlyDeclaredFieldsMayChange()
     {

@@ -27,6 +27,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     private readonly SqlSupplierRequestProof[] requestProof;
     private readonly bool materialSupplier;
     private readonly bool summaryLeaves;
+    private readonly SummaryFactWitness[]? summaryFacts;
     private readonly bool materialInvoiceFact;
     private readonly SqlCostGroupOriginal? materialGroup;
     private readonly SqlCostGroupOriginal.SupplierTransition? supplierTransition;
@@ -35,11 +36,12 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         SqlSupplierChoice[]? choices = null, string? fixtureNonce = null,
         SqlSupplierRequestProof[]? requestProof = null, bool materialSupplier = false,
         SqlCostGroupOriginal? materialGroup = null, SqlCostGroupOriginal.SupplierTransition? supplierTransition = null,
-        bool materialInvoiceFact = false, bool summaryLeaves = false)
+        bool materialInvoiceFact = false, bool summaryLeaves = false,SummaryFactWitness[]? summaryFacts=null)
     {
         FixtureNonce = fixtureNonce;
         this.materialSupplier = materialSupplier;
         this.summaryLeaves = summaryLeaves;
+        this.summaryFacts=summaryFacts;
         this.materialInvoiceFact = materialInvoiceFact;
         this.materialGroup = materialGroup;
         this.supplierTransition = supplierTransition;
@@ -189,7 +191,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal static SqlProcurementFieldCommand AssignOwnedMaterialSupplier(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
         SqlSupplierChoice? desired, Guid atomicGroupId, IEnumerable<(string Name, string Unit)> groups,
-        SqlCostGroupOriginal.SupplierTransition? supplierTransition = null, bool summarySingleton = false)
+        SqlCostGroupOriginal.SupplierTransition? supplierTransition = null, bool summarySingleton = false,
+        IReadOnlyList<SummaryFactWitness>? exactFacts=null)
     {
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
@@ -214,7 +217,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return CreateCore(rows, operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
             default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce,
             explicitValues: row => (SqlWriteValue.From(desired?.Id), row.Companion!),
-            materialSupplier: true, materialGroup: proof, supplierTransition: supplierTransition, summaryLeaves: summarySingleton);
+            materialSupplier: true, materialGroup: proof, supplierTransition: supplierTransition, summaryLeaves: summarySingleton,exactFacts:exactFacts);
     }
 
     // Explicit, ungrouped Summary rows only. Group headings, components and
@@ -222,7 +225,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal static SqlProcurementFieldCommand AssignOwnedSummarySupplierSelection(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
         SqlSupplierChoice? desired, Guid atomicGroupId,
-        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null,IReadOnlyList<SummaryFactWitness>? exactFacts=null)
     {
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
@@ -239,7 +242,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce,
             explicitValues: row => (SqlWriteValue.From(desired?.Id), row.Companion!),
             materialSupplier: true, summaryLeaves: true,
-            materialGroup: sameGroups is null ? null : SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, sameGroups));
+            materialGroup: sameGroups is null ? null : SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, sameGroups),exactFacts:exactFacts);
     }
 
     // The order dialog specifies stage and source explicitly, unlike inline
@@ -343,7 +346,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         Func<SqlProcurementFieldOriginal, (SqlWriteValue Value, SqlWriteValue Companion)>? explicitValues = null,
         SqlSupplierRequestProof[]? requestProof = null, bool materialSupplier = false,
         SqlCostGroupOriginal? materialGroup = null, SqlCostGroupOriginal.SupplierTransition? supplierTransition = null,
-        bool materialInvoiceFact = false, bool summaryLeaves = false)
+        bool materialInvoiceFact = false, bool summaryLeaves = false,IReadOnlyList<SummaryFactWitness>? exactFacts=null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length < 1 || rows.Length > PositionLimit(fixtureNonce is not null) ||
@@ -357,6 +360,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact bounded group of existing procurement originals required.");
         Array.Sort(rows, (a, b) => a.ProcurementId.CompareTo(b.ProcurementId));
         var field = rows[0].Field;
+        if (exactFacts is not null && (!materialSupplier || !summaryLeaves ||
+            !SqlMaterialSupplierCreateCommand.FitsFactReassignmentScope(rows.Length)))
+            throw new SqlWriteDependencyException("Недоступен полный исходный состав фактических закупок.");
+        var facts=ExactSummaryFacts(rows,exactFacts);
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && fixtureNonce is null)
             throw new InvalidOperationException("Details require owned procurement admission.");
         if (supplierAssignment != (field == SqlProcurementField.Supplier) ||
@@ -400,9 +407,11 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 .Concat(materialSupplier ? new[] { new SqlWriteExpectation(new(SqlWriteEntity.Contract,
                     rows[0].ContractId, "material_supplier"), SqlWriteValue.From(true)) } : [])
                 .Concat(summaryLeaves ? rows.Select(row => new SqlWriteExpectation(new(SqlWriteEntity.Position,
-                    row.PositionId, "summary_supplier_leaf"), SqlWriteValue.From(true))) : []),
+                    row.PositionId, "summary_supplier_leaf"), SqlWriteValue.From(true))) : [])
+                .Concat(facts is null ? [] : facts.Select(f=>new SqlWriteExpectation(
+                    new(SqlWriteEntity.Procurement,f.ProcurementId,"cost_price"),SqlWriteValue.From(f.Value)))),
             group, rows[0].ProtocolEpoch);
-        return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray(), fixtureNonce, requestProof, materialSupplier, materialGroup, supplierTransition, materialInvoiceFact, summaryLeaves);
+        return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray(), fixtureNonce, requestProof, materialSupplier, materialGroup, supplierTransition, materialInvoiceFact, summaryLeaves,facts);
     }
 
     internal static (SqlWriteChange Value, SqlWriteChange? Stage) Changes(SqlWriteIntent intent,
@@ -432,7 +441,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             inverse = new SqlWriteIntent(inverse.OperationId, inverse.ClientSessionId, inverse.Kind, inverse.Changes,
                 inverse.Expectations.Where(e => e.Target != reverse.Evidence.Target).Append(reverse.Evidence),
                 inverse.AtomicGroupId, inverse.ProtocolEpoch);
-        return new(advanced, inverse, supplierChoices, FixtureNonce, requestProof, materialSupplier, materialGroup, reverse, materialInvoiceFact, summaryLeaves);
+        return new(advanced, inverse, supplierChoices, FixtureNonce, requestProof, materialSupplier, materialGroup, reverse, materialInvoiceFact, summaryLeaves,summaryFacts);
     }
 
     // One exact receipt advancement for display, history and grouped inputs.
@@ -590,10 +599,37 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     {
         if (!summaryLeaves && !(materialSupplier && (materialGroup is not null || supplierTransition is not null) &&
             originals.All(row => row.LegalOwner is null && row.NativeParentId is null && !row.DocumentLocked))) return;
-        RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token, summaryLeaves);
+        RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token, summaryLeaves,summaryFacts);
     }
 
     internal readonly record struct SummaryFactWitness(long PositionId,long ProcurementId,double? Value);
+
+    // Bind every selected, existing physical procurement (including NULL
+    // and real zero) to the same frozen published fact. A new-name operation
+    // and the existing-ID/clear operation use exactly this proof.
+    internal static SummaryFactWitness[]? ExactSummaryFacts(IReadOnlyCollection<SqlProcurementFieldOriginal> rows,
+        IReadOnlyList<SummaryFactWitness>? exactFacts)
+    {
+        if (exactFacts is null) return null;
+        var ordered=rows.OrderBy(r=>r.PositionId).ToArray();
+        var facts=exactFacts.OrderBy(f=>f.PositionId).ToArray();
+        if (facts.Length!=ordered.Length || !facts.Any(f=>f.Value.HasValue) ||
+            facts.Where((f,i)=>f.PositionId!=ordered[i].PositionId || f.ProcurementId!=ordered[i].ProcurementId ||
+                f.Value is double value && !double.IsFinite(value)).Any() ||
+            ordered.Any(r=>r is not {Field:SqlProcurementField.Supplier,Identity.Schema32Fixture:true,Identity.ParentId:null,
+                Identity.StageSourceId:null,NativeParentId:null,LegalOwner:null,LegalBase:null,DocumentLocked:false} ||
+                r.LegalOutOfKp==true || r.Identity.Form.Value is not ("" or "kp")))
+            throw new SqlWriteDependencyException("Не подтверждён точный исходный факт всех существующих закупок.");
+        return facts;
+    }
+
+    internal void RequireSummaryFactSnapshot(SqlConnection connection,SqlTransaction transaction,CancellationToken token)
+    {
+        if (summaryFacts is null) return;
+        SqlFeedSnapshot.RequireSnapshot(connection,transaction);
+        materialGroup?.RequireCurrent(connection,transaction);
+        RequireSummaryLeaves(connection,transaction,token);
+    }
 
     internal static void RequireSummaryLeafSelection(SqlConnection connection, SqlTransaction transaction,
         IReadOnlyList<long> positions, CancellationToken token, bool requireLeaves = true,
@@ -768,6 +804,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         bool recordMaterialSupplier = false)
     {
         RequireIntent(intent);
+        var retained=summaryFacts is null ? null : SqlMaterialSupplierCreateCommand.ReadRetainedSupplierNative(connection,transaction,originals);
         var receipt=SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
         if(requestProof.Length!=0) SqlSupplierRequestProof.RequireCurrent(connection,transaction,checked((int)ContractId),requestProof);
         // The supplier ID can survive an audit trigger while its selected or
@@ -784,7 +821,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             if (recordMaterialSupplier) SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
             var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
             if (receipt.Changes.Any(change => !current.TryGetValue(change.Target, out var value) ||
-                    !change.After.Equals(value)))
+                    !change.After.Equals(value)) || retained is not null &&
+                    !retained.SequenceEqual(SqlMaterialSupplierCreateCommand.ReadRetainedSupplierNative(connection,transaction,originals)))
                 throw new SqlWriteDependencyException("Material supplier final native evidence changed.");
         }
         else if (RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))
