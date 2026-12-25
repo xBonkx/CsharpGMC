@@ -7,7 +7,7 @@ public sealed class ScopedNewWholeAreaSectionTests
 {
     private const string Nonce = "11223344556677889900aabbccddeeff";
 
-    private static SqlAreaBySystemCommand.Original Basis(bool schema = true, string? problem = null)
+    private static SqlAreaBySystemCommand.Original Basis(bool schema = true, string? problem = null, string? principal=null)
     {
         var identity = new SqlSectionIdentity(1,21,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
         Dictionary<string,object?> System(long id, int order) => new()
@@ -35,7 +35,7 @@ public sealed class ScopedNewWholeAreaSectionTests
                 Position(31,3,7,"Воздуховод 200x100 b=0.5"), Position(32,4,8,"Воздуховод 200x100 b=0.5"),
                 Position(33,4,6,"Воздуховод 200x100 b=0.7"), Position(34,3,2,"Решётка")]
         });
-        return new(identity,new(image,"observed"),()=>schema);
+        return new(identity,new(image,"observed"),()=>schema,principal);
     }
 
     private static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, params long[] wire)
@@ -44,6 +44,86 @@ public sealed class ScopedNewWholeAreaSectionTests
         return new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,intent.Changes.Select(x=>
             new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
         { GeneratedIdentity=wire.Length==0?null:command.EncodeProtectedIds(wire) });
+    }
+
+    [Fact]
+    public void ReopenedV2_shared_login_needs_its_original_live_session_even_with_the_exact_journal()
+    {
+        const string login="session:0105000020";
+        var basis=Basis(principal:login).WholeVariant!;
+        var session=Guid.NewGuid();
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),session);
+        var bytes=Ack(collapse,80,90,91).Receipt!.GeneratedIdentity!;
+        var key=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
+        var image=basis.WithMarker(key.ToString()).ProjectCollapsed([90,91,80]);
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,image,login);
+        Assert.NotNull(SqlAreaBySystemCommand.RecoverSource(Nonce,observed,session,key,bytes));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed,Guid.NewGuid(),key,bytes));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed with {Principal="session:0105000021"},session,key,bytes));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed with {Principal=null},session,key,bytes));
+    }
+
+    [Theory]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    public void ReopenedV2_uses_exact_authenticated_source_without_importing_foreign_session_history(bool whole,bool rectangular)
+    {
+        const string sid="010500000000000515000000AAAAAAAA";
+        var first=Basis(principal:sid);
+        // Three native originals mapping to the same normalized collapsed JSON.
+        var raw=new string?[]{null,"","  "};
+        for(var i=0;i<raw.Length;i++) first.Image.Snapshot.Rows("positions")[i]["extra_json"]=raw[i];
+        var basis=whole ? (rectangular?first.WholeRectangularVariant:first.WholeVariant)! :
+            (rectangular?first.RectangularVariant:first)!;
+        var old=Guid.NewGuid(); var visit=Guid.NewGuid();
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),old);
+        var ids=Enumerable.Range(0,basis.Groups.Count).Select(i=>90L+i).ToArray();
+        long[] wire=whole?[90L,..ids]:ids; // equal numeric IDs across namespaces, never equal across groups
+        long[] logical=whole?[..ids,90L]:ids;
+        var ack=Ack(collapse,wire);
+        var bytes=ack.Receipt!.GeneratedIdentity!;
+        var locator=SqlAreaBySystemCommand.AreaLocator.From(collapse.Intent,bytes.Length);
+        var marked=basis.WithMarker(locator.ToString());
+        var observed=new SqlAreaBySystemCommand.Inspection(basis.Identity,marked.ProjectCollapsed(logical),sid);
+        Assert.True(collapse.MatchesReadback(observed,ack));
+        Assert.Equal(locator,SqlAreaBySystemCommand.AreaLocator.Find(observed));
+        var reopened=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
+            SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,locator,bytes));
+        Assert.False(reopened.CanExpand(old,null));
+        Assert.False(reopened.CanExpand(visit,777));
+        Assert.Throws<SqlWriteDependencyException>(()=>reopened.Prepare(Guid.NewGuid(),old,null));
+        var expand=reopened.Prepare(Guid.NewGuid(),visit,null);
+        Assert.NotEqual(old,expand.Intent.ClientSessionId);
+        Assert.Equal(visit,expand.Intent.ClientSessionId);
+        Assert.Contains(expand.Intent.Expectations,e=>e.Target.Field=="m2_source_operation" && Equals(e.Expected.Value,collapse.Intent.OperationId));
+        Assert.True(expand.MatchesReadback(new(basis.Identity,basis.Image,sid),Ack(expand,whole?wire:[])));
+        Assert.True(reopened.CanExpand(visit,ids[0]));
+        var one=reopened.Prepare(Guid.NewGuid(),visit,ids[0]);
+        var receipt=Ack(one,whole?wire:[]);
+        var partial=observed with {Image=marked.ProjectExpanded(logical,0)};
+        Assert.True(one.MatchesReadback(partial,receipt));
+        var again=Assert.IsType<SqlAreaBySystemCommand.ReopenedSource>(
+            SqlAreaBySystemCommand.RecoverSource(Nonce,partial,visit,locator,bytes));
+        Assert.False(again.CanExpand(visit,ids[0]));
+        Assert.True(again.CanExpand(visit,ids[1]));
+        var remaining=again.Prepare(Guid.NewGuid(),visit,null);
+        Assert.True(remaining.MatchesReadback(new(basis.Identity,basis.Image,sid),Ack(remaining,whole?wire:[])));
+
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed with { Principal="010000FF" },visit,locator,bytes));
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed,visit,locator,SqlWriteGeneratedIds.Encode(collapse.Intent,Nonce,wire,whole)));
+        if (whole)
+        {
+            var impostor=observed with { Image=marked.ProjectCollapsed([..ids,999L]) };
+            Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,impostor,visit,locator,bytes));
+        }
+        var changed=marked.ProjectCollapsed(logical);
+        changed.Snapshot.Rows("positions").First(r=>Equals(r["id"],ids[0]))["name"]="Чужая редакция";
+        Assert.Null(SqlAreaBySystemCommand.RecoverSource(Nonce,observed with {Image=changed},visit,locator,bytes));
+        var shared=SqlAreaBySystemCommand.Prepare(Nonce,Basis(),Guid.NewGuid(),old);
+        Assert.DoesNotContain(shared.Intent.Expectations,e=>e.Target.Field=="m2_owner_sid");
+        Assert.Null(SqlAreaBySystemCommand.AreaLocator.Find(observed with {Image=basis.ProjectCollapsed(logical)}));
     }
 
     [Theory]

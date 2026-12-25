@@ -10,12 +10,12 @@ public static partial class SqlServerDatabase
     // Same native shape, note, key and price rounding as InsertAreaSummary +
     // SumSourceRows, without using trigger-modified rows as evidence.
     internal static Dictionary<string, object?> ProjectAreaSummary(long id, long system, int order,
-        AreaCollapsePlan.Group group, AreaCollapsePlan.SummaryValues amounts) => new(StringComparer.Ordinal)
+        AreaCollapsePlan.Group group, AreaCollapsePlan.SummaryValues amounts, string? areaSource = null) => new(StringComparer.Ordinal)
     {
         ["id"]=id, ["system_id"]=system, ["parent_id"]=null, ["catalog_item_id"]=null,
         ["num"]="", ["basis"]="", ["name"]=group.Title, ["unit"]="м2", ["qty"]=(double)amounts.Qty,
         ["price"]=(double)amounts.Price, ["purchase_price"]=(double?)amounts.PurchasePrice,
-        ["note"]=AreaSummaryNote, ["extra_json"]=AreaSummaryMetadata(group.Key), ["source_row"]=null,
+        ["note"]=AreaSummaryNote, ["extra_json"]=AreaSummaryMetadata(group.Key,areaSource), ["source_row"]=null,
         ["order"]=order, ["out_of_kp"]=false, ["formulas"]="", ["stage_src"]=null,
         ["area_manual"]=null, ["work_price"]=null, ["cost_note"]="", ["cost_color"]="",
         ["work_sell"]=null, ["work_cost"]=null,

@@ -1877,3 +1877,34 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1426"></a>
 
 - [ ] **A1426 — №01.3/01.4/01.5 — company КП distinct financial root + note series — 25.12.2026 — CODE READY (узкий набор).** Existing captured FinancialRootSeries and CompanyRows/Preparation/FIFO; note↔qty/price/purchase only distinct roots and exact owner-aware actual typed note scope/catalog. Numeric chain skips only positively confirmed note with zero graph effect. Common sparse readback proves complete ordered mixed feed, same-Snapshot typed note plus raw numeric terminal; existing no-money or batched native projection, full authoritative fallback for peer with exact touched proof. Own receipts/Undo separate; no same-row/cross-tab relaxation. SqlFinancialRootSeriesTests four cases include note before/after numeric chain and raw qty map, order/peer note/catalog refusal, note-only+inverse, held queue reject/unknown tail stops. App.Checks 0 errors; 140/143 Core (three previous source assertions). WPF GMC_INPUT_FINANCIAL_ROOT_NOTE=1 (KP20066, reverse flag) not run on isolated Windows/SQL. Remaining name/unit, cost_note, linked/historical shapes, unprepared numeric→extra note and mixed cross-tab, live speed.
+
+
+<a id="s01-accept-a1427"></a>
+
+- [ ] **A1427 — №01.3/01.4/01.5 — company Materials cost_note + distinct numeric roots — CODE READY (узкий набор).** Exact independent unsigned KP company-root scalar native admission, NULL-fact procurement, owned note scope and exact singleton typed cost_note receipt in ordered feed. Existing queue/financial reservations, numeric chain, canonical sparse parent/Materials note and totals, own Undo; reject stale/unknown, unchanged legal guards. WPF live isolated not run. Remaining company name/unit, linked/cross-tab and unprepared reservation scopes.
+
+<a id="s01-accept-a1428"></a>
+
+- [ ] **A1428 — №02.6 — проверка принадлежности перед разворотом чужой группы — CODE READY.** Exact V2 source-operation locator, native SQL SID and session/current group proof, recheck before DML, different SID/shared login across restart or missing proof refused; unchanged own historical inverse, new explicit expand does not import former Undo. 02.4/05 continue, old V1/no locator and changed IDs remain guarded. Live SQL/Windows not run.
+
+<a id="s01-accept-a1429"></a>
+
+- [ ] **A1429 — №06.3/06.4 — private manual positive act deletion and allocated charges — CODE READY (узкий набор).** Private unsigned MAIN, sum-SMR/zero discount, exact selected/remaining @-graph and explicit/automatic allocation by section including remainder, compare editor/print to kopeck; reject discrepancies and incoming references, preserve no unsupported inverse. Other modes/discounts/linked acts remain open. Live SQL not run.
+
+<a id="s01-accept-a1430"></a>
+
+- [ ] **A1430 — №08.2 — native GUID identity on Letters reads — CODE READY (узкий набор).** Existing common card/read/history/list validates native PK vs payload, file and sending identity bound to actual owner; same GUID across entity domains allowed. No new journal wire tags/record write; older clients' decoding/capability fence remains blocker. No actual send.
+
+<a id="s01-accept-a1431"></a>
+
+- [ ] **A1431 — №12.6.2 — filter/sort with changing cold portions — CODE READY.** Materials changing group/sort during active filter cancels obsolete worker; exact full snapshot, one latest projection, old collection read-only until owner/editor/visit proof, shared keyed selection/scroll restore. Summary active filter/sort and narrow/zero output use the same staged binder. Ordinary warm save remains its separate path. Live timing not run.
+
+<a id="s01-accept-a1432"></a>
+
+- [ ] **A1432 — №12.6.3 — borrowed/non-native source — CODE READY.** Existing authorized exact Summary snapshot/index/labels and owner/cursor checks can feed common first viewport even with no native contiguous range; do not broaden SQL authorization or use stale borrow. Remaining Totals opening separate 12.3.2. Live WPF not run.
+
+<a id="s01-accept-a1433"></a>
+
+- [ ] **A1433 — №14.4.1 — first section insertion with local arithmetic formulas — CODE READY.** Existing first-section typed root/child receipt and inverse; named work preview uses native reader financial statistics, all local arithmetic keys (qty, sale, purchase, work price and direct child keys), admission remains exact. 63 combinations existing/new catalog proof, own Undo/Redo and refusal checks. Deep nested or dynamic cross-position IDs require 14.4.2. Live SQL not run.
+
+Общая проверка A1427–A1433: App.Checks Release (cross-target) 0 ошибок; Core.Tests 688/697, 9 старых исходных проверок воспроизведены на прежнем main. Живой WPF/SQL и двухклиентская приёмка отдельно.

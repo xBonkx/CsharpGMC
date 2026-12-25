@@ -69,7 +69,7 @@ public static partial class SqlServerDatabase
         long contractId, bool wholeContract, string revision, long objectId, string title,
         bool rectangularOnly = false, SqlExcelAreaWitness? excelWitness = null,
         CancellationToken cancellationToken = default, Action<long>? onCreatedSummary = null,
-        IReadOnlySet<long>? onlySourceIds = null, long? existingWholeSystemId = null)
+        IReadOnlySet<long>? onlySourceIds = null, long? existingWholeSystemId = null, string? areaSource = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var rows = ReadCollapsePositions(conn, tx, contractId, excelWitness is not null, out var orders);
@@ -112,7 +112,7 @@ public static partial class SqlServerDatabase
                     group.Title, group.Key,
                     AreaCollapsePlan.PricePerSquareMeter(group.Money, group.Area),
                     group.Purchase == 0m ? null :
-                        AreaCollapsePlan.PricePerSquareMeter(group.Purchase, group.Area));
+                        AreaCollapsePlan.PricePerSquareMeter(group.Purchase, group.Area), areaSource);
                 if (orders is not null && newSummary.Order != orders.NextSummary(destination))
                     throw new DBConcurrencyException("Изменился исходный порядок позиций нового раздела Excel.");
                 summaries.Add(key, newSummary);
@@ -421,8 +421,12 @@ public static partial class SqlServerDatabase
         decimal Price, decimal? Purchase, int? Order = null);
 
     private const string AreaSummaryNote = "свёрнуто: строки внутри (▸)";
-    private static string AreaSummaryMetadata(string key) =>
-        JsonSerializer.Serialize(new Dictionary<string, string> { ["m2"] = key });
+    private static string AreaSummaryMetadata(string key, string? areaSource = null)
+    {
+        var fields = new Dictionary<string, string> { ["m2"] = key };
+        if (areaSource is not null) fields["m2_source"] = areaSource;
+        return JsonSerializer.Serialize(fields);
+    }
 
     private static (long Id, int Order) ReadAreaCreatedIdentity(SqlCommand command)
     {
@@ -597,7 +601,7 @@ public static partial class SqlServerDatabase
         InsertAreaSummary(conn, tx, systemId, title, key, price, purchase).Id;
 
     private static AreaSummaryRow InsertAreaSummary(SqlConnection conn, SqlTransaction tx,
-        long systemId, string title, string key, decimal price, decimal? purchase)
+        long systemId, string title, string key, decimal price, decimal? purchase, string? areaSource = null)
     {
         using var insert = new SqlCommand(
             @"DECLARE @made TABLE(id bigint NOT NULL PRIMARY KEY,[order] bigint NOT NULL);
@@ -617,7 +621,7 @@ public static partial class SqlServerDatabase
         insert.Parameters.Add("@purchase", SqlDbType.Float).Value =
             purchase is decimal p ? (object)(double)p : DBNull.Value;
         insert.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = AreaSummaryNote;
-        insert.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value = AreaSummaryMetadata(key);
+        insert.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value = AreaSummaryMetadata(key,areaSource);
         var made = ReadAreaCreatedIdentity(insert);
         return new AreaSummaryRow(made.Id, 0m, price, purchase, made.Order);
     }

@@ -119,7 +119,7 @@ public sealed class FirstClipboardFormulaSectionTests
 
     private static CopiedRow FormulaParent(CopiedRow row,bool bindPlain=false,string? nativeChildMap=null)
     {
-        var root=Position(18,7,row.Formulas);
+        var root=Position(18,7,row.Formulas) with {Name=row.Name};
         var c=Assert.Single(row.Children!);
         var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,c.FormulaPurchasePrice,false,c.Note){SystemId=7,ParentPositionId=18,Formulas=nativeChildMap??c.Formulas};
         var opening=new EstimateReader.OpeningPositions([root,part],true,bindPlain ? null : new(ReferenceEqualityComparer.Instance){{root,(0,1)}},
@@ -162,17 +162,20 @@ public sealed class FirstClipboardFormulaSectionTests
     private const string ChildQty="""{ "qty" : "=1+2" }""";
     private const string ChildPlan="""{ "purchase_price" : "=0,1+0,2" }""";
     private const string ChildQtyAndPlan="""{ "qty":"=1+2", "purchase_price" : "=0,1+0,2" }""";
+    private const string AllLocalKeys="""{ "qty":"=2*3", "price":"=0,1+0,2", "purchase_price":"=(4+2)/2", "work_price":"=3+1" }""";
     [Theory]
-    [InlineData("",ChildQty,false)]
-    [InlineData(Map,ChildQty,false)]
-    [InlineData("",ChildPlan,true)]
-    [InlineData(Map,ChildQtyAndPlan,true)]
-    [InlineData("",ChildQty,true)] // The proved sibling literal purchase is preserved, not re-evaluated.
-    public void FirstFamilyPreservesChildLocalNumbersThroughCanonicalDraftReceiptAndOwnHistory(string rootMap,string childMap,bool withPlan)
+    [InlineData(AllLocalKeys,ChildQtyAndPlan,true,"Монтаж насоса")]
+    [InlineData("",ChildQty,false,"Работы по наладке")]
+    [InlineData("",ChildQty,false,null)]
+    [InlineData(Map,ChildQty,false,null)]
+    [InlineData("",ChildPlan,true,null)]
+    [InlineData(Map,ChildQtyAndPlan,true,null)]
+    [InlineData("",ChildQty,true,null)] // The proved sibling literal purchase is preserved, not re-evaluated.
+    public void FirstFamilyPreservesChildLocalNumbersThroughCanonicalDraftReceiptAndOwnHistory(string rootMap,string childMap,bool withPlan,string? rootName)
     {
         decimal? plan=withPlan ? 0.3m : null;
         var part=new CopiedChild("Хомут","шт",3,"часть"){Formulas=childMap,FormulaPurchasePrice=plan};
-        var raw=Leaf with {Formulas=rootMap,Children=[part]};
+        var raw=Leaf with {Name=rootName??Leaf.Name,Formulas=rootMap,Children=[part]};
         Assert.NotNull(SqlServerDatabase.ValidateCopiedRows([raw]));
         var root=FormulaParent(raw);
         Assert.Null(SqlServerDatabase.ValidateCopiedRows([root]));
@@ -203,9 +206,21 @@ public sealed class FirstClipboardFormulaSectionTests
             NativeSectionOrders=new Dictionary<int,int?>{[47]=0},NativeSectionSources=new Dictionary<int,long?>{[47]=null},
             NativePositionOrders=liveRows.Select((r,i)=>(r,i)).ToDictionary(x=>x.r.Id,x=>(47,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))},
             [Header(47),..liveRows],true);
+        if(rootName is not null)
+        {
+            // A name cannot move a sale from materials into SMR: the opening reader uses the financial columns.
+            Assert.NotEqual(EstimateReader.Statistics(live.Totals),live.Statistics);
+            live=live with {Statistics=EstimateReader.Statistics(live.Totals)};
+            Assert.Equal(live.Statistics,pending.Statistics);
+            Assert.True(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[root]));
+            var changed=root with {Name=Leaf.Name};
+            Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[changed]));
+        }
         var shown=Empty with {SystemId=47,Name=SqlServerDatabase.FirstSectionName,
             Members=[new(91,null,0,null,false),new(92,91,1,null,false)]};
         Assert.Equal(before.Totals,cmd.PreviewFirstSectionHistory(live,shown,Session,Ack(cmd),ids,false)!.Removed!.Totals);
+        Assert.Null(cmd.PreviewFirstSectionHistory(live with {Statistics=live.Statistics with {WorkRows=9}},
+            shown,Session,Ack(cmd),ids,false));
         var edited=EstimateDeletePreview.Calculate(live,[live.Rows[0],liveRows[0],liveRows[1] with {PurchasePrice=9m}],true);
         Assert.Null(cmd.PreviewFirstSectionHistory(edited,shown,Session,Ack(cmd),ids,false));
         Assert.False(Command.SupportsClipboardFamilyTarget(shown,root,91)); // not a non-first family capability
@@ -215,6 +230,35 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Equal(plan,Assert.Single(redo.Children!).FormulaPurchasePrice);
         Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         Assert.Equal(pending.Totals,Command.PreviewFirstCatalogMoney(before,Header(-1),[redo],drafts,true)!.Totals);
+    }
+
+    [Fact]
+    public void FirstPasteRetainsEverySupportedLocalRootAndComponentKeyCombinationWithKnownOrReviewedCatalog()
+    {
+        string MapOf(int mask,params (string Key,string Formula)[] fields) =>
+            System.Text.Json.JsonSerializer.Serialize(fields.Where((_,i)=>(mask & (1<<i))!=0)
+                .ToDictionary(f=>f.Key,f=>f.Formula));
+        for(int rootMask=0;rootMask<16;rootMask++)
+        {
+            var rootMap=MapOf(rootMask,("qty","=2*3"),("price","=0,1+0,2"),("purchase_price","=1+2"),("work_price","=3+1"));
+            for(int childMask=0;childMask<4;childMask++)
+            {
+                if(rootMask==0 && childMask==0) continue; // existing plain family coverage
+                var childMap=childMask==0 ? "" : MapOf(childMask,("qty","=1+2"),("purchase_price","=0,1+0,2"));
+                var child=new CopiedChild("Хомут","шт",3,""){Formulas=childMap,
+                    FormulaPurchasePrice=(childMask&2)==0?null:0.3m};
+                var raw=Leaf with {Name="Монтаж насоса",Formulas=rootMap,Children=[child]};
+                var root=FormulaParent(raw);
+                var inputs=new[]{root};
+                var existing=Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,inputs,[71,72],Guid.NewGuid(),Session);
+                var missing=Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,inputs,[0,0],Guid.NewGuid(),Session);
+                foreach(var cmd in new[]{existing,missing})
+                {
+                    Assert.Equal(rootMap,Assert.Single(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_0").Expected.Value);
+                    Assert.Equal(childMap,Assert.Single(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_1").Expected.Value);
+                }
+            }
+        }
     }
 
     [Theory]

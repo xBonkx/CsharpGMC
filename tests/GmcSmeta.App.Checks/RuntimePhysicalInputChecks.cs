@@ -254,8 +254,9 @@ internal static partial class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
-        if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE")=="1")
-            return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,"Estimate",financialRootNotes:true);
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE") is "1" or "Materials")
+            return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,
+                Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE")=="Materials"?"Materials":"Estimate",financialRootNotes:true);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_INDEPENDENT_SERIES") is {Length:>0} seriesTab)
             return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,seriesTab);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_IDENTITY_MATRIX") is {Length:>0} mixedTab)

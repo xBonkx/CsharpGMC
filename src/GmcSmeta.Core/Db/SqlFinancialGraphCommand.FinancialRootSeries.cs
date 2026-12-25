@@ -136,17 +136,17 @@ internal sealed partial class SqlFinancialGraphCommand
         // A note is intentionally absent from the graph. The separate scalar
         // writer keeps its actual owner-aware native identity, including catalog.
         internal bool MatchesNoteNative(SqlFinancialGraphOriginal original,long id,SqlNoteWriteBaseline note) =>
-            ReferenceEquals(basis,original) && note.IsIndependentCompanyRootNote && note.NoteOwner==original.Identity &&
-            !original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,"note")) && roots.TryGetValue(id,out var root) &&
+            ReferenceEquals(basis,original) && (note.IsIndependentCompanyRootNote || note.IsIndependentCompanyRootMaterialNote) && note.NoteOwner==original.Identity &&
+            !original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,id,note.Field)) && roots.TryGetValue(id,out var root) &&
             root.Row.Sale.Identity is {} native && note.PositionId==id && note.ContractId==native.ContractId &&
             note.ObjectId==native.ObjectId && note.ProtocolEpoch==native.ProtocolEpoch && note.SystemId==native.SystemId &&
             note.Name.Equals(native.Name) && note.Unit.Equals(native.Unit) && note.CatalogId.Equals(native.CatalogId) && note.Form.Equals(native.Form);
 
         internal long? NoteTarget(SqlFinancialGraphOriginal original,SqlSchema32NoteCommand note,
-            IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.NoteTarget(original,note,notes,MatchesNoteNative);
+            IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.NoteTarget(original,note,notes,MatchesNoteNative,note.IsSingleMaterialNote?"cost_note":"note");
 
         internal SqlWriteAppliedChange? OwnNote(SqlFinancialGraphOriginal original,SqlSchema32NoteCommand note,SqlWriteReceipt own,
-            Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.OwnNote(original,note,own,session,notes,MatchesNoteNative);
+            Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes)=>SqlFinancialGraphCommand.OwnNote(original,note,own,session,notes,MatchesNoteNative,note.IsSingleMaterialNote?"cost_note":"note");
 
         internal bool CanReserve(SqlFinancialGraphOriginal original,long position,string field)=>
             ReferenceEquals(basis,original) && roots.TryGetValue(position,out var root) &&
@@ -270,6 +270,12 @@ internal sealed partial class SqlFinancialGraphCommand
                 ExactFinancialRootLink(this,basis,next,last.ExpectedGraph,last.financialRootLatest!,
                     last.financialRootOperations!,last.Intent.OperationId,session);
         }
+
+        internal FinancialRootSeries? RetainAfterOwnNotes(SqlFinancialGraphOriginal terminal,FinancialRootNoteRead read) =>
+            read.Notes.Count!=0 && read.Operations.Count==read.Notes.Count && terminal.Identity==basis.Identity &&
+            terminal.FixtureNonce==basis.FixtureNonce && ReferenceEquals(terminal.Graph,read.Original.Graph) &&
+            SqlLinkedFinancialGraph.Same(basis.Graph,terminal.Graph) && read.Notes.All(n=>MatchesNoteNative(basis,n.Key,n.Value)) ?
+                ReferenceEquals(terminal,basis)?this:new(terminal,roots.ToDictionary(p=>p.Key,p=>p.Value)):null;
 
         // Only a verified own-read terminal graph is handed back here. Reuse
         // untouched candidates, replacing one final native operand per affected

@@ -464,6 +464,7 @@ public partial class EstimateView
             .Select(p => p.Id).Order().SequenceEqual(ids)) return null;
         if (field == "cost_note")
         {
+            if(ids.Any(id=>originals.AdditionalText[(id,field)].IsIndependentCompanyRootMaterialNote))return null;
             var first = _materialsById[ids[0]].CostNote;
             var shown = ids.Any(id => !string.Equals(_materialsById[id].CostNote, first, StringComparison.Ordinal))
                 ? "разные" : first;
@@ -1389,8 +1390,11 @@ public partial class EstimateView
                     catch (OperationCanceledException) { return; }
                 }
                 if (ScopedLoadInvalid()) return;
-                if (initialFilter is not null && _materialsData is null &&
-                    !await PrepareLatestOpeningMaterialsFilterAsync(prepared, () => !ScopedLoadInvalid(), token)) return;
+                if (initialFilter is not null && _materialsData is null)
+                {
+                    if (await LatestMaterialsOpeningAsync(prepared, () => !ScopedLoadInvalid(), token) is not { } latest) return;
+                    prepared = latest;
+                }
                 if (ScopedLoadInvalid()) return;
                 if (_checkedMaterialsOpening?.Version != version) HideMaterialsOpeningViewport(version);
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,
@@ -1434,8 +1438,12 @@ public partial class EstimateView
             var checkedProjection = await PrepareCheckedMaterialsGridAsync(snapshot.data, options, initialFilter, version,
                 () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid), token);
             if (!LegacyOwner() || (_detached && !_materialsBusy)) return;
-            if (initialFilter is not null && _materialsData is null && !await PrepareLatestOpeningMaterialsFilterAsync(checkedProjection,
-                () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid), token)) return;
+            if (initialFilter is not null && _materialsData is null)
+            {
+                if (await LatestMaterialsOpeningAsync(checkedProjection,
+                    () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid), token) is not { } latest) return;
+                checkedProjection = latest;
+            }
             if (!LegacyOwner() || (_detached && !_materialsBusy)) return;
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;
@@ -2162,9 +2170,26 @@ public partial class EstimateView
         var saved = TakeAcceptedColdView("materials", grid) ?? (previousSource is not null && !sameRows
             ? GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey) : null);
         var contract = _contractId;
-        var source = new ObservableCollection<MaterialsRow>(result);
-        if (!ContinueStructure()) return;
-        grid.ItemsSource = source;
+        ObservableCollection<MaterialsRow> source;
+        if (_checkedMaterialsOpening is { ViewChanged: true } opening && ReferenceEquals(opening.Source, previousSource) &&
+            previousSource is EstimateGridRowUpdates.BatchRows<MaterialsRow> mounted)
+        {
+            // Discard WPF's old row indices before the Reset, and restore only
+            // actual surviving identities on the same first-frame collection.
+            if (!ContinueStructure()) return;
+            grid.UnselectAllCells();
+            if (!ContinueStructure()) return;
+            grid.CurrentCell = default;
+            if (!ContinueStructure()) return;
+            mounted.ReplaceSnapshot(result);
+            source = mounted;
+        }
+        else
+        {
+            source = new(result);
+            if (!ContinueStructure()) return;
+            grid.ItemsSource = source;
+        }
         bool IsCurrent() => !_detached && _contractId == contract &&
             ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(index, _materialsVisibleRows) &&
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
@@ -2611,7 +2636,9 @@ public partial class EstimateView
 
     private void MaterialsSetView(string mode, string sort)
     {
-        if (_detached || _materialsLoading || _materialsBusy || _materialsData is null) return;
+        if (_detached || _materialsBusy) return;
+        if (_materialsLoading) { ChooseColdMaterialsView(mode, sort); return; }
+        if (_materialsData is null) return;
         if (MaterialsGrid is { } grid && HasGridEdit(grid))
         {
             SetStatus("Завершите редактирование ячейки перед изменением вида.", true);
@@ -2647,7 +2674,7 @@ public partial class EstimateView
         var contract = _contractId;
         GridSortMenu.ShowGrouping(button, modes, _materialsMode,
             () => !_detached && _contractId == contract && _visibleEstimateMode == "materials",
-            key => MaterialsSetView(key, _materialsSort),
+            key => MaterialsSetView(key, _checkedMaterialsOpening?.Choice?.Sort ?? _materialsSort),
             () => MaterialsSetView("kp", "kp"),
             () => MaterialsSetNestedExpanded(false),
             () => MaterialsSetNestedExpanded(true));
@@ -2669,7 +2696,7 @@ public partial class EstimateView
         var contract = _contractId;
         GridSortMenu.Show(button, sorts, _materialsSort, "kp",
             () => !_detached && _contractId == contract && _visibleEstimateMode == "materials",
-            key => MaterialsSetView(_materialsMode, key), frozenOrder: true);
+            key => MaterialsSetView(_checkedMaterialsOpening?.Choice?.Mode ?? _materialsMode, key), frozenOrder: true);
     }
 
     private void MaterialsColor_Click(object sender, RoutedEventArgs e)

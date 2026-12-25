@@ -154,7 +154,7 @@ public sealed class MaterialsOpeningViewportSourceTests
         var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
         Assert.Contains("if (DeferColdMaterialsFilter()) return;\n        HideMaterialsOpeningViewport", route);
         Assert.Contains("(opening.Complete || opening.ViewChanged) && ReferenceEquals(opening.Data, data)", route);
-        Assert.Contains("PrepareLatestOpeningMaterialsFilterAsync(prepared, () => !ScopedLoadInvalid(), token)", route);
+        Assert.Contains("LatestMaterialsOpeningAsync(prepared, () => !ScopedLoadInvalid(), token)", route);
         Assert.Contains("GridViewportOffsets.CaptureReferenceAnchors(grid, currentItem)", route);
         Assert.Contains("RestoreReferenceAnchorDeferred(grid, anchor", route);
         var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");

@@ -14,11 +14,17 @@ public static class KsActAllocation
         IReadOnlyDictionary<long, decimal> Transport);
 
     /// <summary>Empty string is legacy allocation; an explicit empty JSON map is not.</summary>
-    public static SectionAmounts? ReadManual(string? json)
+    public static SectionAmounts? ReadManual(string? json) => ReadManual(json,false);
+
+    // Reports keep their historical parser; a new write may use the map
+    // only when no duplicate property or ignored section can mask an amount.
+    internal static SectionAmounts? ReadManual(string? json,bool exact)
     {
         if (string.IsNullOrEmpty(json)) return null;
-        using var doc = System.Text.Json.JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+        using var doc = System.Text.Json.JsonDocument.Parse(json,
+            new System.Text.Json.JsonDocumentOptions {AllowDuplicateProperties=!exact});
+        if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object ||
+            exact && doc.RootElement.EnumerateObject().Any(p=>p.Name is not ("smr" or "transport")))
             throw new FormatException("Неверная разбивка сумм КС.");
         Dictionary<long, decimal> Read(string kind)
         {
@@ -27,7 +33,8 @@ public static class KsActAllocation
             foreach (var entry in map.EnumerateObject())
             {
                 if (!long.TryParse(entry.Name, System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var id))
+                    System.Globalization.CultureInfo.InvariantCulture, out var id) ||
+                    exact && id.ToString(System.Globalization.CultureInfo.InvariantCulture)!=entry.Name)
                     throw new FormatException("Неверный номер раздела КС.");
                 var amount = entry.Value.GetDecimal();
                 if (amount < 0m || amount > 1000000000000m)
@@ -68,8 +75,11 @@ public static class KsActAllocation
     public static SectionAmounts Resolve(IReadOnlyList<Line> lines, IReadOnlySet<long> validSystems,
         decimal smr, decimal transport, bool perPosition, bool bySystem, string? json,
         bool roundRows = false)
+        => ResolveParsed(lines,validSystems,smr,transport,perPosition,bySystem,ReadManual(json),roundRows);
+
+    internal static SectionAmounts ResolveParsed(IReadOnlyList<Line> lines, IReadOnlySet<long> validSystems,
+        decimal smr, decimal transport,bool perPosition,bool bySystem,SectionAmounts? manual,bool roundRows)
     {
-        var manual = ReadManual(json);
         Dictionary<long, decimal> Known(IReadOnlyDictionary<long, decimal> source) =>
             source.Where(x => x.Key != 0 && validSystems.Contains(x.Key) && x.Value != 0m)
                 .ToDictionary(x => x.Key, x => x.Value);

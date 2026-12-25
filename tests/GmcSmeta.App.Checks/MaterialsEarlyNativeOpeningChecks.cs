@@ -34,6 +34,10 @@ internal static class MaterialsEarlyNativeOpeningChecks
         var previousLoading = loading.GetValue(page);
         var previousGroup = group.GetValue(page);
         var previousSort = sort.GetValue(page);
+        var order = type.GetField("_materialsOrder", flags)!;
+        var orderVersion = type.GetField("_materialsOrderVersion", flags)!;
+        var previousOrder = order.GetValue(page);
+        var previousOrderVersion = orderVersion.GetValue(page);
         var previousDirty = dirty.GetValue(page);
         var previousIndex = visibleIndex.GetValue(page);
         var previousVisibility = panel.Visibility;
@@ -64,8 +68,9 @@ internal static class MaterialsEarlyNativeOpeningChecks
             foreach (var (grouping, sorting, query, fail, changeFilter) in new[] {
                 ("kp", "kp", "", false, false), ("kp", "kp", "", true, false),
                 ("sup", "name", "P2", false, false), ("kp", "name", "P2", false, false), ("kp", "kp", "P2", false, false),
-                ("kp", "kp", "", false, true) })
+                ("kp", "kp", "", false, true), ("kp", "kp", "P2", false, true) })
             {
+                bool changeSort = changeFilter && query == "P2";
                 loading.SetValue(page, false);
                 dirty.SetValue(page, false);
                 group.SetValue(page, grouping);
@@ -142,6 +147,18 @@ internal static class MaterialsEarlyNativeOpeningChecks
                         view.MaterialsSearch.Text = row.Name;
                         view.MaterialsSearch.Text = "нет такой детали";
                         view.MaterialsSearch.Text = row.Name;
+                        if (changeSort)
+                        {
+                            Call("MaterialsSetView", "sup", "costsum");
+                            Call("MaterialsSetView", "kp", "name");
+                            view.MaterialsSearch.Text = "P2";
+                            var lease = type.GetField("_checkedMaterialsOpening", flags)!.GetValue(page)!;
+                            var sorted = (Task)lease.GetType().GetField("Sorted", flags)!.GetValue(lease)!;
+                            Until(() => sorted.IsCompleted);
+                            if (native.Task.IsCompleted || sorted.IsFaulted || grid.BeginEdit() ||
+                                !Equals(sort.GetValue(page), sorting))
+                                throw new Exception("A presentation sort waited for SQL or admitted a write.");
+                        }
                         if (!ReferenceEquals(grid.ItemsSource, source) || !grid.SelectedCells.Contains(held) ||
                             !ReferenceEquals(grid.CurrentCell.Item, row))
                             throw new Exception("Changing the cold filter discarded real rows or the selected cell.");
@@ -160,18 +177,29 @@ internal static class MaterialsEarlyNativeOpeningChecks
                         if (!ReferenceEquals(grid.ItemsSource, source) || source.Count != retainedCount)
                             throw new Exception("Obsolete cold filter appended more rows or discarded its prefix.");
                         var prepared = projection.GetType().GetProperty("Result")!.GetValue(projection)!;
-                        var refilter = (Task<bool>)Call("PrepareLatestOpeningMaterialsFilterAsync", prepared,
-                            (Func<bool>)(() => true), stop.Token)!;
-                        Until(() => refilter.IsCompleted);
-                        var index = (MaterialsVisibleRows)prepared.GetType().GetProperty("InitialVisibility")!.GetValue(prepared)!;
-                        if (!refilter.GetAwaiter().GetResult() || !index.PreparedVisibleRows.Any(row => ReferenceEquals(row, held.Item)))
+                        var latest = (Task)Call("LatestMaterialsOpeningAsync", prepared, (Func<bool>)(() => true), stop.Token)!;
+                        Until(() => latest.IsCompleted);
+                        latest.GetAwaiter().GetResult();
+                        var accepted = latest.GetType().GetProperty("Result")!.GetValue(latest)!;
+                        var index = (MaterialsVisibleRows)accepted.GetType().GetProperty("InitialVisibility")!.GetValue(accepted)!;
+                        if (changeSort)
+                        {
+                            var canonical = EstimateView.MaterialsBuildOrderedRows(new MaterialsOrder().Order(1, "kp", "name",
+                                raw, RowColorPalette.Colors), labels, "kp", default);
+                            var expectedSorted = MaterialsVisibleRows.PrepareDetached(canonical, "P2", false, false, null, default);
+                            if (Equals(sort.GetValue(page), "name") == false ||
+                                !index.PreparedVisibleRows.Select(r => r.PositionId).SequenceEqual(expectedSorted.PreparedVisibleRows.Select(r => r.PositionId)))
+                                throw new Exception("Latest sort used stale membership or ranked only the displayed portion.");
+                        }
+                        else if (!index.PreparedVisibleRows.Any(row => ReferenceEquals(row, held.Item)))
                             throw new Exception("Latest filter did not reuse the selected actual row.");
                         visibleIndex.SetValue(page, index);
                         Call("PublishMaterialsFilter", index.PreparedVisibleRows.ToList(), true);
                         page.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                         page.UpdateLayout();
-                        if (!ReferenceEquals(grid.CurrentCell.Item, held.Item) || !grid.SelectedCells.Contains(held) ||
-                            !GridViewportOffsets.VisibleItems(grid).Any(row => ReferenceEquals(row, held.Item)))
+                        if (!ReferenceEquals(grid.ItemsSource, source) || grid.CurrentCell.Item is not Row current ||
+                            current.PositionId != ((Row)held.Item).PositionId || !grid.SelectedCells.Contains(grid.CurrentCell) ||
+                            (!changeSort && !GridViewportOffsets.VisibleItems(grid).Any(row => ReferenceEquals(row, held.Item))))
                             throw new Exception("Confirmed filter lost the surviving cell or viewport anchor.");
                     }
                     else
@@ -203,6 +231,8 @@ internal static class MaterialsEarlyNativeOpeningChecks
             loading.SetValue(page, previousLoading);
             group.SetValue(page, previousGroup);
             sort.SetValue(page, previousSort);
+            order.SetValue(page, previousOrder);
+            orderVersion.SetValue(page, previousOrderVersion);
             dirty.SetValue(page, previousDirty);
             visibleIndex.SetValue(page, previousIndex);
             panel.Visibility = previousVisibility;

@@ -200,7 +200,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }
     }
 
-    private static bool IsOrdinaryQuantityRow(DbDataReader reader,SqlFeedProjectionBudget budget, int extra = 1)
+    internal static bool IsOrdinaryQuantityRow(DbDataReader reader,SqlFeedProjectionBudget budget, int extra = 1)
     {
         budget.Charge(reader,extra);
         if(reader.IsDBNull(extra) || string.IsNullOrWhiteSpace(reader.GetString(extra))) return true;

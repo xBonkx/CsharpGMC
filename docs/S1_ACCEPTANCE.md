@@ -1105,3 +1105,11 @@
 - 01.3/01.5 Ordinary independent mixed multi-root pre-ACK FIFO · [№A1425](S1_ACCEPT_A1000.md#s01-accept-a1425)
 
 - 01.3/01.4/01.5 Company КП distinct financial + note mixed series · [№A1426](S1_ACCEPT_A1000.md#s01-accept-a1426)
+
+- 01.3/01.4/01.5 Company Materials cost_note mixed · [№A1427](S1_ACCEPT_A1000.md#s01-accept-a1427)
+- 02.6 Exact group ownership · [№A1428](S1_ACCEPT_A1000.md#s01-accept-a1428)
+- 06.3/06.4 Private payable act deletion · [№A1429](S1_ACCEPT_A1000.md#s01-accept-a1429)
+- 08.2 Native letter GUID read · [№A1430](S1_ACCEPT_A1000.md#s01-accept-a1430)
+- 12.6.2 Filter/sort cold portions · [№A1431](S1_ACCEPT_A1000.md#s01-accept-a1431)
+- 12.6.3 Borrowed/non-native source · [№A1432](S1_ACCEPT_A1000.md#s01-accept-a1432)
+- 14.4.1 First section local formulas · [№A1433](S1_ACCEPT_A1000.md#s01-accept-a1433)

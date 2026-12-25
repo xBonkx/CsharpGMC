@@ -1,6 +1,5 @@
 using System.Data;
 using System.Data.Common;
-using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -36,11 +35,10 @@ public sealed partial class SqlServerLetters
             }
             // Read only this admitted letter's metadata. Do not resolve paths or access the archive.
             cmd.CommandText = """
-                SELECT id,title,kind,relative_path,pages,sha256,included,position
+                SELECT id AS file_id,title,kind,relative_path,pages,sha256,included,position,letter_id
                 FROM dbo.gmc_letter_files WHERE letter_id=@id ORDER BY position,id;
                 SELECT relative_path FROM dbo.gmc_letter_releases WHERE letter_id=@id ORDER BY id;
-                SELECT date_sent,channel,destination,release_path FROM dbo.gmc_letter_sending WHERE letter_id=@id;
-                """;
+                """ + "\n" + ReadNativeSending;
             using var rows = SqlReadCancellation.ExecuteReader(cmd, ct);
             if (!CardChildrenMatch(rows, letter, ct)) throw Changed();
             return (letter, cursor);
@@ -52,8 +50,8 @@ public sealed partial class SqlServerLetters
     internal static LetterDocument ReadCard(string payload, ObjectLetterHeader header, string objectName)
     {
         var key = header.Key ?? throw Changed();
-        var d = JsonSerializer.Deserialize<LetterDocument>(payload, LettersRules.Json) ?? throw Changed();
-        if (d.Id != key.LetterId || d.ObjectId != key.BoundObject || d.ContractId != key.BoundContract ||
+        var d = ReadNativeLetter(payload, key.LetterId) ?? throw Changed();
+        if (d.ObjectId != key.BoundObject || d.ContractId != key.BoundContract ||
             d.ObjectId is null && d.ContractId is null ||
             d.ObjectId is not null && d.ObjectId != key.ObjectId ||
             key.DocumentFilter is not null && d.ContractId != key.DocumentFilter ||
@@ -67,11 +65,13 @@ public sealed partial class SqlServerLetters
 
     internal static bool CardChildrenMatch(DbDataReader r, LetterDocument d, CancellationToken ct = default)
     {
+        if (r.FieldCount != 9 || !NativeIdColumn(r, 0, "file_id") || !NativeIdColumn(r, 8, "letter_id")) return false;
         for (var i = 0; i < d.Files.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             var file = d.Files[i];
-            if (!r.Read() || r.GetGuid(0) != file.Id || r.GetString(1) != file.Title || r.GetString(2) != file.Kind ||
+            if (!r.Read() || !NativeIdMatches(r, 0, file.Id) || !NativeIdMatches(r, 8, d.Id) ||
+                r.GetString(1) != file.Title || r.GetString(2) != file.Kind ||
                 r.GetString(3) != file.Path || SqlInteger.ReadInt64(r, 4) != file.Pages || r.GetString(5) != file.Sha256 ||
                 SqlFlag.Read(r, 6) != file.Included || SqlInteger.ReadInt64(r, 7) != i) return false;
         }
@@ -85,7 +85,7 @@ public sealed partial class SqlServerLetters
             if (!releases.Remove(r.GetString(0))) return false;
         }
         return releases.Count == 0 && r.NextResult() &&
-            (d.Sent is { } sent ? d.Releases.Contains(sent.Release) && HasExactSendingAfterImage(r, sent) : !r.Read()) &&
-            !r.NextResult();
+            (d.Sent is null || d.Releases.Contains(d.Sent.Release)) &&
+            HasExactSendingAfterImage(r, d.Id, d.Sent) && !r.NextResult();
     }
 }

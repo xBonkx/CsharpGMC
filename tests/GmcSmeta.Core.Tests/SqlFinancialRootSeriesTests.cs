@@ -54,33 +54,39 @@ public sealed class SqlFinancialRootSeriesTests
         c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
     private static SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand c)=>new(SqlWriteExecutionState.ConfirmedApplied,Receipt(c));
 
-    private static SqlNoteWriteBaseline CompanyNote(SqlFinancialGraphOriginal basis,long id,string? text="old",long? catalog=null)
+    private static SqlNoteWriteBaseline CompanyNote(SqlFinancialGraphOriginal basis,long id,string? text="old",long? catalog=null,string field="note")
     {
         using var table=new DataTable();
         Type[] types=[typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),typeof(string),typeof(string),typeof(string),typeof(string),typeof(long)];
         for(int i=0;i<types.Length;i++)table.Columns.Add("c"+i,types[i]);
         table.Rows.Add(basis.Identity.ProtocolEpoch,22L,19L,"root"+id,"m",(object?)catalog??DBNull.Value,(object?)text??DBNull.Value,"KP","system","",DBNull.Value);
         using var reader=table.CreateDataReader();Assert.True(reader.Read());
-        return new(reader,basis.Identity.ContractId,id,schema32Fixture:true,parentOrdinal:10,estimateScalarOnly:true,noteOwner:basis.Identity);
+        return new(reader,basis.Identity.ContractId,id,schema32Fixture:true,field:field,parentOrdinal:10,estimateScalarOnly:true,noteOwner:basis.Identity);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DistinctCompanyNoteKeepsExactGraphChainFeedAndOwnInverse(bool noteFirst)
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    [InlineData(true,true)]
+    public void DistinctCompanyNoteKeepsExactGraphChainFeedAndOwnInverse(bool noteFirst,bool costTab)
     {
         var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
         operands[3]=operands[3] with{Quantity=V(8d)};
         var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var displayed=costTab?basis with{Graph=new(basis.Graph.OwnerId,basis.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value))}:basis;
+        var field=costTab?"cost_note":"note";
+        SqlNoteWriteBaseline Native(long id,string? value="old",long? catalog=null)=>CompanyNote(basis,id,value,catalog,field);
+        var noteOperands=new Dictionary<long,SqlMaterialMarkupOriginal>{{4,operands[4]}};
         var first=series.Prepare(basis,3,"qty","9",Guid.NewGuid(),session);
         var next=series.Prepare(basis,5,"price","18",Guid.NewGuid(),session,first,Confirm(first));
-        var original=CompanyNote(basis,4);var notes=new Dictionary<long,SqlNoteWriteBaseline>{{4,original}};
+        var original=Native(4);var notes=new Dictionary<long,SqlNoteWriteBaseline>{{4,original}};
         var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,original,Guid.NewGuid(),session,"changed");
         var noteReceipt=new SqlWriteReceipt(note.Intent,note.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
         var noteWrite=SqlWriteExecutor.Prepare(note.Intent,note);
         Assert.True(series.MatchesNoteNative(basis,4,original));Assert.Equal(4L,series.NoteTarget(basis,note,notes));
-        Assert.False(series.MatchesNoteNative(basis,4,CompanyNote(basis,4,catalog:73)));
-        Assert.Null(series.NoteTarget(basis,note,new Dictionary<long,SqlNoteWriteBaseline>{{4,CompanyNote(basis,4,"peer")}}));
+        Assert.False(series.MatchesNoteNative(basis,4,Native(4,catalog:73)));
+        Assert.Null(series.NoteTarget(basis,note,new Dictionary<long,SqlNoteWriteBaseline>{{4,Native(4,"peer")}}));
         Assert.False(noteWrite.DomainScope.ConflictsWith(SqlWriteExecutor.Prepare(first.Intent,first).DomainScope));
         Assert.False(noteWrite.DomainScope.ConflictsWith(SqlWriteExecutor.Prepare(next.Intent,next).DomainScope));
         var graphFirst=((ISqlWriteAdapter)first,Receipt(first));var graphTail=((ISqlWriteAdapter)next,Receipt(next));var label=((ISqlWriteAdapter)note,noteReceipt);
@@ -92,39 +98,60 @@ public sealed class SqlFinancialRootSeriesTests
         SqlWriteNotification Event(SqlWriteReceipt r,long version)=>SqlWriteNotificationCodec.Decode(
             SqlWriteNotificationCodec.Encode(r,epoch),r.OperationId,session,epoch,r.RequestFingerprint,version);
         var events=window.Select((w,i)=>Event(w.Receipt,11+i)).ToArray();var page=new SqlWriteFeedPage(end,events);
+        if(costTab)
+        {
+            var journal=window.Select(w=>w.Receipt).ToArray();var maps=new HashSet<SqlWriteTarget>{P(3,"formulas")};
+            Assert.False(page.ProvesCellWrites(floor,journal,exactFifo:true,ownedQtyMaps:maps));
+            Assert.True(page.ProvesCellWrites(floor,journal,exactFifo:true,ownedQtyMaps:maps,ownedMaterialNoteReceipts:[noteReceipt]));
+            Assert.False(page.ProvesCellWrites(floor,journal,ownedMaterialNoteReceipts:[noteReceipt]));
+            Assert.False(page.ProvesCellWrites(floor,journal,exactFifo:true,ownedQtyMaps:maps,ownedMaterialNoteReceipts:[Receipt(first)]));
+            Assert.False(page.ProvesCellWrites(floor,journal,exactFifo:true,ownedQtyMaps:maps,ownedMaterialNoteReceipts:[noteReceipt,noteReceipt]));
+            var detached=new SqlWriteReceipt(note.Intent,noteReceipt.Changes);
+            Assert.False(page.ProvesCellWrites(floor,journal,exactFifo:true,ownedQtyMaps:maps,ownedMaterialNoteReceipts:[detached]));
+        }
         SqlFinancialGraphCommand.FinancialRootNoteRead? Read(SqlWriteFeedPage actual,SqlNoteWriteBaseline? current=null,
-            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? native=null,Guid? actor=null)=>
-            SqlFinancialGraphCommand.AfterOwnFinancialRootMixedSeries(basis,series,window,native??changed,notes,actor??session,floor,actual,end,
-                ids=>ids.SequenceEqual(new[]{4L})?new Dictionary<long,SqlNoteWriteBaseline>{{4,current??CompanyNote(basis,4,"changed")}}:new Dictionary<long,SqlNoteWriteBaseline>(),
-                ()=>true,ids=>ids.SequenceEqual(new[]{(3L,503L),(5L,505L)}));
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? native=null,Guid? actor=null,
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? nativeNote=null,bool missingNote=false)=>
+            SqlFinancialGraphCommand.AfterOwnFinancialRootMixedSeries(displayed,series,window,native??changed,notes,actor??session,floor,actual,end,
+                ids=>ids.SequenceEqual(new[]{4L})?new Dictionary<long,SqlNoteWriteBaseline>{{4,current??Native(4,"changed")}}:new Dictionary<long,SqlNoteWriteBaseline>(),
+                ()=>true,ids=>ids.SequenceEqual(new[]{(3L,503L),(5L,505L)}),proofBasis:basis,noteOperands:missingNote?null:nativeNote??noteOperands);
         var terminal=Read(page);Assert.NotNull(terminal);Assert.Same(next.ExpectedGraph,terminal.Original.Graph);
         Assert.Equal(3,terminal.Operations.Count);Assert.Equal(V("changed"),terminal.Notes[4].OriginalNote);
         Assert.Equal(V(Raw),terminal.Original.Graph.Cells[P(4,"formulas")]);Assert.Equal(V("old"),original.OriginalNote);
         Assert.Null(Read(new(end,events.Reverse())));Assert.Null(Read(new(end,events,silentJournalEntries:true)));
-        Assert.Null(Read(page,CompanyNote(basis,4,"peer")));Assert.Null(Read(page,CompanyNote(basis,4,"changed",72)));
+        Assert.Null(Read(page,Native(4,"peer")));Assert.Null(Read(page,Native(4,"changed",72)));
         Assert.Null(Read(page,native:new Dictionary<long,SqlMaterialMarkupOriginal>{{3,Operand(epoch,3,formulas:"{}") with{Quantity=V(9d)}},{5,changed[5]}}));
         Assert.Null(Read(page,actor:Guid.NewGuid()));
-        var same=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,CompanyNote(basis,3),Guid.NewGuid(),session,"bad");
+        Assert.Null(Read(page,nativeNote:new Dictionary<long,SqlMaterialMarkupOriginal>{{4,Operand(epoch,4,procurement:999)}}));
+        Assert.Null(Read(page,nativeNote:new Dictionary<long,SqlMaterialMarkupOriginal>{{4,Operand(epoch,4,fact:0)}}));
+        Assert.Null(Read(page,nativeNote:new Dictionary<long,SqlMaterialMarkupOriginal>{{4,Operand(epoch,4,formulas:"{}")}}));
+        if(costTab)Assert.Null(Read(page,missingNote:true));
+        var same=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,Native(3),Guid.NewGuid(),session,"bad");
         var sameReceipt=new SqlWriteReceipt(same.Intent,same.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         Assert.Null(SqlFinancialGraphCommand.CaptureFinancialRootNotes(basis,series,[graphFirst,(same,sameReceipt),graphTail],
-            new Dictionary<long,SqlNoteWriteBaseline>{{3,CompanyNote(basis,3)}},session,out _));
+            new Dictionary<long,SqlNoteWriteBaseline>{{3,Native(3)}},session,out _));
         var inverse=note.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,noteReceipt),Guid.NewGuid());
-        var delta=Assert.Single(inverse.Intent.Changes);Assert.Equal(P(4,"note"),delta.Target);Assert.Equal(V("changed"),delta.Expected);Assert.Equal(V("old"),delta.Desired);
+        var delta=Assert.Single(inverse.Intent.Changes);Assert.Equal(P(4,field),delta.Target);Assert.Equal(V("changed"),delta.Expected);Assert.Equal(V("old"),delta.Desired);
         Assert.Throws<InvalidOperationException>(()=>note.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         var noteOnlyEnd=new SqlWriteFeedCursor(epoch,11,1,7);
-        var alone=SqlFinancialGraphCommand.AfterOwnFinancialRootMixedSeries(basis,series,[label],new Dictionary<long,SqlMaterialMarkupOriginal>(),notes,session,floor,
-            new(noteOnlyEnd,[Event(noteReceipt,11)]),noteOnlyEnd,ids=>new Dictionary<long,SqlNoteWriteBaseline>{{4,CompanyNote(basis,4,"changed")}},()=>true,_=>false);
-        Assert.NotNull(alone);Assert.Same(basis,alone.Original);
+        var alone=SqlFinancialGraphCommand.AfterOwnFinancialRootMixedSeries(displayed,series,[label],new Dictionary<long,SqlMaterialMarkupOriginal>(),notes,session,floor,
+            new(noteOnlyEnd,[Event(noteReceipt,11)]),noteOnlyEnd,ids=>new Dictionary<long,SqlNoteWriteBaseline>{{4,Native(4,"changed")}},()=>true,_=>false,proofBasis:basis,noteOperands:noteOperands);
+        Assert.NotNull(alone);Assert.Same(displayed,alone.Original);
+        var terminalBasis=basis with {Graph=alone.Original.Graph};
+        var retained=series.RetainAfterOwnNotes(terminalBasis,alone);Assert.NotNull(retained);
+        Assert.True(retained.MatchesNoteNative(terminalBasis,4,Native(4,"changed")));
     }
 
     [Theory]
-    [InlineData(SqlWriteExecutionState.Rejected)]
-    [InlineData(SqlWriteExecutionState.Unconfirmed)]
-    public async Task HeldCompanyGraphCannotExecuteItsReservedNoteTailAfterFailure(SqlWriteExecutionState failure)
+    [InlineData(SqlWriteExecutionState.Rejected,false)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed,false)]
+    [InlineData(SqlWriteExecutionState.Rejected,true)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed,true)]
+    public async Task HeldCompanyGraphCannotExecuteItsReservedNoteTailAfterFailure(SqlWriteExecutionState failure,bool costTab)
     {
         var (basis,operands)=Basis();var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
         var session=Guid.NewGuid();var first=series.Prepare(basis,3,"price","20",Guid.NewGuid(),session);
-        var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,CompanyNote(basis,4),Guid.NewGuid(),session,"changed");
+        var note=SqlSchema32NoteCommand.Create(basis.FixtureNonce!,CompanyNote(basis,4,field:costTab?"cost_note":"note"),Guid.NewGuid(),session,"changed");
         var head=SqlWriteExecutor.Prepare(first.Intent,first);var tail=SqlWriteExecutor.Prepare(note.Intent,note);
         var gate=new OrderedWriteGate();using var hold=gate.Reserve();var attempts=new List<Guid>();
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,basis.Identity.ProtocolEpoch,cmd=>
@@ -136,6 +163,23 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.Equal(new[]{head.Intent.OperationId},attempts);Assert.True(queue.Blocked);
         Assert.Equal(failure==SqlWriteExecutionState.Unconfirmed,results[0].UnknownCommit);
         Assert.False(results[1].Saved);Assert.False(results[1].UnknownCommit);Assert.Null(results[1].ScopedResult);
+    }
+
+    [Fact]
+    public void CompanyMaterialNoteHasOnlyUnsignedIndependentOwnerAndReusesNativeReceiptPredicate()
+    {
+        var (basis,_)=Basis();var note=CompanyNote(basis,4,field:"cost_note");
+        Assert.True(note.IsIndependentCompanyRootMaterialNote);Assert.False(note.IsIndependentCompanyRootNote);
+        Assert.Throws<SqlWriteDependencyException>(()=>CompanyNote(basis with{Identity=basis.Identity with{Locked=true}},4,field:"cost_note"));
+        var legal=CompanyNote(basis with{Identity=basis.Identity with{Kind="main",Locked=true}},4,field:"cost_note");
+        Assert.False(legal.IsIndependentCompanyRootMaterialNote);Assert.True(legal.NoteOwner!.Locked);
+        var sql=SqlPlainPositionRead.EstimateScalarReceiptSql("cost_note");
+        Assert.Contains("c.kind IN (N'main',N'dop')",sql);Assert.Contains("c.kind=N'kp' AND c.company_id>0",sql);
+        Assert.Contains("pr.cost_price IS NULL",sql);Assert.Contains("p.extra_json",sql);
+        Assert.Contains("dbo.positions ch WITH(HOLDLOCK) WHERE ch.parent_id=p.id)",sql);
+        Assert.Contains("dbo.positions ch WITH(HOLDLOCK) WHERE ch.stage_src=p.id)",sql);
+        Assert.DoesNotContain("ch.parent_id=p.id OR ch.stage_src=p.id",sql);
+        Assert.DoesNotContain("meta.rev",sql);
     }
 
     [Fact]

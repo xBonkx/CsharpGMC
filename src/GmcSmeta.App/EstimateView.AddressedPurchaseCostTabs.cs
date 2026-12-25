@@ -126,17 +126,20 @@ public partial class EstimateView
     private static IReadOnlyList<SqlWriteChange>[]? FinancialRootLiteralContractInputs(ScopedCellBurst burst)
     {
         if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
-            burst.FinancialReservations is not {} tickets || tickets.Count!=burst.Accepted.Count ||
+            burst.FinancialReservations is not {} tickets || tickets.Count!=burst.Accepted.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand) ||
             tickets.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands)return null;
+        var numeric=burst.Accepted.Where(a=>a.Command.Adapter is SqlFinancialGraphCommand).ToArray();
         for(int i=0;i<tickets.Count;i++)
         {
-            var token=tickets[i];var accepted=burst.Accepted[i];
+            var token=tickets[i];var accepted=numeric[i];
             if(accepted.Id!=token.Position || accepted.Field!=token.Field ||
                 accepted.Command.Adapter is not SqlFinancialGraphCommand command ||
                 !series.OwnsCommand(command,basis.Original,token.Position,token.Field,token) ||
                 !accepted.Command.Intent.Changes.Contains(token.Change) ||
                 accepted.Command.Intent.Changes.Any(c=>c.Target!=token.Change.Target &&
-                    (c.Target!=new SqlWriteTarget(SqlWriteEntity.Position,token.Position,"formulas") || !c.Expected.Equals(c.Desired))))
+                    (c.Target!=new SqlWriteTarget(SqlWriteEntity.Position,token.Position,"formulas") ||
+                        !c.Expected.Equals(token.Before.Plan.Formulas) || !c.Desired.Equals(token.After.Plan.Formulas) ||
+                        token.Field!="qty" && !c.Expected.Equals(c.Desired))))
                 return null;
         }
         var result=new List<IReadOnlyList<SqlWriteChange>>();

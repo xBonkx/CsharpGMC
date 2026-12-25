@@ -7,13 +7,13 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActPrivatePayableExtraDeleteTests
 {
-    private static SqlActExtraCommand.Original Basis(bool top=false,bool rowsExact=true)
+    private static SqlActExtraCommand.Original Basis(bool top=false,bool rowsExact=true,string allocation="",bool bySystem=false)
     {
         const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
         var date=new DateTime(2026,12,22);
         var key=top ? "dns" : "";
         var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C",key,"1",date,date,date,"sum","main",
-            null,"",null,false,DiscountOverride:true,ManualTotalCents:12345,
+            null,"",null,false,DiscountOverride:true,ManualTotalCents:12345,SectionJson:allocation,SmrBySystem:bySystem,
             SpecialForm:top ? SqlActChargeOriginal.RequireSpecialForm(key,9,key,"{}",20d,rowsExact) : null);
         var h=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(hidden).Single().Invoke([
             scope,4L,SqlActChargeField.Pnr,SqlWriteValue.From(7d),true,new[]{SqlWriteValue.From(5d),SqlWriteValue.From(3d)},
@@ -25,7 +25,7 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         var a=KsFinancialPolicy.Calculate(81m,3m,5m,7m,20m,top,manualTotalCents:12345);
         var act=new SqlServerActs.ActInfo(4,"1",date,date,date,false,2,a.Gross,ContractId:2,Ks3Net:a.Ks3Net,
             Vat:a.Vat,Materials:a.Materials,Smr:3m,Transport:5m,Pnr:7m,VatRate:20m,VatOnTop:top,
-            RowsExact:rowsExact,DiscountOverride:true,ManualTotalCents:12345);
+            RowsExact:rowsExact,DiscountOverride:true,ManualTotalCents:12345,SectionAmountsJson:allocation,SmrBySystem:bySystem);
         return new(h,5,"system",3,5,[p,other],[line,line with {Id=12,PositionId=11,Qty=1,Price=50.985}],[],
             LinkedDeletionTarget:7,ProtectedDeletion:new(0,"empty"))
         {
@@ -36,6 +36,98 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
 
     private static SqlActExtraCommand Delete(SqlActExtraCommand.Original o)=>
         SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),o,7,Guid.NewGuid(),Guid.NewGuid());
+
+    [Theory]
+    [InlineData(false,@"{""smr"":{},""transport"":{""5"":2.25,""0"":1}}")]
+    [InlineData(true,@"{""smr"":{""5"":1.01,""0"":0.99},""transport"":{""5"":2.25}}")]
+    [InlineData(true,@"{""smr"":{},""transport"":{}}")]
+    public void LinkedManualDeletionPreservesExplicitSharesAndUnallocatedRemainder(bool bySystem,string json)
+    {
+        var o=Basis(allocation:json,bySystem:bySystem);
+        var l=o.Lines[0] with {Formula="@11*3"};
+        var lines=new[]{l,o.Lines[1]}.ToList().AsReadOnly();
+        var graph=lines.ToDictionary(x=>x.PositionId,x=>(x.Formula,Money.FromDouble(x.Qty)));
+        var calculated=ActQuantityFormulas.Calculate(graph,graph.ToDictionary(x=>x.Key,x=>(x.Value.Item2,x.Value.Formula)),
+            new HashSet<long>{11});
+        var proof=SqlActExtraCommand.PayableFormulaProof.FromCalculated(lines,calculated);
+        Assert.NotNull(proof);
+        o=o with {Lines=lines,PayableFormulas=proof,HasLinkedExtras=true,AllocationSystems=new HashSet<long>{5}};
+        var admitted=Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value;
+        var cmd=Delete(admitted);
+        Assert.Equal(123.45m,cmd.PayableAfter!.Gross);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("extra_exists",c.Target.Field));
+        Assert.False(cmd.SupportsStructuralHistory);
+        Assert.False(SqlActExtraCommand.CanDeleteSavedManualEmpty(o,7));
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="section_amounts_json" && e.Expected.MatchesNative(json));
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {AllocationSystems=null},7));
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {PayableAct=o.PayableAct! with {SectionAmountsJson="{}"}},7));
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {PayableFormulas=null},7));
+        var stale=new[]{l with {Qty=Math.BitIncrement(l.Qty)},lines[1]};
+        Assert.Null(SqlActExtraCommand.PayableFormulaProof.FromCalculated(stale,calculated));
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {Lines=stale},7));
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {ProtectedDeletion=new(1,"procurement")},7));
+        Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o with {PayableAct=o.PayableAct! with {Signed=true}},[7],default));
+    }
+
+    [Fact]
+    public void SurvivorReferencesAnOrdinaryRootNotTheRemovedPrivatePosition()
+    {
+        var o=Basis();
+        var source=o.Lines[1] with {PositionId=17,Id=18,Price=0};
+        var lines=new[]{o.Lines[0],o.Lines[1] with {Formula="@17*2-1"},source}.ToList().AsReadOnly();
+        var all=lines.ToDictionary(x=>x.PositionId,x=>(x.Formula,Money.FromDouble(x.Qty)));
+        var graph=ActQuantityFormulas.Calculate(all,all.ToDictionary(x=>x.Key,x=>(x.Value.Item2,x.Value.Formula)),new HashSet<long>{11,17});
+        o=o with {Lines=lines,Positions=[..o.Positions,o.Positions[1] with {Id=17,Order=2,Price=0}],
+            PayableAct=o.PayableAct! with {Lines=3},PayableFormulas=SqlActExtraCommand.PayableFormulaProof.FromCalculated(lines,graph)};
+        var command=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
+        Assert.All(command.Intent.Changes,c=>Assert.DoesNotContain(c.Target.Id,new long[]{11,12,17,18}));
+        Assert.Equal(50.99m,command.PayableAfter!.Materials);
+        Assert.Throws<InvalidOperationException>(()=>ActQuantityFormulas.Calculate(all,
+            new Dictionary<long,(decimal,string)>{{11,(1m,"@7+1")}},new HashSet<long>{11,17}));
+    }
+
+    [Fact]
+    public void AutomaticSharesAgreeBeforeAndAfterOrRejectACentAssignedToAnotherSection()
+    {
+        var o=Basis(bySystem:true);
+        var systems=new HashSet<long>{5,6};
+        SqlActExtraCommand.AllocationOwner[] owners=[new(7,5,0),new(11,5,0)];
+        o=o with {AllocationSystems=systems,AllocationOwners=owners};
+        var cmd=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
+        Assert.Equal(123.45m,cmd.PayableAfter!.Gross);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("extra_exists",c.Target.Field));
+        var lines=new[]{o.Lines[0] with {Price=1,Qty=1},o.Lines[1] with {Price=1,Qty=1}};
+        var act=o.PayableAct! with {Smr=0.01m};
+        // Print order 6 then 5, budget order by act_line id 5 then 6.
+        // On two equal rows they would place the last kopeck in different sections.
+        SqlActExtraCommand.AllocationOwner[] reversed=[new(7,5,1),new(11,6,0)];
+        Assert.False(SqlActExtraCommand.AgreeOnAutomaticShares(lines,reversed,systems,act,null));
+        Assert.True(SqlActExtraCommand.AgreeOnAutomaticShares(lines,reversed,systems,act,7));
+        Assert.False(SqlActExtraCommand.AgreeOnAutomaticShares(lines,reversed,new HashSet<long>{5},act,7));
+        Assert.False(SqlActExtraCommand.AgreeOnAutomaticShares(lines,reversed.Reverse().ToArray(),systems,act,null));
+        // A disagreement may arise only AFTER removing the zero-valued third system.
+        var three=new[]{lines[0],lines[1],lines[1] with {Id=20,PositionId=18,Price=0}};
+        SqlActExtraCommand.AllocationOwner[] threeOwners=[..reversed,new(18,9,2)];
+        Assert.True(SqlActExtraCommand.AgreeOnAutomaticShares(three,threeOwners,new HashSet<long>{5,6,9},act,null));
+        Assert.False(SqlActExtraCommand.AgreeOnAutomaticShares(three,threeOwners,new HashSet<long>{5,6,9},act,18));
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {AllocationOwners=null},7));
+    }
+
+    [Theory]
+    [InlineData(true,@"{""smr"":{""5"":1,""5"":2}}")]
+    [InlineData(true,@"{""smr"":{""005"":1}}")]
+    [InlineData(true,@"{""delivery"":{""5"":1}}")]
+    [InlineData(true,@"{""smr"":{""88"":1}}")]
+    [InlineData(true,@"{""smr"":{""5"":3.01}}")]
+    [InlineData(false,@"{""smr"":{""5"":1}}")]
+    [InlineData(false,@"{""transport"":{""5"":0.001}}")]
+    public void UnknownOrInconsistentSectionChargesNeverAuthorizeDeletion(bool bySystem,string json)
+    {
+        var o=Basis(allocation:json,bySystem:bySystem) with {AllocationSystems=new HashSet<long>{5}};
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o,7));
+        Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(o));
+    }
 
     [Theory]
     [InlineData(false,false)]

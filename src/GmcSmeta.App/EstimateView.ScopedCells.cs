@@ -129,7 +129,7 @@ public partial class EstimateView
         internal Dictionary<long,FinancialReservation>? LastFinancialReservation;
         // Exact prepared non-money originals occupying slots of the same
         // CompanyRows/Preparation FIFO; never a separate execution queue.
-        internal Dictionary<long,SqlWritePreparedCommand>? FinancialNoteReservations;
+        internal Dictionary<long,(SqlWritePreparedCommand Command,SqlNoteWriteBaseline Original)>? FinancialNoteReservations;
         internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -151,7 +151,8 @@ public partial class EstimateView
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
         ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,int[]? MixedRootSlots = null,int MixedRootCount = 1,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null,
-        SqlFinancialGraphOriginal? FinancialRootOriginal = null);
+        SqlFinancialGraphOriginal? FinancialRootOriginal = null,SqlFinancialGraphCommand.FinancialRootSeries? FinancialNoteSeries=null,
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -294,7 +295,8 @@ public partial class EstimateView
             // just the last original or an unordered set of terminal scalar values.
             return ExactFinancialRootPrefix(burst)
                 ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),
-                    FinancialRootOriginal:financialBasis.Original) : null;
+                    FinancialRootOriginal:financialBasis.Original,FinancialNoteSeries:HasFinancialRootNotes(burst)?financialBasis.FinancialRoots:null,
+                    FinancialNoteOriginals:HasFinancialRootNotes(burst)?FinancialNoteOriginals(burst):null) : null;
         if (burst.LinkedPriceSeries is {} linkedSeries)
         {
             // Capture exact FIFO for one complete journal window; native stage

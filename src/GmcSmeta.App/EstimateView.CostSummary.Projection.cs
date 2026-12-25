@@ -15,7 +15,7 @@ public partial class EstimateView
         HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts.Snapshot? CachedAmounts = null,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null,
         CostSummaryAmounts.Snapshot? PreviousAmounts = null, bool CheckedOpeningPicker = false,
-        SummaryKpMembership? CachedKpMembership = null)
+        SummaryKpMembership? CachedKpMembership = null, SummaryIndices? OpeningSource = null)
     {
         // Document and retail order can open from exact native system ranges before indexing.
         // Text and missing-price filters still require the index.
@@ -61,7 +61,7 @@ public partial class EstimateView
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
         HashSet<long> Systems, HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers);
     private sealed record PreparedSummaryProjection(SummaryProjectionOptions Options, SummaryProjectionInput Input,
-        SummaryProjection Result, CostMissingPriceIndex Missing);
+        SummaryProjection Result, CostMissingPriceIndex Missing, SummaryProjectionOptions RequestedOptions);
 
     private PreparedSummaryProjection? _summaryPreparedProjection;
     private CostSummaryAmounts.Snapshot? _summaryPublishedAmounts;
@@ -173,7 +173,7 @@ public partial class EstimateView
     private static SummaryProjectionOptions OpeningSummaryOptions(CostSummaryData data, SummaryProjectionOptions options,
         CancellationToken token = default)
     {
-        if (options.Systems.Count == 0 || !HasNativeSummaryOpeningOwner(data)) return options;
+        if (options.Systems.Count == 0) return options;
         var selection = SummarySystemSelection.ReconcilePicker(data, options.Systems, token);
         return ReferenceEquals(selection, options.Systems) ? options : options with { Systems = selection };
     }
@@ -182,7 +182,8 @@ public partial class EstimateView
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
         Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false)
     {
-        var checkedPicker = openingPicker && HasNativeSummaryOpeningOwner(data);
+        var requested = options;
+        var checkedPicker = openingPicker;
         if (checkedPicker) options = OpeningSummaryOptions(data, options, token);
         var previousAmounts = cache?.Amounts;
         SummaryProjectionInput Input(CostSummarySearchIndex? index, Dictionary<long,string> labels) =>
@@ -203,8 +204,11 @@ public partial class EstimateView
         {
             opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows);
         } : null);
-        var input = Input(indices.Search, indices.Labels);
-        return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows), indices.Missing);
+        // This exact index was prepared from the captured publication. It can
+        // supply a read-only first frame even when its rows have no native
+        // system ranges. It is not a SQL original and never lends a range.
+        var input = Input(indices.Search, indices.Labels) with { OpeningSource = openingPicker ? indices : null };
+        return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows), indices.Missing, requested);
     }
 
     // Called on Dispatcher only after the native read. Rapid input supersedes just the view
@@ -217,15 +221,15 @@ public partial class EstimateView
             original.Result.AmountSnapshot, original.Result.KpGroups, original.Result.KpMembership);
         while (ownsView())
         {
-            var options = OpeningSummaryOptions(data, CaptureSummaryProjectionOptions());
-            if (SameSummaryProjectionOptions(options, original.Options)) return original;
+            var options = CaptureSummaryProjectionOptions();
+            if (SameSummaryProjectionOptions(options, original.RequestedOptions)) return original;
             using var request = _summarySearchProjection.Begin();
             try
             {
                 var token = request.Token;
-                var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache), token);
+                var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache, openingPicker: true), token);
                 if (request.IsCurrent && ownsView() &&
-                    SameSummaryProjectionOptions(options, OpeningSummaryOptions(data, CaptureSummaryProjectionOptions())))
+                    SameSummaryProjectionOptions(options, CaptureSummaryProjectionOptions()))
                     return prepared;
             }
             catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
@@ -384,8 +388,11 @@ public partial class EstimateView
         var checkedPrefix = native is not null && input.Mode is "kp" or "sup" or "same" &&
             (plain || (input.SystemIds is null || input.CheckedOpeningPicker) &&
                 (saleRanges || input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true));
+        var indexedPrefix = input.OpeningSource is { } source && ReferenceEquals(data, source.Data) &&
+            ReferenceEquals(input.SearchIndex, source.Search) && ReferenceEquals(input.Labels, source.Labels) &&
+            (input.SystemIds is null || input.CheckedOpeningPicker) && input.Mode is "kp" or "sup" or "same";
         List<SummaryRow>? prefix = firstRows is not null && firstPaintRows > 0 &&
-            data.Rows.Count > firstPaintRows && (ordinaryKpPrefix || checkedPrefix) ? new(firstPaintRows) : null;
+            data.Rows.Count > firstPaintRows && (ordinaryKpPrefix || checkedPrefix || indexedPrefix) ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)
         {
             if (prefix is null) return;
@@ -598,6 +605,9 @@ public partial class EstimateView
         });
 
         token.ThrowIfCancellationRequested();
+        // A narrow filter can produce fewer rows than the budget, even only
+        // ИТОГО. Its exact full frame may paint before the SQL edit witnesses.
+        if (prefix is not null) firstRows!(built.Take(firstPaintRows).ToArray());
         var groupsResult = (IReadOnlyDictionary<long, SummaryKpGroupProjection>?)kpGroups ?? retained?.Groups;
         return new(built, totMCost, totMSell, totWCost, totWSell, filtered, shown, amountSnapshot, groupsResult)
         {

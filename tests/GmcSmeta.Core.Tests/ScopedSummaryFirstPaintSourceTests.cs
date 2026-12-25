@@ -22,8 +22,12 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.True(bind >= 0 && confirmed > bind && publish > confirmed);
         Assert.Contains("ClearSummaryOpening();", load[publish..]);
         var show = load[load.IndexOf("SummaryOpening? opening = null;", StringComparison.Ordinal)..confirmed];
-        Assert.Contains("ReadCurrent() && ScopedReadCurrent(offered.Cursor)", show);
+        Assert.Contains("ReadCurrent() && OpeningContextCurrent(offered.Cursor)", show);
         Assert.Contains("ReferenceEquals(grid, SummaryGrid) && _costSummaryData is null", show);
+        Assert.Contains("nonce is not null ? ScopedReadCurrent(result)", load);
+        Assert.Contains("CostFinancialSnapshot.CanReuse(conn, contract, cachedSummary, cachedRevision, before)", load);
+        var endFence = load.IndexOf("before != await SqlServerDatabase.RevisionAsync", StringComparison.Ordinal);
+        Assert.True(endFence > 0 && load.IndexOf("rows => offer.TrySetResult((data, null, rows))", endFence, StringComparison.Ordinal) > endFence);
         Assert.DoesNotContain("PublishSummaryEvidence", show);
         Assert.DoesNotContain("_summaryRevision =", show);
         Assert.Contains("canPreview ? StartProjection : null", load);
@@ -53,7 +57,7 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("saleRanges || input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true", build);
         Assert.Contains("if (checkedPicker) options = OpeningSummaryOptions(data, options, token)", build);
         Assert.Contains("SummarySystemSelection.ReconcilePicker(data, options.Systems, token)", build);
-        Assert.Contains("OpeningSummaryOptions(data, CaptureSummaryProjectionOptions())", build);
+        Assert.Contains("SameSummaryProjectionOptions(options, original.RequestedOptions)", build);
         Assert.Contains("options.Systems.Count == 0 || checkedPicker && options.Mode == \"kp\" && options.Sort == \"sell\"", build);
         Assert.Contains("!options.MissingOnly && string.IsNullOrWhiteSpace(options.Search)", build);
         Assert.Contains("prefix is not null && input.Mode == \"kp\" && plain ? native : null", build);
@@ -87,7 +91,7 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("if (!Owns()) return false; // ItemsSource notification", common);
         Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", source);
         Assert.Contains("firstPaintRows, openingPicker: true", source);
-        Assert.Contains("OpeningSummaryOptions(snapshot.Data, CaptureSummaryProjectionOptions())", source);
+        Assert.Contains("SameSummaryProjectionOptions(snapshot.Prepared!.RequestedOptions, CaptureSummaryProjectionOptions())", source);
         Assert.Contains("_summarySystemOptions = SummarySystemSelection.PickerSystems(data)", source);
         Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget", source);
         Assert.Contains("mounted: source => lease.Source = source", source);

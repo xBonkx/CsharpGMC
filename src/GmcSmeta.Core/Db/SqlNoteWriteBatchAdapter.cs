@@ -58,6 +58,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
                 field is ("note" or "basis") && this.originals.Length != 1 ||
                 field is ("cost_color" or "cost_note") && this.originals.Select(o => o.ContractId).Distinct().Count() != 1))
             throw new ArgumentException("Expanded estimate scalar admission requires one exact owner/field route.");
+        if(this.originals.Any(o=>o.IsIndependentCompanyRootMaterialNote) && (this.originals.Length!=1 || displayGroup is not null))
+            throw new ArgumentException("Company material notes require an exact single row.");
         if (this.originals.Any(o => o.Field != field))
             throw new ArgumentException("A text group requires one exact field.");
         if ((field is "name" or "unit") && (this.originals.Length != 1 || displayGroup is not null))

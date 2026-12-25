@@ -343,7 +343,17 @@ public partial class EstimateView
             bool Carried() => prepared is {} && ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.InitialImage) &&
                 CarriedWarmPair(tab,tab?.Burst.AdoptedPrefix);
             var series = PendingRootMoneySeries("materials",batches.Select(b=>b.Inputs!).ToArray(),out var seriesCurrent,out var exactMixedMoney);
-            bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent();
+            var mixedRoot=_scopedCellBurst;
+            var mixedSlots=mixedRoot?.Accepted.ToArray();
+            bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent() ||
+                mixedRoot is {FinancialRootBasis:not null,FinancialReservations:{} tickets} held && HasFinancialRootNotes(held) &&
+                ReferenceEquals(held,_scopedCellBurst) && held.CostTabOwner?.Invoke()==true && ScopedCellBurstCurrent(held,"materials") &&
+                mixedSlots is not null && mixedSlots.Length==FinancialRootSlotCount(held) && mixedSlots.Length==held.Accepted.Count &&
+                mixedSlots.SequenceEqual(held.Accepted,ReferenceEqualityComparer.Instance) &&
+                mixedSlots.All(PendingOrConfirmedPrice) && mixedSlots.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)==tickets.Count &&
+                batches.All(b=>b.RootReservation is {} r && b.NativeWriter is {} writer &&
+                    tickets.Contains(r) && mixedSlots.Any(a=>ReferenceEquals(a.Command,writer))) &&
+                retained.All(p=>!p.Value.Uncertain && !p.Value.SupersededFinancial && ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key)));
             bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending() || OwnMixedMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
                 (suffix is null || prepared is {} basis && (basis.Owns() || Carried()));
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
@@ -354,17 +364,18 @@ public partial class EstimateView
             var repeatedRoot=false;
             IReadOnlyList<SqlWriteChange>[]? rootContract=null;
             if(rootDocument && _scopedCellBurst is {FinancialRootBasis:not null,FinancialReservations:{} tickets} root &&
-                root.Accepted.Count==tickets.Count)
+                root.Accepted.Count(a=>a.Command.Adapter is SqlFinancialGraphCommand)==tickets.Count)
             {
                 // Latest per-field paint slots are not the operation count.
                 // Match them to the terminal reservation of each key and the
                 // corresponding actual prepared command, in FIFO order.
-                var terminal=tickets.Select((ticket,i)=>(ticket,command:root.Accepted[i].Command))
+                var numeric=root.Accepted.Where(a=>a.Command.Adapter is SqlFinancialGraphCommand).ToArray();
+                var terminal=tickets.Select((ticket,i)=>(ticket,command:numeric[i].Command))
                     .GroupBy(pair=>(pair.ticket.Position,pair.ticket.Field)).Select(group=>group.Last()).ToArray();
                 exactRootOrder=terminal.Length==batches.Length && terminal.All(pair=>batches.Count(b=>
                     ReferenceEquals(b.RootReservation,pair.ticket) && ReferenceEquals(b.NativeWriter,pair.command) &&
                     ReferenceEquals(b.Inputs,pair.command.Intent.Changes))==1);
-                repeatedRoot=tickets.Count!=batches.Length;
+                repeatedRoot=tickets.Count!=batches.Length || tickets.Any(t=>!t.Before.Plan.Formulas.Equals(t.After.Plan.Formulas));
                 if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
             }
             var projectContract = (warm || AllPending() || OwnMixedMoney()) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&

@@ -98,13 +98,18 @@ public partial class EstimateView
         string? financialField=null, Func<bool>? financialEditorCurrent=null, FinancialReservation? financialReservation=null)
     {
         var mode = _visibleEstimateMode;
-        bool financialNote=financialField=="note";
+        bool financialNote=financialField is "note" or "cost_note";
         bool addressedLane=!financialNote && (addressed is not null || addressedNote is not null);
         bool financialRoot=financialField is not null;
         var field=financialField ?? (linkedPrice is not null ? "price" : addressedNote is not null ? "note" : addressed is null ? "qty" : "purchase_price");
-        if(financialNote && (row is not EditableEstimateRow noteRow || addressedNote is null ||
-            !FinancialRootNoteEditorReady(noteRow,out var noteBasis,out var noteOriginal) || !ReferenceEquals(noteBasis,basis) ||
-            !ReferenceEquals(noteOriginal,addressedNote) || _refreshing))return false;
+        bool NoteReady()=>addressedNote is not null && basis is not null && !_refreshing &&
+            (mode=="estimate" ? row is EditableEstimateRow noteRow &&
+                FinancialRootNoteEditorReady(noteRow,out var noteBasis,out var noteOriginal) && ReferenceEquals(noteBasis,basis) &&
+                ReferenceEquals(noteOriginal,addressedNote) :
+                mode=="materials" && field=="cost_note" && row is MaterialsRow && costOwner?.Invoke()==true && costPreview is not null &&
+                _scopedMaterialsCells?.AdditionalText.TryGetValue((id,field),out var materialNote)==true &&
+                ReferenceEquals(materialNote,addressedNote) && FinancialRootNoteAvailable(id,mode,basis,addressedNote));
+        if(financialNote && !NoteReady())return false;
         if(financialRoot && !financialNote && (basis is null || addressedLane || linkedPrice is not null ||
             !FinancialRootAvailable(id,mode,basis,field) || _refreshing || financialEditorCurrent?.Invoke()==false ||
             !(financialReservation is not null
@@ -117,7 +122,7 @@ public partial class EstimateView
         if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? commandBasis : null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || !addressedLane && !financialNote && string.IsNullOrWhiteSpace(input) ||
             addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
-            addressedNote is not null && (addressed is not null || mode!="estimate" || row is not EditableEstimateRow ||
+            addressedNote is not null && (addressed is not null || !financialNote && (mode!="estimate" || row is not EditableEstimateRow) ||
                 basis is null || !(financialNote?basis.FinancialRoots?.MatchesNoteNative(basis.Original,id,addressedNote)==true:AddressedNoteNative(basis,id,addressedNote))) ||
             linkedPrice is not null && (addressedLane || mode!="estimate" || row is not EditableEstimateRow linked ||
                 basis is null || linked.Id!=id || !ReferenceEquals(basis.LinkedPriceSeries,linkedPrice) ||
@@ -129,9 +134,9 @@ public partial class EstimateView
         var grid = row is MaterialsRow ? MaterialsGrid : row is SummaryRow ? SummaryGrid : EstimateGrid;
         if (grid is null) return false;
         var source = grid.ItemsSource;
-        var noteCells=_scopedCells;
+        var noteCells=mode=="materials"?_scopedMaterialsCells:_scopedCells;
         bool Owner() => ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(identity, _scopedEstimateIdentity) &&
-            (addressedNote is null || ReferenceEquals(noteCells,_scopedCells)) &&
+            (addressedNote is null || ReferenceEquals(noteCells,mode=="materials"?_scopedMaterialsCells:_scopedCells)) &&
             (financialRoot ? FinancialRootBasisCurrent(basis!,mode) &&
                 (mode=="estimate" ? row is EditableEstimateRow kpRow && ReferenceEquals(financialRow,kpRow.Source) &&
                     RowViewIndex.ByPositionId.TryGetValue(kpRow.Id,out var displayed) && ReferenceEquals(displayed,kpRow) :
@@ -169,7 +174,7 @@ public partial class EstimateView
             return false;
         }
         if(financialRoot && (!ReferenceEquals(heldBurst,_scopedCellBurst) || FinancialRootSlotCount(burst)!=reservedBefore ||
-            !Owner() || (financialNote ? row is not EditableEstimateRow kpNote || !FinancialRootNoteEditorReady(kpNote,out _,out _) :
+            !Owner() || (financialNote ? !NoteReady() :
                 !FinancialRootAvailable(id,mode,basis!,field) || !FinancialRootReservationCurrent(basis!,id,field,input,financialReservation!)) || financialEditorCurrent?.Invoke()==false))
         {
             // Reentrant loss after overwriting a previously painted root must
@@ -191,9 +196,9 @@ public partial class EstimateView
             {
                 var note=SqlSchema32NoteCommand.Create(nonce,addressedNote!,Guid.NewGuid(),session,input);
                 reservedNote=SqlWriteExecutor.Prepare(note.Intent,note);
-                if(commandBasis!.FinancialRoots!.NoteTarget(commandBasis.Original,note,noteCells?.Notes)!=id ||
+                if(commandBasis!.FinancialRoots!.NoteTarget(commandBasis.Original,note,new Dictionary<long,SqlNoteWriteBaseline>{{id,addressedNote!}})!=id ||
                     burst.Accepted.Any(a=>a.Id==id || a.Command.DomainScope.ConflictsWith(reservedNote.DomainScope)) ||
-                    burst.FinancialNoteReservations!.Values.Any(a=>a.DomainScope.ConflictsWith(reservedNote.DomainScope)))
+                    burst.FinancialNoteReservations!.Values.Any(a=>a.Command.DomainScope.ConflictsWith(reservedNote.DomainScope)))
                     throw new SqlWriteDependencyException("Примечание больше не владеет исходной строкой.");
             }
             catch(Exception ex)
@@ -216,7 +221,7 @@ public partial class EstimateView
                 burst.FinancialReservations!.Add(financialReservation!);
                 burst.LastFinancialReservation![id]=financialReservation!;
             }
-            else burst.FinancialNoteReservations!.Add(id,reservedNote!);
+            else burst.FinancialNoteReservations!.Add(id,(reservedNote!,addressedNote!));
             burst.Pending.Add((id,field));
         }
         if(financialRoot && !financialNote && row is EditableEstimateRow financialKp && EstimateEditPreview.AffectsMoney(field))

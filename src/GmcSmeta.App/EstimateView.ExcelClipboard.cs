@@ -157,7 +157,7 @@ public partial class EstimateView
                 {
                     if (formulaOriginals is not null)
                     {
-                        bool complete=frozen.All(formulaOriginals.ContainsKey) && frozen.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape);
+                        bool complete=frozen.All(formulaOriginals.ContainsKey);
                         for (int i=0;i<frozen.Length;i++)
                             if (formulaOriginals.TryGetValue(frozen[i],out var original))
                                 frozen[i]=original.Verify(nonce,empty.Identity,bindPlainFamily:complete);

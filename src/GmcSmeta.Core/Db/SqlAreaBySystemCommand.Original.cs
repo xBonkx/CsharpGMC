@@ -7,12 +7,14 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlAreaBySystemCommand
 {
-    internal sealed record Inspection(SqlSectionIdentity Identity, CellWriteBaseline Image);
+    internal sealed record Inspection(SqlSectionIdentity Identity, CellWriteBaseline Image, string? Principal=null);
 
     internal sealed class Original
     {
         internal SqlSectionIdentity Identity { get; }
         internal CellWriteBaseline Image { get; }
+        internal string? Principal { get; }
+        internal string? SourceMarker { get; }
         internal string Title => (string)Image.Snapshot.Rows("contract").Single()["name"]!;
         internal IReadOnlyList<AreaCollapsePlan.Group> Groups { get; }
         internal bool RectangularOnly { get; }
@@ -43,9 +45,9 @@ internal sealed partial class SqlAreaBySystemCommand
                 find.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=Area.AllSystems;
                 using var cancel = SqlReadCancellation.Register(find,token);
                 return SqlFlag.Require(SqlReadCancellation.Scalar(find,token));
-            });
+            }, inspected.Principal);
 
-        internal Original(SqlSectionIdentity identity, CellWriteBaseline image,Func<bool>? allowsNewWholeSystem=null)
+        internal Original(SqlSectionIdentity identity, CellWriteBaseline image,Func<bool>? allowsNewWholeSystem=null, string? principal=null)
         {
             var doc = image.Snapshot.Rows("contract").Single();
             if (identity.Kind != "kp" || identity.StageOf is not null || identity.AgreementId is not null ||
@@ -79,13 +81,14 @@ internal sealed partial class SqlAreaBySystemCommand
             }
             Groups = Array.AsReadOnly(AreaCollapsePlan.Build(roots, whole: false).Groups.ToArray());
             if (Groups.Count == 0) throw new SqlWriteDependencyException("В этом КП нет строк для сворачивания по системам.");
+            Principal = principal;
             var byId = roots.ToDictionary(row => row.Id);
             foreach (var child in Groups.SelectMany(group => group.Rows))
                 _ = AreaCollapsePlan.CollapsedMetadata(byId[child.Id].ExtraJson, child.SystemId, child.Order);
 
             var rectangular = FilterRectangularGroups(Groups, byId);
             if (rectangular.Count != 0)
-                RectangularVariant = new(Identity, Image, rectangular, rectangularOnly: true);
+                RectangularVariant = new(Identity, Image, rectangular, rectangularOnly: true, principal:Principal);
 
             // An existing target stays in place on Undo. When there is no target,
             // admit creation only with a proven native shape and a protected ID.
@@ -119,20 +122,26 @@ internal sealed partial class SqlAreaBySystemCommand
             {
                 var groups = AreaCollapsePlan.Build(roots, whole: true, rectangularOnly).Groups;
                 return groups.Count == 0 ? null :
-                    new(Identity, Image, Array.AsReadOnly(groups.ToArray()), rectangularOnly, destination, newOrder);
+                    new(Identity, Image, Array.AsReadOnly(groups.ToArray()), rectangularOnly, destination, newOrder, Principal);
             }
         }
 
         private Original(SqlSectionIdentity identity, CellWriteBaseline image, IReadOnlyList<AreaCollapsePlan.Group> groups,
-            bool rectangularOnly, long? existingWholeSystemId = null, int? newWholeSystemOrder = null)
+            bool rectangularOnly, long? existingWholeSystemId = null, int? newWholeSystemOrder = null,
+            string? principal = null, string? marker = null)
         {
             Identity = identity;
             Image = image;
             Groups = groups;
             RectangularOnly = rectangularOnly;
+            Principal=principal;
+            SourceMarker=marker;
             ExistingWholeSystemId = existingWholeSystemId;
             NewWholeSystemOrder = newWholeSystemOrder;
         }
+
+        internal Original WithMarker(string marker) => new(Identity,Image,Groups,RectangularOnly,
+            ExistingWholeSystemId,NewWholeSystemOrder,Principal,marker);
 
         // A newly appended native section must have a fully predictable nine-column
         // image. Unknown columns/defaults remain on the existing by-system route.
@@ -217,7 +226,7 @@ internal sealed partial class SqlAreaBySystemCommand
                         (double?)row["area_manual"])).ToArray());
                 var order = next[system];
                 next[system] = checked(order + 1);
-                var projected = SqlServerDatabase.ProjectAreaSummary(id, system, order, group, values);
+                var projected = SqlServerDatabase.ProjectAreaSummary(id, system, order, group, values, SourceMarker);
                 var schema = rows[group.Rows[0].Id].Keys;
                 if (schema.Count != projected.Count || !schema.All(projected.ContainsKey))
                     throw new SqlWriteDependencyException("Нет точной схемы строки для свёртки м².");
@@ -304,14 +313,16 @@ internal sealed partial class SqlAreaBySystemCommand
                 throw new SqlWriteDependencyException("Свёртка м² S-01 доступна только в обычном неподписанном КП.");
             var write = tx.IsolationLevel == IsolationLevel.ReadCommitted;
             var sql = ExternalReferencesCommand(write);
-            using var linked = new SqlCommand(sql, conn, tx);
+            using var linked = new SqlCommand(CapturePrincipalSql + sql, conn, tx);
+            var sid=linked.Parameters.Add("@areaOwner",SqlDbType.VarChar,178);
+            sid.Direction=ParameterDirection.Output;
             linked.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using (SqlReadCancellation.Register(linked, token))
                 if (SqlFlag.Require(SqlReadCancellation.Scalar(linked, token)))
                     throw new SqlWriteDependencyException("У КП есть связанные акты, этапы, закупки, движения или чужие строки.");
             var image = SqlServerDatabase.ReadCellWriteBaseline(conn, tx, checked((int)contractId), token)
                 ?? throw new SqlWriteDependencyException("Не прочитан точный состав КП для м².");
-            return new Inspection(identity, image);
+            return new Inspection(identity, image, sid.Value as string);
         }
 
         // A missing leading key would turn an absence proof into a

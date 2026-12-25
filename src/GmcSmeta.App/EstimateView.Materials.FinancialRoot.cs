@@ -108,13 +108,17 @@ public partial class EstimateView
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)?
         MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
     {
-        if(field is not ("purchase_price" or "price" or "qty") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
+        if(field is not ("purchase_price" or "price" or "qty" or "cost_note") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
                 Source:{ParentId:null,NativeProcurementId:>0,Fact:null,Work:false,IsAreaSummary:false} source } ||
             source.Id!=row.PositionId || _scopedMaterialsFinancial is not {} basis ||
-            !FinancialBasisCurrent(basis,cursor) || !FinancialRootAvailable(row.PositionId,"materials",basis,field) ||
+            !FinancialBasisCurrent(basis,cursor) ||
+            (field=="cost_note"?_scopedMaterialsCells?.AdditionalText.TryGetValue((row.PositionId,field),out var note)!=true ||
+                !note.IsIndependentCompanyRootMaterialNote || !FinancialRootNoteAvailable(row.PositionId,"materials",basis,note) ||
+                row.NoteText!=source.CostNote || source.CostNote!=(note.OriginalNote.Value as string??"") :
+                !FinancialRootAvailable(row.PositionId,"materials",basis,field)) ||
             (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
              field is ("price" or "purchase_price") && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
             _scopedMaterialsMarkup is not {} snapshot || !ReferenceEquals(snapshot.Cursor,cursor) ||
@@ -129,6 +133,7 @@ public partial class EstimateView
             !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,source.Id,"qty"),out var qty) ||
             !(qty.Value is double raw && double.IsFinite(raw) && Money.FromDouble(raw)==source.Qty ||
               qty.Value is null && source.Qty==0m)) return null;
+        if(field=="cost_note")return (basis,snapshot,operand,null);
         if(field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
         if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
@@ -197,42 +202,8 @@ public partial class EstimateView
         if(MaterialsFinancialRootOperand(row,field,editor.Cursor) is not {} current ||
             !ReferenceEquals(plan.Financial,current.Financial) || !ReferenceEquals(plan.Snapshot,current.Snapshot) ||
             !ReferenceEquals(plan.Original,current.Original) || !ReferenceEquals(plan.Previous,current.Previous)) return false;
-        // Materials has historically treated an empty quantity edit as zero.
-        var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;
-        if(!TryFinancialRootReservation(plan.Financial,row.PositionId,field,literal,out var reservation) || reservation is null)
-            return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty" ? false : null;
-        if(row.Source is not {} source || MaterialsGrid is not {} grid ||
-            !ReferenceEquals(plan.Previous,reservation.Previous) || FinancialRootDisplayChain(reservation) is not {} chain ||
-            FinancialRootDisplayChanges(chain) is not {} folded || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return false;
-        // The latest field token renders its own terminal value relative to
-        // the immutable row; the combined image folds all native reservations.
-        var price=reservation.Change;
-        var cell=field switch {"qty"=>MaterialDisplayCell.Quantity,"price"=>MaterialDisplayCell.Sale,_=>MaterialDisplayCell.Cost};
-        var fieldChange=folded.Single(c=>c.Target==price.Target);
-        var painted=ProjectFinancialRootMaterialMoney([fieldChange],field,source,row);
-        if(painted?.PreparedMoneyBatch is not {} single) return false;
-        var combined=folded.Length==1?painted:ProjectFinancialRootMaterialMoney(folded,field,source,row);
-        if(combined?.PreparedMoneyBatch?.After.GetValueOrDefault(source.Id) is not {} final)return false;
-        var batch=single with {Inputs=[price],Scalar=cell,RootReservation=reservation,RootCombined=final,RootDisplay=combined};
-        painted.PreparedMoneyBatch=batch;
-        var writerBasis=FinancialRootCommandBasis(plan.Financial);
-        var cross=CrossFinancialRootOffer("materials",plan.Financial);
+        if(row.Source is not {} source || MaterialsGrid is not {} grid)return false;
         CrossMaterialsFinancialFrame? borrowed=null;
-        MaterialAggregate? jointAggregate=null;
-        EstimateDeletePreview.RootSaleProjection? jointParent=null;
-        if(cross is not null)
-        {
-            if(_crossMaterialsFinancialFrame is not {} frame || !ReferenceEquals(frame.Source.Burst,cross) ||
-                !ReferenceEquals(frame.Source.Tab,plan.Financial) || !frame.Owner() ||
-                !ReferenceEquals(frame.Source.Parent,writerBasis) || _materialsKpCounts is not {} grouped ||
-                row.Parent is not {IsSystemHeader:true} header || header.SystemId!=source.SystemId ||
-                !GridSelectionScope.IsCurrentRow(grid,header) ||
-                ExtendCrossFinancialParent(frame.Source,frame.Parent,reservation) is not {} parentImage ||
-                ProjectMaterialsAggregate(editor.Snapshot,"kp",ReferenceEquals(frame.Header,header)?[header]:[frame.Header,header],
-                    [frame.Batch,batch],grouped,null,CancellationToken.None,exactOnly:true) is not {} exact)return false;
-            borrowed=frame;jointAggregate=exact;jointParent=parentImage;
-        }
-
         var owner=_scopedCursor;var observed=_materialsFeedObserved;var kinds=_materialsFeedKinds;
         var session=_scopedSession;var connection=_sqlConnectionString;var items=grid.ItemsSource;
         var load=_materialsLoadVersion;var order=_materialsOrderVersion;var filter=ExportFilter();var built=_materialsBuilt;
@@ -264,6 +235,51 @@ public partial class EstimateView
             row.Name==source.Name && row.Unit==source.Unit && row.Plan==source.Plan &&
             row.UnitCost==source.Plan && row.Price==source.Price && row.CostRaw==MaterialsPlanInput(source) &&
             row.PriceRaw==MaterialsSaleInput(source) && row.QtyRaw==source.Qty.ToString("0.############################",Ru) && !row.HasFact;
+        if(!Admitting())return false;
+        if(field=="cost_note")
+        {
+            if(editor.Originals.AdditionalText.TryGetValue((source.Id,field),out var note)!=true ||
+                !note.IsIndependentCompanyRootMaterialNote || !FinancialRootNoteAvailable(source.Id,"materials",plan.Financial,note))return false;
+            var desired=note.DesiredFromInput(input);
+            if(desired.Equals(note.OriginalNote))return true;
+            return QueueCompanyRow(row,source.Id,"Материалы: "+row.Name,input,plan.Financial,null,Owns,
+                ()=>Admitting()?BeginMaterialsCellDisplay(editor,desired.Value as string??"",MaterialDisplayCell.Note):null,
+                addressedNote:note,financialField:field);
+        }
+        // Materials has historically treated an empty quantity edit as zero.
+        var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;
+        if(!TryFinancialRootReservation(plan.Financial,row.PositionId,field,literal,out var reservation) || reservation is null)
+            return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty" ? false : null;
+        if(!ReferenceEquals(plan.Previous,reservation.Previous) || FinancialRootDisplayChain(reservation) is not {} chain ||
+            FinancialRootDisplayChanges(chain) is not {} folded || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return false;
+        // The latest field token renders its own terminal value relative to
+        // the immutable row; the combined image folds all native reservations.
+        var price=reservation.Change;
+        var cell=field switch {"qty"=>MaterialDisplayCell.Quantity,"price"=>MaterialDisplayCell.Sale,_=>MaterialDisplayCell.Cost};
+        var fieldChange=folded.Single(c=>c.Target==price.Target);
+        var painted=ProjectFinancialRootMaterialMoney([fieldChange],field,source,row);
+        if(painted?.PreparedMoneyBatch is not {} single) return false;
+        var combined=folded.Length==1?painted:ProjectFinancialRootMaterialMoney(folded,field,source,row);
+        if(combined?.PreparedMoneyBatch?.After.GetValueOrDefault(source.Id) is not {} final)return false;
+        var batch=single with {Inputs=[price],Scalar=cell,RootReservation=reservation,RootCombined=final,RootDisplay=combined};
+        painted.PreparedMoneyBatch=batch;
+        var writerBasis=FinancialRootCommandBasis(plan.Financial);
+        var cross=CrossFinancialRootOffer("materials",plan.Financial);
+        MaterialAggregate? jointAggregate=null;
+        EstimateDeletePreview.RootSaleProjection? jointParent=null;
+        if(cross is not null)
+        {
+            if(_crossMaterialsFinancialFrame is not {} frame || !ReferenceEquals(frame.Source.Burst,cross) ||
+                !ReferenceEquals(frame.Source.Tab,plan.Financial) || !frame.Owner() ||
+                !ReferenceEquals(frame.Source.Parent,writerBasis) || _materialsKpCounts is not {} grouped ||
+                row.Parent is not {IsSystemHeader:true} header || header.SystemId!=source.SystemId ||
+                !GridSelectionScope.IsCurrentRow(grid,header) ||
+                ExtendCrossFinancialParent(frame.Source,frame.Parent,reservation) is not {} parentImage ||
+                ProjectMaterialsAggregate(editor.Snapshot,"kp",ReferenceEquals(frame.Header,header)?[header]:[frame.Header,header],
+                    [frame.Batch,batch],grouped,null,CancellationToken.None,exactOnly:true) is not {} exact)return false;
+            borrowed=frame;jointAggregate=exact;jointParent=parentImage;
+        }
+
         if(!Admitting())return false;
         var text=field switch {"qty"=>painted.QtyText,"price"=>painted.PriceText,_=>painted.CostText};
         Action<PendingCellOutcome>? Paint()

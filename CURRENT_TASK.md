@@ -2,7 +2,9 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-**АКТУАЛЬНО 24.12.2026 20:24: только [№01 · Адресный финансовый граф и мгновенный независимый ввод](docs/S1_START.md#01--адресный-финансовый-граф-и-мгновенный-независимый-ввод), без пауз между готовыми подпунктами. Остальные №02–17 на паузе; исторические отчёты ниже не являются назначениями.**
+**АКТУАЛЬНО 25.12.2026 12:19: максимально быстро закрыть все S-01 пункты через целые открытые подпункты; №01 приоритет, независимые №02–17 снова назначаются. Push → новая группа без пауз.**
+
+25.12.2026 12:34 — 6 Astra, [A1427–A1433](docs/S1_ACCEPT_A1000.md#s01-accept-a1427): целиком переданы 02.6, 12.6.2, 12.6.3, 14.4.1; 113→109 открытых подпунктов, родительские 17→17. №01/06/08 partial, конкретные остатки оставлены. Production +979/−315, tests +443/−74; App.Checks 0 errors, Core 688/697 (9 verified baseline source failures). WPF/SQL отдельно, working DB untouched; no release/version. Следующая независимая пачка немедленно.
 
 25.12.2026 09:19 — непрерывная работа, №01 PARTIAL [A1426](docs/S1_ACCEPT_A1000.md#s01-accept-a1426), предыдущие [A1415–A1425](docs/S1_ACCEPT_A1000.md#s01-accept-a1415). Company КП distinct captured note↔qty/price/purchase, exact mixed FIFO and sparse readback. +339/−96 src, +113/−9 tests; App.Checks 0 errors; Core 140/143 (3 baseline source). WPF/SQL not run. 01.3–01.7 open; 02–17 freeze. Next code residual: company cost_note, exact name/unit and linked mode proof, unprepared numeric→extra note.
 

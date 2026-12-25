@@ -13,7 +13,7 @@ public partial class EstimateView
 
     private sealed record ScopedAreaPublication(EstimateDocument Displayed, SqlWriteFeedCursor Cursor, string Nonce,
         SqlAreaBySystemCommand.Original? Original, Guid? CanUndo, Guid? CanRedo, SqlWriteExecutionResult? PendingResult,
-        string? ScopeRefusal = null, Guid? CanExpand = null);
+        string? ScopeRefusal = null, Guid? CanExpand = null, SqlAreaBySystemCommand.ReopenedSource? Reopened = null);
 
     private ScopedAreaPublication? _scopedPublishedArea;
 
@@ -112,7 +112,14 @@ public partial class EstimateView
         var canExpand=expand is not null && undo is not null &&
             ReferenceEquals(expand.Command,undo.Command) && ReferenceEquals(expand.Result,undo.Result)
             ? canUndo : VerifyHistoryProbe(expand,recheckSource:true);
-        return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult,CanExpand:canExpand);
+        SqlAreaBySystemCommand.ReopenedSource? reopened=null;
+        if (expand is null && pending is null && original is null)
+        {
+            try { reopened=SqlAreaBySystemCommand.ReadReopenedSource(conn,tx,nonce,inspection,session,token); }
+            catch (Exception ex) when (AreaExpectedOwnerRefusal(ex) || ex is EndOfStreamException)
+            { /* no exact source or authenticated owner: do not offer a write */ }
+        }
+        return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult,CanExpand:canExpand,Reopened:reopened);
     }
 
     private static bool AreaExpectedOwnerRefusal(Exception ex) =>
@@ -232,7 +239,11 @@ public partial class EstimateView
         ReferenceEquals(latest.Result,step.Result);
 
     private bool CanExpandOwnScopedArea(EstimateDocument snapshot,long? summaryId=null) =>
-        TryGetOwnAreaExpansion(snapshot,summaryId,out _);
+        TryGetOwnAreaExpansion(snapshot,summaryId,out _) || TryGetReopenedAreaExpansion(snapshot,summaryId) is not null;
+
+    private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId) =>
+        _scopedPublishedArea is { Reopened: { } source } area && ScopedEstimateReady(snapshot) &&
+        ScopedAreaOwnerCurrent(area,snapshot) && source.CanExpand(_scopedSession,summaryId) ? source : null;
 
     private bool TryGetOwnAreaExpansion(EstimateDocument snapshot,long? summaryId,
         out (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
@@ -289,10 +300,14 @@ public partial class EstimateView
 
     private async Task ExpandOwnScopedAreaAsync(long? summaryId = null, Func<bool>? selectionCurrent = null)
     {
-        if (_estimate is not { } snapshot || _scopedPublishedArea is not { } area ||
-            !TryGetOwnAreaExpansion(snapshot,summaryId,out var previous)) return;
+        if (_estimate is not { } snapshot || _scopedPublishedArea is not { } area) return;
+        var retained=TryGetOwnAreaExpansion(snapshot,summaryId,out var previous);
+        var reopened=retained ? null : TryGetReopenedAreaExpansion(snapshot,summaryId);
+        if (!retained && reopened is null) return;
         var owner = CaptureScopedAreaOwner(area, snapshot);
-        bool Handoff() => owner() && selectionCurrent?.Invoke() != false && OwnAreaExpansionStepCurrent(previous);
+        bool Handoff() => owner() && selectionCurrent?.Invoke() != false &&
+            (retained ? OwnAreaExpansionStepCurrent(previous) :
+                ReferenceEquals(reopened,TryGetReopenedAreaExpansion(snapshot,summaryId)));
         if (!Handoff() || MessageBox.Show(Window.GetWindow(this),
             summaryId is null ? "Развернуть все оставшиеся строки последнего собственного сворачивания? Чужие группы м² не удаляются." :
                 "Развернуть только выбранную строку м²? Остальные группы и цены не изменятся.",
@@ -300,7 +315,7 @@ public partial class EstimateView
             MessageBoxResult.No) != MessageBoxResult.Yes || !Handoff()) return;
         try
         {
-            if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&
+            if (summaryId is null && previous.Command?.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&
                 TopOwnAreaHistoryStep(previous))
             {
                 await TryRunScopedAreaHistoryAsync(true, previous, owner);
@@ -309,7 +324,8 @@ public partial class EstimateView
             var session = _scopedSession;
             var prepared = await Task.Run(() =>
             {
-                var command = ((SqlAreaBySystemCommand)previous.Command.Adapter)
+                var command = reopened is not null ? reopened.Prepare(Guid.NewGuid(),session,summaryId) :
+                    ((SqlAreaBySystemCommand)previous.Command!.Adapter)
                     .PrepareOwnExpand(previous.Result, Guid.NewGuid(), session, summaryId);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });

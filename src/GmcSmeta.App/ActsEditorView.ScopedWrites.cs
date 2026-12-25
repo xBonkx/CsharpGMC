@@ -93,14 +93,8 @@ public partial class ActsEditorView
             sheet.Systems.Select(s=>(s.SystemId,s.Label,s.ParentId)).ToArray(),
             sheet.Systems.Select(s=>s.SystemId).ToHashSet(),rows.Select(r=>r.SystemId).ToHashSet());
 
-    private static bool HasOnlyExactIndependentPayableFormulas(SqlServerActs.ActSheetData sheet) =>
-        sheet.Positions.All(row=>row.LineFormula=="" ||
-            row is {LineId:>0,NativeLineBits:{ } bits} &&
-            SqlActExtraCommand.IsUnchangedIndependentPayableFormula(row.LineFormula,BitConverter.Int64BitsToDouble(bits.Qty)));
-
     private static bool IsManualPayableCandidate(SqlServerActs.ActSheetRow row) =>
         row is {OutOfKp:true,LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m} && bits.WorkPrice==0 &&
-        SqlActExtraCommand.IsUnchangedIndependentPayableFormula(row.LineFormula,BitConverter.Int64BitsToDouble(bits.Qty)) &&
         (bits.Qty==0L && row.QtyByKp==0m || BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d &&
             SqlActExtraCommand.IsPrivateRemovalPrice(BitConverter.Int64BitsToDouble(bits.Price)));
 
@@ -472,10 +466,10 @@ public partial class ActsEditorView
         // A group of private paid extras shares one native Snapshot read. No SQL per row;
         // the selected row's numbering and section preview are prepared only on its click.
         Dictionary<long,SqlActExtraCommand.Original>? manualDeletes=null;
-        if(extraAdapter && details is { Signed:false,ContractLocked:false,ManualTotalCents:>=0,SmrBySystem:false,SmrMode:"sum",
+        if(extraAdapter && details is { Signed:false,ContractLocked:false,ManualTotalCents:>=0,SmrMode:"sum",
                 DiscountOverride:true,DiscountPercent:0m } && details.Id==actId && details.ContractId==contractId &&
-            extraGrossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
-            (!hasFormula || details.ManualTotalCents>0 && HasOnlyExactIndependentPayableFormulas(sheet)) &&
+            extraGrossAdjustment==0 && (details.ManualTotalCents>0 || !details.SmrBySystem && string.IsNullOrEmpty(details.SectionAmountsJson)) &&
+            (!hasFormula || details.ManualTotalCents>0) &&
             ManualDeleteCandidates(sheet,details.ManualTotalCents) is {Length:>0} selected)
         {
             Dictionary<long,SqlActExtraCommand.Original>? Capture(SqlServerActs.ActSheetRow[] rows)
@@ -495,8 +489,8 @@ public partial class ActsEditorView
                 try
                 {
                     // Even a zero-volume row needs the whole financial proof if
-                    // the selected or surviving line has an independent expression.
-                    var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first) || hasFormula;
+                    // the selected or surviving line has a stored expression.
+                    var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first) || hasFormula || details.SmrBySystem || !string.IsNullOrEmpty(details.SectionAmountsJson);
                     if(payable && sheet.NativeOwner!=(contractId,actId))
                         throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
                     var nested=hierarchical && (rows.Length>1 || lastPrivateLine);
@@ -507,7 +501,9 @@ public partial class ActsEditorView
                         payablePositionSystems:nested && rows.Length==1 ? new HashSet<long>{first.SystemId} : null);
                     if(payable) native=native with {PayableAct=act};
                     if(!native.MatchesPayableHierarchy(sheet) || native.Header.Identity.Form!=sheet.Form || native.Header.Identity.ActNumber!=details.Number ||
-                        native.Header.Identity.ManualTotalCents!=details.ManualTotalCents) return null;
+                        native.Header.Identity.ManualTotalCents!=details.ManualTotalCents || native.Header.Identity.SmrBySystem!=details.SmrBySystem ||
+                        native.Header.Identity.SectionJson!=details.SectionAmountsJson || native.AllocationSystems is not null &&
+                        (details.Smr!=act.Smr || details.Transport!=act.Transport)) return null;
                     SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);
                     if(!payable) return SqlActExtraCommand.CanDeleteSavedManualEmpty(native,first.PositionId)
                         ? new Dictionary<long,SqlActExtraCommand.Original>{{first.PositionId,native}} : null;
@@ -1504,18 +1500,12 @@ public partial class ActsEditorView
         IReadOnlyList<long> BeforeSections,IReadOnlyList<long> AfterSections,
         IReadOnlyDictionary<long,(long LineId,long SystemId,string Before,string After)> Extras)
     {
-        // This deletion excludes manual allocations. Use the same ancestry
-        // rule as the actual grid projection; a native system may remain
-        // while its last visible row and ancestor headers disappear.
-        internal static long[] VisibleSections(SqlServerActs.ActSheetData sheet)
-        {
-            var visible=KsActSheetProjection.IncludeSectionAncestors(sheet.Systems,sheet.Positions.Select(p=>p.SystemId));
-            return sheet.Systems.Where(s=>visible.Contains(s.SystemId)).Select(s=>s.SystemId).ToArray();
-        }
+        internal required IReadOnlyList<KsActSheetProjection.SectionDisplay> ExpectedSections {get;init;}
+        internal bool RoundRows {get;init;}
 
-        public bool Matches(SqlServerActs.ActSheetData? sheet) =>
-            sheet is not null && !sheet.Positions.Any(p=>p.PositionId==Removed) &&
-            AfterSections.SequenceEqual(VisibleSections(sheet)) &&
+        public bool Matches(SqlServerActs.ActSheetData? sheet,SqlServerActs.ActDetails? details) =>
+            sheet is not null && details is not null && !sheet.Positions.Any(p=>p.PositionId==Removed) &&
+            ExpectedSections.SequenceEqual(ProjectActSections(sheet,details,false,RoundRows)) &&
             sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue).Count()==Extras.Count &&
             sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue).All(p=>
                 Extras.TryGetValue(p.PositionId,out var row) && p.LineId==row.LineId && p.SystemId==row.SystemId && p.NumText==row.After);
@@ -1529,9 +1519,10 @@ public partial class ActsEditorView
         var sections=ProjectActSections(after,details,false,basis.PayableAct!.RoundRows);
         var section=sections.SingleOrDefault(s=>s.SystemId==basis.SystemId);
         return new(id,basis.SystemId,section is null ? null : SectionAmountText(section),
-            PayableRemoval.VisibleSections(sheet),sections.Select(s=>s.SystemId).ToArray(),
+            ProjectActSections(sheet,details,false,basis.PayableAct.RoundRows).Select(s=>s.SystemId).ToArray(),sections.Select(s=>s.SystemId).ToArray(),
             after.Positions.Where(p=>original.ContainsKey(p.PositionId))
-                .ToDictionary(p=>p.PositionId,p=>(p.LineId!.Value,p.SystemId,original[p.PositionId].NumText,p.NumText)));
+                .ToDictionary(p=>p.PositionId,p=>(p.LineId!.Value,p.SystemId,original[p.PositionId].NumText,p.NumText)))
+            {ExpectedSections=sections,RoundRows=basis.PayableAct.RoundRows};
     }
 
     private Action? ShowPayableRemoval(PayableRemoval change)
@@ -1918,7 +1909,7 @@ public partial class ActsEditorView
             // Historical COMMIT evidence survives supersession. Do not retain
             // an inverse whose actual targets are no longer the own postimage.
             if(matches==true && pending.Command.Adapter is SqlActExtraCommand { PayableAfter:not null } payable &&
-                (!payable.MatchesPayableAfter(Current) || pending.Removal?.Matches(_sheet)!=true)) matches=false;
+                (!payable.MatchesPayableAfter(Current) || pending.Removal?.Matches(_sheet,_details)!=true)) matches=false;
             if(applied && matches==false)
             {
                 _scopedUndo.Clear(); _scopedRedo.Clear();

@@ -414,17 +414,18 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("JOIN dbo.objects o WITH (HOLDLOCK)", add);
     }
     [Fact]
-    public void ManualPayableDeletionUsesOnlyExactIndependentSurvivorFormulasAndWholeActProof()
+    public void ManualPayableDeletionUsesExactNativeGraphAndWholeActProof()
     {
         var scoped=AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
-        Assert.Contains("(!hasFormula || details.ManualTotalCents>0 && HasOnlyExactIndependentPayableFormulas(sheet))",scoped);
-        Assert.Contains("IsUnchangedIndependentPayableFormula(row.LineFormula,BitConverter.Int64BitsToDouble(bits.Qty))",scoped);
+        Assert.Contains("(!hasFormula || details.ManualTotalCents>0)",scoped);
         Assert.Contains("var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first) || hasFormula",scoped);
         Assert.Contains("capturePayableTag:payable",scoped);
         Assert.Contains("RequireDisplayedExtraLines(null,sheet,native)",scoped);
         var core=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("ActQuantityInput.MatchesIndependentFormula(formula,quantity)",core);
-        Assert.Contains("HasUnprovedPayableFormula(original.Lines)",core);
+        Assert.Contains("if(capturePayableTag) payableFormulas=PayableFormulaProof.FromCalculated(nativeLines,calculated)",core);
+        Assert.Contains("HasUnprovedPayableFormula(current)",core);
+        Assert.Contains("HasUnprovedPayableFormula(after)",core);
         Assert.Contains("own.Id<=0 || !payable && own.Formula.Length!=0",core);
         Assert.Contains("extras.Any(row=>!IsManualPayableCandidate(row))",scoped);
         Assert.Contains("bits.Qty==0L && row.QtyByKp==0m",scoped);

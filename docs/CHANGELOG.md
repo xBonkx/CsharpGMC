@@ -1,3 +1,5 @@
+25.12.2026 · S-01 [A1427–A1433](S1_ACCEPT_A1000.md#s01-accept-a1427): 02.6, 12.6.2/3, 14.4.1 целиком; 01/06/08 partial. 113→109 open steps, 17 parent tasks. +979/−315 src, +443/−74 tests; App.Checks 0 errors, 688/697 addressed Core (9 verified baseline). Live separately, no release.
+
 25.12.2026 · S-01 №01.3/01.4/01.5 [A1426](S1_ACCEPT_A1000.md#s01-accept-a1426): company КП distinct captured note/financial mixed series, common typed sparse readback and ordered receipt proof. +339/−96 src, +113/−9 tests; App.Checks 0 errors, 140/143 Core (3 previous source assertions), live separately. №01 remains open.
 
 25.12.2026 · S-01 №01.3/01.5 [A1425](S1_ACCEPT_A1000.md#s01-accept-a1425): ordinary independent heterogeneous multi-row pre-ACK admission, common canonical cost numeric subset and actual FIFO reject/unknown tail stops. +181/−49 src, +200/−9 tests; App.Checks 0 errors, 127/130 Core (3 previous source assertions), live separately. №01 remains open.

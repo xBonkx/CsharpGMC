@@ -30,7 +30,8 @@ internal static partial class RuntimePhysicalInputChecks
             (DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
         DataGridColumn? Col(string f)=>grid.Columns.FirstOrDefault(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
             (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==f||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==f));
-        var fields=financialRootNotes?new List<string>{"qty","note","price","purchase_price"}:new List<string>{"qty","name","price","unit","purchase_price"};
+        var noteField=tab=="Materials"?"cost_note":"note";
+        var fields=financialRootNotes?new List<string>{"qty",noteField,"price","purchase_price"}:new List<string>{"qty","name","price","unit","purchase_price"};
         if(financialRootNotes && Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1") (fields[0],fields[1])=(fields[1],fields[0]);
         if(!financialRootNotes && tab!="Summary")fields.Insert(2,tab=="Estimate"?"note":"cost_note");
         if(fields.Any(f=>Col(f) is null) || state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity ||
@@ -42,7 +43,7 @@ internal static partial class RuntimePhysicalInputChecks
                 !identity.HasChildren(id) && native is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
                 !EstimateStatistics.IsWorkName(native.Name.Value as string??"") && (row switch
                 {
-                    EstimateView.MaterialsRow {HasFact:false,HasChildren:false,Source:{NativeProcurementId:null,Fact:null}}=>true,
+                    EstimateView.MaterialsRow {HasFact:false,HasChildren:false,Source:{Fact:null} material}=>financialRootNotes?material.NativeProcurementId is >0:material.NativeProcurementId is null,
                     EstimateView.SummaryRow=>state("_costSummaryData") is CostSummaryData data && data.Rows.Any(r=>r.Id==id && !r.Kids && !r.Fact && r.FactPrice is null && r.NativeProcurementId is null),
                     EditableEstimateRow=>true,_=>false
                 });
@@ -50,13 +51,17 @@ internal static partial class RuntimePhysicalInputChecks
         var roots=grid.Items.Cast<object>().Where(Leaf).Take(fields.Count+1).ToArray();
         if(financialRootNotes)
         {
-            if(state("_scopedEstimateFinancial") is not {} basis || Member(basis,"FinancialRoots") is not SqlFinancialGraphCommand.FinancialRootSeries series ||
-                Member(basis,"Original") is not SqlFinancialGraphOriginal graph || state("_scopedCells") is not {} cells ||
-                Member(cells,"Notes") is not IReadOnlyDictionary<long,SqlNoteWriteBaseline> notes)return Fail("financial native roots");
+            if(state(tab=="Materials"?"_scopedMaterialsFinancial":"_scopedEstimateFinancial") is not {} basis ||
+                Member(basis,"FinancialRoots") is not SqlFinancialGraphCommand.FinancialRootSeries series ||
+                Member(basis,"Original") is not SqlFinancialGraphOriginal graph || state(tab=="Materials"?"_scopedMaterialsCells":"_scopedCells") is not {} cells)return Fail("financial native roots");
+            var notes=tab=="Materials" && Member(cells,"AdditionalText") is IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> text?
+                text.Where(p=>p.Key.Field==noteField).ToDictionary(p=>p.Key.Id,p=>p.Value):
+                Member(cells,"Notes") as IReadOnlyDictionary<long,SqlNoteWriteBaseline>;
+            if(notes is null)return Fail("financial note originals");
             var candidates=grid.Items.Cast<object>().Where(Leaf).ToArray();var selected=new List<object>();
             foreach(var field in fields)
             {
-                var target=candidates.FirstOrDefault(row=>!selected.Contains(row) && (field=="note"?
+                var target=candidates.FirstOrDefault(row=>!selected.Contains(row) && (field==noteField?
                     notes.TryGetValue(PhysicalId(row),out var n)&&series.MatchesNoteNative(graph,PhysicalId(row),n):series.CanReserve(graph,PhysicalId(row),field)));
                 if(target is null)return Fail("financial native root "+field);selected.Add(target);
             }
@@ -85,7 +90,7 @@ internal static partial class RuntimePhysicalInputChecks
                         Member(burst,"Accepted") is not IList entries || History().Length!=count ||
                         entries.Cast<object>().Any(e=>Member(e,"Completion") is not Task {IsCompleted:false}) ||
                         (!financialRootNotes?entries.Count!=i+1:Member(burst,"CompanyRows") is not HashSet<long> reserved || reserved.Count!=i+1 ||
-                            Member(burst,"FinancialNoteReservations") is not IDictionary noteSlots || noteSlots.Count!=fields.Take(i+1).Count(f=>f=="note")))return Fail("pre-ACK FIFO "+fields[i]);
+                            Member(burst,"FinancialNoteReservations") is not IDictionary noteSlots || noteSlots.Count!=fields.Take(i+1).Count(f=>f==noteField)))return Fail("pre-ACK FIFO "+fields[i]);
                 }
             }
             finally {tx.Rollback();}

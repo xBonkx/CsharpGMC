@@ -79,7 +79,8 @@ public sealed record SqlWriteFeedPage
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
         bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false,
-        bool exactFifo = false,IReadOnlySet<SqlWriteTarget>? ownedQtyMaps=null,IReadOnlySet<SqlWriteTarget>? ownedPriceMaps=null)
+        bool exactFifo = false,IReadOnlySet<SqlWriteTarget>? ownedQtyMaps=null,IReadOnlySet<SqlWriteTarget>? ownedPriceMaps=null,
+        IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -96,6 +97,21 @@ public sealed record SqlWriteFeedPage
         if(ownedQtyMaps is not null && ownedPriceMaps is not null ||
             !PairedMaps(ownedQtyMaps,"qty") || !PairedMaps(ownedPriceMaps,"price"))return false;
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
+        // A mixed material-note slot requires a typed singleton receipt from
+        // the exact FIFO, not just a recognized field name in the journal.
+        HashSet<SqlWriteReceipt>? materialNotes=null;
+        if(ownedMaterialNoteReceipts is not null)
+        {
+            if(!exactFifo || articles is not null || singleMaterialNote || ownedMaterialNoteReceipts.Count==0)return false;
+            materialNotes=new();var noteRoots=new HashSet<long>();
+            foreach(var note in ownedMaterialNoteReceipts)
+            {
+                if(note.GeneratedIdentity is not null || note.Changes is not [var delta] ||
+                    delta.Target is not {Entity:SqlWriteEntity.Position,Field:"cost_note"} || delta.Before.Equals(delta.After) ||
+                    !noteRoots.Add(delta.Target.Id) || !materialNotes.Add(note) || !receipts.Contains(note))return false;
+            }
+            if(receipts.Any(r=>!materialNotes.Contains(r) && r.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && noteRoots.Contains(c.Target.Id))))return false;
+        }
         if (articles is not null)
         {
             if (singleMaterialNote || articles.Count != receipts.Count) return false;
@@ -116,10 +132,10 @@ public sealed record SqlWriteFeedPage
                 latest[a]=delta;
             }
         }
-        bool AcceptedTarget(SqlWriteTarget t) => articles is not null
+        bool AcceptedTarget(SqlWriteTarget t,SqlWriteReceipt receipt) => articles is not null
             ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
-              "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note" ||
+              "work_price" or "work_cost" or "work_sell" or "note" || (costNote || materialNotes?.Contains(receipt)==true) && t.Field == "cost_note" ||
                 ownedQtyMaps?.Contains(t)==true || ownedPriceMaps?.Contains(t)==true);
         var pending = new Dictionary<Guid, SqlWriteReceipt>();
         foreach (var receipt in receipts)
@@ -128,7 +144,7 @@ public sealed record SqlWriteFeedPage
         {
             if (!ContainsNotificationAfter(basis, change) || !pending.Remove(change.OperationId, out var receipt) ||
                 change.ClientSessionId != receipt.ClientSessionId || change.RequestFingerprint != receipt.RequestFingerprint ||
-                change.Targets.Count == 0 || change.Targets.Any(t => !AcceptedTarget(t)) ||
+                change.Targets.Count == 0 || change.Targets.Any(t => !AcceptedTarget(t,receipt)) ||
                 !receipt.Changes.Where(c => !c.Before.Equals(c.After)).Select(c => c.Target).SequenceEqual(change.Targets))
                 return false;
         }

@@ -19,7 +19,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         rows.Sum(r=>1L+(r.Children?.Count??0))<SqlPositionOrderOriginal.MaxPositions &&
         rows.All(r=>r is FirstFormulaCopy proved ? proved.Unchanged && proved.Epoch==empty.Identity.ProtocolEpoch :
             r.GetType()==typeof(CopiedRow) && PlainDisplayRoot(r)) &&
-        (!rows.Any(r=>r is FirstFormulaCopy) || rows.All(r=>!EstimateStatistics.IsWorkName(r.Name))) &&
+        (!rows.Any(r=>r is FirstFormulaCopy) || rows.All(r=>r is FirstFormulaCopy || HasMaterialClipboardRootShape(r))) &&
         SqlServerDatabase.ValidateCopiedRows(rows) is null;
 
     internal static SqlRootPositionInsertCommand CreateOwnedFirstClipboard(string nonce,Original empty,IReadOnlyList<CopiedRow> rows,
@@ -61,7 +61,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static bool SupportsFirstReviewedCatalogKeys(string nonce,Original empty,IReadOnlyList<CopiedRow> roots) =>
         SupportsFirstClipboardShape(empty,roots) &&
         (roots is [FirstFormulaCopy {Origin:null} leaf] && leaf.Nonce==nonce && leaf.Children is not {Count:>0} ||
-         ProvenComponentFormulaFamilies(roots,nonce,empty.Identity.ProtocolEpoch,anyVerifiedShape:true));
+         ProvenComponentFormulaFamilies(roots,nonce,empty.Identity.ProtocolEpoch,firstSection:true));
 
     internal static SqlRootPositionInsertCommand CreateOwnedFirstReviewedClipboard(string nonce,Original empty,
         IReadOnlyList<CopiedRow> roots,IReadOnlyList<long> catalog,Guid operation,Guid owner)

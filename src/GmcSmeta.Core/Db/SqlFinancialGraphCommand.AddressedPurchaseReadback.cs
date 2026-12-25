@@ -44,9 +44,9 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes) => NoteTarget(basis,note,notes,AddressedNoteNative);
 
     private static long? NoteTarget(SqlFinancialGraphOriginal basis,SqlSchema32NoteCommand note,
-        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes,Func<SqlFinancialGraphOriginal,long,SqlNoteWriteBaseline,bool> nativeMatches) =>
-        note.IsDirectEstimateTextReadback && note.Nonce==basis.FixtureNonce && note.Intent.ProtocolEpoch==basis.Identity.ProtocolEpoch &&
-        note.Intent.Changes is [var delta] && delta.Target is {Entity:SqlWriteEntity.Position,Field:"note"} &&
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes,Func<SqlFinancialGraphOriginal,long,SqlNoteWriteBaseline,bool> nativeMatches,string field="note") =>
+        (field=="note"?note.IsDirectEstimateTextReadback:field=="cost_note"&&note.IsSingleMaterialNote) && note.Nonce==basis.FixtureNonce && note.Intent.ProtocolEpoch==basis.Identity.ProtocolEpoch &&
+        note.Intent.Changes is [var delta] && delta.Target is {Entity:SqlWriteEntity.Position} && delta.Target.Field==field &&
         notes?.TryGetValue(delta.Target.Id,out var native)==true && nativeMatches(basis,delta.Target.Id,native) &&
         delta.Expected.Equals(native.OriginalNote) && !delta.Expected.Equals(delta.Desired) &&
         native.Dependencies(requireInEstimate:true).Append(new SqlWriteExpectation(delta.Target,delta.Expected))
@@ -57,10 +57,15 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static SqlWriteAppliedChange? OwnNote(SqlFinancialGraphOriginal basis,SqlSchema32NoteCommand note,
         SqlWriteReceipt own,Guid session,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? notes,
-        Func<SqlFinancialGraphOriginal,long,SqlNoteWriteBaseline,bool> nativeMatches) =>
+        Func<SqlFinancialGraphOriginal,long,SqlNoteWriteBaseline,bool> nativeMatches,string field="note") =>
         session!=Guid.Empty && note.Intent.ClientSessionId==session && own.ClientSessionId==session && own.GeneratedIdentity is null &&
-        NoteTarget(basis,note,notes,nativeMatches) is long id && own.Changes is [var delta] &&
-        note.MatchesEstimateTextReadback(own,notes![id].WithConfirmedValue(delta.After)) ? delta : null;
+        NoteTarget(basis,note,notes,nativeMatches,field) is long id && own.Changes is [var delta] &&
+        MatchesRootNoteReadback(note,own,notes![id].WithConfirmedValue(delta.After)) ? delta : null;
+
+    private static bool MatchesRootNoteReadback(SqlSchema32NoteCommand note,SqlWriteReceipt own,SqlNoteWriteBaseline native)=>
+        native.Field=="note"?note.MatchesEstimateTextReadback(own,native):
+        native.Field=="cost_note" && note.MatchesSingleMaterialNoteReadback(own,
+            new Dictionary<(long,string),SqlNoteWriteBaseline>{{(native.PositionId,native.Field),native}});
 
     internal sealed record AddressedPurchaseSeries(SqlFinancialGraphOriginal Original,
         IReadOnlyDictionary<long,SqlWriteAppliedChange> Values,IReadOnlySet<Guid> Operations,

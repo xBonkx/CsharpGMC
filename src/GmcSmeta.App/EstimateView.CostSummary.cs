@@ -238,10 +238,10 @@ public partial class EstimateView
         }
     }
 
-    private sealed class SummaryOpening(CostSummaryData data, SqlWriteFeedCursor cursor)
+    private sealed class SummaryOpening(CostSummaryData data, SqlWriteFeedCursor? cursor)
     {
         internal readonly CostSummaryData Data = data;
-        internal readonly SqlWriteFeedCursor Cursor = cursor;
+        internal readonly SqlWriteFeedCursor? Cursor = cursor;
         internal readonly Stack<Action> Undo = new();
         internal object? Source;
         internal IReadOnlyList<SummaryRow>? Rows;
@@ -332,10 +332,13 @@ public partial class EstimateView
         using var request = _summaryLoadRequest.Begin();
         var token = request.Token;
         Task? pendingRead = null;
-        var previewView = !force && nonce is not null && SummaryGrid.ItemsSource is null &&
+        var previewView = !force && SummaryGrid.ItemsSource is null &&
             _costSummaryData is null && _summaryPendingView is null ? SummaryView : null;
         bool ReadCurrent() => CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) &&
             !_detached && _scopedReadNonce == nonce;
+        bool OpeningContextCurrent(SqlWriteFeedCursor? result) => nonce is not null ? ScopedReadCurrent(result) :
+            result is null && expected == _serverRevision && _visibleEstimateMode == "summary" && visit == _summaryFeedVisit &&
+            ReferenceEquals(document, _estimate) && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(SummaryGrid);
         bool ScopedReadCurrent(SqlWriteFeedCursor? result) =>
             _visibleEstimateMode == "summary" && expected == _serverRevision &&
             visit == _summaryFeedVisit && ReferenceEquals(document, _estimate) &&
@@ -355,7 +358,7 @@ public partial class EstimateView
             var firstPaintRows = previewView is null ? 0 : MeasuredBudget();
             if (firstPaintRows == 0 && previewView is not null)
                 firstPaintRows = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, OpeningGridRows.RowHeightBound(grid));
-            var offer = new TaskCompletionSource<(CostSummaryData Data, SqlWriteFeedCursor Cursor, SummaryRow[] Rows)>(
+            var offer = new TaskCompletionSource<(CostSummaryData Data, SqlWriteFeedCursor? Cursor, SummaryRow[] Rows)>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var formatted = new TaskCompletionSource<IReadOnlyList<SummaryRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
             var identityReadback = CaptureCostTabIdentityReadback(materials: false);
@@ -416,7 +419,7 @@ public partial class EstimateView
                     return (Data: (CostSummaryData?)null, Revision: before, Missing: (CostMissingPriceIndex?)null,
                         Labels: (Dictionary<long, string>?)null, Search: (CostSummarySearchIndex?)null, Baseline: (CellWriteBaseline?)null,
                         Prepared: (PreparedSummaryProjection?)null, Cursor: (SqlWriteFeedCursor?)null, Owned: (OwnedSummarySnapshot?)null, Kinds: (IReadOnlySet<string>?)null);
-                var data = CostFinancialSnapshot.CanReuse(cachedSummary, cachedRevision, before)
+                var data = CostFinancialSnapshot.CanReuse(conn, contract, cachedSummary, cachedRevision, before)
                     ? cachedSummary! : SqlServerCostSummary.Summary(conn, contract, token);
                 var baseline = publishedBaseline ?? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contract, token);
                 if (baseline is null || string.IsNullOrWhiteSpace(before) ||
@@ -424,7 +427,12 @@ public partial class EstimateView
                     throw new InvalidOperationException("Данные изменились во время чтения сводной. Повтори обновление.");
                 token.ThrowIfCancellationRequested();
                 using var prepare = StartupTrace.Measure("embedded_summary_prepare");
-                var prepared = PrepareSummaryProjection(data, options, token, cache);
+                // Legacy loans have no S-01 cursor. Offer only after the actual
+                // revision pair and baseline check on this very connection.
+                var prepared = PrepareSummaryProjection(data, options, token, cache,
+                    previewView is null ? null : rows => offer.TrySetResult((data, null, rows)),
+                    firstPaintRows, openingPicker: previewView is not null);
+                formatted.TrySetResult(prepared.Result.Rows);
                 return (Data: (CostSummaryData?)data, Revision: before, Missing: (CostMissingPriceIndex?)prepared.Missing,
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
                     Baseline: (CellWriteBaseline?)baseline, Prepared: (PreparedSummaryProjection?)prepared, Cursor: (SqlWriteFeedCursor?)null, Owned: (OwnedSummarySnapshot?)null, Kinds: (IReadOnlySet<string>?)null);
@@ -436,7 +444,7 @@ public partial class EstimateView
             {
                 var offered = offer.Task.Result;
                 bool Current() => !token.IsCancellationRequested && !read.IsCanceled && !read.IsFaulted &&
-                    ReadCurrent() && ScopedReadCurrent(offered.Cursor) && ReferenceEquals(previewView, SummaryView) &&
+                    ReadCurrent() && OpeningContextCurrent(offered.Cursor) && ReferenceEquals(previewView, SummaryView) &&
                     previewView.IsVisible && ReferenceEquals(grid, SummaryGrid) && _costSummaryData is null &&
                     (!read.IsCompletedSuccessfully || ReferenceEquals(read.Result.Data, offered.Data));
                 async Task<IReadOnlyList<SummaryRow>> Full()
@@ -489,7 +497,8 @@ public partial class EstimateView
             {
                 if (!ScopedReadCurrent(snapshot.Cursor)) return;
             }
-            else if (!ConfirmCostTabRevision(expected, snapshot.Revision)) return;
+            else if (!ConfirmCostTabRevision(expected, snapshot.Revision) ||
+                previewView is not null && !OpeningContextCurrent(null)) return;
             if (snapshot.Data is null)
             {
                 _summaryRevision = snapshot.Revision;
@@ -503,22 +512,23 @@ public partial class EstimateView
                 if (!ReferenceEquals(snapshot.Data, opening.Data) || !ReferenceEquals(snapshot.Cursor, opening.Cursor) ||
                     !opening.ViewChanged && !ReferenceEquals(snapshot.Prepared!.Result.Rows, opening.Rows)) ClearSummaryOpening();
             }
-            if (previewView is not null && (options.Systems.Count == 0 || HasNativeSummaryOpeningOwner(snapshot.Data)))
+            if (previewView is not null)
             {
                 var lease = _summaryOpening;
                 var source = grid.ItemsSource;
-                bool OwnsView() => ReadCurrent() && ScopedReadCurrent(snapshot.Cursor) && _costSummaryData is null &&
+                if (lease is null && source is not null) return;
+                bool OwnsView() => ReadCurrent() && OpeningContextCurrent(snapshot.Cursor) && _costSummaryData is null &&
                     ReferenceEquals(grid, SummaryGrid) && ReferenceEquals(previewView, SummaryView) &&
                     ReferenceEquals(lease, _summaryOpening) && ReferenceEquals(source, grid.ItemsSource);
                 // Recheck options in this dispatcher turn as well: input can be queued between
                 // completion of a worker and resumption of the outer load.
-                while (!SameSummaryProjectionOptions(snapshot.Prepared!.Options,
-                    OpeningSummaryOptions(snapshot.Data, CaptureSummaryProjectionOptions())))
+                while (!SameSummaryProjectionOptions(snapshot.Prepared!.RequestedOptions, CaptureSummaryProjectionOptions()))
                 {
                     var latest = await PrepareLatestOpeningSummaryAsync(snapshot.Prepared, OwnsView);
                     if (latest is null || !OwnsView()) return;
                     snapshot.Prepared = latest;
                 }
+                if (!OwnsView()) return;
             }
             var changedColdView = previewView is not null && _summarySearchDirty;
             PublishLoadedSummary(snapshot.Data, snapshot.Prepared!, snapshot.Revision, snapshot.Baseline,

@@ -16,12 +16,18 @@ public partial class EstimateView
         if (pending.Version == _materialsLoadVersion) pending.Show();
     }
 
-    private sealed class CheckedMaterialsOpening(int version, CostMaterialsData data)
+    private sealed class CheckedMaterialsOpening(int version, CostMaterialsData data, Func<bool> current, CancellationToken token)
     {
         internal readonly int Version = version;
         internal readonly CostMaterialsData Data = data;
         internal readonly Stack<Action> Undo = new();
         internal object? Source;
+        internal readonly Func<bool> Current = current;
+        internal readonly CancellationToken Token = token;
+        internal MaterialsProjectionOptions? Choice;
+        internal Task<MaterialsPreparedProjection?>? Sorted;
+        internal Exception? SortError;
+        internal Action? CancelSort;
         internal bool Complete, Retain, ViewChanged;
     }
 
@@ -38,6 +44,72 @@ public partial class EstimateView
         _materialsSearchDirty = true;
         CancelMaterialsSearchProjection();
         return true;
+    }
+
+    // A sort changes presentation, not the native read. Stop its old tail,
+    // start the canonical projection immediately, and keep the mounted rows
+    // read-only until this same source and the latest choice can be handed on.
+    private void ChooseColdMaterialsView(string mode, string sort)
+    {
+        if (_checkedMaterialsOpening is not { Source: not null } opening || !opening.Current() ||
+            !ReferenceEquals(MaterialsGrid.ItemsSource, opening.Source) ||
+            GridEditInteraction.EditingCellContent(MaterialsGrid) is not null || !DeferColdMaterialsFilter()) return;
+        var options = new MaterialsProjectionOptions(_contractId, mode, sort, _materialsOrderVersion + 1, new());
+        var filter = CaptureMaterialsFilter();
+        opening.Choice = options;
+        opening.SortError = null;
+        var sorted = Sort();
+        if (ReferenceEquals(opening.Choice, options)) opening.Sorted = sorted;
+        async Task<MaterialsPreparedProjection?> Sort()
+        {
+            using var request = _materialsViewProjection.Begin();
+            if (ReferenceEquals(opening.Choice, options))
+                opening.CancelSort = () => { if (request.IsCurrent) _materialsViewProjection.Cancel(); };
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(request.Token, opening.Token);
+            try { return await Task.Run(() => PrepareMaterialsProjection(opening.Data, options, cancel.Token, filter), cancel.Token); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return null; }
+            catch (Exception ex)
+            {
+                if (ReferenceEquals(opening.Choice, options)) opening.SortError = ex;
+                return null;
+            }
+        }
+    }
+
+    private async Task<MaterialsPreparedProjection?> LatestMaterialsOpeningAsync(MaterialsPreparedProjection original,
+        Func<bool> owner, CancellationToken token)
+    {
+        var opening = _checkedMaterialsOpening;
+        var source = MaterialsGrid?.ItemsSource;
+        // The producer's owner callback already fences the active grid editor.
+        bool Current() => owner() && !token.IsCancellationRequested && opening?.Current() != false && ReferenceEquals(opening, _checkedMaterialsOpening) &&
+            ReferenceEquals(source, MaterialsGrid?.ItemsSource);
+        while (Current())
+        {
+            var choice = opening?.Choice;
+            var sorted = opening?.Sorted;
+            var prepared = sorted is null ? original : await sorted;
+            if (!Current()) return null;
+            if (!ReferenceEquals(choice, opening?.Choice)) continue;
+            if (opening?.SortError is { } error) throw new InvalidOperationException("Не удалось подготовить выбранный вид материалов.", error);
+            if (prepared is null || !ReferenceEquals(prepared.Data, original.Data)) return null;
+            bool SameChoice() => Current() && ReferenceEquals(choice, opening?.Choice);
+            var filtered = await PrepareLatestOpeningMaterialsFilterAsync(prepared, SameChoice, token);
+            if (!Current()) return null;
+            if (!SameChoice()) continue;
+            if (!filtered) return null;
+            if (choice is not null)
+            {
+                if (!ReferenceEquals(prepared.Options, choice) || !ReferenceEquals(original.Data, opening!.Data) ||
+                    choice.OrderVersion != _materialsOrderVersion + 1) return null;
+                _materialsMode = choice.Mode;
+                _materialsSort = choice.Sort;
+                _materialsOrder = choice.Order;
+                _materialsOrderVersion = choice.OrderVersion;
+            }
+            return prepared;
+        }
+        return null;
     }
 
     // Both the completed read and the earlier display result use this formatter.
@@ -75,7 +147,7 @@ public partial class EstimateView
         await Task.WhenAny(first.Task, work);
         if (!first.Task.IsCompletedSuccessfully || work.IsFaulted || work.IsCanceled || !Eligible())
             return await work;
-        var visit = _checkedMaterialsOpening = new(version, data);
+        var visit = _checkedMaterialsOpening = new(version, data, Current, token);
         bool Live() => !work.IsFaulted && !work.IsCanceled && ReferenceEquals(visit, _checkedMaterialsOpening) &&
             !visit.ViewChanged && Visible() && Eligible();
         async Task<IReadOnlyList<MaterialsRow>> Full() => (await work).InitialVisibility!.PreparedVisibleRows;
@@ -98,7 +170,7 @@ public partial class EstimateView
                 return await Full();
             }
             var paint = BindOpeningRows(grid, prefix, Live, visit.Undo, Complete, () => visit.Retain,
-                measuredPrefix: measured, mounted: source => visit.Source = source,
+                static rows => new EstimateGridRowUpdates.BatchRows<MaterialsRow>(rows), measuredPrefix: measured, mounted: source => visit.Source = source,
                 interacted: () => SupersedeAcceptedColdView("materials", grid));
             if (Live() && ReferenceEquals(grid.ItemsSource, visit.Source)) StartupTrace.Mark("embedded_materials_opening_viewport_bound");
             visit.Complete = await paint;
@@ -134,6 +206,7 @@ public partial class EstimateView
         if (_checkedMaterialsOpening is { } visit && visit.Version == version)
         {
             _checkedMaterialsOpening = null;
+            visit.CancelSort?.Invoke();
             while (visit.Undo.TryPop(out var release)) release();
         }
         if (_prewarmedMaterialsOpening?.Version == version) _prewarmedMaterialsOpening = null;

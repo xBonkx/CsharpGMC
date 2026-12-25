@@ -41,6 +41,31 @@ internal static class SummaryWideProjectionChecks
                 throw new Exception("Wide-filter groups, member IDs, disclosure, stable sort or amounts changed.");
         }
 
+        // A confirmed capture without native system ranges (interleaved
+        // systems here) may open in every sort/group. A clone is not its owner.
+        var captured = EstimateView.RefreshSummaryIndices(data, null, default);
+        foreach (var mode in new[] { "kp", "sup", "same" })
+        foreach (var sort in new[] { "kp", "name", "sell", "cost", "margin", "pct" })
+        foreach (var query in new[] { "типовая", "нет совпадений" })
+        {
+            var route = input with { Mode = mode, Sort = sort, Search = query, SystemIds = [1, 2],
+                SearchIndex = captured.Search, Labels = captured.Labels, CheckedOpeningPicker = true, OpeningSource = captured };
+            EstimateView.SummaryRow[]? first = null;
+            var result = EstimateView.BuildSummaryProjection(route, default, rows =>
+            {
+                if (first is not null) throw new Exception("Duplicate borrowed first frame.");
+                first = rows;
+            }, 24);
+            var baseline = EstimateView.BuildSummaryProjection(route with { OpeningSource = null }, default);
+            if (first is null || !first.SequenceEqual(result.Rows.Take(24), ReferenceEqualityComparer.Instance) ||
+                !SummaryRowSequence.Same(result.Rows, baseline.Rows) || result.Shown != baseline.Shown ||
+                result.MSell != baseline.MSell || result.WSell != baseline.WSell || result.Amounts != baseline.Amounts)
+                throw new Exception("Borrowed frame lost an exact group, stable order, subtotal, or row reference.");
+            foreach (var stale in new[] { route with { Data = data with { } }, route with { SearchIndex = index },
+                route with { Labels = new(captured.Labels) }, route with { CheckedOpeningPicker = false } })
+                EstimateView.BuildSummaryProjection(stale, default, _ => throw new Exception("Foreign borrowed frame."), 24);
+        }
+
         // The accepted ordinary KP view already has exact native membership
         // and group amounts for this active search. Folding must not rebuild
         // that membership, and opening an initially folded group formats

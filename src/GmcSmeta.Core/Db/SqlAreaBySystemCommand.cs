@@ -58,10 +58,16 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             SqlWriteValue.From(beforeFingerprint))).Append(new(
             new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_native_preimage"),
             SqlWriteValue.From(protectedOriginal.Digest)));
+        if (original.Principal is { } principal)
+            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_owner_sid"),
+                SqlWriteValue.From(principal)));
         if (CreatesWhole)
         {
             dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_new_section_order"),
                 SqlWriteValue.From(original.NewWholeSystemOrder)));
+        }
+        if (CreatesWhole || original.SourceMarker is not null)
+        {
             if ((inverse ?? renewalSource) is { } own)
                 dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_source_operation"),
                     SqlWriteValue.From(own.Source.OperationId)));
@@ -70,6 +76,8 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             [new(target, SqlWriteValue.From(inverse is null ? empty : marker),
                 SqlWriteValue.From(inverse is null ? marker : empty))],
             dependencies, protocolEpoch: original.Identity.ProtocolEpoch);
+        if (original.Principal is not null && original.SourceMarker is null)
+            this.original = original.WithMarker(AreaLocator.From(Intent, protectedOriginal.PayloadSize(GeneratedCount)).ToString());
     }
 
     internal static SqlAreaBySystemCommand Prepare(string nonce, Original original, Guid operation, Guid owner) =>
@@ -249,7 +257,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
                 rectangularOnly: original.RectangularOnly, onCreatedSummary: ids.Add,
                 onlySourceIds: recollapseIds is null ? null :
                     affected.SelectMany(index => original.Groups[index].Rows).Select(row => row.Id).ToHashSet(),
-                existingWholeSystemId: original.ExistingWholeSystemId ?? ownedSystem);
+                existingWholeSystemId: original.ExistingWholeSystemId ?? ownedSystem, areaSource:original.SourceMarker);
             var rowCount = affected.Sum(index => original.Groups[index].Rows.Count);
             if (!result.Saved || result.ModeChanged != ExpandsLastGroup || result.Groups != affected.Length ||
                 result.Rows != rowCount || ids.Count != affected.Length)
@@ -376,13 +384,14 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     private void RequireCurrent(SqlConnection conn, SqlTransaction tx, CellWriteBaseline expected)
     {
         var current = Original.ReadOwned(conn, tx, original.Identity.ContractId, default);
-        if (current.Identity != original.Identity || !Original.MatchesImage(expected, current.Image))
+        if (current.Identity != original.Identity || original.Principal is { } principal && current.Principal!=principal ||
+            !Original.MatchesImage(expected, current.Image))
             throw new SqlWriteDependencyException("КП или состав м² изменились. Обновите смету.");
     }
 
     internal bool MatchesReadback(Inspection observed, SqlWriteExecutionResult confirmed)
     {
-        if (observed.Identity != original.Identity ||
+        if (observed.Identity != original.Identity || original.Principal is { } principal && observed.Principal!=principal ||
             !SqlWriteReceipt.IsConfirmed(Intent.ClientSessionId, Intent, confirmed)) return false;
         if (CreatesWhole && inverse is not null &&
             !ReadOwnIds(confirmed.Receipt!.GeneratedIdentity,new(Intent)).SequenceEqual(inverse.Ids)) return false;

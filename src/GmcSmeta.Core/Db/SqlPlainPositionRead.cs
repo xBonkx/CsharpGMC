@@ -50,9 +50,14 @@ internal static class SqlPlainPositionRead
 
     // The legal plan workbook has its own exact owner and proves the
     // procurement row (or absence) separately in the same XML statement.
-    internal static string IndependentRootWithoutProcurement(bool lockAbsence)
+    internal static string IndependentRootWithoutProcurement(bool lockAbsence,bool splitIncoming=false)
     {
         var predicate=PlainPositionEligibility.Replace(NoProcurement,"",StringComparison.Ordinal);
+        if(splitIncoming)
+            predicate=predicate.Replace("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)",
+                "NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id) AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",StringComparison.Ordinal)
+                .Replace("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
+                "NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",StringComparison.Ordinal);
         if (!lockAbsence) return predicate;
         foreach(var alias in new[]{"dbo.contracts d","dbo.positions ch","dbo.act_lines al",
             "dbo.shipment_lines sl","dbo.movements m"})
@@ -157,6 +162,17 @@ internal static class SqlPlainPositionRead
                 AND cp.stage_src IS NULL AND ISNULL(cp.out_of_kp,0)=0))
         """;
 
+    // Separate legal and ordinary company owners; retain exact native ranges.
+    private static string LegalMaterialNotePositionEligibilityWithCompanyRoot(bool lockAbsence)
+    {
+        var hold=lockAbsence?" WITH(HOLDLOCK)":"";
+        return " AND (("+LegalMaterialNotePositionEligibility.TrimStart()[4..]+") OR ("+
+            "c.kind=N'kp' AND c.company_id>0 AND c.form IN(N'',N'kp') AND c.locked=0 AND c.stage_of IS NULL AND c.stage_rest=0 "+
+            "AND c.base_contract_id IS NULL AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 AND sy.stage_sys_src IS NULL AND p.out_of_kp=0 "+
+            IndependentRootWithoutProcurement(lockAbsence,splitIncoming:true)+" "+NoAgreementMapping+
+            $" AND EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id AND pr.cost_price IS NULL)))";
+    }
+
     private static readonly string EstimateScalarFrom = SqlSectionOrderOriginal.OwnedIdentityFrom
         .Replace("FROM dbo.contracts c", """
             FROM {{noteFrom}} JOIN dbo.contracts c ON c.id=requested.contract_id
@@ -177,8 +193,9 @@ internal static class SqlPlainPositionRead
         return "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.[" + field +
             "],c.name,sy.name,c.form,requested.ordinal,p.parent_id,p.stage_src," +
             SqlSectionOrderOriginal.OwnedIdentityColumns + evidence + basisRule +
+            (field=="cost_note"?",CASE WHEN c.kind=N'kp' THEN p.extra_json END":"") +
             " " + EstimateScalarFrom.Replace("{{noteFrom}}", targets, StringComparison.Ordinal) +
-            " " + (field == "cost_note" ? LegalMaterialNotePositionEligibility : EstimateScalarPositionEligibility) +
+            " " + (field == "cost_note" ? LegalMaterialNotePositionEligibilityWithCompanyRoot(lockBasisRule) : EstimateScalarPositionEligibility) +
             (field == "cost_color" ? " AND c.stage_of IS NULL AND p.stage_src IS NULL" : "") +
             " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") ORDER BY requested.ordinal;";
     }
@@ -195,6 +212,13 @@ internal static class SqlPlainPositionRead
         long positionId, SqlFeedProjectionBudget budget, string field,
         (SqlNativeValueWitness Witness, SqlWriteValue Expected)? receipt = null)
     {
+        return TryReadEstimateScalarOriginal(reader,contractId,positionId,budget,field,receipt,allowIneligibleCompanyRoot:false)!;
+    }
+
+    private static SqlNoteWriteBaseline? TryReadEstimateScalarOriginal(SqlDataReader reader,long contractId,long positionId,
+        SqlFeedProjectionBudget budget,string field,(SqlNativeValueWitness Witness,SqlWriteValue Expected)? receipt,
+        bool allowIneligibleCompanyRoot)
+    {
         budget.ChargeIdentity(reader);
         budget.Charge(reader, 6);
         // Keep the native charge even when the receipt can reuse the submitted
@@ -204,6 +228,12 @@ internal static class SqlPlainPositionRead
         if (field == "basis" && !BasisAllowed(reader, EstimateScalarBeforeOrdinal + (receipt is null ? 0 : 1), budget))
             throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
         var owner = SqlSectionIdentity.ReadOwnedRow(reader, contractId, EstimateScalarOwnerOrdinal, budget);
+        if(field=="cost_note" && owner.Kind=="kp" && !SqlFinancialGraphCommand.IsOrdinaryQuantityRow(reader,budget,
+            EstimateScalarBeforeOrdinal+(receipt is null?0:1)))
+        {
+            if(allowIneligibleCompanyRoot)return null;
+            throw new SqlWriteDependencyException("Изменилась исходная строка пометки КП.");
+        }
         return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
             field: field, parentOrdinal: 11, estimateScalarOnly: true, noteOwner: owner,
             stageSourceId: reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12),
@@ -264,6 +294,10 @@ internal static class SqlPlainPositionRead
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
             throw new ArgumentException("Exact distinct displayed note targets required.", nameof(targets));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
+        if(estimateScalarOnly && costText && field=="cost_note" && allowIneligible)
+            return ReadCore(conn,tx,targets,EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)",field),
+                (reader,contractId,positionId)=>TryReadEstimateScalarOriginal(reader,contractId,positionId,textBudget,field,null,allowIneligibleCompanyRoot:true),
+                null,token,allowIneligible:true).OfType<SqlNoteWriteBaseline>().ToArray();
         if (estimateScalarOnly)
             return ReadCore(conn, tx, targets,
                 EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)", field,

@@ -7,6 +7,19 @@ namespace GmcSmeta.Core.Tests;
 public sealed class LettersRulesTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EmptyNativeKeysCannotBeSaved(bool emptyLetter)
+    {
+        var d = Sample();
+        var f = new LetterAttachment { Pages = 1, Sha256 = new('a',64), Path = "files/one.pdf" };
+        d.Files.Add(f);
+        LettersRules.Validate(d);
+        if (emptyLetter) d.Id = Guid.Empty; else f.Id = Guid.Empty;
+        Assert.Throws<ArgumentException>(() => LettersRules.Validate(d));
+    }
+
+    [Theory]
     [InlineData("02.11.2026", 2026, 11, 2)]
     [InlineData("29.02.2024", 2024, 2, 29)]
     public void ParsesStrictDay(string input, int year, int month, int day)

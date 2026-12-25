@@ -20,7 +20,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         (input is FirstFormulaCopy f ? parent is null && f.Unchanged : input is FirstChildFormulaCopy ?
             parent.HasValue : input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input)) &&
         // Components have zero sale and no SMR; a proved purchase plan is not a root sale.
-        (parent.HasValue || !EstimateStatistics.IsWorkName(input.Name)) && MatchesDisplayRow(row,input,system,parent);
+        (parent.HasValue || input is FirstFormulaCopy || HasMaterialClipboardRootShape(input)) && MatchesDisplayRow(row,input,system,parent);
 
     private static bool FirstDisplayBasis(EstimateDocument d,IReadOnlyDictionary<long,string>? ownFormulas=null) =>
         BatchMoneyBasis(d,ownFormulas) && (d.SmrMode != "systems" || d.Totals.Smr == 0m);
@@ -68,7 +68,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             // the native reader values which were just proved against the offers.
             return result is not null && result.PositionsInOrder.Count==drafts.Count &&
                 !result.PositionsInOrder.Where((r,n)=>r.Qty!=drafts[n].Qty || r.Price!=drafts[n].Price ||
-                    r.PurchasePrice!=drafts[n].PurchasePrice || r.WorkPrice!=drafts[n].WorkPrice).Any() ? result : null;
+                    r.PurchasePrice!=drafts[n].PurchasePrice || r.WorkPrice!=drafts[n].WorkPrice).Any() ?
+                result with {Statistics=EstimateReader.Statistics(result.Totals)} : null;
         }
         catch (OverflowException) { return null; }
     }
@@ -117,9 +118,12 @@ internal sealed partial class SqlRootPositionInsertCommand
                         MatchesFirstDisplayRow(row,section.SystemId,firstSectionCatalog![i].Pick,firstSectionCatalog[i].Quantity)))
                     return null;
             }
-            var empty=EstimateDeletePreview.TryCreate(document,ids.PositionIds);
-            return empty?.Rows is [{ IsSystem:true,Amount:0m }] && empty.Positions == 0
-                ? new(ids,empty with { Systems=0, Rows=[], NativeSectionOrders=null,NativeSectionSources=null,NativePositionOrders=null },null) : null;
+            // Every live row was matched above to the sole section and its typed receipt.
+            // Compare the published financial columns, not a classification guessed from the row name.
+            if (document.RoundRows is not bool round || !EstimateDeletePreview.MatchesMoneyBasis(
+                document,document.PositionsInOrder,[section],round,default,true)) return null;
+            var empty=EstimateDeletePreview.Calculate(document,[],round);
+            return new(ids,empty with { Systems=0, NativeSectionOrders=null,NativeSectionSources=null,NativePositionOrders=null },null);
         }
         catch (InvalidDataException) { return null; }
         catch (OverflowException) { return null; }

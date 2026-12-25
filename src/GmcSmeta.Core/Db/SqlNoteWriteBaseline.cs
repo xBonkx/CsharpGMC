@@ -34,8 +34,10 @@ public sealed class SqlNoteWriteBaseline
 
     // Existing owner-aware scalar note route, narrowed to an ordinary company
     // KP root. It is not a quantity/price/cost-note admission.
-    internal bool IsIndependentCompanyRootNote => this is { Schema32Fixture: true, EstimateScalarOnly: true,
-        Field: "note", ParentId: null, StageSourceId: null, ComponentNumeric: false,
+    internal bool IsIndependentCompanyRootNote => Field=="note" && IsIndependentCompanyRootText;
+    internal bool IsIndependentCompanyRootMaterialNote => Field=="cost_note" && IsIndependentCompanyRootText;
+    private bool IsIndependentCompanyRootText => this is { Schema32Fixture: true, EstimateScalarOnly: true,
+        Field: "note" or "cost_note", ParentId: null, StageSourceId: null, ComponentNumeric: false,
         NoteOwner: { Schema32Fixture: true, Kind: "kp", CompanyId: > 0, Locked: false, StageOf: null,
             AgreementId: null, BaseContractId: null, Form: "" or "kp", AnnexNumber: "" } };
 
@@ -83,7 +85,7 @@ public sealed class SqlNoteWriteBaseline
              owner.ObjectId != ObjectId || owner.ProtocolEpoch != ProtocolEpoch ||
              !Form.Equals(SqlWriteValue.From(owner.Form)) || StageSourceId == PositionId ||
              Field == "cost_color" && (owner.StageOf is not null || StageSourceId is not null) ||
-             Field == "cost_note" && (owner.Kind is not ("main" or "dop") || owner.StageOf is not null)))
+             Field == "cost_note" && (owner.Kind is not ("main" or "dop") && !IsIndependentCompanyRootMaterialNote || owner.StageOf is not null)))
             throw new SqlWriteDependencyException("Estimate scalar document identity is inconsistent.");
     }
 

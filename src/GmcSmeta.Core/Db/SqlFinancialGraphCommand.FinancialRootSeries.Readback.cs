@@ -85,11 +85,12 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static bool OwnPage(SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
-        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,IReadOnlyList<SqlWriteReceipt>? window=null)=>
+        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,IReadOnlyList<SqlWriteReceipt>? window=null,IReadOnlyList<SqlWriteReceipt>? materialNotes=null)=>
         currentCursor.Version==page.Cursor.Version && currentCursor.IsCompletedContinuationOf(page.Cursor) &&
         page.ProvesCellWrites(floor,window??writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
             ownedQtyMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="qty")
-                .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet());
+                .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet(),
+            ownedMaterialNoteReceipts:materialNotes);
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialRootSeries(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
@@ -104,14 +105,14 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,Guid session,SqlWriteFeedCursor floor,
         SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,Func<bool> termsCurrent,
-        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots,IReadOnlyList<SqlWriteReceipt>? verifiedWindow)
+        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots,IReadOnlyList<SqlWriteReceipt>? verifiedWindow,IReadOnlyList<SqlWriteReceipt>? materialNotes=null)
     {
         if(writes.Count==0)
             return verifiedWindow is {Count:>0} && currentOperands.Count==0 && floor.ProtocolEpoch==displayed.Identity.ProtocolEpoch &&
-                OwnPage(floor,page,currentCursor,writes,verifiedWindow) && termsCurrent()?displayed:null;
+                OwnPage(floor,page,currentCursor,writes,verifiedWindow,materialNotes) && termsCurrent()?displayed:null;
         if(floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
             !ExactFinancialRootChain(displayed,writes,session,out var last) ||
-            !OwnPage(floor,page,currentCursor,writes,verifiedWindow) || !FinancialRootTerminalMatches(last,currentOperands))return null;
+            !OwnPage(floor,page,currentCursor,writes,verifiedWindow,materialNotes) || !FinancialRootTerminalMatches(last,currentOperands))return null;
         // The native guard needs each touched root once. Derive first-occurrence
         // order from the already verified FIFO; never use dictionary order
         // to infer receipt order or accept a missing/reordered operation.
@@ -166,21 +167,21 @@ internal sealed partial class SqlFinancialGraphCommand
     // Bind the nonfinancial note slots separately, while the actual ordered
     // feed still includes every numeric and note receipt in submission order.
     internal sealed record FinancialRootNoteRead(SqlFinancialGraphOriginal Original,IReadOnlyDictionary<long,SqlNoteWriteBaseline> Notes,
-        IReadOnlySet<Guid> Operations);
+        IReadOnlySet<Guid> Operations,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? NoteOperands=null);
 
     internal static FinancialRootNoteRead? ReadOwnFinancialRootMixedSeries(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal displayed,FinancialRootSeries series,IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,IReadOnlyDictionary<long,SqlNoteWriteBaseline> originals,
-        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token)
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CancellationToken token,SqlFinancialGraphOriginal? proofBasis=null,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? noteOperands=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         try
         {
             return AfterOwnFinancialRootMixedSeries(displayed,series,window,currentOperands,originals,session,floor,page,cursor,
                 ids=>SqlPlainPositionRead.ReadSchema32Notes(conn,tx,ids.Select(id=>(displayed.Identity.ContractId,id)).ToArray(),
-                    token:token,estimateScalarOnly:true).ToDictionary(n=>n.PositionId),
+                    token:token,field:window.Any(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})?"cost_note":"note",estimateScalarOnly:true).ToDictionary(n=>n.PositionId),
                 ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,displayed.Graph,token),
-                roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,currentOperands,roots,token));
+                roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,currentOperands,roots,token),proofBasis,noteOperands);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException){return null;}
     }
@@ -189,15 +190,20 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> window,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline> originals,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,
         Func<IReadOnlyList<long>,IReadOnlyDictionary<long,SqlNoteWriteBaseline>> readNotes,Func<bool> termsCurrent,
-        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots)
+        Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots,SqlFinancialGraphOriginal? proofBasis=null,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? noteOperands=null)
     {
-        var noteWrites=CaptureFinancialRootNotes(displayed,series,window,originals,session,out var numbers);
-        if(noteWrites is null)return null;
+        proofBasis??=displayed;
+        if(proofBasis.Identity!=displayed.Identity || proofBasis.FixtureNonce!=displayed.FixtureNonce ||
+            !SqlLinkedFinancialGraph.Same(proofBasis.Graph,displayed.Graph))return null;
+        var noteWrites=CaptureFinancialRootNotes(proofBasis,series,window,originals,session,out var numbers);
+        if(noteWrites is null || (noteOperands is not null || noteWrites.Values.Any(n=>n.Command.IsSingleMaterialNote)) &&
+            !MatchesFinancialRootNoteOperands(proofBasis,series,noteWrites.Keys.ToArray(),noteOperands))return null;
         var current=readNotes(noteWrites.Keys.ToArray());
-        if(current.Count!=noteWrites.Count || !MatchesFinancialRootNotes(displayed,series,noteWrites,current))return null;
+        if(current.Count!=noteWrites.Count || !MatchesFinancialRootNotes(proofBasis,series,noteWrites,current))return null;
+        var materialNotes=noteWrites.Values.Where(w=>w.Command.IsSingleMaterialNote).Select(w=>w.Receipt).ToArray();
         var terminal=AfterOwnFinancialRootSeriesCore(displayed,numbers,currentOperands,session,floor,page,cursor,termsCurrent,currentRoots,
-            window.Select(w=>w.Receipt).ToArray());
-        return terminal is null?null:new(terminal,current,window.Select(w=>w.Receipt.OperationId).ToHashSet());
+            window.Select(w=>w.Receipt).ToArray(),materialNotes.Length==0?null:materialNotes);
+        return terminal is null?null:new(terminal,current,window.Select(w=>w.Receipt.OperationId).ToHashSet(),noteOperands);
     }
 
     internal static Dictionary<long,(SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)>? CaptureFinancialRootNotes(
@@ -222,14 +228,20 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             else return null;
         }
-        if(notes.Count==0 || financial.Count!=0 && !ExactFinancialRootChain(displayed,financial,session,out _))return null;
+        if(notes.Count==0 || notes.Values.Select(n=>n.Item1.Intent.Changes[0].Target.Field).Distinct().Count()!=1 || financial.Count!=0 && !ExactFinancialRootChain(displayed,financial,session,out _))return null;
         numbers=financial.ToArray();return notes;
     }
+
+    internal static bool MatchesFinancialRootNoteOperands(SqlFinancialGraphOriginal proofBasis,FinancialRootSeries series,
+        IReadOnlyCollection<long> ids,IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? operands) =>
+        operands is not null && operands.Count==ids.Count && ids.All(id=>series.Operands.TryGetValue(id,out var before) &&
+            operands.TryGetValue(id,out var current) && SameFinancialRootOperands(before,current,allowAdditionalQuantity:true) &&
+            AddressedFinancialRoot.MatchesGraph(proofBasis,current));
 
     internal static bool MatchesFinancialRootNotes(SqlFinancialGraphOriginal displayed,FinancialRootSeries series,
         IReadOnlyDictionary<long,(SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)> writes,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline> observed) => writes.All(w=>observed.TryGetValue(w.Key,out var note) &&
-            series.MatchesNoteNative(displayed,w.Key,note) && w.Value.Command.MatchesEstimateTextReadback(w.Value.Receipt,note));
+            series.MatchesNoteNative(displayed,w.Key,note) && MatchesRootNoteReadback(w.Value.Command,w.Value.Receipt,note));
 
     // Full native fallback after the same separately verified operands and
     // range/term proof. Never use an equal terminal graph alone as a receipt.

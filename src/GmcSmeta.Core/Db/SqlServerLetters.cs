@@ -187,10 +187,19 @@ END;
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
         payload = reader.GetString(0);
-        var data = JsonSerializer.Deserialize<LetterDocument>(payload, LettersRules.Json)
-            ?? throw new InvalidDataException("Повреждён JSON письма.");
+        var data = ReadNativeLetter(payload, id) ?? throw InvalidPayload();
         data.Revision = SqlInteger.ReadInt64(reader, 1);
         return data;
+    }
+
+    private static InvalidDataException InvalidPayload() =>
+        new("Снимок письма не соответствует идентификатору записи.");
+
+    internal static LetterDocument? ReadNativeLetter(string payload, Guid letterId)
+    {
+        if (letterId == Guid.Empty) return null;
+        var letter = JsonSerializer.Deserialize<LetterDocument>(payload, LettersRules.Json);
+        return letter?.Id == letterId ? letter : null;
     }
 
     public LetterDocument Get(Guid id)
@@ -200,7 +209,7 @@ END;
     }
 
     internal const string ListSql =
-        "SELECT payload_json,revision FROM dbo.gmc_letters ORDER BY updated_utc DESC,id DESC";
+        "SELECT payload_json,revision,id FROM dbo.gmc_letters ORDER BY updated_utc DESC,id DESC";
 
     public IReadOnlyList<LetterDocument> List(string query = "", string status = "Все")
     {
@@ -223,8 +232,7 @@ END;
 
     private static LetterDocument ReadListItem(SqlDataReader reader)
     {
-        var item = JsonSerializer.Deserialize<LetterDocument>(reader.GetString(0), LettersRules.Json)
-            ?? throw new InvalidDataException("Повреждён JSON письма.");
+        var item = ReadNativeLetter(reader.GetString(0), reader.GetGuid(2)) ?? throw InvalidPayload();
         item.Revision = SqlInteger.ReadInt64(reader, 1);
         return item;
     }
@@ -613,10 +621,8 @@ END;
             " AND a.id=@agreement_id)";
         // The sending row is keyed by letter_id. Verify it even when a later
         // save only adds a receipt attachment, after all mutation triggers.
-        const string readSending = "SELECT date_sent,channel,destination,release_path " +
-            "FROM dbo.gmc_letter_sending WHERE letter_id=@id;";
         using var cmd = new SqlCommand((release is null ? "" : insertRelease + "\n") +
-            (sending is null ? "" : readSending) + """
+            (sending is null ? "" : ReadNativeSending) + """
             SELECT CONVERT(bit, CASE WHEN EXISTS (
                 SELECT 1 FROM dbo.gmc_letters WHERE id=@id AND revision=@rev AND letter_date=@date
                   AND DATALENGTH(outgoing_number)=DATALENGTH(@number)
@@ -664,7 +670,7 @@ END;
             cmd.Parameters.Add("@combined", SqlDbType.Bit).Value = release.Combined;
         }
         using var reader = cmd.ExecuteReader();
-        if (sending is not null && (!HasExactSendingAfterImage(reader, sending) || !reader.NextResult()))
+        if (sending is not null && (!HasExactSendingAfterImage(reader, document.Id, sending) || !reader.NextResult()))
             throw new DBConcurrencyException("Учёт отправки не совпал с внесёнными данными. Запись отменена.");
         if (!HasExactLetterAfterImage(reader))
             throw new DBConcurrencyException(validatedObjectId is not null
@@ -681,17 +687,32 @@ END;
         reader.GetFieldType(0) == typeof(bool) && reader.Read() && !reader.IsDBNull(0) &&
         SqlFlag.Read(reader, 0) && !reader.Read() && !reader.NextResult();
 
-    internal static bool HasExactSendingAfterImage(DbDataReader reader, LetterSending sent) =>
-        reader.FieldCount == 4 &&
-        reader.GetName(0) == "date_sent" && reader.GetFieldType(0) == typeof(DateTime) &&
-        reader.GetName(1) == "channel" && reader.GetFieldType(1) == typeof(string) &&
-        reader.GetName(2) == "destination" && reader.GetFieldType(2) == typeof(string) &&
-        reader.GetName(3) == "release_path" && reader.GetFieldType(3) == typeof(string) &&
-        reader.Read() && !reader.IsDBNull(0) && reader.GetDateTime(0) == LettersRules.ParseDate(sent.Date) &&
-        !reader.IsDBNull(1) && string.Equals(reader.GetString(1), sent.Channel, StringComparison.Ordinal) &&
-        !reader.IsDBNull(2) && string.Equals(reader.GetString(2), sent.Destination, StringComparison.Ordinal) &&
-        !reader.IsDBNull(3) && string.Equals(reader.GetString(3), sent.Release, StringComparison.Ordinal) &&
-        !reader.Read();
+    // The sending PK is letter_id, not a separately generated identifier. Return its
+    // native key as well as its fields, even when the editor only displays the result.
+    private const string ReadNativeSending = "SELECT date_sent,channel,destination,release_path,letter_id AS sending_id " +
+        "FROM dbo.gmc_letter_sending WHERE letter_id=@id;";
+
+    private static bool NativeIdColumn(DbDataReader r, int i, string key) =>
+        i < r.FieldCount && r.GetName(i) == key && r.GetFieldType(i) == typeof(Guid);
+
+    private static bool NativeIdMatches(DbDataReader r, int i, Guid expected) =>
+        expected != Guid.Empty && !r.IsDBNull(i) && r.GetGuid(i) == expected;
+
+    internal static bool HasExactSendingAfterImage(DbDataReader reader, Guid letterId, LetterSending? sent)
+    {
+        if (reader.FieldCount != 5 || !NativeIdColumn(reader, 4, "sending_id") ||
+            reader.GetName(0) != "date_sent" || reader.GetFieldType(0) != typeof(DateTime) ||
+            reader.GetName(1) != "channel" || reader.GetFieldType(1) != typeof(string) ||
+            reader.GetName(2) != "destination" || reader.GetFieldType(2) != typeof(string) ||
+            reader.GetName(3) != "release_path" || reader.GetFieldType(3) != typeof(string)) return false;
+        if (!reader.Read()) return sent is null;
+        return sent is not null && NativeIdMatches(reader, 4, letterId) &&
+            !reader.IsDBNull(0) && reader.GetDateTime(0) == LettersRules.ParseDate(sent.Date) &&
+            !reader.IsDBNull(1) && string.Equals(reader.GetString(1), sent.Channel, StringComparison.Ordinal) &&
+            !reader.IsDBNull(2) && string.Equals(reader.GetString(2), sent.Destination, StringComparison.Ordinal) &&
+            !reader.IsDBNull(3) && string.Equals(reader.GetString(3), sent.Release, StringComparison.Ordinal) &&
+            !reader.Read();
+    }
 
     public void MarkSent(LetterDocument document, string date, string channel, string destination, string releasePath)
     {
@@ -735,8 +756,7 @@ END;
         {
             var revision = SqlInteger.ReadInt64(reader, 0);
             var payload = reader.GetString(2);
-            var snapshot = JsonSerializer.Deserialize<LetterDocument>(payload, LettersRules.Json)
-                ?? throw new InvalidDataException("Повреждён снимок в истории письма.");
+            var snapshot = ReadNativeLetter(payload, id) ?? throw InvalidPayload();
             snapshot.Revision = revision;
             list.Add(new HistoricalVersion(revision, reader.GetDateTime(1), snapshot));
             if (attempt?.IsExactHistory(_attemptOwner, id, SqlInteger.ReadInt64(reader, 3), revision, payload) == true)

@@ -91,7 +91,7 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.Contains("command.HasOwnUnexpandedGroups(previous.Result, _scopedSession)", route);
         Assert.Contains("command.HasOwnSummary(previous.Result, _scopedSession, selected)", route);
         Assert.Contains("CanExpandOwnScopedArea(document, selected.Id)", ReadApp("EstimateView.TemporaryView.cs"));
-        Assert.Contains("if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&", route);
+        Assert.Contains("if (summaryId is null && previous.Command?.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&", route);
         Assert.Contains("TopOwnAreaHistoryStep(previous))",route);
         Assert.Contains("await TryRunScopedAreaHistoryAsync(true, previous, owner);", route);
         Assert.Contains(".PrepareOwnExpand(previous.Result, Guid.NewGuid(), session, summaryId);", route);

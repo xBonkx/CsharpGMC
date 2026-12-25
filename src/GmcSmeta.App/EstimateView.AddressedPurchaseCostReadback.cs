@@ -92,8 +92,10 @@ public partial class EstimateView
         var cross=financialPlanSeries?CaptureConfirmedCrossCostOwner(burst,read,parent,floor):null;
         if(!CostAddressedPurchaseOwnerCurrent(burst,financialPlanSeries,cross) ||
             (financialPlanSeries ? !ReferenceEquals(read.FinancialRootOriginal,burst.FinancialRootBasis?.Original) ||
-                read.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ||
-                    root.OwnFinancialRootValue(w.Receipt,_scopedSession) is not {Target.Field:"purchase_price" or "price" or "qty"})
+                read.Writes.Any(w=>w.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ?
+                    root.OwnFinancialRootValue(w.Receipt,_scopedSession) is not {Target.Field:"purchase_price" or "price" or "qty"} :
+                    cross is not null || _visibleEstimateMode!="materials" || w.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} ||
+                    read.FinancialNoteOriginals?.ContainsKey(w.Receipt.Changes[0].Target.Id)!=true)
                 : read.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand {IsAddressedPurchase:true})))return null;
         var nonce=_scopedReadNonce; var contract=_contractId; var connection=_sqlConnectionString; var session=_scopedSession;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && session==_scopedSession &&
@@ -234,9 +236,17 @@ public partial class EstimateView
                 !ReferenceEquals(financialRead.Financial.Cursor,verified.Financial.Cursor) ||
                 !ReferenceEquals(financialRead.Financial.Original.Graph,after.Graph) ||
                 !financialRead.Operations.SetEquals(operations) ||
-                financialRead.Writes.Length!=source.Readback.Writes.Length ||
-                financialRead.Writes.Where((w,i)=>!ReferenceEquals(w.Command,source.Readback.Writes[i].Adapter) ||
-                    !ReferenceEquals(w.Receipt,source.Readback.Writes[i].Receipt)).Any()))return Refused("receipt_scope");
+                financialRead.Writes.Length!=source.Readback.Writes.Count(w=>w.Adapter is SqlFinancialGraphCommand) ||
+                financialRead.Writes.Zip(source.Readback.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand)).Any(w=>
+                    !ReferenceEquals(w.First.Command,w.Second.Adapter) || !ReferenceEquals(w.First.Receipt,w.Second.Receipt))))return Refused("receipt_scope");
+            var noteValues=financialRead?.Notes;
+            if(noteValues is not null && (source.Materials is null || source.CrossTab || source.Readback.FinancialNoteOriginals is not {} originalNotes ||
+                financialRead?.MixedNotes?.NoteOperands is not {} noteOperands || noteValues.Count!=originalNotes.Count ||
+                !SqlFinancialGraphCommand.MatchesFinancialRootNoteOperands(source.Tab.Original,oldSeries!,noteValues.Keys.ToArray(),noteOperands) ||
+                noteValues.Any(p=>p.Value.Field!="cost_note" || !originalNotes.TryGetValue(p.Key,out var original) ||
+                    !ReferenceEquals(source.Materials.Original.Cells?.AdditionalText.GetValueOrDefault((p.Key,"cost_note")),original) ||
+                    !oldSeries!.MatchesNoteNative(source.Tab.Original,p.Key,original) ||
+                    !oldSeries.MatchesNoteNative(source.Tab.Original,p.Key,p.Value))))return Refused("note_scope");
             var values=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>();
             var planOperands=new Dictionary<long,SqlMaterialMarkupOriginal>();
             if(financialPlanSeries)
@@ -288,6 +298,7 @@ public partial class EstimateView
                     !values.TryAdd(change.Target,change))return null;
             }
             var ids=values.Keys.Select(t=>t.Id).ToHashSet();
+            var displayIds=ids.Concat(noteValues?.Keys??Enumerable.Empty<long>()).ToHashSet();
             if(financialPlanSeries && !ids.SetEquals(planOperands.Keys))return Refused("root_membership");
             bool clientMoney=values.Keys.Any(t=>t.Field is "qty" or "price");
             // The complete tab role can be retained only if it owned the same
@@ -319,7 +330,8 @@ public partial class EstimateView
                 // the warm target was captured separately, and checks its
                 // own exact native operands against every receipt. Retain the
                 // typed candidate map, replacing only affected native roots.
-                var next=oldSeries!.AdvanceOwn(advanced.Original,financialRead!.Writes,financialRead.Operands,source.Session);
+                var next=financialRead!.Writes.Length==0 && financialRead.MixedNotes is {} noteOnly?
+                    oldSeries!.RetainAfterOwnNotes(advanced.Original,noteOnly):oldSeries!.AdvanceOwn(advanced.Original,financialRead.Writes,financialRead.Operands,source.Session);
                 return next is not null?advanced with {FinancialRoots=next}:
                     throw new InvalidDataException("Unproved cost financial root continuation");
             }
@@ -405,7 +417,11 @@ public partial class EstimateView
                         throw new InvalidDataException("Unproved cost cell");
                     (numbers??=new(old.Numbers))[(id,field)]=new(cell.Identity,cell.Field,delta.After,desired);
                 }
-                return numbers is null?old:old with {Numbers=numbers};
+                Dictionary<(long,string),SqlNoteWriteBaseline>? notes=null;
+                if(noteValues is not null)
+                    foreach(var (id,note) in noteValues)
+                        (notes??=new(old.AdditionalText))[(id,note.Field)]=note;
+                return numbers is null && notes is null?old:old with {Numbers=numbers??old.Numbers,AdditionalText=notes??old.AdditionalText};
             }
             // Carry only unchanged native sale witnesses. A touched qty or
             // sale cannot inherit the earlier native FLOAT pair.
@@ -429,11 +445,22 @@ public partial class EstimateView
             if(source.Materials is {} material)
             {
                 var old=material.Original;var applied=new HashSet<long>();
-                var projected=MaterialsProjection.PreviewRows(old.Data,ids,p=>
+                var projected=MaterialsProjection.PreviewRows(old.Data,displayIds,p=>
                 {
                     token.ThrowIfCancellationRequested();
                     if(!applied.Add(p.Id) || p.ParentId is not null || p.Work || p.IsAreaSummary || p.Fact is not null)
                         throw new InvalidDataException("Stale Materials row");
+                    if(noteValues?.TryGetValue(p.Id,out var note)==true)
+                    {
+                        var original=source.Readback.FinancialNoteOriginals![p.Id];
+                        var native=oldSeries!.Operands[p.Id];
+                        if(p.NativeProcurementId!=native.ProcurementId || native.Plan.Identity.SystemId!=p.SystemId ||
+                            p.Name!=(original.Name.Value as string??"") || p.Unit!=(original.Unit.Value as string??"") ||
+                            p.CostNote!=(original.OriginalNote.Value as string??"") ||
+                            !MatchesOperands(p.Id,p.Qty,p.Price) || p.Plan!=Amount(native.Plan.Price))
+                            throw new InvalidDataException("Stale Materials cost note");
+                        return p with {CostNote=note.OriginalNote.Value as string??""};
+                    }
                     if(financialPlanSeries)
                     {
                         if(!planOperands.TryGetValue(p.Id,out var operand) ||
@@ -449,7 +476,7 @@ public partial class EstimateView
                         p.Plan!=Amount(delta.Before) || !MatchesOperands(p.Id,p.Qty,p.Price))throw new InvalidDataException("Stale Materials purchase");
                     return p with {Plan=Amount(delta.After)};
                 });
-                if(!applied.SetEquals(ids))return null;
+                if(!applied.SetEquals(displayIds))return null;
                 var supplier=old.Suppliers;
                 if(supplier is not null)
                 {
@@ -499,7 +526,7 @@ public partial class EstimateView
                     }
                     supplier=supplier with {Cursor=cursor,InvoiceFact=invoice is null?null:invoice with {Cursor=cursor}};
                 }
-                if(old.PlanLeaf is {} leaf && (ids.Contains(leaf.Leaf.Id)||ids.Contains(leaf.Parent.Id)))return null;
+                if(old.PlanLeaf is {} leaf && (displayIds.Contains(leaf.Leaf.Id)||displayIds.Contains(leaf.Parent.Id)))return null;
                 var markup=old.Markup is {} m?m with {Cursor=cursor,Originals=AdvancePlans(m.Originals)!}:null;
                 if(!financialPlanSeries)financial=WithFinancialRootSeries(financial,markup?.Originals,token)!;
                 var snapshot=old with

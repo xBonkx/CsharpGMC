@@ -72,7 +72,8 @@ public partial class EstimateView
         ScopedFinancialBasis current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
         Guid session,CancellationToken token,SqlFinancialGraphOriginal? forwardBasis=null,
-        IReadOnlyList<SqlWriteReceipt>? verifiedWindow=null,IReadOnlySet<long>? noteRoots=null)
+        IReadOnlyList<SqlWriteReceipt>? verifiedWindow=null,IReadOnlySet<long>? noteRoots=null,
+        IReadOnlyList<SqlWriteReceipt>? materialNotes=null)
     {
         var receiptWindow=verifiedWindow??writes.Select(w=>w.Receipt).ToArray();
         if(receiptWindow.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || writes.Count==0 && verifiedWindow is null || session==Guid.Empty ||
@@ -102,7 +103,7 @@ public partial class EstimateView
         // actual own receipt order, fingerprints, targets and disjointness.
         var qtyMaps=values.Values.Where(v=>v.Target.Field=="qty")
             .Select(v=>new SqlWriteTarget(SqlWriteEntity.Position,v.Target.Id,"formulas")).ToHashSet();
-        if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps))
+        if(!page.ProvesCellWrites(floor,receiptWindow,exactFifo:true,ownedQtyMaps:qtyMaps,ownedMaterialNoteReceipts:materialNotes))
         {
             if(page.Notifications.Count<=receiptWindow.Count)return null;
             int own=0;long previous=floor.Version;
@@ -166,7 +167,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands,
         FinancialRootEffects Effects,
         (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] Writes,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? Notes=null,
-        IReadOnlySet<Guid>? AllOperations=null)
+        IReadOnlySet<Guid>? AllOperations=null,SqlFinancialGraphCommand.FinancialRootNoteRead? MixedNotes=null)
     {
         internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteAppliedChange> Values=>Effects.Values;
         internal IReadOnlyDictionary<long,SqlWriteAppliedChange> FormulaMaps=>Effects.FormulaMaps;
@@ -196,13 +197,18 @@ public partial class EstimateView
             // current root range/terms proof with the entire ordered receipt window.
             // The shared core proof owns the complete typed window, including
             // the guarded qty raw-formula target (not the older scalar mask).
-            var operands=effects.Last.Count==0?new Dictionary<long,SqlMaterialMarkupOriginal>():SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,effects.Last.Keys.ToArray(),
+            var noteIds=sparse.FinancialNoteOriginals?.Keys.ToArray()??[];
+            var ids=effects.Last.Keys.Concat(noteIds).Distinct().ToArray();
+            var allOperands=ids.Length==0?new Dictionary<long,SqlMaterialMarkupOriginal>():SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,ids,
                 snapshotRead:true,token:token,includeQuantity:true).ToDictionary(o=>o.PositionId);
+            var operands=allOperands.Where(p=>effects.Last.ContainsKey(p.Key)).ToDictionary(p=>p.Key,p=>p.Value);
             if(writes.Length!=sparse.Writes.Length)
             {
-                if(prior.FinancialRoots is not {} series || SqlFinancialGraphCommand.ReadOwnFinancialRootMixedSeries(conn,tx,displayed,series,
-                    sparse.Writes,operands,sparse.Cells.Notes,session,floor,page,cursor,token) is not {} mixed)return null;
-                return new(new(cursor,mixed.Original),operands,effects,writes,mixed.Notes,mixed.Operations);
+                if(sparse.FinancialNoteSeries is not {} series || sparse.FinancialNoteOriginals is not {} notes ||
+                    SqlFinancialGraphCommand.ReadOwnFinancialRootMixedSeries(conn,tx,displayed,series,
+                    sparse.Writes,operands,notes,session,floor,page,cursor,token,proofBasis:first,
+                    noteOperands:allOperands.Where(p=>!effects.Last.ContainsKey(p.Key)).ToDictionary(p=>p.Key,p=>p.Value)) is not {} mixed)return null;
+                return new(new(cursor,mixed.Original),operands,effects,writes,mixed.Notes,mixed.Operations,mixed);
             }
             var financial=SqlFinancialGraphCommand.ReadOwnFinancialRootSeries(conn,tx,displayed,writes,operands,
                 session,floor,page,cursor,token);
@@ -378,18 +384,32 @@ public partial class EstimateView
                 return true;
             }
 
+            // Internal cost notes are not EstimateRow.Note. Retain their exact
+            // typed postimage separately without touching client totals.
+            var estimateNotes=verified.Notes?.Where(p=>p.Value.Field=="note").ToDictionary(p=>p.Key,p=>p.Value);
+            var materialNotes=verified.Notes?.Where(p=>p.Value.Field=="cost_note").ToArray()??[];
+            ScopedCells WithMaterialNotes(ScopedCells cells)
+            {
+                if(materialNotes.Length==0)return cells;
+                var text=new Dictionary<(long,string),SqlNoteWriteBaseline>(cells.AdditionalText);
+                foreach(var (id,note) in materialNotes)text[(id,note.Field)]=note;
+                return cells with {AdditionalText=text};
+            }
             // Purchase-only is the same existing no-client-sum projection as
             // addressed linked purchase. No totals or whole graph SQL here.
             if(verified.Values.Values.All(v=>v.Target.Field=="purchase_price"))
-                return ProjectOwnPurchaseReadback(sparse,identity,prior,metadata,cursor,verified.Financial.Original,
-                    verified.Values.Values.ToDictionary(v=>v.Target.Id),verified.Operations,verified.Notes,MatchesRow,token,
-                    noteNative:verified.Notes is null?null:(id,note)=>prior.FinancialRoots?.MatchesNoteNative(prior.Original,id,note)==true);
+            {
+                var purchase=ProjectOwnPurchaseReadback(sparse,identity,prior,metadata,cursor,verified.Financial.Original,
+                    verified.Values.Values.ToDictionary(v=>v.Target.Id),verified.Operations,estimateNotes,MatchesRow,token,
+                    noteNative:estimateNotes is null?null:(id,note)=>prior.FinancialRoots?.MatchesNoteNative(prior.Original,id,note)==true);
+                return purchase is {} result?(result.Sparse,WithMaterialNotes(result.Cells)):null;
+            }
 
             // Sale prices and quantity affect client sums and system headers. Use the
             // existing canonical sparse row/totals reader once for the WHOLE
             // affected set; do not calculate percentages or rounding here.
             var numericIds=verified.Effects.Last.Keys.ToArray();
-            var ids=numericIds.Concat(verified.Notes?.Keys??Enumerable.Empty<long>()).ToArray();
+            var ids=numericIds.Concat(estimateNotes?.Keys??Enumerable.Empty<long>()).ToArray();
             var nativeRows=new Dictionary<long,(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Sale)>(ids.Length);
             var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,
                 identityReady:(row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
@@ -463,7 +483,7 @@ public partial class EstimateView
                 (numbers??=new(sparse.Cells.Numbers))[(id,value.Target.Field)]=new(cell.Identity,cell.Field,value.After,nextToken);
             }
             Dictionary<long,SqlNoteWriteBaseline>? notes=null;
-            if(verified.Notes is {} changedNotes)
+            if(estimateNotes is {} changedNotes)
             {
                 var beforeRows=document.PositionsInOrder.Where(r=>changedNotes.ContainsKey(r.Id)).ToDictionary(r=>(long)r.Id);
                 var afterRows=projected.PositionsInOrder.Where(r=>changedNotes.ContainsKey(r.Id)).ToDictionary(r=>(long)r.Id);
@@ -477,7 +497,7 @@ public partial class EstimateView
                 }
             }
             return (new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),
-                numbers is null && notes is null?sparse.Cells:sparse.Cells with {Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes});
+                WithMaterialNotes(numbers is null && notes is null?sparse.Cells:sparse.Cells with {Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes}));
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
         {return null;}

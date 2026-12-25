@@ -184,6 +184,7 @@ public static class LettersRules
     public static void Validate(LetterDocument letter)
     {
         if (letter is null) throw new ArgumentNullException(nameof(letter));
+        if (letter.Id == Guid.Empty) throw new ArgumentException("Не задан идентификатор письма.");
         ParseDate(letter.Date);
         if (letter.Status is not ("Черновик" or "Отправлено")) throw new ArgumentException("Недопустимый статус.");
         if (letter.Status == "Отправлено" != (letter.Sent is not null))
@@ -199,7 +200,7 @@ public static class LettersRules
             throw new ArgumentException("Повторяющийся файл.");
         foreach (var file in letter.Files)
         {
-            if (file.Kind is not ("Приложение" or "Скан письма" or "Подтверждение отправки")
+            if (file.Id == Guid.Empty || file.Kind is not ("Приложение" or "Скан письма" or "Подтверждение отправки")
                 || file.Pages < 1 || file.Sha256.Length != 64 ||
                 !file.Sha256.All(Uri.IsHexDigit))
                 throw new ArgumentException("Недопустимые сведения о вложении.");

@@ -229,16 +229,19 @@ public sealed class MaterialsNoteClearSourceTests
     [Fact]
     public void LinkedMaterialNoteReceiptHasItsOwnEligibilityAndDoesNotGrantOtherFields()
     {
-        const string legal = "AND c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND p.stage_src IS NULL";
+        const string legal = "c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND p.stage_src IS NULL";
+        const string company = "c.kind=N'kp' AND c.company_id>0";
         var note = GmcSmeta.Core.Db.SqlPlainPositionRead.EstimateScalarReceiptSql("cost_note");
         Assert.Contains("p.[cost_note]", note);
-        Assert.Contains(legal, note);
+        Assert.Contains("AND (("+legal, note);
+        Assert.Contains(") OR ("+company, note);
         Assert.DoesNotContain("AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", note);
         Assert.Contains("cp.id=p.parent_id AND cp.system_id=p.system_id", note);
         foreach (var field in new[] { "note", "basis", "cost_color" })
         {
             var sql = GmcSmeta.Core.Db.SqlPlainPositionRead.EstimateScalarReceiptSql(field);
             Assert.DoesNotContain(legal, sql);
+            Assert.DoesNotContain(company, sql);
             Assert.Contains("AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", sql);
         }
         foreach (var field in new[] { "name", "unit", "qty", "purchase_price" })
