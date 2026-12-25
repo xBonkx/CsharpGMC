@@ -52,6 +52,8 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,saleFirst:true,thirdInput:true,thirdQty:true,fourthInput:true,thirdPrepared:true);
         Scenario(true,sameRoot:true,thirdInput:true,thirdQty:true,thirdFault:1);
         Scenario(true,saleFirst:true,thirdInput:true,thirdQty:true,thirdFault:2);
+        Scenario(true,sameRoot:true,thirdInput:true,thirdQty:true,fourthInput:true,thirdFault:3);
+        Scenario(true,saleFirst:true,thirdInput:true,thirdQty:true,fourthInput:true,thirdFault:3);
     }
 
     private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false)
@@ -245,6 +247,20 @@ internal static class MaterialsScopedEnterChecks
                     Check(h.Submitted.Length==1,"fourth writer dispatched before own preceding ACKs");
                 }
                 if(thirdFault==1) {h.FinishCrossTab(1,true,false);return true;}
+                if(thirdFault==3)
+                {
+                    h.FinishCrossTab(1,true,false,isolated:true);
+                    var failures=((CellEditRecoveryLedger)h.Get("_cellRecovery")!).Snapshot();
+                    var expected=new[]{(Id:(long)a.Id,Field:saleFirst?"price":"qty",Input:saleFirst?"12":"3"),
+                        (Id:(long)a.Id,Field:saleFirst?"qty":"price",Input:saleFirst?"3":"12"),
+                        (Id:rows[1].PositionId,Field:"qty",Input:"3"),(Id:rows[2].PositionId,Field:"price",Input:"13")};
+                    Check(failures.Length==expected.Length && !failures.Any(f=>f.UnknownCommit) &&
+                        failures.Select(f=>(f.Edit.PositionIds.Single(),f.Edit.Field,f.Edit.Input)).SequenceEqual(expected),
+                        "isolated first conflict lost accepted raw cross-tab inputs or treated an unsent dependent as lost COMMIT");
+                    Check(panel.MatTileRevValue.Text!=Money.Format(start+32) && rows[0].PendingAmountText!=Money.Format(36) &&
+                        rows[2].PendingAmountText!=Money.Format(26),"a refused long series left accepted forecasts after the failure");
+                    return true;
+                }
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered opposing receipt");
                 if(thirdFault==2) {h.FinishCrossTab(2,true,true);return true;}
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"disjoint third sale after both actual ACKs");

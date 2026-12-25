@@ -746,6 +746,87 @@ public sealed class SqlEstimateIdentityTests
     }
 
     [Theory]
+    [InlineData("name", "Короб")]
+    [InlineData("unit", "шт")]
+    public void SummaryGroupTextUsesActualSummaryKeyAndOnlyItsFrozenPhysicalMembers(string field,string input)
+    {
+        var owner=Owner() with { Form="kp" };
+        var a=R(1,"Елка","м²",catalog:71,formulas:"{\"qty\":\"=2+3\"}");
+        var b=R(2," елка "," М² ",catalog:72,system:12);
+        var c=R(3,"Ёлка","м2",catalog:73); // KP key same, Summary key different
+        var d=R(4,"Короб","м²",catalog:74); // destination group peer
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,[a,b,c,d]);
+        CostSummaryRow Display(Row row) => new(row.Id,row.System,(string)row.Name.Value!, (string)row.Unit.Value!,5m,"Завод",
+            15m,20m,8m,10m,false,false,true,true,3m,4m,2m,2m,false,3m,false,false)
+            { ProcurementIdentityKnown=true,NativeProcurementId=100+row.Id };
+        var data=new CostSummaryData([], [Display(a),Display(b),Display(c),Display(d)], [],[],0m)
+            { Origin=new(checked((int)owner.ContractId),"server","fixture","fixture",false) };
+        var session=Guid.NewGuid();
+        SqlEstimateIdentityCommand Make(SqlEstimateIdentityOriginal source,CostSummaryData shown,long[] ids,string proposed) =>
+            SqlEstimateIdentityCommand.CreateSummaryGroupText(source,shown,ids,"Елка","м²",field,proposed,Guid.NewGuid(),session);
+        Assert.Equal(new long[] {1,2,3},original.Group(EstimateGroups.Key("Елка","м²")));
+        var command=Make(original,data,[2,1],input);
+        Assert.True(command.IsSummaryGroupText);
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        Assert.NotNull(command.Intent.AtomicGroupId);
+        Assert.Equal(new long[] {1,2},command.Intent.Changes.Select(change=>change.Target.Id));
+        Assert.All(command.Intent.Changes,change=>Assert.Equal(field,change.Target.Field));
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,owner.ContractId,SqlWriteScopeRole.Membership),
+            SqlWriteLockMode.Exclusive),prepared.DomainScope.Requests);
+        foreach(var root in new[]{a,b})
+        {
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Id==root.Id && e.Target.Field=="catalog_item_id" && e.Expected.Equals(root.Catalog));
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Id==root.Id && e.Target.Field=="formulas" && e.Expected.Equals(root.Formulas));
+        }
+        var projected=SqlServerCostSummary.PreparedSummaryTextRows(data,command.Intent.Changes,command)!;
+        Assert.Equal(new long[] {1,2},projected.Keys.Order());
+        foreach(var row in data.Rows.Take(2)) Assert.Equal(field=="name" ? row with {Name=input} : row with {Unit=input},projected[row.Id]);
+        Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data with {Rows=[data.Rows[0],data.Rows[2],data.Rows[3]]},command.Intent.Changes,command));
+        var proof=new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[1]=new(71,81),[2]=new(72,82)};
+        var payload=command.EncodeProof(proof);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            { GeneratedIdentity=payload };
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        _=SqlWriteExecutor.Prepare(inverse.Intent,inverse);
+        Assert.True(inverse.IsSummaryGroupText);
+        Assert.Equal(new long[]{1,2},inverse.Intent.Changes.Select(x=>x.Target.Id));
+        Assert.Equal(proof.OrderBy(p=>p.Key),inverse.DecodeProof(payload,new(command.Intent)).OrderBy(p=>p.Key));
+        Assert.Equal(command.Intent.Changes,inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid()).Intent.Changes);
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(original,data,[1],input));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(original,data,[1,3],input));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(original,data,[1,1],input));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(new(Nonce,owner,[a,b,c,d,R(5,"Елка","м²")]),data,[1,2],input));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(new(Nonce,owner,[a,b,c,d,R(5,parent:1)]),data,[1,2],input));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(new(Nonce,owner,[a,b with {StageSource=20},c,d]),data,[1,2],input));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(original,data with {Rows=[data.Rows[0] with {Fact=true,FactPrice=0m},..data.Rows.Skip(1)]},[1,2],input));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(new(Nonce,owner with {Locked=true},[a,b,c,d]),data,[1,2],input));
+        if(field=="name") Assert.Throws<SqlWriteDependencyException>(()=>Make(original,data,[1,2],"Монтаж"));
+    }
+
+    [Fact]
+    public void SummaryGroupTextUsesSharedTypedWriterAndExactEditorRecoveryBeforeQueueAdmission()
+    {
+        var ui=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
+        Assert.Contains("!ScopedSummaryUnfiltered",ui);
+        Assert.Contains("cursor.Version != owner.Version",ui);
+        Assert.Contains("SqlEstimateIdentityCommand.CreateSummaryGroupText(original",ui);
+        Assert.Contains("ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady()",ui);
+        Assert.Contains("_cellRecovery.Begin(ids, field, input, name)",ui);
+        Assert.Contains("if (row is SummaryRow) preview = WithSummaryText(preview, prepared);",ui);
+        var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("groupMembers:edit.MemberIds,groupData:edit.Data",summary);
+        Assert.Contains("ReferenceEquals(identity, SummaryGroupIdentity(row,edit.Field))",summary);
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
+        Assert.Contains("RequireGroup(conn, tx, terminal: false)",sql);
+        Assert.Contains("RequireGroup(conn, tx, terminal: true)",sql);
+        Assert.Contains("else if (IsCostTabRootText || IsSummaryGroupText)",sql);
+        Assert.Contains("RequireCostTabLeafReferences(conn, tx, writing, token)",sql);
+        Assert.Contains("parent_id IN ({ids})",sql);
+        Assert.Contains("stage_src IN ({ids})",sql);
+        Assert.Contains("position_id IN ({ids})",sql);
+    }
+
+    [Theory]
     [InlineData(null, 72L)]
     [InlineData(71L, 72L)]
     [InlineData(71L, null)]

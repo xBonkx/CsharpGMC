@@ -185,9 +185,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             MaterialFactsWriter is { } fact && ReferenceEquals(writer,fact) && writer.FixtureNonce==nonce) &&
         ReferenceEquals(Basis,source) && !source.Locked && writer.Intent.ClientSessionId==session &&
         writer.Intent.ProtocolEpoch==floor.ProtocolEpoch &&
-        !floor.IsPartial && !checkpoint.HistoryLost && checkpoint.Cursor.Version==floor.Version &&
-        checkpoint.Cursor.IsCompletedContinuationOf(floor) && kinds?.Contains(writer.Intent.Kind)==true &&
-        checkpoint.EnabledKinds.SetEquals(kinds);
+        checkpoint.MatchesDisplayFloor(floor,kinds) && kinds?.Contains(writer.Intent.Kind)==true;
 
     // The Materials row actually linked by the accepted fixed-discount frame. A cost_note
     // is not a price dependency; this does not authorize an edit to either monetary field.
@@ -352,7 +350,7 @@ internal sealed partial record AcceptedMoneyImage(EstimateDocument Basis, Estima
             !ReferenceEquals(Basis.Rows,Document.Rows) || !ReferenceEquals(Basis.PositionsInOrder,Document.PositionsInOrder) ||
             Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Contract || c.Target.Id!=Basis.ContractId ||
                 !SqlTotalsArticlePolicy.TryFind(c.Target.Field,out _)) ||
-            floor.IsPartial || read.HistoryLost || read.Cursor.Version!=floor.Version || !read.Cursor.IsCompletedContinuationOf(floor) ||
+            read.HistoryLost || !read.Cursor.IsSameCompletedCheckpoint(floor) ||
             !read.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
             read.Original is not {Locked.Value:false,StageGroup:false,LegalOwner:null} native || !source.SameIdentity(native) ||
             source.ProtocolEpoch!=floor.ProtocolEpoch || !source.SmrMode.Equals(native.SmrMode) ||

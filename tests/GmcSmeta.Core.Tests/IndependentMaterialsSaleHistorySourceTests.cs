@@ -604,6 +604,10 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     [InlineData(true,0)]
     [InlineData(false,1)]
     [InlineData(true,2)]
+    [InlineData(true,1)]
+    [InlineData(false,2)]
+    [InlineData(false,3)]
+    [InlineData(true,3)]
     public async Task OpposingRootPairThenIndependentCostSaleKeepsOneOrderedFifoAndOwnTerminalReceipts(bool saleFirst,int fault)
     {
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
@@ -636,6 +640,11 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
             calls.Add(command.Intent.OperationId);
             if(fault==1 && ReferenceEquals(command.Adapter,first)) return new(SqlWriteExecutionState.Unconfirmed);
             if(fault==2 && ReferenceEquals(command.Adapter,second)) return new(SqlWriteExecutionState.Rejected);
+            if(fault==3 && ReferenceEquals(command.Adapter,first))
+            {
+                var delta=command.Intent.Changes.Single(d=>d.Target.Field==(saleFirst?"price":"qty"));
+                return new(SqlWriteExecutionState.Rejected,conflict:new SqlWriteConflict(delta.Target,delta.Expected,SqlWriteValue.From(99d),delta.Desired,true));
+            }
             return new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(command.Intent,
                 command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired))));
         }));
@@ -646,11 +655,20 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         finally {hold.SetResult();}
         var result=await Task.WhenAll(x,y,z).WaitAsync(TimeSpan.FromSeconds(15));
         var submitted=new[]{first.Intent.OperationId,second.Intent.OperationId,third.Intent.OperationId};
-        Assert.Equal(submitted.Take(fault==0?3:fault),calls);
+        int dispatched=fault switch{0=>3,2=>2,_=>1};
+        Assert.Equal(submitted.Take(dispatched),calls);
         if(fault!=0)
         {
-            Assert.False(result[2].Saved || result[2].UnknownCommit);
-            if(fault==1) Assert.False(result[1].Saved || result[1].UnknownCommit);
+            Assert.True(queue.Blocked);
+            if(fault==3)Assert.True(result[0].IsolatedConflict);
+            Assert.All(result.Skip(dispatched),r=>{Assert.False(r.Saved);Assert.False(r.UnknownCommit);Assert.Null(r.ScopedResult);});
+            Assert.Same(second.Intent,result[1].ScopedIntent);Assert.Same(third.Intent,result[2].ScopedIntent);
+            if(fault==2)
+            {
+                Assert.True(result[0].Saved);
+                Assert.Throws<InvalidOperationException>(()=>first.CreateInverse(Guid.NewGuid(),result[0].ScopedResult!,Guid.NewGuid()));
+                Assert.NotNull(first.CreateInverse(session,result[0].ScopedResult!,Guid.NewGuid()));
+            }
             return;
         }
         Assert.All(result,r=>Assert.True(r.Saved));

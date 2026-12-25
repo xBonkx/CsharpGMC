@@ -212,6 +212,8 @@ public static partial class SqlServerCostSummary
         SummarySupplierWitness? vacant = null, CancellationToken token = default, SqlScopedNumericCell? workQuantity = null,
         SqlFinancialGraphOriginal? company = null)
     {
+        if (identity is { IsSummaryGroupText: true })
+            return ReferenceEquals(identity.Intent.Changes, changes) ? identity.PreviewSummaryGroupText(data,token) : null;
         if (changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "name" or "unit" } target } c] ||
             c.Expected.Value is not (null or string) || c.Desired.Value is not (null or string) ||
             !CostRowPreview.TryGetUniqueById(data.Rows, target.Id, PreviewRowId, out var row, token) || row is null)

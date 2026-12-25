@@ -23,6 +23,11 @@ public sealed class SqlWriteFeedCursor
         previous is not null && !previous.IsPartial && !IsPartial &&
         SameGeneration(previous) && Version >= previous.Version;
 
+    // A display loan may reuse exactly the verified complete checkpoint, not
+    // a later cursor which is only suitable for a new authoritative read.
+    internal bool IsSameCompletedCheckpoint(SqlWriteFeedCursor? previous) =>
+        previous is not null && Version == previous.Version && IsCompletedContinuationOf(previous);
+
     private bool SameGeneration(SqlWriteFeedCursor previous) =>
         ProtocolEpoch == previous.ProtocolEpoch &&
         TrackingStartVersion == previous.TrackingStartVersion &&

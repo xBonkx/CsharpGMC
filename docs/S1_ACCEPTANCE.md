@@ -1193,3 +1193,10 @@
 - **№06 parent**, 06.3/4 complete financial extra zero cascade · [№A1495](S1_ACCEPT_A1000.md#s01-accept-a1495), live acceptance separately.
 - 11.5 exact mixed procurement fact · [№A1496](S1_ACCEPT_A1000.md#s01-accept-a1496)
 - 16.4.4.2 linked singleton note · [№A1497](S1_ACCEPT_A1000.md#s01-accept-a1497)
+
+- 10.4.2 dependent FIFO conflict tail · [№A1498](S1_ACCEPT_A1000.md#s01-accept-a1498)
+- 15.6 first plan with incomplete surrounding snapshot · [№A1499](S1_ACCEPT_A1000.md#s01-accept-a1499)
+- 16.3.4 exact version before tab display · [№A1500](S1_ACCEPT_A1000.md#s01-accept-a1500)
+- 05.5 legal/stage transport · [№A1501](S1_ACCEPT_A1000.md#s01-accept-a1501)
+- 11.6 ordinary complete group names · [№A1502](S1_ACCEPT_A1000.md#s01-accept-a1502)
+- 13.3.3/4 exact native Summary readback · [№A1503](S1_ACCEPT_A1000.md#s01-accept-a1503)

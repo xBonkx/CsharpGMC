@@ -27,7 +27,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             : new CatalogDelta(prior[id].After, prior[id].Before));
         RequireCurrent(conn, tx, before, catalogs.ToDictionary(p => p.Key, p => p.Value.Before), default);
         RequireAreaProtection(conn, tx);
-        if (groupKey is not null) RequireGroup(conn, tx, terminal: false);
+        if (groupKey is not null || summaryGroupKey is not null) RequireGroup(conn, tx, terminal: false);
         if (previous is not null)
             Restore(conn, tx, catalogs);
         else
@@ -65,7 +65,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         RequireCurrent(conn, tx, after, catalogs.ToDictionary(p => p.Key, p => p.Value.After), default);
         RequireAreaProtection(conn, tx);
-        if (groupKey is not null) RequireGroup(conn, tx, terminal: true);
+        if (groupKey is not null || summaryGroupKey is not null) RequireGroup(conn, tx, terminal: true);
         RequireAssignments(conn, tx, catalogs, catalogKeys);
         var proof = ReadProof(conn, tx, new(intent), default);
         if (catalogs.Any(p => !proof.TryGetValue(p.Key, out var actual) || actual != p.Value))
@@ -136,22 +136,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             RequireCostTabFamilyRoot(conn,tx,token,pin:writing);
             RequireExcelReplacementFamily(conn,tx,token,pin:writing);
         }
-        else if (IsCostTabRootText)
-        {
-            // Even after the grid was displayed, another client can add a
-            // component, stage copy or act line. Check both the write and its
-            // journaled after-image in the caller's existing transaction.
-            var hold = writing ? " WITH(HOLDLOCK)" : "";
-            using var references = new SqlCommand(
-                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions" + hold + " WHERE parent_id=@id)" +
-                " OR EXISTS(SELECT 1 FROM dbo.positions" + hold + " WHERE stage_src=@id)" +
-                " OR EXISTS(SELECT 1 FROM dbo.act_lines" + hold + " WHERE position_id=@id)" +
-                " THEN 1 ELSE 0 END;", conn, tx);
-            references.Parameters.Add("@id", SqlDbType.BigInt).Value = selected.Single();
-            using var cancellation = SqlReadCancellation.Register(references, token);
-            if ((int)references.ExecuteScalar()! != 0)
-                throw new SqlWriteDependencyException("Строка КП связана с комплектующей, этапом или актом.");
-        }
+        else if (IsCostTabRootText || IsSummaryGroupText)
+            RequireCostTabLeafReferences(conn, tx, writing, token);
         // Parent membership is a range, not just the previously known IDs.
         // FORCESEEK refuses a missing usable index instead of taking a scan lock.
         foreach (var parent in summaryParents.Order())
@@ -170,8 +156,36 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
     }
 
+    // The existing singleton leaf guard also protects every member of an
+    // exact Summary group. Bound each native range, including the inverse.
+    private void RequireCostTabLeafReferences(SqlConnection conn, SqlTransaction tx, bool writing, CancellationToken token)
+    {
+        var hold = writing ? " WITH(HOLDLOCK)" : "";
+        foreach (var chunk in selected.Chunk(128))
+        {
+            using var references = new SqlCommand { Connection = conn, Transaction = tx };
+            var ids = string.Join(",", chunk.Select((id,i) =>
+            {
+                var parameter = "@id" + i;
+                references.Parameters.Add(parameter, SqlDbType.BigInt).Value = id;
+                return parameter;
+            }));
+            references.CommandText = $"""
+                SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE parent_id IN ({ids}))
+                 OR EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE stage_src IN ({ids}))
+                 OR EXISTS(SELECT 1 FROM dbo.act_lines{hold} WHERE position_id IN ({ids}))
+                 THEN 1 ELSE 0 END;
+                """;
+            using var cancellation = SqlReadCancellation.Register(references, token);
+            if ((int)references.ExecuteScalar()! != 0)
+                throw new SqlWriteDependencyException("Строка КП связана с комплектующей, этапом или актом.");
+        }
+    }
+
     private void RequireGroup(SqlConnection conn, SqlTransaction tx, bool terminal)
     {
+        // The existing exclusive contract-membership scope serializes group
+        // changes; do not retain SQL range locks on unrelated peer rows.
         using var cmd = new SqlCommand("""
             SELECT TOP(@limit) p.id,p.name,p.unit FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             WHERE sy.contract_id=@owner AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 ORDER BY p.id;
@@ -184,11 +198,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             if (++count > EstimateDragPlan.MaxPositions) throw new SqlWriteDependencyException("Группа КП слишком велика.");
             budget.Charge(reader, 1); budget.Charge(reader, 2);
-            if (EstimateGroups.Key(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)) == groupKey)
+            if (MatchesIdentityGroup(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)))
                 ids.Add(SqlInteger.ReadInt64(reader, 0));
         }
         var expected = terminal ? selected.Where(id =>
-            EstimateGroups.Key(after[id].Name.Value as string, after[id].Unit.Value as string) == groupKey) : selected;
+            MatchesIdentityGroup(after[id].Name.Value as string, after[id].Unit.Value as string)) : selected;
         if (!ids.SequenceEqual(expected) || reader.NextResult()) throw new SqlWriteDependencyException("Изменился состав группы КП.");
     }
 
@@ -478,7 +492,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf) { return null; }
+        catch (SqlWriteDependencyException) when (IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || IsSummaryGroupText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf) { return null; }
         catch (SqlException error) when ((IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let

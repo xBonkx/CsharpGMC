@@ -6,6 +6,34 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlWriteFeedCheckpointTests
 {
     [Fact]
+    public void AcceptedDisplayRequiresIdenticalCompletedVersionGenerationKindsAndRetention()
+    {
+        var epoch = Guid.NewGuid();
+        var floor = new SqlWriteFeedCursor(epoch, 10, 2, 123);
+        var equal = new SqlWriteFeedCursor(epoch, 10, 2, 123);
+        IReadOnlySet<string> kinds = new HashSet<string> { "fixture32_a", "fixture32_b" };
+        var checkpoint = new SqlFeedSnapshot.OwnedProjectionCheckpoint(equal,
+            new HashSet<string>(kinds.Reverse()), false, false) { MinimumValidVersion = 10 };
+        Assert.True(equal.IsSameCompletedCheckpoint(floor));
+        Assert.True(checkpoint.MatchesDisplayFloor(floor,kinds));
+        var later = new SqlWriteFeedCursor(epoch, 11, 2, 123);
+        Assert.True(later.IsCompletedContinuationOf(floor)); // new authoritative result is allowed
+        foreach (var other in new[] { later, new SqlWriteFeedCursor(epoch,9,2,123),
+            new SqlWriteFeedCursor(Guid.NewGuid(),10,2,123), new SqlWriteFeedCursor(epoch,10,3,123),
+            new SqlWriteFeedCursor(epoch,10,2,124), new SqlWriteFeedCursor(epoch,10,2,123,12,11,Guid.NewGuid()) })
+        {
+            Assert.False(other.IsSameCompletedCheckpoint(floor));
+            Assert.False((checkpoint with { Cursor=other }).MatchesDisplayFloor(floor,kinds));
+        }
+        Assert.False(checkpoint.MatchesDisplayFloor(new(epoch,10,2,123,12,11,Guid.NewGuid()),kinds));
+        Assert.False((checkpoint with { HistoryLost=true }).MatchesDisplayFloor(floor,kinds));
+        Assert.False((checkpoint with { MinimumValidVersion=11 }).MatchesDisplayFloor(floor,kinds));
+        Assert.False((checkpoint with { EnabledKinds=new HashSet<string>{ "fixture32_a" } }).MatchesDisplayFloor(floor,kinds));
+        Assert.False((checkpoint with { EnabledKinds=new HashSet<string>{ "fixture32_a", "fixture32_b", "foreign" } }).MatchesDisplayFloor(floor,kinds));
+        Assert.False(checkpoint.MatchesDisplayFloor(floor,null));
+    }
+
+    [Fact]
     public void ReconnectRejectsIncompatibleDisplayedAndObservedCursorsBeforeStartingSql()
     {
         var epoch = Guid.NewGuid();

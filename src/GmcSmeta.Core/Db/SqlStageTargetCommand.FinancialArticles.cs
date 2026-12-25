@@ -44,10 +44,23 @@ internal sealed partial class SqlStageTargetCommand
     // around the entire group, not against an obsolete UI snapshot. Hash native
     // rows with the same streaming codec as lifecycle/charge preservation.
     internal static string ReadArticleFinancialWitness(SqlConnection conn, SqlTransaction tx, long fullId,
-        SqlSectionIdentity owner, IReadOnlyList<SqlWriteChange> changes, CancellationToken token = default)
+        SqlSectionIdentity owner, IReadOnlyList<SqlWriteChange> changes, CancellationToken token = default,
+        bool preserveDirectTransportPeers=false)
     {
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
         var hint = writing ? " WITH (HOLDLOCK)" : "";
+        // The compound stage writer already proves its full client money
+        // group. A direct legal transport has no such projection; include
+        // every other raw client field, form and tag, masking only its own sale.
+        var directClientFields=preserveDirectTransportPeers ? """
+            ,c.smr_mode,c.smr_percent,c.smr_amount,
+            CASE WHEN c.id=@transportAmount THEN NULL ELSE c.transport_amount END,
+            c.pnr_amount,c.form,c.vat_rate,c.locked,c.kind,c.base_contract_id,c.stage_of,c.agreement_id
+            """ : "";
+        var directTags=preserveDirectTransportPeers ? $$"""
+            SELECT t.id,t.[key],t.rules FROM dbo.tags t{{hint}}
+            WHERE EXISTS(SELECT 1 FROM dbo.contracts c JOIN @owners o ON o.id=c.id WHERE c.form=t.[key]) ORDER BY t.id;
+            """ : "";
         using var cmd = new SqlCommand($$"""
             DECLARE @owners TABLE(id bigint PRIMARY KEY);
             INSERT INTO @owners SELECT c.id FROM dbo.contracts c{{hint}}
@@ -73,8 +86,9 @@ internal sealed partial class SqlStageTargetCommand
             SELECT c.id,c.discount_percent,c.pnr_cost,
                 CASE WHEN c.id=@transportCost THEN NULL ELSE c.transport_cost END,
                 c.consumables_cost,c.other_cost,c.reserve_cost,
-                CASE WHEN c.id=@transportNote THEN NULL ELSE c.transport_note END
+                CASE WHEN c.id=@transportNote THEN NULL ELSE c.transport_note END{{directClientFields}}
             FROM dbo.contracts c{{hint}} JOIN @owners o ON o.id=c.id ORDER BY c.id;
+            {{directTags}}
             """ + (owner.AgreementId is null ? "" : SqlTotalsArticleCommand.LegalStorageSql(writing)), conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)owner.AgreementId ?? DBNull.Value;
@@ -84,19 +98,22 @@ internal sealed partial class SqlStageTargetCommand
             cmd.Parameters.Add(parameter, SqlDbType.BigInt).Value = (object?)changes
                 .Where(c => c.Target.Entity == SqlWriteEntity.Contract && c.Target.Field == field)
                 .Select(c => (long?)c.Target.Id).SingleOrDefault() ?? DBNull.Value;
+        if(preserveDirectTransportPeers)
+            cmd.Parameters.Add("@transportAmount",SqlDbType.BigInt).Value=owner.ContractId;
         if (owner.AgreementId is not null) SqlTotalsArticleCommand.BindLegalStorage(cmd, owner);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token, CommandBehavior.SequentialAccess);
-        return ReadArticleFinancialWitness(reader, owner.AgreementId is not null, token);
+        return ReadArticleFinancialWitness(reader, owner.AgreementId is not null, token,preserveDirectTransportPeers);
     }
 
     internal static string ReadArticleFinancialWitness(System.Data.Common.DbDataReader reader,
-        bool legalStorage, CancellationToken token = default) => SqlWriteFingerprint.ComputeEvidence(writer =>
+        bool legalStorage, CancellationToken token = default,bool preserveDirectTransportPeers=false) => SqlWriteFingerprint.ComputeEvidence(writer =>
     {
         token.ThrowIfCancellationRequested();
         SqlWriteBinaryCodec.Text(writer, "stage-article-native-peers-v1");
         var result = 0;
-        foreach (var columns in new[] { 22, 8, 8 })
+        var shape=preserveDirectTransportPeers ? new[]{22,8,20,3} : new[]{22,8,8};
+        foreach (var columns in shape)
         {
             if (reader.FieldCount != columns) throw new InvalidDataException("Нет полного финансового свидетельства КС.");
             writer.Write(columns);
@@ -107,7 +124,7 @@ internal sealed partial class SqlStageTargetCommand
                 for (var col = 0; col < columns; col++) SqlNativeValueWitness.WriteEvidence(writer, reader, col, token);
             }
             writer.Write(false);
-            if (reader.NextResult() != (++result != 3 || legalStorage))
+            if (reader.NextResult() != (++result != shape.Length || legalStorage))
                 throw new InvalidDataException("Неоднозначное финансовое свидетельство КС.");
         }
         if (legalStorage) SqlWriteBinaryCodec.Text(writer, SqlTotalsArticleCommand.ReadLegalStorage(reader));

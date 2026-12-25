@@ -1,5 +1,6 @@
 using System.Globalization;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
@@ -28,6 +29,7 @@ internal static class SqlSummaryPriceExchange
     internal sealed record Source(long Contract, long Object, string Form, string Owner, string Graph, Row[] Rows)
     {
         internal SqlTotalsArticleOriginal? Transport { get; init; }
+        internal TransportStageBasis? TransportGroup { get; init; }
         internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
         internal SqlFinancialGraphOriginal? CompanySaleBasis { get; init; }
         internal bool IsPlan => PlanBasis is not null;
@@ -349,31 +351,81 @@ internal static class SqlSummaryPriceExchange
 
     private static readonly SqlTotalsArticle[] TransportFields = [SqlTotalsArticle.TransportCost, SqlTotalsArticle.TransportAmount];
 
-    private static bool SupportsTransportExchangeOwner(SqlTotalsArticleOriginal original)
+    internal sealed record TransportStageBasis(SqlStageTargetCommand.Original? Stage,SqlStageTargetCommand.ParentArticleOriginal? Parent)
     {
-        if (!original.Schema32Fixture || original.StageGroup || original.Locked.Value is not false) return false;
-        if (original.LegalOwner is not { } owner) return true;
-        // The existing direct company article and transport calculator share
-        // this exact independent native owner. Never introduce a position
-        // writer or the aggregate/stage route through a contract-only workbook.
+        internal string Digest => Stage?.Digest ?? Parent?.Digest ?? throw new InvalidDataException("Нет исходных сумм этапов.");
+    }
+
+    internal static bool SupportsTransportExchangeOwner(SqlTotalsArticleOriginal original)
+    {
+        if (!original.Schema32Fixture || original.Locked.Value is not false ||
+            original.Form.Value is not string form) return false;
+        if (original.LegalOwner is not { } owner)
+            return !original.StageGroup && form is "" or "kp";
+        if(owner is not {Schema32Fixture:true,Locked:false} ||
+            owner.ContractId!=original.ContractId || owner.ObjectId!=original.ObjectId ||
+            owner.ProtocolEpoch!=original.ProtocolEpoch || !original.Form.MatchesNative(owner.Form)) return false;
+        if(original.StageGroup)
+            return original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) ||
+                original.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount);
+        if(owner.Kind is "main" or "dop")
+            return owner.StageOf is null && owner.AgreementId is >0 && owner.AgreementVersion?.Length==16 &&
+                (owner.Kind=="main" ? owner.BaseContractId is null : owner.BaseContractId>0);
+        // Keep the existing independent company capability; no other linked
+        // KP is inferred from a formatted workbook amount.
         return SqlTotalsArticleCommand.CompanyArticle(original,SqlTotalsArticle.TransportAmount) &&
-            !original.LegalHasActs && !original.StageGroupAllocated && !original.StageHasTarget &&
-            owner is { AnnexNumber:"", Schema32Fixture:true } &&
-            owner.ContractId==original.ContractId && owner.ObjectId==original.ObjectId &&
-            owner.ProtocolEpoch==original.ProtocolEpoch && original.Form.MatchesNative(owner.Form);
+            !original.LegalHasActs && !original.StageGroupAllocated && !original.StageHasTarget && owner.AnnexNumber=="";
     }
 
     internal static bool MatchesTransportSource(SqlTotalsArticleOriginal original,SqlTotalsArticleOriginal fresh) =>
-        SupportsTransportExchangeOwner(original) && SupportsTransportExchangeOwner(fresh) && original.SameTransportEvidence(fresh);
+        SupportsTransportExchangeOwner(original) && SupportsTransportExchangeOwner(fresh) && original.SameTransportEvidence(fresh) &&
+        original.SameStageEditability(fresh) && (!original.StageGroup || original.SmrMode.Equals(fresh.SmrMode));
+
+    internal static TransportStageBasis? ReadTransportGroup(SqlConnection conn,SqlTransaction tx,
+        SqlTotalsArticleOriginal original,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!original.StageGroup) return null;
+        if(original.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount))
+            return new(null,SqlStageTargetCommand.ReadParentArticleOriginal(conn,tx,original.ContractId,
+                SqlTotalsArticle.TransportAmount,token,original));
+        if(original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+            original.LegalOwner?.StageOf is long full)
+            return new(SqlStageTargetCommand.Read(conn,tx,full,original.ContractId,token,includeMoney:true,financialArticles:true),null);
+        throw new SqlWriteDependencyException("Транспорт определяется денежным режимом этапов.");
+    }
+
+    internal sealed record TransportProof(SqlTotalsArticleOriginal Articles,TransportStageBasis? Group);
+    internal static TransportProof ReadTransportProof(SqlConnection conn,SqlTransaction tx,SqlTotalsArticleOriginal displayed,
+        CancellationToken token)
+    {
+        var current=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,displayed.ContractId,displayed.LegalOwner?.Kind??"kp",
+            token,includeTransportNote:true,stageGroupHint:displayed.StageGroup);
+        if(!MatchesTransportSource(displayed,current))
+            throw new SqlWriteDependencyException("Изменились исходные транспортные суммы.");
+        return new(current,ReadTransportGroup(conn,tx,current,token));
+    }
+
+    private static bool ValidTransportGroup(SqlTotalsArticleOriginal original,TransportStageBasis? group) =>
+        original.StageGroup ? group is {Stage:{ } stage,Parent:null} ?
+            original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+            stage.Identity.StageId==original.ContractId && stage.Identity.FullId==original.LegalOwner?.StageOf &&
+            stage.Identity.Epoch==original.ProtocolEpoch && stage.Identity.ObjectId==original.ObjectId :
+            group is {Stage:null,Parent:{ } parent} && original.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+            original.SameTransportEvidence(parent.Articles) : group is null;
+
+    internal static bool MatchesTransportGroup(TransportStageBasis? original,TransportStageBasis? fresh) =>
+        original is null ? fresh is null : fresh is not null &&
+            (original.Stage is null)==(fresh.Stage is null) && original.Digest==fresh.Digest;
 
     internal static Source? CaptureTransport(SqlTotalsArticleOriginal original,CostSummaryData data,
-        SqlWriteFeedCursor cursor,string server,string database,string nonce)
+        SqlWriteFeedCursor cursor,string server,string database,string nonce,TransportStageBasis? group=null)
     {
-        if (!SupportsTransportExchangeOwner(original) || original.TransportNote is not { } note ||
+        if (!SupportsTransportExchangeOwner(original) || !ValidTransportGroup(original,group) || original.TransportNote is not { } note ||
             note.Value is not (null or string) || note.Value is string text && text.Length > 8000 ||
-            original.ProtocolEpoch != cursor.ProtocolEpoch || cursor.IsPartial || original.Form.Value is not ("" or "kp") ||
+            original.ProtocolEpoch != cursor.ProtocolEpoch || cursor.IsPartial ||
             !Guid.TryParseExact(nonce,"N",out _) || server.Length == 0 || database.Length == 0) return null;
-        original.RequireEditable(TransportFields);
+        original.RequireEditable(original.StageGroup ? [SqlTotalsArticle.TransportCost] : TransportFields);
         var extra = data.Extra.Where(row => row.Kind=="trans").Take(2).ToArray();
         if (extra.Length != 1) return null;
         var rows = new List<Row>();
@@ -395,33 +447,66 @@ internal static class SqlSummaryPriceExchange
         {
             foreach (var article in TransportFields) SqlWriteBinaryCodec.Scalar(w,original.Value(article));
             SqlWriteBinaryCodec.Scalar(w,note);
+            if(group is not null) SqlWriteBinaryCodec.Text(w,group.Digest);
         });
-        return new(original.ContractId,original.ObjectId,(string)original.Form.Value,owner,witness,rows.ToArray()) { Transport=original };
+        return new(original.ContractId,original.ObjectId,(string)original.Form.Value,owner,witness,rows.ToArray())
+            { Transport=original,TransportGroup=group };
     }
 
-    internal static SqlTotalsArticleCommand TransportCommand(Source s,IReadOnlyDictionary<long,string> changes,
-        string nonce,Guid session)
+    private static (SqlTotalsArticleOriginal Original,decimal? Cost,decimal? Sale) TransportAmounts(Source s,
+        IReadOnlyDictionary<long,string> changes)
     {
-        if (s.Transport is not { } original || !SupportsTransportExchangeOwner(original) ||
+        if (s.Transport is not { } original || !SupportsTransportExchangeOwner(original) || !ValidTransportGroup(original,s.TransportGroup) ||
             original.ContractId!=s.Contract || original.ObjectId!=s.Object || !original.Form.MatchesNative(s.Form) ||
             changes.Count is <1 or >2 || changes.Keys.Any(key => !TransportFields.Any(field => (long)field==key)))
             throw new InvalidDataException("Состав изменённых транспортных сумм не подтверждён.");
         decimal? Desired(SqlTotalsArticle field) => changes.TryGetValue((long)field,out var input)
             ? field==SqlTotalsArticle.TransportCost && input.Length==0 ? null : decimal.Parse(input,CultureInfo.InvariantCulture)
             : s.Rows.Single(r=>r.Id==(long)field).Price;
-        var cost=Desired(SqlTotalsArticle.TransportCost);
-        var sale=Desired(SqlTotalsArticle.TransportAmount);
-        var cmd=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,original,Guid.NewGuid(),session,cost,sale??0m,"",[],Guid.NewGuid(),
-            preserveCalculationNote:!changes.ContainsKey((long)SqlTotalsArticle.TransportCost));
+        return (original,Desired(SqlTotalsArticle.TransportCost),Desired(SqlTotalsArticle.TransportAmount));
+    }
+
+    private static void RequireTransportChanges(SqlWriteIntent intent,SqlTotalsArticleOriginal original,decimal? cost,decimal? sale)
+    {
         // In the calculator a displayed 0 can mean "keep SQL NULL". An explicit
         // edited cell must instead be representable exactly or the WHOLE book is refused.
-        foreach (var field in TransportFields)
+        foreach (var (field,desired) in new[]{(SqlTotalsArticle.TransportCost,cost),(SqlTotalsArticle.TransportAmount,sale)})
         {
-            var c=cmd.Intent.Changes.Single(c=>c.Target==original.Target(field));
-            var desired=Desired(field);
+            var c=intent.Changes.Single(c=>c.Target==original.Target(field));
             if (!c.Expected.Equals(original.Value(field)) || !c.Desired.MatchesNative(desired is decimal n ? (object)(double)n : null))
                 throw new SqlWriteDependencyException("Введённая сумма не соответствует нативному значению транспорта. Ничего не загружено.");
         }
+    }
+
+    internal static SqlTotalsArticleCommand TransportCommand(Source s,IReadOnlyDictionary<long,string> changes,
+        string nonce,Guid session)
+    {
+        var (original,cost,sale)=TransportAmounts(s,changes);
+        var cmd=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,original,Guid.NewGuid(),session,cost,sale??0m,"",[],Guid.NewGuid(),
+            preserveCalculationNote:!changes.ContainsKey((long)SqlTotalsArticle.TransportCost));
+        RequireTransportChanges(cmd.Intent,original,cost,sale);
         return cmd;
     }
+
+    internal static SqlWritePreparedCommand PrepareTransportCommand(Source s,IReadOnlyDictionary<long,string> changes,
+        string nonce,Guid session)
+    {
+        var (original,cost,sale)=TransportAmounts(s,changes);
+        if(s.TransportGroup is not { } group || original.Value(SqlTotalsArticle.TransportAmount).MatchesNative(sale is decimal n?(object)(double)n:null))
+        {
+            var direct=TransportCommand(s,changes,nonce,session);
+            return SqlWriteExecutor.Prepare(direct.Intent,direct);
+        }
+        var operation=Guid.NewGuid();var atomicGroup=Guid.NewGuid();
+        var preserve=!changes.ContainsKey((long)SqlTotalsArticle.TransportCost);
+        // Both existing group adapters apply their transport sub-operation
+        // inside ONE transaction/journal and own its exact inverse.
+        var command=group.Parent is { } parent
+            ? SqlStageTargetCommand.CreateParentTransportOwnedSchema32(nonce,parent,original,cost,sale??0m,"",[],operation,session,atomicGroup,preserve)
+            : SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce,group.Stage!,original,cost,sale??0m,"",[],operation,session,atomicGroup,preserve);
+        RequireTransportChanges(command.Intent,original,cost,sale);
+        SqlFinancialGraphCommand.RequireWorkbookUndoBudget(command.Intent);
+        return SqlWriteExecutor.Prepare(command.Intent,command);
+    }
+
 }

@@ -20,6 +20,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly IReadOnlyDictionary<long, Row> before;
     private readonly IReadOnlyDictionary<long, Row> after;
     private readonly string? groupKey;
+    private readonly (string Name, string Unit)? summaryGroupKey;
+    internal bool IsSummaryGroupText { get; }
     internal bool IsCostTabRootText { get; }
     internal bool IsCostTabFamilyText => IsCostTabRootText && excelReplacementFamily is not null;
     private bool IsCostTabKindChange => IsCostTabRootText && this.field=="name" &&
@@ -43,11 +45,13 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous = null,
         bool costTabRootText = false, ScopedExcelQuantityBatchEvidence? excelQuantity = null,
         SqlSectionOrderOriginal? excelReplacementSections = null, ExcelReplacementFamily? excelReplacementFamily = null,
-        LinkedQuantitySeries? linkedQuantity = null)
+        LinkedQuantitySeries? linkedQuantity = null, (string Name, string Unit)? summaryGroupKey = null,
+        bool summaryGroupText = false)
     {
         this.linkedQuantity=linkedQuantity;
         this.original = original; this.field = field; this.selected = selected;
         this.before = before; this.after = after; this.groupKey = groupKey; this.previous = previous;
+        this.summaryGroupKey = summaryGroupKey; IsSummaryGroupText = summaryGroupText;
         this.excelQuantity = excelQuantity;
         this.excelReplacementSections = excelReplacementSections;
         this.excelReplacementFamily = excelReplacementFamily;
@@ -61,6 +65,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             EvidenceFields(row.Id).Where(f => !OwnedFields(row.Id).Contains(f) &&
                 !(f == "catalog_item_id" && previous is not null && selectedIds.Contains(row.Id)))
                 .Select(f => new SqlWriteExpectation(Target(row.Id, f), Value(row, f)))));
+        if (IsSummaryGroupText)
+            dependencies = dependencies.Concat(selected.Select(id => new SqlWriteExpectation(
+                Target(id, "summary_identity_leaf"), SqlWriteValue.From(true))));
         if (IsCostTabRootText && !IsCostTabFamilyText)
             dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
         if (RequiresCompanyCostTabLeaf)
@@ -167,7 +174,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // physical map, even though its receipt owns only qty/formula_qty.
         if (linkedQuantity is not null && selectedIds.Contains(id))
         { yield return "catalog_item_id"; yield return "area_manual"; yield return "formulas"; }
-        if (IsCostTabRootText) yield return "formulas";
+        if (IsCostTabRootText || IsSummaryGroupText) yield return "formulas";
         if (IsCostTabFamilyText) yield return "qty";
     }
 
@@ -211,7 +218,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
 
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
-        ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null)
+        ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null,
+        (string Name, string Unit)? summaryGroupKey = null)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -219,7 +227,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Недоступен полный исходный состав правки КП.");
         if (groupKey is not null && !original.Group(groupKey).SequenceEqual(selected))
             throw new SqlWriteDependencyException("Изменился состав отображённой группы КП.");
-        if (selected.Length > 1 && groupKey is null)
+        if (selected.Length > 1 && groupKey is null && summaryGroupKey is null)
             throw new SqlWriteDependencyException("Групповой ввод требует точную отображённую группу.");
         var rows = selected.ToDictionary(id => id, id => original.Rows[id]);
         if(confirmedRoot is {} root)
@@ -281,7 +289,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
                 next[parent] = next[parent] with { Quantity = SqlWriteValue.From((double)quantity) };
         }
         return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText,
-            excelReplacementFamily: family,linkedQuantity:linkedQuantity)
+            excelReplacementFamily: family,linkedQuantity:linkedQuantity,summaryGroupKey:summaryGroupKey,
+            summaryGroupText:summaryGroupKey is not null)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 
@@ -294,7 +303,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // gesture. Undo owns those exact position IDs/native cells, not a
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
-            excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity);
+            excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity,summaryGroupText:IsSummaryGroupText);
     }
 
     private void Require(SqlWriteIntent intent)

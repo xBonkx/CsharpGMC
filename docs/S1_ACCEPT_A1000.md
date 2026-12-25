@@ -2186,3 +2186,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1497 — №16.4.4.2 — singleton linked exact note addressed readback — CODE READY (узкий набор).** Reuse existing mixed addressed purchase+note native root/absence, complete linked terms and same exact own forward/Undo/Redo journal, no acts/unlocked same legal owner. Project own note without financial change, skip full seven-result graph/all-root scan and separate duplicate decoder. Other changed linked stage/act/copy graphs remain.
 
 Общая проверка A1492–A1497: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 756/763, все 7 исходных сбоев воспроизведены на прежнем main (точное совпадение имён). Историческая isolated fixture использует точный discount_percent и все фиксированные golden checks прошли; нулевой cascade и все новые проверки прошли. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1498"></a>
+
+- [ ] **A1498 — №10.4.2 — dependent FIFO conflict tail — CODE READY.** Exact same-article A→B→A Totals series now checks verified predecessor native acknowledgement before SQL of dependent successor, rejecting isolated B conflict without replay; independent safe entries remain allowed. Existing common queue and own receipt/Undo.
+
+<a id="s01-accept-a1499"></a>
+
+- [ ] **A1499 — №15.6 — first plan with incomplete surrounding snapshot — CODE READY.** Existing addressed purchase route, exact native pair/whole-family proof and authoritative fallback when witness missing. Equal record but changed native witness now replaces old mounted source. Actual standalone first receipt then complete freshly read family and child; exact NULL/0, actual invoice and supplier, independent own Undo. Mixed early input before proof remains №15.5.
+
+<a id="s01-accept-a1500"></a>
+
+- [ ] **A1500 — №16.3.4 — read-only tab handoff exact version — CODE READY.** Freeze admission session, enabled kinds, complete checkpoint including journal/version/retention. New visit checks actual version even for cached cold source; same-visit filter/sort may reuse checked data. Existing authoritative SetDocument retires invalid/wrong-owner loans and reads actual cursor. No relabelling or new write admission; other group sums separately.
+
+<a id="s01-accept-a1501"></a>
+
+- [ ] **A1501 — №05.5 — workbook transport for legal/stage forms — CODE READY (узкий набор).** Existing legal native peer/header/line/storage witness, whole group digest, shared typed group and direct transport writer, one receipt/inverse, postjournal native article/note and signed-peer protection. MAIN/ДС with KS/special forms and parent/stage group. Draft legal sale repricing, staged sale and components remain.
+
+<a id="s01-accept-a1502"></a>
+
+- [ ] **A1502 — №11.6 — ordinary standalone complete Summary group name/unit — CODE READY (узкий набор).** Exact Summary MaterialsMerge key and frozen native physical IDs/catalog/formulas; reuse typed group write with before/after membership, owner/cursor, exact receipt and own inverse, immediate preview and common recovery. Filtered/supplier/linked/company/fact/component-bearing/reclassification remain.
+
+<a id="s01-accept-a1503"></a>
+
+- [ ] **A1503 — №13.3.3/4 — Summary selected native readback — CODE READY (узкий набор).** Reuse native UnchangedOutside; exact raw qty/price, reject unaddressed bits and one-sided lost witness, keep addressed native replacement even if displayed numbers equal; same immutable row index/sums/group. Work/supplier/fact/regroup native maps remain.
+
+Общая проверка A1498–A1503: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 749/752, все 3 исходных source failures воспроизведены на прежнем main (точное совпадение имён). Исправлены две новые тестовые фикстуры без изменения production: настоящая группа одинаковых name/unit и запрет искусственного transport receipt без terminal snapshot. Все новые проверки прошли. Живая WPF/SQL отдельно. Номера карточек отражают прежнюю очередь перед уплотнением 25.12 15:38.

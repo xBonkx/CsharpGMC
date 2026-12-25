@@ -24,8 +24,11 @@ public partial class EstimateView
             !SummaryDisplayOwnerCurrent || _summaryReadOnlyShape || _summaryDeferredRows is not null ||
             _summaryMoneyDrafts.Count!=0 || _summarySalePreviewOwner is not null || HasGridEdit(SummaryGrid) ||
             _summaryPublishedAmounts is not {} sums || !ReferenceEquals(sums.Data,data) ||
-            !ReferenceEquals(_scopedSummaryOwner,burst.Cursor) || _scopedSummaryCursor?.Version!=burst.Cursor.Version ||
-            _summaryFeedObserved?.Version!=burst.Cursor.Version || !_summaryFeedObserved.IsCompletedContinuationOf(burst.Cursor));
+            !ReferenceEquals(_scopedSummaryOwner,burst.Cursor) || !ReferenceEquals(_scopedSummaryCursor,_summaryFeedBasis) ||
+            _scopedSummaryCursor?.IsSameCompletedCheckpoint(burst.Cursor)!=true || _summaryFeedObserved?.IsSameCompletedCheckpoint(burst.Cursor)!=true ||
+            !ReferenceEquals(read.Cursor,_totalsPublishedCursor) || !read.Cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
+            _totalsFeedObserved?.IsSameCompletedCheckpoint(burst.Cursor)!=true || _scopedFeedKinds is not {} kinds ||
+            !read.EnabledKinds.SetEquals(kinds) || _summaryFeedKinds?.SetEquals(kinds)!=true || _totalsFeedKinds?.SetEquals(kinds)!=true);
 
     // Called only after the actual source frame has been painted by the
     // existing Summary calculator (including its immediate purchase delta).
@@ -52,13 +55,14 @@ public partial class EstimateView
         var drafts=tickets.Select(a=>_summaryMoneyDrafts.GetValueOrDefault(a.Command.Intent.OperationId)).ToArray();
         if(drafts.Any(d=>d is not {Complete:true,RootReservation:not null,PriceOwner:not null}) ||
             drafts.Where(d=>d is not null).Select(d=>d!.RootReservation).SequenceEqual(heldReservations)==false)return;
-        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Same(SqlWriteFeedCursor? c)=>c?.IsSameCompletedCheckpoint(burst.Cursor)==true;
         bool Stable()=>ReferenceEquals(tab,CurrentAcceptedCellTab) && ReferenceEquals(burst.Preparation,preparation) && preparation.IsCompletedSuccessfully &&
             OrdinaryEstimateMoneyOwner && _publishedEstimateRevision==_serverRevision && session==_scopedSession && FinancialRootBasisCurrent(basis,"summary") &&
             ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) && ReferenceEquals(burst.Cursor,_scopedSummaryOwner) &&
             ReferenceEquals(sourceCursor,_scopedSummaryCursor) && ReferenceEquals(sourceCursor,_summaryFeedBasis) && Same(sourceCursor) &&
             ReferenceEquals(sourceSeen,_summaryFeedObserved) && Same(sourceSeen) && Same(_scopedFeedCursor??burst.Cursor) &&
             ReferenceEquals(kinds,_scopedFeedKinds) && kinds is not null && read.EnabledKinds.SetEquals(kinds) &&
+            _summaryFeedKinds?.SetEquals(kinds)==true && _totalsFeedKinds?.SetEquals(kinds)==true &&
             ReferenceEquals(supplier,_scopedSummarySuppliers) && ReferenceEquals(plans,_scopedSummaryPlans) && ReferenceEquals(sourceNumbers,_scopedSummaryNumbers) &&
             generation==_summaryDraftGeneration && filter==_summaryTransportFilterVersion && SummaryOptionsStillCurrent(options) &&
             SummaryDisplayOwnerCurrent && !_summaryReadOnlyShape && _summaryDeferredRows is null && !_summarySupplierDialogOpen &&

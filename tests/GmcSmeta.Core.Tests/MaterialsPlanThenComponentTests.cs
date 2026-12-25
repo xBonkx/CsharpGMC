@@ -9,13 +9,13 @@ public sealed class MaterialsPlanThenComponentTests
     private const string Nonce = "abcdef0123456789abcdef0123456789";
     private readonly Guid _epoch = Guid.NewGuid(), _session = Guid.NewGuid();
 
-    private SqlScopedNumericCell Original(long id, long? parent, double? previous, string? formula = null)
+    private SqlScopedNumericCell Original(long id, long? parent, double? previous, string? formula = null, string? name = null)
     {
         using var native = new DataTable();
         Type[] types = [typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
             typeof(string),typeof(string),typeof(string),typeof(string),typeof(long)];
         foreach (var t in types) native.Columns.Add("c"+native.Columns.Count,t);
-        native.Rows.Add(_epoch,14L,13L,"Строка "+id,"шт",DBNull.Value,"","КП","Система","",(object?)parent ?? DBNull.Value);
+        native.Rows.Add(_epoch,14L,13L,name??"Строка "+id,"шт",DBNull.Value,"","КП","Система","",(object?)parent ?? DBNull.Value);
         using var r = native.CreateDataReader(); Assert.True(r.Read());
         var basis = new SqlNoteWriteBaseline(r,12,id,true,parentOrdinal:10,componentNumeric:parent.HasValue);
         return new SqlScopedNumericCell(basis,parent.HasValue ? SqlPositionNumericField.Quantity : SqlPositionNumericField.PurchasePrice,
@@ -131,4 +131,136 @@ public sealed class MaterialsPlanThenComponentTests
         Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m with { Positions=positions[..3] },[child],default,p));
         Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e with { Locked=true },m,[child],default,p));
     }
+
+    [Theory]
+    [InlineData(null,null)]
+    [InlineData(null,0d)]
+    [InlineData(0d,null)]
+    [InlineData(0d,0d)]
+    [InlineData(2.67499951d,1.25d)]
+    public void IncompletePlanFirstKeepsStandaloneReceiptThenUsesFreshCompleteFamily(double? previous,double? actualFact)
+    {
+        const double lower=2.67499951d,higher=2.67500049d;
+        var oldPlan=previous is double raw?Money.FromDouble(raw):(decimal?)null;
+        EstimateRow Row(int id,int? parent,decimal q,decimal sale,decimal? plan,double? nativeSale=null)
+        {
+            var r=new EstimateRow(RowKind.Position,parent.HasValue?2:1,id,id,parent.HasValue,id.ToString(),
+                "Строка "+id,"шт",q,sale,Money.Amount(q,sale),plan,false,""){SystemId=14,ParentPositionId=parent};
+            if(nativeSale is double v)r.CaptureNativeSaleInputs(Totals.NativeClientValues.Read((double)q,v,null));
+            return r;
+        }
+        using var settings=new DataTable();settings.Columns.Add("key");settings.Columns.Add("rules");
+        settings.Rows.Add("test","{\"round_rows\":true,\"vat_top\":true}");
+        using var reader=settings.CreateDataReader();var tags=TagRules.Read(reader);
+        var terms=new TotalsContract(12,"kp","test",22m,"percent",0m,4.25m,5m,3m,7m);
+        EstimateRow[] Rows(decimal? plan,double parentSale)=>[Row(1,null,5,5.25m,plan),Row(2,null,4,2.675m,1m,parentSale),
+            Row(3,2,2,14m,2m),Row(4,2,1,7m,3m)];
+        EstimateDocument Document(EstimateRow[] rows)
+        {
+            var totals=Totals.CalculateOne(tags,terms,[new(14,0m)],rows.Select(r=>new TotalsPosition(r.SystemId,r.Qty,r.Price,0m,false,r.IsSub)).ToArray(),4);
+            var header=new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,totals.Materials,null,false,""){SystemId=14};
+            return new(12,"","","","","test",22,true,false,"",1,4,[header,..rows],rows,totals)
+                {RoundRows=true,RowRounding=tags.RowRounding("test"),SmrMode=terms.SmrMode,SmrPercent=terms.SmrPercent,Statistics=EstimateReader.Statistics(totals)};
+        }
+        CostMaterialsPosition Material(EstimateRow r)
+        {
+            decimal? fact=r.Id==3 && actualFact is double rawFact?Money.FromDouble(rawFact):null;
+            var m=new CostMaterialsPosition(r.Id,14,r.ParentPositionId,r.Name,r.Unit,r.Qty,r.Price,r.PurchasePrice,
+                fact,r.Id==3 && actualFact.HasValue?"Сохранённый поставщик":"","","",false)
+                {NativeProcurementId=r.Id==3 && actualFact.HasValue?57L:null};
+            if(r.NativeSaleValues?.SalePair is {} pair)m.CaptureNativeSaleInputs(pair.Qty,pair.Price);
+            return m;
+        }
+        var before=Document(Rows(oldPlan,lower));
+        var full=new CostMaterialsData([(14,"Система",false,null)],before.PositionsInOrder.Select(Material).ToArray(),terms.Transport,null,false);
+        var incomplete=full with {Positions=full.Positions.Take(3).ToArray()}; // a hidden sibling/native component original is not proved yet
+        var firstOriginal=Original(1,null,previous);
+        var partialNumbers=new Dictionary<(long,string),SqlScopedNumericCell>{{(1,"purchase_price"),firstOriginal}};
+        var roots=new Dictionary<long,CostMaterialsPosition>{{2,incomplete.Positions[1]}};
+        Assert.Null(SqlServerCostSummary.FindMaterialPlanLeaf(incomplete,roots,new HashSet<long>{2},partialNumbers,12,_epoch,default));
+        // Real ordinary standalone writer: no speculative unsigned guard or invented child original.
+        var plan=SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(Nonce,firstOriginal,Guid.NewGuid(),_session,"7.35");
+        var first=Prepare(plan);Assert.False(SqlServerCostSummary.UnsignedMaterialOwner(first,12));
+        var image=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(before,before,[first.Intent.Changes],default));
+        var paint=Assert.IsType<CostMaterialsData>(image.Materials(incomplete,default));
+        Assert.Equal(7.35m,paint.Positions[0].Plan);Assert.Equal(before.Totals,image.Document.Totals);
+        Assert.Equal(oldPlan,full.Positions[0].Plan);Assert.Equal(incomplete.Positions.Count,paint.Positions.Count);
+        var ack=Confirm(plan);
+        Assert.Null(SqlServerCostSummary.MaterialComponentReceiptIds([(plan,ack.Receipt!)],null));
+        Assert.False(plan.MatchesOwnedReadback(ack.Receipt!,partialNumbers));
+        partialNumbers[(1,"purchase_price")]=Original(1,null,7.35000049d);
+        Assert.False(plan.MatchesOwnedReadback(ack.Receipt!,partialNumbers)); // equal six places is not the terminal native value
+        Assert.Throws<InvalidOperationException>(()=>plan.CreateInverse(_session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+
+        // The authoritative replacement has the actual terminal plan, the full
+        // physical family and a fresh typed child. A peer raw-only sale drift
+        // requires a source rebind even though no displayed amount changed.
+        var observed=Document(Rows(7.35m,higher));
+        var fresh=full with {Positions=observed.PositionsInOrder.Select(Material).ToArray()};
+        Assert.Equal(before.Totals,observed.Totals);
+        var patch=Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(full,fresh,2,"kp"));
+        Assert.Same(fresh.Positions[1],patch.Changed[2]);
+        Assert.DoesNotContain(patch.FinancialChanges,c=>c.Before.Id==2);
+        var freshNumbers=new Dictionary<(long,string),SqlScopedNumericCell>
+        {[(1,"purchase_price")]=Original(1,null,7.35d),[(3,"qty")]=Original(3,2,2d)};
+        Assert.True(plan.MatchesOwnedReadback(ack.Receipt!,freshNumbers));
+        var leaf=Assert.IsType<SqlServerCostSummary.MaterialPlanLeaf>(SqlServerCostSummary.FindMaterialPlanLeaf(fresh,
+            new Dictionary<long,CostMaterialsPosition>{{2,fresh.Positions[1]}},new HashSet<long>{2},freshNumbers,12,_epoch,default));
+        Assert.True(leaf.IsCurrent(1,fresh.Positions.ToDictionary(r=>r.Id),freshNumbers,12,_epoch));
+        var staleIndex=fresh.Positions.ToDictionary(r=>r.Id);staleIndex[2]=full.Positions[1];
+        Assert.False(leaf.IsCurrent(1,staleIndex,freshNumbers,12,_epoch));
+        var q=SqlPurchasePriceKeyCommand.CreateOwnedLogical(Nonce,leaf.Cell,Guid.NewGuid(),_session,"3.5",requireInEstimate:true);
+        var second=Prepare(q);Assert.False(SqlServerCostSummary.IndependentMaterialComponentPrice(second,first));
+        Assert.Null(SqlServerCostSummary.MaterialComponentReceiptIds([(plan,ack.Receipt!),(q,Confirm(q).Receipt!)],[first,second]));
+        var input=new SqlServerCostSummary.MaterialsComponentInput(3,2,second.Intent.Changes,second);
+        Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(observed,paint,[input],default));
+        Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(observed,fresh with
+            {Positions=[fresh.Positions[0],full.Positions[1],fresh.Positions[2],fresh.Positions[3]]},[input],default));
+        EstimateDocument? projected=null;
+        Assert.Equal(observed.Totals,SqlServerCostSummary.PreviewMaterialsComponentFamily(observed,fresh,[input],default,share:e=>projected=e));
+        var delta=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(observed,Assert.IsType<EstimateDocument>(projected),[second.Intent.Changes],default));
+        var next=Assert.IsType<CostMaterialsData>(delta.Materials(fresh,default));
+        Assert.Equal(3.5m,next.Positions[2].Qty);Assert.Equal(7.35m,next.Positions[0].Plan);
+        Assert.Equal(fresh.Positions[2].Fact,next.Positions[2].Fact);Assert.Equal(fresh.Positions[2].NativeProcurementId,next.Positions[2].NativeProcurementId);
+        Assert.Equal(fresh.Positions[2].Supplier,next.Positions[2].Supplier);
+        var prior=MaterialsTileTotals.CountSnapshot(fresh.Positions);
+        var after=MaterialsTileTotals.TryApplyExactTotalDelta(prior,MaterialsKpPatchPlan.TryCreate(fresh,next,1,"kp")!)!.Total;
+        Assert.Equal(MaterialsTileTotals.Count(next.Positions),after);Assert.Equal(prior.Total.Rev,after.Rev);
+        Assert.Equal(prior.Total.Cost+1.5m*(fresh.Positions[2].Fact??2m),after.Cost);
+        var qtyAck=Confirm(q);freshNumbers[(3,"qty")]=Original(3,2,3.5d);
+        Assert.True(q.MatchesOwnedReadback(qtyAck.Receipt!,freshNumbers));
+        var undo=plan.CreateInverse(_session,ack,Guid.NewGuid());
+        Assert.Equal(SqlWriteValue.From(previous),undo.Intent.Changes.Single(c=>c.Target.Field=="purchase_price").Desired);
+        Assert.False(SqlServerCostSummary.UnsignedMaterialOwner(Prepare(undo),12));
+        Assert.Equal(SqlWriteValue.From(2d),q.CreateInverse(_session,qtyAck,Guid.NewGuid()).Intent.Changes.Single(c=>c.Target.Field=="qty").Desired);
+    }
+
+
+    [Fact]
+    public void FirstGroupPlanCannotBorrowAnIncompleteReadbackOrBecomeAnIndependentComponentPrefix()
+    {
+        // A displayed Materials group consists of at least two same-name/unit
+        // roots; singleton keys are independent rows, not two fictitious groups.
+        SqlScopedNumericCell GroupOriginal(long id,double? value)=>Original(id,null,value,name:"Строка группы");
+        var roots=new[]{GroupOriginal(1,null),GroupOriginal(5,0d)};
+        var selected=SqlCostGroupOriginal.FromOwnedMaterials(roots,[("Строка группы","шт")]);
+        var group=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Nonce,roots,Guid.NewGuid(),_session,
+            roots.ToDictionary(r=>r.PositionId,_=>"7.35"),Guid.NewGuid(),selected,requireInEstimate:true);
+        var first=Prepare(group);var result=Confirm(group);
+        Assert.Same(group,SqlServerCostSummary.ProtectMaterialPlanOrigin(group,new([],[],0,null,false)));
+        Assert.False(group.MatchesOwnedGroupComposition([1]));Assert.True(group.MatchesOwnedGroupComposition([1,5]));
+        var q=Number(3,2,2,"3.5");var next=Prepare(q);
+        Assert.False(SqlServerCostSummary.IndependentMaterialComponentPrice(next,first));
+        Assert.Null(SqlServerCostSummary.MaterialComponentReceiptIds([(group,result.Receipt!),(q,Confirm(q).Receipt!)],[first,next]));
+        var observed=new Dictionary<(long,string),SqlScopedNumericCell>{[(1,"purchase_price")]=GroupOriginal(1,7.35d)};
+        Assert.False(group.MatchesOwnedReadback(result.Receipt!,observed));
+        observed[(5,"purchase_price")]=GroupOriginal(5,7.35000049d);
+        Assert.False(group.MatchesOwnedReadback(result.Receipt!,observed));
+        observed[(5,"purchase_price")]=GroupOriginal(5,7.35d);
+        Assert.True(group.MatchesOwnedReadback(result.Receipt!,observed));
+        var undo=group.CreateInverse(_session,result,Guid.NewGuid());
+        Assert.Null(undo.Intent.Changes.Single(c=>c.Target.Id==1 && c.Target.Field=="purchase_price").Desired.Value);
+        Assert.Equal(0d,undo.Intent.Changes.Single(c=>c.Target.Id==5 && c.Target.Field=="purchase_price").Desired.Value);
+    }
+
 }

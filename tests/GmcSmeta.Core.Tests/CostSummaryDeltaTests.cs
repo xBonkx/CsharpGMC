@@ -163,4 +163,75 @@ public sealed class CostSummaryDeltaTests
         Assert.False(SqlServerCostSummary.CanPatchPlanningRow(before, changed, combined & ~SqlPositionFeedFields.Supplier));
     }
 
+    [Theory]
+    [InlineData("quantity",true)]
+    [InlineData("price",true)]
+    [InlineData("null-zero",true)]
+    [InlineData("signed-zero",true)]
+    [InlineData("foreign-qty",false)]
+    [InlineData("foreign-price",false)]
+    [InlineData("missing-current",false)]
+    [InlineData("missing-prior",false)]
+    public void ExactNativeSaleOperandReadbackNeverKeepsRoundedEqualStaleRows(string mode,bool accepted)
+    {
+        double? qty=mode=="null-zero"?null:mode=="signed-zero"?BitConverter.Int64BitsToDouble(long.MinValue):2d;
+        double price=10d;
+        object? nextQty=mode is "quantity" or "foreign-qty"?Math.BitIncrement(2d):mode is "null-zero" or "signed-zero"?0d:qty;
+        object? nextPrice=mode is "price" or "foreign-price"?Math.BitIncrement(price):price;
+        CostSummaryRow Read(object? nativeQty,object? nativePrice,bool capture)
+        {
+            decimal Display(object? n)=>n is double d?GmcSmeta.Core.Money.FromDouble(d):0m;
+            var raw=Row() with {Qty=Display(nativeQty),UPrice=Display(nativePrice),MCost=0m};
+            if(capture)raw.CaptureNativeSaleInputs(nativeQty,nativePrice);
+            return SqlServerCostSummary.FinalizeRow(raw);
+        }
+        var displayed=Read(qty,price,mode!="missing-prior");
+        var current=Read(nextQty,nextPrice,mode!="missing-current");
+        Assert.Equal(displayed,current); // monetary display intentionally ignores native evidence
+        Assert.False(displayed.SameNativeSaleInputs(current));
+        var mask=mode switch
+        {
+            "quantity" or "null-zero" or "signed-zero" or "foreign-price"=>SqlPositionFeedFields.Quantity,
+            "price" or "foreign-qty"=>SqlPositionFeedFields.SalePrice,
+            _=>SqlPositionFeedFields.PurchasePrice
+        };
+        Assert.Equal(accepted,SqlServerCostSummary.CanPatchPlanningRow(displayed,current,mask));
+        // Both actual and detached projections are tested with the same owned
+        // immutable buffer the Summary/Totals shared native reader publishes.
+        var rows=SqlServerCostSummary.OwnFinancialRows(Enumerable.Range(1,2500)
+            .Select(i=>i==1?displayed:Row() with {Id=i}).ToArray(),default);
+        var data=new CostSummaryData([],rows,[],[],0m);
+        var snapshot=CostSummaryAmounts.PrepareSnapshot(data);
+        var fields=new Dictionary<long,SqlPositionFeedFields>{{1L,mask}};
+        var advance=SqlServerCostSummary.TryPatchPlanningRows(data,fields,[current],out var missing);
+        Assert.Equal(0,missing);
+        Assert.Same(displayed,data.Rows[0]);
+        if(!accepted){Assert.Null(advance);return;}
+        Assert.NotNull(advance);
+        Assert.NotSame(data,advance);
+        Assert.Same(current,advance.Rows[0]);
+        Assert.Same(rows[2499],advance.Rows[2499]);
+        Assert.Equal(current.NativeSaleValues,advance.Rows[0].NativeSaleValues);
+        var changed=GmcSmeta.Core.Domain.CostRowPreview.TryGetChangedIndices(data.Rows,advance.Rows);
+        Assert.Equal(0,Assert.Single(changed!));
+        var amounts=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot,advance));
+        Assert.Same(snapshot.Amounts,amounts.Amounts); // actual contributions are unchanged
+        var groupBefore=CostSummaryGrouping.Build(data,"same","kp").Single();
+        var groupAfter=CostSummaryGrouping.Build(advance,"same","kp").Single();
+        Assert.Equal(groupBefore.PositionIds,groupAfter.PositionIds);
+        Assert.Equal((groupBefore.MaterialPurchase,groupBefore.MaterialRetail,groupBefore.WorkPurchase,groupBefore.WorkRetail),
+            (groupAfter.MaterialPurchase,groupAfter.MaterialRetail,groupAfter.WorkPurchase,groupAfter.WorkRetail));
+    }
+
+    [Fact]
+    public void ExactSameNativeSaleOperandsStillReuseUnchangedSummaryRows()
+    {
+        var before=Row().CaptureNativeSaleInputs(2d,10d);
+        var after=Row().CaptureNativeSaleInputs(2d,10d);
+        var data=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([before],default),[],[],0m);
+        Assert.Same(data,SqlServerCostSummary.TryPatchPlanningRows(data,new Dictionary<long,SqlPositionFeedFields>
+            {{before.Id,SqlPositionFeedFields.WorkCost}},[after],out var missing));
+        Assert.Equal(0,missing);
+    }
+
 }

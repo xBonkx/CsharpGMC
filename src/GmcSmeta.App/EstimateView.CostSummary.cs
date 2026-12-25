@@ -2293,6 +2293,14 @@ public partial class EstimateView
                 if (edit.CostTabIdentity is { } identity)
                 {
                     _scopedSummaryInlineEdit = null;
+                    if (edit.IsComplexGroup)
+                    {
+                        _ = SubmitCostTabRootIdentityAsync(identity, 0, edit.Field, text, row.Name, row,
+                            () => ScopedSummaryInlineAdmissionCurrent(edit) &&
+                                ReferenceEquals(identity, SummaryGroupIdentity(row,edit.Field)),
+                            groupMembers:edit.MemberIds,groupData:edit.Data);
+                        return;
+                    }
                     if (SummaryBurstScalarReady(row, column) &&
                         !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(identity,_costSummaryData,row.PositionId,edit.Field,text))
                     {

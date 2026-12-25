@@ -72,8 +72,8 @@ public static partial class SqlServerCostSummary
         internal bool IsCurrent(long planId, IReadOnlyDictionary<long, CostMaterialsPosition> rows,
             IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> numbers, int contract, Guid epoch) =>
             planId != Leaf.Id && planId != Parent.Id && Cell.ContractId == contract && Cell.Identity.ProtocolEpoch == epoch &&
-            rows.TryGetValue(Leaf.Id, out var leaf) && leaf == Leaf &&
-            rows.TryGetValue(Parent.Id, out var parent) && parent == Parent &&
+            rows.TryGetValue(Leaf.Id, out var leaf) && leaf == Leaf && leaf.SameNativeSaleInputs(Leaf) &&
+            rows.TryGetValue(Parent.Id, out var parent) && parent == Parent && parent.SameNativeSaleInputs(Parent) &&
             numbers.TryGetValue((Leaf.Id, "qty"), out var original) && ReferenceEquals(original, Cell);
     }
 
@@ -357,6 +357,7 @@ public static partial class SqlServerCostSummary
                 row.ParentPositionId != material.ParentId || row.IsSub != material.ParentId.HasValue ||
                 row.IsAreaSummary || row.OutOfKp || row.SystemId != material.SystemId || row.Qty != material.Qty ||
                 row.Price != material.Price || row.PurchasePrice != material.Plan ||
+                !Totals.NativeClientValues.CompatibleSale(row.NativeSaleValues,material.NativeSaleValues) ||
                 row.Name != material.Name || row.Unit != material.Unit) return false;
         }
         return seen.Count == family.Count;

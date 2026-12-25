@@ -992,8 +992,31 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
 
     internal sealed record StageTransportPostimage(SqlTotalsArticleOriginal Articles, SqlWriteValue Discount);
 
+    internal bool RequiresLegalTransportJournalProof => FixtureNonce is not null && !stageTransportPart && !parentArticlePart &&
+        original.LegalOwner is {AgreementId:>0} && Intent.Changes.Count==3 &&
+        Intent.Changes.Any(c=>c.Target==original.TransportNoteTarget) &&
+        Intent.Changes.Any(c=>c.Target==original.Target(SqlTotalsArticle.TransportAmount)) &&
+        Intent.Changes.Any(c=>c.Target==original.Target(SqlTotalsArticle.TransportCost));
+
+    internal SqlWriteReceipt ApplyAndRecordLegalTransport(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        if(!RequiresLegalTransportJournalProof) throw new InvalidOperationException("Нет отдельного финансового оригинала транспорта.");
+        var owner=original.LegalOwner!;
+        var full=owner.StageOf??owner.ContractId;
+        var legal=SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,full,owner,intent.Changes,preserveDirectTransportPeers:true);
+        var receipt=ApplyCore(conn,tx,intent,out var postimage);
+        SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        RequireTransportPostimage(conn,tx,postimage??throw new InvalidDataException("Нет подтверждённых сумм транспорта."));
+        if(legal!=SqlStageTargetCommand.ReadArticleFinancialWitness(conn,tx,full,owner,intent.Changes,preserveDirectTransportPeers:true))
+            throw new SqlWriteDependencyException("Изменились связанные КС или финансовые реквизиты при записи транспорта.");
+        return receipt;
+    }
+
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
+        if(RequiresLegalTransportJournalProof)
+            throw new InvalidOperationException("Транспорт договора требует окончательной сверки после журнала.");
         if (stageTransportPart)
             throw new InvalidOperationException("Транспорт этапа требует атомарного пересчёта полного КП.");
         if (parentArticlePart) throw new InvalidOperationException("Статья полного КП требует атомарного пересчёта этапов.");
@@ -1110,6 +1133,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         if (noChange)
         {
             if (parentArticlePart) postimage = ReadStageTransportPostimage(conn, tx);
+            else if(RequiresLegalTransportJournalProof) postimage=ReadTransportPostimage(conn,tx,default);
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
         }
 
@@ -1249,7 +1273,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         reader.Close();
         // The group route performs the same second supplier verification
         // after its parent UPDATE and journal, not once here and again later.
-        if (stageTransportPart || parentArticlePart) postimage = new(final, discountAfter);
+        if (stageTransportPart || parentArticlePart || RequiresLegalTransportJournalProof) postimage = new(final, discountAfter);
         else RequireSupplierBasis();
         return new(intent, actualNote is null ? actual : actual.Append(actualNote));
 
@@ -1281,14 +1305,20 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     {
         if (!stageTransportPart && !parentArticlePart)
             throw new InvalidOperationException("Ожидалась часть денежной операции этапов.");
+        return ReadTransportPostimage(conn,tx,token);
+    }
+
+    private StageTransportPostimage ReadTransportPostimage(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, original.ContractId, token);
-        using var cmd = new SqlCommand(SqlTotalsArticleOriginal.ReadSql(true, true, stageGroup: true) +
+        var legalDocument=original.LegalOwner is not null && !original.ExtendedOwner;
+        using var cmd = new SqlCommand(SqlTotalsArticleOriginal.ReadSql(true,true,legalDocument:legalDocument,stageGroup:original.ExtendedOwner) +
             "SELECT discount_percent FROM dbo.contracts WHERE id=@id;", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         var observed = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, token,
-            schema32Fixture: true, includeTransportNote: true, stageGroup: true);
+            schema32Fixture:true,includeTransportNote:true,legalDocument:legalDocument,stageGroup:original.ExtendedOwner);
         if (!original.SameIdentity(observed) || !reader.NextResult() || !reader.Read())
             throw new SqlWriteDependencyException("Принадлежность транспорта этапа изменилась.");
         var discount = SqlWriteValue.From(reader.IsDBNull(0) ? null : reader.GetDouble(0));
@@ -1299,7 +1329,13 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     internal SqlTotalsArticleOriginal RequireStageTransportPostimage(SqlConnection conn, SqlTransaction tx,
         StageTransportPostimage written)
     {
-        var observed = ReadStageTransportPostimage(conn, tx);
+        if(!stageTransportPart && !parentArticlePart) throw new InvalidOperationException("Ожидалась часть денежной операции этапов.");
+        return RequireTransportPostimage(conn,tx,written);
+    }
+
+    private SqlTotalsArticleOriginal RequireTransportPostimage(SqlConnection conn,SqlTransaction tx,StageTransportPostimage written)
+    {
+        var observed=ReadTransportPostimage(conn,tx,default);
         var before = written.Articles;
         var after = observed.Articles;
         if (!before.SameIdentity(after) || !before.SameStageEditability(after) ||

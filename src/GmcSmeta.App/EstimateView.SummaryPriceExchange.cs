@@ -15,8 +15,8 @@ public partial class EstimateView
     private async Task AddScopedPriceExchangeAsync(Button button, Func<bool> menuOwner)
     {
         if (button.ContextMenu is not { IsOpen: true } menu || _estimate is not { Locked: false } estimate ||
-            _doc is not { Kind: "kp" or "dop" or "main", IsStage: false, StageRest: false, IsKpArchived: false } document ||
-            _costSummaryData is not { } data || _scopedReadNonce is not { } nonce || estimate.MoneyFromStages ||
+            _doc is not { Kind: "kp" or "dop" or "main", StageRest: false, IsKpArchived: false } document ||
+            _costSummaryData is not { } data || _scopedReadNonce is not { } nonce ||
             _scopedSummaryCursor is not { IsPartial:false } cursor || _scopedCursor is not { IsPartial:false } owner ||
             _summaryFeedObserved is not { IsPartial:false } observed || !observed.IsCompletedContinuationOf(cursor) ||
             _summaryFeedKinds is not { } kinds) return;
@@ -25,11 +25,13 @@ public partial class EstimateView
         var numbers = _scopedSummaryNumbers;
         var suppliers = _scopedSummarySuppliers;
         var articles = _scopedSummaryArticles;
-        bool PricesAvailable() => kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+        bool PricesAvailable() => !document.IsStage && !estimate.MoneyFromStages && kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             FinancialBasisCurrent(basis,cursor) && basis!.Original.Identity.ObjectId==_objectId && basis.Original.FixtureNonce==nonce &&
             (!legalPlan || SqlSummaryPriceExchange.OnlyLegalPlanWorkbookOwner(basis.Original));
-        bool TransportAvailable() => !legalPlan && kinds.Contains(SqlTotalsArticleCommand.FixtureKind) && articles is not null &&
-            articles.ObjectId==_objectId && articles.ContractId==_contractId && articles.ProtocolEpoch==cursor.ProtocolEpoch;
+        bool TransportAvailable() => kinds.Contains(SqlTotalsArticleCommand.FixtureKind) && articles is not null &&
+            articles.ObjectId==_objectId && articles.ContractId==_contractId && articles.ProtocolEpoch==cursor.ProtocolEpoch &&
+            SqlSummaryPriceExchange.SupportsTransportExchangeOwner(articles) &&
+            (!articles.StageGroup || kinds.Contains(SqlStageTargetCommand.FixtureKind));
         if (!PricesAvailable() && !TransportAvailable()) return;
         var window = Window.GetWindow(this);
         var connection = _sqlConnectionString;
@@ -63,7 +65,23 @@ public partial class EstimateView
             }
             // Small contract-only evidence does not require the material graph or any positions.
             if (TransportAvailable())
-                Offer(SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce));
+            {
+                SqlSummaryPriceExchange.TransportStageBasis? group=null;
+                if(articles!.StageGroup)
+                {
+                    // Same exact checkpoint, not a freshly substituted
+                    // stage graph behind the already displayed header.
+                    group=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+                    {
+                        var checkpoint=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed);
+                        if(checkpoint.Version!=observed.Version || !checkpoint.IsCompletedContinuationOf(observed))
+                            throw new SqlWriteDependencyException("Изменился исходный снимок этапов.");
+                        return SqlSummaryPriceExchange.ReadTransportProof(conn,tx,articles,ct).Group;
+                    },default);
+                    if(!Ready()) return;
+                }
+                Offer(SqlSummaryPriceExchange.CaptureTransport(articles,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,group));
+            }
             if (PricesAvailable())
             {
                 var offers=await Task.Run(()=>SqlSummaryPriceExchange.CapturePriceOffers(basis!.Original,data,cursor,
@@ -80,7 +98,8 @@ public partial class EstimateView
                 using var cancel = new CancellationTokenSource();
                 _summaryExcelCancellation = cancel;
                 var ct = cancel.Token;
-                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? "План закупки материалов " + SummaryRoundTripUi.PlanOwnerTitle(document.Kind) : source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
+                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? "План закупки материалов " + SummaryRoundTripUi.PlanOwnerTitle(document.Kind) : source.Transport is null ? "Цены материалов КП" : "Транспорт " +
+                    (document.IsStage ? "этапа" : SummaryRoundTripUi.PlanOwnerTitle(document.Kind));
                 bool Current() => !ct.IsCancellationRequested && Ready();
                 SqlWriteFeedCursor? verified = null;
                 bool Verified() => Current() && (verified is null || verified.IsCompletedContinuationOf(_summaryFeedObserved) &&
@@ -90,8 +109,10 @@ public partial class EstimateView
                     if (source.Transport is { } transport)
                     {
                         verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
-                            (conn,tx,ct) => SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,source.Contract,"kp",ct,includeTransportNote:true),
-                            fresh => SqlSummaryPriceExchange.MatchesTransportSource(transport,fresh),token);
+                            (conn,tx,ct) => SqlSummaryPriceExchange.ReadTransportProof(conn,tx,transport,ct),
+                            fresh => SqlSummaryPriceExchange.MatchesTransportSource(transport,fresh.Articles) &&
+                                SqlSummaryPriceExchange.MatchesTransportGroup(source.TransportGroup,fresh.Group),token,
+                            alwaysRead:source.TransportGroup is not null);
                         return;
                     }
                     if (legalPlan)
@@ -150,8 +171,8 @@ public partial class EstimateView
                         if (changes.Count == 0) return (changes,(IReadOnlyDictionary<long,string>?)null,display,(SqlWritePreparedCommand?)null);
                         if (source.Transport is not null)
                         {
-                            var transport = SqlSummaryPriceExchange.TransportCommand(source,changes,nonce,session);
-                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(transport.Intent,transport));
+                            var transport = SqlSummaryPriceExchange.PrepareTransportCommand(source,changes,nonce,session);
+                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,transport);
                         }
                         if (source.IsPlan)
                         {

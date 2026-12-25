@@ -29,6 +29,14 @@ public static partial class SqlServerCostSummary
         SqlPositionFeedFields fields)
     {
         if (fields == 0 || (fields & ~(SqlNoteFeedView.FinancialProjectionFields | SqlNoteFeedView.FinancialClientFields)) != 0) return false;
+        // A rounded-equal row can have a different native qty/price. Reuse
+        // the same operand-mask proof as the exact client basis; a missing
+        // witness on only one side or an unaddressed bit change requires a
+        // full read. Two legacy/synthetic rows retain their display contract.
+        var priorNative=previous.NativeSaleValues;
+        var currentNative=observed.NativeSaleValues;
+        if(priorNative is {} old ? currentNative is not {} current || !old.UnchangedOutside(current,fields) :
+            currentNative.HasValue)return false;
         var purchase = (fields & SqlPositionFeedFields.PurchasePrice) != 0;
         var fact = (fields & SqlPositionFeedFields.FactCost) != 0;
         var supplier = (fields & SqlPositionFeedFields.Supplier) != 0;
@@ -92,7 +100,9 @@ public static partial class SqlServerCostSummary
                 return previous;
             }
             delta += (row.NoCost ? 1 : 0) - (previous.NoCost ? 1 : 0);
-            return row == previous ? previous : row;
+            // The common row buffer already understands native evidence.
+            // Do not discard an addressed raw change before it sees the row.
+            return row == previous && row.SameNativeSaleInputs(previous) ? previous : row;
         });
         if (!valid || byId.Count != 0) return null;
         missingCostDelta = delta;

@@ -36,6 +36,12 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.Null(image.WarmArticleTotals(read with {Original=f.Capture(f.Before,locked:true)},p.Published));
         Assert.Null(image.WarmArticleTotals(read with {HistoryLost=true},p.Published));
         Assert.Null(image.WarmArticleTotals(read with {Cursor=f.End},p.Published));
+        var floor=p.Published;
+        var equal=new SqlWriteFeedCursor(floor.ProtocolEpoch,floor.Version,floor.TrackingStartVersion,floor.JournalTableObjectId);
+        Assert.NotNull(image.WarmArticleTotals(read with {Cursor=equal},floor));
+        Assert.Null(image.WarmArticleTotals(read with {Cursor=new(Guid.NewGuid(),floor.Version,floor.TrackingStartVersion,floor.JournalTableObjectId)},floor));
+        Assert.Null(image.WarmArticleTotals(read with {Cursor=new(floor.ProtocolEpoch,floor.Version,floor.TrackingStartVersion,floor.JournalTableObjectId+1)},floor));
+        Assert.Null(image.WarmArticleTotals(read with {EnabledKinds=new HashSet<string>()},floor));
         Assert.Null(image.WarmArticleTotals(read with {Totals=f.Grid with {Vat=f.Grid.Vat+1m}},p.Published));
     }
     public static IEnumerable<object[]> DirectExpenseCases =>

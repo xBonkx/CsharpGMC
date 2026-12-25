@@ -149,6 +149,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(identity.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlFinancialGraphCommand financial)
                 return (SqlWriteJournalResult.Recorded(financial.ApplyAndRecord(conn, tx, intent)), false);
+            if(adapter is SqlTotalsArticleCommand {RequiresLegalTransportJournalProof:true} legalTransport)
+                return (SqlWriteJournalResult.Recorded(legalTransport.ApplyAndRecordLegalTransport(conn,tx,intent)),false);
             if (adapter is SqlSectionCreateCommand creation)
                 return (SqlWriteJournalResult.Recorded(creation.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPositionToSectionCommand promote)

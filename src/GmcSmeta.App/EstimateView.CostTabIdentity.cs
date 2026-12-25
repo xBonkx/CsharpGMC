@@ -51,6 +51,7 @@ public partial class EstimateView
     // presentation, not a component/ownership flag. SQL proves ParentId.
     private SqlEstimateIdentityOriginal? SummaryCostTabIdentity(SummaryRow row, string field)
     {
+        if (row.IsMerged) return SummaryGroupIdentity(row,field);
         if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact && field!="name" ||
             row.MemberIds is not [var id] || id != row.PositionId ||
             _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) != true) return null;
@@ -68,6 +69,23 @@ public partial class EstimateView
                 SqlServerCostSummary.MatchesSummaryCompanyRenameSource(native,_scopedSummaryFinancial!.Original,
                     id,row.SystemId,row.Name,row.Unit))
             ? native : null;
+    }
+
+    private SqlEstimateIdentityOriginal? SummaryGroupIdentity(SummaryRow row,string field)
+    {
+        if (_summaryMode != "same" || !ScopedSummaryUnfiltered || !SummarySupplierSelectionDocument ||
+            row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, HasKids: false,
+                IsFact: false, SupplierGroupKey: null } || _estimate is not { Locked: false, MoneyFromStages: false } ||
+            _scopedCursor is not { IsPartial: false } owner || _scopedSummaryCursor is not { IsPartial: false } cursor ||
+            !ReferenceEquals(_scopedIdentityCursor,owner) || cursor.Version != owner.Version ||
+            !cursor.IsCompletedContinuationOf(owner) || _summaryFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
+            _scopedEstimateIdentity is not { } native || native.Nonce != _scopedReadNonce ||
+            native.Owner.ContractId != _contractId || native.Owner.ObjectId != _objectId || native.Owner.ProtocolEpoch != owner.ProtocolEpoch ||
+            _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+            !SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field))
+            return null;
+        return native;
     }
 
     // Linked company text is deliberately a separate, narrow shape of the OLD
@@ -465,7 +483,8 @@ public partial class EstimateView
     }
 
     private async Task SubmitCostTabRootIdentityAsync(SqlEstimateIdentityOriginal original, long id, string field,
-        string input, string name, object row, Func<bool> capturedTab)
+        string input, string name, object row, Func<bool> capturedTab, long[]? groupMembers = null,
+        CostSummaryData? groupData = null)
     {
         var snapshot = _estimate;
         var session = _scopedSession;
@@ -474,7 +493,9 @@ public partial class EstimateView
         var cursor = _scopedCursor;
         var window = Window.GetWindow(this);
         var label = (_visibleEstimateMode == "summary" ? "Сводная: " : "Материалы: ") + name;
-        var recovery = _cellRecovery.Begin([id], field, input, name);
+        var ids = groupMembers ?? [id];
+        var recovery = _cellRecovery.Begin(ids, field, input, name);
+        var groupUnit = groupMembers is not null && row is SummaryRow group ? group.Unit : null;
         var preparing = false;
         Action<PendingCellOutcome>? preview = null;
         bool Current() => !_detached && IsLoaded && IsVisible && IsEnabled &&
@@ -492,7 +513,15 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
-            var prepared = row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
+            var prepared = groupMembers is not null
+                ? await Task.Run(() =>
+                {
+                    var command = SqlEstimateIdentityCommand.CreateSummaryGroupText(original,
+                        groupData ?? throw new SqlWriteDependencyException("Недоступен исходный снимок группы."),
+                        ids,name,groupUnit ?? "",field,input,Guid.NewGuid(),session);
+                    return SqlWriteExecutor.Prepare(command.Intent,command);
+                })
+                : row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
                 SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,id,field,input)
                 ? await SqlEstimateIdentityCommand.PrepareCostTabFamilyTextAsync(connection,original,data,id,field,input,cursor,session)
                 : await Task.Run(() =>
@@ -507,7 +536,7 @@ public partial class EstimateView
             if (row is SummaryRow) preview = WithSummaryText(preview, prepared);
             // The common owner has already counted this one edit when it calls
             // the gate; check the captured publication, not idle readiness.
-            await SubmitScopedCellAsync(prepared, [id], label, field, input,
+            await SubmitScopedCellAsync(prepared, ids, label, field, input,
                 ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady(), cellOutcome: preview);
         }
         catch (Exception ex)

@@ -1498,6 +1498,53 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(legalAnnexTransport.SameTransportEvidence(LegalTransport(legal[1].Document,"dop")),
             "Annex calculator inverse lost native evidence.");
 
+        // Exercise the new workbook source on the real linked legal act
+        // fixture (not just an invented owner/header in a pure test).
+        var workbookTransport=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var owner=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,linkedKs.Annex,"dop",ct,includeTransportNote:true);
+            var view=SqlServerCostSummary.Summary(conn,linkedKs.Annex,out _,out _,ct,tx,32);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            return SqlSummaryPriceExchange.CaptureTransport(owner,view,cursor,conn.DataSource,conn.Database,nonce)
+                ?? throw new InvalidDataException("Missing linked legal transport workbook.");
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var workbookEdit=SqlSummaryPriceExchange.TransportCommand(workbookTransport,new Dictionary<long,string>
+        {
+            [(long)SqlTotalsArticle.TransportCost]="31.125",
+            [(long)SqlTotalsArticle.TransportAmount]="42.125"
+        },nonce,session);
+        var workbookPrepared=SqlWriteExecutor.Prepare(workbookEdit.Intent,workbookEdit);
+        Check(workbookEdit.RequiresLegalTransportJournalProof,"Legal transport workbook omitted terminal journal proof.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            Check(SqlWritePreparation.Read(conn,fault,workbookPrepared.ExecutionScope,workbookPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,"Workbook fault needs a fresh operation.");
+            using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_transport_workbook_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.acts SET pnr_amount=COALESCE(pnr_amount,0)+1 WHERE contract_id={linkedKs.Main}
+                        AND signed=1 AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{workbookEdit.Intent.OperationId:D}');
+                END;
+                """),conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=workbookEdit.ApplyAndRecordLegalTransport(conn,fault,workbookEdit.Intent); }
+            catch(SqlWriteDependencyException)
+            { refused=SqlWriteReceiptStore.Lookup(conn,fault,workbookEdit.Intent).State==SqlWriteJournalState.Recorded; }
+            finally { fault.Rollback(); }
+            Check(refused,"Linked legal workbook accepted a signed peer mutation after journal.");
+        }
+        var workbookAck=SaveA(workbookEdit);
+        Check(!workbookAck.AlreadyRecorded && ReadLegalFinance(linkedKs.Main,"main").NativeActs.SequenceEqual(ksBefore.NativeActs) &&
+            ReadLegalFinance(linkedKs.Annex,"dop").NativeActs.SequenceEqual(annexBefore.NativeActs),
+            "Legal transport workbook changed native historical acts or replayed a failed receipt.");
+        SaveA(workbookEdit.CreateInverse(session,workbookAck,Guid.NewGuid()));
+        Check(workbookTransport.Transport!.SameTransportEvidence(LegalTransport(linkedKs.Annex,"dop")),
+            "Workbook transport inverse lost native originals.");
+
         Pass("s1_schema32_summary_transport_cost_note_exact_history_signed_and_post_audit_rollback");
 
         var articleBoot=SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,nonce,contract,SqlPositionFeedFields.ContractTotalsArticles)

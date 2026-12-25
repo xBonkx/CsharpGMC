@@ -93,6 +93,10 @@ internal static class SqlFeedSnapshot
         // Same Snapshot/metadata read as Cursor. Consumers can distinguish
         // an expired parent publication from a cost tab's older history.
         internal long MinimumValidVersion { get; init; }
+
+        internal bool MatchesDisplayFloor(SqlWriteFeedCursor floor, IReadOnlySet<string>? kinds) =>
+            !HistoryLost && MinimumValidVersion <= floor.Version && Cursor.IsSameCompletedCheckpoint(floor) &&
+            kinds is not null && EnabledKinds.SetEquals(kinds);
     }
 
     // Reuse the same coherent bootstrap for owners which can prove that an

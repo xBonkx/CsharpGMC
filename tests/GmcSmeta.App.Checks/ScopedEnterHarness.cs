@@ -122,23 +122,30 @@ internal sealed class ScopedEnterHarness : IDisposable
     }
 
     internal void AckNext() => Finish(true,false);
-    internal void RejectNext(bool unknown=false) => Finish(false,unknown);
-    private void Finish(bool ack,bool unknown)
+    internal void RejectNext(bool unknown=false,bool isolated=false) => Finish(false,unknown,isolated);
+    private void Finish(bool ack,bool unknown,bool isolated=false)
     {
         if(!pending.TryDequeue(out var held)) throw new InvalidOperationException("No dispatched SQL command to finish");
         var intent=held.Command.Intent;
+        if(isolated)
+        {
+            var delta=intent.Changes.Single(d=>d.Target.Field is "qty" or "price");
+            held.Done.SetResult(new(SqlWriteExecutionState.Rejected,
+                conflict:new SqlWriteConflict(delta.Target,delta.Expected,SqlWriteValue.From(99d),delta.Desired,true)));
+            return;
+        }
         held.Done.SetResult(ack?new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,
             intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))) :
             new(unknown?SqlWriteExecutionState.Unconfirmed:SqlWriteExecutionState.Rejected,errorType:"HeldTest"));
     }
 
-    internal void FinishCrossTab(int expected,bool unknown,bool rejectMiddle)
+    internal void FinishCrossTab(int expected,bool unknown,bool rejectMiddle,bool isolated=false)
     {
         void Check(bool ok,string detail) { if(!ok) throw new InvalidOperationException(detail); }
         var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)Get("_scopedUndo")!;
         if(unknown)
         {
-            RejectNext(unknown:!rejectMiddle); Wait(()=>Get("_scopedWritePending") is false,"cross-tab failure collected");
+            RejectNext(unknown:!rejectMiddle && !isolated,isolated:isolated); Wait(()=>Get("_scopedWritePending") is false,"cross-tab failure collected");
             Check(Submitted.Length==expected && Get("_serverConflict") is true && history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(Submitted.Take(expected-1).Select(c=>c.Intent.OperationId)),
                 "Rejected/unknown step gained Undo, was retried, or dispatched its tail");
         }

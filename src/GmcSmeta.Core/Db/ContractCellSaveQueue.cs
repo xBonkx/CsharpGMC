@@ -110,7 +110,14 @@ public sealed class ContractCellSaveQueue
             DiscardUnusedReservation(reservation);
             throw new InvalidOperationException("Scoped edits are not admitted to a legacy queue.");
         }
-        return EnqueueCore(null, reservation, command);
+        // A repeated article also depends on the direct receipts of its
+        // intervening fields, even when their native SQL scopes are disjoint.
+        // Refuse the dependent entry (and its remaining tail) before dispatch,
+        // using the same non-waiting FIFO predecessor gate as numeric pairs.
+        // The adapter keeps its transaction-local native journal validation.
+        return EnqueueCore(null, reservation, command,
+            command.Adapter is SqlTotalsArticleCommand { RequiresParentSeriesProof: true } article
+                ? () => article.DirectArticleAcknowledgement() is not null : null);
     }
 
     internal Task<Receipt> EnqueueAfterOwnEstimateNumber(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation,

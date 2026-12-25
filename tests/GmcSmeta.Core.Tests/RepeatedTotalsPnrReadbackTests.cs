@@ -503,4 +503,54 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.Null(SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,first.Before,article,first.Command,replay,
             Guid.NewGuid(),f.Session,56m).DirectArticleAcknowledgement());
     }
+    [Theory]
+    [InlineData("sum",false)]
+    [InlineData("sum",true)]
+    [InlineData("percent",false)]
+    [InlineData("percent",true)]
+    public async Task IsolatedInterveningArticleConflictStopsDependentReturnBeforeSql(string mode,bool conflictFirst)
+    {
+        // A -> B -> A -> C. A and B have disjoint native fields, but the
+        // return to A owns the complete intervening direct-receipt prefix.
+        var f=OwnTotalsBothClientReadbackTests.Publish(false,mode,4);
+        var first=f.Write(SqlTotalsArticle.PnrAmount,45m);
+        var between=f.Write(SqlTotalsArticle.TransportAmount,65m);
+        var tail=f.Write(SqlTotalsArticle.OtherCost,75m);
+        var gate=new OrderedWriteGate();using var hold=gate.Reserve();await hold.WaitAsync();
+        var calls=new List<SqlWritePreparedCommand>();
+        var failed=conflictFirst?first.Command:between.Command;
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(f.Session,f.End.ProtocolEpoch,entry=>
+        {
+            calls.Add(entry);
+            if(!ReferenceEquals(entry.Adapter,failed))return Task.FromResult(Confirm(entry));
+            var delta=Assert.Single(entry.Intent.Changes);
+            return Task.FromResult(new SqlWriteExecutionResult(SqlWriteExecutionState.Rejected,
+                conflict:new SqlWriteConflict(delta.Target,delta.Expected,SqlWriteValue.From(99d),delta.Desired,true)));
+        }));
+        Task<ContractCellSaveQueue.Receipt> Put(SqlTotalsArticleCommand c)=>queue.EnqueueScoped(SqlWriteExecutor.Prepare(c.Intent,c),gate.Reserve());
+        var one=Put(first.Command);var two=Put(between.Command);
+        var next=SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,first.Before,SqlTotalsArticle.PnrAmount,
+            first.Command,one,Guid.NewGuid(),f.Session,56m,mixedPrefix:true,intervening:[new(between.Command,two)]);
+        Assert.False(SqlWriteExecutor.Prepare(between.Command.Intent,between.Command).DomainScope.ConflictsWith(SqlWriteExecutor.Prepare(next.Intent,next).DomainScope));
+        var three=Put(next);var four=Put(tail.Command);
+        var tasks=new[]{one,two,three,four};Assert.All(tasks,p=>Assert.False(p.IsCompleted));
+        hold.Dispose();var receipts=await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        // The genuinely independent B may still drain on isolated A rollback;
+        // C cannot jump the refused dependent return to A. No retry/SQL dispatch.
+        Assert.Equal(new[]{first.Command.Intent.OperationId,between.Command.Intent.OperationId},calls.Select(c=>c.Intent.OperationId));
+        int rejected=conflictFirst?0:1, applied=1-rejected;
+        Assert.True(receipts[rejected].IsolatedConflict);Assert.True(receipts[applied].Saved);
+        Assert.False(receipts[rejected].Saved);Assert.Null(next.DirectArticleAcknowledgement());
+        Assert.Same(next.Intent,receipts[2].ScopedIntent);Assert.Same(tail.Command.Intent,receipts[3].ScopedIntent);
+        Assert.All(receipts.Skip(2),r=>{Assert.False(r.Saved);Assert.False(r.UnknownCommit);Assert.Null(r.ScopedResult);});
+        Assert.True(queue.Blocked);Assert.Equal(0,queue.PendingCount);
+        var commands=new[]{first.Command,between.Command,next,tail.Command};
+        var owner=commands[applied];var result=receipts[applied].ScopedResult!;
+        Assert.Equal(owner.Intent.Changes[0].Expected,owner.CreateInverse(f.Session,result,Guid.NewGuid()).Intent.Changes[0].Desired);
+        Assert.Throws<InvalidOperationException>(()=>owner.CreateInverse(Guid.NewGuid(),result,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>failed.CreateInverse(f.Session,receipts[rejected].ScopedResult!,Guid.NewGuid()));
+        queue.ResumeAfterReadback();Assert.Equal(2,calls.Count);
+    }
+
 }

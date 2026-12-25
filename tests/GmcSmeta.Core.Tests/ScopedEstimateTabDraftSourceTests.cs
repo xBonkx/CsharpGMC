@@ -684,4 +684,46 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("if (_serverConflict || _scopedUnresolved is not null || _saveError is not null) RetireAcceptedCellTab();", src);
         Assert.Contains("++_scopedEstimateVisit;", Read("EstimateView.ScopedFeed.cs"));
     }
+    [Fact]
+    public void EveryNewCostLoanVerifiesItsCheckpointAndOwnerBeforePaintAndRetiresForNativePublication()
+    {
+        var money=Read("EstimateView.AcceptedMoney.cs");
+        var nav=Read("EstimateView.xaml.cs");
+        var company=Read("EstimateView.CompanySummaryTotals.cs");
+        Assert.Contains("own.Visit==visit && own.Checkpoint.MatchesDisplayFloor(floor,kinds)",money);
+        Assert.Contains("ReuseAcceptedColdRead(tab.ColdMaterialsRead,burst.Cursor,kinds,visit)",money);
+        Assert.Contains("ReuseAcceptedColdRead(coldTotals ? tab.ColdTotalsRead : tab.ColdSummaryRead",money);
+        Assert.Contains("if (checkedCold || verifyCold || coldTotals && tab.ColdTotals is null",money);
+        Assert.Contains("ck.MatchesDisplayFloor(burst.Cursor,kinds)",money);
+        Assert.Contains("a.Command.Intent.ClientSessionId==session && a.Command.Intent.ProtocolEpoch==burst.Cursor.ProtocolEpoch",money);
+        Assert.Contains("a.Command.FixtureNonce==burst.Nonce && kinds!.Contains(a.Command.Intent.Kind)",money);
+        Assert.Contains("SameKinds(_materialsFeedKinds)",money);
+        Assert.Contains("SameKinds(_summaryFeedKinds)",money);
+        Assert.Contains("SameKinds(_totalsFeedKinds) && SameKinds(read.EnabledKinds)",money);
+        Assert.Contains("DisplayKinds=previous?.DisplayKinds ?? _scopedFeedKinds",nav);
+        Assert.Contains("tab.DisplaySession==_scopedSession",nav);
+        Assert.Contains("kinds.SetEquals(liveKinds)",nav);
+        Assert.Contains("_scopedSummaryCursor?.IsSameCompletedCheckpoint(burst.Cursor)!=true",company);
+        Assert.Contains("_totalsFeedObserved?.IsSameCompletedCheckpoint(burst.Cursor)!=true",company);
+        Assert.Contains("_summaryFeedKinds?.SetEquals(kinds)==true && _totalsFeedKinds?.SetEquals(kinds)==true",company);
+        var opening=money[money.IndexOf("private async Task ShowAcceptedMoneyAsync",StringComparison.Ordinal)..];
+        Assert.DoesNotContain("EnqueueScoped",opening);
+        Assert.Contains("if (read is null) { PendingCold(); return; }",opening);
+        Assert.Contains("if (!ColdCurrent()) return;",opening);
+        var parent=nav[nav.IndexOf("private bool SetDocument(",StringComparison.Ordinal)..];
+        var retire=parent.IndexOf("RetireAcceptedCellTab();",StringComparison.Ordinal);
+        Assert.True(retire>=0 && retire<parent.IndexOf("ResetCellMoneyPreview();",StringComparison.Ordinal));
+        foreach(var method in new[]{"LoadMaterialsAsync()","LoadCostSummaryAsync()","LoadCostTotalsAsync()"})
+            Assert.True(parent.IndexOf(method,StringComparison.Ordinal)>retire);
+        var totals=Read("EstimateView.CostTotals.cs");
+        Assert.Contains("ReferenceEquals(owner, _scopedCursor)",totals);
+        Assert.Contains("_costTotalsData = data = financial.Totals;",totals);
+        Assert.Contains("_totalsPublishedCursor = financial.Cursor;",totals);
+        var summary=Read("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("_costSummaryData = data;",summary);
+        Assert.Contains("PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);",summary);
+        var material=Read("EstimateView.ScopedMaterialsFeed.cs");
+        Assert.Contains("PublishScopedMaterialsEvidence(scoped);",material);
+    }
+
 }

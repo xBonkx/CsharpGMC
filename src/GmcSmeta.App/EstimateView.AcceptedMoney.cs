@@ -37,7 +37,7 @@ public partial class EstimateView
                 (c.Target.Field != "formula_price" || c.Expected.Value is not null || c.Desired.Value is not null))) return;
         var rows=MaterialsGrid.ItemsSource; var built=_materialsBuilt; var visit=_materialsFeedVisit;
         var cursor=_scopedMaterialsCursor; var observed=_materialsFeedObserved; var snapshot=_materialsData;
-        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version == owner.Version && c.IsCompletedContinuationOf(owner);
+        bool Same(SqlWriteFeedCursor? c) => c?.IsSameCompletedCheckpoint(owner)==true;
         bool Owns() => !completion.IsCompleted && !_detached && OrdinaryEstimateMoneyOwner && _materialsMode == "same" &&
             visit == _materialsFeedVisit && _materialsRevision == _serverRevision && _publishedEstimateRevision == _serverRevision &&
             ReferenceEquals(snapshot,_materialsData) && ReferenceEquals(snapshot,editor.Snapshot) &&
@@ -132,9 +132,10 @@ public partial class EstimateView
 
     private Func<bool> CaptureAcceptedWarmTotals(EstimateDocument doc, SqlWriteFeedCursor owner, string nonce, Func<bool> summaryCurrent)
     {
-        var totals=_totalsPublishedRead; var totalRows=TotalsGrid?.ItemsSource;
-        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
-        return () => totals is { HistoryLost: false } && totalRows is not null && !_totalsLoading && !_totalsBindingIncomplete &&
+        var totals=_totalsPublishedRead; var totalRows=TotalsGrid?.ItemsSource; var kinds=_scopedFeedKinds;
+        bool Same(SqlWriteFeedCursor? c) => c?.IsSameCompletedCheckpoint(owner)==true;
+        return () => totals is { HistoryLost: false } && kinds is not null && _scopedFeedKinds is { } live && kinds.SetEquals(live) &&
+            totals.EnabledKinds.SetEquals(kinds) && _totalsFeedKinds?.SetEquals(kinds)==true && totalRows is not null && !_totalsLoading && !_totalsBindingIncomplete &&
             _totalsPendingDisplay is null && !HasGridEdit(TotalsGrid) && _totalsRevision==_serverRevision &&
             ReferenceEquals(totals,_totalsPublishedRead) && ReferenceEquals(totalRows,TotalsGrid?.ItemsSource) &&
             ReferenceEquals(totals.Totals,_costTotalsData) && totals.Document==doc.Totals && ReferenceEquals(owner,_totalsFeedOwner) &&
@@ -165,24 +166,25 @@ public partial class EstimateView
         var matRows=_materialsBuilt;
         var sum=_summaryPublishedAmounts; var sumGrid=SummaryGrid?.ItemsSource; var sumBasis=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved;
         var sumBaseline=_summaryAggregateBaseline;
-        var session=_scopedSession;
+        var session=_scopedSession; var admittedKinds=_scopedFeedKinds;
         var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
             page => page switch { "estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,
                 "summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible }, ()=>_totalsFeedVisit);
-        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
+        bool Same(SqlWriteFeedCursor? c) => c?.IsSameCompletedCheckpoint(owner)==true;
         bool MaterialBasis() => mat is not null && matGrid is not null && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading &&
             _materialsKpContract==doc.ContractId && _materialsRevision==_serverRevision &&
             visits.Current && ReferenceEquals(mat,_materialsData) && ReferenceEquals(mat,_materialsKpPublished) &&
             _materialsKpCounts is not null && ReferenceEquals(matRows,_materialsBuilt) && ReferenceEquals(matGrid,MaterialsGrid?.ItemsSource) &&
             ReferenceEquals(matBasis,_scopedMaterialsCursor) && ReferenceEquals(matBasis,_materialsFeedBasis) && Same(matBasis) &&
-            ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen);
+            ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen) && admittedKinds is not null && _materialsFeedKinds?.SetEquals(admittedKinds)==true;
         bool Mat() => _materialsSalePreviews.Count==0 && MaterialBasis() && !HasGridEdit(MaterialsGrid);
         bool Sum() => sum is not null && sumGrid is not null && _summaryMode=="kp" && !_summaryLoading && !_summaryBusy &&
             visits.Current && _summaryRevision==_serverRevision && _summaryMoneyDrafts.Count==0 &&
             ReferenceEquals(sumBaseline,_summaryAggregateBaseline) && ReferenceEquals(sum,sumBaseline?.AmountSnapshot) &&
             ReferenceEquals(sum,_summaryPublishedAmounts) && ReferenceEquals(sum.Data,_costSummaryData) && sum.Data.Origin?.ContractId==doc.ContractId &&
             ReferenceEquals(sumGrid,SummaryGrid?.ItemsSource) && !HasGridEdit(SummaryGrid) && ReferenceEquals(owner,_scopedSummaryOwner) &&
-            ReferenceEquals(sumBasis,_scopedSummaryCursor) && Same(sumBasis) && ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen);
+            ReferenceEquals(sumBasis,_scopedSummaryCursor) && Same(sumBasis) && ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen) &&
+            admittedKinds is not null && _summaryFeedKinds?.SetEquals(admittedKinds)==true;
         bool Owner() => !completion.IsCompleted && !_detached && IsLoaded && IsVisible && IsEnabled && OrdinaryEstimateMoneyOwner &&
             session==_scopedSession && ReferenceEquals(doc,_estimate) && ReferenceEquals(owner,_scopedCursor) &&
             nonce==_scopedReadNonce && NativeOwner(graph) &&
@@ -190,7 +192,6 @@ public partial class EstimateView
         bool Owns() => visits.Current && Owner();
         var Totals=CaptureAcceptedWarmTotals(doc,owner,nonce,Sum);
         var warmMat=Mat(); var warmSum=Sum(); var warmTotal=Totals();
-        var admittedKinds=_scopedFeedKinds;
         var cold=checkedInverseBasis is null && admittedKinds?.Contains(writer.Intent.Kind)==true;
         var coldMat=cold && ColdAcceptedAvailable("materials");
         var coldSum=cold && ColdAcceptedAvailable("summary");
@@ -377,7 +378,7 @@ public partial class EstimateView
         var sum=_costSummaryData; var sumBasis=_summaryAggregateBaseline; var amounts=_summaryPublishedAmounts;
         var sumCursor=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved; var suppliers=_scopedSummarySuppliers;
         var sumFilter=_summaryTransportFilterVersion;
-        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Same(SqlWriteFeedCursor? c) => c?.IsSameCompletedCheckpoint(burst.Cursor)==true;
         bool CostSource() => tab.Mode=="materials"
             ? _materialsMode=="kp" && !_materialsBusy && !_materialsLoading && ReferenceEquals(cost,_scopedMaterialsCells) &&
                 ReferenceEquals(mat,_materialsData) && ReferenceEquals(built,_materialsBuilt) && matOrder==_materialsOrderVersion && matSort==_materialsSort &&
@@ -424,7 +425,7 @@ public partial class EstimateView
             (summary?_scopedSummaryNumbers:_scopedMaterialsCells) is not {} numbers) return null;
         var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
         var seen=summary?_summaryFeedObserved:_materialsFeedObserved;
-        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Same(SqlWriteFeedCursor? c)=>c?.IsSameCompletedCheckpoint(burst.Cursor)==true;
         bool Owner()=>!HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null &&
             ReferenceEquals(grid,summary?SummaryGrid:MaterialsGrid) && ReferenceEquals(rows,grid.ItemsSource) &&
             ReferenceEquals(kp,_scopedCells) && ReferenceEquals(numbers,summary?_scopedSummaryNumbers:_scopedMaterialsCells) &&
@@ -535,7 +536,7 @@ public partial class EstimateView
             successor.ProjectLiteralEstimateNumber() is not {} literal || literal.PositionId!=second.Id ||
             !SameWarmRootNumbers(kp,native,second.Id,burst.Cursor.ProtocolEpoch)) return null;
         var identity=_scopedEstimateIdentity; var session=_scopedSession; var queue=_scopedQueue;
-        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Same(SqlWriteFeedCursor? c)=>c?.IsSameCompletedCheckpoint(burst.Cursor)==true;
         bool Owner()=>!_serverConflict && _scopedUnresolved is null && _saveError is null &&
             session==_scopedSession && ReferenceEquals(queue,_scopedQueue) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
             ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(kp,_scopedCells) &&
@@ -806,6 +807,10 @@ public partial class EstimateView
 
     // A cold accepted-money table is only a display loan. Its originating FIFO
     // is not the destination's read owner: capture both before any worker await.
+    private static bool ReuseAcceptedColdRead((SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint,long Visit)? saved,
+        SqlWriteFeedCursor floor,IReadOnlySet<string>? kinds,long visit) =>
+        saved is { } own && own.Visit==visit && own.Checkpoint.MatchesDisplayFloor(floor,kinds);
+
     internal sealed class AcceptedColdTarget(string mode, DataGrid grid, Func<bool> basis, Func<bool> options)
     {
         private object? _source;
@@ -1044,18 +1049,23 @@ public partial class EstimateView
                 try { restore(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }
         tab.SharedPrice = Clear;
-        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version == burst.Cursor.Version &&
-            c.IsCompletedContinuationOf(burst.Cursor);
+        var kinds=tab.DisplayKinds; var session=tab.DisplaySession;
+        bool Same(SqlWriteFeedCursor? c) => c?.IsSameCompletedCheckpoint(burst.Cursor)==true;
+        bool SameKinds(IReadOnlySet<string>? other) => kinds is not null && other is not null && kinds.SetEquals(other);
         bool Current() => !token.IsCancellationRequested && ReferenceEquals(tab.Display, lease) &&
             ReferenceEquals(tab, NavigableCellTab) && mode == _visibleEstimateMode && OrdinaryEstimateMoneyOwner &&
             ReferenceEquals(tab.Grid.ItemsSource, tab.Rows) && _publishedEstimateRevision == _serverRevision &&
-            Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() && tab.WarmDiscountTarget?.Invoke(mode) != false && burst.Accepted.All(PendingOrConfirmedPrice);
+            Same(_scopedFeedCursor ?? burst.Cursor) && SameKinds(_scopedFeedKinds) && session==_scopedSession &&
+            stillOwned() && tab.WarmDiscountTarget?.Invoke(mode) != false && burst.Accepted.All(a =>
+                a.Command.Intent.ClientSessionId==session && a.Command.Intent.ProtocolEpoch==burst.Cursor.ProtocolEpoch &&
+                a.Command.FixtureNonce==burst.Nonce && kinds!.Contains(a.Command.Intent.Kind) && PendingOrConfirmedPrice(a));
         bool SummaryCurrent() => _summaryRevision == _serverRevision && ReferenceEquals(_scopedSummaryOwner, burst.Cursor) &&
+            ReferenceEquals(_scopedSummaryCursor,_summaryFeedBasis) && SameKinds(_summaryFeedKinds) &&
             Same(_scopedSummaryCursor) && Same(_summaryFeedObserved) && !_summaryBusy && !_summaryLoading;
         bool TotalsCurrent() => _totalsRevision == _serverRevision && ReferenceEquals(_totalsFeedOwner, burst.Cursor) &&
             Same(_totalsPublishedCursor) && Same(_totalsFeedObserved) && !_totalsLoading && !_totalsBindingIncomplete &&
             (_totalsPendingDisplay is null || burst.MixedArticleRead is {} mixedRead && OwnsMixedArticlePublication(burst,mixedRead)) &&
-            _totalsPublishedRead is { HistoryLost: false } read &&
+            _totalsPublishedRead is { HistoryLost: false } read && SameKinds(_totalsFeedKinds) && SameKinds(read.EnabledKinds) &&
             ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
             read.Document == burst.Document.Totals;
         AcceptedColdTarget? cold = null;
@@ -1090,28 +1100,34 @@ public partial class EstimateView
             }
             if (await tab.Delta is not { } delta || !Current() || cold is not null && !ColdCurrent()) return;
             var standalone=tab.StandaloneCurrent is not null && (tab.Mode=="estimate" || delta.HasMaterialFacts);
-            var kinds=_scopedFeedKinds; var session=_scopedSession;
             var coldWriter=standalone && burst.Accepted is [var first] ? first.Command : null;
-            bool Checked(SqlFeedSnapshot.OwnedProjectionCheckpoint ck) => !ck.HistoryLost && Same(ck.Cursor) &&
+            bool Checked(SqlFeedSnapshot.OwnedProjectionCheckpoint ck) => ck.MatchesDisplayFloor(burst.Cursor,kinds) &&
                 (!standalone || coldWriter is not null && delta.OwnsColdCheckpoint(coldWriter,burst.Document,burst.Nonce,session,burst.Cursor,kinds,ck));
             void PendingCold()
             {
-                if (standalone && Current()) SetStatus("Снимок вкладки изменился. Данные появятся после сверки записи.",false);
+                if (Current()) SetStatus("Снимок вкладки изменился. Данные появятся после сверки записи.",false);
             }
             if (mode == "materials" && cold is { Empty: true } && matOptions is not null && matFilter.HasValue)
             {
                 var options = matOptions; var filter = matFilter.Value;
                 var coldGrid = cold.Grid;
-                var cached = tab.ColdMaterials;
-                var data = (standalone ? null : cached) ?? await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
+                var cached = tab.ColdMaterials; var visit = _materialsFeedVisit;
+                var data = !standalone && ReuseAcceptedColdRead(tab.ColdMaterialsRead,burst.Cursor,kinds,visit) ? cached : null;
+                if (data is null)
                 {
-                    var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
-                    return Checked(checkpoint)
-                        ? cached ?? SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false).Data : null;
-                }, token);
-                if (!ColdCurrent()) return;
-                if (data is null) { PendingCold(); return; }
-                tab.ColdMaterials = data;
+                    // A distinct tab visit verifies the same completed SQL
+                    // watermark again. Reuse its native data, not an old loan.
+                    var read = await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
+                    {
+                        var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
+                        return Checked(checkpoint) ? new { checkpoint,
+                            Data = cached ?? SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false).Data } : null;
+                    }, token);
+                    if (!ColdCurrent()) return;
+                    if (read is null) { PendingCold(); return; }
+                    tab.ColdMaterialsRead = (read.checkpoint,visit);
+                    tab.ColdMaterials = data = read.Data;
+                }
                 var prepared = await Task.Run(() =>
                 {
                     if (delta.Materials(data, token) is not { } next) return null;
@@ -1260,7 +1276,7 @@ public partial class EstimateView
                 bool MaterialBasis() => _materialsRevision == _serverRevision && !_materialsLoading && !_materialsBusy &&
                     ReferenceEquals(materials, _materialsData) && ReferenceEquals(built, _materialsBuilt) && order == _materialsOrderVersion &&
                     grouping == _materialsMode && ReferenceEquals(_scopedMaterialsCursor, _materialsFeedBasis) &&
-                    Same(_scopedMaterialsCursor) && Same(_materialsFeedObserved);
+                    SameKinds(_materialsFeedKinds) && Same(_scopedMaterialsCursor) && Same(_materialsFeedObserved);
                 bool Owns() => Current() && MaterialBasis();
                 if (!Owns() || baseline is null) return;
                 if (delta.HasArticles)
@@ -1394,13 +1410,19 @@ public partial class EstimateView
                 var coldTotals = mode == "totals" && cold is { Empty: true };
                 var coldSummary = mode == "summary" && cold is { Empty: true };
                 var checkedCold=standalone && (coldSummary || coldTotals);
+                var coldVisit = coldTotals ? _totalsFeedVisit : _summaryFeedVisit;
+                var verifyCold = (coldSummary || coldTotals) && !ReuseAcceptedColdRead(coldTotals ? tab.ColdTotalsRead : tab.ColdSummaryRead,
+                    burst.Cursor,kinds,coldVisit);
                 var retained=checkedCold && TotalsCurrent() ? _totalsPublishedRead : null;
                 var borrowedWarm = checkedCold && coldTotals && prior is not null && SummaryCurrent() && _scopedSummaryTotalsRules is not null ? prior.Data : null;
                 if (checkedCold) source=tab.ColdSummary ?? borrowedWarm; // every loan still rechecks the full checkpoint
-                if (checkedCold || coldTotals && tab.ColdTotals is null || source is null && (coldSummary || mode == "totals" && TotalsCurrent()) && tab.SummaryAmounts is null)
+                if (checkedCold || verifyCold || coldTotals && tab.ColdTotals is null || source is null && (coldSummary || mode == "totals" && TotalsCurrent()) && tab.SummaryAmounts is null)
                 {
                     var rules = checkedCold ? tab.ColdRules ?? (borrowedWarm is not null ? _scopedSummaryTotalsRules : null) :
                         prior is not null ? _scopedSummaryTotalsRules : opening?.Rules ?? tab.ColdRules;
+                    var retainedTotals = coldTotals && tab.ColdTotalsRead is { } savedTotals &&
+                        savedTotals.Checkpoint.MatchesDisplayFloor(burst.Cursor,kinds) && ReferenceEquals(source,tab.ColdSummary)
+                        ? tab.ColdTotals : null;
                     var read = await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
                     {
                         var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
@@ -1411,17 +1433,22 @@ public partial class EstimateView
                         var baseline = source ?? borrowed?.Data ?? SqlServerCostSummary.Summary(conn, image.ContractId, out _, out tags, ct,
                             transaction: tx, rehearsalSchema: 32, totalsMetadata: capture, includeProcurementIdentity: true, openingSummary: true);
                         if (tags is null || baseline.DocumentTotals != burst.Document.Totals ||
-                            checkedCold && !CostSummaryOrigin.Matches(baseline,conn,image.ContractId)) return null;
-                        var articles = capture?.Value is { } metadata ? SqlServerCostTotals.BuildTotalsFromMetadata(baseline, baseline.DocumentTotals, tags, metadata, ct) : coldTotals ? SqlServerCostTotals.BuildTotals(conn, image.ContractId, baseline,
-                            baseline.DocumentTotals, tags, ct, tx, prior) : null;
-                        return new { baseline, tags, articles };
+                            !CostSummaryOrigin.Matches(baseline,conn,image.ContractId)) return null;
+                        var articles = retainedTotals ?? (capture?.Value is { } metadata ? SqlServerCostTotals.BuildTotalsFromMetadata(baseline, baseline.DocumentTotals, tags, metadata, ct) : coldTotals ? SqlServerCostTotals.BuildTotals(conn, image.ContractId, baseline,
+                            baseline.DocumentTotals, tags, ct, tx, prior) : null);
+                        return new { baseline, tags, articles, checkpoint };
                     }, token);
                     if (!Current() || cold is not null && !ColdCurrent() || borrowedWarm is not null &&
                         (!SummaryCurrent() || !ReferenceEquals(borrowedWarm,_costSummaryData))) return;
                     if (read is null) { PendingCold(); return; }
                     tab.ColdSummary = source = read.baseline;
                     tab.ColdRules = read.tags;
-                    tab.ColdTotals = read.articles;
+                    if (coldSummary) tab.ColdSummaryRead = (read.checkpoint,coldVisit);
+                    if (coldTotals)
+                    {
+                        tab.ColdTotalsRead = (read.checkpoint,coldVisit);
+                        tab.ColdTotals = read.articles;
+                    }
                 }
                 if (standalone && !ReferenceEquals(tab.AcceptedSummarySource,source))
                 {

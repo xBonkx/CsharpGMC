@@ -752,6 +752,8 @@ public partial class EstimateView : UserControl
     private sealed record AcceptedCellTab(ScopedCellBurst Burst, string Mode, DataGrid Grid, object? Rows, object? Row)
     {
         internal bool Navigated { get; set; }
+        internal IReadOnlySet<string>? DisplayKinds { get; init; }
+        internal Guid DisplaySession { get; init; }
         internal Func<bool>? StandaloneCurrent { get; set; }
         internal IWarmInput? InputPrefix { get; set; }
         internal (long Estimate,int Source)? EstimateArrival { get; set; }
@@ -777,6 +779,7 @@ public partial class EstimateView : UserControl
         internal CostSummaryData? ColdSummary;
         internal TagRules? ColdRules;
         internal CostTotalsData? ColdTotals;
+        internal (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint,long Visit)? ColdMaterialsRead, ColdSummaryRead, ColdTotalsRead;
         internal Func<bool>? ImageCurrent;
         internal (EstimateDocument First,Func<bool> Owner)? WarmPairReturn;
         internal Task<AcceptedMoneyImage?>? Delta;
@@ -806,6 +809,7 @@ public partial class EstimateView : UserControl
         _acceptedCellTab?.RetireSharedPrice();
         _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
             { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode,
+                DisplayKinds=previous?.DisplayKinds ?? _scopedFeedKinds, DisplaySession=previous?.DisplaySession ?? _scopedSession,
                 ReverseCost=returning };
     }
 
@@ -813,6 +817,7 @@ public partial class EstimateView : UserControl
         (ReferenceEquals(burst, _scopedCellBurst) || _scopedCellBurst is null && tab.StandaloneCurrent?.Invoke() == true) &&
         ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
+        tab.DisplaySession==_scopedSession && tab.DisplayKinds is { } kinds && _scopedFeedKinds is { } liveKinds && kinds.SetEquals(liveKinds) &&
         !_detached && IsLoaded && IsVisible && IsEnabled && !_inlineStagesOn && !_stageReadbackRequired &&
         _scopedStageReadbacks.Count == 0 && _scopedConfirmedReadback is null && _scopedUnresolved is null &&
         !_estimateReadbackPublicationPending && !_serverConflict && _saveError is null && _scopedQueue is { Blocked: false } &&
