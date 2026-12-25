@@ -125,7 +125,7 @@ public partial class EstimateView
         var budget = VisibleBudget();
         // A hidden prewarm has no grid viewport yet. Prepare an upper bound;
         // the first actual bind uses the measured height on the visible visit.
-        if (budget == 0 && (nativeRead is not null || grid.IsVisible))
+        if (budget == 0 && (prewarm || nativeRead is not null || grid.IsVisible))
             budget = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, OpeningGridRows.RowHeightBound(grid));
         // All three producers include the active-editor guard in their owner check. Do not
         // walk the same realized WPF cell again on every tail CollectionChanged.
@@ -134,7 +134,10 @@ public partial class EstimateView
             _materialsData is null && ReferenceEquals(grid, MaterialsGrid) &&
             _materialsBuilt.Count == 0 && _materialsOrderVersion == options.OrderVersion &&
             _materialsMode == options.Mode && _materialsSort == options.Sort;
-        bool Eligible() => Current() && !_materialsSearchDirty && filter == ExportFilter();
+        // The native read may finish after a search typed into an empty grid.
+        // Capture the current options, not the dirty flag of the unmounted view.
+        if (filter is not null && grid.ItemsSource is null && Current()) filter = CaptureMaterialsFilter();
+        bool Eligible() => Current() && filter == ExportFilter();
         bool Visible() => _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible && grid is { IsVisible: true };
         bool HiddenPrewarm() => prewarm && _visibleEstimateMode == "estimate";
         if (grid.ItemsSource is not null || budget <= 0 || !CanOfferMaterialsPrefix(options, filter) ||

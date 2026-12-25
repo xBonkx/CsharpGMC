@@ -121,7 +121,9 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("choices.SelectedIndex = -1;",ui);
         Assert.Contains("choices.SelectedItem is not MappingChoice chosen",ui);
         var scoped=ui.Split("if(shown?.Mapping",2)[1].Split("if(plan is null || old is null)return;",2)[0];
-        Assert.Contains("options.Append(new MappingChoice(null))",ui);
+        Assert.Contains("int skippedChildren=shown?.Mapping?.For(source)?.CoveredFamily?.Count??0;",ui);
+        Assert.Contains("if(shown is not null)options=options.Append(new MappingChoice(null,SkippedChildren:skippedChildren));",ui);
+        Assert.Contains("Пропустить всю группу: родителя и {chosen.SkippedChildren} комплектующих?",ui);
         Assert.Contains("Пропустить эту входящую строку?",ui);
         Assert.Contains("ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)",ui);
         Assert.Contains("выбранной позиции останутся без записи",ui);

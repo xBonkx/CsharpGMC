@@ -1378,7 +1378,7 @@ public partial class EstimateView
                 var (prepared, supplierMatches) = early is not null ? (await early, false) : supplierPublication is null
                     ? (await PrepareCheckedMaterialsGridAsync(scoped.Data, options, initialFilter, version,
                         () => !scoped.HistoryLost && !scoped.Cursor.IsPartial &&
-                            scoped.Cursor.IsCompletedContinuationOf(owner) && !ScopedLoadInvalid(), token), false) : await Task.Run(() =>
+                            scoped.Cursor.IsCompletedContinuationOf(owner) && !ScopedLoadInvalid(), token, prewarm: prewarm), false) : await Task.Run(() =>
                     (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter),
                         supplierPublication is not null && scoped.Suppliers is { } suppliers &&
                         supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,

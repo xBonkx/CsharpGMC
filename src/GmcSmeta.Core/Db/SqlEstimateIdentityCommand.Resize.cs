@@ -80,15 +80,15 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     internal static bool MatchesResizeDisplayed(SqlEstimateIdentityOriginal.Row shown,NativeRow native) =>
         Number(native)==shown.Id && Number(native,"system_id")==shown.System && OptionalId(native,"parent_id")==shown.Parent &&
-        OptionalId(native,"stage_src")==shown.StageSource && native["out_of_kp"] is not null &&
-        SqlFlag.Require(native["out_of_kp"])==shown.Outside &&
+        OptionalId(native,"stage_src")==shown.StageSource &&
+        (native["out_of_kp"] is null ? (bool?)null : SqlFlag.Require(native["out_of_kp"]))==shown.Outside &&
         shown.Name.MatchesNative(native["name"]) && shown.Unit.MatchesNative(native["unit"]) &&
         shown.Catalog.MatchesNative(native["catalog_item_id"]) && shown.Quantity.MatchesNative(native["qty"]) &&
         shown.Manual.MatchesNative(native["area_manual"]) && shown.Extra.MatchesNative(native["extra_json"]) &&
         shown.Formulas.MatchesNative(native["formulas"]);
 
     private static ResizeState ReadResize(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal owner,
-        long[] systems,long[] ids,long[] absent,CancellationToken ct)
+        long[] systems,long[] ids,long[] absent,CancellationToken ct,bool sectionDelete=false)
     {
         if((owner.EstimateCells?SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,owner.Owner.ContractId,ct):
             SqlFinancialGraphOriginal.ReadIdentity(conn,tx,owner.Owner.ContractId))!=owner.Owner) throw ResizeConflict();
@@ -162,8 +162,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             var keys=Keys(group);
             var rows=Load($"SELECT p.* FROM dbo.positions p{hold} WHERE p.id IN ({keys}) ORDER BY p.id");
-            if(rows.Any(r=>!live.Contains(Number(r)) || r["stage_src"]!=null || r["out_of_kp"] is null ||
-                SqlFlag.Require(r["out_of_kp"]) || Area.IsSummary(r["extra_json"] as string) ||
+            if(rows.Any(r=>!live.Contains(Number(r)) || r["stage_src"]!=null || !sectionDelete &&
+                (r["out_of_kp"] is null || SqlFlag.Require(r["out_of_kp"]) || Area.IsSummary(r["extra_json"] as string)) ||
                 Number(r,"system_id")!=sections[Number(r)] || OptionalId(r,"parent_id")!=parents[Number(r)]))
                 throw ResizeConflict();
             tables[0].AddRange(rows);

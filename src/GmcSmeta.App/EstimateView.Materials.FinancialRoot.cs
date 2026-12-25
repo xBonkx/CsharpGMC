@@ -108,7 +108,7 @@ public partial class EstimateView
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)?
         MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
     {
-        if(field is not ("purchase_price" or "price" or "qty" or "cost_note") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
+        if(field is not ("purchase_price" or "price" or "qty" or "cost_note" or "name" or "unit") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
@@ -118,6 +118,8 @@ public partial class EstimateView
             (field=="cost_note"?_scopedMaterialsCells?.AdditionalText.TryGetValue((row.PositionId,field),out var note)!=true ||
                 !note.IsIndependentCompanyRootMaterialNote || !FinancialRootNoteAvailable(row.PositionId,"materials",basis,note) ||
                 row.NoteText!=source.CostNote || source.CostNote!=(note.OriginalNote.Value as string??"") :
+                field is ("name" or "unit")?MaterialsCostTabIdentity(row,field,cursor) is not {} identity ||
+                    !FinancialRootIdentityAvailable(row.PositionId,"materials",basis,identity,field):
                 !FinancialRootAvailable(row.PositionId,"materials",basis,field)) ||
             (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
              field is ("price" or "purchase_price") && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
@@ -133,7 +135,7 @@ public partial class EstimateView
             !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,source.Id,"qty"),out var qty) ||
             !(qty.Value is double raw && double.IsFinite(raw) && Money.FromDouble(raw)==source.Qty ||
               qty.Value is null && source.Qty==0m)) return null;
-        if(field=="cost_note")return (basis,snapshot,operand,null);
+        if(field is "cost_note" or "name" or "unit")return (basis,snapshot,operand,null);
         if(field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
         if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||
             FinancialRootDisplayChain(latest) is null ||
@@ -245,6 +247,12 @@ public partial class EstimateView
             return QueueCompanyRow(row,source.Id,"Материалы: "+row.Name,input,plan.Financial,null,Owns,
                 ()=>Admitting()?BeginMaterialsCellDisplay(editor,desired.Value as string??"",MaterialDisplayCell.Note):null,
                 addressedNote:note,financialField:field);
+        }
+        if(field is "name" or "unit")
+        {
+            if(editor.CostTabIdentity is not {} identity || !ReferenceEquals(identity,MaterialsCostTabIdentity(row,field,editor.Cursor)))return false;
+            return TryQueueFinancialRootIdentityText(row,source.Id,"Материалы: "+row.Name,field,input,plan.Financial,identity,Owns,
+                prepared=>Admitting()?BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""):null);
         }
         // Materials has historically treated an empty quantity edit as zero.
         var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;

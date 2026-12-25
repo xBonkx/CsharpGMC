@@ -42,9 +42,11 @@ public sealed class MaterialsOrdinarySaleTransportTests
         Assert.Equal(higher, b.NativeSaleInputs!.Value.Price);
         Assert.Equal(a, b);
         Assert.Equal(a, Read(1, 1m, a.Price));
-        // Existing display/workbook equality has not changed. Its reused data object
-        // is not the native image that owns either publication.
-        var reused = MaterialsProjection.TryReuseEqualReadback(original, next);
+        // Display/workbook equality remains unchanged, but reusing its list
+        // after new native evidence would retain the wrong raw FLOAT pair.
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(original, next));
+        var same = Image(Read(1,1d,lower));
+        var reused = MaterialsProjection.TryReuseEqualReadback(original, same);
         Assert.NotNull(reused);
         Assert.Null(first.For(reused, cursor, a));
         Assert.Null(refreshed.For(reused, cursor, a));
@@ -60,6 +62,24 @@ public sealed class MaterialsOrdinarySaleTransportTests
         // No tab may switch to the new cents unilaterally.
         Assert.Equal(2.68m, MaterialsProjection.Position(a).Amount);
         Assert.Equal(2.68m, MaterialsProjection.Position(b).Amount);
+    }
+
+    [Fact]
+    public void ReadbackReuseRequiresBitIdentityAndNativePresenceEvenAtTheSameDisplayedValue()
+    {
+        var original = Image(Read(1,1.00000001d,2.675d));
+        var changedQuantity = Image(Read(1,1.00000002d,2.675d));
+        Assert.Equal(original.Positions[0], changedQuantity.Positions[0]);
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(original, changedQuantity));
+        var positive = Image(Read(1,0d,2.675d));
+        var negative = Image(Read(1,BitConverter.Int64BitsToDouble(long.MinValue),2.675d));
+        Assert.Equal(positive.Positions[0], negative.Positions[0]);
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(positive, negative));
+        var copy = Image(original.Positions[0] with {});
+        Assert.Equal(copy.Positions[0], original.Positions[0]);
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(copy, original));
+        Assert.Null(MaterialsProjection.TryReuseEqualReadback(original, copy));
+        Assert.NotNull(MaterialsProjection.TryReuseEqualReadback(copy, copy));
     }
 
     [Fact]

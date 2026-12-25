@@ -35,10 +35,11 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             " (" + Block.PositionCount + " поз.)";
     }
 
-    private sealed record MappingChoice(ExcelExistingDbRow? Row,bool RetainsQuantity=false)
+    private sealed record MappingChoice(ExcelExistingDbRow? Row,bool RetainsQuantity=false,int SkippedChildren=0)
     {
         public override string ToString() => Row is null ?
-            "Пропустить строку Excel — ни одна из возможных позиций КП не будет изменена" :
+            (SkippedChildren>0 ? $"Пропустить всю группу Excel (родитель и {SkippedChildren} комплектующих)" :
+                "Пропустить строку Excel — ни одна из возможных позиций КП не будет изменена") :
             "SQL ID " + Row.Id + " | " + Row.SectionPath +
             " | родитель: " + (Row.ParentName.Length == 0 ? "—" : Row.ParentName) +
             " | КП: " + Row.Name + " / " + Row.Unit +
@@ -551,7 +552,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         cancel.Click += (_, _) => dialog.DialogResult = false;
 
         var options=candidates.Select(row=>new MappingChoice(row,shown is not null && ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)));
-        if(shown is not null)options=options.Append(new MappingChoice(null));
+        int skippedChildren=shown?.Mapping?.For(source)?.CoveredFamily?.Count??0;
+        if(shown is not null)options=options.Append(new MappingChoice(null,SkippedChildren:skippedChildren));
         var choices = new ListBox { TabIndex = 0, ItemsSource = options.ToArray() };
         ScrollViewer.SetHorizontalScrollBarVisibility(choices, ScrollBarVisibility.Disabled);
         var itemStyle = new Style(typeof(ListBoxItem));
@@ -583,10 +585,14 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             if(old is null && shown is null)return;
             if (MessageBox.Show(dialog,
                     "Excel: " + source.Name + " / " + source.Unit + " / " + source.Quantity +
-                    (old is null ? "\n\nПропустить эту входящую строку? Все возможные строки КП останутся без изменений. Остальной подтверждённый пакет можно применить отдельно." :
+                    (old is null ? chosen.SkippedChildren>0 ?
+                        $"\n\nПропустить всю группу: родителя и {chosen.SkippedChildren} комплектующих? Состав КП останется без изменений." :
+                        "\n\nПропустить эту входящую строку? Все возможные позиции КП останутся без изменений. Остальной подтверждённый пакет можно применить отдельно." :
                     "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
                     "\n\nЗафиксировать исключительно это соответствие 1:1? " +
                     (shown is null ? "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет." :
+                     ExcelExistingUpdatePlan.IsReviewedRename(source,old) ?
+                        "После отдельного применения запомнится новое исходное имя Excel. Маркировка и цены КП не изменятся; ручной объём и его прежняя исходная метка сохранятся." :
                      chosen.RetainsQuantity ? "Сопоставление только для сравнения. Текущий объём, происхождение и остальные поля выбранной позиции останутся без записи." :
                      "Будет отмечено соответствие только для этого сравнения. Объём запишется лишь после отдельного выбора и подтверждения.")),
                     "Ручное соответствие", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=

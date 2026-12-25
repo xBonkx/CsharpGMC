@@ -262,25 +262,35 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private void WriteExcelQuantityPairs(SqlConnection conn, SqlTransaction tx)
     {
-        using var update = new SqlCommand { Connection = conn, Transaction = tx };
-        update.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Owner.ContractId;
-        var tuples = selected.Select((id, i) =>
+        // A metadata-only rename owns the exact raw qty as a guard but does
+        // not issue even a no-op UPDATE to that (possibly manual) column.
+        WritePairs(selected.Where(id=>!before[id].Quantity.Equals(after[id].Quantity)).ToArray(),true);
+        WritePairs(selected.Where(id=>before[id].Quantity.Equals(after[id].Quantity)).ToArray(),false);
+
+        void WritePairs(long[] ids,bool quantity)
         {
-            update.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = id;
-            update.Parameters.Add("@oldQty" + i, SqlDbType.Float).Value = before[id].Quantity.Value!;
-            update.Parameters.Add("@newQty" + i, SqlDbType.Float).Value = after[id].Quantity.Value!;
-            update.Parameters.Add("@oldExtra" + i, SqlDbType.NVarChar, -1).Value = before[id].Extra.Value!;
-            update.Parameters.Add("@newExtra" + i, SqlDbType.NVarChar, -1).Value = after[id].Extra.Value!;
-            return $"(@id{i},@oldQty{i},@newQty{i},@oldExtra{i},@newExtra{i})";
-        });
-        update.CommandText = "UPDATE p SET qty=w.new_qty,extra_json=w.new_extra FROM dbo.positions p WITH(ROWLOCK) " +
-            "JOIN dbo.systems s ON s.id=p.system_id JOIN (VALUES " + string.Join(",", tuples) +
-            ") w(id,old_qty,new_qty,old_extra,new_extra) ON w.id=p.id WHERE s.contract_id=@contract " +
-            "AND CONVERT(binary(8),p.qty)=CONVERT(binary(8),w.old_qty) " +
-            "AND DATALENGTH(p.extra_json)=DATALENGTH(w.old_extra) " +
-            "AND CONVERT(varbinary(max),p.extra_json)=CONVERT(varbinary(max),w.old_extra)";
-        if (SqlDmlCount.Execute(update) != selected.Length)
-            throw new SqlWriteDependencyException("Изменён объём или исходная метка Excel. Пакет отменён.");
+            if(ids.Length==0)return;
+            using var update=new SqlCommand {Connection=conn,Transaction=tx};
+            update.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Owner.ContractId;
+            var tuples=ids.Select((id,i)=>
+            {
+                update.Parameters.Add("@id"+i,SqlDbType.BigInt).Value=id;
+                update.Parameters.Add("@oldQty"+i,SqlDbType.Float).Value=before[id].Quantity.Value!;
+                update.Parameters.Add("@newQty"+i,SqlDbType.Float).Value=after[id].Quantity.Value!;
+                update.Parameters.Add("@oldExtra"+i,SqlDbType.NVarChar,-1).Value=before[id].Extra.Value!;
+                update.Parameters.Add("@newExtra"+i,SqlDbType.NVarChar,-1).Value=after[id].Extra.Value!;
+                return $"(@id{i},@oldQty{i},@newQty{i},@oldExtra{i},@newExtra{i})";
+            });
+            update.CommandText=(quantity ? "UPDATE p SET qty=w.new_qty,extra_json=w.new_extra" :
+                "UPDATE p SET extra_json=w.new_extra") + " FROM dbo.positions p WITH(ROWLOCK) " +
+                "JOIN dbo.systems s ON s.id=p.system_id JOIN (VALUES "+string.Join(",",tuples)+
+                ") w(id,old_qty,new_qty,old_extra,new_extra) ON w.id=p.id WHERE s.contract_id=@contract "+
+                "AND CONVERT(binary(8),p.qty)=CONVERT(binary(8),w.old_qty) "+
+                "AND DATALENGTH(p.extra_json)=DATALENGTH(w.old_extra) "+
+                "AND CONVERT(varbinary(max),p.extra_json)=CONVERT(varbinary(max),w.old_extra)";
+            if(SqlDmlCount.Execute(update)!=ids.Length)
+                throw new SqlWriteDependencyException("Изменён объём или исходная метка Excel. Пакет отменён.");
+        }
         using var audit = new SqlCommand { Connection = conn, Transaction = tx };
         var ids = BindExcelTargets(audit);
         audit.Parameters.Add("@obj", SqlDbType.BigInt).Value = original.Owner.ObjectId;

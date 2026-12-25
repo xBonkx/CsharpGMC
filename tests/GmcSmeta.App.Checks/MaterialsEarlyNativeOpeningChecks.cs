@@ -68,13 +68,16 @@ internal static class MaterialsEarlyNativeOpeningChecks
             foreach (var (grouping, sorting, query, fail, changeFilter) in new[] {
                 ("kp", "kp", "", false, false), ("kp", "kp", "", true, false),
                 ("sup", "name", "P2", false, false), ("kp", "name", "P2", false, false), ("kp", "kp", "P2", false, false),
-                ("kp", "kp", "", false, true), ("kp", "kp", "P2", false, true) })
+                ("kp", "kp", "", false, true), ("kp", "kp", "P2", false, true), ("same", "name", "P2", false, false) })
             {
                 bool changeSort = changeFilter && query == "P2";
                 loading.SetValue(page, false);
                 dirty.SetValue(page, false);
                 group.SetValue(page, grouping);
                 sort.SetValue(page, sorting);
+                var changingBeforeMount = grouping == "same";
+                view.MaterialsSearch.Text = changingBeforeMount ? "obsolete" : query;
+                var capturedFilter = Call("CaptureMaterialsFilter");
                 view.MaterialsSearch.Text = query;
                 var baseline = grouping == "kp" && sorting == "kp"
                     ? EstimateView.MaterialsBuildKp(data, labels, () => MaterialsTileTotals.CountBySystem(data.Positions), default)
@@ -86,6 +89,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 mode.SetValue(page, "estimate");
                 panel.Visibility = Visibility.Collapsed;
                 loading.SetValue(page, true);
+                if (changingBeforeMount) dirty.SetValue(page, true);
                 var native = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var stop = new CancellationTokenSource();
                 var descriptor = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
@@ -108,7 +112,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 try
                 {
                     var projection = (Task)Call("PrepareCheckedMaterialsGridAsync", data,
-                        Call("CaptureMaterialsProjectionOptions"), Call("CaptureMaterialsFilter"), generation,
+                        Call("CaptureMaterialsProjectionOptions"), capturedFilter, generation,
                         (Func<bool>)(() => !native.Task.IsFaulted), stop.Token, true, native.Task)!;
                     Until(() => pending.GetValue(page) is not null || projection.IsCompleted);
                     if (grid.ItemsSource is not null || projection.IsCompleted)

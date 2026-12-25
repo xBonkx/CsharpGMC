@@ -1325,10 +1325,10 @@ public partial class EstimateView : UserControl
             return;
         }
         ClearInitialEstimateViewport();
+        _estimateSearchDisclosure.UpdateQuery(EstimateSearch.Text);
         if (_estimateSearchTimer is null || _estimate is null) return;
         _searchPending = true;
         _estimateSearchRequest.Cancel();
-        _estimateSearchDisclosure.UpdateQuery(EstimateSearch.Text);
         _estimateSearchTimer.Schedule(EstimateSearch.Text);
     }
 
@@ -1392,12 +1392,12 @@ public partial class EstimateView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private sealed class KpOpening(long request, long visit, EstimateDocument document, SqlWriteFeedCursor cursor,
+    private sealed class KpOpening(long request, long visit, EstimateDocument document, SqlWriteFeedCursor? cursor,
         Func<bool> ownerCurrent)
     {
         internal readonly long Request = request, Visit = visit;
         internal readonly EstimateDocument Document = document;
-        internal readonly SqlWriteFeedCursor Cursor = cursor;
+        internal readonly SqlWriteFeedCursor? Cursor = cursor;
         internal readonly Func<bool> OwnerCurrent = ownerCurrent;
         internal readonly Stack<Action> Undo = new();
         internal IReadOnlyList<EditableEstimateRow>? Visible;
@@ -1423,9 +1423,9 @@ public partial class EstimateView : UserControl
         opening.Source is not null && ReferenceEquals(opening.Source, EstimateGrid.ItemsSource) &&
         EstimateGrid.IsReadOnly && opening.OwnerCurrent();
 
-    internal async Task ShowInitialEstimateViewportAsync(long request, EstimateDocument document, SqlWriteFeedCursor cursor,
+    internal async Task ShowInitialEstimateViewportAsync(long request, EstimateDocument document, SqlWriteFeedCursor? cursor,
         EditableEstimateRow[] rows, Func<bool> current, Func<bool> visitCurrent,
-        Func<Task<IReadOnlyList<EditableEstimateRow>>> complete, Func<bool>? retainedCurrent = null)
+        Func<Task<IReadOnlyList<EditableEstimateRow>>> complete, Func<bool>? retainedCurrent = null, int? measuredPrefix = null)
     {
         if (rows.Length == 0 || !current() || EstimateGrid.ItemsSource is not null || _initialEstimateOpening is not null) return;
         var opening = _initialEstimateOpening = new KpOpening(request, _scopedEstimateVisit, document, cursor, retainedCurrent ?? current);
@@ -1450,7 +1450,7 @@ public partial class EstimateView : UserControl
             }
             if (await BindOpeningRows(EstimateGrid, rows, Owns, opening.Undo, Complete,
                 () => opening.Retain, EstimateGridRowUpdates.CreateSource, () => Active() && !opening.ViewChanged && visitCurrent(),
-                mounted: source => opening.Source = source) || KeepChanged()) return;
+                measuredPrefix: measuredPrefix, mounted: source => opening.Source = source) || KeepChanged()) return;
         }
         catch
         {
@@ -1476,11 +1476,14 @@ public partial class EstimateView : UserControl
         finally { _initialEstimateOpening = null; }
     }
 
-    private bool CanPrepareInitialEstimateProjection(bool allowSearch = false) =>
+    private bool CanPrepareInitialEstimateProjection() =>
         _isKp && !_detached && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
         _temporaryGroupMode == EstimateViewProjection.DocumentOrder &&
         _temporarySort == EstimateViewProjection.DocumentOrder && !_flatTemporaryView &&
-        !_noPriceTemporaryView && (allowSearch || string.IsNullOrWhiteSpace(EstimateSearch.Text));
+        !_noPriceTemporaryView;
+
+    private IReadOnlySet<int> InitialCollapsedSections() =>
+        _estimateSearchDisclosure.IsSearching ? _estimateSearchDisclosure.SearchCollapsed : _collapsedSectionIds;
 
     private bool ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false,
         bool bulkReadback = false, EstimateRowViewIndex.InitialProjection? initialProjection = null)
@@ -1521,12 +1524,18 @@ public partial class EstimateView : UserControl
         List<EditableEstimateRow> visible;
         if (initialProjection is not null && ReferenceEquals(display, _estimate) &&
             !deleteReadback && !moveReadback && !bulkReadback && CanPrepareInitialEstimateProjection() &&
-            initialProjection.Matches(index, display.Rows, _collapsedSectionIds,
-                _expandedAreaSummaries, _ordinaryComponentsCollapsed))
+            initialProjection.Matches(index, display.Rows, InitialCollapsedSections(),
+                _expandedAreaSummaries, _ordinaryComponentsCollapsed, EstimateSearch.Text))
         {
             // Complete worker projection of these exact originals; the
             // common source pass below still owns selection and publication.
             visible = initialProjection.Visible;
+            // SetDocument also initializes physical section flags. The
+            // confirmed search uses its own disclosure without changing them.
+            if (initialProjection.SearchIndex is { } searchIndex && ReferenceEquals(searchIndex.Rows, display.Rows))
+                _estimateSearchIndex = searchIndex;
+            foreach (var section in visible.Where(row => row.IsSystem))
+                section.IsCollapsed = InitialCollapsedSections().Contains(section.Source.SystemId);
         }
         else
         {
@@ -1877,8 +1886,10 @@ public partial class EstimateView : UserControl
                         (initial, metadata, cursor) = (complete.Estimate, complete.Metadata, complete.ScopedCursor);
                     }
                     if (initial is null) return;
+                    var query = EstimateSearch.Text;
+                    _estimateSearchDisclosure.UpdateQuery(query);
                     var prepareProjection = CanPrepareInitialEstimateProjection();
-                    var collapsed = prepareProjection ? new HashSet<int>(_collapsedSectionIds) : null;
+                    var collapsed = prepareProjection ? new HashSet<int>(InitialCollapsedSections()) : null;
                     var expanded = prepareProjection ? new HashSet<int>(_expandedAreaSummaries) : null;
                     var componentsCollapsed = _ordinaryComponentsCollapsed;
                     var viewportVisit = _scopedEstimateVisit;
@@ -1891,28 +1902,37 @@ public partial class EstimateView : UserControl
                         (visit == viewportVisit || startingBeforeFirstAttach && viewportVisit == 1) &&
                         viewportVisit == _scopedEstimateVisit && IsLoaded && EstimateTablePanel.IsVisible &&
                         _estimate is null && _rows.Count == 0 && _positionFromSearch is null &&
-                        !_requestInlineStages && _uiSettings.StageModeKp?.Contains(_contractId) != true &&
-                        CanPrepareInitialEstimateProjection(allowSearch) && ReferenceEquals(viewportDocument, _doc) &&
+                        // A remembered inline-stage mode enters only in SetDocument,
+                        // after these real base rows; do not fabricate stage columns.
+                        CanPrepareInitialEstimateProjection() && ReferenceEquals(viewportDocument, _doc) &&
+                        (allowSearch || string.Equals(query, EstimateSearch.Text, StringComparison.Ordinal)) &&
                         ReferenceEquals(attachFloor, _scopedAttachFloor) &&
                         ReferenceEquals(scopedDisplayed, _scopedCursor) && ReferenceEquals(scopedObserved, _scopedFeedCursor) &&
-                        scopedNonce is not null && scopedNonce == _scopedReadNonce;
+                        scopedNonce == _scopedReadNonce && (scopedNonce is not null ||
+                            readTask.IsCompletedSuccessfully && cursor is null && localRevisionAtStart == _serverRevision);
                     bool VisitCurrent() => VisitOwnerCurrent(false);
                     bool ViewportOwnerCurrent(bool allowSearch = false) => VisitOwnerCurrent(allowSearch) && !HasUnsettledCacheWrites &&
                         !HasActiveEstimateEdit() && !HasActiveCostGridEdit() &&
-                        metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } previewMetadata &&
+                        metadata is { Kind: "kp" } previewMetadata &&
                         MatchesDocumentIdentity(previewMetadata) && initial.ContractId == _contractId &&
                         Window.GetWindow(this) is MainWindow shell && shell.IsCurrentEstimatePage(_contractId, _objectId, this) &&
-                        cursor is { IsPartial: false } previewCursor &&
-                        (attachFloor is null || previewCursor.IsCompletedContinuationOf(attachFloor)) &&
-                        (scopedDisplayed is null || previewCursor.IsCompletedContinuationOf(scopedDisplayed)) &&
-                        (scopedObserved is null || previewCursor.IsCompletedContinuationOf(scopedObserved)) &&
+                        (scopedNonce is null || cursor is { IsPartial: false } previewCursor &&
+                            (attachFloor is null || previewCursor.IsCompletedContinuationOf(attachFloor)) &&
+                            (scopedDisplayed is null || previewCursor.IsCompletedContinuationOf(scopedDisplayed)) &&
+                            (scopedObserved is null || previewCursor.IsCompletedContinuationOf(scopedObserved))) &&
                         prepareInitialArea == (_uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible) &&
-                        collapsed?.SetEquals(_collapsedSectionIds) == true && expanded?.SetEquals(_expandedAreaSummaries) == true &&
-                        componentsCollapsed == _ordinaryComponentsCollapsed;
+                        (allowSearch && !string.Equals(query, EstimateSearch.Text, StringComparison.Ordinal) ||
+                            collapsed?.SetEquals(InitialCollapsedSections()) == true) &&
+                        expanded?.SetEquals(_expandedAreaSummaries) == true && componentsCollapsed == _ordinaryComponentsCollapsed;
                     int RowBudget() => EstimateRowViewIndex.OpeningViewportRowBudget(
                         GridViewportOffsets.FindViewport(EstimateScrollViewer())?.ActualHeight ?? 0, chrome: 0,
                         rowHeight: OpeningGridRows.RowHeightBound(EstimateGrid));
                     var rowBudget = RowBudget();
+                    if (rowBudget == 0 && ViewportOwnerCurrent())
+                    {
+                        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
+                        rowBudget = RowBudget();
+                    }
                     var viewportReady = rowBudget > 0 && initial.Rows.Count > 0 &&
                         ViewportOwnerCurrent()
                         ? new TaskCompletionSource<EditableEstimateRow[]>(
@@ -1921,13 +1941,21 @@ public partial class EstimateView : UserControl
                     var preparation = Task.Run(() =>
                     {
                         EstimateRowViewIndex.OpeningPrefix? offered = null;
+                        var searchIndex = prepareProjection && GridSearchDisclosure.IsSearching(query)
+                            ? new EstimateSearchIndex(initial.Rows) : null;
+                        var searchRows = searchIndex?.Match(query, token);
                         if (viewportReady is not null)
                         {
                             using var viewportTiming = StartupTrace.Measure("estimate_initial_viewport_prepare");
-                            var prefix = EstimateRowViewIndex.PrepareInitialViewport(initial.Rows,
-                                collapsed!, expanded!, componentsCollapsed, rowBudget, token);
-                            offered = new(initial.Rows, prefix, prepareInitialArea);
-                            viewportReady.TrySetResult(offered.Rows);
+                            var prefix = searchRows is null ? EstimateRowViewIndex.PrepareInitialViewport(initial.Rows,
+                                collapsed!, expanded!, componentsCollapsed, rowBudget, token)
+                                : EstimateRowViewIndex.PrepareSearchOpeningViewport(initial.Rows, searchRows,
+                                    collapsed!, expanded!, componentsCollapsed, rowBudget, token);
+                            if (prefix.Count > 0)
+                            {
+                                offered = new(initial.Rows, prefix, prepareInitialArea);
+                                viewportReady.TrySetResult(offered.Rows);
+                            }
                         }
                         List<EditableEstimateRow> rows;
                         using (StartupTrace.Measure("estimate_initial_rows_prepare"))
@@ -1935,8 +1963,10 @@ public partial class EstimateView : UserControl
                         if (collapsed is null || expanded is null)
                             return (rows, (EstimateRowViewIndex.InitialProjection?)null);
                         using var timing = StartupTrace.Measure("estimate_initial_projection_prepare");
-                        return (rows, EstimateRowViewIndex.PrepareInitialProjection(
-                            rows, initial.Rows, collapsed, expanded, componentsCollapsed, token, offered));
+                        var plan = EstimateRowViewIndex.PrepareInitialProjection(
+                            rows, initial.Rows, collapsed, expanded, componentsCollapsed, token, offered, searchRows, query, searchIndex);
+                        if (offered is null) viewportReady?.TrySetResult(plan.Visible.Take(rowBudget).ToArray());
+                        return (rows, plan);
                     }, token);
                     if (viewportReady is not null)
                     {
@@ -1952,9 +1982,16 @@ public partial class EstimateView : UserControl
                                     ClearInitialEstimateViewport(request);
                                 return (await preparation).Item2!.Visible;
                             }
-                            if (RowBudget() == rowBudget && EstimateScrollViewer()?.VerticalOffset == 0)
-                                await ShowInitialEstimateViewportAsync(request, initial, cursor!, viewport, () => ViewportOwnerCurrent(),
-                                    VisitCurrent, CompleteRows, () => ViewportOwnerCurrent(allowSearch: true));
+                            var measured = RowBudget();
+                            if (measured > rowBudget)
+                            {
+                                var complete = (await preparation).Item2!.Visible;
+                                measured = RowBudget();
+                                viewport = complete.Take(measured).ToArray();
+                            }
+                            if (measured > 0 && ViewportOwnerCurrent() && EstimateScrollViewer()?.VerticalOffset == 0)
+                                await ShowInitialEstimateViewportAsync(request, initial, cursor, viewport, () => ViewportOwnerCurrent(),
+                                    VisitCurrent, CompleteRows, () => ViewportOwnerCurrent(allowSearch: true), measuredPrefix: measured);
                         }
                     }
                     (initialRows, initialProjection) = await preparation;
@@ -2134,8 +2171,9 @@ public partial class EstimateView : UserControl
                     offered.Request == request && offered.Visit == _scopedEstimateVisit && ReferenceEquals(offered.Document, loaded.Estimate) &&
                     ReferenceEquals(offered.Cursor, loaded.ScopedCursor) && ReferenceEquals(offered.Source, EstimateGrid.ItemsSource) &&
                     initialProjection is not null && offered.MatchesProjection(initialProjection) &&
-                    CanPrepareInitialEstimateProjection(allowSearch: offered.ViewChanged) && initialProjection.Matches(initialProjection.Index, loaded.Estimate.Rows,
-                        _collapsedSectionIds, _expandedAreaSummaries, _ordinaryComponentsCollapsed)))
+                    CanPrepareInitialEstimateProjection() && initialProjection.Matches(initialProjection.Index, loaded.Estimate.Rows,
+                        InitialCollapsedSections(), _expandedAreaSummaries, _ordinaryComponentsCollapsed, EstimateSearch.Text,
+                        allowChangedSearch: offered.ViewChanged)))
                     ClearInitialEstimateViewport(request);
                 StartupTrace.Mark("estimate_publish_begin");
                 bool rowsPublished;

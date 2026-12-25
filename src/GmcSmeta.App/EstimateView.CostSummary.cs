@@ -2214,6 +2214,15 @@ public partial class EstimateView
             {
                 if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))
                     throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
+                if (edit.FinancialRoot is not null)
+                {
+                    if (TryQueueSummaryFinancialRoot(edit,text) is bool submitted)
+                    {
+                        e.Cancel=!submitted;
+                        if(submitted)_scopedSummaryInlineEdit=null;
+                        return;
+                    }
+                }
                 if (edit.CostTabIdentity is { } identity)
                 {
                     _scopedSummaryInlineEdit = null;
@@ -2232,15 +2241,6 @@ public partial class EstimateView
                         () => ScopedSummaryInlineAdmissionCurrent(edit) &&
                             ReferenceEquals(identity, SummaryCostTabIdentity(row, edit.Field)));
                     return;
-                }
-                if (edit.FinancialRoot is not null)
-                {
-                    if (TryQueueSummaryFinancialRoot(edit,text) is bool submitted)
-                    {
-                        e.Cancel=!submitted;
-                        if(submitted)_scopedSummaryInlineEdit=null;
-                        return;
-                    }
                 }
                 if (edit.CompanyQuantityBasis is not null)
                 {

@@ -288,6 +288,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     internal SqlEstimateIdentityCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
     {
         _ = SqlWriteUndoStep.FromConfirmed(session, Intent, result);
+        if (IsPermanentSectionDelete) throw new InvalidOperationException("Удаление раздела необратимо.");
         if (resize is not null) return InvertResize(session,operation);
         // Group membership and the document order were inputs to the forward
         // gesture. Undo owns those exact position IDs/native cells, not a
@@ -304,6 +305,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         Require(intent);
+        if (IsPermanentSectionDelete) return SectionDeleteScope();
         if (resize is not null) return new(original.Owner.IdentityScopes(exclusiveContract:true)
             .Concat(resize.Systems.Select(id=>new SqlWriteScopeRequest(
                 new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive))),false,financialSelection:true);

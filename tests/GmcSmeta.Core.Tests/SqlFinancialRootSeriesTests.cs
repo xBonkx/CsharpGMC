@@ -11,14 +11,14 @@ public sealed class SqlFinancialRootSeriesTests
     private static SqlWriteTarget P(long id,string field)=>new(SqlWriteEntity.Position,id,field);
 
     private static SqlMaterialMarkupOriginal Operand(Guid epoch,long id,double sale=12,double plan=4,
-        string? formulas=Raw,long? procurement=null,double? fact=null)
+        string? formulas=Raw,long? procurement=null,double? fact=null,string? name=null,string unit="m",long? catalog=null)
     {
         using var table=new DataTable();
         Type[] types=[typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
             typeof(double),typeof(string),typeof(string),typeof(string),typeof(double),typeof(string),
             typeof(long),typeof(double),typeof(long)];
         for(int i=0;i<types.Length;i++)table.Columns.Add("c"+i,types[i]);
-        table.Rows.Add(epoch,22L,19L,"root"+id,"m",DBNull.Value,sale,"KP","system","",plan,
+        table.Rows.Add(epoch,22L,19L,name??"root"+id,unit,(object?)catalog??DBNull.Value,sale,"KP","system","",plan,
             (object?)formulas??DBNull.Value,procurement??(id+500), (object?)fact??DBNull.Value,id);
         using var reader=table.CreateDataReader();Assert.True(reader.Read());
         var identity=new SqlNoteWriteBaseline(reader,10,id,schema32Fixture:true);
@@ -140,6 +140,74 @@ public sealed class SqlFinancialRootSeriesTests
         var terminalBasis=basis with {Graph=alone.Original.Graph};
         var retained=series.RetainAfterOwnNotes(terminalBasis,alone);Assert.NotNull(retained);
         Assert.True(retained.MatchesNoteNative(terminalBasis,4,Native(4,"changed")));
+    }
+
+    [Theory]
+    [InlineData("name","qty",false)]
+    [InlineData("name","price",true)]
+    [InlineData("name","purchase_price",false)]
+    [InlineData("unit","qty",true)]
+    [InlineData("unit","price",false)]
+    [InlineData("unit","purchase_price",true)]
+    public void CompanyRootIdentitySharesIndependentFinancialFifoOnlyWithExactCatalogAndNativeGraph(string field,string amountField,bool textFirst)
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        foreach(var id in operands.Keys.ToArray())operands[id]=operands[id] with{Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        SqlEstimateIdentityOriginal.Row Row(long id)=>new(id,22,null,null,false,V("root"+id),V("m"),V(null),V(8d),V(null),V(null),V(Raw));
+        var source=new SqlEstimateIdentityOriginal(basis.FixtureNonce!,basis.Identity,[Row(3),Row(4),Row(5)]){EstimateCells=true};
+        Assert.True(series.TryProject(basis,3,amountField,"19",null,out var first));
+        Assert.True(series.TryProject(basis,5,"price","18",null,out var second));
+        Assert.True(series.CanReserveIndependentIdentity(basis,source,4,field,[first,second]));
+        Assert.False(series.CanReserveIndependentIdentity(basis,source,3,field,[first,second]));
+
+        var command=SqlEstimateIdentityCommand.CreateCostTabRootText(source,4,field,field=="name"?"new root":"шт",Guid.NewGuid(),session);
+        Assert.True(command.MatchesCompanyFinancialRootText(source,4,field));
+        var text=SqlWriteExecutor.Prepare(command.Intent,command);
+        Assert.True(series.CanReserveIndependentIdentity(basis,source,4,field,[first,second],text));
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{4,new(null,72)}})};
+        var after=command.CompanyFinancialRootTextAfter(source,receipt,session);Assert.NotNull(after);
+        var numeric=series.Prepare(basis,first,Guid.NewGuid(),session);
+        var tail=series.Prepare(basis,second,Guid.NewGuid(),session,numeric,Confirm(numeric));
+        Assert.True(text.DomainScope.ConflictsWith(numeric.PrepareScope(numeric.Intent))); // real exclusive membership retained
+        Assert.True(SqlEstimateIdentityCommand.IndependentTextScopes(basis.Identity,text.DomainScope,numeric.PrepareScope(numeric.Intent)));
+        var label=((ISqlWriteAdapter)command,receipt);
+        var head=((ISqlWriteAdapter)numeric,Receipt(numeric));var last=((ISqlWriteAdapter)tail,Receipt(tail));
+        (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] window=textFirst?[label,head,last]:[head,label,last];
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,13,1,7);
+        SqlWriteNotification Event(SqlWriteReceipt r,long version)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(r,epoch),
+            r.OperationId,session,epoch,r.RequestFingerprint,version);
+        var events=window.Select((w,i)=>Event(w.Receipt,11+i)).ToArray();var page=new SqlWriteFeedPage(end,events);
+        var graph=tail.ExpectedGraph.ProjectCell(command.Intent.Changes[0]);
+        var terminal=basis with{Graph=graph};
+        var native=new Dictionary<long,SqlMaterialMarkupOriginal>{{3,first.After},{5,second.After},
+            {4,Operand(epoch,4,name:after.Name.Value as string,unit:after.Unit.Value as string??"",catalog:72) with{Quantity=V(8d)}}};
+        var changedRow=Row(3) with {Quantity=first.After.Quantity!,Formulas=first.After.Plan.Formulas};
+        SqlEstimateIdentityOriginal Observed(SqlEstimateIdentityOriginal.Row row)=>new(basis.FixtureNonce!,basis.Identity,[changedRow,row,Row(5)]){EstimateCells=true};
+        IReadOnlySet<Guid>? Read(SqlWriteFeedPage actual,SqlFinancialGraphOriginal? current=null,SqlEstimateIdentityOriginal? readIdentity=null,
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? readOperands=null,IReadOnlySet<Guid>? journal=null)=>
+            SqlFinancialGraphCommand.MatchFinancialRootIdentitySeries(basis,series,source,readIdentity??Observed(after),current??terminal,
+                window,readOperands??native,journal??new HashSet<Guid>{receipt.OperationId},session,floor,actual,end);
+        Assert.NotNull(Read(page));Assert.Equal(3,Read(page)!.Count);
+        Assert.Null(Read(new(end,events.Reverse())));Assert.Null(Read(new(end,events,silentJournalEntries:true)));
+        Assert.Null(Read(page,journal:new HashSet<Guid>()));Assert.Null(Read(page,current:basis with{Graph=tail.ExpectedGraph}));
+        Assert.Null(Read(page,readIdentity:Observed(after with{Catalog=V(73L)})));
+        Assert.Null(Read(page,readIdentity:Observed(after with{Formulas=V("{}")})));
+        Assert.Null(Read(page,readIdentity:Observed(after with{Quantity=V(9d)})));
+        Assert.Null(Read(page,readOperands:native.ToDictionary(p=>p.Key,p=>p.Key==4?Operand(epoch,4,name:after.Name.Value as string,
+            unit:after.Unit.Value as string??"",catalog:73) with{Quantity=V(8d)}:p.Value)));
+        var foreignText=SqlEstimateIdentityCommand.CreateCostTabRootText(source,4,field,field=="name"?"new root":"шт",Guid.NewGuid(),session);
+        var wrongArtifact=new SqlWriteReceipt(command.Intent,receipt.Changes)
+            {GeneratedIdentity=foreignText.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{4,new(null,72)}})};
+        Assert.Null(command.CompanyFinancialRootTextAfter(source,wrongArtifact,session));
+        Assert.Null(Read(page,readOperands:native.ToDictionary(p=>p.Key,p=>p.Key==4?p.Value with{Fact=V(0d)}:p.Value)));
+        Assert.Null(Read(page,readOperands:native.ToDictionary(p=>p.Key,p=>p.Key==4?p.Value with{ProcurementId=999}:p.Value)));
+        Assert.False(page.ProvesCellWrites(floor,window.Select(w=>w.Receipt).ToArray(),exactFifo:true));
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var delta=Assert.Single(inverse.Intent.Changes);Assert.Equal(P(4,field),delta.Target);
+        Assert.Equal(command.Intent.Changes[0].Expected,delta.Desired);
+        Assert.Null(command.CompanyFinancialRootTextAfter(source,receipt,Guid.NewGuid()));
     }
 
     [Theory]

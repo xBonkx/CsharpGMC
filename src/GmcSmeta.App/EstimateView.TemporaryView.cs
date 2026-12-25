@@ -401,14 +401,14 @@ public partial class EstimateView
             var bulkPositions = nSel > 1 && positionsOnly;
             var singleRow = ordinaryAnchor;
             var scopedCopy = _scopedReadNonce is not null && singleRow && selected is { IsSystem: true };
-            Add(scopedCopy ? "Удалить свою копию системы…" : bulkPositions ? $"Удалить выделенные ({nSel})…" : "Удалить",
+            Add(scopedCopy && CanDeleteOwnScopedSystemCopy(selected) ? "Удалить свою копию системы…" : bulkPositions ? $"Удалить выделенные ({nSel})…" : "Удалить",
                 singleRow && selected is { IsSystem: true }
                     ? () => DeleteSection_Click(this, new RoutedEventArgs())
                     : () => DeletePosition_Click(this, new RoutedEventArgs()),
-                scopedCopy ? CanDeleteOwnScopedSystemCopy(selected) :
+                scopedCopy ? CanDeleteScopedSection(selected) :
                     (singleRow || bulkPositions) && (positionsOnly ? CanQueuePositionDelete(selection) : canWrite), "Del",
                 needsAnchor: !bulkPositions, glyph: "Trash", danger: true,
-                writeGuard: scopedCopy ? () => CanDeleteOwnScopedSystemCopy(selected) :
+                writeGuard: scopedCopy ? () => CanDeleteScopedSection(selected) :
                     positionsOnly ? () => CanQueuePositionDelete(selection) : null);
         }
         // Python: висячий разделитель в конце меню не рисуется.

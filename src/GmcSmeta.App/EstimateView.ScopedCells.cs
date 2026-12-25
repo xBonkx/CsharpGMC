@@ -129,7 +129,7 @@ public partial class EstimateView
         internal Dictionary<long,FinancialReservation>? LastFinancialReservation;
         // Exact prepared non-money originals occupying slots of the same
         // CompanyRows/Preparation FIFO; never a separate execution queue.
-        internal Dictionary<long,(SqlWritePreparedCommand Command,SqlNoteWriteBaseline Original)>? FinancialNoteReservations;
+        internal Dictionary<long,(SqlWritePreparedCommand Command,SqlNoteWriteBaseline? Original)>? FinancialTextReservations;
         internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -152,7 +152,7 @@ public partial class EstimateView
         ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,int[]? MixedRootSlots = null,int MixedRootCount = 1,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries = null,
         SqlFinancialGraphOriginal? FinancialRootOriginal = null,SqlFinancialGraphCommand.FinancialRootSeries? FinancialNoteSeries=null,
-        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null);
+        IReadOnlyDictionary<long,SqlNoteWriteBaseline>? FinancialNoteOriginals=null,SqlEstimateIdentityOriginal? FinancialIdentitySource=null);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -296,7 +296,8 @@ public partial class EstimateView
             return ExactFinancialRootPrefix(burst)
                 ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),
                     FinancialRootOriginal:financialBasis.Original,FinancialNoteSeries:HasFinancialRootNotes(burst)?financialBasis.FinancialRoots:null,
-                    FinancialNoteOriginals:HasFinancialRootNotes(burst)?FinancialNoteOriginals(burst):null) : null;
+                    FinancialNoteOriginals:HasFinancialRootNotes(burst)?FinancialNoteOriginals(burst):null,
+                    FinancialIdentitySource:burst.FinancialTextReservations?.Values.Any(v=>v.Original is null)==true?_scopedEstimateIdentity:null) : null;
         if (burst.LinkedPriceSeries is {} linkedSeries)
         {
             // Capture exact FIFO for one complete journal window; native stage
@@ -2062,7 +2063,8 @@ public partial class EstimateView
     {
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
-        if (FinancialRootEditorReady(row,field,out _) || field=="note" && FinancialRootNoteEditorReady(row,out _,out _)) return true;
+        if (FinancialRootEditorReady(row,field,out _) || field=="note" && FinancialRootNoteEditorReady(row,out _,out _) ||
+            field is ("name" or "unit") && FinancialRootIdentityEditorReady(row,field,out _,out _)) return true;
         if (_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
         if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
@@ -2237,6 +2239,9 @@ public partial class EstimateView
             }
             catch(Exception ex){SetStatus(ex.Message,true);return false;}
         }
+        if(field is ("name" or "unit") && FinancialRootIdentityEditorReady(row,field,out var textBasis,out var textOriginal) &&
+            TryQueueFinancialRootIdentityText(row,row.Id,row.Source.Name,field,input,textBasis!,textOriginal!,editorCurrent:ownerBeforeAdmission) is bool textAccepted)
+            return textAccepted;
         if(_scopedCellBurst?.FinancialRootBasis is not null) return false;
         if(field=="price" && TrySubmitLinkedLiteralPrice(row,input,ownerBeforeAdmission,out var linkedAccepted))return linkedAccepted;
         if(_scopedCellBurst?.LinkedPriceSeries is not null)return false;

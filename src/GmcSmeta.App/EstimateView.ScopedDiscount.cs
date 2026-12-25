@@ -423,9 +423,10 @@ public partial class EstimateView
             else
                 metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
-            // The immutable rows and exact KP owner are known. Allow passive first-frame
-            // preparation alongside edit witnesses; the full read alone can authorize writes.
-            if (!checkpoint.HistoryLost && metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+            // Physical, archived and remainder KP use the same actual base rows.
+            // Their role/links are not writer admission: the full read still
+            // owns stage-parent metadata and every edit witness.
+            if (!checkpoint.HistoryLost && metadata.Kind == "kp" &&
                 document.ContractId == _contractId && metadata.Id == _contractId)
                 openingReady?.Invoke(document, metadata, cursor);
             // As in the legacy header, resolve only this linked child's parent
@@ -704,6 +705,10 @@ public partial class EstimateView
                         .Select(w => w.Receipt.OperationId).ToHashSet()
                     : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
                         financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null,reverseMixedProof) : null);
+            // The mixed identity/financial lane must retain this actual
+            // persisted catalog/row proof before the numeric collector changes
+            // its own acknowledgement mask.
+            var persistedFinancialText=identityBurstProof;
             SqlWriteReceipt? numberBeforeText=null;
             if(sameRowMixed.Number is {} number && sameRowMixed.Text is {} text && text.Command.Adapter is SqlEstimateIdentityCommand textCommand &&
                 identityBurstProof?.Contains(text.Command.Intent.OperationId)==true)
@@ -830,6 +835,14 @@ public partial class EstimateView
                     if(fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand))
                         identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,
                             fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot);
+                    else if(fullRead.FinancialIdentitySource is {} identitySource && ReferenceEquals(identitySource,displayedIdentity) &&
+                        fullRead.FinancialNoteSeries is {} identitySeries && identityCells is {} currentIdentity &&
+                        displayedFinancial is {} textOwner && textOwner.Original.Identity==firstRoot.Identity &&
+                        textOwner.Original.FixtureNonce==firstRoot.FixtureNonce && SqlLinkedFinancialGraph.Same(textOwner.Original.Graph,firstRoot.Graph) &&
+                        fullRoot.FinancialRoots?.Operands is {} nativeRoots && persistedFinancialText is {} persistedText)
+                        identityBurstProof=SqlFinancialGraphCommand.ReadFinancialRootIdentitySeries(conn,tx,firstRoot,identitySeries,
+                            identitySource,currentIdentity,fullRoot.Original,fullRead.Writes,nativeRoots,persistedText,
+                            literalSession,fullFloor,fullWindow,cursor,ct);
                     else if(fullRead.FinancialNoteSeries is {} noteSeries && fullRead.FinancialNoteOriginals is {} originalNotes &&
                         displayedFinancial is {} held && held.Original.Identity==firstRoot.Identity && held.Original.FixtureNonce==firstRoot.FixtureNonce &&
                         SqlLinkedFinancialGraph.Same(held.Original.Graph,firstRoot.Graph) && cells is not null &&
@@ -1391,6 +1404,11 @@ public partial class EstimateView
         // A confirmed inverse whose originating step was retired still needs
         // readback, but cannot move or invalidate another stack's history.
         if (!historyOwnerCurrent) return;
+        if(prepared.Adapter is SqlEstimateIdentityCommand { IsPermanentSectionDelete:true })
+        {
+            ClearScopedEstimateHistory();
+            return;
+        }
         // An Undo/Redo can itself lose the transaction-local postimage on journal
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.

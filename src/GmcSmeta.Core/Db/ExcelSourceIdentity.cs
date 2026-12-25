@@ -76,6 +76,17 @@ public static class ExcelSourceIdentity
         return JsonSerializer.Serialize(data);
     }
 
+    // A confirmed source rename with a manual SQL quantity must not replace
+    // either the manual quantity or the previous imported-quantity baseline.
+    internal static string Renamed(string extra,string source)
+    {
+        var data=Object(extra);
+        if (Value(data,FirstSource) is null)
+            throw new InvalidOperationException("Не подтверждена исходная маркировка Excel.");
+        data[CurrentSource]=source;
+        return data.ToJsonString();
+    }
+
     public static string Applied(string extra, string source, decimal quantity)
     {
         var data = Object(extra);

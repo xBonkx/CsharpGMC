@@ -1121,3 +1121,10 @@
 - 14.6.1 Replacement dependency proof · [№A1438](S1_ACCEPT_A1000.md#s01-accept-a1438)
 - 14.6.2 Own replacement inverse · [№A1439](S1_ACCEPT_A1000.md#s01-accept-a1439)
 - 16.1.6 Signed historic settings guard · [№A1440](S1_ACCEPT_A1000.md#s01-accept-a1440)
+
+- 01.3/01.5 company distinct label/number · [№A1441](S1_ACCEPT_A1000.md#s01-accept-a1441)
+- 04.5.2 reviewed root rename/exclusion · [№A1442](S1_ACCEPT_A1000.md#s01-accept-a1442)
+- 12.3.1 KP/Materials first viewport · [№A1443](S1_ACCEPT_A1000.md#s01-accept-a1443)
+- 13.6.2 adjusted/group charge readback · [№A1444](S1_ACCEPT_A1000.md#s01-accept-a1444)
+- 14.7.2 complete child-link section deletion · [№A1445](S1_ACCEPT_A1000.md#s01-accept-a1445)
+- 16.1.3.2 Materials raw equality · [№A1446](S1_ACCEPT_A1000.md#s01-accept-a1446)

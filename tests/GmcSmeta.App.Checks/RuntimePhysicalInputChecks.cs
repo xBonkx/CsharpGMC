@@ -254,6 +254,9 @@ internal static partial class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_IDENTITY") is {} identityTab &&
+            identityTab is ("Estimate" or "Materials" or "Summary"))
+            return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,identityTab,financialRootIdentity:true);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE") is "1" or "Materials")
             return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,
                 Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE")=="Materials"?"Materials":"Estimate",financialRootNotes:true);
@@ -1185,7 +1188,7 @@ internal static partial class RuntimePhysicalInputChecks
         actual is double d && double.TryParse(expected,NumberStyles.Float,CultureInfo.InvariantCulture,out var n) &&
         Math.Abs(d-n)<0.00001;
 
-    private static Dictionary<(long Id,string Field),object?> ReadNative(string connection,string nonce,int document,IEnumerable<long> ids,bool includeNotes=false)
+    private static Dictionary<(long Id,string Field),object?> ReadNative(string connection,string nonce,int document,IEnumerable<long> ids,bool includeNotes=false,bool includeCatalog=false)
     {
         var unique=ids.Where(id=>id>0).Distinct().ToArray();
         var result=new Dictionary<(long,string),object?>();
@@ -1193,6 +1196,7 @@ internal static partial class RuntimePhysicalInputChecks
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
         var parameters=unique.Select((_,i)=>"@id"+i).ToArray();
         var fields=includeNotes?NativeFields.Concat(new[]{"note","cost_note"}).ToArray():NativeFields;
+        if(includeCatalog)fields=fields.Append("catalog_item_id").ToArray();
         using var cmd=new SqlCommand("SELECT p.id,"+string.Join(',',fields.Select(f=>"p."+f))+" FROM dbo.positions p "+
             "JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.parent_id IS NULL AND p.id IN ("+string.Join(',',parameters)+")",conn);
         cmd.Parameters.AddWithValue("@doc",document);

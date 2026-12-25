@@ -1939,3 +1939,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1440 — №16.1.6.1/4 — signed historical settings guards — CODE READY (узкий набор).** Active shared VAT/form header and tag rule writes verify signed/unknown act of exact affected owner under existing held ranges before DML and provisional receipt; no duplicate conflicting rule normalization. Existing DiscountPolicy/VAT oracle tests preserved. 16.1.6.1/3/4 remain open: new unified native row policy not activated, no signed end-to-end old-sum equality proof.
 
 Общая проверка A1434–A1440: App.Checks Release (cross-target) 0 ошибок; Core.Tests 316/319, 3 старых исходных проверки воспроизведены на прежнем main. Живой WPF/SQL отдельно.
+
+
+<a id="s01-accept-a1441"></a>
+
+- [ ] **A1441 — №01.3/01.5 — company distinct root name/unit ↔ numeric — CODE READY (узкий набор).** Existing typed identity and FinancialRootSeries common FIFO for KP/Materials/Summary, exact original scope, same-kind/area, distinct roots, only serialized contract membership exception. Exact persisted catalog and incoming links via VerifyRootTextBatch, current native operand/raw map/plan/fact and full terminal graph + own label overlay. Full readback, not sparse; remaining same-row, note+identity, cross-tab/linked, actual Windows timing.
+
+<a id="s01-accept-a1442"></a>
+
+- [ ] **A1442 — №04.5.2 — reviewed explicit root rename and family exclusion — CODE READY (узкий набор).** Existing exact native typed import/review/receipt/Undo; root same physical unit, provenance+qty only when reviewed, metadata-only native CAS preserves manual/equal qty/label/prices/custom fields. Explicit whole disputed family exclusion; no inferred child IDs. Positive complex disputed family mapping remains open.
+
+<a id="s01-accept-a1443"></a>
+
+- [ ] **A1443 — №12.3.1 — first viewport remaining KP/Materials modes — CODE READY.** Common exact native initial display for KP child/rest/archive, legacy after revision fence, current initial query/ordinal prefix and shared formatter/search cache, actual viewport resize. Materials fallback prewarm/current filter before first publish; exact owner/cursor/editor fences unchanged, later stage allocation remains its separate verified read. Live WPF speed separately.
+
+<a id="s01-accept-a1444"></a>
+
+- [ ] **A1444 — №13.6.2 — initial, adjusted and grouped special act charge readback — CODE READY.** Existing special editable proof/native graph or exact five-key absence, initial/opening/negative/positive adjustment, group/parent identity, same actual masked keys and receipt. Direct group snapshot readback witness does not create write admission. Incompatible historical digest or missing evidence uses existing authoritative full fallback; no DML or Undo changes. 13.6.3 separate.
+
+<a id="s01-accept-a1445"></a>
+
+- [ ] **A1445 — №14.7.2 — ordinary section/subsection deletion with complete child-link proof — CODE READY.** Existing explicit irreversible DeletePositionsDialog legacy semantics; S-01 typed native receipt, same native closure deletion kernel/ReadResize, exact owner/tree/ledger, shared schema/semantic external @ID/m2 edges before DML and after receipt. Own freshly copied group history Undo/Redo retained; incompatible protected or malformed/foreign/linked scopes rejected. Live SQL isolated separately.
+
+<a id="s01-accept-a1446"></a>
+
+- [ ] **A1446 — №16.1.3.2 — Materials exact raw FLOAT equality on readback — CODE READY (узкий набор).** Common ordered readback equality predicate exact native presence and bit-pair comparison, record equality unchanged. Equal visible decimal but different raw value requires fresh projection, +0/-0 distinguished, unchanged exact rows reuse. No arithmetic change; whole native policy/preview/Undo remains open.
+
+Общая проверка A1441–A1446: App.Checks Release (cross-target) 0 ошибок; Core.Tests 433/438, 5 старых исходных проверок воспроизведены на прежнем main. Живой WPF/SQL отдельно.

@@ -273,7 +273,7 @@ public sealed class SqlScopedSystemCopyTests
         var menu = AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
         Assert.Contains("Удалить свою копию системы…", menu);
         var keyboard = AppResourceSource.ReadSource("EstimateView.Undo.cs");
-        Assert.Contains("return CanDeleteOwnScopedSystemCopy(anchor);", keyboard);
+        Assert.Contains("return CanDeleteScopedSection(anchor);", keyboard);
         var handler = AppResourceSource.ReadSource("EstimateView.Sections.cs").Split("private async void DeleteSection_Click",2)[1]
             .Split("private async void MoveSection_Click",2)[0];
         Assert.Contains("await DeleteOwnScopedSystemCopyAsync(copy);", handler);

@@ -291,36 +291,60 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         internal readonly EditableEstimateRow[] Rows = entries.Select(entry => entry.CreateDisplay(area)).ToArray();
     }
 
-    // Only the default unfiltered initial view uses this handoff. The
-    // Dispatcher checks row identity and all captured folding options before
-    // using Visible; the structural index itself remains valid regardless
-    // of later view-option changes.
+    // Default and initial search use the same canonical projection. The
+    // Dispatcher verifies the exact source, query and effective folding
+    // options; the structural index itself is independent of the view.
     internal sealed record InitialProjection(
         EstimateRowViewIndex Index, IReadOnlyList<EstimateRow> Sources,
         HashSet<int> CollapsedSections, HashSet<int> ExpandedAreas,
-        bool OrdinaryComponentsCollapsed, List<EditableEstimateRow> Visible)
+        bool OrdinaryComponentsCollapsed, List<EditableEstimateRow> Visible, string Query = "", EstimateSearchIndex? SearchIndex = null)
     {
         internal bool Matches(EstimateRowViewIndex index, IReadOnlyList<EstimateRow> sources,
             IReadOnlySet<int> collapsedSections, IReadOnlySet<int> expandedAreas,
-            bool ordinaryComponentsCollapsed) =>
+            bool ordinaryComponentsCollapsed, string query = "", bool allowChangedSearch = false) =>
             ReferenceEquals(Index, index) && ReferenceEquals(Sources, sources) &&
-            OrdinaryComponentsCollapsed == ordinaryComponentsCollapsed &&
-            CollapsedSections.SetEquals(collapsedSections) && ExpandedAreas.SetEquals(expandedAreas);
+            OrdinaryComponentsCollapsed == ordinaryComponentsCollapsed && ExpandedAreas.SetEquals(expandedAreas) &&
+            (allowChangedSearch || CollapsedSections.SetEquals(collapsedSections) && GridSearchQuery.EquivalentQueries(Query, query));
+    }
+
+    // An active initial search keeps native document order, but its visible
+    // rows are not contiguous. Bind the prefix to exact original ordinals;
+    // a foreign/irregular source falls back to the full prepared list.
+    internal static IReadOnlyList<InitialViewportRow> PrepareSearchOpeningViewport(
+        IReadOnlyList<EstimateRow> sources, IReadOnlyList<EstimateRow> projected,
+        IReadOnlySet<int> collapsedSections, IReadOnlySet<int> expandedAreas,
+        bool ordinaryComponentsCollapsed, int budget, CancellationToken token)
+    {
+        var prefix = PrepareInitialViewport(projected, collapsedSections, expandedAreas, ordinaryComponentsCollapsed, budget, token);
+        var mapped = new List<InitialViewportRow>(prefix.Count);
+        foreach (var row in prefix)
+        {
+            token.ThrowIfCancellationRequested();
+            var ordinal = row.Source.SortKey;
+            if ((uint)ordinal >= sources.Count || !ReferenceEquals(sources[ordinal], row.Source) ||
+                mapped.Count != 0 && ordinal <= mapped[^1].Ordinal) return Array.Empty<InitialViewportRow>();
+            mapped.Add(row with { Ordinal = ordinal });
+        }
+        return mapped;
     }
 
     internal static InitialProjection PrepareInitialProjection(IReadOnlyList<EditableEstimateRow> rows,
         IReadOnlyList<EstimateRow> sources, HashSet<int> collapsedSections,
-        HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token, OpeningPrefix? prefix = null)
+        HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token, OpeningPrefix? prefix = null,
+        IReadOnlyList<EstimateRow>? searchRows = null, string query = "", EstimateSearchIndex? searchIndex = null)
     {
         var index = new EstimateRowViewIndex(rows);
         // Prewarm the structural maps alongside the unpublished full view.
         var bounds = index.EnsurePositionIndex(token, prepareAreas: true, bounds: sources as EstimateReader.OpeningRows);
-        var visible = index.BuildVisibleRows(bounds is null ? rows : index.OpeningCandidates(bounds, expandedAreas, ordinaryComponentsCollapsed),
-            sources.Count, collapsedSections.Contains,
-            expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
-            showPositionNumbers: false, token: token, prefix: ReferenceEquals(prefix?.Sources, sources) ? prefix : null);
-        return new InitialProjection(index, sources, collapsedSections, expandedAreas,
-            ordinaryComponentsCollapsed, visible);
+        var mounted = ReferenceEquals(prefix?.Sources, sources) ? prefix : null;
+        var visible = searchRows is null
+            ? index.BuildVisibleRows(bounds is null ? rows : index.OpeningCandidates(bounds, expandedAreas, ordinaryComponentsCollapsed),
+                sources.Count, collapsedSections.Contains, expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
+                showPositionNumbers: false, token: token, prefix: mounted)
+            : index.BuildVisibleDocumentRows(searchRows, sources, collapsedSections.Contains,
+                expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
+                showPositionNumbers: false, token: token, prefix: mounted);
+        return new InitialProjection(index, sources, collapsedSections, expandedAreas, ordinaryComponentsCollapsed, visible, query, searchIndex);
     }
 
     // Keep the original list when all SQL records are equal. A changed record

@@ -15,6 +15,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         Require(intent);
+        if (IsPermanentSectionDelete) return ApplySectionDelete(conn,tx);
         if (resize is not null) return ApplyResize(conn,tx);
         if (IsExcelReplacement) return ApplyExcelReplacementAndRecord(conn, tx, intent);
         if (excelQuantity is not null) return ApplyExcelQuantityAndRecord(conn, tx, intent);
@@ -400,11 +401,15 @@ internal sealed partial class SqlEstimateIdentityCommand
             !second.MatchesOrdinaryTextQueueOriginal(first.original,second.selected[0],second.field) ||
             first.selected[0]==second.selected[0] || first.Intent.OperationId==second.Intent.OperationId ||
             first.Intent.ClientSessionId!=second.Intent.ClientSessionId) return false;
-        var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,first.original.Owner.ContractId,SqlWriteScopeRole.Membership);
-        // Ignore only this serialized FIFO collision, never another native
-        // dependency. Neither command's actual execution scope is modified.
-        return !earlier.DomainScope.Requests.Any(request=>request.Key!=membership &&
-            next.DomainScope.TryGetMode(request.Key,out var mode) &&
+        return IndependentTextScopes(first.original.Owner,earlier.DomainScope,next.DomainScope);
+    }
+
+    // Only callers with actual typed root-text proof may use the serialized
+    // contract membership exception. Actual SQL scopes are never modified.
+    internal static bool IndependentTextScopes(SqlSectionIdentity owner,SqlWriteScopePlan first,SqlWriteScopePlan next)
+    {
+        var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,owner.ContractId,SqlWriteScopeRole.Membership);
+        return !first.Requests.Any(request=>request.Key!=membership && next.TryGetMode(request.Key,out var mode) &&
             (request.Mode==SqlWriteLockMode.Exclusive||mode==SqlWriteLockMode.Exclusive));
     }
 
@@ -441,6 +446,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (contract != original.Owner.ContractId) return null;
         try
         {
+            if (IsPermanentSectionDelete) return ReadSectionDeletionReceipt(conn,tx,token);
             if (resize is not null)
             {
                 RequireResizeReceipt(conn,tx,new(Intent),resizeResult,token);
@@ -467,8 +473,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf) { return null; }
-        catch (SqlException error) when ((resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText) && error.Number is 51007 or 8622)
+        catch (SqlWriteDependencyException) when (IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf) { return null; }
+        catch (SqlException error) when ((IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let
             // canonical readback retire this history rather than retrying SQL.

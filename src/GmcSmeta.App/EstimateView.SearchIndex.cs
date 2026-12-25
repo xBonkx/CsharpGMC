@@ -92,7 +92,7 @@ public partial class EstimateView
     // normal editor, only after the native read confirms this mounted owner.
     // The dispatcher still applies fold/selection changes to its live models.
     internal async Task<bool> PrepareLatestOpeningEstimateSearchAsync(long requestId, EstimateDocument document,
-        GmcSmeta.Core.Db.SqlWriteFeedCursor cursor, CancellationToken token)
+        GmcSmeta.Core.Db.SqlWriteFeedCursor? cursor, CancellationToken token)
     {
         if (_initialEstimateOpening is not { ViewChanged: true } opening || opening.Request != requestId ||
             !ReferenceEquals(opening.Document, document) || !ReferenceEquals(opening.Cursor, cursor)) return false;

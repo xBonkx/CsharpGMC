@@ -947,7 +947,11 @@ public partial class EstimateView
     {
         if (_scopedReadNonce is not null)
         {
-            if (EstimateGrid.SelectedItem is EditableEstimateRow copy) await DeleteOwnScopedSystemCopyAsync(copy);
+            if (EstimateGrid.SelectedItem is EditableEstimateRow copy)
+            {
+                if(CanDeleteOwnScopedSystemCopy(copy)) await DeleteOwnScopedSystemCopyAsync(copy);
+                else await DeletePermanentScopedSectionAsync(copy);
+            }
             return;
         }
         if (_estimate?.Locked != false)

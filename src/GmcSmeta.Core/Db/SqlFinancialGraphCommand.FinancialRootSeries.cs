@@ -174,6 +174,34 @@ internal sealed partial class SqlFinancialGraphCommand
             {return false;}
         }
 
+        internal bool MatchesIdentityOriginal(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,long id,string field) =>
+            ReferenceEquals(basis,original) && source.EstimateCells && source.Owner==basis.Identity && source.Nonce==basis.FixtureNonce &&
+            SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) &&
+            source.Rows.TryGetValue(id,out var row) && row is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} &&
+            row.Manual.Value is null && !EstimateStatistics.IsWorkName(row.Name.Value as string??"") &&
+            roots.TryGetValue(id,out var root) && root.Row.Sale.Identity is {} native &&
+            row.System==native.SystemId && row.Name.Equals(native.Name) && row.Unit.Equals(native.Unit) &&
+            row.Catalog.Equals(native.CatalogId) && row.Formulas.Equals(root.Row.Plan.Formulas) &&
+            (root.Row.Quantity?.Equals(row.Quantity) ?? original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"qty"),out var qty) && qty.Equals(row.Quantity));
+
+        internal bool CanReserveIndependentIdentity(SqlFinancialGraphOriginal original,SqlEstimateIdentityOriginal source,long id,string field,
+            IReadOnlyList<Reservation> reservations,SqlWritePreparedCommand? prepared=null)
+        {
+            if(!MatchesIdentityOriginal(original,source,id,field) || reservations.Count>=SqlWriteQueueMode.MaxPendingCommands)return false;
+            if(prepared is not null && (prepared.Adapter is not SqlEstimateIdentityCommand text || !ReferenceEquals(prepared.Intent,text.Intent) ||
+                !text.MatchesCompanyFinancialRootText(source,id,field)))return false;
+            try
+            {
+                var ids=new HashSet<long>{id};
+                foreach(var reservation in reservations)
+                    if(!ids.Add(reservation.Position) || reservation.Previous is not null ||
+                        ReservationScope(original,reservation) is not {} scope ||
+                        prepared is not null && !SqlEstimateIdentityCommand.IndependentTextScopes(source.Owner,scope,prepared.DomainScope))return false;
+                return true;
+            }
+            catch(Exception ex) when(ex is ArgumentException or SqlWriteDependencyException or OverflowException){return false;}
+        }
+
         internal bool CanReserve(SqlFinancialGraphOriginal original,long position,string field)=>
             ReferenceEquals(basis,original) && roots.TryGetValue(position,out var root) &&
             (field switch {"price"=>root.Sale,"purchase_price"=>root.Purchase,"qty"=>root.Quantity,_=>false});

@@ -18,9 +18,10 @@ internal static partial class RuntimePhysicalInputChecks
     // Hold the first physical SQL row lock while every distinct real editor
     // is opened and committed. No test-generated writer or synthetic ACK.
     private static int RunMixedIndependentSeries(EstimateView page,string connection,string nonce,int document,
-        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab,bool financialRootNotes=false)
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab,bool financialRootNotes=false,bool financialRootIdentity=false)
     {
-        if(document!=(financialRootNotes?20066:30072) || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
+        bool company=financialRootNotes || financialRootIdentity;
+        if(document!=(company?20066:30072) || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
             throw new InvalidOperationException("Only the reviewed disposable documents 20066/30072 are supported.");
         int Fail(string reason){Console.WriteLine("MIXED_INDEPENDENT_BLOCKED "+tab+" "+reason);return 1;}
         ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
@@ -33,10 +34,10 @@ internal static partial class RuntimePhysicalInputChecks
         var noteField=tab=="Materials"?"cost_note":"note";
         var fields=financialRootNotes?new List<string>{"qty",noteField,"price","purchase_price"}:new List<string>{"qty","name","price","unit","purchase_price"};
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
-        bool beforePrepare=financialRootNotes && Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_NOTE_UNPREPARED")=="1";
-        if(beforePrepare && reverse)throw new InvalidOperationException("The unprepared-head check requires numeric before note.");
-        if(financialRootNotes && reverse) (fields[0],fields[1])=(fields[1],fields[0]);
-        if(!financialRootNotes && tab!="Summary")fields.Insert(2,tab=="Estimate"?"note":"cost_note");
+        bool beforePrepare=company && Environment.GetEnvironmentVariable(financialRootIdentity?"GMC_INPUT_FINANCIAL_ROOT_IDENTITY_UNPREPARED":"GMC_INPUT_FINANCIAL_ROOT_NOTE_UNPREPARED")=="1";
+        if(beforePrepare && reverse)throw new InvalidOperationException("The unprepared-head check requires numeric before text.");
+        if(company && reverse) (fields[0],fields[1])=(fields[1],fields[0]);
+        if(!company && tab!="Summary")fields.Insert(2,tab=="Estimate"?"note":"cost_note");
         if(fields.Any(f=>Col(f) is null) || state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity ||
             state("_scopedSession") is not Guid session)return Fail("native owner/columns");
         bool Leaf(object row)
@@ -46,34 +47,43 @@ internal static partial class RuntimePhysicalInputChecks
                 !identity.HasChildren(id) && native is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
                 !EstimateStatistics.IsWorkName(native.Name.Value as string??"") && (row switch
                 {
-                    EstimateView.MaterialsRow {HasFact:false,HasChildren:false,Source:{Fact:null} material}=>financialRootNotes?material.NativeProcurementId is >0:material.NativeProcurementId is null,
-                    EstimateView.SummaryRow=>state("_costSummaryData") is CostSummaryData data && data.Rows.Any(r=>r.Id==id && !r.Kids && !r.Fact && r.FactPrice is null && r.NativeProcurementId is null),
+                    EstimateView.MaterialsRow {HasFact:false,HasChildren:false,Source:{Fact:null} material}=>company?material.NativeProcurementId is >0:material.NativeProcurementId is null,
+                    EstimateView.SummaryRow=>state("_costSummaryData") is CostSummaryData data && data.Rows.Any(r=>r.Id==id && !r.Kids && !r.Fact && r.FactPrice is null && (company?r.NativeProcurementId is >0:r.NativeProcurementId is null)),
                     EditableEstimateRow=>true,_=>false
                 });
         }
         var roots=grid.Items.Cast<object>().Where(Leaf).Take(fields.Count+1).ToArray();
-        if(financialRootNotes)
+        if(company)
         {
-            if(state(tab=="Materials"?"_scopedMaterialsFinancial":"_scopedEstimateFinancial") is not {} basis ||
+            if(state(tab=="Materials"?"_scopedMaterialsFinancial":tab=="Summary"?"_scopedSummaryFinancial":"_scopedEstimateFinancial") is not {} basis ||
                 Member(basis,"FinancialRoots") is not SqlFinancialGraphCommand.FinancialRootSeries series ||
                 Member(basis,"Original") is not SqlFinancialGraphOriginal graph || state(tab=="Materials"?"_scopedMaterialsCells":"_scopedCells") is not {} cells)return Fail("financial native roots");
             var notes=tab=="Materials" && Member(cells,"AdditionalText") is IReadOnlyDictionary<(long Id,string Field),SqlNoteWriteBaseline> text?
                 text.Where(p=>p.Key.Field==noteField).ToDictionary(p=>p.Key.Id,p=>p.Value):
                 Member(cells,"Notes") as IReadOnlyDictionary<long,SqlNoteWriteBaseline>;
-            if(notes is null)return Fail("financial note originals");
+            if(financialRootNotes && notes is null)return Fail("financial note originals");
             var candidates=grid.Items.Cast<object>().Where(Leaf).ToArray();var selected=new List<object>();
             foreach(var field in fields)
             {
+                bool IdentityCandidate(long id)
+                {
+                    if(!series.MatchesIdentityOriginal(graph,identity,id,field))return false;
+                    var native=identity.Rows[id];
+                    var input=InputFor(new(selected.Count+1,field,id,true),field=="name"?native.Name.Value:native.Unit.Value,"independent");
+                    return Area.AutoArea(native.Name.Value as string,native.Unit.Value as string).Value==
+                        Area.AutoArea(field=="name"?input:native.Name.Value as string,field=="unit"?input:native.Unit.Value as string).Value;
+                }
                 var target=candidates.FirstOrDefault(row=>!selected.Contains(row) && (field==noteField?
-                    notes.TryGetValue(PhysicalId(row),out var n)&&series.MatchesNoteNative(graph,PhysicalId(row),n):series.CanReserve(graph,PhysicalId(row),field)));
+                    notes?.TryGetValue(PhysicalId(row),out var n)==true&&series.MatchesNoteNative(graph,PhysicalId(row),n):
+                    field is ("name" or "unit")?IdentityCandidate(PhysicalId(row)):series.CanReserve(graph,PhysicalId(row),field)));
                 if(target is null)return Fail("financial native root "+field);selected.Add(target);
             }
             var control=candidates.FirstOrDefault(row=>!selected.Contains(row));if(control is null)return Fail("control");selected.Add(control);roots=selected.ToArray();
         }
         if(roots.Length!=fields.Count+1)return Fail("ordinary roots");
-        var ids=roots.Select(PhysicalId).ToArray();var before=ReadNative(connection,nonce,document,ids,includeNotes:true);
+        var ids=roots.Select(PhysicalId).ToArray();var before=ReadNative(connection,nonce,document,ids,includeNotes:true,includeCatalog:financialRootIdentity);
         var samples=fields.Select((f,i)=>new Sample(new(i+1,f,ids[i],true)){Input=InputFor(new(i+1,f,ids[i],true),before[(ids[i],f)],"independent")}).ToArray();
-        if(!financialRootNotes)samples[0].Input="="+samples[0].Input+"+0";
+        if(!company)samples[0].Input="="+samples[0].Input+"+0";
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History()=>((IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)>)state("_scopedUndo")!).ToArray();
         int count=History().Length;object? burst=null,queue=null;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
@@ -88,22 +98,33 @@ internal static partial class RuntimePhysicalInputChecks
                 {
                     if(!Gesture(grid,roots[i],Col(fields[i])!,samples[i]))return Fail("pre-ACK editor "+fields[i]);
                     burst??=state("_scopedCellBurst");queue??=state("_scopedQueue");
-                    if(financialRootNotes && i==0 && burst is not null && !beforePrepare)
+                    if(company && i==0 && burst is not null && !beforePrepare)
                         Program.PumpUntil(()=>Member(burst,"Accepted") is IList {Count:1},"first native writer while lock held");
                     if(burst is null || queue is null || !ReferenceEquals(burst,state("_scopedCellBurst")) || !ReferenceEquals(queue,state("_scopedQueue")) ||
                         Member(burst,"Accepted") is not IList entries || History().Length!=count ||
                         beforePrepare && i<=1 && (entries.Count!=0 || Member(burst,"Preparation") is not Task {IsCompleted:false}) ||
                         entries.Cast<object>().Any(e=>Member(e,"Completion") is not Task {IsCompleted:false}) ||
-                        (!financialRootNotes?entries.Count!=i+1:Member(burst,"CompanyRows") is not HashSet<long> reserved || reserved.Count!=i+1 ||
-                            Member(burst,"FinancialNoteReservations") is not IDictionary noteSlots || noteSlots.Count!=fields.Take(i+1).Count(f=>f==noteField)))return Fail("pre-ACK FIFO "+fields[i]);
+                        (!company?entries.Count!=i+1:Member(burst,"CompanyRows") is not HashSet<long> reserved || reserved.Count!=i+1 ||
+                            Member(burst,"FinancialTextReservations") is not IDictionary noteSlots || noteSlots.Count!=fields.Take(i+1).Count(f=>f==noteField || financialRootIdentity && f is ("name" or "unit"))))return Fail("pre-ACK FIFO "+fields[i]);
                 }
             }
             finally {tx.Rollback();}
         }
         Program.PumpUntil(()=>idle()||unsafeState(),"independent mixed terminal");
+        var catalogs=new Dictionary<long,object?>();
+        if(financialRootIdentity)
+        {
+            foreach(var step in History().Skip(count).Where(s=>s.Command.Adapter is SqlEstimateIdentityCommand))
+            {
+                if(step.Command.Adapter is not SqlEstimateIdentityCommand text || step.Result.Receipt is not {} receipt ||
+                    text.CompanyFinancialRootTextAfter(identity,receipt,session) is not {} native)return Fail("catalog receipt");
+                catalogs.Add(native.Id,native.Catalog.Value);
+            }
+            if(catalogs.Count!=fields.Count(f=>f is "name" or "unit"))return Fail("catalog count");
+        }
         bool Native(IReadOnlyCollection<Sample> changes)
         {
-            var after=ReadNative(connection,nonce,document,ids,includeNotes:true);
+            var after=ReadNative(connection,nonce,document,ids,includeNotes:true,includeCatalog:financialRootIdentity);
             bool Map(KeyValuePair<(long Id,string Field),object?> p,object? value,Sample numeric)
             {
                 var map=SqlWriteValue.From(p.Value);var field=numeric.Slot.Field;
@@ -112,7 +133,9 @@ internal static partial class RuntimePhysicalInputChecks
                 return (changes.Contains(numeric)?next:SqlFormulaKeyEvidence.Patch(next,field,desired,key)).MatchesNative(value);
             }
             return after.Count==before.Count && before.All(p=>after.TryGetValue(p.Key,out var value) &&
-                (p.Key.Field=="formulas" && samples.SingleOrDefault(sample=>sample.Slot.Id==p.Key.Id && sample.Slot.Field is ("qty" or "price" or "purchase_price")) is {} numeric?
+                (p.Key.Field=="catalog_item_id"?
+                    SqlWriteValue.From(changes.Any(sample=>sample.Slot.Id==p.Key.Id && sample.Slot.Field is ("name" or "unit"))?catalogs[p.Key.Id]:p.Value).MatchesNative(value):
+                p.Key.Field=="formulas" && samples.SingleOrDefault(sample=>sample.Slot.Id==p.Key.Id && sample.Slot.Field is ("qty" or "price" or "purchase_price")) is {} numeric?
                     Map(p,value,numeric): changes.SingleOrDefault(sample=>p.Key==(sample.Slot.Id,sample.Slot.Field)) is {} changed?
                         MatchesNative(changed.Slot.Field,value,NumberText.FormulaText(changed.Input) is not null && changed.Slot.Field is ("qty" or "price" or "purchase_price")?NumberText.Parse(changed.Input)!.Value.ToString(CultureInfo.InvariantCulture):changed.Input):Equals(value,p.Value)));
         }
@@ -130,7 +153,7 @@ internal static partial class RuntimePhysicalInputChecks
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Program.PumpUntil(()=>idle()||unsafeState(),"independent redo");
             if(unsafeState() || !Native(samples.Take(i).ToArray()))return Fail("redo native");
         }
-        Console.WriteLine($"PASS MIXED_INDEPENDENT {tab} {samples.Length} distinct real editors before first ACK, one FIFO, native control/receipt/Undo/Redo exact"+(beforePrepare?", note reserved before first writer preparation":""));return 0;
+        Console.WriteLine($"PASS MIXED_INDEPENDENT {tab} {samples.Length} distinct real editors before first ACK, one FIFO, native control/receipt/Undo/Redo exact"+(beforePrepare?", text reserved before first writer preparation":""));return 0;
     }
 
     // Real held acknowledged reader, real routed edits, independent native

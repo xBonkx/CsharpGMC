@@ -80,7 +80,7 @@ public sealed record SqlWriteFeedPage
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
         bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false,
         bool exactFifo = false,IReadOnlySet<SqlWriteTarget>? ownedQtyMaps=null,IReadOnlySet<SqlWriteTarget>? ownedPriceMaps=null,
-        IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null)
+        IReadOnlyList<SqlWriteReceipt>? ownedMaterialNoteReceipts=null,IReadOnlyList<SqlWriteReceipt>? ownedIdentityTextReceipts=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
@@ -99,18 +99,22 @@ public sealed record SqlWriteFeedPage
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         // A mixed material-note slot requires a typed singleton receipt from
         // the exact FIFO, not just a recognized field name in the journal.
-        HashSet<SqlWriteReceipt>? materialNotes=null;
-        if(ownedMaterialNoteReceipts is not null)
+        if(ownedMaterialNoteReceipts is not null && ownedIdentityTextReceipts is not null)return false;
+        HashSet<SqlWriteReceipt>? typedText=null;
+        if((ownedMaterialNoteReceipts??ownedIdentityTextReceipts) is {} textReceipts)
         {
-            if(!exactFifo || articles is not null || singleMaterialNote || ownedMaterialNoteReceipts.Count==0)return false;
-            materialNotes=new();var noteRoots=new HashSet<long>();
-            foreach(var note in ownedMaterialNoteReceipts)
+            bool identity=ownedIdentityTextReceipts is not null;
+            if(!exactFifo || articles is not null || singleMaterialNote || textReceipts.Count==0)return false;
+            typedText=new();var textRoots=new HashSet<long>();
+            foreach(var text in textReceipts)
             {
-                if(note.GeneratedIdentity is not null || note.Changes is not [var delta] ||
-                    delta.Target is not {Entity:SqlWriteEntity.Position,Field:"cost_note"} || delta.Before.Equals(delta.After) ||
-                    !noteRoots.Add(delta.Target.Id) || !materialNotes.Add(note) || !receipts.Contains(note))return false;
+                if((text.GeneratedIdentity is not null)!=identity || text.Changes is not [var delta] ||
+                    delta.Target.Entity!=SqlWriteEntity.Position ||
+                    (identity?delta.Target.Field is not ("name" or "unit"):delta.Target.Field!="cost_note") ||
+                    delta.Before.Equals(delta.After) || !textRoots.Add(delta.Target.Id) ||
+                    !typedText.Add(text) || !receipts.Contains(text))return false;
             }
-            if(receipts.Any(r=>!materialNotes.Contains(r) && r.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && noteRoots.Contains(c.Target.Id))))return false;
+            if(receipts.Any(r=>!typedText.Contains(r) && r.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position && textRoots.Contains(c.Target.Id))))return false;
         }
         if (articles is not null)
         {
@@ -135,7 +139,7 @@ public sealed record SqlWriteFeedPage
         bool AcceptedTarget(SqlWriteTarget t,SqlWriteReceipt receipt) => articles is not null
             ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
-              "work_price" or "work_cost" or "work_sell" or "note" || (costNote || materialNotes?.Contains(receipt)==true) && t.Field == "cost_note" ||
+              "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note" || typedText?.Contains(receipt)==true ||
                 ownedQtyMaps?.Contains(t)==true || ownedPriceMaps?.Contains(t)==true);
         var pending = new Dictionary<Guid, SqlWriteReceipt>();
         foreach (var receipt in receipts)

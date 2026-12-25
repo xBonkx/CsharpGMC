@@ -188,6 +188,94 @@ public sealed class SqlLinkedInitialChargeTests
     }
 
     [Theory]
+    [InlineData(true,true,12345L)]
+    [InlineData(false,true,-12345L)]
+    [InlineData(true,false,7L)]
+    [InlineData(false,false,-7L)]
+    public void AdjustedSpecialChargeMatchesItsExactGrossAndAllNativeFinancialMetadata(bool main,bool saved,long adjustment)
+    {
+        var graph=saved ? new SqlActChargeCommand.LinkedInitialNativeGraph("adjusted headers","own lines","peers","exact keys") : null;
+        SqlActChargeOriginal Native(long cents)=>FinancialOriginal("sum",SqlActChargeField.Smr,graph,main,
+            transform:h=>h with {GrossAdjustmentCents=cents},financial:saved,absenceReviewed:!saved);
+        var basis=Native(adjustment); var session=Guid.NewGuid();
+        var command=SqlActChargeCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),basis,Guid.NewGuid(),session,12.25m);
+        SqlWriteReceipt Receipt(SqlActChargeCommand c)=>new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        var own=Receipt(command); var plan=command.PrepareScope(command.Intent);
+        var after=basis.Advance(SqlWriteValue.From(12.25d));
+        Assert.True(command.MatchLinkedChargeReadback(2,10,plan,own,[after]));
+        Assert.False(command.MatchLinkedChargeReadback(2,10,plan,own,[basis]));
+        Assert.Null(command.MatchLinkedChargeReadback(2,10,plan,own,[Native(adjustment+1).Advance(after.Value)]));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
+        var inverse=Receipt(undo);
+        Assert.True(undo.MatchLinkedChargeReadback(2,10,undo.PrepareScope(undo.Intent),inverse,[basis]));
+        Assert.Null(undo.MatchLinkedChargeReadback(2,10,undo.PrepareScope(undo.Intent),own,[basis]));
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,inverse),Guid.NewGuid());
+        Assert.True(redo.MatchLinkedChargeReadback(2,10,redo.PrepareScope(redo.Intent),Receipt(redo),[after]));
+    }
+
+    [Theory]
+    [InlineData(true,false,0L)]
+    [InlineData(false,false,12345L)]
+    [InlineData(true,true,-12345L)]
+    [InlineData(false,true,0L)]
+    public void GroupMatchesEveryOwnFieldAndTheSameAdmittedNativeGroupWithoutChangingWriter(bool main,bool saved,long adjustment)
+    {
+        var graph=saved ? new SqlActChargeCommand.LinkedInitialNativeGraph("header","own","signed-and-draft","exact ledger and order") : null;
+        var scopeTransform=new Func<SqlActChargeOriginal.Scope,SqlActChargeOriginal.Scope>(h=>h with {
+            GrossAdjustmentCents=adjustment,ExplicitGroup=saved?"group":null,GroupFingerprint=saved?"exact group":null});
+        SqlActChargeOriginal Before(SqlActChargeField field)
+        {
+            var row=FinancialOriginal("sum",field,null,main,transform:scopeTransform,financial:false,absenceReviewed:!saved);
+            var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            typeof(SqlActChargeOriginal).GetProperty("ReviewedChargeReadbackGraph",flags)!.SetValue(row,graph);
+            return row;
+        }
+        SqlActChargeOriginal Observed(SqlActChargeField field,double amount,SqlActChargeCommand.LinkedInitialNativeGraph? witness)=>
+            FinancialOriginal("sum",field,witness,main,transform:scopeTransform,financial:saved,absenceReviewed:!saved).Advance(SqlWriteValue.From(amount));
+        var basis=new[]{Before(SqlActChargeField.Pnr),Before(SqlActChargeField.Transport),Before(SqlActChargeField.Smr)};
+        var amounts=new[]{12.25m,15m,16.75m};
+        var session=Guid.NewGuid();
+        var command=SqlActChargeCommand.CreateGroupOwnedSchema32(Guid.NewGuid().ToString("N"),basis.Zip(amounts).Select(x=>(x.First,x.Second)),
+            Guid.NewGuid(),session,Guid.NewGuid());
+        // The extra graph is only a publication witness. The restricted
+        // grouped writer still doesn't get SpecialFinancialCharge admission.
+        Assert.All(basis,row=>Assert.False(row.SpecialFinancialCharge));
+        Assert.DoesNotContain(command.Intent.Expectations,e=>e.Target.Field=="charge_opening_graph");
+        SqlWriteReceipt Receipt(SqlActChargeCommand c)=>new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        var own=Receipt(command); var plan=command.PrepareScope(command.Intent);
+        var after=basis.Zip(amounts).Select(x=>Observed(x.First.Field,(double)x.Second,graph)).ToArray();
+        Assert.True(command.MatchLinkedChargeReadback(2,10,plan,own,after.Reverse().ToArray()));
+        Assert.False(command.MatchLinkedChargeReadback(2,10,plan,own,[after[0],after[1],Observed(basis[2].Field,Math.BitIncrement(16.75d),graph)]));
+        Assert.Null(command.MatchLinkedChargeReadback(2,10,plan,own,[after[0],after[1]]));
+        Assert.Null(command.MatchLinkedChargeReadback(2,10,plan,own,[after[0],after[1],after[2],after[2]]));
+        if(saved)
+            Assert.Null(command.MatchLinkedChargeReadback(2,10,plan,own,
+                [after[0],after[1],Observed(basis[2].Field,16.75d,graph! with {PeerLinesAndHeaders="changed"})]));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
+        var reverse=Receipt(undo);
+        Assert.True(undo.MatchLinkedChargeReadback(2,10,undo.PrepareScope(undo.Intent),reverse,
+            basis.Select(x=>Observed(x.Field,10d,graph)).ToArray()));
+        Assert.Null(undo.MatchLinkedChargeReadback(2,10,undo.PrepareScope(undo.Intent),own,after));
+    }
+
+    [Fact]
+    public void LegacyOpeningSpecialSmrReusesOnlyItsOwnExactMarkerAndSingleFieldMaskedGraph()
+    {
+        const string initial=@"  {""Year"":2026,""StartNet"":101.24,""YearNet"":1.02}  ";
+        var graph=new SqlActChargeCommand.LinkedInitialNativeGraph("single field header","own","peers");
+        SqlActChargeOriginal Native(string raw,SqlActChargeCommand.LinkedInitialNativeGraph witness,bool financial=false)=>
+            FinancialOriginal("sum",SqlActChargeField.Smr,witness,transform:h=>h with {LinkedInitialNet=raw,SmrBySystem=false,
+                SpecialForm=h.SpecialForm! with {Rules=@"{""vat_top"":true}"}},financial:financial);
+        var basis=Native(initial,graph);
+        var command=SqlActChargeCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),basis,Guid.NewGuid(),Guid.NewGuid(),12.25m);
+        var own=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        var scope=command.PrepareScope(command.Intent);
+        Assert.True(command.MatchLinkedChargeReadback(2,10,scope,own,[basis.Advance(SqlWriteValue.From(12.25d))]));
+        Assert.Null(command.MatchLinkedChargeReadback(2,10,scope,own,[Native(initial.Trim(),graph).Advance(SqlWriteValue.From(12.25d))]));
+        Assert.Null(command.MatchLinkedChargeReadback(2,10,scope,own,[Native(initial,graph with {FinancialStorage="all charges"},true).Advance(SqlWriteValue.From(12.25d))]));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void LinkedManualAllocationPreservesTheExistingIndependentPnrAndExactSectionEvidence(bool financial)

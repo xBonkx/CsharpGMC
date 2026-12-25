@@ -39,7 +39,8 @@ public static class MaterialsProjection
         var equivalent = observed with { Systems = preview.Systems, Positions = preview.Positions };
         if (preview != equivalent ||
             !CostReadbackEquality.Ordered(preview.Systems, observed.Systems, token) ||
-            !CostReadbackEquality.Ordered(preview.Positions, observed.Positions, token))
+            !CostReadbackEquality.Ordered(preview.Positions, observed.Positions, token,
+                static (before, after) => before.SameNativeSaleInputs(after)))
             return null;
         return equivalent;
     }

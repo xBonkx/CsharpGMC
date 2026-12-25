@@ -19,7 +19,7 @@ public sealed class EstimateInitialProjectionTests
         var filter = view.Split("private bool ApplyFilterCore(", StringSplitOptions.None)[1]
             .Split("private void ShowPendingKpPriceReadback()", StringSplitOptions.None)[0];
         Assert.Contains("CanPrepareInitialEstimateProjection()", filter);
-        Assert.Contains("initialProjection.Matches(index, display.Rows, _collapsedSectionIds,", filter);
+        Assert.Contains("initialProjection.Matches(index, display.Rows, InitialCollapsedSections(),", filter);
         Assert.Contains("initialProjection.Visible", filter);
         Assert.Contains("index.BuildVisibleDocumentRows(", filter);
         Assert.Single(filter.Split("EstimateGridRowUpdates.PublishFull(", StringSplitOptions.None).Skip(1));
@@ -49,7 +49,7 @@ public sealed class EstimateInitialProjectionTests
     }
 
     [Fact]
-    public void OrdinaryColdKpMayPreviewBeforeWriteWitnessesButCannotPublishEditableRows()
+    public void AllPhysicalKpRolesMayPreviewRealBaseRowsButCannotPublishEditableRows()
     {
         var scoped = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
         int data = scoped.IndexOf("(document, metadata) = EstimateReader.ReadSqlDocumentAsync", StringComparison.Ordinal);
@@ -57,17 +57,23 @@ public sealed class EstimateInitialProjectionTests
         int preview = scoped.IndexOf("openingReady?.Invoke(document, metadata, cursor)", owner, StringComparison.Ordinal);
         int witness = scoped.IndexOf("SqlContractDiscountCommand.CaptureInSnapshot", owner, StringComparison.Ordinal);
         Assert.True(owner > data && preview > owner && witness > preview);
-        Assert.Contains("IsStage: false, StageRest: false, IsKpArchived: false", scoped[owner..preview]);
+        Assert.Contains("metadata.Kind == \"kp\"", scoped[owner..preview]);
+        Assert.Contains("document.ContractId == _contractId && metadata.Id == _contractId", scoped[owner..preview]);
+        Assert.DoesNotContain("IsKpArchived: false", scoped[owner..preview]);
         Assert.Contains("!checkpoint.HistoryLost", scoped[owner..preview]);
         var ui = AppResourceSource.ReadSource("EstimateView.xaml.cs");
         int early = ui.IndexOf("await Task.WhenAny(readTask, opening.Task)", StringComparison.Ordinal);
-        int show = ui.IndexOf("ShowInitialEstimateViewportAsync(request, initial, cursor!, viewport", early, StringComparison.Ordinal);
+        int show = ui.IndexOf("ShowInitialEstimateViewportAsync(request, initial, cursor, viewport", early, StringComparison.Ordinal);
         int join = ui.IndexOf("await Task.WhenAll(readTask, PrepareOpeningAsync())", show, StringComparison.Ordinal);
         int publish = ui.IndexOf("rowsPublished = SetDocument", join, StringComparison.Ordinal);
         Assert.True(show > early && join > show && publish > join);
         Assert.Contains("!readTask.IsFaulted && !readTask.IsCanceled", ui[early..show]);
         Assert.Contains("!ReferenceEquals(preparedDocument, loaded.Estimate)", ui[join..publish]);
         Assert.Contains("IsCompletedContinuationOf(attachFloor)", ui[early..show]);
+        Assert.Contains("MatchesDocumentIdentity(previewMetadata)", ui[early..show]);
+        Assert.Contains("cursor is null && localRevisionAtStart == _serverRevision", ui[early..show]);
+        Assert.Contains("readTask.IsCompletedSuccessfully && cursor is null", ui[early..show]);
+        Assert.Contains("measuredPrefix: measured", ui[early..join]);
     }
 
     [Fact]
@@ -90,7 +96,8 @@ public sealed class EstimateInitialProjectionTests
         Assert.Contains("ReferenceEquals(changedOpening.Document, loaded.Estimate) && ReferenceEquals(changedOpening.Cursor, loaded.ScopedCursor)", code);
         Assert.Contains("!loaded.FeedHistoryLost", code);
         Assert.Contains("ViewportOwnerCurrent(allowSearch: true)", code);
-        Assert.Contains("CanPrepareInitialEstimateProjection(allowSearch: offered.ViewChanged)", code);
+        Assert.Contains("allowChangedSearch: offered.ViewChanged", code);
+        Assert.Contains("string.Equals(query, EstimateSearch.Text, StringComparison.Ordinal)", code);
 
         var worker = AppResourceSource.ReadSource("EstimateView.SearchIndex.cs");
         Assert.Contains("!token.IsCancellationRequested && ColdEstimateOpeningCurrent(opening)", worker);
@@ -176,6 +183,47 @@ public sealed class EstimateInitialProjectionTests
         Assert.Equal(0, changes);
         Assert.NotSame(prefix.Rows[1], EstimateRowViewIndex.PrepareUnpublished(rows.ToArray(), true, default, prefix)[1]);
         Assert.Throws<OperationCanceledException>(() => EstimateRowViewIndex.PrepareUnpublished(rows, true, new(true), prefix));
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(44)]
+    public void FirstSearchViewportKeepsExactlyTheFilteredNativeRowsAndTheirOriginalOrdinals(int budget)
+    {
+        EstimateRow Row(int ordinal, int id, int system, string name, RowKind kind = RowKind.Position, int? parent = null, bool area = false) =>
+            new(kind, kind == RowKind.System ? 0 : parent.HasValue ? 2 : 1, ordinal, id, parent.HasValue,
+                id.ToString(), name, "шт", 1m, 12m, 12m, null, false, "")
+            { SystemId = system, ParentPositionId = parent, IsAreaSummary = area };
+        var rows = new List<EstimateRow> { Row(0, 1, 1, "Скрытая система", RowKind.System) };
+        for (var i = 0; i < 2500; i++) rows.Add(Row(rows.Count, i + 10, 1, i % 2 == 0 ? "Клапан" : "Шумоглушитель"));
+        rows.Add(Row(rows.Count, 3000, 2, "Открытая система", RowKind.System));
+        rows.Add(Row(rows.Count, 3001, 2, "Воздуховод", area: true));
+        rows.Add(Row(rows.Count, 3002, 2, "Клапан комплект", parent: 3001));
+        for (var i = 0; i < 150; i++) rows.Add(Row(rows.Count, 3100 + i, 2, i % 2 == 0 ? "Клапан" : "Решётка"));
+        var index = new EstimateSearchIndex(rows);
+        var matched = index.Match("клапан", default);
+        HashSet<int> folded = [1], expanded = [3001];
+        var prefix = EstimateRowViewIndex.PrepareSearchOpeningViewport(rows, matched, folded, expanded, true, budget, default);
+        Assert.Equal(budget, prefix.Count);
+        Assert.All(prefix, row => Assert.Same(rows[row.Ordinal], row.Source));
+        var opening = new EstimateRowViewIndex.OpeningPrefix(rows, prefix, false);
+        var changes = 0;
+        foreach (var row in opening.Rows) row.PropertyChanged += (_, _) => changes++;
+        var actual = EstimateRowViewIndex.PrepareUnpublished(rows, false, default, opening);
+        var plan = EstimateRowViewIndex.PrepareInitialProjection(actual, rows, folded, expanded, true, default, opening, matched, "клапан", index);
+        var baselineRows = EstimateRowViewIndex.PrepareUnpublished(rows, false, default);
+        var baseline = new EstimateRowViewIndex(baselineRows).BuildVisibleDocumentRows(
+            EstimateViewProjection.Apply(rows, "клапан"), rows, folded.Contains, expanded, true, true, false, false);
+        Assert.Equal(baseline.Select(row => row.Source), plan.Visible.Select(row => row.Source));
+        Assert.Equal(baseline.Select(row => row.IsCollapsed), plan.Visible.Select(row => row.IsCollapsed));
+        Assert.True(opening.Rows.SequenceEqual(plan.Visible.Take(budget), ReferenceEqualityComparer.Instance));
+        Assert.Same(index, plan.SearchIndex);
+        Assert.Equal(0, changes);
+        Assert.True(plan.Matches(plan.Index, rows, folded, expanded, true, "КЛАПАН клапан"));
+        Assert.False(plan.Matches(plan.Index, rows, folded, expanded, true, "решётка"));
+        Assert.False(plan.Matches(plan.Index, rows, new HashSet<int>(), expanded, true, "клапан"));
+        Assert.Empty(EstimateRowViewIndex.PrepareSearchOpeningViewport(rows, matched.Select(r => r with { }).ToArray(),
+            folded, expanded, true, budget, default));
     }
 
     [Theory]

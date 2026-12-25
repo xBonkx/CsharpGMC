@@ -4,7 +4,8 @@ namespace GmcSmeta.Core.Domain;
 /// readback. Order is part of row identity, but not dictionary enumeration.</summary>
 internal static class CostReadbackEquality
 {
-    internal static bool Ordered<T>(IReadOnlyList<T> before, IReadOnlyList<T> after, CancellationToken token)
+    internal static bool Ordered<T>(IReadOnlyList<T> before, IReadOnlyList<T> after, CancellationToken token,
+        Func<T,T,bool>? sameNative = null)
     {
         token.ThrowIfCancellationRequested();
         if (before.Count != after.Count) return false;
@@ -13,7 +14,8 @@ internal static class CostReadbackEquality
         for (var i = 0; i < before.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (!comparer.Equals(before[i], after[i])) return false;
+            if (!comparer.Equals(before[i], after[i]) ||
+                sameNative is not null && !sameNative(before[i], after[i])) return false;
         }
         return true;
     }

@@ -139,17 +139,21 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 source.ParentOrdinal is not null || source.ParentName.Length != 0 || old.ParentName.Length != 0 ||
                 (source.StableId is not null && source.StableId != old.Id) ||
                 source.SectionPath != old.SectionPath || source.Unit != old.Unit ||
-                source.Name != ExcelSourceIdentity.MatchName(old.ExtraJson, old.Name) ||
+                (source.Name != ExcelSourceIdentity.MatchName(old.ExtraJson, old.Name) &&
+                    (!difference.ReviewedRename || !plan.IsReviewedMapping(expectedOwner,difference))) ||
                 !native.Rows.TryGetValue(old.Id, out var raw) || !NativeMatches(raw, old))
                 throw new SqlWriteDependencyException("Исходная строка не подтверждена: зависимость, ручная правка или иной состав.");
-            var next = (double)source.Quantity;
+            bool retainsManual=difference.ReviewedRename && !ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old);
+            var next=retainsManual ? raw.Quantity : SqlWriteValue.From((double)source.Quantity);
+            var extra=SqlWriteValue.From(retainsManual
+                ? ExcelSourceIdentity.Renamed(old.ExtraJson,source.Name)
+                : ExcelSourceIdentity.Applied(old.ExtraJson,source.Name,source.Quantity));
             if (source.Quantity is < 0 or > NumberText.MaxNumber ||
-                Convert.ToDecimal(next, CultureInfo.InvariantCulture) != source.Quantity ||
-                raw.Quantity.Equals(SqlWriteValue.From(next)))
-                throw new SqlWriteDependencyException("Новое количество не представимо без потери точности либо не изменилось.");
+                !retainsManual && Convert.ToDecimal(next.Value,CultureInfo.InvariantCulture)!=source.Quantity ||
+                raw.Quantity.Equals(next) && (!difference.ReviewedRename || raw.Extra.Equals(extra)))
+                throw new SqlWriteDependencyException("Новое количество или метка Excel не подтверждены.");
 
-            edits.Add(new(source.Ordinal, old, raw, SqlWriteValue.From(next),
-                SqlWriteValue.From(ExcelSourceIdentity.Applied(old.ExtraJson, source.Name, source.Quantity))));
+            edits.Add(new(source.Ordinal,old,raw,next,extra));
         }
         token.ThrowIfCancellationRequested();
         if (selected.Count != 0 || appended is {Count:>0} || preservedRows is {Count:>0} || edits.Count != requested.Length ||

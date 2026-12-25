@@ -530,6 +530,60 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mapped,[Raw(first),Raw(second) with {Quantity=SqlWriteValue.From(Math.BitIncrement(2d))}],[1]));
     }
 
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    public void ExplicitRenameUpdatesSourceIdentityWithoutTouchingManualFields(bool manual,bool unchanged)
+    {
+        var old=Existing() with{Quantity=manual?7m:2m};
+        var source=Incoming(old,name:"Новая маркировка Excel") with{StableId=null,Quantity=unchanged?2m:3m};
+        var plan=Plan([old],[source]);
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan,[Raw(old)],[1]));
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        Assert.Equal(old,Assert.Single(Assert.Single(offer.Rows).Candidates));
+        var selection=new ExcelExistingUpdatePlan.ScopedMappingChoice(offer.PlanId,1,old.Id);
+        var reviewed=plan.ResolveScopedQuantityMapping(Owner,[selection]);
+        Assert.True(Assert.Single(reviewed.Differences).ReviewedRename);
+        var evidence=Prepare(reviewed,[Raw(old)],[1]);
+        var edit=Assert.Single(evidence.Edits);
+        Assert.Equal(manual?7d:unchanged?2d:3d,edit.NextQuantity.Value);
+        Assert.Equal(old.Name,edit.NativeOriginal.Name.Value);
+        Assert.Equal(source.Name,ExcelSourceIdentity.MatchName((string)edit.NextProvenance.Value!,old.Name));
+        using var metadata=JsonDocument.Parse((string)edit.NextProvenance.Value!);
+        Assert.Equal(manual||unchanged?"2":"3",metadata.RootElement.GetProperty("excel_imported_qty").GetString());
+        Assert.Equal("Труба",metadata.RootElement.GetProperty("src").GetString());
+        Assert.Equal(12,metadata.RootElement.GetProperty("keep").GetProperty("id").GetInt32());
+        var forward=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),Guid.NewGuid());
+        var inverse=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),Guid.NewGuid(),true);
+        Assert.Equal(forward.Intent.Changes.Select(c=>(c.Target,c.Expected,c.Desired)),
+            inverse.Intent.Changes.Select(c=>(c.Target,c.Desired,c.Expected)));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,[Raw(old) with{Extra=SqlWriteValue.From("{}")}],[1]));
+    }
+
+    [Fact]
+    public void DisputedFamilyCanBeExplicitlyExcludedWithoutReservingChildIds()
+    {
+        var old=Existing(1);
+        var root=Existing(11,"Группа") with {Name="Группа",HasChildren=true,HasDependencies=true,OrdinaryFamilyChildCount=1,SourceRow=10};
+        var child=Existing(12,"Старый компонент") with {ParentId=root.Id,ParentName=root.Name,HasDependencies=true,SourceRow=11};
+        var input=Incoming(old) with{StableId=null};
+        var parent=Incoming(root,2,"Группа") with{StableId=null,Quantity=root.Quantity,SourceRow=10};
+        var component=Incoming(child,3,"Неизвестный компонент") with{StableId=null,ParentOrdinal=2,ParentName=parent.Name,SourceRow=11};
+        var plan=Plan([old,root,child],[input,parent,component]);
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        var family=Assert.Single(offer.Rows);
+        Assert.Equal(parent,family.Source);
+        Assert.Empty(family.Candidates);
+        Assert.Equal(new[]{3},family.CoveredFamily);
+        var skip=new ExcelExistingUpdatePlan.ScopedMappingChoice(offer.PlanId,parent.Ordinal,0);
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,[skip with{ExistingId=root.Id}]));
+        var reviewed=plan.ResolveScopedQuantityMapping(Owner,[skip]);
+        Assert.Equal(new[]{2,3},reviewed.Differences.Where(d=>d.ExplicitlySkipped).Select(d=>d.Source!.Ordinal));
+        Assert.Equal(old.Id,Assert.Single(Prepare(reviewed,[Raw(old),Raw(root),Raw(child)],[1]).Edits).Existing.Id);
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,[Raw(old),Raw(root),Raw(child)],[2]));
+    }
+
     [Fact]
     public void ManualQuantitySignedFormulaLinksUnitAndImpossibleAssignmentsStayProtected()
     {

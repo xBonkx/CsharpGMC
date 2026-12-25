@@ -23,6 +23,9 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("supplierPublication is null && CanOfferMaterialsPrefix(options, initialFilter)", route);
         var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
         Assert.Contains("filter == ExportFilter()", handoff);
+        Assert.Contains("prewarm || nativeRead is not null || grid.IsVisible", handoff);
+        Assert.Contains("filter = CaptureMaterialsFilter();", handoff);
+        Assert.Contains("scoped.Cursor.IsCompletedContinuationOf(owner) && !ScopedLoadInvalid(), token, prewarm: prewarm)", route);
         Assert.Contains("!CanOfferMaterialsPrefix(options, filter)", handoff);
         var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
         Assert.Contains("!data.Systems.Any(s => s.Id == selected)", preparation);

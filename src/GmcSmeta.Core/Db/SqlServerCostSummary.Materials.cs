@@ -33,6 +33,16 @@ public sealed record CostMaterialsPosition(
     internal (double Qty, double Price)? NativeSaleInputs => ReferenceEquals(this, _native.Source)
         ? (BitConverter.Int64BitsToDouble(_native.QtyBits), BitConverter.Int64BitsToDouble(_native.PriceBits)) : null;
 
+    // Display equality is deliberately not native equality. Reuse an old
+    // authoritative source only when presence and BOTH native FLOATs match.
+    internal bool SameNativeSaleInputs(CostMaterialsPosition other)
+    {
+        var current = ReferenceEquals(this, _native.Source);
+        var next = ReferenceEquals(other, other._native.Source);
+        return current == next && (!current ||
+            _native.QtyBits == other._native.QtyBits && _native.PriceBits == other._native.PriceBits);
+    }
+
     // Called only during construction, before the row can leave the decoder.
     internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty, object? price)
     {

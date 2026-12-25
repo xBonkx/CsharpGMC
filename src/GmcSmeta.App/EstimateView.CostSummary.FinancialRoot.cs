@@ -224,7 +224,9 @@ public partial class EstimateView
     // belong to the same current publication. Group selectors are not roots.
     private SummaryFinancialRootOffer? SummaryFinancialRoot(SummaryRow row,string column,EstimateDocument estimate)
     {
-        if(column is not ("m_ucost" or "m_uprice" or "qty") || estimate.Locked ||
+        bool label=column is "name" or "unit";
+        var field=label?column:ScopedSummaryNumericField(column);
+        if(column is not ("m_ucost" or "m_uprice" or "qty" or "name" or "unit") || estimate.Locked ||
             !_isKp || _doc.IsStage || _inlineStagesOn || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
             _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
             _summaryReadOnlyShape || !SummaryDisplayOwnerCurrent || _summarySupplierDialogOpen ||
@@ -235,9 +237,9 @@ public partial class EstimateView
             _scopedSummaryCursor is not {IsPartial:false} cursor ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true ||
             _scopedSummaryFinancial is not {} basis || !FinancialBasisCurrent(basis,cursor) ||
-            ScopedSummaryNumericField(column) is not {} field ||
-            _scopedSummaryNumbers?.Numbers.ContainsKey((id,field))==true ||
-            !FinancialRootAvailable(id,"summary",basis,field) ||
+            field is null || (label?SummaryCostTabIdentity(row,field) is not {} identity ||
+                !FinancialRootIdentityAvailable(id,"summary",basis,identity,field):
+                _scopedSummaryNumbers?.Numbers.ContainsKey((id,field))==true || !FinancialRootAvailable(id,"summary",basis,field)) ||
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
             _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var native) ||
@@ -257,6 +259,7 @@ public partial class EstimateView
         if(!Match("system_id",native.SystemId) || !Match("name",operand.Plan.Identity.Name.Value) ||
             !Match("unit",operand.Plan.Identity.Unit.Value) || !Number("qty",native.Qty) || !Number("price",native.UPrice))
             return null;
+        if(label)return new(basis,plans,operand,data,native,null);
         if(CrossFinancialRootOffer("summary",basis) is {} cross &&
             (_crossSummaryFinancialFrame is not {} borrowed || !ReferenceEquals(borrowed.Source.Burst,cross) ||
              !borrowed.Owner() || CaptureCrossSummaryHeader(row,borrowed.Projection.Options) is null))return null;
@@ -278,18 +281,13 @@ public partial class EstimateView
     {
         if(edit.FinancialRoot is not {} offer) return _scopedCellBurst?.FinancialRootBasis is not null?false:null;
         var row=edit.Row;
+        bool label=edit.Field is "name" or "unit";
+        var field=label?edit.Field:ScopedSummaryNumericField(edit.Field);
         if(_estimate is not {} document || SummaryFinancialRoot(row,edit.Field,document) is not {} current ||
             !ReferenceEquals(offer.Basis,current.Basis) || !ReferenceEquals(offer.Plans,current.Plans) ||
             !ReferenceEquals(offer.Operand,current.Operand) || !ReferenceEquals(offer.Data,current.Data) ||
             !ReferenceEquals(offer.Native,current.Native) || !ReferenceEquals(offer.Previous,current.Previous) ||
-            ScopedSummaryNumericField(edit.Field) is not {} field ||
-            !ScopedSummaryInlineAdmissionCurrent(edit))return false;
-        // An unsupported literal may still go through the established single
-        // price route while idle, never while an independent series owns FIFO.
-        if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out var reservation) || reservation is null)
-            return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty"?false:null;
-        if(!ReferenceEquals(offer.Previous,reservation.Previous))return false;
-        var change=reservation.Change;
+            field is null || !ScopedSummaryInlineAdmissionCurrent(edit))return false;
 
         var basis=offer.Basis;var native=offer.Native;var data=offer.Data;var grid=SummaryGrid;
         var items=grid.ItemsSource;var seen=_summaryFeedObserved;var kinds=_summaryFeedKinds;
@@ -319,6 +317,17 @@ public partial class EstimateView
             row.Name==native.Name && row.Unit==native.Unit && row.SupplierRaw==native.Supplier &&
             row.QtyRaw==qtyRaw && row.PriceUnitRaw==saleRaw && row.CostUnitRaw==costRaw &&
             !row.IsFact && !row.SupplierMixed && row.SupplierGroupKey is null && !row.HasKids;
+        if(label)
+        {
+            if(edit.CostTabIdentity is not {} identity || !ReferenceEquals(identity,SummaryCostTabIdentity(row,field)))return false;
+            return TryQueueFinancialRootIdentityText(row,id,"Сводная: "+row.Name,field,input,basis,identity,Owns,
+                prepared=>Owns()?WithSummaryText(BeginCostTabIdentityPreview(row,field,(string?)prepared.Intent.Changes[0].Desired.Value??""),prepared):null);
+        }
+        // Preserve the established idle-only formula/graph fallback.
+        if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out var reservation) || reservation is null)
+            return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty"?false:null;
+        if(!ReferenceEquals(offer.Previous,reservation.Previous))return false;
+        var change=reservation.Change;
         var writerBasis=FinancialRootCommandBasis(basis);
         var cross=CrossFinancialRootOffer("summary",basis);
         CrossSummaryFinancialFrame? borrowed=null;

@@ -125,6 +125,25 @@ public static partial class SqlServerDatabase
         if (chosen is null) return SaveResult.Fail("Раздел не принадлежит этому документу.", rev);
         FlattenSectionGroups(sections); // prevent deleting an inconsistent tree
         var removed = sections.Where(s => s.Id == sectionId || s.ParentId == sectionId).ToList();
+        try { DeleteSectionClosure(conn,tx,contractId,chosen,removed); }
+        catch(SqlWriteDependencyException e) { return SaveResult.Fail(e.Message,rev); }
+        var remaining = PlanSectionDeletion(sections,sectionId);
+        RenumberContractSections(conn, tx, contractId, remaining);
+        var details = $"{contract.Value.DocumentName}: {chosen.Name} (включая подразделы: {removed.Count - 1})";
+        var audit = InsertSectionLifecycleAudit(conn, tx, contractId, contract.Value.ObjectId, sectionId, details, deleting: true);
+        var newRev = BumpPositionRevision(conn, tx);
+        VerifySectionDeletion(conn, tx, contractId, contract.Value.ObjectId, remaining, sectionId, audit, details);
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, newRev, before);
+        tx.Commit();
+        return receipt;
+    }
+
+
+    // The old revision writer and S-01 use the same physical closure and FK-safe deletion.
+    private static void DeleteSectionClosure(SqlConnection conn,SqlTransaction tx,long contractId,
+        SectionEntry chosen,IReadOnlyList<SectionEntry> removed,IReadOnlyCollection<long>? exactRows=null)
+    {
+        var sectionId=chosen.Id;
         CreateIdTable(conn, tx, "#doomed_sections", removed.Select(s => s.Id));
         // No parameters: these connection-local tables must outlive the SQL batch.
         // Capture physical auxiliary IDs before any DELETE trigger can move them.
@@ -145,6 +164,16 @@ public static partial class SqlServerDatabase
             """, conn, tx))
             create.ExecuteNonQuery();
 
+        if (exactRows is not null)
+        {
+            using var cmd = new SqlCommand("SELECT id FROM #doomed_rows ORDER BY id",conn,tx);
+            using var reader = cmd.ExecuteReader();
+            foreach(var id in exactRows.Order())
+                if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=id)
+                    throw new SqlWriteDependencyException("Состав удаляемых позиций изменился.");
+            if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Состав удаляемых позиций изменился.");
+        }
+
         // Never detach references outside the deletion closure, including a linked stage.
         using (var links = new SqlCommand("""
             SELECT TOP(1) 1 FROM dbo.systems sy
@@ -162,7 +191,7 @@ public static partial class SqlServerDatabase
                         WHERE parent.id=p.parent_id AND parent.system_id=p.system_id AND parent.parent_id IS NULL))
             """, conn, tx))
             if (links.ExecuteScalar() is not null)
-                return SaveResult.Fail("Нельзя удалить раздел: есть связанные этапы или некорректная вложенность.", rev);
+                throw new SqlWriteDependencyException("Нельзя удалить раздел: есть связанные этапы или некорректная вложенность.");
 
         using (var check = new SqlCommand(
             "SELECT TOP(1) p.name FROM dbo.act_lines al WITH (UPDLOCK,HOLDLOCK) " +
@@ -170,19 +199,19 @@ public static partial class SqlServerDatabase
         {
             var rowName = check.ExecuteScalar();
             if (rowName is not null)
-                return SaveResult.Fail($"Нельзя удалить раздел: позиция «{rowName}» присутствует в КС-2.", rev);
+                throw new SqlWriteDependencyException($"Нельзя удалить раздел: позиция «{rowName}» присутствует в КС-2.");
         }
         using (var check = new SqlCommand(
             "SELECT TOP(1) m.id FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN #doomed_rows r ON r.id=m.position_id WHERE m.shipment_id IS NOT NULL", conn, tx))
             if (check.ExecuteScalar() is not null)
-                return SaveResult.Fail("Нельзя удалить раздел с проведённой выдачей.", rev);
+                throw new SqlWriteDependencyException("Нельзя удалить раздел с проведённой выдачей.");
         using (var check = new SqlCommand(
             "SELECT TOP(1) sl.id FROM dbo.shipment_lines sl WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN #doomed_rows r ON r.id=sl.position_id " +
             "JOIN dbo.shipments sh ON sh.id=sl.shipment_id WHERE sh.fixed=1", conn, tx))
             if (check.ExecuteScalar() is not null)
-                return SaveResult.Fail("Нельзя удалить раздел с закреплённой ведомостью выдачи.", rev);
+                throw new SqlWriteDependencyException("Нельзя удалить раздел с закреплённой ведомостью выдачи.");
 
         // Same FK-safe deletion order, now with exact closure cardinality
         // and one provider command. A mismatch rolls back the outer transaction.
@@ -243,18 +272,29 @@ public static partial class SqlServerDatabase
             delete.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)chosen.ParentId ?? DBNull.Value;
             delete.ExecuteNonQuery();
         }
-        var removedIds = removed.Select(s => s.Id).ToHashSet();
-        var remaining = FlattenSectionGroups(sections.Where(s => !removedIds.Contains(s.Id)).ToList());
-        RenumberContractSections(conn, tx, contractId, remaining);
-        var details = $"{contract.Value.DocumentName}: {chosen.Name} (включая подразделы: {removed.Count - 1})";
-        var audit = InsertSectionLifecycleAudit(conn, tx, contractId, contract.Value.ObjectId, sectionId, details, deleting: true);
-        var newRev = BumpPositionRevision(conn, tx);
-        VerifySectionDeletion(conn, tx, contractId, contract.Value.ObjectId, remaining, sectionId, audit, details);
-        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, newRev, before);
-        tx.Commit();
-        return receipt;
     }
 
+    internal static IReadOnlyList<SectionEntry> PlanSectionDeletion(IReadOnlyList<SectionEntry> sections,long sectionId) =>
+        FlattenSectionGroups(sections.Where(s=>s.Id!=sectionId && s.ParentId!=sectionId).ToArray())
+            .Select((s,order)=>s with {Order=order}).ToArray();
+
+    // Return the native terminal verifier so the scoped caller can run the
+    // same audit/physical absence checks AFTER its own durable journal write.
+    internal static Action DeleteScopedSection(SqlConnection conn,SqlTransaction tx,
+        SqlSectionCreateCommand.Original basis,long sectionId,IReadOnlyCollection<long> exactRows,Guid operation)
+    {
+        var owner=basis.Identity;
+        var chosen=basis.Sections.Single(s=>s.Id==sectionId);
+        FlattenSectionGroups(basis.Sections);
+        var removed=basis.Sections.Where(s=>s.Id==sectionId || s.ParentId==sectionId).ToArray();
+        DeleteSectionClosure(conn,tx,owner.ContractId,chosen,removed,exactRows);
+        var remaining=PlanSectionDeletion(basis.Sections,sectionId);
+        RenumberContractSections(conn,tx,owner.ContractId,remaining);
+        var details=$"{basis.Title.Display}: {chosen.Name} (включая подразделы: {removed.Length-1})"+
+            SqlActLifecycleCommand.CreationMarker(operation);
+        var audit=InsertSectionLifecycleAudit(conn,tx,owner.ContractId,owner.ObjectId,sectionId,details,deleting:true);
+        return ()=>VerifySectionDeletion(conn,tx,owner.ContractId,owner.ObjectId,remaining,sectionId,audit,details);
+    }
 
     // Final proof after renumber, audit and revision triggers, including the
     // valid empty-document case. The global physical IDs must be absent,

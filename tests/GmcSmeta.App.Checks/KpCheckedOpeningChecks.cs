@@ -27,28 +27,35 @@ internal static class KpCheckedOpeningChecks
         try
         {
             var raw = Enumerable.Range(1, 2601).Select(i =>
-                new EstimateRow(RowKind.Position, 1, i, i, false, i.ToString(), $"P{i}", "шт", 2m, 12.31m, 24.62m, null, false, "")
+                new EstimateRow(RowKind.Position, 1, i - 1, i, false, i.ToString(), $"P{i}", "шт", 2m, 12.31m, 24.62m, null, false, "")
                 { SystemId = 1 }).ToArray();
             var doc = new EstimateDocument(1, "КП", "", "", "", "", 22m, false, false, "", 1, raw.Length, raw, raw,
                 new ContractTotals(1, "kp", "", 22m, 0m, 0m, 0m, 0m, 0m, 0));
             var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
             var originalReadOnly = grid.IsReadOnly;
-            foreach (var mode in new[] { "complete", "obsolete", "newCursor", "search", "obsoleteSearch", "searchWrongCursor", "newSource" })
+            foreach (var mode in new[] { "complete", "legacy", "initialQuery", "obsolete", "newCursor", "search", "obsoleteSearch", "searchWrongCursor", "newSource" })
             {
-                var entries = EstimateRowViewIndex.PrepareInitialViewport(raw, new HashSet<int>(), new HashSet<int>(), true, 24, default);
+                var query = mode == "initialQuery" ? "P2" : "";
+                search.Text = query;
+                var leaseCursor = mode == "legacy" ? null : cursor;
+                var initialIndex = query.Length == 0 ? null : new EstimateSearchIndex(raw);
+                var matched = initialIndex?.Match(query);
+                var entries = matched is null
+                    ? EstimateRowViewIndex.PrepareInitialViewport(raw, new HashSet<int>(), new HashSet<int>(), true, 24, default)
+                    : EstimateRowViewIndex.PrepareSearchOpeningViewport(raw, matched, new HashSet<int>(), new HashSet<int>(), true, 24, default);
                 var offered = new EstimateRowViewIndex.OpeningPrefix(raw, entries, true);
                 var read = new TaskCompletionSource<IReadOnlyList<EditableEstimateRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 bool current = true;
                 bool filtering = mode is "search" or "obsoleteSearch" or "searchWrongCursor";
-                var paint = owner.ShowInitialEstimateViewportAsync(7, doc, cursor, offered.Rows,
-                    () => current && search.Text.Length == 0, () => current && search.Text.Length == 0, () => read.Task, () => current);
+                var paint = owner.ShowInitialEstimateViewportAsync(7, doc, leaseCursor, offered.Rows,
+                    () => current && search.Text == query, () => current && search.Text == query, () => read.Task, () => current);
                 if (grid.ItemsSource is not EstimateGridRowUpdates.BatchRows<EditableEstimateRow> source || source.Count != 24 ||
                     !ReferenceEquals(source[4], offered.Rows[4]) || !grid.IsReadOnly || grid.CanUserSortColumns)
                     throw new Exception("The first КП frame is not the guarded real table.");
                 grid.SelectedItem = source[4];
                 grid.CurrentCell = new DataGridCellInfo(source[4], grid.Columns[1]);
                 var all = EstimateRowViewIndex.PrepareUnpublished(raw, true, default, offered);
-                var plan = EstimateRowViewIndex.PrepareInitialProjection(all, raw, [], [], true, default, offered);
+                var plan = EstimateRowViewIndex.PrepareInitialProjection(all, raw, [], [], true, default, offered, matched, query, initialIndex);
                 var selected = source[4];
                 if (filtering)
                 {
@@ -92,12 +99,12 @@ internal static class KpCheckedOpeningChecks
                     }
                 }
                 owner.CompleteInitialEstimateViewport(7, doc, mode is "newCursor" or "searchWrongCursor" ?
-                    new SqlWriteFeedCursor(cursor.ProtocolEpoch, 12, 1, 8) : cursor);
+                    new SqlWriteFeedCursor(cursor.ProtocolEpoch, 12, 1, 8) : leaseCursor);
                 if (grid.IsReadOnly != originalReadOnly || (mode == "newSource" ?
                     !ReferenceEquals(grid.ItemsSource, replacement) || source.Count != 24 || replacement.Count != 1 :
-                    mode is not ("complete" or "search") ? grid.ItemsSource is not null :
+                    mode is not ("complete" or "legacy" or "initialQuery" or "search") ? grid.ItemsSource is not null :
                     !ReferenceEquals(source, grid.ItemsSource) ||
-                    mode == "complete" && (source.Count != 2601 || !ReferenceEquals(source[^1], plan.Visible[^1])) ||
+                    mode is ("complete" or "legacy" or "initialQuery") && (source.Count != plan.Visible.Count || !ReferenceEquals(source[^1], plan.Visible[^1])) ||
                     !ReferenceEquals(grid.SelectedItem, selected) || !ReferenceEquals(grid.CurrentCell.Item, selected)))
                     throw new Exception("КП opening lost its exact source, selection or native cursor guard.");
                 grid.ItemsSource = null;

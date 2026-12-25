@@ -223,8 +223,15 @@ internal sealed partial class SqlExcelAppendCommand
                 var family=p.Children.Count!=0;
                 if(diff.ExplicitlySkipped)
                 {
-                    if(!exists || family || reviewProof is null || !ScopedExcelQuantityBatchEvidence.SupportsDifference(diff))return null;
-                    continue; // neither stage nor reserve a native ID for this Excel row
+                    if(!exists || reviewProof is null || !ScopedExcelQuantityBatchEvidence.SupportsDifference(diff))return null;
+                    // Whole direct family skip: consume every exact ordinal
+                    // without creating reservations for parent or child.
+                    foreach(var child in p.Children)
+                        if(child.Children.Count!=0 || child.SourceRow<=0 || !sourceRows.Add(child.SourceRow) ||
+                            at[index++] is not {ExplicitlySkipped:true,Existing:null,Source:{} member} childDiff ||
+                            member.ParentOrdinal!=source.Ordinal || !ScopedExcelQuantityBatchEvidence.SupportsDifference(childDiff))
+                            return null;
+                    continue; // neither stage nor reserve native IDs for these Excel rows
                 }
                 var key=Key(section.Name,p.Name,p.Unit);
                 bool reviewed=exists && !family && reviewedMapping?.Invoke(diff)==true;
@@ -242,7 +249,7 @@ internal sealed partial class SqlExcelAppendCommand
                 if(includeQuantity && exists && !family && diff is {Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,
                     SafeForBulk:true,CanConfirmLegacySource:false,Existing:{IsImported:true,ParentId:null,HasChildren:false,HasDependencies:false,HasSignedAct:false,AreaMember:false} oldQuantity} &&
                     oldQuantity.SystemId==owner!.Value.Id && source.SectionPath==oldQuantity.SectionPath &&
-                    source.StableId is null && PlainOrBasis(p) && oldQuantity.Quantity!=source.Quantity &&
+                    source.StableId is null && PlainOrBasis(p) && (oldQuantity.Quantity!=source.Quantity || diff.ReviewedRename) &&
                     (reviewed || !duplicateKeys.Contains(key)))
                 {
                     changed.Add(source.Ordinal);

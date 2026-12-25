@@ -94,6 +94,32 @@ internal sealed partial class SqlEstimateIdentityCommand
         !Intent.Changes[0].Expected.Equals(Intent.Changes[0].Desired) &&
         EstimateStatistics.IsWorkName(before[id].Name.Value as string??"")==EstimateStatistics.IsWorkName(after[id].Name.Value as string??"");
 
+    // The existing one-root identity writer owns the catalog assignment.
+    // Company financial series uses the same native text+raw map route, only
+    // for a material root that keeps its kind and derived area unchanged.
+    internal bool MatchesCompanyFinancialRootText(SqlEstimateIdentityOriginal source,long id,string inputField) =>
+        source.Owner.CompanyId is >0 && IsCostTabRootText && MatchesOrdinaryTextQueueOriginal(source,id,inputField) &&
+        IsPlainMixedText(source) && before[id]==source.Rows[id] &&
+        !EstimateStatistics.IsWorkName(before[id].Name.Value as string??"") && before[id].Manual.Value is null &&
+        Area.AutoArea(before[id].Name.Value as string,before[id].Unit.Value as string).Value==
+            Area.AutoArea(after[id].Name.Value as string,after[id].Unit.Value as string).Value;
+
+    internal SqlEstimateIdentityOriginal.Row? CompanyFinancialRootTextAfter(SqlEstimateIdentityOriginal source,SqlWriteReceipt own,Guid session)
+    {
+        if(selected is not [var id] || !MatchesCompanyFinancialRootText(source,id,field) || session==Guid.Empty ||
+            own.ClientSessionId!=session || Intent.ClientSessionId!=session || own.OperationId!=Intent.OperationId ||
+            own.RequestFingerprint!=Intent.RequestFingerprint || own.GeneratedIdentity is not {} payload ||
+            own.Changes is not [var delta] || delta.Target!=Intent.Changes[0].Target ||
+            !delta.Before.Equals(Intent.Changes[0].Expected) || !delta.After.Equals(Intent.Changes[0].Desired))return null;
+        try
+        {
+            var catalog=DecodeProof(payload,new(Intent));
+            return catalog.Count==1 && catalog.TryGetValue(id,out var change) && before[id].Catalog.MatchesNative(change.Before)?
+                after[id] with {Catalog=SqlWriteValue.From(change.After)}:null;
+        }
+        catch(System.IO.InvalidDataException){return null;}
+    }
+
     internal static bool IsConfirmedPlainRootText(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,
         SqlWriteExecutionResult? result,Guid session) => ConfirmedPlainTextRow(source,prepared,result,session) is not null;
 
