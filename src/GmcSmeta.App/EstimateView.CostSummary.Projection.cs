@@ -68,6 +68,7 @@ public partial class EstimateView
     {
         // Document and retail order can open from exact native system ranges before indexing.
         // Text and missing-price filters still require the index.
+        internal bool PrepareHeaderRefs { get; init; }
         internal CostSummarySearchIndex Index => SearchIndex ?? throw new InvalidOperationException("Не подготовлен индекс поиска.");
     }
     internal sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
@@ -76,6 +77,7 @@ public partial class EstimateView
     {
         internal CostSummaryAmounts Amounts => AmountSnapshot.Amounts;
         internal CostSummaryAmounts.Snapshot? IndexedAmounts { get; init; }
+        internal AddressedSummaryHeaderRefs? HeaderRefs { get; init; }
         // Physical native rows, separate from Shown (all filter matches, including folded sections).
         internal int? FoldedVisible { get; init; }
         internal SummaryKpMembership? KpMembership { get; init; }
@@ -234,7 +236,8 @@ public partial class EstimateView
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
-        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false, SummaryRawProjection? rawSales=null)
+        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false, SummaryRawProjection? rawSales=null,
+        bool prepareHeaderRefs=false)
     {
         var requested = options;
         var checkedPicker = openingPicker;
@@ -249,6 +252,7 @@ public partial class EstimateView
                 PreviousAmounts = previousAmounts,
                 CheckedOpeningPicker = checkedPicker,
                 RawSales=rawSales,
+                PrepareHeaderRefs=prepareHeaderRefs || openingPicker,
             };
         SummaryProjection? opening = null;
         var early = firstRows is not null && CanOfferSummaryPrefix(options) &&
@@ -445,6 +449,7 @@ public partial class EstimateView
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
+        var headerBuilder=input.PrepareHeaderRefs && cacheTemplates && plain ? new AddressedSummaryHeaderBuilder():null;
         // Detached ordinary KP projections retain their existing safe order;
         // alternate modes require the exact native owner. Group and sort the
         // actual members before emitting any row, never a provisional header.
@@ -462,6 +467,7 @@ public partial class EstimateView
             data.Rows.Count > firstPaintRows && (ordinaryKpPrefix || checkedPrefix || indexedPrefix) ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)
         {
+            headerBuilder?.Add(row);
             if (prefix is null) return;
             prefix.Add(row);
             if (prefix.Count != firstPaintRows) return;
@@ -546,7 +552,7 @@ public partial class EstimateView
                             var live = SummaryKpGroupProjection.LiveRow(template, collapsed && template.IsSystemHeader,
                                 ref stripe, keepTemplate: templates is not null);
                             built.Add(live);
-                            if (prefix is not null) CollectFirstRow(live);
+                            if (prefix is not null || headerBuilder is not null) CollectFirstRow(live);
                         }
                         AddRow(SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed));
                         if (!collapsed)
@@ -573,7 +579,7 @@ public partial class EstimateView
                 // original implementation: no subtraction/addition delta.
                 totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;
                 totWCost += group.Amounts.WorkCost; totWSell += group.Amounts.WorkSell;
-                group.AppendRows(built, collapsed, ref stripe, token, prefix is not null ? CollectFirstRow : null);
+                group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null ? CollectFirstRow : null);
             }
         }
         else
@@ -636,6 +642,7 @@ public partial class EstimateView
                     MatMarginNeg = material && margin.Negative,
                     WorkMarginNeg = work && margin.Negative,
                 });
+                headerBuilder?.Add(built[^1]);
             }
         }
 
@@ -679,8 +686,10 @@ public partial class EstimateView
         // ИТОГО. Its exact full frame may paint before the SQL edit witnesses.
         if (prefix is not null) firstRows!(built.Take(firstPaintRows).ToArray());
         var groupsResult = (IReadOnlyDictionary<long, SummaryKpGroupProjection>?)kpGroups ?? retained?.Groups;
+        headerBuilder?.Add(built[^1]);
         return new(built, totMCost, totMSell, totWCost, totWSell, filtered, shown, amountSnapshot, groupsResult)
         {
+            HeaderRefs = !filtered && groupsResult is not null ? headerBuilder?.Finish(groupsResult,built.Count):null,
             IndexedAmounts = !filtered && input.Mode=="kp" && input.Sort=="kp" ?
                 CostSummaryAmounts.TryPrepareIndexedSnapshot(amountSnapshot,token):null,
             FoldedVisible = input.Mode == "kp" && filtered && input.CollapsedSystems.Count != 0 ? stripe : null,

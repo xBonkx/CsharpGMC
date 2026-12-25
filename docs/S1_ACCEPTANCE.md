@@ -1350,3 +1350,7 @@
 
 - 01.3/01.6 Company Summary both SMR rates actual30/30 held and120 own receipts; ordinary same30/30. - [A1638](S1_ACCEPT_A1000.md#s01-accept-a1638), [A1639](S1_ACCEPT_A1000.md#s01-accept-a1639)
 - 01.6 Real company distinct work-field two-client proof. - [A1640](S1_ACCEPT_A1000.md#s01-accept-a1640)
+
+- 13.1.5.1 exact ordinary false/absent property tagged normal across all three, whole transfer. - [A1644](S1_ACCEPT_A1000.md#s01-accept-a1644)
+- 01.3/01.7 exact opening and selected Summary work ACK actual trace; strict cold remains open. - [A1643](S1_ACCEPT_A1000.md#s01-accept-a1643)
+- 07.5 existing protected local file Open offline WPF seam. - [A1645](S1_ACCEPT_A1000.md#s01-accept-a1645)

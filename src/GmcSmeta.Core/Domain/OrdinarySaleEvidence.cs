@@ -21,9 +21,16 @@ internal sealed class OrdinarySaleEvidence
     // or a pending edit has no evidence unless its new pair is independently proven.
     internal static OrdinarySaleEvidence? Capture(long contractId,long systemId,long positionId,
         bool? explicitRoundRows,object? rawQty,object? rawPrice) =>
-        explicitRoundRows is false && contractId>0 && systemId>0 && positionId>0 &&
-        rawQty is double qty && rawPrice is double price && Money.TryNativeSaleProduct(qty,price,out var product)
-            ? new(contractId,systemId,positionId,qty,price,product) : null;
+        explicitRoundRows is false ? CaptureCore(contractId,systemId,positionId,rawQty,rawPrice) : null;
+
+    // Only an active native opening owner proves the tagged absent rule. The
+    // older late/explicit-only helper cannot manufacture that qualification.
+    internal static OrdinarySaleEvidence? Capture(OrdinarySaleOpeningOwner owner,long systemId,long positionId,
+        object? rawQty,object? rawPrice) => owner.Valid ? CaptureCore(owner.ContractId,systemId,positionId,rawQty,rawPrice) : null;
+
+    private static OrdinarySaleEvidence? CaptureCore(long contractId,long systemId,long positionId,object? rawQty,object? rawPrice) =>
+        contractId>0 && systemId>0 && positionId>0 && rawQty is double qty && rawPrice is double price &&
+        Money.TryNativeSaleProduct(qty,price,out var product) ? new(contractId,systemId,positionId,qty,price,product) : null;
 
     internal bool MatchesRaw(long contractId,long systemId,long positionId,object? rawQty,object? rawPrice) =>
         ContractId==contractId && SystemId==systemId && PositionId==positionId &&
@@ -73,11 +80,29 @@ internal readonly struct NativeSaleOperands<TRow> : IEquatable<NativeSaleOperand
 // A stamp belongs to the exact opening header from the same native packet.
 // A late financial read which supplies individual evidence is not an active
 // display publication and cannot opt itself into the row policy.
-internal sealed record OrdinarySaleOpeningOwner(int ContractId,long ObjectId,string Form,string Nonce,TagRules.RoundRowsDecision Rule)
+internal sealed class OrdinarySaleOpeningOwner
 {
-    internal bool Valid=>ContractId>0 && ObjectId>0 && Form is ("" or "kp") &&
-        SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(Nonce) && !Rule.Effective &&
-        Rule.Rule is (TagRules.RoundRowsRule.Disabled or TagRules.RoundRowsRule.Absent);
+    internal int ContractId { get; }
+    internal long ObjectId { get; }
+    internal string Form { get; }
+    internal string Nonce { get; }
+    internal TagRules.RoundRowsDecision Rule { get; }
+    internal TagRules.FormEvidence? TagEvidence { get; }
+    internal bool Diagnostic { get; }
+    internal bool RequiresExactAbsentTag=>!Diagnostic && Rule.Rule==TagRules.RoundRowsRule.Absent;
+    internal bool Valid { get; }
+
+    internal OrdinarySaleOpeningOwner(int contractId,long objectId,string form,string nonce,TagRules.RoundRowsDecision rule,
+        TagRules.FormEvidence? tagEvidence=null,bool diagnostic=false)
+    {
+        (ContractId,ObjectId,Form,Nonce,Rule,TagEvidence,Diagnostic)=(contractId,objectId,form,nonce,rule,tagEvidence,diagnostic);
+        // Validate once on the immutable stamp, not again per visible row or
+        // keystroke. A missing/malformed raw tag cannot be re-labelled absent.
+        Valid=contractId>0 && objectId>0 && SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) &&
+            SqlOrdinarySaleOpening.RuleAllowed(form,rule,diagnostic,tagEvidence) &&
+            (!RequiresExactAbsentTag || tagEvidence is {Present:true,Raw:{Length:>0} raw} &&
+                SqlOrdinarySaleOpening.ReadRule(form,form,raw,oversized:raw.Length>16000)==rule);
+    }
 }
 
 /// <summary>Display-only native product from an admitted local literal input.
@@ -208,6 +233,7 @@ internal sealed class OrdinarySalePublication<TRow> where TRow:class
     {
         EstimateDocument estimate=>ReferenceEquals(estimate.PositionsInOrder,rows) && estimate.ContractId==owner.ContractId &&
             estimate.Form==owner.Form && estimate.RowRounding==owner.Rule && estimate.RoundRows==false &&
+            (!owner.RequiresExactAbsentTag || estimate.FormRuleEvidence==owner.TagEvidence) &&
             !estimate.Locked && !estimate.MoneyFromStages && !estimate.VatTop && estimate.VatRate==0m &&
             estimate.Totals.DiscountPercent==0m && estimate.Totals.DiscountAmount==0m,
         CostMaterialsData materials=>ReferenceEquals(materials.Positions,rows) && !materials.Locked &&
@@ -268,7 +294,7 @@ internal sealed class OrdinarySalePublication<TRow> where TRow:class
             if(next.Id!=native.Id || next.System!=native.System || next.Raw?.SalePair is not {} actual ||
                 BitConverter.DoubleToInt64Bits(qty)!=BitConverter.DoubleToInt64Bits(actual.Qty) ||
                 BitConverter.DoubleToInt64Bits(price)!=BitConverter.DoubleToInt64Bits(actual.Price) ||
-                OrdinarySaleEvidence.Capture(owner.ContractId,next.System,next.Id,false,actual.Qty,actual.Price) is not {} confirmed)return null;
+                OrdinarySaleEvidence.Capture(owner,next.System,next.Id,actual.Qty,actual.Price) is not {} confirmed)return null;
             items.Add((afterRow,confirmed));
         }
         if(changed.Count!=0 || items.Count!=byRow.Count)return null;

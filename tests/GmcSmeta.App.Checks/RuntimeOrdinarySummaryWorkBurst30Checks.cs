@@ -14,6 +14,11 @@ internal static class RuntimeOrdinarySummaryWorkBurst30Checks
     internal const int Document=30072;
     internal static readonly long[] Ids=Enumerable.Range(71132,30).Select(id=>(long)id).ToArray();
     internal static bool Enabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST_30")=="1";
+    internal static bool ColdEnabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST_30_COLD")=="1";
+    internal const string ColdDatabase="GmcSmetaPilot_Test_Dot_WorkSummaryE_20261225";
+    internal static readonly Guid ColdDatabaseGuid=Guid.Parse("b58841c2-9521-449c-81b0-7c734915e658");
+    internal static readonly Guid ColdEpoch=Guid.Parse("5dd12375-f1c9-408b-9a75-3caa52888ba5");
+    internal const string ColdDeployment="fe516590ed614acbbeaeb0a562ad3170";
 
     // Raw FLOATs captured from the exact D fixture, after validating DB GUID
     // and document ownership. NULL is its exact SQL value, not rounded zero.

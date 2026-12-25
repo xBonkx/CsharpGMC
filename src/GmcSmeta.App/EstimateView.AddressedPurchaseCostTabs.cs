@@ -262,32 +262,67 @@ public partial class EstimateView
     // These weak associations carry only a proven before row and header index.
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryMoneyDraft,CostSummaryRow> _addressedSummaryBefore=new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryProjection,AddressedSummaryHeaders> _addressedSummaryHeaders=new();
-    private sealed record AddressedSummaryHeaders(object Items,long Generation,
-        IReadOnlyDictionary<long,SummaryRow> Systems,SummaryRow Total,IReadOnlyDictionary<long,SummaryRow?> Positions);
+    internal sealed record AddressedSummaryHeaderRefs(IReadOnlyDictionary<long,SummaryRow> Systems,
+        SummaryRow Total,IReadOnlyDictionary<long,SummaryRow?> Positions,int Count);
+
+    // The usual KP row emission already visits every live row. Capture its
+    // exact detached references there, not by inspecting the virtualized
+    // DataGrid at the first user edit. The same collector handles an old
+    // in-place/filtered publication whose mounted objects cannot be borrowed.
+    private sealed class AddressedSummaryHeaderBuilder
+    {
+        private readonly Dictionary<long,SummaryRow> systems=new();
+        private readonly Dictionary<long,SummaryRow?> positions=new();
+        private SummaryRow? total;
+        private int count;
+        private bool valid=true;
+        internal void Add(SummaryRow row)
+        {
+            count++;
+            if(row.IsSystemHeader && (row.SupplierGroupKey is not null || !systems.TryAdd(row.SystemId,row)))valid=false;
+            if(row.IsTotalRow) {if(total is not null)valid=false;total=row;}
+            if(row.IsPositionRow && row.MemberIds is [var id] && id>0 && id==row.PositionId &&
+                !positions.TryAdd(id,row))positions[id]=null;
+        }
+        internal AddressedSummaryHeaderRefs? Finish(IReadOnlyDictionary<long,SummaryKpGroupProjection> groups,int expectedCount)=>
+            valid && total is not null && count==expectedCount && systems.Count==groups.Count &&
+            groups.Keys.All(systems.ContainsKey) ? new(systems,total,positions,count):null;
+    }
+
+    private sealed record AddressedSummaryHeaders(object Items,long Generation,int Visit,int Load,
+        SqlWriteFeedCursor? Owner,string? Nonce,AddressedSummaryHeaderRefs Rows)
+    {
+        internal IReadOnlyDictionary<long,SummaryRow> Systems=>Rows.Systems;
+        internal SummaryRow Total=>Rows.Total;
+        internal IReadOnlyDictionary<long,SummaryRow?> Positions=>Rows.Positions;
+    }
+
+    private AddressedSummaryHeaders BindSummaryHeaders(SummaryProjection baseline,object items,long generation,
+        AddressedSummaryHeaderRefs rows)
+    {
+        var headers=new AddressedSummaryHeaders(items,generation,_summaryFeedVisit,_summaryLoadVersion,_scopedCursor,_scopedReadNonce,rows);
+        _addressedSummaryHeaders.Remove(baseline);
+        _addressedSummaryHeaders.Add(baseline,headers);
+        return headers;
+    }
 
     // One header lookup per exact mounted KP view, shared by ordinary
     // addressed purchases and warm cross-tab sparse projections.
     private AddressedSummaryHeaders? MountedSummaryHeaders(SummaryProjection baseline,DataGrid grid,
         IReadOnlyDictionary<long,SummaryKpGroupProjection> groups,long generation)
     {
-        if(grid.ItemsSource is not {} items)return null;
+        if(grid.ItemsSource is not {} items || !ReferenceEquals(baseline,_summaryAggregateBaseline) ||
+            !ReferenceEquals(baseline.AmountSnapshot.Data,_costSummaryData) ||
+            !ReferenceEquals(groups,_summaryPublishedKpGroups))return null;
         if(_addressedSummaryHeaders.TryGetValue(baseline,out var cached) &&
-            ReferenceEquals(cached.Items,items) && cached.Generation==generation)return cached;
-        var bySystem=new Dictionary<long,SummaryRow>();
-        var positions=new Dictionary<long,SummaryRow?>();
-        SummaryRow? total=null;
-        foreach(var r in grid.Items.OfType<SummaryRow>())
-        {
-            if(r.IsSystemHeader && (r.SupplierGroupKey is not null || !bySystem.TryAdd(r.SystemId,r)))return null;
-            if(r.IsTotalRow) {if(total is not null)return null;total=r;}
-            if(r.IsPositionRow && r.MemberIds is [var id] && id>0 && id==r.PositionId &&
-                !positions.TryAdd(id,r))positions[id]=null;
-        }
-        if(total is null || !groups.Keys.ToHashSet().SetEquals(bySystem.Keys))return null;
-        var headers=new AddressedSummaryHeaders(items,generation,bySystem,total,positions);
-        _addressedSummaryHeaders.Remove(baseline);
-        _addressedSummaryHeaders.Add(baseline,headers);
-        return headers;
+            ReferenceEquals(cached.Items,items) && cached.Generation==generation &&
+            cached.Visit==_summaryFeedVisit && cached.Load==_summaryLoadVersion &&
+            ReferenceEquals(cached.Owner,_scopedCursor) && cached.Nonce==_scopedReadNonce &&
+            cached.Rows.Count==grid.Items.Count)return cached;
+        using var timing=StartupTrace.Measure("summary_header_index_mounted_fallback");
+        var builder=new AddressedSummaryHeaderBuilder();
+        foreach(var r in grid.Items.OfType<SummaryRow>())builder.Add(r);
+        return builder.Finish(groups,grid.Items.Count) is {} rows ? BindSummaryHeaders(baseline,items,generation,rows):null;
     }
 
     private bool TryPaintAddressedSummaryDrafts(SummaryProjection baseline,Action<CostSummaryAmounts>? complete=null)

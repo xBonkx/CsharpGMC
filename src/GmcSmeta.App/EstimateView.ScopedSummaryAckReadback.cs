@@ -143,13 +143,7 @@ public partial class EstimateView
             ? CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token):null;
         var baseline=seed?.Data??old.Data;
         var ids=fields.Keys.ToHashSet();
-        var rows=new Dictionary<long,CostSummaryRow>(ids.Count);
-        foreach(var row in CostRowPreview.IndexedCandidatesOrAll(baseline.Rows,ids,SqlServerCostSummary.PreviewRowId))
-        {
-            token.ThrowIfCancellationRequested();
-            if(ids.Contains(row.Id) && !rows.TryAdd(row.Id,row))return null;
-        }
-        if(rows.Count!=ids.Count)return null;
+        if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} rows)return null;
         var procurement=new Dictionary<long,long>();
         var updatedNumbers=new Dictionary<(long,string),SqlScopedNumericCell>(numbers.Numbers);
         foreach(var (target,delta) in changes)

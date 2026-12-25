@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -43,6 +44,89 @@ internal static class ScopedLetterEditorChecks
         typeof(LetterEditorWindow).GetField("_closeApproved",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(w,true);
         w.Close();
     }
+    // Real local read-only archive seam, not an external PDF viewer. All test
+    // storage is an exact new private directory; no archive constructor or DB.
+    private static void CheckScopedOpenAttachment(LetterDocument source)
+    {
+        static void Refuse<T>(Action action,string failure) where T:Exception
+        {
+            try {action();}
+            catch(T){return;}
+            throw new InvalidOperationException(failure);
+        }
+
+        var sourceFile=source.Files.Single();
+        var bytes=Encoding.UTF8.GetBytes("%PDF-1.4\n% scoped attachment check\n");
+        sourceFile.Sha256=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var basis=Basis(source) with {FileMetadataReady=true,FileOrderReady=true};
+        var selected=basis.Document().Files.Single();
+        var exact=LetterEditorWindow.ConfirmScopedOpenFile(basis,basis,selected);
+        Check(exact.Id==selected.Id&&exact.Path==selected.Path&&exact.Sha256==selected.Sha256,
+            "The exact GUID attachment did not remain bound to its native draft.");
+        Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,
+            basis with {Key=basis.Key with {Revision=basis.Key.Revision+1}},selected),"Peer revision admitted an old attachment.");
+        Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,
+            basis with {Key=basis.Key with {BoundContract=99}},selected),"Foreign contract admitted an attachment.");
+        Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,
+            basis with {FileMetadataReady=false},selected),"Unproved metadata admitted an attachment.");
+        var other=basis.Document().Files.Single();other.Path=$"files/{Guid.NewGuid():N}.pdf";
+        Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,basis,other),
+            "Wrong path for the same GUID admitted an attachment.");
+        other=basis.Document().Files.Single();other.Sha256=new string('b',64);
+        Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,basis,other),
+            "Wrong digest admitted the attachment.");
+        other=basis.Document().Files.Single();other.Id=Guid.NewGuid();
+        Refuse<SqlWriteDependencyException>(()=>LetterEditorWindow.ConfirmScopedOpenFile(basis,basis,other),
+            "A different GUID was opened.");
+
+        var parent=GmcSmeta.Core.Demo.DemoMode.LocalData;
+        var root=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(parent,"GmcScopedLetterOpen-"+Guid.NewGuid().ToString("N")));
+        Check(GmcSmeta.Core.Demo.DemoMode.IsWithin(parent,root)&&!Directory.Exists(root),
+            "Scoped attachment fixture was not a new owned test directory.");
+        Refuse<DirectoryNotFoundException>(()=>LettersArchive.RequireExistingOpenRoot(root),
+            "Unknown archive root became usable.");
+        Check(!Directory.Exists(root),"Opening an absent archive created directories.");
+        var files=Path.Combine(root,"files");var path=Path.Combine(files,selected.Id.ToString("N")+".pdf");
+        Directory.CreateDirectory(files);
+        try
+        {
+            var known=LettersArchive.RequireExistingOpenRoot(root);
+            Check(!LettersArchive.HasExistingOpenAttachment(known,selected),"Missing file became openable.");
+            File.WriteAllBytes(path,bytes);
+            Check(LettersArchive.HasExistingOpenAttachment(known,selected),"Exact existing PDF was not openable.");
+            using(var verified=LettersArchive.OpenExistingVerifiedAttachment(known,exact))
+            {
+                Check(verified.RequireCurrent(known,selected)==path,
+                    "Protected Open did not resolve the actual existing original.");
+                Refuse<IOException>(()=>{using var denied=File.Open(path,FileMode.Open,FileAccess.Write,FileShare.ReadWrite);},
+                    "Hash-verified attachment's held handle allowed a competing write.");
+                Refuse<InvalidDataException>(()=>verified.RequireCurrent(Path.Combine(root,"other"),selected),
+                    "A changed archive root was accepted after verification.");
+                Refuse<InvalidDataException>(()=>verified.RequireCurrent(known,other),
+                    "A changed file GUID was accepted after verification.");
+            }
+            Check(File.ReadAllBytes(path).SequenceEqual(bytes),"Protected Open changed archive bytes.");
+
+            var wrong=basis.Document().Files.Single();wrong.Path=$"files/{wrong.Id:N}.exe";
+            Check(!LettersArchive.HasExistingOpenAttachment(known,wrong),"Executable path enabled as an original.");
+            Refuse<InvalidDataException>(()=>{using var unused=LettersArchive.OpenExistingVerifiedAttachment(known,wrong);},
+                "Non-document shell target was accepted.");
+            Refuse<InvalidOperationException>(()=>LettersArchive.RequireExistingOpenRoot(Path.Combine(files,"..")),
+                "Redirected/aliased archive root was accepted.");
+            File.WriteAllText(path,"changed");
+            Refuse<InvalidDataException>(()=>{using var unused=LettersArchive.OpenExistingVerifiedAttachment(known,selected);},
+                "A modified archive file was opened with the old hash.");
+        }
+        finally
+        {
+            // Non-recursive cleanup of this exact new fixture only.
+            if(File.Exists(path))File.Delete(path);
+            if(Directory.Exists(files))Directory.Delete(files);
+            if(Directory.Exists(root))Directory.Delete(root);
+        }
+        Console.WriteLine("PASS GUID attachment Open read-only seam: exact owner/GUID/path/hash, existing root, held read-only file and refusal.");
+    }
+
     private static void CheckActualWpfVocabulary()
     {
         var rich=new FlowDocument();
@@ -249,6 +333,7 @@ internal static class ScopedLetterEditorChecks
             Check(SqlServerLetters.DraftCommand.Create(fileBasis,proposal,Guid.NewGuid(),session) is {} rename &&
                 rename.Intent.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.LetterFile && c.Target.GuidId==id && c.Desired.MatchesNative("renamed")),
                 "Real file editor proposal did not reach typed GUID metadata intent.");
+            CheckScopedOpenAttachment(fileBasis.Document());
             Console.WriteLine("PASS scoped letter editor: exact no-op, rich re-open and format-only own inverse, native WPF vocabulary, opaque markup, manual numbering and file metadata.");
         }
         finally

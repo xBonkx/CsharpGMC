@@ -615,13 +615,21 @@ public partial class EstimateView
                 var old=summary.Original;
                 var changes=values.Values.Select(v=>new SqlWriteChange(v.Target,v.Before,v.After)).ToArray();
                 var workChanges=workMoney?values.Values.ToLookup(d=>d.Target.Id):null;
+                // The exact amount snapshot from this mounted Summary already
+                // owns the immutable indexed opening. Reuse it for the first
+                // selected native work ACK; never sum the same rows again.
+                var cache=summary.Cache;
+                var seed=workMoney && cache.Amounts is {} opening && ReferenceEquals(opening.Data,old.Data)
+                    ? CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token):null;
+                var baseline=seed?.Data??old.Data;
                 if(financialPlanSeries)
                 {
+                    if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} beforeRows)return Refused("before_row");
                     foreach(var id in ids)
                     {
                         token.ThrowIfCancellationRequested();
-                        if(!CostRowPreview.TryGetUniqueById(old.Data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row) ||
-                            row is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
+                        var row=beforeRows[id];
+                        if(row is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
                             !MatchesRootDisplay(id,row.Qty,row.UPrice,row.Plan,terminal:false) ||
                             workChanges is not null && (row is not {NativeReadValues:not null,NativeCostValues:{SupplierKnown:true},NativeComponents:{Complete:true,Count:0}} ||
                                 workChanges[id].Any(d=>!row.MatchesNativeNumber(d.Target.Field,d.Before))))return Refused("before_row");
@@ -644,7 +652,7 @@ public partial class EstimateView
                         if(row is not {NativeReadValues:not null,NativeCostValues:{SupplierKnown:true},NativeComponents:{Complete:true,Count:0}} ||
                             workChanges[row.Id].Any(d=>!row.MatchesNativeNumber(d.Target.Field,d.After)))
                             return Refused("work_after_raw");
-                    nativeProjected=SqlServerCostSummary.TryPatchPlanningRows(old.Data,fields,observed,out _,token);
+                    nativeProjected=SqlServerCostSummary.TryPatchPlanningRows(baseline,fields,observed,out _,token);
                     if(nativeProjected is null)return Refused("work_delta");
                     money=observed.ToDictionary(row=>row.Id);
                 }
@@ -733,7 +741,7 @@ public partial class EstimateView
                     ClientBasis=clientMoney?null:old.ClientBasis
                 };
                 stage="summary_prepare_projection";
-                var prepared=PrepareSummaryProjection(projected,summary.Options,token,summary.Cache);
+                var prepared=PrepareSummaryProjection(projected,summary.Options,token,seed is null?cache:cache with {Amounts=seed});
                 return new(source,verified.Financial,Summary:snapshot,SummaryProjection:prepared);
             }
             return null;

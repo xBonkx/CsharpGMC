@@ -96,6 +96,22 @@ public static partial class SqlServerCostSummary
         return normalized == previous;
     }
 
+    // Shared exact selected preimage for addressed Summary lanes. Use the
+    // existing immutable ID index when available, otherwise one full scan.
+    // Never let a duplicate or missing physical source authorize a patch.
+    internal static IReadOnlyDictionary<long,CostSummaryRow>? SelectUniqueSummaryRows(CostSummaryData data,
+        IReadOnlySet<long> ids,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var rows=new Dictionary<long,CostSummaryRow>(ids.Count);
+        foreach(var row in CostRowPreview.IndexedCandidatesOrAll(data.Rows,ids,PreviewRowId))
+        {
+            token.ThrowIfCancellationRequested();
+            if(ids.Contains(row.Id) && !rows.TryAdd(row.Id,row))return null;
+        }
+        return rows.Count==ids.Count?rows:null;
+    }
+
     // The existing planning readback owns actual selected SQL rows, not a
     // display clone. A work receipt can change exactly one native operand;
     // missing raw cost or component proof is not equivalent to a zero value.

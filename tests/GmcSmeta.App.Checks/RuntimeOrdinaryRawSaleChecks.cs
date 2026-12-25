@@ -22,9 +22,11 @@ namespace GmcSmeta.App.Checks;
 internal static class RuntimeOrdinaryRawSaleChecks
 {
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
-    private const string Database="GmcSmetaPilot_Test_Dot_RawSale_20261225";
-    private static readonly Guid DatabaseGuid=Guid.Parse("3d541557-b85d-4854-b650-dbeea58b8661");
-    private static readonly Guid Epoch=Guid.Parse("0fbae050-9ff0-4bd0-afbb-5fd80c0be78b");
+    private static bool Absent=>Environment.GetEnvironmentVariable("GMC_INPUT_ORDINARY_RAW_SALE_ABSENT")=="1";
+    private static string Database=>Absent?"GmcSmetaPilot_Test_Dot_RawSaleAbsent_20261225":"GmcSmetaPilot_Test_Dot_RawSale_20261225";
+    private static Guid DatabaseGuid=>Guid.Parse(Absent?"0d05a69b-e835-4376-bf3d-b9a6371c4014":"3d541557-b85d-4854-b650-dbeea58b8661");
+    private static Guid Epoch=>Guid.Parse(Absent?"46d0cd27-2893-4449-a933-031f53276541":"0fbae050-9ff0-4bd0-afbb-5fd80c0be78b");
+    private static string Deployment=>Absent?"c095c33b4a5043cf9f87f870e82bccbb":"31783fc0838e45eaa5fbf80275aaaa8b";
     private const int Document=40075;
     private const long Object=30021,SystemId=52991,A=81362,B=81363;
     private const double Lower=2.67499951d,Higher=2.67500049d;
@@ -48,8 +50,9 @@ internal static class RuntimeOrdinaryRawSaleChecks
             Environment.GetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID") is null &&
             new SqlConnectionStringBuilder(connection).InitialCatalog==Database && document==Document &&
             Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid) && guid==DatabaseGuid &&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment &&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only the reviewed RawSale disposable fixture with normal (diagnostic key absent) activation");
-        Console.WriteLine("RAW_SALE_ACTIVATION normal=true diagnostic_key_absent=true");
+        Console.WriteLine($"RAW_SALE_ACTIVATION normal=true diagnostic_key_absent=true tagged_round_rows_absent={Absent}");
         object? State(string name)=>Member(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
@@ -113,7 +116,7 @@ internal static class RuntimeOrdinaryRawSaleChecks
         {
             if(publication is null || Member(publication,"openingOwner") is not OrdinarySaleOpeningOwner stamp ||
                 !stamp.Valid || stamp.ContractId!=Document || stamp.ObjectId!=Object || stamp.Form!="kp" ||
-                stamp.Nonce!=nonce || stamp.Rule.Explicit is not false ||
+                stamp.Nonce!=nonce || (Absent?stamp.Rule.Explicit is not null:stamp.Rule.Explicit is not false) ||
                 publication.For(image,cursor,first) is not {} a || publication.For(image,cursor,control) is not {} b)
                 return false;
             return a.MatchesRaw(Document,SystemId,A,1d,high?Higher:Lower) &&
@@ -364,8 +367,8 @@ internal static class RuntimeOrdinaryRawSaleChecks
         {
             Need(rd.Read()&&!rd.IsDBNull(0),"native exact standalone fixture owner");
             using var rules=JsonDocument.Parse(rd.GetString(0));var obj=rules.RootElement;
-            Need(obj.EnumerateObject().Count()==1&&obj.TryGetProperty("round_rows",out var rule)&&rule.ValueKind==JsonValueKind.False,
-                "exact explicit false-row tag only");
+            Need(obj.ValueKind==JsonValueKind.Object&&(Absent?obj.EnumerateObject().Count()==0:obj.EnumerateObject().Count()==1&&obj.TryGetProperty("round_rows",out var rule)&&rule.ValueKind==JsonValueKind.False),
+                "exact explicit false or reviewed empty rules object only");
             Need(!rd.Read()&&rd.NextResult(),"unique literal kp tag required");
             var ids=new List<long>();
             while(rd.Read())

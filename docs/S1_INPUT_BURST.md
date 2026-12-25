@@ -230,3 +230,7 @@ Actual ordinary Summary work_cost/work_sell WorkSummaryC 7/7 independent editors
 ### 25.12.2026 23:39 - A1638/A1639/A1640
 
 Actual clean no-trace held Summary work_cost/work_sell 30/30 company616 and ordinary47. Company immediate all rows, groups, total, six tiles, warm Enter max36.3ms, next max31.1ms, first Enter69.5ms; ordinary warm40.8ms, next25.6ms, first88.6ms. Warm <=50 PASS, strict cold overall FAIL. 120 actual receipts incl own Undo/Redo/restoration each, both native full baseline restored; zero XE dropped. Company own true sealed reservations30, actual prepared head1 before ACK. Two SQL sessions real B committed while A held (426/75.2ms including intentional hold, not UI), disjoint same root work fields retained, stale rejected, peer-preserving own inverse and unknown fingerprint no replay. Next limited first cold preparation and trace selected terminal, other routes remain.
+
+### 25.12.2026 23:52 - A1643
+
+Actual truly cold no producer oracle before first gesture, 30/30 company and ordinary held all sums. Company Enter p95/max53.9/63.3, next p95/max9.7/26.5, first63.3; ordinary Enter p95/max38.7/122.9, next p95/max32.4/35.3, first122.9. Strict50 FAIL; no seconds stalls. Each120 native receipts and exact restore. Separate diagnostic company actual header prepared bind1/fallback0; immediate30; forward exact sparse estimate1/Summary1, full fallback0/refusals0; history full90, not eliminated. Zero lost XE. Raw exact normal all3 and separate reverse refused as A1644/A1646.

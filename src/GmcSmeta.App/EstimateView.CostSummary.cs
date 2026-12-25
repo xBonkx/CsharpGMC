@@ -419,7 +419,7 @@ public partial class EstimateView
                             ? cache with { Amounts = amounts } : cache;
                         var raw=scopedData.Owned.OrdinarySales is {} sales
                             ? new SummaryRawProjection(scopedData.Data,scopedData.Data,scopedData.Cursor,sales.Publication):null;
-                        scopedPrepared = PrepareSummaryProjection(scopedData.Data,options,token,exactCache,openingPicker:previewView is not null,rawSales:raw);
+                        scopedPrepared = PrepareSummaryProjection(scopedData.Data,options,token,exactCache,openingPicker:previewView is not null,rawSales:raw,prepareHeaderRefs:true);
                     }
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
@@ -663,7 +663,12 @@ public partial class EstimateView
         SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(CostMissingPrice.None,
             (mask, key) => mask | SummaryFlag(key)));
         var built = result.Rows;
-        SummaryReplaceRows(built, forceRebind, continuePublication);
+        object? exactRowsSource=null;
+        long exactRowsGeneration=0;
+        var headerVisit=_summaryFeedVisit;var headerLoad=_summaryLoadVersion;
+        var headerOwner=_scopedCursor;var headerNonce=_scopedReadNonce;
+        SummaryReplaceRows(built, forceRebind, continuePublication, directRows:(source,generation)=>
+        {exactRowsSource=source;exactRowsGeneration=generation;});
         if (continuePublication?.Invoke(true) == false) return;
         if (_summaryDeferredRows is null) _summaryReadOnlyShape = false;
         SummarySyncViewButtons();
@@ -672,7 +677,28 @@ public partial class EstimateView
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
             shownRows: result.FoldedVisible ?? result.Shown, totalRows: input.Data.Rows.Count,
             matchingRows: result.FoldedVisible.HasValue ? result.Shown : null);
-        if (_scopedReadNonce is not null && continuePublication?.Invoke(true) != false) _summaryAggregateBaseline = result with { Rows = [], KpGroups = null, KpMembership = null };
+        if (_scopedReadNonce is not null && continuePublication?.Invoke(true) != false)
+        {
+            var baseline=result with {Rows=[],KpGroups=null,KpMembership=null,HeaderRefs=null};
+            _summaryAggregateBaseline=baseline;
+            // Direct binding or the already verified prefix path owns these
+            // precise row references. An in-place presentation patch may
+            // retain different objects and intentionally uses the old lookup.
+            if(exactRowsSource is not null && exactRowsGeneration==_summaryViewRestoreGeneration &&
+                ReferenceEquals(exactRowsSource,SummaryGrid.ItemsSource) && _summaryDeferredRows is null &&
+                headerVisit==_summaryFeedVisit && headerLoad==_summaryLoadVersion &&
+                ReferenceEquals(headerOwner,_scopedCursor) && headerNonce==_scopedReadNonce &&
+                SummaryGrid.Items.SortDescriptions.Count==0 && SummaryGrid.Items.GroupDescriptions?.Count is not >0 &&
+                SummaryGrid.Items.Filter is null &&
+                ReferenceEquals(result.AmountSnapshot,_summaryPublishedAmounts) &&
+                ReferenceEquals(result.AmountSnapshot.Data,_costSummaryData) &&
+                ReferenceEquals(result.KpGroups,_summaryPublishedKpGroups) && result.HeaderRefs is {} refs &&
+                refs.Count==SummaryGrid.Items.Count)
+            {
+                BindSummaryHeaders(baseline,exactRowsSource,exactRowsGeneration,refs);
+                StartupTrace.Mark("summary_header_index_prepared_bind");
+            }
+        }
         SummaryUpdateTransferButton();
         if (continuePublication?.Invoke(true) != false && _summaryDeferredRows is null && !_summarySearchDirty &&
             ReferenceEquals(result.AmountSnapshot, _summaryPublishedAmounts) && input.Search == SummarySearch?.Text)
@@ -688,7 +714,8 @@ public partial class EstimateView
     private static GridViewportOffsets.KeyedView CaptureSummaryView(DataGrid grid) =>
         GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey);
 
-    private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false, Func<bool, bool>? continuePublication = null, bool orderOnly = false)
+    private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false, Func<bool, bool>? continuePublication = null, bool orderOnly = false,
+        Action<object,long>? directRows=null)
     {
         var grid = SummaryGrid;
         var expectedSource = grid.ItemsSource;
@@ -720,6 +747,7 @@ public partial class EstimateView
             // The shared binder verified every prefix reference and appended this exact list.
             // No reset, re-fit of selection, or loss of a scroll made during the native read.
             TableColumnMenu.RequestSummaryFit(grid);
+            if(ContinueSource())directRows?.Invoke(expectedSource!,_summaryViewRestoreGeneration);
             return;
         }
         // Never skip an authoritative replacement or interfere with an active editor.
@@ -737,6 +765,7 @@ public partial class EstimateView
         var state = _summaryPendingView;
         var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
         var editing = HasGridEdit(grid);
+        bool boundExactly=false;
         bool ClearBeforeStructure()
         {
             // WPF's virtualized selection stores row indices. Drop those indices
@@ -789,11 +818,13 @@ public partial class EstimateView
             expectedSource = source;
             grid.ItemsSource = source;
             if (!ContinueStructure()) return;
+            boundExactly=true;
             if (firstBind) TableColumnMenu.RequestSummaryFit(grid);
         }
 
         if (!ContinueStructure()) return;
         var generation = ++_summaryViewRestoreGeneration;
+        if(boundExactly && source is not null)directRows?.Invoke(source,generation);
         _summaryPendingView = state;
         if (state is null) return;
         var contractId = _contractId;

@@ -42,6 +42,7 @@ public partial class LetterEditorWindow
         RecipientBox.Text,GreetingBox.Text,SignerBox.Text,DateBox.Text,NumberBox.Text);
     private readonly ScopedDraftEditor? _scopedDraft;
     private Button? _draftUndo,_draftRedo;
+    private string? _scopedOpenRoot;
     private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?
         !_closed && draft.Owner() && SqlRuntimeAdmission.GuidReaderReady:LegacyAdmissionCurrent;
     private bool ScopedNumberingCurrent=>_scopedDraft is {Basis.NumberingReady:true,Pending:null} &&
@@ -59,6 +60,7 @@ public partial class LetterEditorWindow
         ObjectButton.Visibility=CombineBox.Visibility=Visibility.Collapsed;
         FileAddButton.Visibility=FileOpenButton.Visibility=Visibility.Collapsed;
         RoleBox.IsEnabled=false;
+        FilesGrid.SelectionChanged+=(_,_)=>RefreshScopedOpenSelection();
         RefreshScopedFileButtons();
         _draftUndo=new Button{Content="Отменить сохранение"};
         _draftRedo=new Button{Content="Повторить сохранение"};
@@ -105,7 +107,11 @@ public partial class LetterEditorWindow
     {
         if(_scopedDraft is not {} draft)return;
         FileCommands.Visibility=draft.Basis.FileMetadataReady?Visibility.Visible:Visibility.Collapsed;
-        FileAddButton.Visibility=FileOpenButton.Visibility=Visibility.Collapsed;
+        FileAddButton.Visibility=Visibility.Collapsed;
+        _scopedOpenRoot=ScopedFilesCurrent && _letter.Files.Any(LettersArchive.IsCanonicalOpenAttachment)
+            ?LettersWindow.ExistingArchiveRoot():null;
+        FileOpenButton.Visibility=_scopedOpenRoot is null?Visibility.Collapsed:Visibility.Visible;
+        RefreshScopedOpenSelection();
         FileUpButton.Visibility=FileDownButton.Visibility=draft.Basis.FileOrderReady?Visibility.Visible:Visibility.Collapsed;
         // The metadata grid is always read-only; select by exact GUID and
         // physical order, never by a temporary user sort.
@@ -113,8 +119,90 @@ public partial class LetterEditorWindow
         FilesGrid.CanUserSortColumns=false;
     }
 
+    private void RefreshScopedOpenSelection()
+    {
+        if(_scopedDraft is not null)
+            FileOpenButton.IsEnabled=_scopedOpenRoot is {} root && ScopedFilesCurrent &&
+                SelectedFile is {} file && LettersArchive.HasExistingOpenAttachment(root,file) &&
+                _letter.Files.Any(original=>ReferenceEquals(original,file));
+    }
+
     private static LetterAttachment ScopedFile(LetterDocument document,Guid id)=>
         document.Files.SingleOrDefault(f=>f.Id==id)??throw new SqlWriteDependencyException("Original file not found.");
+
+    private static bool SameOpenFile(LetterAttachment a,LetterAttachment b)=>
+        a.Id==b.Id && a.Path==b.Path && a.Sha256==b.Sha256 && a.Title==b.Title &&
+        a.Kind==b.Kind && a.Pages==b.Pages && a.Included==b.Included;
+
+    // This is the same exact current native image retained by the existing
+    // GUID draft card; a displayed id or payload path alone is insufficient.
+    internal static LetterAttachment ConfirmScopedOpenFile(SqlServerLetters.DraftBasis before,
+        SqlServerLetters.DraftBasis current,LetterAttachment selected)
+    {
+        if(!before.SameImage(current) || !current.FileMetadataReady || current.Cursor.IsPartial ||
+            current.Key.BoundObject!=current.Key.ObjectId || current.Key.BoundContract is <=0)
+            throw new SqlWriteDependencyException("Владелец или версия вложения изменились.");
+        var document=current.Document();
+        if(document.Id!=current.Key.LetterId || document.Revision!=current.Key.Revision ||
+            document.ObjectId!=current.Key.BoundObject || document.ContractId!=current.Key.BoundContract ||
+            document.Sent is not null)throw new SqlWriteDependencyException("Владелец или версия вложения изменились.");
+        var file=ScopedFile(document,selected.Id);
+        if(!SameOpenFile(file,selected) || !LettersArchive.IsCanonicalOpenAttachment(file))
+            throw new SqlWriteDependencyException("Не подтверждён оригинал вложения.");
+        return file;
+    }
+
+    private async Task OpenScopedFileAsync(LetterAttachment selected)
+    {
+        if(_scopedDraft is not {} draft || !ScopedFilesCurrent || _scopedOpenRoot is not {} root)return;
+        var basis=draft.Basis;
+        // Freeze the selected row before the worker; never read editable WPF
+        // controls or the mutable attachment from a worker thread.
+        var captured=new LetterAttachment{Id=selected.Id,Title=selected.Title,Kind=selected.Kind,
+            Path=selected.Path,Pages=selected.Pages,Sha256=selected.Sha256,Included=selected.Included};
+        bool Current()=>ScopedFilesCurrent && ReferenceEquals(_scopedDraft,draft) &&
+            ReferenceEquals(draft.Basis,basis) && _letter.Id==basis.Key.LetterId &&
+            _letter.Revision==basis.Key.Revision && _letter.ObjectId==basis.Key.BoundObject &&
+            _letter.ContractId==basis.Key.BoundContract && ReferenceEquals(SelectedFile,selected) &&
+            _letter.Files.Any(original=>ReferenceEquals(original,selected)) && SameOpenFile(selected,captured);
+        bool RootCurrent()
+        {
+            if(string.Equals(root,LettersWindow.ExistingArchiveRoot(),StringComparison.OrdinalIgnoreCase))return true;
+            RefreshScopedFileButtons();
+            throw new System.IO.IOException("Корень архива изменился. Выберите вложение заново.");
+        }
+        if(!Current() || !RootCurrent())return;
+
+        using var verified=await Task.Run(()=>
+        {
+            var original=ConfirmScopedOpenFile(basis,basis,captured);
+            return LettersArchive.OpenExistingVerifiedAttachment(root,original);
+        });
+        if(!Current() || !RootCurrent())return;
+        // The last asynchronous step is the existing addressed Snapshot card
+        // read, not a legacy archive/session, write queue or guessed file id.
+        // Keep the hash-verified read lease during it, rejecting peer changes
+        // to the owner, payload, native membership, or the selected file.
+        LetterAttachment current;
+        try
+        {
+            var card=await SqlServerLetters.ObjectLetterCardAsync(_connectionString,basis.Nonce,basis.Cursor,
+                basis.Header with {Key=basis.Key},default);
+            if(card.Draft is not {} exact)
+                throw new SqlWriteDependencyException("Не подтверждён текущий черновик письма.");
+            current=ConfirmScopedOpenFile(basis,exact,captured);
+        }
+        catch(SqlWriteDependencyException)
+        {
+            if(Current())_revisionConflict=true;
+            RefreshScopedFileButtons();
+            throw;
+        }
+        if(!Current() || !RootCurrent())return;
+        // The path is checked again for redirection while the original file
+        // is still held read-only. Same normal shell action as the old Open.
+        OpenPath(verified.RequireCurrent(root,current));
+    }
 
     // PromptDialog.Value trims for a new title. A confirmation of the
     // unchanged displayed value must retain the exact stored original.

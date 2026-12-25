@@ -364,7 +364,8 @@ public partial class LetterEditorWindow : Window
     private async void FileOpen_Click(object sender, RoutedEventArgs e)
     => await RunAsync(async () =>
     {
-        if (_scopedDraft is not null || SelectedFile is not { } f) return;
+        if (SelectedFile is not { } f) return;
+        if(_scopedDraft is not null){await OpenScopedFileAsync(f);return;}
         try { OpenPath(await Task.Run(() => _archive.FilePath(f))); }
         catch (Exception ex) { if (ex is DBConcurrencyException) _revisionConflict = true; MessageBox.Show(this, ex.Message, "Вложение"); }
     }, allowReadOnly: true);

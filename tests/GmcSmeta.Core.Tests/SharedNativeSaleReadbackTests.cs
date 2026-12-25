@@ -261,11 +261,11 @@ public sealed class SharedNativeSaleReadbackTests
         var total=Totals.CalculateOne(tags,terms,[new(System,0m)],[new(System,1m,2.675m,0m,false,false)],1);
         var kp=Position(1d,price);var material=Material(1d,price);var summary=Summary(1d,price);
         var doc=new EstimateDocument(Contract,"","","","","kp",0m,false,false,"",1,1,[kp],[kp],total)
-            {RoundRows=rule.Effective,RowRounding=rule};
+            {RoundRows=rule.Effective,RowRounding=rule,FormRuleEvidence=tags.ExactForm("kp")};
         var md=new CostMaterialsData([], [material],0m,null,false);
         var sd=new CostSummaryData([], [summary],[],[],total.Smr){DocumentTotals=total,RowRounding=rule};
         var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),3,1,7);
-        var owner=new OrdinarySaleOpeningOwner(Contract,9,"kp",Guid.NewGuid().ToString("N"),rule);
+        var owner=new OrdinarySaleOpeningOwner(Contract,9,"kp",Guid.NewGuid().ToString("N"),rule,tags.ExactForm("kp"));
         var kpProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,doc,doc.PositionsInOrder,
             r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),default,owner);
         var materialProof=SqlOrdinarySaleOpening.PrepareRows(Contract,cursor,rule,md,md.Positions,
@@ -310,14 +310,16 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.Null(OrdinarySalePublication<CostSummaryRow>.OpeningFor(sd,cursor,summary,pending:true));
     }
 
-    [Fact]
-    public void OneActiveRawSaleTransitionForecastAndOwnReceiptUndoForAllThreeNativeRows()
+    [Theory]
+    [InlineData("{\"round_rows\":false}")]
+    [InlineData("{}")]
+    public void OneActiveRawSaleTransitionForecastAndOwnReceiptUndoForAllThreeNativeRows(string rules)
     {
         var epoch=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
         var floor=new SqlWriteFeedCursor(epoch,3,1,7);var terminal=new SqlWriteFeedCursor(epoch,4,1,7);
         var restored=new SqlWriteFeedCursor(epoch,5,1,7);
-        var rule=SqlOrdinarySaleOpening.ReadRule("kp","kp","{\"round_rows\":false}",false)!.Value;
-        var owner=new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,rule);
+        var rule=SqlOrdinarySaleOpening.ReadRule("kp","kp",rules,false)!.Value;
+        var owner=new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,rule,new(true,rules));
         SqlNoteWriteBaseline Identity(long id=Id,long objectId=9)
         {
             using var table=new DataTable();for(int i=0;i<10;i++)table.Columns.Add("c"+i,typeof(object));
@@ -349,14 +351,15 @@ public sealed class SharedNativeSaleReadbackTests
         Assert.Equal(2.675m,kpA.Price);Assert.Equal(kpA.Price,kpHigh.Price);
         Assert.Equal(matA.Price,matHigh.Price);Assert.Equal(sumA.UPrice,sumHigh.UPrice);
         Assert.Equal(kpA.Amount,kpHigh.Amount);Assert.Equal(sumA.MSell,sumHigh.MSell);
-        using var settings=new DataTable();settings.Columns.Add("key");settings.Columns.Add("rules");settings.Rows.Add("kp","{\"round_rows\":false}");
+        using var settings=new DataTable();settings.Columns.Add("key");settings.Columns.Add("rules");settings.Rows.Add("kp",rules);
         using var tagReader=settings.CreateDataReader();var tags=TagRules.Read(tagReader);
         var terms=new TotalsContract(Contract,"kp","kp",0m,"sum",0m,0m,0m,0m,0m);
         var total=Totals.CalculateOne(tags,terms,[new(System,0m)],
             [new(System,1m,kpA.Price,0m,false,false),new(System,1m,kpB.Price,0m,false,false)],2);
         Assert.Equal(5.35m,total.Materials);
         Check(kpA,kpB,kpHigh,kpBack,r=>(r.SystemId,r.Id,r.NativeSaleValues),r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),
-            rows=>new EstimateDocument(Contract,"","","","","kp",0m,false,false,"",1,2,rows,rows,total){RoundRows=false,RowRounding=rule});
+            rows=>new EstimateDocument(Contract,"","","","","kp",0m,false,false,"",1,2,rows,rows,total)
+                 {RoundRows=false,RowRounding=rule,FormRuleEvidence=tags.ExactForm("kp")});
         Check(matA,matB,matHigh,matBack,r=>(r.SystemId,r.Id,r.NativeSaleValues),r=>(r.SystemId,r.Id,r.Qty,r.Price,r.NativeSaleValues),
             rows=>new CostMaterialsData([],rows,0m,null,false){NativeRowRounding=new("kp",rule)});
         Check(sumA,sumB,sumHigh,sumBack,r=>(r.SystemId,r.Id,r.NativeSaleValues),r=>(r.SystemId,r.Id,r.Qty,r.UPrice,r.NativeSaleValues),
@@ -402,6 +405,15 @@ public sealed class SharedNativeSaleReadbackTests
             T[] staleRows=[a,b];
             Assert.Null(prior.AdvanceConfirmed(image,floor,imageFor(staleRows),terminal,oldRows,staleRows,read,[(writer,receipt)],page,session));
             Assert.Null(prior.AdvanceConfirmed(image,floor,new object(),terminal,oldRows,newRows,read,[(writer,receipt)],page,session));
+            // Same effective rounding is not enough: a normal tagged-absent
+            // receipt cannot bind a new source which lost or replaced its tag.
+            if(rule.Rule==TagRules.RoundRowsRule.Absent && nextImage is EstimateDocument changedTag)
+            {
+                Assert.Null(prior.AdvanceConfirmed(image,floor,changedTag with {FormRuleEvidence=new(false,null)},terminal,
+                    oldRows,newRows,read,[(writer,receipt)],page,session));
+                Assert.Null(prior.AdvanceConfirmed(image,floor,changedTag with {FormRuleEvidence=new(true,"{ } ")},terminal,
+                    oldRows,newRows,read,[(writer,receipt)],page,session));
+            }
             T[] replacedPeer=[high,back];
             Assert.Null(prior.AdvanceConfirmed(image,floor,imageFor(replacedPeer),terminal,oldRows,replacedPeer,read,[(writer,receipt)],page,session));
             Assert.Null(prior.AdvanceConfirmed(image,floor,nextImage,terminal,oldRows,newRows,read,[(writer,receipt)],page,Guid.NewGuid()));
@@ -417,18 +429,36 @@ public sealed class SharedNativeSaleReadbackTests
     [InlineData("kp","KP","{}",false,false)]
     [InlineData("kp","kp","{\"round_rows\":false}",true,false)]
     [InlineData("kp","kp","{\"round_rows\":true,\"vat_top\":true}",false,false)]
+    [InlineData("kp","kp","{\"vat_top\":true}",false,false)]
+    [InlineData("kp","kp","malformed",false,false)]
     [InlineData("kp","kp","{\"round_rows\":false,\"round_rows\":true}",false,false)]
     public void OpeningRuleIsExactOrdinalAbsentOrExplicitAndNeverMalformed(string form,string? key,string? json,bool oversized,bool accepted) =>
         Assert.Equal(accepted,SqlOrdinarySaleOpening.ReadRule(form,key,json,oversized) is not null);
 
     [Fact]
-    public void NormalRuleIsOnlyExplicitKpAndKnownIneligibleShellOwnersSkipTheProbe()
+    public void NormalRuleRequiresAnExactKpTagForAbsentPropertyAndIneligibleShellOwnersSkipTheProbe()
     {
         var disabled=SqlOrdinarySaleOpening.ReadRule("kp","kp","{\"round_rows\":false}",false)!.Value;
         var absent=SqlOrdinarySaleOpening.ReadRule("kp",null,null,false)!.Value;
         Assert.True(SqlOrdinarySaleOpening.RuleAllowed("kp",disabled,false));
         Assert.False(SqlOrdinarySaleOpening.RuleAllowed("",disabled,false));
         Assert.False(SqlOrdinarySaleOpening.RuleAllowed("kp",absent,false));
+        var tagged=SqlOrdinarySaleOpening.ReadRule("kp","kp","{}",false)!.Value;
+        Assert.Equal(absent,tagged); // identical decision is not proof of tag presence
+        Assert.True(SqlOrdinarySaleOpening.RuleAllowed("kp",tagged,false,new(true,"{}")));
+        Assert.False(SqlOrdinarySaleOpening.RuleAllowed("kp",tagged,false,new(false,null)));
+        Assert.False(SqlOrdinarySaleOpening.RuleAllowed("kp",tagged,false,new(true,null)));
+        Assert.False(SqlOrdinarySaleOpening.RuleAllowed("kp",tagged,false,new(true,"")));
+        Assert.False(SqlOrdinarySaleOpening.RuleAllowed("",tagged,false,new(true,"{}")));
+        var nonce=Guid.NewGuid().ToString("N");
+        var missing=new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,tagged);
+        Assert.False(missing.Valid);Assert.Null(OrdinarySaleEvidence.Capture(missing,System,Id,1d,Lower));
+        var exact=new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,tagged,new(true,"{}"));
+        Assert.False(new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,tagged,new(true,"malformed")).Valid);
+        Assert.False(new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,tagged,new(true,"{\"vat_top\":true}")).Valid);
+        Assert.False(new OrdinarySaleOpeningOwner(Contract,9,"kp",nonce,tagged,new(true,"{\"round_rows\":true}")).Valid);
+        Assert.True(exact.Valid);Assert.Equal(2.67m,OrdinarySaleEvidence.Capture(exact,System,Id,1d,Lower)!.Amount);
+        Assert.Null(OrdinarySaleEvidence.Capture(Contract,System,Id,null,1d,Lower));
         Assert.True(SqlOrdinarySaleOpening.RuleAllowed("kp",absent,true));
         Assert.True(SqlOrdinarySaleOpening.RuleAllowed("",absent,true));
         var doc=new DocRow(7,9,"kp","","","","","",false,0,0,0,0);
@@ -451,7 +481,8 @@ public sealed class SharedNativeSaleReadbackTests
         var header=File.ReadAllText(Path.Combine(core,"Db","SqlOrdinarySaleOpening.cs"));
         Assert.Contains("GMC_S01_DIAGNOSTIC_CASE_ID",header);Assert.Contains("ordinary_sale_opening",header);
         Assert.Contains("(ordinaryHint || diagnostic)",header);
-        Assert.Contains("RuleAllowed(h.Form,h.Rule,diagnostic)",header);
+        Assert.Contains("RuleAllowed(h.Form,h.Rule,diagnostic,h.TagEvidence)",header);
+        Assert.Contains("data.FormRuleEvidence!=header.TagEvidence",header);
         Assert.Contains("SqlWriteProtocolAdmission.Fixture32SchemaPredicate",header);
         Assert.Contains("c.locked=0 AND o.archived=0",header);
         Assert.Contains("c.vat_rate=0 AND c.discount_percent=0",header);

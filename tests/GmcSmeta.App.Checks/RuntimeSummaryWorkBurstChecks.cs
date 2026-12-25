@@ -31,6 +31,14 @@ internal static class RuntimeSummaryWorkBurstChecks
     private static readonly Guid CompanyDatabaseGuid=Guid.Parse("4854bb84-6816-4ce0-9bc9-819bb14a143b");
     private static readonly Guid CompanyEpoch=Guid.Parse("da96404f-08f1-47d6-bf39-d87414c7ec54");
     private const string CompanyDeployment="26eb5cb22e2e412c866bbc8bfcfefb2d";
+    private const string CompanyColdDatabase="GmcSmetaPilot_Test_Dot_WorkCompanyCold_20261225";
+    private static readonly Guid CompanyColdDatabaseGuid=Guid.Parse("1980ee20-313a-47f1-824b-a773731a3881");
+    private static readonly Guid CompanyColdEpoch=Guid.Parse("a4da08e3-dbd8-4015-990b-68d8d537dec7");
+    private const string CompanyColdDeployment="1fb32c5d330443cd918d771c1236aae9";
+    private const string CompanyTraceDatabase="GmcSmetaPilot_Test_Dot_WorkCompanyTrace_20261225";
+    private static readonly Guid CompanyTraceDatabaseGuid=Guid.Parse("621fa015-86a5-4abe-80d2-b400beed7956");
+    private static readonly Guid CompanyTraceEpoch=Guid.Parse("873b15cb-e1b3-4c1f-80d6-8ab6d899429f");
+    private const string CompanyTraceDeployment="af2efb4b2df44d2cb5dfeef15931eb99";
     private const int CompanyDocument=37;
     private static readonly long[] CompanyIds=Enumerable.Range(15866,30).Select(id=>(long)id).ToArray();
     private sealed record Edit(long Id,string Field,double After)
@@ -54,11 +62,23 @@ internal static class RuntimeSummaryWorkBurstChecks
     {
         bool company=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1";
         bool ordinary30=RuntimeOrdinarySummaryWorkBurst30Checks.Enabled;
-        Need(!company||!ordinary30,"select only one reviewed work burst fixture");
-        string database=company?CompanyDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
-        Guid databaseGuid=company?CompanyDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
-        Guid epoch=company?CompanyEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
-        string deployment=company?CompanyDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
+        bool companyCold=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_COLD")=="1";
+        bool companyTrace=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_TRACE")=="1";
+        bool ordinaryCold=RuntimeOrdinarySummaryWorkBurst30Checks.ColdEnabled;
+        Need((!company||!ordinary30)&&(!companyCold||company)&&(!companyTrace||company)&&(!companyCold||!companyTrace)&&(!ordinaryCold||ordinary30),
+            "select only one reviewed work burst fixture");
+        Need(!companyTrace||StartupTrace.Enabled,"company trace requires opt-in GMC_SMETA_STARTUP_TRACE_DIR before process start");
+        Need(!(companyCold||ordinaryCold)||!StartupTrace.Enabled,"clean cold timing must have StartupTrace disabled");
+        bool coldOracle=companyCold||companyTrace||ordinaryCold;
+        string mode=companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
+        string database=companyTrace?CompanyTraceDatabase:companyCold?CompanyColdDatabase:company?CompanyDatabase:
+            ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
+        Guid databaseGuid=companyTrace?CompanyTraceDatabaseGuid:companyCold?CompanyColdDatabaseGuid:company?CompanyDatabaseGuid:
+            ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
+        Guid epoch=companyTrace?CompanyTraceEpoch:companyCold?CompanyColdEpoch:company?CompanyEpoch:
+            ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
+        string deployment=companyTrace?CompanyTraceDeployment:companyCold?CompanyColdDeployment:company?CompanyDeployment:
+            ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
         int expectedDocument=company?CompanyDocument:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
         long[] ids=company?CompanyIds:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
@@ -132,15 +152,44 @@ internal static class RuntimeSummaryWorkBurstChecks
         Need(groupMembers.Count>0&&ids.All(id=>groupMembers.Values.Count(g=>g.Contains(id))==1),"reviewed system groups not mounted");
         DataGridColumn Column(string key)=>grid.Columns.Single(c=>c.SortMemberPath==key&&c.Visibility==Visibility.Visible);
         Need(!Column("w_ucost").IsReadOnly&&!Column("w_usell").IsReadOnly,"both actual work unit editors must be visible");
-        // Precompute independent expected images from exact native seed only. They
-        // are never injected into the editor; no test calculation delays the series.
+        // Precompute expected images from the exact native seed. For the new
+        // cold/trace runs do NOT warm the actual writer's PreparedMoneyRows
+        // method from its own oracle before the first Enter. These reviewed
+        // plain rows have a positive fixed quantity, no components/fact and
+        // one changed work rate; the shared Money.Amount rounding suffices.
+        // Compare that independent detached oracle to the canonical finalizer
+        // only AFTER the timed series and successful held paint below.
+        CostSummaryRow ColdExpected(Edit e)
+        {
+            var before=warm.Rows.Single(r=>r.Id==e.Id);var rate=Money.FromDouble(e.After);
+            var nativeQty=Money.FromDouble((double)original[(e.Id,"qty")].Value!);
+            Need(before.Qty==nativeQty,"cold oracle native quantity mismatch");
+            var amount=Money.Amount(nativeQty,rate,MidpointRounding.ToEven);
+            return e.Field=="work_cost"?before with {UWcost=rate,WCost=amount,NowCost=false}:
+                before with {UWsell=rate,WSell=amount,NowSell=false};
+        }
+        var coldImages=coldOracle?edits.ToDictionary(e=>e.Id,ColdExpected):null;
         var frames=new CostSummaryData[edits.Length+1];frames[0]=warm;
         for(int count=1;count<frames.Length;count++)
         {
-            var changes=edits.Take(count).Select(e=>new SqlWriteChange(e.Target,original[(e.Id,e.Field)],SqlWriteValue.From(e.After))).ToArray();
-            var post=SqlServerCostSummary.PreparedMoneyRows(warm,edits.Take(count).Select(e=>e.Id).ToArray(),changes);
+            var prefix=edits.Take(count).ToArray();
+            var changes=prefix.Select(e=>new SqlWriteChange(e.Target,original[(e.Id,e.Field)],SqlWriteValue.From(e.After))).ToArray();
+            IReadOnlyDictionary<long,CostSummaryRow> post=coldImages is not null?
+                prefix.ToDictionary(e=>e.Id,e=>coldImages[e.Id]):
+                SqlServerCostSummary.PreparedMoneyRows(warm,prefix.Select(e=>e.Id).ToArray(),changes);
             Need(post.Count==count,"no canonical work preview for seed prefix "+count);
             frames[count]=warm with{Rows=warm.Rows.Select(r=>post.GetValueOrDefault(r.Id,r)).ToArray()};
+        }
+        void VerifyColdOracle()
+        {
+            if(!coldOracle)return;
+            var changes=edits.Select(e=>new SqlWriteChange(e.Target,original[(e.Id,e.Field)],SqlWriteValue.From(e.After))).ToArray();
+            var canonical=SqlServerCostSummary.PreparedMoneyRows(warm,ids,changes);
+            Need(canonical.Count==edits.Length&&coldImages!.All(x=>
+                canonical.TryGetValue(x.Key,out var actual)&&actual.SystemId==x.Value.SystemId&&actual.Qty==x.Value.Qty&&
+                actual.UWcost==x.Value.UWcost&&actual.UWsell==x.Value.UWsell&&actual.WCost==x.Value.WCost&&actual.WSell==x.Value.WSell&&
+                actual.MCost==x.Value.MCost&&actual.MSell==x.Value.MSell&&actual.NowCost==x.Value.NowCost&&actual.NowSell==x.Value.NowSell),
+                "independent cold oracle disagreed with canonical work postimage");
         }
         bool ExactPaint(int count,bool pending=false)
         {
@@ -202,6 +251,49 @@ internal static class RuntimeSummaryWorkBurstChecks
             Console.WriteLine($"SUMMARY_WORK_FRAME phase={phase} drafts={drafts.Length} complete={drafts.Count(d=>Member(d,"Complete") is true)} fixed_document={drafts.Count(d=>Member(d,"FixedDocument") is true)} painted_groups={painted} generation={State("_summaryDraftGeneration")} aggregate_pending={Member(State("_summaryMoneyRequest"),"IsPending")} retry={State("_summaryRetryFrame") is not null} deferred={State("_summaryDeferredRows") is not null} read_only_shape={State("_summaryReadOnlyShape")} source_same={ReferenceEquals(source,grid.ItemsSource)} sale_sort={State("_summarySort")} search_dirty={State("_summarySearchDirty")} owner_same={ReferenceEquals(State("_scopedSummaryOwner"),State("_scopedCursor"))} basis_same={ReferenceEquals(State("_summaryFeedBasis"),State("_scopedSummaryCursor"))} aggregate_basis_same={ReferenceEquals(Member(Member(State("_summaryAggregateBaseline"),"AmountSnapshot"),"Data"),State("_costSummaryData"))} display_missing={State("_summaryDisplayMissing") is not null}");
         }
         if(!ExactPaint(0)){ReportPaint(0,"opening");Need(false,"opening row/group/total/six tile comparison is not exact");}
+        // Only opt-in diagnostic runs read their own process's actual existing
+        // StartupTrace CSV. Never add fake markers or per-input I/O. Trace
+        // append overhead makes those timings diagnostic, not a clean benchmark.
+        bool traceReadable=true,forwardSparse=false;int immediateTraceCount=0;
+        Dictionary<string,int>? TraceMarks()
+        {
+            if(!companyTrace)return null;
+            try
+            {
+                var marks=ShipmentLiveSupport.ShipmentMarks("");
+                if(marks.Count!=0)return marks;
+            }
+            catch(Exception ex) when(ex is System.IO.IOException or UnauthorizedAccessException or IndexOutOfRangeException)
+            { Console.WriteLine($"SUMMARY_WORK_TRACE read_failed={ex.GetType().Name}"); }
+            traceReadable=false;return null;
+        }
+        var tracePrevious=TraceMarks();
+        if(companyTrace)Console.WriteLine($"SUMMARY_WORK_TRACE phase=opening evidence_readable={tracePrevious is not null} header_index_prepared_bind={tracePrevious?.GetValueOrDefault("summary_header_index_prepared_bind")??0} header_index_mounted_fallback={tracePrevious?.GetValueOrDefault("summary_header_index_mounted_fallback")??0}");
+        void ReportTrace(string phase)
+        {
+            if(!companyTrace)return;
+            var next=TraceMarks();var previous=tracePrevious;
+            if(previous is null||next is null)
+            {traceReadable=false;Console.WriteLine($"SUMMARY_WORK_TRACE phase={phase} evidence_readable=false");tracePrevious=next;return;}
+            int Delta(string key)=>next.GetValueOrDefault(key)-previous.GetValueOrDefault(key);
+            int immediateMarks=Delta("summary_financial_work_sparse_immediate");
+            int sparse=Delta("estimate_scoped_financial_root_series_sparse");
+            int exact=Delta("estimate_scoped_financial_root_series_exact");
+            int summarySparse=Delta("summary_scoped_financial_work_sparse");
+            int full=Delta("estimate_scoped_financial_root_series_full_exact");
+            int historyFull=Delta("estimate_scoped_financial_root_history_full_exact");
+            int fallback=Delta("estimate_sparse_fallback");
+            var refusals=next.Keys.Where(key=>Delta(key)>0&&
+                (key.StartsWith("summary_financial_root_prepare_",StringComparison.Ordinal)||key.StartsWith("financial_root_cost_",StringComparison.Ordinal)||
+                 key.StartsWith("financial_root_cross_cost_",StringComparison.Ordinal)||key.StartsWith("addressed_cost_",StringComparison.Ordinal))&&
+                (key.Contains("refused",StringComparison.Ordinal)||key.Contains("exception",StringComparison.Ordinal)||key.Contains("fallback",StringComparison.Ordinal)))
+                .Order(StringComparer.Ordinal).ToArray();
+            Console.WriteLine($"SUMMARY_WORK_TRACE phase={phase} immediate={immediateMarks} estimate_series_sparse={sparse} estimate_series_exact={exact} summary_work_sparse={summarySparse} estimate_series_full_exact={full} history_full_exact={historyFull} estimate_sparse_fallback={fallback} header_index_prepared_bind={Delta("summary_header_index_prepared_bind")} header_index_mounted_fallback={Delta("summary_header_index_mounted_fallback")} cost_capture_exact={Delta("financial_root_cost_capture_exact")} cost_prepared_exact={Delta("financial_root_cost_prepared_exact")} refusals={refusals.Sum(Delta)}");
+            foreach(var key in refusals)Console.WriteLine($"SUMMARY_WORK_TRACE_REFUSAL phase={phase} marker={key} count={Delta(key)}");
+            if(phase=="held")immediateTraceCount=immediateMarks;
+            if(phase=="forward_terminal")forwardSparse=sparse>0&&exact>0&&summarySparse>0&&full==0&&fallback==0&&refusals.Length==0;
+            tracePrevious=next;
+        }
         object? burst=null,queue=null;
         SqlFinancialGraphCommand.FinancialRootSeries? companySeries=null;
         SqlFinancialGraphOriginal? companyBasis=null;
@@ -312,10 +404,13 @@ internal static class RuntimeSummaryWorkBurstChecks
                     Need(VisibleText(ScopedEnterHarness.VisibleCell(grid,row,sumCol)).Contains(money),"actual work amount template missing value "+e.Id);
                 }
                 held=HeldCommands(edits.Length,requireHead:true);
+                ReportTrace("held");
+                VerifyColdOracle();
             }
             catch
             {
                 ReportInputs();
+                ReportTrace("partial_held");
                 Console.WriteLine($"SUMMARY_WORK_BURST_PARTIAL committed_gestures={times.Count} reserved_company={(Member(burst,"FinancialReservations") as ICollection)?.Count} pending_commands={(Member(burst,"Accepted") as ICollection)?.Count} queue_pending={(queue as ContractCellSaveQueue)?.PendingCount} unsafe={Unsafe()} no_retry=true");
                 throw;
             }
@@ -339,16 +434,22 @@ internal static class RuntimeSummaryWorkBurstChecks
             VerifyReceipt(confirmed[i],e,false);desired[(e.Id,e.Field)]=SqlWriteValue.From(e.After);
         }
         Confirm(desired);Need(ExactPaint(edits.Length),"settled native work paint differs");
+        ReportTrace("forward_terminal");
         for(int i=edits.Length-1;i>=0;i--)HistoryAction(true,i,i);
+        ReportTrace("undo");
         for(int i=0;i<edits.Length;i++)HistoryAction(false,i,i+1);
+        ReportTrace("redo");
         for(int i=edits.Length-1;i>=0;i--)HistoryAction(true,i,i);
+        ReportTrace("restore");
         Confirm(original);
         Need(opIds.Count==edits.Length*4&&JournalCount()==opIds.Count&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==edits.Length,"exact individual journal receipts and restore required");
         ReportInputs();
         double maxEnter=times.Max(t=>t.Enter),maxNext=times.Skip(1).Max(t=>t.Next);
         double warmEnter=times.Skip(1).Max(t=>t.Enter);bool immediate=times.All(t=>t.RowPaint);
-        bool pass=immediate&&maxEnter<500&&maxNext<500;
-        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT edits={edits.Length} company={company} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} pass={pass}");
+        bool cleanTiming=maxEnter<500&&maxNext<500;
+        bool pass=immediate&&(companyTrace?traceReadable:cleanTiming);
+        if(companyTrace)Console.WriteLine($"SUMMARY_WORK_TRACE_RESULT actual_markers_readable={traceReadable} immediate_count={immediateTraceCount} immediate_all_markers={immediateTraceCount>=edits.Length} forward_sparse_exact={forwardSparse} timing_kind=diagnostic_io_not_benchmark");
+        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} edits={edits.Length} company={company} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
         return pass?0:1;
 
         void ReportInputs()

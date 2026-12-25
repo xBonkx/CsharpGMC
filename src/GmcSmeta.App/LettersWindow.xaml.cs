@@ -31,19 +31,31 @@ public partial class LettersWindow : Window
         GmcSmeta.Core.Demo.DemoMode.ApplicationData,
         "GMC-Smeta-Next", "letters.settings.json");
 
-    private static string? SavedRoot()
+    private static string? SavedRoot(bool strictRead=false)
     {
         var fromEnvironment = Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
         if (!string.IsNullOrWhiteSpace(fromEnvironment)) return fromEnvironment;
         try
         {
             var path = GmcSmeta.Core.Demo.DemoMode.ProfilePath(SettingsFile);
-            if (File.Exists(path))
-                return JsonDocument.Parse(File.ReadAllText(path)).RootElement
-                    .GetProperty("root").GetString();
+            using var stream=File.OpenRead(path);
+            using var settings=JsonDocument.Parse(stream);
+            var root=settings.RootElement.GetProperty("root").GetString();
+            if(strictRead && string.IsNullOrWhiteSpace(root))throw new InvalidDataException("Не указан корень архива.");
+            return root;
         }
-        catch (Exception) { /* Corrupt user preference must not affect SQL or archive files. */ }
+        catch(FileNotFoundException) { }
+        catch(DirectoryNotFoundException) { }
+        catch(Exception) when(!strictRead) { /* Preserve the legacy preference fallback. */ }
         return null;
+    }
+
+    // The same env/settings/default precedence as the legacy window, but no
+    // fallback from unreadable/corrupt settings and no creation of storage.
+    internal static string? ExistingArchiveRoot()
+    {
+        try {return LettersArchive.RequireExistingOpenRoot(SavedRoot(strictRead:true));}
+        catch(Exception) {return null;}
     }
 
     private static void PersistRoot(string root)

@@ -16,7 +16,7 @@ internal sealed class SqlOrdinarySaleOpening
     private readonly string nonce;
     private readonly bool diagnostic;
     private Header? header;
-    private sealed record Header(long ObjectId,string Form,TagRules.RoundRowsDecision Rule);
+    private sealed record Header(long ObjectId,string Form,TagRules.RoundRowsDecision Rule,TagRules.FormEvidence TagEvidence);
     private SqlOrdinarySaleOpening(SqlTransaction tx,int contract,SqlWriteFeedCursor cursor,string nonce,bool diagnostic) =>
         (transaction,this.contract,this.cursor,this.nonce,this.diagnostic)=(tx,contract,cursor,nonce,diagnostic);
 
@@ -38,11 +38,12 @@ internal sealed class SqlOrdinarySaleOpening
                 ? new(tx,contract,cursor,nonce,diagnostic) : null;
     }
 
-    // Normal display is enabled only for the jointly accepted explicit rule.
-    // The wider absent-rule branch remains an explicit diagnostic until its
-    // own three-view native acceptance; no legacy contract rule is changed.
-    internal static bool RuleAllowed(string form,TagRules.RoundRowsDecision rule,bool diagnostic) =>
-        !rule.Effective && (form=="kp" && rule.Rule==TagRules.RoundRowsRule.Disabled ||
+    // An absent property in the unique, exact native KP tag is different
+    // from an absent tag (or NULL/empty rules). The wider historical cases
+    // remain diagnostic only. The canonical contract rule is unchanged.
+    internal static bool RuleAllowed(string form,TagRules.RoundRowsDecision rule,bool diagnostic,TagRules.FormEvidence? tagEvidence=null) =>
+        !rule.Effective && (form=="kp" && (rule.Rule==TagRules.RoundRowsRule.Disabled ||
+                rule.Rule==TagRules.RoundRowsRule.Absent && tagEvidence is {Present:true,Raw:{Length:>0}}) ||
             diagnostic && form is ("" or "kp") && rule.Rule is (TagRules.RoundRowsRule.Disabled or TagRules.RoundRowsRule.Absent));
 
     // Existing ordinary graph authority was late because it necessarily read
@@ -109,9 +110,12 @@ internal sealed class SqlOrdinarySaleOpening
         {
             string? Text(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
             if(reader.FieldCount==7 && reader.GetGuid(0)==cursor.ProtocolEpoch && SqlInteger.ReadInt64(reader,1)==contract &&
-                SqlInteger.ReadInt64(reader,2) is var owner && owner>0 &&
-                ReadRule(Text(3)??"",Text(4),Text(5),SqlFlag.Read(reader,6)) is {} rule)
-                header=new(owner,Text(3)??"",rule);
+                SqlInteger.ReadInt64(reader,2) is var owner && owner>0)
+            {
+                var form=Text(3)??"";var key=Text(4);var rules=Text(5);
+                if(ReadRule(form,key,rules,SqlFlag.Read(reader,6)) is {} rule)
+                    header=new(owner,form,rule,new(key is not null,rules));
+            }
             if(reader.Read())header=null;
         }
         if(!reader.NextResult())throw new InvalidDataException("Неполный пакет подтверждения исходной суммы строки.");
@@ -120,12 +124,13 @@ internal sealed class SqlOrdinarySaleOpening
 
     private bool Ready(SqlTransaction tx,int owner,string form,TagRules.RoundRowsDecision? rule) =>
         ReferenceEquals(transaction,tx) && tx.Connection is not null && owner==contract &&
-        header is {} h && h.Form==form && rule==h.Rule && RuleAllowed(h.Form,h.Rule,diagnostic);
+        header is {} h && h.Form==form && rule==h.Rule && RuleAllowed(h.Form,h.Rule,diagnostic,h.TagEvidence);
 
     internal void Bind(SqlTransaction tx,EstimateDocument data,DocRow? metadata,CancellationToken token)
     { if(metadata is not {Kind:"kp",Locked:false,IsKpArchived:false,IsStage:false,StageRest:false,CompanyId:null,BaseContractId:null} ||
             metadata.Id!=contract || metadata.ObjectId!=header?.ObjectId || data.Locked || data.MoneyFromStages || data.VatTop ||
-            !Ready(tx,data.ContractId,data.Form,data.RowRounding))return;
+            !Ready(tx,data.ContractId,data.Form,data.RowRounding) ||
+            !diagnostic && header!.Rule.Rule==TagRules.RoundRowsRule.Absent && data.FormRuleEvidence!=header.TagEvidence)return;
         BindRows(data,data.PositionsInOrder,row=>(row.SystemId,row.Id,row.Qty,row.Price,
             row.IsSub || row.IsAreaSummary || row.AreaManual is not null || row.OutOfKp || EstimateStatistics.IsWorkName(row.Name)?null:row.NativeSaleValues),token); }
     internal void Bind(SqlTransaction tx,int owner,CostMaterialsData data,CancellationToken token)
@@ -141,7 +146,7 @@ internal sealed class SqlOrdinarySaleOpening
     private void BindRows<T>(object image,IReadOnlyList<T> rows,
         Func<T,(long System,long Id,decimal Qty,decimal Price,Totals.NativeClientValues? Raw)> read,CancellationToken token) where T:class
     {
-        var owner=new OrdinarySaleOpeningOwner(contract,header!.ObjectId,header.Form,nonce,header.Rule);
+        var owner=new OrdinarySaleOpeningOwner(contract,header!.ObjectId,header.Form,nonce,header.Rule,header.TagEvidence,diagnostic);
         if(PrepareRows(contract,cursor,header.Rule,image,rows,read,token,owner) is {} publication)
             OrdinarySalePublication<T>.RetainOpening(publication);
     }
@@ -151,7 +156,9 @@ internal sealed class SqlOrdinarySaleOpening
         Func<T,(long System,long Id,decimal Qty,decimal Price,Totals.NativeClientValues? Raw)> read,CancellationToken token,
         OrdinarySaleOpeningOwner? owner=null) where T:class
     {
-        if(owner is not null && (!owner.Valid || owner.ContractId!=contract || owner.Rule!=rule) || contract<=0 || cursor.IsPartial || cursor.ProtocolEpoch==Guid.Empty || rule.Effective ||
+        if(owner is not null && (!owner.Valid || owner.ContractId!=contract || owner.Rule!=rule ||
+                owner.RequiresExactAbsentTag && image is EstimateDocument estimate && estimate.FormRuleEvidence!=owner.TagEvidence) ||
+            contract<=0 || cursor.IsPartial || cursor.ProtocolEpoch==Guid.Empty || rule.Effective ||
             rule.Rule is not (TagRules.RoundRowsRule.Disabled or TagRules.RoundRowsRule.Absent) ||
             rows.Count is 0 or > EstimateDragPlan.MaxPositions)return null;
         IEnumerable<(T,OrdinarySaleEvidence)> Exact()
@@ -161,7 +168,8 @@ internal sealed class SqlOrdinarySaleOpening
                 token.ThrowIfCancellationRequested();
                 var native=read(row);
                 if(native.Raw?.SalePair is not {} pair ||
-                    OrdinarySaleEvidence.Capture(contract,native.System,native.Id,false,pair.Qty,pair.Price) is not {} proof ||
+                    (owner is null ? OrdinarySaleEvidence.Capture(contract,native.System,native.Id,false,pair.Qty,pair.Price) :
+                        OrdinarySaleEvidence.Capture(owner,native.System,native.Id,pair.Qty,pair.Price)) is not {} proof ||
                     Money.FromDouble(pair.Qty)!=native.Qty || Money.FromDouble(pair.Price)!=native.Price)continue;
                 yield return (row,proof);
             }

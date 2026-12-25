@@ -39,6 +39,14 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
         var changes=Enumerable.Range(1,30).Select(i=>i%2==0
             ? Work(i,"work_cost",null,7d+i) : Work(i,"work_sell",null,8d+i)).ToArray();
         var mask=changes.ToDictionary(c=>c.Target.Id,c=>SqlPositionFeedProjection.GroupFor(c.Target.Field));
+        var ids=mask.Keys.ToHashSet();
+        var selected=Assert.IsAssignableFrom<IReadOnlyDictionary<long,CostSummaryRow>>(SqlServerCostSummary.SelectUniqueSummaryRows(seed.Data,ids,default));
+        Assert.Equal(30,selected.Count);
+        Assert.Equal(30,SqlServerCostSummary.SelectUniqueSummaryRows(original,ids,default)!.Count);
+        Assert.All(selected,pair=>Assert.Same(original.Rows[(int)pair.Key-1],pair.Value));
+        Assert.Null(SqlServerCostSummary.SelectUniqueSummaryRows(seed.Data,new HashSet<long>{1,32},default));
+        var duplicate=original with {Rows=SqlServerCostSummary.OwnFinancialRows([..original.Rows,original.Rows[0]],default)};
+        Assert.Null(SqlServerCostSummary.SelectUniqueSummaryRows(duplicate,ids,default));
         var observed=changes.Select(c=>c.Target.Field=="work_cost"
             ? Native(c.Target.Id,(double?)c.After.Value,4d)
             : Native(c.Target.Id,3d,(double?)c.After.Value)).ToArray();
