@@ -593,8 +593,10 @@ public partial class EstimateView
     }
 
     private bool WarmMaterialPlanPeer(ScopedCellBurst burst,WarmInputPrefix prefix,CostMaterialsPosition source) =>
-        burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) && first.Field=="price" && first.Id!=source.Id &&
+        burst.Accepted is [var first] && ReferenceEquals(prefix.First,first) && first.Field is ("price" or "work_price") && first.Id!=source.Id &&
         first.Command.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} && prefix.Basis() && prefix.Owns() &&
+        (first.Field!="work_price" || _scopedCells is {} workCells && ExactKpWorkValue(burst,first,prefix.Source.Source,workCells,out var work) &&
+            prefix.Source.OwnsRootNumberPreview("work_price",work)) &&
         source.Id is >0 and <=int.MaxValue && RowViewIndex.MountedPosition((int)source.Id) is {} peer &&
         !peer.IsVirtual && !peer.IsGroup && !peer.IsSub && !peer.OutOfKp && HasPublishedIndependentLeaf(source.Id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && CanProjectIndependentLeaf(peer.Source,"price",kp) && SameWarmMaterialPlanNative(burst,peer.Source,source);
@@ -655,7 +657,8 @@ public partial class EstimateView
                 combined=row.ComposeScalarPrice(firstBatch,incoming);
                 if (combined is null) return false;
             }
-            else if (field=="purchase_price") firstBatch=prefix.Batch with {Scalar=MaterialDisplayCell.Sale};
+            else if (field=="purchase_price" && prefix.First.Field=="price") firstBatch=prefix.Batch with {Scalar=MaterialDisplayCell.Sale};
+            else if (field=="purchase_price" && prefix.First.Field=="work_price") { } // no Materials work slot
             else if (!WarmOtherRootNumber(burst,prefix,id,field)) return false;
             var adopt=burst.AdoptedPrefix is null;
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,()=>
@@ -663,7 +666,8 @@ public partial class EstimateView
                 // CaptureAcceptedCellTab has now retired the borrowed visual prefix.
                 // Adopt its already prepared row on the same display and settle it
                 // with A's actual receipt; both native changes enter one aggregate.
-                if (adopt)
+                if(adopt && prefix.First.Field=="work_price") prefix.RetainWork(this,burst);
+                else if (adopt)
                 {
                     var paintOwner=new MaterialPaintOwner(editor.Visit,_contractId,editor.Nonce,editor.Snapshot);
                     prefix.Money.PreparedMoneyBatch=firstBatch;
@@ -891,7 +895,7 @@ public partial class EstimateView
             if (editor.CostTabIdentity is { } identity)
             {
                 if (!ReferenceEquals(identity, MaterialsCostTabIdentity(row, field, editor.Cursor))) return false;
-                if (MaterialsBurstScalarReady(row, field))
+                if (field!="qty" && MaterialsBurstScalarReady(row, field))
                 {
                     var command = CreateMixedAwareRootText(identity, row.PositionId, field, input, "materials");
                     return AcceptMaterialsScalar(editor, SqlWriteExecutor.Prepare(command.Intent, command), input);

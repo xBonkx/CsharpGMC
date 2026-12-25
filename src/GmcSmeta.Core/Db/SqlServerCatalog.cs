@@ -484,29 +484,48 @@ public static class SqlServerCatalog
             throw new DBConcurrencyException("Состав связанных позиций изменился при объединении.");
     }
 
+    // Keep the existing native catalog key binding (<2100 SQL parameters
+    // including the two fixed IDs). Validate the COMPLETE physical ID set
+    // before issuing any DML; duplicate IDs across chunks must also fail.
+    internal static long[][] CatalogHistoryRedirectBatches(IReadOnlyList<long> exactIds)
+    {
+        if(exactIds.Count>SqlCatalogRenameCommand.MaxHistoryRows || exactIds.Any(id=>id<=0) ||
+            exactIds.Distinct().Count()!=exactIds.Count)
+            throw new SqlWriteDependencyException("Недоступен точный состав истории цен.");
+        return exactIds.Chunk(SqlCatalogFillWorkRanges.MaxHistoryTotal).ToArray();
+    }
+
     // Same native item_id redirect in legacy merge and bounded scoped
     // history-only merge. Scoped callers already hold actual source/target
-    // history ranges and pass the exact captured physical IDs.
+    // history ranges and pass the exact captured physical IDs. All chunks
+    // belong to the SAME caller transaction and the one merge receipt.
     internal static void RedirectCatalogHistory(SqlConnection conn,SqlTransaction tx,long itemId,long mergeInto,
         IReadOnlyList<long>? exactIds=null,string? historyIndex=null)
     {
-        if(itemId<=0 || mergeInto<=0 || itemId==mergeInto ||
-            exactIds is not null && (string.IsNullOrEmpty(historyIndex) ||
-                exactIds.Count>SqlCatalogRenameCommand.MaxHistoryRows || exactIds.Any(id=>id<=0) ||
-                exactIds.Distinct().Count()!=exactIds.Count))
+        if(itemId<=0 || mergeInto<=0 || mergeInto==itemId || !ReferenceEquals(tx.Connection,conn) ||
+            exactIds is not null && string.IsNullOrEmpty(historyIndex))
             throw new SqlWriteDependencyException("Недоступен точный состав истории цен.");
-        if(exactIds?.Count==0) return;
-        var scope=exactIds is null?"":" AND id IN (SELECT id FROM (VALUES "+
-            SqlCatalogFillWorkRanges.Values(exactIds.Count)+") wanted(id))";
-        using var prices=new SqlCommand("UPDATE dbo.price_history SET item_id=@other WHERE item_id=@id"+scope,conn,tx);
-        prices.Parameters.Add("@other",SqlDbType.BigInt).Value=mergeInto;
-        prices.Parameters.Add("@id",SqlDbType.BigInt).Value=itemId;
-        if(exactIds is not null) SqlCatalogFillWorkRanges.BindKeys(prices,exactIds);
+        var batches=exactIds is null?null:CatalogHistoryRedirectBatches(exactIds);
         var hint=historyIndex is null?"":SqlCatalogFillWorkRanges.Seek(historyIndex,"item_id",true);
-        var affected=SqlDmlCount.Execute(prices,
-            "IF EXISTS (SELECT 1 FROM dbo.price_history "+hint+" WHERE item_id=@id) THROW 51007,'Catalog price history was not redirected.',1;");
-        if(exactIds is not null && affected!=exactIds.Count)
-            throw new DBConcurrencyException("Состав истории цен изменился при объединении.");
+        var requireAbsent="IF EXISTS (SELECT 1 FROM dbo.price_history "+hint+" WHERE item_id=@id) THROW 51007,'Catalog price history was not redirected.',1;";
+        if(batches is null) Redirect(null,true); // unchanged legacy redirect
+        else for(int i=0;i<batches.Length;i++) Redirect(batches[i],i==batches.Length-1);
+
+        void Redirect(IReadOnlyList<long>? ids,bool last)
+        {
+            var scope=ids is null?"":" AND id IN (SELECT id FROM (VALUES "+
+                SqlCatalogFillWorkRanges.Values(ids.Count)+") wanted(id))";
+            using var prices=new SqlCommand("UPDATE dbo.price_history SET item_id=@other WHERE item_id=@id"+scope,conn,tx);
+            prices.Parameters.Add("@other",SqlDbType.BigInt).Value=mergeInto;
+            prices.Parameters.Add("@id",SqlDbType.BigInt).Value=itemId;
+            if(ids is not null) SqlCatalogFillWorkRanges.BindKeys(prices,ids);
+            // Every chunk must move exactly its reviewed IDs. Only the last
+            // checks source absence; the caller checks both complete native
+            // digests once more after recording its single merge receipt.
+            var affected=SqlDmlCount.Execute(prices,last?requireAbsent:"");
+            if(ids is not null && affected!=ids.Count)
+                throw new DBConcurrencyException("Состав истории цен изменился при объединении.");
+        }
     }
 
     // Existing merge lifecycle. Scoped empty-card merge holds exact absent

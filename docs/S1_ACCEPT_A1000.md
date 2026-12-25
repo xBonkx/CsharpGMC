@@ -2238,3 +2238,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1509 — №14.2.3.1 — native complete warm Summary reuse — CODE READY.** Legal MAIN/ДС incl numbered and act, parent KP and stage, complex ordinary native complete provenance sealed only on canonical reader, exact owner/checkpoint/admission/roles and fresh nonposition member/terms for linked/KS (systems/acts/inbound lines/objects/tags), reuse wide immutable positions. General+plan 2→1 calls, linked/KS 9→8 sets and eliminates wide 10k×14 native position remapping; ordinary 9→4, numbered plan-only 9→7. Projected/incomplete/expired/mismatched sources retain authoritative fallback, no write admission. Native live linked and KS checks separate.
 
 Общая проверка A1504–A1509: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 788/795, все 7 исходных source failures воспроизведены на прежнем main (имена совпали; ParentReadbackRequiresExactProcurementWitnessInTheSameSnapshot: прежняя следующая проверка также отсутствует в baseline). Обновлена одна устаревшая строковая проверка с сохранением прежнего native guard и добавлением exact plan proof. Все новые проверки прошли. Живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1510"></a>
+
+- [ ] **A1510 — №08.6 — catalog native history up to 10000 rows — CODE READY (узкий набор).** Existing exact source/target native history digests/physical IDs and all unchanged contract/FLOAT/raw dates/ticks; shared RedirectCatalogHistory chunks source IDs up to 2048 (max 2050 parameters, 10000→2048×4+1808) in one existing transaction/receipt, each exact affected count and final source absence, no intermediate commit. Target-only rows not rewritten. Existing 256 position and fill-work limits unchanged; no invented inverse. Mixed/linked/stage/company and larger remain.
+
+<a id="s01-accept-a1511"></a>
+
+- [ ] **A1511 — №04.5.2 — reviewed non-equivalent/duplicate direct child family — CODE READY (узкий набор).** Existing parent candidate, complete count/unit/owner/provenance and native eligible children, explicit per-child 1:1 ordinal→ID selection with no default. Fresh offer binds exact chosen physical child and preserves existing name, qty, manual price/notes/provenance. Reuse typed kept-row append and ordinary quantity combined receipt/inverse, no new DML. Linked/procurement/formula/m²/deeper/unequal counts/duplicate source parents remain.
+
+<a id="s01-accept-a1512"></a>
+
+- [ ] **A1512 — №09.5.3 — accepted fact in filtered/sorted Summary — CODE READY (узкий набор).** Existing ordinary native fact writer, exact same completed owner/checkpoint/admission and source family/order/raw fact/supplier; use existing TryShowSummaryMoneyShape and viewport/selection restoration rather than painting obsolete row order. NULL vs zero and missing-price membership. Dynamic filter change cancels captured shape; mixed discount+fact and unadmitted legal/linked writer remain.
+
+<a id="s01-accept-a1513"></a>
+
+- [ ] **A1513 — №13.7.1 — Materials native direct m² area family — CODE READY.** Exact same completed KP identity/owner/checkpoint and complete native family/siblings/area operands; existing typed area quantity + parent + formula atomic receipt/own inverse. Canonical EstimateDeletePreview totals and existing MaterialMoneyBatch/aggregate/paint both rows, no new queue. Direct ordinary unsigned only, pending cross-tab authoritative refresh outside this step. Sixteen SMR/VAT/row-rule checks and native drift/sibling/signed/inverse.
+
+<a id="s01-accept-a1514"></a>
+
+- [ ] **A1514 — №09.7.1 — exact plan + positional SMR warm pair — CODE READY (candidate).** Same existing Plan/Work typed commands and exact KP raw native work CAS/real token, Materials source retains qty/price/plan and uses no fictitious work cell. Forward mixed return and reverse positional work→distinct plan via existing accepted-frame publication; WPF held checks compile, runtime separate. General linked/company/complex pending pairs not admitted.
+
+<a id="s01-accept-a1515"></a>
+
+- [ ] **A1515 — №05.5 — linked/legal sale workbook — CODE READY (узкий набор).** Actual menu and exact native literal root owner/system/name/unit, component parent with unchanged children, typed parent propagation/independent stage roots, actual one CreateCellsCore/full graph/receipt/inverse. Native reviewed legal peer/act-line/header/storage witness masks only graph-owned unsigned prices and stage amounts; shared canonical KS allocation/financial policy exact rank/owner and signed history. No new DML. Unreviewed historical/stage-owned drafts, inherited copies/non-KP copied roots and standalone company component packages remain.
+
+Общая проверка A1510–A1515: App.Checks Release (cross-target) финальная сборка 0 ошибок; Core.Tests 686/689, все 3 исходных source failures воспроизведены на прежнем main (имена и причины совпали). Все новые проверки прошли. После восстановления облака код базы не менялся, рабочая БД не открывалась. Живой WPF/SQL отдельно. A1514 не закрывает весь 09.7.1 до доказательства actual held pair; A1515 дополнительно требует raw NativeDecimal СМР/transport для распределённых актов из того же native witness.

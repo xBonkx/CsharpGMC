@@ -37,6 +37,7 @@ public partial class EstimateView
 
     private SqlEstimateIdentityOriginal? MaterialsCostTabIdentity(MaterialsRow row, string field, SqlWriteFeedCursor cursor)
     {
+        if (field == "qty") return MaterialsAreaQuantityIdentity(row,cursor);
         if (field is not ("name" or "unit") || !MaterialsIdentityVisualTarget(_materialsMode, row) ||
             row.Source is not { ParentId: null, IsAreaSummary: false, Work: false } source ||
             source.Id != row.PositionId || !ReferenceEquals(source, _materialsById.GetValueOrDefault(source.Id)) ||
@@ -479,7 +480,8 @@ public partial class EstimateView
             mode == _materialsMode && ReferenceEquals(parent, row.Parent) && GridSelectionScope.IsCurrentRow(MaterialsGrid, row) &&
             !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
-        _ = SubmitCostTabRootIdentityAsync(original, row.PositionId, editor.Field, input, row.Name, row, Current);
+        if (editor.Field=="qty") _ = SubmitMaterialsAreaQuantityAsync(editor,original,input,Current);
+        else _ = SubmitCostTabRootIdentityAsync(original, row.PositionId, editor.Field, input, row.Name, row, Current);
     }
 
     private async Task SubmitCostTabRootIdentityAsync(SqlEstimateIdentityOriginal original, long id, string field,

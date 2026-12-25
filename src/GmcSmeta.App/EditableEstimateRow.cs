@@ -390,7 +390,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     // scalar, never an equal formatted label or an uncertain overlay.
     internal bool OwnsRootNumberPreview(string field,decimal value)
     {
-        if(field is not ("qty" or "price")) return false;
+        if(field is not ("qty" or "price" or "purchase_price" or "work_price")) return false;
         var slot=field=="price" ? _pricePreview : _numericPreviews?.GetValueOrDefault(field);
         return slot?.Current is {} edit && edit.Number==value &&
             (slot.OwnsPaint(edit,false) || slot.OwnsPaint(edit,true));

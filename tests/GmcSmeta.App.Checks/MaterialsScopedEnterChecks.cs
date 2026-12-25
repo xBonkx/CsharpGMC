@@ -56,9 +56,11 @@ internal static class MaterialsScopedEnterChecks
         Scenario(true,saleFirst:true,thirdInput:true,thirdQty:true,fourthInput:true,thirdFault:3);
         Scenario(false,planPair:true); Scenario(true,planPair:true);
         Scenario(false,planPair:true,reverse:true); Scenario(true,planPair:true,reverse:true);
+        Scenario(false,planPair:true,planWork:true); Scenario(true,planPair:true,planWork:true);
+        Scenario(false,planPair:true,planWork:true,reverse:true); Scenario(true,planPair:true,planWork:true,reverse:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0,bool discardDraft=false,bool thirdQty=false,bool fourthInput=false,bool failedDraft=false,bool draftUnknown=false,bool planPair=false,bool planWork=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -66,8 +68,10 @@ internal static class MaterialsScopedEnterChecks
             id.ToString(),"Материал "+id,"шт",2,10,20,3,false,""){ SystemId=system }).ToArray();
         if(precise=="qty") { roots[0]=roots[0] with {Qty=2.675432m, Amount=26.75m}; start+=6.75m; }
         if(precise=="price") { roots[0]=roots[0] with {Price=2.675m, Amount=5.35m}; start-=14.65m; }
+        var smrStart=planWork?4m*n:0m;
+        if(planWork)roots=roots.Select(r=>r with {WorkPrice=2m}).ToArray();
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
-            new(contract,"kp","",0,start,0,start,start,0,n)){RoundRows=true,SmrMode="sum",Statistics=new(start,0,0)};
+            new(contract,"kp","",0,start,smrStart,start+smrStart,start+smrStart,0,n)){RoundRows=true,SmrMode=planWork?"pos":"sum",Statistics=new(start,smrStart,0)};
         if(siblingUnknown.HasValue)
         {
             var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,start,null,false,""){SystemId=system};
@@ -88,7 +92,7 @@ internal static class MaterialsScopedEnterChecks
         var notes=new Dictionary<(long,string),SqlNoteWriteBaseline>();
         foreach(var r in roots)
         {
-            foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",3),("work_price",null),("area_manual",null)})
+            foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",3),("work_price",planWork?2d:null),("area_manual",null)})
                 numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,r.Id==1 && f==precise ? (f=="qty" ? 2.67543249d : 2.67500049d) : v));
             using var table=new DataTable(); object[] keys=[h.Cursor.ProtocolEpoch,(long)system,(long)obj,
                 r.Name,r.Unit,(long)r.Id+100,"","КП","Раздел",""];
@@ -169,27 +173,32 @@ internal static class MaterialsScopedEnterChecks
             if(planPair)
             {
                 var b=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[1].Id && !r.IsSystem);
-                var saleColumn=kp.Columns.Single(c=>c.SortMemberPath=="price");
+                var saleColumn=kp.Columns.Single(c=>c.SortMemberPath==(planWork?"work":"price"));
+                if(planWork)saleColumn.Visibility=Visibility.Visible;
+                var desired=planWork?"4":"12";var combined=start+smrStart+4m;
+                bool KpRoot(EditableEstimateRow r)=>planWork?r.PreviewWorkText==EstimateVisualPolicy.Money(4):r.DisplayAmount==24;
                 if(reverse)
                 {
                     var first=ScopedEnterHarness.Begin(kp,a,saleColumn)??throw new InvalidOperationException("КП sale unavailable");
-                    first.Text="12";ScopedEnterHarness.Enter(kp);
-                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"held client price");
+                    first.Text=desired;ScopedEnterHarness.Enter(kp);
+                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"held client price/work");
                     ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
-                    ScopedEnterHarness.Wait(()=>rows[0].PendingSaleText==Money.Format(12),"warm client price shared with Materials");
+                    ScopedEnterHarness.Wait(()=>h.Get("_acceptedCellTab") is {} own &&
+                        own.GetType().GetProperty("InputPrefix",BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(own) is not null &&
+                        rows[0].PendingSaleText==Money.Format(planWork?10:12),"warm client price/work owner shared with Materials");
                     Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Закуп за ед.")) is null,"same native root purchase admitted as independent");
                     var old=h.Get("_materialsFeedObserved");h.Set("_materialsFeedObserved",null);
                     Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Закуп за ед.")) is null,"foreign native checkpoint admitted plan");
                     h.Set("_materialsFeedObserved",old);
                     Edit(1,"Закуп за ед.","7");
-                    ScopedEnterHarness.Wait(()=>rows[1].PendingPurchaseAmount==Money.Format(14) && panel.MatContractPreview.Text.Contains(Money.Format(start+4)),
+                    ScopedEnterHarness.Wait(()=>rows[1].PendingPurchaseAmount==Money.Format(14) && panel.MatContractPreview.Text.Contains(Money.Format(combined)),
                         "actual sale and disjoint plan share the existing canonical contract and purchase totals");
-                    Check(h.Submitted.Length==1 && rows[0].PendingAmountText==Money.Format(24),"plan waited for client SQL");
+                    Check(h.Submitted.Length==1 && rows[0].PendingAmountText==Money.Format(planWork?20:24),"plan waited for client SQL");
                     if(!unknown)
                     {
                         ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
-                        ScopedEnterHarness.Wait(()=>b.PreviewPurchaseText==EstimateVisualPolicy.Money(7) && a.DisplayAmount==24,
-                            "combined plan+sale retained on return to КП");
+                        ScopedEnterHarness.Wait(()=>b.PreviewPurchaseText==EstimateVisualPolicy.Money(7) && KpRoot(a),
+                            "combined plan+sale/work retained on return to КП");
                     }
                 }
                 else
@@ -201,14 +210,18 @@ internal static class MaterialsScopedEnterChecks
                     ScopedEnterHarness.Wait(()=>a.PreviewPurchaseText==EstimateVisualPolicy.Money(7),"exact cost token on КП");
                     Check(ScopedEnterHarness.Begin(kp,a,saleColumn) is null,"same native plan root admitted");
                     var second=ScopedEnterHarness.Begin(kp,b,saleColumn)??throw new InvalidOperationException("independent client price must not wait for plan ACK");
-                    second.Text="12";ScopedEnterHarness.Enter(kp);
-                    Check(h.Submitted.Length==1 && a.PreviewPurchaseText==EstimateVisualPolicy.Money(7) && b.DisplayAmount==24,
-                        "accepted plan and client price must both paint before SQL");
+                    second.Text=desired;ScopedEnterHarness.Enter(kp);
+                    Check(h.Submitted.Length==1 && a.PreviewPurchaseText==EstimateVisualPolicy.Money(7) && KpRoot(b),
+                        "accepted plan and client price/work must both paint before SQL");
+                    ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+                    ScopedEnterHarness.Wait(()=>rows[0].PendingPurchaseAmount==Money.Format(14) && rows[1].PendingAmountText==Money.Format(planWork?20:24) &&
+                        panel.MatContractPreview.Text.Contains(Money.Format(combined)),"forward plan and client price/work retain joint Materials frame before ACK");
+                    Check(h.Submitted.Length==1,"return waited for SQL or submitted another writer");
                 }
                 if(unknown){h.FinishCrossTab(1,true,false);return;}
                 h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"native plan and sale FIFO");
-                Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==roots[1].Id && d.Target.Field==(reverse?"purchase_price":"price") &&
-                    Equals(d.Expected.Value,reverse?3d:10d) && Equals(d.Desired.Value,reverse?7d:12d)),"second writer used its exact native value, not borrowed display");
+                Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==roots[1].Id && d.Target.Field==(reverse?"purchase_price":planWork?"work_price":"price") &&
+                    Equals(d.Expected.Value,reverse?3d:planWork?2d:10d) && Equals(d.Desired.Value,reverse?7d:planWork?4d:12d)),"second writer used its exact native value, not borrowed display");
                 h.FinishCrossTab(2,false,false);return;
             }
             var thirdSource=third?.SummaryGrid.ItemsSource;

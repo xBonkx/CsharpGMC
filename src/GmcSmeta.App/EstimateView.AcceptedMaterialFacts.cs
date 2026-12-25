@@ -28,10 +28,12 @@ public partial class EstimateView
         var order=_materialsOrderVersion; var sort=_materialsSort; var filter=ExportFilter();
         var cursor=_scopedMaterialsCursor; var observed=_materialsFeedObserved;
         var summary=_summaryPublishedAmounts; var sumView=_summaryAggregateBaseline; var sumRows=SummaryGrid?.ItemsSource;
+        var sumOptions=sumRows is not null ? CaptureSummaryProjectionOptions() : null; var admittedKinds=_scopedFeedKinds;
+        var sumCursor=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved;
         var visits = new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
             page=>page switch { "estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,
                 "summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible }, ()=>_totalsFeedVisit);
-        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
+        bool Same(SqlWriteFeedCursor? c) => c?.IsSameCompletedCheckpoint(owner)==true;
         bool Basis() => !completion.IsCompleted && !_detached && OrdinaryEstimateMoneyOwner && nonce==_scopedReadNonce &&
             ReferenceEquals(doc,_estimate) && ReferenceEquals(owner,_scopedCursor) && _materialsRevision==_serverRevision &&
             _publishedEstimateRevision==_serverRevision && ReferenceEquals(snapshot,_materialsData) &&
@@ -43,15 +45,18 @@ public partial class EstimateView
             retained.All(p=>ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key)) && !p.Value.Uncertain &&
                 !p.Value.SupersededFinancial && p.Value.SettledAfter==long.MaxValue);
         bool Owns()=>Basis() && visits.Current;
-        bool Summary()=>summary is not null && sumRows is not null && _summaryMode=="kp" && ScopedSummaryUnfiltered &&
-            !_summaryLoading && !_summaryBusy && _summaryMoneyDrafts.Count==0 && !HasGridEdit(SummaryGrid) &&
+        bool Summary()=>summary is not null && sumRows is not null && sumOptions is { Mode: "kp" or "sup" or "same" } &&
+            SummaryOptionsStillCurrent(sumOptions) && !_summaryLoading && !_summaryBusy && !_summaryProjection.IsPending &&
+            !_summarySearchProjection.IsPending && !_summarySearchDirty && _summaryDeferredRows is null &&
+            _summaryMoneyDrafts.Count==0 && !HasGridEdit(SummaryGrid) &&
             _summaryRevision==_serverRevision && ReferenceEquals(summary,_summaryPublishedAmounts) &&
             ReferenceEquals(sumView,_summaryAggregateBaseline) && ReferenceEquals(summary,sumView?.AmountSnapshot) &&
             ReferenceEquals(summary.Data,_costSummaryData) && summary.Data.Origin?.ContractId==doc.ContractId &&
             ReferenceEquals(sumRows,SummaryGrid?.ItemsSource) && ReferenceEquals(owner,_scopedSummaryOwner) &&
-            Same(_scopedSummaryCursor) && Same(_summaryFeedObserved);
+            ReferenceEquals(sumCursor,_scopedSummaryCursor) && ReferenceEquals(sumCursor,_summaryFeedBasis) && Same(sumCursor) &&
+            ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen) && admittedKinds is not null &&
+            _summaryFeedKinds?.SetEquals(admittedKinds)==true;
         var Totals=CaptureAcceptedWarmTotals(doc,owner,nonce,Summary);
-        var admittedKinds=_scopedFeedKinds;
         var cold=admittedKinds?.Contains(writer.Intent.Kind)==true;
         var coldSummary=cold && ColdAcceptedAvailable("summary");
         var coldTotals=cold && ColdAcceptedAvailable("totals");
@@ -68,4 +73,47 @@ public partial class EstimateView
         tab.WarmDiscountTarget=Target;
         tab.BeginOwnMove=(from,to)=>Target(to) ? visits.Begin(from,to,Basis) : null;
     }
+
+    // A changed invoice may change the missing-price cohort and its cost sort.
+    // Reuse the Summary's existing read-only shape/viewport publisher instead
+    // of painting detached labels onto the old filter order.
+    private bool PaintAcceptedFactSummary(AcceptedMoneyImage delta, SummaryProjection baseline,
+        PreparedSummaryProjection projection, SummaryProjectionOptions options, Func<bool> current, Stack<Action> undo)
+    {
+        var grid=SummaryGrid; var source=grid.ItemsSource;
+        bool SameBasis()=>ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(source,grid.ItemsSource) &&
+            ReferenceEquals(baseline,_summaryAggregateBaseline) && ReferenceEquals(baseline.AmountSnapshot,_summaryPublishedAmounts) &&
+            !HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null && _summaryMoneyDrafts.Count==0;
+        bool Owns()=>current() && SameBasis() && SummaryOptionsStillCurrent(options);
+        if(!Owns() || _summaryConfirmedOrder is not null || _summaryReadOnlyShape || _summaryDisplayMissing is not null) return false;
+        var touched=delta.AffectedSummaryIds.ToHashSet();
+        var labels=projection.Result.Rows.ToDictionary(SummaryRowSequence.Identity,StringComparer.Ordinal);
+        undo.Push(() =>
+        {
+            if(!SameBasis()) return;
+            RestoreSummaryMoneyShape(SameBasis);
+            if(!SameBasis()) return;
+            _summaryDraftShown=null;
+            if(ReferenceEquals(_summaryDisplayMissing,projection.Missing)) _summaryDisplayMissing=null;
+            PaintSummaryTileValues(baseline,_summaryMissingIndex,publicationCurrent:SameBasis);
+            if(SameBasis()) ShowSummaryMissingCaption();
+        });
+        if(!TryShowSummaryMoneyShape(projection.Result,fixedDocument:true,outsideFolded:null,current:Owns,shown:out var shown)) return false;
+        _summaryDraftShown=shown;
+        foreach(var row in grid.Items.OfType<SummaryRow>())
+        {
+            if(!Owns()) return false;
+            if(!row.IsTotalRow && !row.MemberIds.Any(touched.Contains)) continue;
+            if(!labels.TryGetValue(SummaryRowSequence.Identity(row),out var next)) return false;
+            if(ReferenceEquals(row,next)) continue; // a new filter member is already a read-only projected row
+            undo.Push(() => { if(row.OwnsCrossFinancialMoney(next)) row.LinkMoney(null); });
+            row.LinkMoney(next);
+        }
+        if(!Owns()) return false;
+        _summaryDisplayMissing=projection.Missing;
+        if(!PaintSummaryTileValues(projection.Result,projection.Missing,projection.Result.Shown,publicationCurrent:Owns) || !Owns()) return false;
+        ShowSummaryMissingCaption();
+        return Owns();
+    }
+
 }

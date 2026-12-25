@@ -666,6 +666,66 @@ public sealed class SqlEstimateIdentityTests
     }
 
     [Theory]
+    [MemberData(nameof(PartialGroupContractMoneyTests.Terms),MemberType=typeof(PartialGroupContractMoneyTests))]
+    public void MaterialsAreaFamilyUsesNativeQuantityCommandAndCanonicalParentMoney(string mode,bool roundRows,bool vatTop)
+    {
+        var owner=Owner();
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,[
+            R(1,"Сводная","м²",quantity:2,extra:"{\"m2\":true}"),
+            R(2,parent:1,quantity:5,manual:.25,formulas:"{\"qty\":\"=2+3\",\"price\":\"=7*2\"}"),
+            R(3,parent:1,quantity:2,manual:.375),R(4,"Клапан","шт",quantity:4)]){EstimateCells=true};
+        using var settings=new System.Data.DataTable();
+        settings.Columns.Add("key");settings.Columns.Add("rules");
+        settings.Rows.Add(owner.Form,System.Text.Json.JsonSerializer.Serialize(new{round_rows=roundRows,vat_top=vatTop}));
+        using var reader=settings.CreateDataReader();var rules=TagRules.Read(reader);
+        var terms=new TotalsContract(12,"kp",owner.Form,22m,mode,19.125m,7.5m,2.125m,.335m,3.5m);
+        TotalsSystem[] systems=[new(11,7.125m)];
+        EstimateRow Build(Row n,decimal price,decimal? plan)=>new(RowKind.Position,n.Parent is null?0:1,(int)n.Id,(int)n.Id,n.Parent.HasValue,
+            n.Id.ToString(),(string)n.Name.Value!,(string)n.Unit.Value!,Convert.ToDecimal(n.Quantity.Value),price,
+            Money.Amount(Convert.ToDecimal(n.Quantity.Value),price),plan,false,"")
+        {SystemId=11,ParentPositionId=(int?)n.Parent,IsAreaSummary=SqlEstimateIdentityOriginal.Summary(n),
+            AreaManual=n.Manual.Value as double?,Formulas=n.Formulas.Value as string??"",WorkPrice=.125m};
+        var rows=original.Rows.Values.Select(n=>Build(n,n.Id==1?10.005m:n.Id==4?2.675m:0m,n.Id==2?null:1.25m)).ToArray();
+        ContractTotals Total(IEnumerable<EstimateRow> candidateRows)=>Totals.CalculateOne(rules,terms,systems,candidateRows.Select(r=>
+            new TotalsPosition(11,r.Qty,r.Price,r.WorkPrice!.Value,r.OutOfKp,r.IsSub)).ToArray(),rows.Length);
+        var totals=Total(rows);
+        var header=new EstimateRow(RowKind.System,0,0,0,false,"","П1","",0,0,0,null,false,""){SystemId=11};
+        var basis=new EstimateDocument(12,"","","","",owner.Form,22m,vatTop,false,"",1,rows.Length,
+            [header,..rows],rows,totals){RoundRows=roundRows,RowRounding=rules.RowRounding(owner.Form),
+            SmrMode=mode,SmrPercent=terms.SmrPercent,Statistics=EstimateReader.Statistics(totals)};
+        var physical=rows.Select(r=>new CostMaterialsPosition(r.Id,11,r.ParentPositionId,r.Name,r.Unit,r.Qty,r.Price,
+            r.PurchasePrice,r.Id==3?0m:null,r.Id==3?"Поставщик":"","", "пометка",false)
+            {IsAreaSummary=r.IsAreaSummary,NativeProcurementId=r.Id==3?88L:null}).ToArray();
+        var materials=new CostMaterialsData([],physical,terms.Transport,null,false);
+        Assert.True(SqlEstimateIdentityCommand.SupportsMaterialAreaQuantity(original,physical[1],physical[0]));
+        var session=Guid.NewGuid();
+        var command=SqlEstimateIdentityCommand.Create(original,"qty",[2],"=2+1",Guid.NewGuid(),session);
+        Assert.Equal(V(1.5d),Change(command,1,"qty").Desired);
+        Assert.Equal(V(3d),Change(command,2,"qty").Desired);
+        var projection=Assert.IsType<SqlEstimateIdentityCommand.MaterialAreaPreview>(command.PreviewMaterialAreaQuantity(basis,materials,default));
+        var after=projection.Image;
+        Assert.Same(command,projection.Command);Assert.Same(basis,projection.Basis);Assert.Same(materials,projection.Materials);
+        Assert.Equal(1.5m,after.PositionsInOrder[0].Qty);
+        Assert.Equal(3m,after.PositionsInOrder[1].Qty);
+        Assert.Equal(15.01m,after.PositionsInOrder[0].Amount);
+        Assert.Same(rows[2],after.PositionsInOrder[2]);Assert.Same(rows[3],after.PositionsInOrder[3]);
+        Assert.Equal(Total([rows[0] with{Qty=1.5m},rows[1] with{Qty=3m},rows[2],rows[3]]),after.Totals);
+        Assert.NotEqual(totals.Total,after.Totals.Total);
+        Assert.Null(command.PreviewMaterialAreaQuantity(basis,materials with{Positions=[physical[0],physical[1],physical[3]]},default));
+        Assert.Null(command.PreviewMaterialAreaQuantity(basis,materials with{Positions=[physical[0],physical[1],physical[2] with{Qty=3m},physical[3]]},default));
+        var altered=rows[2] with{AreaManual=Math.BitIncrement(.375d)};
+        Assert.Null(command.PreviewMaterialAreaQuantity(basis with{PositionsInOrder=[rows[0],rows[1],altered,rows[3]],
+            Rows=[header,rows[0],rows[1],altered,rows[3]]},materials,default));
+        Assert.Null(command.PreviewMaterialAreaQuantity(basis with{Locked=true},materials,default));
+        var undo=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.Equal(V(2d),Change(undo,1,"qty").Desired);
+        Assert.Equal(V(5d),Change(undo,2,"qty").Desired);
+        Assert.Equal(Change(command,2,"formula_qty").Expected,Change(undo,2,"formula_qty").Desired);
+        Assert.DoesNotContain(command.Intent.Changes,c=>c.Target.Id==3 || c.Target.Field is "price" or "purchase_price");
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),Confirm(command),Guid.NewGuid()));
+    }
+
+    [Theory]
     [InlineData("name", "Воздуховод 400x100", 5d)]
     [InlineData("unit", "шт", 0d)]
     [InlineData("area_manual", "0.25", 1.25d)]

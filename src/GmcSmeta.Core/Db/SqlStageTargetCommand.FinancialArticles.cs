@@ -45,23 +45,44 @@ internal sealed partial class SqlStageTargetCommand
     // rows with the same streaming codec as lifecycle/charge preservation.
     internal static string ReadArticleFinancialWitness(SqlConnection conn, SqlTransaction tx, long fullId,
         SqlSectionIdentity owner, IReadOnlyList<SqlWriteChange> changes, CancellationToken token = default,
-        bool preserveDirectTransportPeers=false)
+        bool preserveDirectTransportPeers=false,SqlLinkedFinancialGraph.Snapshot? saleGraph=null,
+        IDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>? saleCharges=null)
     {
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
         var hint = writing ? " WITH (HOLDLOCK)" : "";
         // The compound stage writer already proves its full client money
         // group. A direct legal transport has no such projection; include
         // every other raw client field, form and tag, masking only its own sale.
-        var directClientFields=preserveDirectTransportPeers ? """
+        // A sale workbook's full graph already proves the exact postimage
+        // of every graph-owned price and stage money value. Preserve ALL
+        // other native legal/header/line fields, including foreign peers.
+        var sale=saleGraph is not null;
+        var saleInput=sale ? """
+            DECLARE @saleLines TABLE(id bigint PRIMARY KEY);
+            DECLARE @saleOwners TABLE(id bigint PRIMARY KEY);
+            INSERT @saleLines SELECT n.value('(@id)[1]','bigint') FROM @saleLineIds.nodes('/ids/i') AS x(n);
+            IF @@ROWCOUNT<>@saleLineCount THROW 51007,'Incomplete sale line witness',1;
+            INSERT @saleOwners SELECT n.value('(@id)[1]','bigint') FROM @saleOwnerIds.nodes('/ids/i') AS x(n);
+            IF @@ROWCOUNT<>@saleOwnerCount THROW 51007,'Incomplete sale owner witness',1;
+            """ : "";
+        var linePrice=sale ? "CASE WHEN EXISTS(SELECT 1 FROM @saleLines x WHERE x.id=l.id) THEN NULL ELSE l.price END" : "l.price";
+        var directClientFields=sale ? """
+            ,c.smr_mode,c.smr_percent,
+            CASE WHEN EXISTS(SELECT 1 FROM @saleOwners x WHERE x.id=c.id) THEN NULL ELSE c.smr_amount END,
+            CASE WHEN EXISTS(SELECT 1 FROM @saleOwners x WHERE x.id=c.id) THEN NULL ELSE c.transport_amount END,
+            CASE WHEN EXISTS(SELECT 1 FROM @saleOwners x WHERE x.id=c.id) THEN NULL ELSE c.pnr_amount END,
+            c.form,c.vat_rate,c.locked,c.kind,c.base_contract_id,c.stage_of,c.agreement_id
+            """ : preserveDirectTransportPeers ? """
             ,c.smr_mode,c.smr_percent,c.smr_amount,
             CASE WHEN c.id=@transportAmount THEN NULL ELSE c.transport_amount END,
             c.pnr_amount,c.form,c.vat_rate,c.locked,c.kind,c.base_contract_id,c.stage_of,c.agreement_id
             """ : "";
-        var directTags=preserveDirectTransportPeers ? $$"""
+        var directTags=preserveDirectTransportPeers || sale ? $$"""
             SELECT t.id,t.[key],t.rules FROM dbo.tags t{{hint}}
             WHERE EXISTS(SELECT 1 FROM dbo.contracts c JOIN @owners o ON o.id=c.id WHERE c.form=t.[key]) ORDER BY t.id;
             """ : "";
         using var cmd = new SqlCommand($$"""
+            {{saleInput}}
             DECLARE @owners TABLE(id bigint PRIMARY KEY);
             INSERT INTO @owners SELECT c.id FROM dbo.contracts c{{hint}}
             WHERE c.id=@full OR c.stage_of=@full OR c.base_contract_id=@full
@@ -80,7 +101,7 @@ internal sealed partial class SqlStageTargetCommand
                 UNION
                 SELECT l.id FROM @owners o JOIN dbo.systems s ON s.contract_id=o.id
                     JOIN dbo.positions p ON p.system_id=s.id JOIN dbo.act_lines l{{hint}} ON l.position_id=p.id)
-            SELECT l.id,l.act_id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,a.contract_id
+            SELECT l.id,l.act_id,l.position_id,l.qty,l.qty_formula,{{linePrice}},l.work_price,a.contract_id
             FROM line_ids ids JOIN dbo.act_lines l{{hint}} ON l.id=ids.id JOIN dbo.acts a ON a.id=l.act_id
             ORDER BY l.id;
             SELECT c.id,c.discount_percent,c.pnr_cost,
@@ -98,16 +119,34 @@ internal sealed partial class SqlStageTargetCommand
             cmd.Parameters.Add(parameter, SqlDbType.BigInt).Value = (object?)changes
                 .Where(c => c.Target.Entity == SqlWriteEntity.Contract && c.Target.Field == field)
                 .Select(c => (long?)c.Target.Id).SingleOrDefault() ?? DBNull.Value;
-        if(preserveDirectTransportPeers)
+        if(preserveDirectTransportPeers && !sale)
             cmd.Parameters.Add("@transportAmount",SqlDbType.BigInt).Value=owner.ContractId;
+        if(saleGraph is not null)
+        {
+            void Bind(string parameter,string count,IEnumerable<long> keys)
+            {
+                var ids=keys.Order().ToArray();
+                var xml=new System.Xml.Linq.XElement("ids",ids.Select(id=>new System.Xml.Linq.XElement("i",new System.Xml.Linq.XAttribute("id",id))));
+                cmd.Parameters.Add(parameter,SqlDbType.Xml).Value=xml.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+                cmd.Parameters.Add(count,SqlDbType.Int).Value=ids.Length;
+            }
+            // Only graph-owned native keys can be masked; signed act rows
+            // and all foreign rows outside this complete graph remain raw.
+            var cells=saleGraph.Cells;
+            Bind("@saleLineIds","@saleLineCount",cells.Where(p=>p.Key is {Entity:SqlWriteEntity.ActLine,Field:"act_id"} &&
+                p.Value.Value is long act && cells.GetValueOrDefault(new(SqlWriteEntity.Act,act,"signed"))?.MatchesNative(false)==true)
+                .Select(p=>p.Key.Id));
+            Bind("@saleOwnerIds","@saleOwnerCount",cells.Keys.Where(k=>k is {Entity:SqlWriteEntity.Contract,Field:"object_id"}).Select(k=>k.Id));
+        }
         if (owner.AgreementId is not null) SqlTotalsArticleCommand.BindLegalStorage(cmd, owner);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token, CommandBehavior.SequentialAccess);
-        return ReadArticleFinancialWitness(reader, owner.AgreementId is not null, token,preserveDirectTransportPeers);
+        return ReadArticleFinancialWitness(reader, owner.AgreementId is not null, token,preserveDirectTransportPeers||sale,saleCharges);
     }
 
     internal static string ReadArticleFinancialWitness(System.Data.Common.DbDataReader reader,
-        bool legalStorage, CancellationToken token = default,bool preserveDirectTransportPeers=false) => SqlWriteFingerprint.ComputeEvidence(writer =>
+        bool legalStorage, CancellationToken token = default,bool preserveDirectTransportPeers=false,
+        IDictionary<long,(SqlWriteValue Smr,SqlWriteValue Transport)>? saleCharges=null) => SqlWriteFingerprint.ComputeEvidence(writer =>
     {
         token.ThrowIfCancellationRequested();
         SqlWriteBinaryCodec.Text(writer, "stage-article-native-peers-v1");
@@ -121,7 +160,22 @@ internal sealed partial class SqlStageTargetCommand
             {
                 token.ThrowIfCancellationRequested();
                 writer.Write(true);
-                for (var col = 0; col < columns; col++) SqlNativeValueWitness.WriteEvidence(writer, reader, col, token);
+                long actId=0;SqlWriteValue? smr=null;
+                for (var col = 0; col < columns; col++)
+                {
+                    // Read selected native charges in the very same ordinal
+                    // pass and scalar encoding, without buffering peer text.
+                    if(result==0 && saleCharges is not null &&
+                        (col==0 || (col is 9 or 10 && saleCharges.ContainsKey(actId))))
+                    {
+                        var scalar=SqlWriteValue.From(reader.IsDBNull(col)?null:reader.GetValue(col));
+                        SqlWriteBinaryCodec.Scalar(writer,scalar);
+                        if(col==0) actId=SqlInteger.RequireInt64(scalar.Value);
+                        else if(col==9) smr=scalar;
+                        else saleCharges[actId]=(smr!,scalar);
+                    }
+                    else SqlNativeValueWitness.WriteEvidence(writer, reader, col, token);
+                }
             }
             writer.Write(false);
             if (reader.NextResult() != (++result != shape.Length || legalStorage))

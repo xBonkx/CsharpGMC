@@ -12,21 +12,24 @@ internal sealed partial class SqlActExtraCommand
     // a foreign section, sub-kopeck or over-assigned amount cannot be hidden
     // by filtering/re-rounding that map. The original JSON stays untouched.
     internal static bool ExactPayableAllocation(SqlActChargeOriginal.Scope header,IReadOnlySet<long>? systems,
+        decimal smr,decimal transport) =>
+        ExactPayableAllocation(header.SectionJson,header.SmrBySystem,header.SmrMode=="pos",systems,smr,transport);
+
+    internal static bool ExactPayableAllocation(string sectionJson,bool bySystem,bool positional,IReadOnlySet<long>? systems,
         decimal smr,decimal transport)
     {
-        if(header.SectionJson.Length==0) return !header.SmrBySystem || systems is {Count:>0};
+        if(sectionJson.Length==0) return !bySystem || systems is {Count:>0};
         if(systems is not {Count:>0}) return false;
-        var positional=header.SmrMode=="pos";
         KsActAllocation.SectionAmounts manual;
-        try { manual=KsActAllocation.ReadManual(header.SectionJson,exact:true)!; }
+        try { manual=KsActAllocation.ReadManual(sectionJson,exact:true)!; }
         catch(Exception ex) when(ex is FormatException or System.Text.Json.JsonException or InvalidOperationException or OverflowException)
         { return false; }
         bool ValidMap(IReadOnlyDictionary<long,decimal> map,decimal total)=>map.All(x=>
             (x.Key==0 || systems.Contains(x.Key)) && x.Value==Money.Round2(x.Value)) && map.Values.Sum()<=total;
         if(!ValidMap(manual.Smr,smr) || !ValidMap(manual.Transport,transport) ||
-            (positional && manual.Smr.Count!=0 || !header.SmrBySystem && manual.Smr.Keys.Any(id=>id!=0))) return false;
+            (positional && manual.Smr.Count!=0 || !bySystem && manual.Smr.Keys.Any(id=>id!=0))) return false;
         // The complete positional operands are checked separately below.
-        var resolved=KsActAllocation.ResolveParsed([],systems,smr,transport,positional,header.SmrBySystem,manual,false);
+        var resolved=KsActAllocation.ResolveParsed([],systems,smr,transport,positional,bySystem,manual,false);
         return resolved.Smr.Values.Sum()==smr && resolved.Transport.Values.Sum()==transport;
     }
 

@@ -127,10 +127,14 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("Пропустить эту входящую строку?",ui);
         Assert.Contains("ExcelExistingUpdatePlan.RetainsReviewedQuantity(source,row)",ui);
         Assert.Contains("Family:offered?.FamilyFor(row.Id)",ui);
+        Assert.Contains("FamilyReview:offered?.FamilyReviewFor(row.Id)",ui);
+        Assert.Contains("SelectedIndex=-1,HorizontalAlignment=HorizontalAlignment.Stretch",ui);
+        Assert.Contains("pairs.Length==offer.Rows.Count && offer.CanComplete",ui);
+        Assert.Contains("chosen=chosen with {Family=reviewed}",ui);
         Assert.Contains("chosen.FamilyText",ui);
         Assert.Contains("Подтвердить все перечисленные пары? Вся семья останется без записи",ui);
         Assert.Contains("выбранной позиции останутся без записи",ui);
-        Assert.Contains("offer.Choose(_mappingChoices,source.Ordinal,old?.Id??0)",scoped);
+        Assert.Contains("offer.Choose(_mappingChoices,source.Ordinal,old?.Id??0,chosen.Family)",scoped);
         var partial=scoped.IndexOf("if(pairs.Length!=offer.Rows.Count)",StringComparison.Ordinal);
         var noWrite=scoped.IndexOf("return;",partial,StringComparison.Ordinal);
         var verify=scoped.IndexOf("scope.Read(block.Block,token,pairs)",StringComparison.Ordinal);
@@ -148,7 +152,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         var spec=Source("GmcSmeta.Core", Path.Combine("Db","SqlExcelAppendCommand.Specification.cs"));
         Assert.Contains("ReviewProof:selection.ReviewProof",spec);
         Assert.Contains("plan.ScopedQuantityMapping(actual,ct,capabilities.CanAppend)",compare);
-        Assert.Contains("ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(member,old,parent,0)",spec);
+        Assert.Contains("ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(member,old,parent,0,allowReviewedRename:true)",spec);
         Assert.Contains("keep.Add(new(member,old,RetainsOrdinaryValues:true))",spec);
         Assert.Contains("spec.ChildParents,spec.ReviewProof),quantityEvidence)",spec);
         Assert.DoesNotContain("PublishPlan(",scoped);

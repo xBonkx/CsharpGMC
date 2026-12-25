@@ -251,7 +251,7 @@ internal sealed partial class SqlExcelAppendCommand
                             at[index++] is not {ReviewedRetained:true,Existing:{} old,Source:{} member,Action:ExcelExistingAction.Skip} childDiff ||
                             member.ParentOrdinal!=source.Ordinal || member.ParentName!=source.Name ||
                             !members.Add(old.Id) || reviewedMapping?.Invoke(childDiff)!=true ||
-                            !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(member,old,parent,0))
+                            !ExcelExistingUpdatePlan.MatchesRetainedFamilyMember(member,old,parent,0,allowReviewedRename:true))
                             return null;
                         keep.Add(new(member,old,RetainsOrdinaryValues:true));
                     }

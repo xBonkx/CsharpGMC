@@ -349,7 +349,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("quantity.FollowsLiteralEstimateField(price,qtyOriginal) && MatchesLiteralRootNumber(sell,source,sale,\"price\")",aggregate);
         Assert.Contains("field==\"qty\" ? source.Qty==old && painted==(source with {Qty=next})",aggregate);
         var accepted=Read("EstimateView.AcceptedMoney.cs");
-        Assert.Contains("grouping==\"kp\" && RootSource(allowSale:true)",accepted);
+        Assert.Contains("grouping==\"kp\" && RootSource(allowSale:true,allowWork:true)",accepted);
     }
 
     [Fact]
@@ -437,7 +437,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("var carried=tab.WarmPairReturn?.Owner",money);
         Assert.Contains("if(carried?.Invoke()==false) return",money);
         Assert.Contains("tab.ImageCurrent = carried ?? current",money);
-        Assert.Contains("retained?.First.Tiles ?? baseline.Value",money);
+        Assert.Contains("retained?.First?.Tiles ?? baseline.Value",money);
         Assert.Contains("PaintMaterialsContractPreview(image.Totals,image)",money);
         Assert.Contains("PaintSummaryTileValues(returning.First.Result,returning.First.Missing)",money);
         Assert.Contains("PaintSummaryContractPreview(image.Totals)",money);
@@ -453,9 +453,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var roots=money.Split("private Dictionary<long,WarmLiteralRoot>? CaptureWarmLiteralRoots(")[1]
             .Split("private void CaptureWarmPairReturn(")[0];
         foreach(var guard in new[]{"!fields.Add((entry.Id,entry.Field))","!HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce)",
-            "var plan=entry.Field==\"purchase_price\" && ExactWarmPlanTail(burst)",
+            "var plan=entry.Field==\"purchase_price\" && pair",
             "!CanProjectIndependentLeaf(row.Source,plan?\"price\":entry.Field,kp)","!SameWarmRootNumbers(kp,native,entry.Id,burst.Cursor.ProtocolEpoch)",
-            "plan && (!_materialsById.TryGetValue(entry.Id,out var cost) || !SameWarmMaterialPlanNative(burst,row.Source,cost))",
+            "(plan || work) && (!_materialsById.TryGetValue(entry.Id,out var cost) || !SameWarmMaterialPlanNative(burst,row.Source,cost))",
             "before with {Qty=value}:before with {Price=value}"}) Assert.Contains(guard,roots);
         var capture=money.Split("private void CaptureWarmPairReturn(")[1].Split("private WarmThirdCost? CaptureWarmThird(")[0];
         foreach(var guard in new[]{"!sameRootPair && tab.Mode!=\"materials\"","series.Length==burst.Accepted.Count",
@@ -648,7 +648,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var cells = Read("EstimateView.ScopedCells.cs");
         var enqueue = cells.Split("queue.EnqueueScoped(prepared, reservation);")[1];
         Assert.Contains("queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion)", cells[..cells.IndexOf("burst.Accepted.Add(accepted);")]);
-        Assert.Contains("burst.Accepted.Add(accepted);\n        CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber);", enqueue.Replace("\r\n", "\n"));
+        Assert.Contains("burst.Accepted.Add(accepted);",enqueue);
+        Assert.Contains("CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber ?? retainedPlan);",enqueue);
+        Assert.Contains("ReferenceEquals(planOwner.Burst,burst)",enqueue);
         var src = Read("EstimateView.xaml.cs");
         var proof = src.Split("private AcceptedCellTab? CurrentAcceptedCellTab =>")[1].Split("private AcceptedCellTab? NavigableCellTab =>")[0];
         Assert.Contains("NavigableCellTab => CurrentAcceptedCellTab is {Burst:{LinkedPriceSeries:null,FinancialRootBasis:null}}", src);
@@ -745,6 +747,21 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ExactWarmPlanTail(burst)",cells);
         Assert.Contains("!ExactWarmPlanTail(burst) && !prefix.Contains(id)",cells);
         Assert.Contains("Capture(basis.Image); total=basis.Image.Totals;",Read("EstimateView.Materials.Aggregates.cs"));
+    }
+
+    [Fact]
+    public void WarmPositionWorkAndPlanShareCanonicalHeaderAndRealNativeTokensInBothDirections()
+    {
+        var cells=Read("EstimateView.ScopedCells.cs");
+        foreach(var guard in new[]{"burst.Document.SmrMode!=\"pos\"","!raw.Value.Equals(change.Expected)",
+            "MaterialPlanPairCommands(plan,sale)","Source.OwnsRootNumberPreview(\"work_price\",desired)",
+            "CaptureForwardPlanReturn(planTab,planRow,plan)","ownPlan.Input.PricePreview+=BeginScopedPricePreview"})Assert.Contains(guard,cells);
+        var accepted=Read("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("RootSource(allowSale:true,allowWork:true)",accepted);
+        Assert.Contains("returning.Prefix.Input.Field==\"purchase_price\" && exact.Source?.Plan!=returning.Prefix.After.PurchasePrice",accepted);
+        Assert.Contains("ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable",accepted);
+        Assert.Contains("if(adopt && prefix.First.Field==\"work_price\") prefix.RetainWork(this,burst)",Read("EstimateView.Materials.cs"));
+        Assert.Contains("ReferenceEquals(planBatch.Inputs,ownPlan.Command.Intent.Changes)",Read("EstimateView.Materials.Aggregates.cs"));
     }
 
 }

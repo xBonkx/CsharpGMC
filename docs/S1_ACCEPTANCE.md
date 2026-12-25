@@ -1207,3 +1207,10 @@
 - 11.5.2 exact parent header native retention · [№A1507](S1_ACCEPT_A1000.md#s01-accept-a1507)
 - 13.8.1/2 direct stage canonical terminal proof · [№A1508](S1_ACCEPT_A1000.md#s01-accept-a1508)
 - 14.2.3.1 native complete warm Summary reuse · [№A1509](S1_ACCEPT_A1000.md#s01-accept-a1509)
+
+- 08.6 native history 10000 bound · [№A1510](S1_ACCEPT_A1000.md#s01-accept-a1510)
+- 04.5.2 explicit direct child family review · [№A1511](S1_ACCEPT_A1000.md#s01-accept-a1511)
+- 09.5.3 filtered/sorted accepted fact Summary · [№A1512](S1_ACCEPT_A1000.md#s01-accept-a1512)
+- 13.7.1 Materials direct area family · [№A1513](S1_ACCEPT_A1000.md#s01-accept-a1513)
+- 09.7.1 plan + positional SMR warm pair · [№A1514](S1_ACCEPT_A1000.md#s01-accept-a1514)
+- 05.5 linked/legal sale workbook · [№A1515](S1_ACCEPT_A1000.md#s01-accept-a1515)

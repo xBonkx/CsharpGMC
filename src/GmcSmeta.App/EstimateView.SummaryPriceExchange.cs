@@ -22,6 +22,7 @@ public partial class EstimateView
             _summaryFeedKinds is not { } kinds) return;
         var legalPlan=document.Kind is "dop" or "main";
         var basis = legalPlan ? _scopedSummaryNumberedPlan : _scopedSummaryFinancial;
+        var linkedBasis=_scopedSummaryNumberedPlan??_scopedSummaryFinancial;
         var numbers = _scopedSummaryNumbers;
         var suppliers = _scopedSummarySuppliers;
         var articles = _scopedSummaryArticles;
@@ -32,7 +33,10 @@ public partial class EstimateView
             articles.ObjectId==_objectId && articles.ContractId==_contractId && articles.ProtocolEpoch==cursor.ProtocolEpoch &&
             SqlSummaryPriceExchange.SupportsTransportExchangeOwner(articles) &&
             (!articles.StageGroup || kinds.Contains(SqlStageTargetCommand.FixtureKind));
-        if (!PricesAvailable() && !TransportAvailable()) return;
+        bool LinkedSalesAvailable()=>kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            FinancialBasisCurrent(linkedBasis,cursor) && linkedBasis!.Original.Identity.ObjectId==_objectId &&
+            linkedBasis.Original.FixtureNonce==nonce && SqlSummaryPriceExchange.SupportsLinkedSaleWorkbook(linkedBasis.Original,data);
+        if (!PricesAvailable() && !TransportAvailable() && !LinkedSalesAvailable()) return;
         var window = Window.GetWindow(this);
         var connection = _sqlConnectionString;
         var session = _scopedSession;
@@ -49,7 +53,7 @@ public partial class EstimateView
             load == _summaryLoadVersion && filter == _summaryTransportFilterVersion &&
             nonce == _scopedReadNonce && session == _scopedSession && connection == _sqlConnectionString &&
             ReferenceEquals(estimate,_estimate) && ReferenceEquals(document,_doc) && ReferenceEquals(data,_costSummaryData) &&
-            ReferenceEquals(basis,legalPlan ? _scopedSummaryNumberedPlan : _scopedSummaryFinancial) && ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(basis,legalPlan ? _scopedSummaryNumberedPlan : _scopedSummaryFinancial) && ReferenceEquals(linkedBasis,_scopedSummaryNumberedPlan??_scopedSummaryFinancial) && ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
             ReferenceEquals(cursor,_summaryFeedBasis) && ReferenceEquals(owner,_scopedCursor) &&
             ReferenceEquals(kinds,_summaryFeedKinds) && _summaryFeedObserved is { } current &&
             current.Version == observed.Version && current.IsCompletedContinuationOf(observed);
@@ -82,11 +86,28 @@ public partial class EstimateView
                 }
                 Offer(SqlSummaryPriceExchange.CaptureTransport(articles,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,group));
             }
+            SqlSummaryPriceExchange.Source? linkedSale=null;
+            if(LinkedSalesAvailable())
+                try
+                {
+                    linkedSale=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+                    {
+                        var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:observed);
+                        if(!checkpoint.MatchesDisplayFloor(observed,kinds))
+                            throw new SqlWriteDependencyException("Изменился исходный снимок связанных цен.");
+                        var proof=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,linkedBasis!.Original,ct);
+                        return SqlSummaryPriceExchange.CaptureLinkedSale(proof,data,cursor,settings.DataSource,settings.InitialCatalog);
+                    },default);
+                    if(!Ready()) return;
+                    Offer(linkedSale);
+                }
+                catch(SqlWriteDependencyException) { /* independent workbook capabilities remain available */ }
             if (PricesAvailable())
             {
                 var offers=await Task.Run(()=>SqlSummaryPriceExchange.CapturePriceOffers(basis!.Original,data,cursor,
                     settings.DataSource,settings.InitialCatalog,numbers?.Numbers,suppliers));
-                Offer(offers.Sale); Offer(offers.Plan);
+                if(linkedSale is null) Offer(offers.Sale);
+                Offer(offers.Plan);
                 if (offers.Mixed is { } mixed && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
                     SummaryRoundTripUi.AddPriceExchange(menu,()=>_ = Exchange(mixed.Plan,false,mixed),
                         ()=>_ = Exchange(mixed.Plan,true,mixed),mixed:true);
@@ -98,7 +119,8 @@ public partial class EstimateView
                 using var cancel = new CancellationTokenSource();
                 _summaryExcelCancellation = cancel;
                 var ct = cancel.Token;
-                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? "План закупки материалов " + SummaryRoundTripUi.PlanOwnerTitle(document.Kind) : source.Transport is null ? "Цены материалов КП" : "Транспорт " +
+                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? "План закупки материалов " + SummaryRoundTripUi.PlanOwnerTitle(document.Kind) : source.Transport is null ? "Цены материалов "+
+                    (document.IsStage?"этапа":SummaryRoundTripUi.PlanOwnerTitle(document.Kind)) : "Транспорт " +
                     (document.IsStage ? "этапа" : SummaryRoundTripUi.PlanOwnerTitle(document.Kind));
                 bool Current() => !ct.IsCancellationRequested && Ready();
                 SqlWriteFeedCursor? verified = null;
@@ -113,6 +135,13 @@ public partial class EstimateView
                             fresh => SqlSummaryPriceExchange.MatchesTransportSource(transport,fresh.Articles) &&
                                 SqlSummaryPriceExchange.MatchesTransportGroup(source.TransportGroup,fresh.Group),token,
                             alwaysRead:source.TransportGroup is not null);
+                        return;
+                    }
+                    if(source.LinkedSale is not null)
+                    {
+                        verified=await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
+                            (conn,tx,ct)=>SqlSummaryPriceExchange.ReadLinkedSaleSource(conn,tx,source,ct),
+                            fresh=>SqlSummaryPriceExchange.MatchesLinkedSaleSource(source,fresh),token,alwaysRead:true);
                         return;
                     }
                     if (legalPlan)
@@ -179,10 +208,12 @@ public partial class EstimateView
                             var planned=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,changes,Guid.NewGuid(),session);
                             return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(planned.Intent,planned));
                         }
-                        var command = source.CompanySaleBasis is not null
-                            ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)
-                            : SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
-                        if (source.CompanySaleBasis is null) SqlFinancialGraphCommand.RequireExchangeGraph(command,source);
+                        var command = source.LinkedSale is not null
+                            ? SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(source,changes,Guid.NewGuid(),session)
+                            : source.CompanySaleBasis is not null
+                                ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)
+                                : SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
+                        if (source.LinkedSale is null && source.CompanySaleBasis is null) SqlFinancialGraphCommand.RequireExchangeGraph(command,source);
                         return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(command.Intent,command));
                     },ct);
                     if (!Current()) throw new SqlWriteDependencyException("Снимок КП изменился. Откройте обмен заново.");

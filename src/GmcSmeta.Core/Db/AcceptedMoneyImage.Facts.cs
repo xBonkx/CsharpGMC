@@ -33,6 +33,7 @@ internal sealed partial record AcceptedMoneyImage
                 !after.TryGetValue(row.Id, out var next) || !originals.TryGetValue(row.Id, out var original) ||
                 original.PositionId != row.Id || original.ProcurementId != procurement || original.NativeParentId != row.ParentId ||
                 original.ContractId != basis.ContractId || original.Identity.SystemId != row.SystemId || original.DocumentLocked ||
+                !SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(original) && !SqlProcurementFieldCommand.IsMaterialComponentInvoiceFactOriginal(original) ||
                 original.ProtocolEpoch != writer.Intent.ProtocolEpoch ||
                 !original.Identity.Name.MatchesNative(row.Name) || !original.Identity.Unit.MatchesNative(row.Unit) ||
                 !original.Dependencies().All(e => writer.Intent.Expectations.Contains(e)) ||
@@ -55,13 +56,17 @@ internal sealed partial record AcceptedMoneyImage
     private CostSummaryData? ProjectMaterialFactsSummary(CostSummaryData source, CostMaterialsData? materials, CancellationToken token)
     {
         if (MaterialFacts is not { } facts || !ReferenceEquals(facts.Source, materials) ||
-            source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr) return null;
+            source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr ||
+            Basis.RoundRows is bool roundRows && source.RoundClientRows != roundRows ||
+            source.RowRounding is { } rule && Basis.RowRounding != rule) return null;
         var touched = AffectedSummaryIds.ToHashSet();
         var parents = facts.Rows.Values.Where(p => p.Before.ParentId.HasValue).Select(p => p.Before.ParentId!.Value).ToHashSet();
         // The Summary reader accumulates component costs in SQL order, with
         // rounding after each contribution. Use its same accumulator and the
         // entire proven sibling membership, not a subtraction of rounded totals.
-        var children = facts.Source.Positions.Where(p => p.ParentId is long parent && parents.Contains(parent)).ToDictionary(p => p.Id);
+        var roots = facts.Source.Positions.Where(p=>p.ParentId is null && touched.Contains(p.Id)).ToDictionary(p=>p.Id);
+        var children = facts.Source.Positions.Where(p => p.ParentId is long parent && parents.Contains(parent))
+            .GroupBy(p=>p.ParentId!.Value).ToDictionary(g=>g.Key,g=>new Queue<CostMaterialsPosition>(g));
         var oldCosts = new SqlServerCostSummary.SummaryComponentCosts();
         var newCosts = new SqlServerCostSummary.SummaryComponentCosts();
         var components = source.PlanComponents.ToArray();
@@ -70,33 +75,32 @@ internal sealed partial record AcceptedMoneyImage
             token.ThrowIfCancellationRequested();
             var member = components[i];
             if (!parents.Contains(member.Parent)) continue;
-            if (!children.Remove(member.Id, out var leaf) || leaf.ParentId != member.Parent || leaf.SystemId != member.System ||
+            if (!children.TryGetValue(member.Parent,out var siblings) || !siblings.TryDequeue(out var leaf) ||
+                leaf.Id != member.Id || leaf.SystemId != member.System ||
                 leaf.NativeProcurementId != member.Procurement || leaf.Fact.HasValue != member.Fact) return null;
             var next = facts.Rows.TryGetValue(leaf.Id, out var change) ? change.After : leaf;
             if (leaf.UnitCost is decimal oldCost) oldCosts.Add(member.Parent, leaf.Qty, oldCost);
             if (next.UnitCost is decimal newCost) newCosts.Add(member.Parent, next.Qty, newCost);
             components[i] = member with { Fact = next.Fact.HasValue };
         }
-        if (children.Count != 0) return null;
+        if (children.Values.Any(q=>q.Count!=0)) return null;
         var rows = new Dictionary<long, CostSummaryRow>();
         foreach (var row in CostRowPreview.IndexedCandidatesOrAll(source.Rows, touched, SqlServerCostSummary.PreviewRowId))
         {
             token.ThrowIfCancellationRequested();
             if (!touched.Contains(row.Id)) continue;
-            var next = row;
-            if (facts.Rows.TryGetValue(row.Id, out var pair))
-            {
-                var old = pair.Before;
-                if (old.ParentId is not null || row.Work || row.SystemId != old.SystemId || row.Name != old.Name || row.Unit != old.Unit ||
-                    row.Qty != old.Qty || row.UPrice != old.Price || !row.ProcurementIdentityKnown || row.NativeProcurementId != old.NativeProcurementId ||
-                    row.Plan != old.Plan || row.FactPrice != old.Fact || row.Fact != old.Fact.HasValue || row.UCost != old.UnitCost) return null;
-                next = row with { Fact = pair.After.Fact.HasValue, FactPrice = pair.After.Fact, UCost = pair.After.UnitCost };
-            }
+            if (!roots.TryGetValue(row.Id,out var old) || old.Work || old.IsAreaSummary || row.Work ||
+                row.SystemId != old.SystemId || row.Name != old.Name || row.Unit != old.Unit || row.Supplier != old.Supplier ||
+                row.Qty != old.Qty || row.UPrice != old.Price || !row.ProcurementIdentityKnown || row.NativeProcurementId != old.NativeProcurementId ||
+                row.Plan != old.Plan || row.FactPrice != old.Fact || row.Fact != old.Fact.HasValue || row.UCost != old.UnitCost ||
+                !Totals.NativeClientValues.CompatibleSale(row.NativeSaleValues,old.NativeSaleValues)) return null;
+            var next = facts.Rows.TryGetValue(row.Id,out var pair)
+                ? row with { Fact = pair.After.Fact.HasValue, FactPrice = pair.After.Fact, UCost = pair.After.UnitCost } : row;
             var component = row.ComponentCost;
             if (parents.Contains(row.Id))
             {
-                var old = oldCosts.For(row.Id);
-                if (row.ComponentCost != (old ?? 0m) || row.Kids != old.HasValue) return null;
+                var prior = oldCosts.For(row.Id);
+                if (row.ComponentCost != (prior ?? 0m) || row.Kids != prior.HasValue) return null;
                 var updated = newCosts.For(row.Id);
                 component = updated ?? 0m;
                 next = next with { ComponentCost = component, Kids = updated.HasValue };

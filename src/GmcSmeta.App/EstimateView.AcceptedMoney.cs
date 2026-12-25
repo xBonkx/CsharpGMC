@@ -317,12 +317,12 @@ public partial class EstimateView
 
     // An already admitted literal series supplies its exact root after-image,
     // not formulas or a second calculator. Both navigation directions use it.
-    private sealed record WarmLiteralRoot(EditableEstimateRow Row,decimal Qty,decimal Price)
+    private sealed record WarmLiteralRoot(EditableEstimateRow Row,decimal Qty,decimal Price,decimal? WorkPrice)
     {
         internal bool Matches(EstimateDocument image)
         {
             var at=Row.Source.SortKey;
-            return at>=0 && at<image.Rows.Count && image.Rows[at] is {} next && next.Id==Row.Id && next.Qty==Qty && next.Price==Price;
+            return at>=0 && at<image.Rows.Count && image.Rows[at] is {} next && next.Id==Row.Id && next.Qty==Qty && next.Price==Price && next.WorkPrice==WorkPrice;
         }
     }
 
@@ -333,18 +333,21 @@ public partial class EstimateView
         var fields=new HashSet<(long,string)>();
         foreach(var entry in writes)
         {
-            var plan=entry.Field=="purchase_price" && ExactWarmPlanTail(burst);
-            if(entry.Id is <=0 or >int.MaxValue || (entry.Field is not ("qty" or "price") && !plan) ||
+            var pair=ExactWarmPlanTail(burst) || ExactForwardPlanPair(burst);
+            var plan=entry.Field=="purchase_price" && pair;
+            var work=entry.Field=="work_price" && pair;
+            if(entry.Id is <=0 or >int.MaxValue || (entry.Field is not ("qty" or "price") && !plan && !work) ||
                 !fields.Add((entry.Id,entry.Field)) || entry.PricePreview is null ||
                 entry.Command.Adapter is not SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} ||
                 entry.Command.Intent.Changes.SingleOrDefault(c=>c.Target.Entity==SqlWriteEntity.Position &&
                     c.Target.Id==entry.Id && c.Target.Field==entry.Field)?.Desired.Value is not double desired || !double.IsFinite(desired) ||
                 index.MountedPosition((int)entry.Id) is not {} row || !HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce) ||
                 !CanProjectIndependentLeaf(row.Source,plan?"price":entry.Field,kp) || !SameWarmRootNumbers(kp,native,entry.Id,burst.Cursor.ProtocolEpoch) ||
-                plan && (!_materialsById.TryGetValue(entry.Id,out var cost) || !SameWarmMaterialPlanNative(burst,row.Source,cost))) return null;
-            var before=roots.GetValueOrDefault(entry.Id) ?? new(row,row.Source.Qty,row.Source.Price);
+                (plan || work) && (!_materialsById.TryGetValue(entry.Id,out var cost) || !SameWarmMaterialPlanNative(burst,row.Source,cost)) ||
+                work && !ExactKpWorkValue(burst,entry,row.Source,kp,out _)) return null;
+            var before=roots.GetValueOrDefault(entry.Id) ?? new(row,row.Source.Qty,row.Source.Price,row.Source.WorkPrice);
             var value=Money.FromDouble(desired);
-            roots[entry.Id]=plan?before:entry.Field=="qty"?before with {Qty=value}:before with {Price=value};
+            roots[entry.Id]=plan?before:work?before with {WorkPrice=value}:entry.Field=="qty"?before with {Qty=value}:before with {Price=value};
         }
         return roots;
     }
@@ -372,7 +375,7 @@ public partial class EstimateView
         var row=prefix.Source; var at=row.Source.SortKey;
         if(at<0 || at>=firstImage.Rows.Count || firstImage.Rows[at].Id!=first.Id) return;
         var before=firstImage.Rows[at];
-        var firstValue=first.Field=="qty"?before.Qty:before.Price;
+        var firstValue=first.Field=="work_price"?before.WorkPrice??0m:first.Field=="qty"?before.Qty:before.Price;
         bool Prepared()=>tab.Image is null || expected.Values.All(root=>root.Matches(tab.Image));
         var session=_scopedSession; var queue=_scopedQueue; var identity=_scopedEstimateIdentity;
         var mat=_materialsData; var built=_materialsBuilt; var matCursor=_scopedMaterialsCursor; var matSeen=_materialsFeedObserved;
@@ -513,29 +516,48 @@ public partial class EstimateView
     }
 
     private abstract record WarmCostReturn(string Mode,WarmEstimateNumber Prefix,Func<bool> Source);
-    private sealed record WarmMaterialReturn(WarmEstimateNumber Prefix,MaterialsRow Row,MaterialAggregate First,Func<bool> Source)
+    private sealed record WarmMaterialReturn(WarmEstimateNumber Prefix,MaterialsRow Row,MaterialAggregate? First,Func<bool> Source)
         :WarmCostReturn("materials",Prefix,Source);
     private sealed record WarmSummaryReturn(WarmEstimateNumber Prefix,SummaryRow Row,PreparedSummaryProjection First,Func<bool> Source)
         :WarmCostReturn("summary",Prefix,Source);
+
+    private WarmEstimateNumber? CaptureForwardPlanReturn(AcceptedCellTab tab,MaterialsRow row,ScopedCellInput prior)
+    {
+        var burst=tab.Burst;
+        if(tab.Image is {} image && !ReferenceEquals(image,burst.Document) || !ExactPendingMaterialPlan(tab,row,prior) ||
+            prior.Id is <=0 or >int.MaxValue || RowViewIndex.MountedPosition((int)prior.Id) is not {} source ||
+            _materialsSalePreviews.GetValueOrDefault((row,MaterialDisplayCell.Cost)) is not {} paint ||
+            !CurrentMaterialMoneyPair(paint,row,prior,out var before,out var after,displayOnly:true) || after.Plan is not decimal value)return null;
+        var kp=_scopedCells;var native=_scopedMaterialsCells;
+        bool SamePlan()=>ReferenceEquals(kp,_scopedCells) && ReferenceEquals(native,_scopedMaterialsCells) &&
+            SameWarmMaterialPlanNative(burst,source.Source,before);
+        bool Basis()=>SamePlan() && ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+            ReferenceEquals(row.Source,before) && ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,MaterialDisplayCell.Cost)));
+        bool SamePeer(EstimateRow peer)=>_materialsById.TryGetValue(peer.Id,out var p) && SameWarmMaterialPlanNative(burst,peer,p);
+        return new(prior,source,value,burst.Document,source.Source with {PurchasePrice=value},SamePlan,Basis,
+            ()=>Basis() && PendingOrConfirmedPrice(prior),SamePeer);
+    }
 
     // Capture the original cost slot before replacing the one-command display
     // ticket with the accepted opposing КП command. No writer state is carried.
     private WarmCostReturn? CaptureReverseCost(AcceptedCellTab prior,WarmEstimateNumber prefix)
     {
         var burst=prior.Burst;
+        var plan=prior.Mode=="materials" && ExactForwardPlanPair(burst);
         if(prior.Mode is not ("materials" or "summary") || _visibleEstimateMode!="estimate" || !ReferenceEquals(prior.InputPrefix,prefix) ||
             !ReferenceEquals(prior.Image,prefix.Image) || burst.Accepted is not [var first,var second] || !ReferenceEquals(first,prefix.Input) ||
-            first.Field is not ("qty" or "price") || second.Field is not ("qty" or "price") ||
+            !plan && (first.Field is not ("qty" or "price") || second.Field is not ("qty" or "price")) ||
             first.Command.Adapter is not SqlPurchasePriceKeyCommand predecessor || second.Command.Adapter is not SqlPurchasePriceKeyCommand successor ||
             (prior.Mode=="materials"?_scopedMaterialsCells:_scopedSummaryNumbers) is not {} native || _scopedCells is not {} kp ||
             _rowViewIndex is not {} index || second.Id is <=0 or >int.MaxValue || index.MountedPosition((int)second.Id) is not {} target) return null;
         var sameRoot=first.Id==second.Id;
         if(sameRoot ? !ReferenceEquals(first.NumericSuccessor,second) || first.Field==second.Field ||
                 second.OtherFieldOriginal is not {} other || !successor.FollowsLiteralEstimateField(predecessor,other) :
-            prior.Mode!="materials" || first.Field!="price" || !predecessor.IsDirectMaterialsSalePrice ||
+            prior.Mode!="materials" || !plan && (first.Field!="price" || !predecessor.IsDirectMaterialsSalePrice) ||
             first.NumericSuccessor is not null || second.OtherFieldOriginal is not null ||
             first.Command.DomainScope.ConflictsWith(second.Command.DomainScope) || !prefix.SamePeer(target.Source) ||
-            successor.ProjectLiteralEstimateNumber() is not {} literal || literal.PositionId!=second.Id ||
+            (second.Field=="work_price" && plan ? !ExactKpWorkValue(burst,second,target.Source,kp,out _) :
+                successor.ProjectLiteralEstimateNumber() is not {} literal || literal.PositionId!=second.Id) ||
             !SameWarmRootNumbers(kp,native,second.Id,burst.Cursor.ProtocolEpoch)) return null;
         var identity=_scopedEstimateIdentity; var session=_scopedSession; var queue=_scopedQueue;
         bool Same(SqlWriteFeedCursor? c)=>c?.IsSameCompletedCheckpoint(burst.Cursor)==true;
@@ -543,7 +565,7 @@ public partial class EstimateView
             session==_scopedSession && ReferenceEquals(queue,_scopedQueue) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
             ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(kp,_scopedCells) &&
             ReferenceEquals(native,prior.Mode=="materials"?_scopedMaterialsCells:_scopedSummaryNumbers) &&
-            SameWarmRootNumbers(kp,native,first.Id,burst.Cursor.ProtocolEpoch) &&
+            SameWarmRootNumbers(kp,native,first.Id,burst.Cursor.ProtocolEpoch) && (!plan || prefix.SameRootNative()) &&
             Same(_scopedFeedCursor ?? burst.Cursor) && ReferenceEquals(prior.Rows,prior.Grid.ItemsSource) &&
             PendingOrConfirmedPrice(first) && (first.ConfirmedReceipt is null || OwnCellReceipt(burst,first));
         return prior.Mode=="materials"?CaptureReverseMaterials(prior,prefix,first,Same,Owner):
@@ -553,15 +575,19 @@ public partial class EstimateView
     private WarmMaterialReturn? CaptureReverseMaterials(AcceptedCellTab prior,WarmEstimateNumber prefix,
         ScopedCellInput first,Func<SqlWriteFeedCursor?,bool> same,Func<bool> owner)
     {
-        if(prior.MaterialsPrepared is not {} aggregate ||
+        var plan=first.Field=="purchase_price";
+        var aggregate=prior.MaterialsPrepared;
+        var scalar=plan?(MaterialDisplayCell?)MaterialDisplayCell.Cost:first.Field=="price"?MaterialDisplayCell.Sale:null;
+        if(!plan && aggregate is null ||
             prior.Row is not MaterialsRow row || row.PositionId!=first.Id || row.IsGroup || row.HasChildren || row.IsSub ||
             _materialsSalePreviews.Count!=1 || _materialsData is not {} data ||
-            _materialsSalePreviews.GetValueOrDefault((row,first.Field=="price"?(MaterialDisplayCell?)MaterialDisplayCell.Sale:null)) is not {} paint ||
+            _materialsSalePreviews.GetValueOrDefault((row,scalar)) is not {} paint ||
             paint.SettledAfter!=long.MaxValue || paint.Uncertain || paint.SupersededFinancial || !paint.Financial ||
             paint.Batch is not {} batch || !ReferenceEquals(batch.NativeWriter,first.Command) ||
             !ReferenceEquals(batch.Inputs,first.Command.Intent.Changes) ||
             batch.Before.Count!=1 || batch.After.Count!=1 || !ReferenceEquals(batch.Before.GetValueOrDefault(first.Id),row.Source) ||
-            batch.After.GetValueOrDefault(first.Id) is not {} after || after.Qty!=prefix.After.Qty || after.Price!=prefix.After.Price) return null;
+            batch.After.GetValueOrDefault(first.Id) is not {} after || after.Qty!=prefix.After.Qty || after.Price!=prefix.After.Price ||
+            plan && (after.Plan!=prefix.After.PurchasePrice || !SqlServerCostSummary.MatchesRootPriceSnapshot(first.Command,row.Source!,after))) return null;
         CostTabIdentityPreview? qty=null;
         if(first.Field=="qty")
         {
@@ -570,7 +596,7 @@ public partial class EstimateView
                 !slot.OwnsPaint(token.Edit,false)) return null;
             qty=token;
         }
-        else if(!row.OwnsLiteralSaleToken(paint.Token,false)) return null;
+        else if(plan ? !row.OwnsLiteralPriceToken(MaterialDisplayCell.Cost,paint.Token,false) : !row.OwnsLiteralSaleToken(paint.Token,false)) return null;
         var cursor=_scopedMaterialsCursor; var seen=_materialsFeedObserved; var built=_materialsBuilt;
         var order=_materialsOrderVersion; var sort=_materialsSort; var filter=ExportFilter();
         bool Source()
@@ -583,7 +609,7 @@ public partial class EstimateView
                 _materialsRevision==_serverRevision && ReferenceEquals(prior.Grid,MaterialsGrid) &&
                 _materialsSalePreviews.Count==1 && ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,batch.Scalar))) &&
                 !paint.Uncertain && WarmRootArrival.HoldsSettlement(paint.SettledAfter!=long.MaxValue,settled,carried:true) &&
-                (qty is null ? row.OwnsLiteralSaleToken(paint.Token,settled) || settled && row.OwnsLiteralSaleToken(paint.Token,false) :
+                (qty is null ? row.OwnsLiteralPriceToken(scalar!.Value,paint.Token,settled) || settled && row.OwnsLiteralPriceToken(scalar.Value,paint.Token,false) :
                     ReferenceEquals(qty,_costTabPreviews.GetValueOrDefault(qty.Display)) && ReferenceEquals(qty.Edit,qty.Display.Current) &&
                     WarmRootArrival.HoldsSettlement(qty.Settled,settled,carried:true) && row.PreviewQtyText==qty.Edit.Text);
         }
@@ -650,9 +676,11 @@ public partial class EstimateView
             burst.Accepted is not [var first,var second] || !ReferenceEquals(first,prefix.Input) ||
             first.Id==second.Id && (!ReferenceEquals(first.NumericSuccessor,second) || first.Field==second.Field) ||
             first.PricePreview is null || second.PricePreview is null ||
-            second.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} native ||
-            native.PositionId!=second.Id || SqlPositionNumericPolicy.Column(native.Field)!=second.Field ||
+            second.Command.Adapter is not SqlPurchasePriceKeyCommand number ||
             !ReferenceEquals(_bulkMoneyBasis,prefix.Image) || _rowViewIndex is not {} index || _scopedCells is not {} kp ||
+            (second.Field=="work_price" && ExactForwardPlanPair(burst) ? second.Id is <=0 or >int.MaxValue ||
+                index.MountedPosition((int)second.Id) is not {} workRoot || !ExactKpWorkValue(burst,second,workRoot.Source,kp,out _) :
+                number.ProjectLiteralEstimateNumber() is not {} native || native.PositionId!=second.Id || SqlPositionNumericPolicy.Column(native.Field)!=second.Field) ||
             !ReferenceEquals(index.MountedPosition(prefix.Source.Id),prefix.Source) ||
             CaptureWarmLiteralRoots(burst,[first,second],index,kp,returning.Mode=="materials"?_scopedMaterialsCells:_scopedSummaryNumbers) is not {} expected) return;
         var generation=_cellMoneyGeneration;
@@ -662,7 +690,9 @@ public partial class EstimateView
             root.Row.DisplayAmount==tab.Image.Rows[root.Row.Source.SortKey].DisplayAmount);
         bool RootPainted(ScopedCellInput input)=>expected.TryGetValue(input.Id,out var root) &&
             ReferenceEquals(index.MountedPosition(root.Row.Id),root.Row) &&
-            root.Row.OwnsRootNumberPreview(input.Field,input.Field=="qty"?root.Qty:root.Price);
+            (input.Field=="purchase_price" ? root.Row.OwnsRootNumberPreview(input.Field,prefix.Value) :
+                input.Field=="work_price" ? root.Row.OwnsRootNumberPreview(input.Field,root.WorkPrice??0m) :
+                root.Row.OwnsRootNumberPreview(input.Field,input.Field=="qty"?root.Qty:root.Price));
         bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && generation==_cellMoneyGeneration && !_cellMoneyUnknown &&
             burst.Accepted is [var a,var b] && ReferenceEquals(a,first) && ReferenceEquals(b,second) &&
             PendingOrConfirmedPrice(first) && PendingOrConfirmedPrice(second) &&
@@ -1146,7 +1176,7 @@ public partial class EstimateView
             }
             // The cost-tab quantity handoff remains quantity-only. Warm Totals
             // also accepts the existing independent client-sale root image.
-            ((ScopedCellInput Input,EditableEstimateRow Source)[] Roots,ScopedCells Cells)? RootSources(bool allowSale,int max=1)
+            ((ScopedCellInput Input,EditableEstimateRow Source)[] Roots,ScopedCells Cells)? RootSources(bool allowSale,int max=1,bool allowWork=false)
             {
                 if (tab.Mode!="estimate" || tab.StandaloneCurrent is not null || burst.Document.RoundRows!=true ||
                     burst.Accepted.Count<1 || burst.Accepted.Count>max || burst.Accepted[0].Completion.IsCompleted ||
@@ -1156,21 +1186,24 @@ public partial class EstimateView
                 for(var i=0;i<roots.Length;i++)
                 {
                     var input=burst.Accepted[i];
-                    if (input.Field is not ("qty" or "price") ||
+                    var work=allowWork && input.Field=="work_price";
+                    if (input.Field is not ("qty" or "price") && !work ||
                         input.Field=="price" && !allowSale || input.PricePreview is null ||
-                        input.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} edit ||
-                        SqlPositionNumericPolicy.Column(edit.Field)!=input.Field || edit.PositionId!=input.Id ||
+                        input.Command.Adapter is not SqlPurchasePriceKeyCommand number ||
                         !delta.Positions.TryGetValue(input.Id,out var pair) ||
                         (i==roots.Length-1 ? tab.Row as EditableEstimateRow : RowViewIndex.MountedPosition((int)input.Id)) is not {} source ||
                         source.Source!=pair.Before || source.Id!=input.Id ||
                         !HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) ||
-                        !CanProjectIndependentLeaf(source.Source,input.Field,kp)) return null;
+                        !CanProjectIndependentLeaf(source.Source,input.Field,kp) ||
+                        (work ? !ExactKpWorkValue(burst,input,source.Source,kp,out var desired) || pair.After.WorkPrice!=desired ||
+                            !source.OwnsRootNumberPreview("work_price",desired) :
+                            number.ProjectLiteralEstimateNumber() is not {} edit || SqlPositionNumericPolicy.Column(edit.Field)!=input.Field || edit.PositionId!=input.Id)) return null;
                     roots[i]=(input,source);
                 }
                 return (roots,kp);
             }
-            (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? RootSource(bool allowSale=false) =>
-                RootSources(allowSale) is {} source ? (source.Roots[0].Input,source.Roots[0].Source,source.Cells) : null;
+            (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? RootSource(bool allowSale=false,bool allowWork=false) =>
+                RootSources(allowSale,allowWork:allowWork) is {} source ? (source.Roots[0].Input,source.Roots[0].Source,source.Cells) : null;
 
             var adopted=burst.Arrival;
             var rootPrefix=burst.ArticleAfterRoot;
@@ -1190,6 +1223,12 @@ public partial class EstimateView
                         // Only the original КП token may remain on this root;
                         // the other value and canonical sum are the borrowed pair.
                         var firstField=adopted.First.Field;
+                        if(firstField=="work_price")
+                        {
+                            if(!ExactWarmPlanTail(burst) || !row.OwnsRootNumberPreview(firstField,next.WorkPrice??0m) ||
+                                row.PreviewQtyText!=row.QtyText || row.PreviewPriceText!=row.DisplayPriceText)return;
+                            continue; // work is a retained КП token; Materials has no work price cell
+                        }
                         if(!row.OwnsRootNumberPreview(firstField,firstField=="qty"?next.Qty:next.Price) ||
                             (firstField=="qty" ? row.PreviewPriceText!=row.DisplayPriceText : row.PreviewQtyText!=row.QtyText)) return;
                         var retain=row.ShareCostPrice(null,Owns,next);
@@ -1322,7 +1361,8 @@ public partial class EstimateView
                 if(returning is not null && (!returning.Source() ||
                     !patch.Headers.TryGetValue(returning.Row,out var exact) ||
                     exact.Source?.Qty!=image.Rows[returning.Prefix.Source.Source.SortKey].Qty ||
-                    exact.Source?.Price!=image.Rows[returning.Prefix.Source.Source.SortKey].Price)) return;
+                    exact.Source?.Price!=image.Rows[returning.Prefix.Source.Source.SortKey].Price ||
+                    returning.Prefix.Input.Field=="purchase_price" && exact.Source?.Plan!=returning.Prefix.After.PurchasePrice)) return;
                 foreach (var (row, next) in patch.Headers)
                 {
                     if (!Owns()) return;
@@ -1339,18 +1379,20 @@ public partial class EstimateView
                 {
                     if(!ReferenceEquals(materials,_materialsData)) return;
                     var retained=returning?.Source()==true ? returning : null;
-                    MaterialsFillTiles(retained?.First.Tiles ?? baseline.Value);
+                    MaterialsFillTiles(retained?.First?.Tiles ?? baseline.Value);
                     if(retained is not null) PaintMaterialsContractPreview(retained.Prefix.Image.Totals,retained.Prefix.Image);
                     else if(returning is not null || thirdPair) HideMaterialsContractPreview();
                 });
                 MaterialsFillTiles(patch.Tiles);
                 if(returning is not null || thirdPair) PaintMaterialsContractPreview(image.Totals,image);
                 painted = Owns();
-                if (painted && grouping=="kp" && RootSource(allowSale:true) is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
+                if (painted && grouping=="kp" && RootSource(allowSale:true,allowWork:true) is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
                     patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==warm.Input.Id)
                         is {Key: {IsSub:false,HasChildren:false,HasFact:false,Source:{NativeProcurementId:null}} original, Value:{} money})
                 {
                     var (input,source,kp)=warm;
+                    if(input.Field=="work_price" && (original.Source is not {} workMaterial || !SameWarmMaterialPlanNative(burst,source.Source,workMaterial) ||
+                        money.Source!=workMaterial))return;
                     var visit=_materialsFeedVisit; var items=grid.ItemsSource;
                     var batch=firstBatch with { Inputs=input.Command.Intent.Changes, NativeWriter=input.Command };
                     var identity=_scopedEstimateIdentity; var matCells=_scopedMaterialsCells;
@@ -1565,6 +1607,11 @@ public partial class EstimateView
                     var cache = CaptureSummaryPreparationCache() with { Amounts = totals };
                     var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
                     if (!Owns() || HasGridEdit(SummaryGrid) || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                    if (delta.HasMaterialFacts)
+                    {
+                        painted=PaintAcceptedFactSummary(delta,baselineView,projection,options,Owns,undo);
+                        return;
+                    }
                     var labels = projection.Result.Rows.ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
                     var touched = delta.AffectedSummaryIds.ToHashSet();
                     var targets = shown.Where(row => row.IsTotalRow || delta.HasArticles && row.Kind == "extra" || row.MemberIds.Any(touched.Contains)).ToArray();

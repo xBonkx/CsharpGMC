@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 // The workbook supplies suggestions, never a writer, a member list or a baseline.
 // These originals all come from the displayed owned Snapshot. The writer compares
 // the same originals again in its own transaction before it changes anything.
-internal static class SqlSummaryPriceExchange
+internal static partial class SqlSummaryPriceExchange
 {
     // One finite native root envelope, independent of the smaller feed batch.
     // Each workbook column may change every original; the actual graph,
@@ -32,6 +32,7 @@ internal static class SqlSummaryPriceExchange
         internal TransportStageBasis? TransportGroup { get; init; }
         internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
         internal SqlFinancialGraphOriginal? CompanySaleBasis { get; init; }
+        internal SqlFinancialGraphCommand.LinkedSaleBasis? LinkedSale {get;init;}
         internal bool IsPlan => PlanBasis is not null;
         internal int ChangeLimit => Rows.Length;
         // Mixed books already use their own exact all-row native guard. A

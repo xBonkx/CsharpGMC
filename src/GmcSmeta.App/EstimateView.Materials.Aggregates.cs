@@ -14,6 +14,7 @@ public partial class EstimateView
         internal MaterialDisplayCell? Scalar { get; set; }
         internal (int Child, int Parent)? DirectComponent { get; set; }
         internal SqlWritePreparedCommand? NativeWriter { get; set; }
+        internal SqlEstimateIdentityCommand.MaterialAreaPreview? AreaQuantity { get; set; }
         internal IReadOnlyList<SqlWriteChange>? Inputs { get; init; }
         internal SqlScopedNumericCell? OtherFieldOriginal { get; set; }
         internal SqlFinancialGraphCommand.FinancialRootSeries.Reservation? RootReservation { get; init; }
@@ -410,7 +411,12 @@ public partial class EstimateView
                         var (id, parent) = b.DirectComponent!.Value;
                         return new(id, parent, b.Inputs!, b.NativeWriter);
                     }
-                    if (suffix is not null && prepared is {} basis)
+                    if (batches is [{AreaQuantity:{} area, NativeWriter:{} areaWriter}] &&
+                        ReferenceEquals(area.Basis,estimate) && ReferenceEquals(area.Materials,data) &&
+                        ReferenceEquals(areaWriter,contractWriter) && ReferenceEquals(area.Command,areaWriter.Adapter) &&
+                        ReferenceEquals(area.Command.Intent,areaWriter.Intent))
+                    { Capture(area.Image); total=area.Image.Totals; }
+                    else if (suffix is not null && prepared is {} basis)
                     {
                         if(suffix.Length==0 || tab is not null && ExactWarmPlanTail(tab.Burst))
                         { Capture(basis.Image); total=basis.Image.Totals; }
@@ -439,8 +445,11 @@ public partial class EstimateView
             // visual lease rechecks both owners; never republish a hidden Materials grid.
             ready?.Complete(request.IsCurrent && SameContractBasis() && AllPending());
             if (tab is { Mode: "materials" } && request.IsCurrent && Publishable() && SameContractBasis() &&
-                tab.Burst.Accepted.Count == batches.Length && tab.Burst.Accepted.All(a =>
-                    batches.Any(b => ReferenceEquals(b.Inputs, a.Command.Intent.Changes))))
+                (tab.Burst.Accepted.Count == batches.Length && tab.Burst.Accepted.All(a =>
+                    batches.Any(b => ReferenceEquals(b.Inputs, a.Command.Intent.Changes))) ||
+                 ExactWarmPlanTail(tab.Burst) && tab.Burst.Accepted is [{Field:"work_price"},var ownPlan] &&
+                    batches is [var planBatch] && ReferenceEquals(planBatch.NativeWriter,ownPlan.Command) &&
+                    ReferenceEquals(planBatch.Inputs,ownPlan.Command.Intent.Changes)))
             {
                 if (groupImage is not null) tab.Delta = Task.FromResult<AcceptedMoneyImage?>(groupImage);
                 if (tab.StandaloneCurrent is null || groupImage is not null ||

@@ -168,8 +168,10 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
         if(!empty || !r.NextResult()) throw Changed(); // actual positions must be absent
         var ah=SqlCatalogRenameCommand.Rows(r,token,SqlCatalogRenameCommand.MaxHistoryRows);
         if(ah is null || !r.NextResult()) throw Changed();
-        var bh=SqlCatalogRenameCommand.Rows(r,token,SqlCatalogRenameCommand.MaxHistoryRows);
-        if(bh is null || r.NextResult() || ah.Count+bh.Count>SqlCatalogRenameCommand.MaxHistoryRows) throw Changed();
+        // The second range can consume only the remainder of the one total
+        // history budget, not another full independent allocation.
+        var bh=SqlCatalogRenameCommand.Rows(r,token,SqlCatalogRenameCommand.MaxHistoryRows-ah.Count);
+        if(bh is null || r.NextResult()) throw Changed();
         if(a is not null) a=a with { Links=SqlCatalogRenameCommand.DigestLinks([],ah) };
         if(b is not null) b=b with { Links=SqlCatalogRenameCommand.DigestLinks([],bh) };
         return new(a,b,ah.Count==0&&bh.Count==0,new(ah,bh));
@@ -204,8 +206,9 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
     private static long HistoryId(object?[] row)=>SqlInteger.RequireInt64(row[0]);
     internal static HistoryReview ReviewHistory(NativeHistory history)
     {
+        if((long)history.Source.Count+history.Target.Count is <1 or >SqlCatalogRenameCommand.MaxHistoryRows) throw Changed();
         var rows=history.Source.Concat(history.Target).ToArray();
-        if(rows.Length is <1 or >SqlCatalogRenameCommand.MaxHistoryRows || rows.Any(row=>row.Length!=6)) throw Changed();
+        if(rows.Any(row=>row.Length!=6)) throw Changed();
         var combined=rows.OrderBy(HistoryId).ToArray();
         if(combined.Any(row=>HistoryId(row)<=0) || combined.Select(HistoryId).Distinct().Count()!=combined.Length)
             throw Changed();

@@ -31,10 +31,11 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal const int MaxLinks = 256;
-    // History rows have their own bounded, reviewed native storage. This
-    // existing catalog history budget fits the exact redirect's one native ID
-    // parameter per row plus source/target (<2100), without widening positions.
-    internal const int MaxHistoryRows = SqlCatalogFillWorkRanges.MaxHistoryTotal;
+    // History-only merge holds both exact native ranges and one receipt for
+    // the complete reviewed set. Its practical 10,000-row operation budget
+    // is independent of the smaller fill-work/transport batch and the
+    // unchanged position-link witness bound.
+    internal const int MaxHistoryRows = 10_000;
 
     internal static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
         row.Name.Length is >0 and <=2000 && !string.IsNullOrWhiteSpace(row.Name) && row.Name.Trim(' ')==row.Name.Trim() &&

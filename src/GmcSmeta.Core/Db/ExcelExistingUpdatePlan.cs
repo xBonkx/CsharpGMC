@@ -208,15 +208,33 @@ public sealed class ExcelExistingUpdatePlan
         (old.Quantity!=source.Quantity || old.Name!=source.Name &&
             (old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice || old.WorkPrice!=source.WorkPrice || old.Note!=source.Note));
 
-    internal sealed record ScopedMappingChoice(string PlanId,int Ordinal,long ExistingId)
+    internal readonly record struct ScopedFamilyChoice(int Ordinal,long ExistingId);
+    internal sealed record ScopedMappingChoice(string PlanId,int Ordinal,long ExistingId,
+        IReadOnlyList<ScopedFamilyChoice>? FamilyChoices=null)
     {
         internal bool Skipped => ExistingId==0;
     }
     internal sealed record ScopedFamilyMatch(ExcelExistingSourceRow Source,ExcelExistingDbRow Existing);
     internal sealed record ScopedMappingRow(ExcelExistingSourceRow Source,IReadOnlyList<ExcelExistingDbRow> Candidates,
-        IReadOnlyList<int>? CoveredFamily=null,IReadOnlyDictionary<long,IReadOnlyList<ScopedFamilyMatch>>? FamilyMatches=null)
+        IReadOnlyList<int>? CoveredFamily=null,IReadOnlyDictionary<long,IReadOnlyList<ScopedFamilyMatch>>? FamilyMatches=null,
+        IReadOnlyDictionary<long,ScopedMappingOffer>? FamilyReviews=null)
     {
         internal IReadOnlyList<ScopedFamilyMatch>? FamilyFor(long id) => FamilyMatches?.GetValueOrDefault(id);
+        internal ScopedMappingOffer? FamilyReviewFor(long id) => FamilyReviews?.GetValueOrDefault(id);
+
+        internal IReadOnlyList<ScopedFamilyMatch>? ResolveFamily(ScopedMappingChoice parent)
+        {
+            if(parent.Skipped || parent.Ordinal!=Source.Ordinal || CoveredFamily is null)return null;
+            if(FamilyFor(parent.ExistingId) is {} fixedPairs)
+                return parent.FamilyChoices is null || parent.FamilyChoices.OrderBy(c=>c.Ordinal).SequenceEqual(
+                    fixedPairs.Select(p=>new ScopedFamilyChoice(p.Source.Ordinal,p.Existing.Id)).OrderBy(c=>c.Ordinal)) ? fixedPairs:null;
+            if(FamilyReviewFor(parent.ExistingId) is not {} review || parent.FamilyChoices is not {} choices ||
+                choices.Count!=review.Rows.Count || choices.Any(c=>c.ExistingId<=0))return null;
+            var nested=choices.Select(c=>new ScopedMappingChoice(review.PlanId,c.Ordinal,c.ExistingId)).ToArray();
+            if(!review.CanComplete(nested))return null;
+            return review.Rows.Select(row=>new ScopedFamilyMatch(row.Source,row.Candidates.Single(c=>
+                c.Id==nested.Single(choice=>choice.Ordinal==row.Source.Ordinal).ExistingId))).ToArray();
+        }
     }
     internal bool HasReviewedFamily => Differences.Any(d=>d.ReviewedRetained && d.Source?.ParentOrdinal is not null);
     internal sealed record ScopedMappingOffer(string PlanId,IReadOnlyList<ScopedMappingRow> Rows)
@@ -250,9 +268,12 @@ public sealed class ExcelExistingUpdatePlan
             if(choices.Count>Rows.Count)return null;
             var assigned=new HashSet<int>();var taken=new HashSet<long>();
             foreach(var c in choices)
-                if(c.PlanId!=PlanId || !assigned.Add(c.Ordinal) ||
-                    !c.Skipped && !taken.Add(c.ExistingId) ||
-                    !Rows.Any(r=>r.Source.Ordinal==c.Ordinal && (c.Skipped || r.Candidates.Any(row=>row.Id==c.ExistingId))))return null;
+            {
+                var row=Rows.FirstOrDefault(r=>r.Source.Ordinal==c.Ordinal);
+                if(c.PlanId!=PlanId || !assigned.Add(c.Ordinal) || row is null ||
+                    !c.Skipped && (!taken.Add(c.ExistingId) || !row.Candidates.Any(candidate=>candidate.Id==c.ExistingId)) ||
+                    (c.Skipped || row.CoveredFamily is null ? c.FamilyChoices is {Count:>0} : row.ResolveFamily(c) is null))return null;
+            }
             return (assigned,taken);
         }
 
@@ -278,9 +299,12 @@ public sealed class ExcelExistingUpdatePlan
             return Rows.All(r=>assigned.Contains(r.Source.Ordinal) || FreeTarget(r,[])) ? (taken,trial) : null;
         }
 
-        internal ScopedMappingChoice[] Choose(IReadOnlyList<ScopedMappingChoice> prior,int ordinal,long id)
+        internal ScopedMappingChoice[] Choose(IReadOnlyList<ScopedMappingChoice> prior,int ordinal,long id,
+            IReadOnlyList<ScopedFamilyMatch>? confirmedFamily=null)
         {
-            var next=prior.Where(c=>c.Ordinal!=ordinal).Append(new(PlanId,ordinal,id)).ToArray();
+            var family=confirmedFamily?.Select(pair=>new ScopedFamilyChoice(pair.Source.Ordinal,pair.Existing.Id)).ToArray();
+            var next=prior.Where(c=>c.Ordinal!=ordinal).Append(new(PlanId,ordinal,id,
+                family is null ? null : Array.AsReadOnly(family))).ToArray();
             // The operator may deliberately skip a row even if other rows still
             // require skipping. A physical assignment retains the no-dead-end guard.
             if(id==0 ? ValidateChoices(next) is null : !CanComplete(next))
@@ -348,6 +372,7 @@ public sealed class ExcelExistingUpdatePlan
                 if(!independent)return null;
                 var covered=familyChildren[source.Ordinal];
                 var families=new Dictionary<long,IReadOnlyList<ScopedFamilyMatch>>();
+                var familyReviews=new Dictionary<long,ScopedMappingOffer>();
                 var familyCandidates=new List<ExcelExistingDbRow>();
                 if(independentAppend && covered.Length<ScopedExcelQuantityBatchEvidence.MaxSelected)
                 {
@@ -375,11 +400,25 @@ public sealed class ExcelExistingUpdatePlan
                             if(matching.Length!=1 || !used.Add(matching[0].Id))break;
                             pairs.Add(new(member,matching[0]));
                         }
-                        if(pairs.Count!=children.Length)continue;
-                        familyCandidates.Add(parent);families.Add(parent.Id,pairs.AsReadOnly());
+                        if(pairs.Count==children.Length)
+                            families.Add(parent.Id,pairs.AsReadOnly());
+                        else
+                        {
+                            // A mismatched or duplicate child name is not an
+                            // inferred mapping. Present all eligible physical
+                            // IDs under this exact parent, then require a click
+                            // for every source child, including the last one.
+                            var childRows=covered.Select(ordinal=>new ScopedMappingRow(sourceByOrdinal[ordinal],
+                                Array.AsReadOnly(children.Where(child=>!occupied.Contains(child.Id) &&
+                                    MatchesRetainedFamilyMember(sourceByOrdinal[ordinal],child,parent,0,allowReviewedRename:true)).ToArray()))).ToArray();
+                            var review=new ScopedMappingOffer(PlanId+"|family:"+parent.Id,Array.AsReadOnly(childRows));
+                            if(!review.CanComplete([]))continue;
+                            familyReviews.Add(parent.Id,review);
+                        }
+                        familyCandidates.Add(parent);
                     }
                 }
-                rows.Add(new(source,familyCandidates.AsReadOnly(),covered,families));
+                rows.Add(new(source,familyCandidates.AsReadOnly(),covered,families,familyReviews));
                 continue;
             }
             if(diff.Existing is not null)return null;
@@ -401,7 +440,7 @@ public sealed class ExcelExistingUpdatePlan
     // Shared proof for a retained, never-written family member. The unfiltered
     // projection exposes this count only for imported, otherwise unlinked rows.
     internal static bool MatchesRetainedFamilyMember(ExcelExistingSourceRow source,ExcelExistingDbRow row,
-        ExcelExistingDbRow? parent,int children) =>
+        ExcelExistingDbRow? parent,int children,bool allowReviewedRename=false) =>
         row is {Id:>0,IsImported:true,SourceRow:>0,HasSignedAct:false,AreaMember:false,Formulas:"" or "{}"} &&
         source.StableId is null && row.SectionPath==source.SectionPath && row.Unit==source.Unit &&
         row.ParentId==parent?.Id && row.ParentName==(parent?.Name??"") &&
@@ -409,7 +448,7 @@ public sealed class ExcelExistingUpdatePlan
         row.HasDependencies==(parent is not null || children!=0) &&
         (parent is null ? source.ParentOrdinal is null && source.ParentName=="" :
             source.ParentOrdinal is not null && row.SystemId==parent.SystemId &&
-            ExcelSourceIdentity.MatchName(row.ExtraJson,row.Name)==source.Name) &&
+            (allowReviewedRename || ExcelSourceIdentity.MatchName(row.ExtraJson,row.Name)==source.Name)) &&
         ExcelSourceIdentity.Valid(row.ExtraJson) && ExcelSourceIdentity.FirstName(row.ExtraJson) is not null &&
         ReadImportedQuantity(row.ExtraJson,exactKeys:true) is not null &&
         row.Quantity is >=0 and <=NumberText.MaxNumber;
@@ -428,7 +467,7 @@ public sealed class ExcelExistingUpdatePlan
         // change to its quantity/provenance (including both manually changed and
         // already equal quantities). The same rule is presented in the dialog.
         var families=offer.Rows.Where(r=>r.CoveredFamily is not null && mappings.ContainsKey(r.Source.Ordinal))
-            .SelectMany(r=>r.FamilyFor(mappings[r.Source.Ordinal])!.Prepend(
+            .SelectMany(r=>r.ResolveFamily(approved.Single(c=>c.Ordinal==r.Source.Ordinal))!.Prepend(
                 new ScopedFamilyMatch(r.Source,r.Candidates.Single(c=>c.Id==mappings[r.Source.Ordinal]))))
             .ToDictionary(pair=>pair.Source.Ordinal,pair=>pair.Existing);
         var retained=offer.Rows.Where(r=>r.CoveredFamily is null && mappings.ContainsKey(r.Source.Ordinal))
