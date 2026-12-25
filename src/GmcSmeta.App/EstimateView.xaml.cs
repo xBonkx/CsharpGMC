@@ -1472,6 +1472,7 @@ public partial class EstimateView : UserControl
                     if (!OpeningGridRows.TryTrimToViewport(EstimateGrid, source, Owns) && Active() && !KeepChanged())
                         ClearInitialEstimateViewport(request);
                 }
+                if(StartupTrace.Enabled)ObserveInitialEstimateViewportRender(opening,Owns);
                 return opening.Visible = await complete();
             }
             if (await BindOpeningRows(EstimateGrid, rows, Owns, opening.Undo, Complete,
@@ -1892,6 +1893,16 @@ public partial class EstimateView : UserControl
                     }
                     finally { ReloadSqlSlots.Release(); }
                 }, token);
+
+                // Trace the actual successful read task, independently of
+                // the visual prefix/tail and Dispatcher publication. A stale
+                // or canceled owner contributes no completed-read evidence.
+                if(prepareInitialRows && StartupTrace.Enabled)
+                    _=readTask.ContinueWith(completed=>
+                    {
+                        if(completed.IsCompletedSuccessfully && !token.IsCancellationRequested && _reloadGate.IsLatest(request))
+                            StartupTrace.Mark("estimate_opening_native_read_complete");
+                    },CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
 
                 EstimateDocument? preparedDocument = null;
                 List<EditableEstimateRow>? initialRows = null;

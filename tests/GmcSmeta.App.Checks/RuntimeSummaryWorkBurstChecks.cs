@@ -70,6 +70,8 @@ internal static class RuntimeSummaryWorkBurstChecks
         Need(!companyHistory||companyTrace,"exact work history fixture requires trace mode");
         bool ordinaryCold=RuntimeOrdinarySummaryWorkBurst30Checks.ColdEnabled;
         bool ordinaryHistory=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST_30_HISTORY")=="1";
+        bool insertReuse=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_INSERT_REUSE")=="1";
+        Need(!insertReuse||ordinaryHistory,"exact insertion reuse fixture requires ordinary history trace");
         Need(!ordinaryHistory||ordinary30&&!ordinaryCold&&!company,"exact ordinary history fixture requires ordinary 30 trace only");
         bool traceMode=companyTrace||ordinaryHistory;
         Need(!sameRootPair||!ordinary30&&!ordinaryCold&&!ordinaryHistory&&!companyCold&&!companyTrace&&!companyHistory,
@@ -79,15 +81,15 @@ internal static class RuntimeSummaryWorkBurstChecks
         Need(!traceMode||StartupTrace.Enabled,"work trace requires opt-in GMC_SMETA_STARTUP_TRACE_DIR before process start");
         Need(!(companyCold||ordinaryCold)||!StartupTrace.Enabled,"clean cold timing must have StartupTrace disabled");
         bool coldOracle=companyCold||traceMode||ordinaryCold||sameRootPair;
-        string mode=sameRootPair?(company?"company_pair":"ordinary_pair"):ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
+        string mode=insertReuse?"ordinary_history_insert_reuse":sameRootPair?(company?"company_pair":"ordinary_pair"):ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
         string database=sameRootPair?(company?"GmcSmetaPilot_Test_Dot_WorkCompanyPair_20261225":"GmcSmetaPilot_Test_Dot_WorkSummaryPair_20261225"):companyHistory?"GmcSmetaPilot_Test_Dot_WorkCompanyHistory_20261225":companyTrace?CompanyTraceDatabase:companyCold?CompanyColdDatabase:company?CompanyDatabase:
-            ordinaryHistory?"GmcSmetaPilot_Test_Dot_WorkSummaryF_20261225":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
+            insertReuse?"GmcSmetaPilot_Test_Dot_WorkSummaryInsert_20261225":ordinaryHistory?"GmcSmetaPilot_Test_Dot_WorkSummaryF_20261225":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
         Guid databaseGuid=sameRootPair?Guid.Parse(company?"ee06bfc8-90e8-4136-90ef-7878eba216e1":"e3d6c3a3-ea5d-4f04-8dc1-29872f141466"):companyHistory?Guid.Parse("821aa2b7-34ec-47bf-a3ef-1e59ea3d5119"):companyTrace?CompanyTraceDatabaseGuid:companyCold?CompanyColdDatabaseGuid:company?CompanyDatabaseGuid:
-            ordinaryHistory?Guid.Parse("89ca387f-2d4d-4b71-be05-dae1621cf69d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
+            insertReuse?Guid.Parse("dad6d1ab-7814-4cf5-8e0b-067cf2da3ec4"):ordinaryHistory?Guid.Parse("89ca387f-2d4d-4b71-be05-dae1621cf69d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
         Guid epoch=sameRootPair?Guid.Parse(company?"6684e7ec-3db2-4092-a4ae-284818ce0f99":"79564d5b-79f6-42e9-9b22-e4a59e52563f"):companyHistory?Guid.Parse("f286b425-5729-4c4b-9442-df0259b88931"):companyTrace?CompanyTraceEpoch:companyCold?CompanyColdEpoch:company?CompanyEpoch:
-            ordinaryHistory?Guid.Parse("67d309d9-e18a-4db6-bb16-8b89e08c225d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
+            insertReuse?Guid.Parse("b3d9134d-d516-4760-9c4c-a74dd50ceae3"):ordinaryHistory?Guid.Parse("67d309d9-e18a-4db6-bb16-8b89e08c225d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
         string deployment=sameRootPair?(company?"89859f9af3984e8e831bd9c0fec1e8da":"cb2e6c3b2fc04adbb72cbcb50063c276"):companyHistory?"24ce56cd725246fb8150b073c20a70ad":companyTrace?CompanyTraceDeployment:companyCold?CompanyColdDeployment:company?CompanyDeployment:
-            ordinaryHistory?"fd34ca94b07940afbab3f20db75de139":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
+            insertReuse?"7d42ea772aad4766a8c033a5c823468b":ordinaryHistory?"fd34ca94b07940afbab3f20db75de139":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
         int expectedDocument=company?CompanyDocument:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
         long[] ids=company?CompanyIds:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
         if(sameRootPair)ids=ids.Take(3).ToArray();
@@ -275,7 +277,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         // Only opt-in diagnostic runs read their own process's actual existing
         // StartupTrace CSV. Never add fake markers or per-input I/O. Trace
         // append overhead makes those timings diagnostic, not a clean benchmark.
-        bool traceReadable=true,forwardSparse=false,historyOptimized=true;int immediateTraceCount=0;
+        bool traceReadable=true,forwardSparse=false,historyOptimized=true,insertOptimized=true;int immediateTraceCount=0;
         Dictionary<string,int>? TraceMarks()
         {
             if(!traceMode)return null;
@@ -304,17 +306,19 @@ internal static class RuntimeSummaryWorkBurstChecks
             int full=Delta("estimate_scoped_financial_root_series_full_exact");
             int historyFull=Delta("estimate_scoped_financial_root_history_full_exact");
             int historySparse=Delta(ordinaryHistory?"estimate_scoped_summary_work_history_sparse_exact":"estimate_scoped_financial_root_history_sparse_exact");
+            int insertReused=Delta("estimate_scoped_summary_work_insert_originals_reused");
             int fallback=Delta("estimate_sparse_fallback");
             var refusals=next.Keys.Where(key=>Delta(key)>0&&
                 (key.StartsWith("summary_financial_root_prepare_",StringComparison.Ordinal)||key.StartsWith("financial_root_cost_",StringComparison.Ordinal)||
                  key.StartsWith("financial_root_cross_cost_",StringComparison.Ordinal)||key.StartsWith("addressed_cost_",StringComparison.Ordinal))&&
                 (key.Contains("refused",StringComparison.Ordinal)||key.Contains("exception",StringComparison.Ordinal)||key.Contains("fallback",StringComparison.Ordinal)))
                 .Order(StringComparer.Ordinal).ToArray();
-            Console.WriteLine($"SUMMARY_WORK_TRACE phase={phase} immediate={immediateMarks} estimate_series_sparse={sparse} estimate_series_exact={exact} summary_work_sparse={summarySparse} estimate_series_full_exact={full} history_full_exact={historyFull} history_sparse_exact={historySparse} estimate_sparse_fallback={fallback} header_index_prepared_bind={Delta("summary_header_index_prepared_bind")} header_index_mounted_fallback={Delta("summary_header_index_mounted_fallback")} cost_capture_exact={Delta("financial_root_cost_capture_exact")} cost_prepared_exact={Delta("financial_root_cost_prepared_exact")} refusals={refusals.Sum(Delta)}");
+            Console.WriteLine($"SUMMARY_WORK_TRACE phase={phase} immediate={immediateMarks} estimate_series_sparse={sparse} estimate_series_exact={exact} summary_work_sparse={summarySparse} estimate_series_full_exact={full} history_full_exact={historyFull} history_sparse_exact={historySparse} insert_originals_reused={insertReused} estimate_sparse_fallback={fallback} header_index_prepared_bind={Delta("summary_header_index_prepared_bind")} header_index_mounted_fallback={Delta("summary_header_index_mounted_fallback")} cost_capture_exact={Delta("financial_root_cost_capture_exact")} cost_prepared_exact={Delta("financial_root_cost_prepared_exact")} refusals={refusals.Sum(Delta)}");
             foreach(var key in refusals)Console.WriteLine($"SUMMARY_WORK_TRACE_REFUSAL phase={phase} marker={key} count={Delta(key)}");
             if(phase=="held")immediateTraceCount=immediateMarks;
             if((companyHistory||ordinaryHistory) && phase is ("undo" or "redo" or "restore"))historyOptimized &= historySparse==edits.Length && historyFull==0 && summarySparse==edits.Length && refusals.Sum(Delta)==0;
             if(phase=="forward_terminal")forwardSparse=sparse>0&&exact>0&&summarySparse>0&&full==0&&fallback==0&&refusals.Length==0;
+            if(insertReuse && phase is ("undo" or "redo" or "restore"))insertOptimized &= insertReused==edits.Length;
             tracePrevious=next;
         }
         object? burst=null,queue=null;
@@ -479,8 +483,8 @@ internal static class RuntimeSummaryWorkBurstChecks
         double maxEnter=times.Max(t=>t.Enter),maxNext=times.Skip(1).Max(t=>t.Next);
         double warmEnter=times.Skip(1).Max(t=>t.Enter);bool immediate=times.All(t=>t.RowPaint);
         bool cleanTiming=maxEnter<500&&maxNext<500;
-        bool pass=immediate&&(traceMode?traceReadable:cleanTiming)&&(!(companyHistory||ordinaryHistory)||historyOptimized);
-        if(traceMode)Console.WriteLine($"SUMMARY_WORK_TRACE_RESULT actual_markers_readable={traceReadable} immediate_count={immediateTraceCount} immediate_all_markers={immediateTraceCount>=edits.Length} forward_sparse_exact={forwardSparse} history_sparse_all={historyOptimized} timing_kind=diagnostic_io_not_benchmark");
+        bool pass=immediate&&(traceMode?traceReadable:cleanTiming)&&(!(companyHistory||ordinaryHistory)||historyOptimized)&&(!insertReuse||insertOptimized);
+        if(traceMode)Console.WriteLine($"SUMMARY_WORK_TRACE_RESULT actual_markers_readable={traceReadable} immediate_count={immediateTraceCount} immediate_all_markers={immediateTraceCount>=edits.Length} forward_sparse_exact={forwardSparse} history_sparse_all={historyOptimized} insert_reuse_all={insertOptimized} timing_kind=diagnostic_io_not_benchmark");
         Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} edits={edits.Length} company={company} physical_roots={ids.Length} same_root_pair={sameRootPair} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
         return pass?0:1;
 

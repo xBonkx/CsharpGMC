@@ -31,6 +31,12 @@ internal static class RuntimeWarmPlanPairChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_WARM_IDENTITY_DIAGNOSTIC")=="1")
+        {
+            Need(Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_DIAGNOSTIC")!="1" &&
+                Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_F")!="1","select exactly one reviewed test fixture");
+            return RunIdentityDiagnostic(page,connection,nonce,document);
+        }
         bool diagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_DIAGNOSTIC")=="1";
         bool repeat=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_F") == "1";
         if(diagnostic&&repeat)throw new InvalidOperationException("Select exact one reviewed pos-pair fixture");
@@ -335,4 +341,234 @@ internal static class RuntimeWarmPlanPairChecks
             return rows;
         }
     }
+    // Diagnostic only: a real unit edit held before SQL ACK, a cancel-only
+    // sibling first-key probe, then the actual typed receipt and own inverse.
+    // No offer, mirror or writer is synthesized by this test.
+    private static int RunIdentityDiagnostic(EstimateView page,string connection,string nonce,int document)
+    {
+        const long aId=71128,bId=71130;
+        const string oldUnit="\u0448\u0442",newUnit="\u043a\u043e\u043c\u043f\u043b";
+        var expectedGuid=Guid.Parse("109ea2c1-6273-4dd7-b0f4-a0b76c7df2b2");
+        Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" && document==30072 &&
+            new SqlConnectionStringBuilder(connection).InitialCatalog=="GmcSmetaPilot_Test_Dot_PosPairJ_20261225" &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var actualGuid) && actualGuid==expectedGuid &&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")=="f326e12e0f2a4024901031df80a1c7b8" &&
+            Environment.GetEnvironmentVariable("GMC_COST_EPOCH")=="57ab76e5-6d98-4d54-9706-54146e706552", "exact fresh identity diagnostic fixture required");
+        object? State(string name)=>Member(page,name);
+        bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
+        bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
+        var session=(Guid)(State("_scopedSession")??throw new InvalidOperationException("Missing actual session"));
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string name)=>
+            State(name) is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> h?h.ToArray():[];
+        void Show(string name)
+        {
+            ((RadioButton)page.FindName(name+"ModeTab")).IsChecked=true;
+            Program.PumpUntil(()=>Unsafe()||Idle()&&Equals(State("_visibleEstimateMode"),name.ToLowerInvariant()),"identity warm "+name);
+            Need(!Unsafe()&&Idle(),"identity warm owner unavailable");
+            page.UpdateLayout();
+        }
+        var kp=(DataGrid)page.FindName("EstimateGrid");
+        Show("Materials");
+        var materials=((EstimateMaterialsPanel)((Border)page.FindName("MaterialsPanel")).Child).MaterialsGrid;
+        Show("Estimate");
+        EditableEstimateRow Kp(long id)=>kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==id&&!r.IsSystem);
+        EstimateView.MaterialsRow Mat(long id)=>materials.Items.OfType<EstimateView.MaterialsRow>().Single(r=>r.PositionId==id&&!r.IsSystemHeader);
+        var a=Kp(aId);var b=Mat(bId);var ma=Mat(aId);
+        var before=ReadRows();
+        Need(JournalCount()==0&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0,"identity fixture already used; no replay");
+        Need(State("_estimate") is EstimateDocument {ContractId:30072,SmrMode:"pos",Locked:false} parent &&
+            parent.PositionsInOrder.Count==47&&State("OrdinaryEstimateMoneyOwner") is true&&State("SharedSaleLayout") is true &&
+            State("_scopedCursor") is SqlWriteFeedCursor floor&&State("_scopedMaterialsCursor") is SqlWriteFeedCursor mfloor &&
+            floor.IsSameCompletedCheckpoint(mfloor)&&ReferenceEquals(floor,State("_scopedIdentityCursor")) &&
+            State("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal {EstimateCells:true} identity &&
+            identity.Owner is {Kind:"kp",Locked:false,CompanyId:null,StageOf:null,BaseContractId:null,AgreementId:null} &&
+            identity.Rows.TryGetValue(aId,out var ar)&&identity.Rows.ContainsKey(bId)&&!identity.HasChildren(aId)&&!identity.HasChildren(bId)&&
+            ar.Unit.MatchesNative(oldUnit)&&ar.Manual.Value is null&&ar.Parent is null&&ar.StageSource is null &&
+            !a.IsVirtual&&!a.IsSystem&&!a.IsGroup&&!a.IsSub&&!a.IsAreaSummary&&!a.OutOfKp&&a.Unit==oldUnit&&ma.Unit==oldUnit&&
+            ma.Source is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
+            b.Source is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false,Qty:2m} &&
+            !b.HasChildren&&!b.HasFact&&!b.IsSub&&!b.IsGroup&&!ma.HasChildren&&!ma.HasFact&&!ma.IsSub&&!ma.IsGroup&&
+            before[(aId,"unit")].MatchesNative(oldUnit)&&before[(bId,"unit")].MatchesNative(oldUnit)&&
+            before[(aId,"area_manual")].Value is null&&before[(bId,"area_manual")].Value is null&&
+            before[(aId,"procurement_count")].MatchesNative(0L)&&before[(bId,"procurement_count")].MatchesNative(0L)&&
+            before[(bId,"qty")].MatchesNative(2d)&&before[(aId,"catalog_item_id")].Equals(ar.Catalog),
+            "exact ordinary unfiltered unit/quantity root pair unavailable");
+        // Resolve the already mounted authoritative objects; no new native
+        // basis or command is manufactured to make the diagnostic pass.
+        var retainedIdentity=(SqlEstimateIdentityOriginal)State("_scopedEstimateIdentity")!;
+        var retainedFloor=(SqlWriteFeedCursor)State("_scopedCursor")!;
+        var retainedMaterials=State("_materialsData");var retainedNumbers=State("_scopedMaterialsCells");
+        var materialGridSource=materials.ItemsSource;var kpGridSource=kp.ItemsSource;var aSource=a.Source;var maSource=ma.Source;var bSource=b.Source;
+        object? burst=null,queue=null;SqlWritePreparedCommand? command=null;
+        SqlEstimateIdentityCommand.IndependentRootInput? proof=null;
+        bool mirror=false,editorReady=false,switched=false;
+        Exception? diagnosticError=null;
+        object[] Entries()=>(Member(State("_scopedCellBurst"),"Accepted") as System.Collections.IEnumerable)?.Cast<object>().ToArray()??[];
+        bool Pending()=>ReferenceEquals(burst,State("_scopedCellBurst"))&&ReferenceEquals(queue,State("_scopedQueue"))&&
+            queue is ContractCellSaveQueue {PendingCount:>0,Blocked:false} && Entries() is [var first] &&
+            ReferenceEquals(Member(first,"Command"),command) && Member(first,"Completion") is Task {IsCompleted:false} &&
+            History("_scopedUndo").Length==0&&!Unsafe();
+        void CaptureHead()
+        {
+            burst=State("_scopedCellBurst");queue=State("_scopedQueue");
+            if(Entries() is [var first] && Member(first,"Command") is SqlWritePreparedCommand head)
+            {command=head;proof=SqlEstimateIdentityCommand.IndependentRootInput.Capture(retainedIdentity,head,aId);}
+        }
+        void Diagnose(string phase)
+        {
+            var accepted=State("_acceptedCellTab");var navigable=State("NavigableCellTab");var offer=Member(accepted,"CrossNote");
+            var first=Entries().SingleOrDefault();var kinds=State("_scopedFeedKinds") as IReadOnlySet<string>;
+            var matKinds=State("_materialsFeedKinds") as IReadOnlySet<string>;
+            var index=State("_rowViewIndex");var mapped=Member(index,"_byPositionId") as System.Collections.IDictionary;
+            bool SameFloor(string key)=>State(key) is SqlWriteFeedCursor cursor && cursor.IsSameCompletedCheckpoint(retainedFloor);
+            SqlScopedNumericCell? Number(string key,long id,string field)=>
+                Member(State(key),"Numbers") is IReadOnlyDictionary<(long,string),SqlScopedNumericCell> numbers?numbers.GetValueOrDefault((id,field)):null;
+            bool NativePair(long id,string field)=>Number("_scopedCells",id,field) is {} p&&Number("_scopedMaterialsCells",id,field) is {} m&&
+                SqlPlainPositionRead.SameIdentity(p.Identity,m.Identity)&&p.FormulaEvidence.Value is null&&m.FormulaEvidence.Value is null&&p.Value.Equals(m.Value);
+            bool owner=State("OrdinaryEstimateMoneyOwner") is true&&State("SharedSaleLayout") is true;
+            bool money=State("PreparedGroupMoneyReady") is true; // EstimateMoneyCurrent for nonnumeric origin
+            Console.WriteLine($"WARM_IDENTITY_DIAG phase={phase} mode={State("_visibleEstimateMode")} pending={Pending()} native_identity={proof is not null} accepted={accepted is not null} navigable={ReferenceEquals(accepted,navigable)&&accepted is not null} same_burst={ReferenceEquals(Member(accepted,"Burst"),burst)&&burst is not null} accepted_row={ReferenceEquals(Member(accepted,"Row"),a)} origin_mode={Member(accepted,"Mode")} navigated={Member(accepted,"Navigated")} offer={offer is not null} offer_native={Member(offer,"Native") is not null} lease={Member(accepted,"BeginOwnMove") is not null} prefix={Member(accepted,"InputPrefix") is not null} image={Member(accepted,"Image") is not null} image_current={Member(accepted,"ImageCurrent") is not null} price_preview={Member(first,"PricePreview") is not null} linked_preview={Member(accepted,"SharedPrice") is not null}");
+            Console.WriteLine($"WARM_IDENTITY_DIAG_OWNER phase={phase} ordinary={owner} identity_same={ReferenceEquals(retainedIdentity,State("_scopedEstimateIdentity"))} identity_floor={ReferenceEquals(retainedFloor,State("_scopedIdentityCursor"))} kp_floor={ReferenceEquals(retainedFloor,State("_scopedCursor"))} kp_feed={SameFloor("_scopedFeedCursor")} materials_floor={SameFloor("_scopedMaterialsCursor")} materials_observed={SameFloor("_materialsFeedObserved")} materials_basis={ReferenceEquals(State("_scopedMaterialsCursor"),State("_materialsFeedBasis"))} kinds={kinds is not null&&matKinds is not null&&kinds.SetEquals(matKinds)&&kinds.Contains(SqlSchema32NoteCommand.CommandKind)} material_snapshot={ReferenceEquals(retainedMaterials,State("_materialsData"))&&ReferenceEquals(retainedMaterials,State("_materialsKpPublished"))} native_numbers={ReferenceEquals(retainedNumbers,State("_scopedMaterialsCells"))} kp_rows={ReferenceEquals(kpGridSource,kp.ItemsSource)} mat_rows={ReferenceEquals(materialGridSource,materials.ItemsSource)} kp_mount={mapped?.Contains((int)aId)==true&&ReferenceEquals(mapped[(int)aId],a)} source_ref={ReferenceEquals(aSource,a.Source)&&ReferenceEquals(maSource,ma.Source)&&ReferenceEquals(bSource,b.Source)} native_pair_A={NativePair(aId,"qty")&&NativePair(aId,"price")&&NativePair(aId,"purchase_price")} native_pair_B={NativePair(bId,"qty")&&NativePair(bId,"price")&&NativePair(bId,"purchase_price")}");
+            Console.WriteLine($"WARM_IDENTITY_DIAG_MONEY phase={phase} estimate_money_current={money} can_project={Member(burst,"CanProjectEstimateMoney")} preview_active={State("_cellMoneyPreviewActive")} preview_unknown={State("_cellMoneyUnknown")} worker={State("_cellMoneyWorkerRunning")} waiting={State("_cellMoneyWaiting")} edits={Member(State("_cellMoneyEdits"),"Count")} kp_unit_before={a.Unit==oldUnit} kp_unit_after={a.Unit==newUnit} mat_source_before={ma.Unit==oldUnit} mat_mirror_after={ma.PreviewIdentityUnit==newUnit} mat_paint_count={Member(State("_costTabPreviews"),"Count")} B_qty_unchanged={b.PreviewQtyText==b.QtyText}");
+        }
+        DataGridCell Cell(DataGrid grid,object row,DataGridColumn column)
+        {
+            grid.ScrollIntoView(row,column);grid.UpdateLayout();
+            return ScopedEnterHarness.VisibleCell(grid,row,column)??throw new InvalidOperationException("Missing identity diagnostic cell");
+        }
+        void Bounded(string label,Func<bool> until)
+        {
+            var clock=Stopwatch.StartNew();
+            Program.PumpUntil(()=>until()||Unsafe()||clock.Elapsed>TimeSpan.FromSeconds(4),label);
+        }
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            try
+            {
+                using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL AND p.area_manual IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id)",conn,tx);
+                hold.Parameters.AddWithValue("@id",aId);hold.Parameters.AddWithValue("@doc",document);hold.CommandTimeout=5;
+                Need(Convert.ToInt64(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==aId,"native A lock not acquired");
+                Diagnose("before_A");
+                var cell=Cell(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="unit"));
+                GridEditingChecks.Click(cell,1);
+                var typed=GridEditingChecks.TypeAtCell(cell,newUnit[..1]);
+                var edit=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(kp));
+                Need(typed.Handled&&edit is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&edit.Text==newUnit[..1],"real identity first key refused");
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,edit!,newUnit[1..]));
+                Need(edit!.Text==newUnit,"real identity editor lost text");
+                var clock=Stopwatch.StartNew();ScopedEnterHarness.Enter(kp);CaptureHead();
+                Console.WriteLine($"WARM_IDENTITY_A enter_ms={clock.Elapsed.TotalMilliseconds:F1}");
+                Bounded("identity actual A",()=>{CaptureHead();return Pending();});
+                Diagnose("A_held_before_switch");
+                Need(Pending()&&command?.Adapter is SqlEstimateIdentityCommand,"A not actual typed queue head");
+                clock.Restart();((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
+                Bounded("identity held switch",()=>Equals(State("_visibleEstimateMode"),"materials")&&materials.IsVisible);
+                switched=Equals(State("_visibleEstimateMode"),"materials")&&materials.IsVisible;
+                Console.WriteLine($"WARM_IDENTITY_SWITCH switched={switched} held={Pending()} ms={clock.Elapsed.TotalMilliseconds:F1}");
+                Diagnose("immediate_after_switch");
+                if(switched&&Pending())
+                {
+                    // Record the actual first-key gate, then cancel; never Enter B.
+                    var next=Cell(materials,b,materials.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="qty"));
+                    try
+                    {
+                        GridEditingChecks.Click(next,1);
+                        var first=GridEditingChecks.TypeAtCell(next,"3");
+                        var target=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(materials));
+                        editorReady=first.Handled&&target is {IsReadOnly:false,IsKeyboardFocusWithin:true}&&target.Text=="3";
+                        Diagnose("B_first_key");
+                    }
+                    finally{materials.CancelEdit(DataGridEditingUnit.Cell);materials.CancelEdit(DataGridEditingUnit.Row);}
+                    Bounded("identity held mirror",()=>ma.PreviewIdentityUnit==newUnit);
+                    mirror=Pending()&&ma.PreviewIdentityUnit==newUnit;
+                    Diagnose("settled_local_A_held");
+                }
+            }
+            catch(Exception ex){diagnosticError=ex;CaptureHead();}
+            finally{tx.Rollback();}
+        }
+        // Never replay a possibly committed A. Even a failed mirror/probe
+        // must settle through the real history and restore by its own inverse.
+        Program.PumpUntil(()=>Unsafe()||Idle(),"identity A authoritative publication");
+        Need(!Unsafe()&&History("_scopedUndo") is [var own]&&command is not null&&
+            ReferenceEquals(own.Command,command),"identity A unresolved or missing actual history; no replay");
+        var original=History("_scopedUndo")[0];
+        var after=Verify(original,oldUnit,newUnit,before[(aId,"catalog_item_id")]);
+        var expected=new Dictionary<(long,string),SqlWriteValue>(before)
+            {[(aId,"unit")]=SqlWriteValue.From(newUnit),[(aId,"catalog_item_id")]=after};
+        bool confirmed=proof?.Confirmed(original.Result,session)==true;
+        bool nativeExact=Same(expected,ReadRows());
+        // A KP text history inverse owns the original visible estimate
+        // context, not a Materials-origin text lease. Return through the real
+        // tab gesture after ACK; never bypass the owner's production guard.
+        var originalAdapter=(SqlEstimateIdentityCommand)original.Command.Adapter;
+        Console.WriteLine($"WARM_IDENTITY_UNDO phase=before_return mode={State("_visibleEstimateMode")} cost_tab_origin={originalAdapter.IsCostTabRootText} known_own=True journal={JournalCount()} native_confirmed={confirmed} native_exact={nativeExact}");
+        Show("Estimate");
+        Need(History("_scopedUndo") is [var currentOwn]&&ReferenceEquals(currentOwn.Command,original.Command)&&
+            ReferenceEquals(currentOwn.Result,original.Result)&&kp.IsVisible&&Kp(aId).Unit==newUnit,
+            "original KP own history changed before inverse");
+        var undo=(Button)page.FindName("UndoButton");
+        string Status()=>(Window.GetWindow(page)?.FindName("StatusText") as TextBlock)?.Text??"";
+        Console.WriteLine($"WARM_IDENTITY_UNDO phase=original owner_mode={State("_visibleEstimateMode")} button_enabled={undo.IsEnabled} idle={Idle()} nested={State("HasNestedCacheActivity")} actual_unit={Kp(aId).Unit==newUnit}");
+        Need(undo.IsEnabled,"actual own inverse unavailable on original KP");
+        var undoClock=Stopwatch.StartNew();
+        undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Program.PumpUntil(()=>Unsafe()||Idle()&&History("_scopedUndo").Length==0||undoClock.Elapsed>TimeSpan.FromSeconds(15),"identity actual own inverse");
+        Console.WriteLine($"WARM_IDENTITY_UNDO phase=after_click undo={History("_scopedUndo").Length} redo={History("_scopedRedo").Length} idle={Idle()} unsafe={Unsafe()} ms={undoClock.Elapsed.TotalMilliseconds:F1} status={Status()}");
+        Need(!Unsafe()&&History("_scopedRedo") is [var inverse]&&History("_scopedUndo").Length==0,
+            "identity own inverse did not move exact history");
+        var restored=Verify(History("_scopedRedo")[0],newUnit,oldUnit,after);
+        Need(restored.Equals(before[(aId,"catalog_item_id")])&&Same(before,ReadRows())&&JournalCount()==2,
+            "identity own inverse did not restore exact native rows/catalog and procurement absence");
+        Console.WriteLine($"WARM_IDENTITY_DIAGNOSTIC_RESULT switched={switched} native_capture={proof is not null} native_confirmed={confirmed} native_exact={nativeExact} mirror={mirror} sibling_first_key={editorReady} restored=True journal_operations=2 second_mutation=False feature_pass=False");
+        if(diagnosticError is not null)throw new InvalidOperationException("Identity diagnostic observation failed; own A restored",diagnosticError);
+        Need(confirmed&&nativeExact,"identity native witness not exact; own A restored");
+        return 0; // Successful diagnostic, not feature acceptance.
+
+        SqlWriteValue Verify((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,string from,string to,SqlWriteValue priorCatalog)
+        {
+            var cmd=step.Command;
+            Need(cmd.Adapter is SqlEstimateIdentityCommand && SqlWriteReceipt.IsConfirmed(session,cmd.Intent,step.Result) &&
+                step.Result.Receipt is {Changes:[var change],GeneratedIdentity:not null} && change.Target==new SqlWriteTarget(SqlWriteEntity.Position,aId,"unit") &&
+                change.Before.MatchesNative(from)&&change.After.MatchesNative(to),"identity typed receipt not exact");
+            var adapter=(SqlEstimateIdentityCommand)cmd.Adapter;var receipt=step.Result.Receipt!;
+            var catalogs=adapter.DecodeProof(receipt.GeneratedIdentity!,new SqlWriteGeneratedIds.RequestIdentity(cmd.Intent));
+            Need(catalogs.Count==1&&catalogs.TryGetValue(aId,out var delta)&&priorCatalog.MatchesNative(delta.Before),"identity generated catalog proof mismatch");
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            using var sql=new SqlCommand("SELECT request_hash,receipt_version,outcome,receipt,generated_identity FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session",conn);
+            sql.Parameters.AddWithValue("@op",cmd.Intent.OperationId);sql.Parameters.AddWithValue("@session",session);
+            using var r=sql.ExecuteReader();
+            Need(r.Read()&&((byte[])r.GetValue(0)).SequenceEqual(Convert.FromHexString(cmd.Intent.RequestFingerprint))&&
+                r.GetInt32(1)==SqlWriteReceiptCodec.Version&&r.GetByte(2)==1&&!r.IsDBNull(3)&&!r.IsDBNull(4)&&
+                SqlWriteReceiptCodec.Decode((byte[])r.GetValue(3),cmd.Intent).Changes.SequenceEqual(receipt.Changes)&&
+                ((byte[])r.GetValue(4)).SequenceEqual(receipt.GeneratedIdentity!)&&!r.Read(),"identity journal mismatch");
+            return SqlWriteValue.From(catalogs[aId].After);
+        }
+        static bool Same(IReadOnlyDictionary<(long,string),SqlWriteValue> expected,IReadOnlyDictionary<(long,string),SqlWriteValue> current)=>
+            expected.Count==current.Count&&expected.All(p=>current.TryGetValue(p.Key,out var value)&&value.Equals(p.Value));
+        long JournalCount()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            using var sql=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn);
+            return (long)sql.ExecuteScalar()!;
+        }
+        Dictionary<(long,string),SqlWriteValue> ReadRows()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            using var sql=new SqlCommand("SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,p.name,p.unit,CONVERT(bigint,p.catalog_item_id) catalog_item_id,p.qty,p.price,p.purchase_price,p.work_price,p.area_manual,p.formulas,p.extra_json,p.note,p.cost_note,(SELECT COUNT_BIG(*) FROM dbo.procurement pr WHERE pr.position_id=p.id) procurement_count FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc ORDER BY p.id",conn,tx);
+            sql.Parameters.AddWithValue("@doc",document);
+            var rows=new Dictionary<(long,string),SqlWriteValue>();
+            using(var reader=sql.ExecuteReader())
+                while(reader.Read())
+                {
+                    var id=Convert.ToInt64(reader.GetValue(0),CultureInfo.InvariantCulture);
+                    for(int i=1;i<reader.FieldCount;i++)
+                        rows.Add((id,reader.GetName(i)),SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i)));
+                }
+            tx.Commit();return rows;
+        }
+    }
+
 }

@@ -524,18 +524,28 @@ public partial class EstimateView
             else
                 metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
+            // Diagnostic only: distinguish the DTO/early frame from the
+            // authoritative native editor/receipt capabilities of this first read.
+            // No scopes or I/O when the existing startup trace is disabled.
+            var traceFirstNative=StartupTrace.Enabled && requiredDisplayed is null && string.IsNullOrEmpty(publishedRevision);
+            using var nativeTotalTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_after_dto") : null;
+            using var nativeOfferTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_offer_callback") : null;
             // Physical, archived and remainder KP use the same actual base rows.
             // Their role/links are not writer admission: the full read still
             // owns stage-parent metadata and every edit witness.
             if (!checkpoint.HistoryLost && metadata.Kind == "kp" &&
                 document.ContractId == _contractId && metadata.Id == _contractId)
                 openingReady?.Invoke(document, metadata, cursor);
+            nativeOfferTiming?.Dispose();
+            using var nativeStageTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_stage_parent") : null;
             // As in the legacy header, resolve only this linked child's parent
             // in the same Snapshot; no parent read for an ordinary document.
             var stageParent = metadata is { Kind: "kp", StageOf: int parentId } && parentId > 0 && parentId != metadata.Id &&
                 Workspace.ReadDocumentMetadata(conn, parentId, ct, tx) is
                     { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } parent &&
                 parent.Id == parentId && parent.ObjectId == metadata.ObjectId ? parent : null;
+            nativeStageTiming?.Dispose();
+            using var nativeDiscountTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_discount") : null;
             SqlContractDiscountCommand.Original? discount = null;
             if (metadata.Kind != "kp" || !document.MoneyFromStages && document.SupportsFinalDiscount &&
                 enabled.Contains(SqlContractDiscountCommand.FixtureKind))
@@ -545,6 +555,8 @@ public partial class EstimateView
                         metadata.Kind == "kp" ? document.Totals : null);
                 }
                 catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
+            nativeDiscountTiming?.Dispose();
+            using var nativeModeTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_smr_mode") : null;
             SqlTotalsArticleOriginal? articles = expenseReadback?.Original ?? verifiedHeader ?? mixedFinancial?.Original;
             SqlSmrModeOriginal? mode = null;
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
@@ -555,6 +567,8 @@ public partial class EstimateView
                 try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                 catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
                 { /* unsafe mode switch remains unavailable */ }
+            nativeModeTiming?.Dispose();
+            using var nativeArticlesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_articles") : null;
             var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
                 pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
             if (mode is not null && !transportReadback) articles = mode.Identity;
@@ -593,6 +607,8 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* missing exact native authority: refuse this inverse readback */ }
             }
+            nativeArticlesTiming?.Dispose();
+            using var nativeStructureTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_structure_identity") : null;
             // Section identity is independent of financial eligibility and
             // is captured in this same displayed Snapshot, including legal
             // contracts and their signed acts; never grant a money writer.
@@ -603,6 +619,8 @@ public partial class EstimateView
             if (historicalSparse is null && structureIdentity is null && (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
+            nativeStructureTiming?.Dispose();
+            using var nativeIdentityTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_identity_cells") : null;
             var firstInsertionRead = requiredDisplayed is null && string.IsNullOrEmpty(publishedRevision) &&
                 pending is null && !hasCellReadbacks && stageReadbacks.Length==0 && sparse is null &&
                 enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
@@ -658,6 +676,8 @@ public partial class EstimateView
                         SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true);
                 }
                 catch (SqlWriteDependencyException) { /* incomplete native identity remains read-only */ }
+            nativeIdentityTiming?.Dispose();
+            using var nativeSystemsTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_system_tree") : null;
             SqlSectionCreateCommand.Original? systemCreateOriginal = null;
             if (enabled.Contains(SqlSectionCreateCommand.FixtureKind) && !cursor.IsPartial &&
                 structureIdentity is { } systemOwner && SqlSectionCreateCommand.Supports(systemOwner))
@@ -684,6 +704,8 @@ public partial class EstimateView
                         sectionDeleteOriginal=original;
                 }
                 catch(SqlWriteDependencyException) { /* unavailable exact ordinary deletion tree */ }
+            nativeSystemsTiming?.Dispose();
+            using var nativeCellsTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_cells") : null;
             // Excel append requires its own independent-draft/digest proof.
             // That operation is read on demand before selecting a workbook;
             // it must never delay opening or navigating an ordinary estimate.
@@ -699,6 +721,8 @@ public partial class EstimateView
                         ? pending.Intent.Changes.Where(c => c.Target.Field == "cost_note").Select(c => c.Target.Id).ToArray()
                         : materialNoteTail.Length!=0 ? materialNoteTail.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray() : null,
                     completeCursor: !cursor.IsPartial) : null;
+            nativeCellsTiming?.Dispose();
+            using var nativeInsertsTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_insertions") : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             SqlRootPositionInsertCommand.Original? firstSectionOriginal = null;
             bool capturedFirstInsertionRead = false;
@@ -710,6 +734,19 @@ public partial class EstimateView
                 try
                 {
                     positionInserts = retainedLiteralStructure ? sparse?.Structure?.ConfirmInserts(systemCreateOriginal, articles) : null;
+                    // The selected ordinary work ACK proved no KP structure
+                    // changed. Reuse its exact native insertion membership
+                    // ONLY against this Snapshot's separate current tree and
+                    // article identities, never against a guessed same-row map.
+                    if(positionInserts is null && addressedCost is {Summary:not null,Source.Readback.Structure:{} retainedWork} selectedWork &&
+                        companySparse is {} parentWork && ReferenceEquals(selectedWork.Parent,parentWork.Financial) &&
+                        ReferenceEquals(selectedWork.Source.Readback.Document,document) && ReferenceEquals(parentWork.Identity,retainedWork.Identity) &&
+                        ReferenceEquals(retainedWork.Cursor,selectedWork.Source.Parent.Cursor) &&
+                        ReferenceEquals(parentWork.Financial.Cursor,cursor))
+                    {
+                        positionInserts=retainedWork.ConfirmInserts(systemCreateOriginal,articles);
+                        if(positionInserts is not null)StartupTrace.Mark("estimate_scoped_summary_work_insert_originals_reused");
+                    }
                     if(positionInserts is null)
                     {
                         if(firstInsertionRead)
@@ -729,6 +766,8 @@ public partial class EstimateView
                 try { firstSectionOriginal = SqlRootPositionInsertCommand.ReadDisplayedFirstSection(conn, tx, document, emptyOwner, ct); }
                 catch (SqlWriteDependencyException) { /* non-empty or ineligible documents stay read-only */ }
             }
+            nativeInsertsTiming?.Dispose();
+            using var nativeReadbacksTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_receipt_adapters") : null;
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (sparseCells is null && cells is not null && planningReceipts.Length != 0)
@@ -927,6 +966,8 @@ public partial class EstimateView
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
                 { /* mandatory complete native fallback */ }
             }
+            nativeReadbacksTiming?.Dispose();
+            using var nativeGraphTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_financial_graph") : null;
             var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                 () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
                     pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ||
@@ -973,6 +1014,8 @@ public partial class EstimateView
                 },linkedOpening:pending is null && !hasCellReadbacks && !checkpoint.HistoryLost &&
                     linkedOpening is {} stageOffer && checkpoint.MinimumValidVersion<=stageOffer.Cursor.Version && stageParent is not null
                     ? stageOffer:null,linkedDocument:document);
+            nativeGraphTiming?.Dispose();
+            using var nativeReconcileTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_publication_reconcile") : null;
             if(addressedCost is null && capturedSummaryPlanning is {} summaryPlanning && financialBasis is {} planningTerminal &&
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=summaryPlanning.Parent.Cursor.Version && enabled.SetEquals(summaryPlanning.Kinds) &&
                 (pendingReadback?.Command.Adapter ?? summaryPlanning.Readback.Writes[0].Adapter) is {} planningWriter)
@@ -1127,7 +1170,11 @@ public partial class EstimateView
                 StartupTrace.Mark(historicalSparse is not null?"estimate_scoped_historical_sale_history_exact":
                     companySparse is null?"estimate_scoped_addressed_linked_sale_history_full_exact":"estimate_scoped_addressed_linked_sale_history_exact");
             }
+            nativeReconcileTiming?.Dispose();
+            using var nativeLinkedSeriesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_linked_series") : null;
             financialBasis=WithLinkedLiteralPriceSeries(conn,tx,financialBasis,document,ct);
+            nativeLinkedSeriesTiming?.Dispose();
+            using var nativeRootSeriesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_root_series") : null;
             if(financialBasis is not null && financialBasis.Original.Identity==identityCells?.Owner &&
                 SqlFinancialGraphCommand.MaterialsPlanOwner(financialBasis.Original.Identity))
             {
@@ -1146,6 +1193,8 @@ public partial class EstimateView
                 else
                     financialBasis=financialBasis with {FinancialRoots=SqlFinancialGraphCommand.FinancialRootSeries.CaptureNative(conn,tx,financialBasis.Original,ct)};
             }
+            nativeRootSeriesTiming?.Dispose();
+            using var nativeHistoryTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_history_reconcile") : null;
             Guid? financialRootHistoryOperation=financialRootRead is {WorkHistoryPage:not null,Writes:[var selectedHistory]} &&
                 addressedCost is not null && companySparse is not null?selectedHistory.Receipt.OperationId:null;
             // Do not preserve an own history suffix merely because the full
@@ -1202,6 +1251,8 @@ public partial class EstimateView
                     }
                 }
             }
+            nativeHistoryTiming?.Dispose();
+            using var nativeHistoricalTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_historical_basis") : null;
             ScopedFinancialBasis? historicalSale=WithLinkedLiteralPriceSeries(conn,tx,historicalSparse,document,ct);
             if(historicalSale is null && financialBasis is null && document is {Locked:false} && !cursor.IsPartial &&
                 enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
@@ -1220,6 +1271,8 @@ public partial class EstimateView
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException)
                 { /* optional single-cell capability only; never withhold the read-only estimate */ }
+            nativeHistoricalTiming?.Dispose();
+            using var nativeAreaTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_result_area") : null;
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,

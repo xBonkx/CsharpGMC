@@ -2903,3 +2903,27 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 <a id="s01-accept-a1664"></a>
 
 - [ ] **A1664 - Combined verification.** Shared initial Release0 errors/538 warnings; final test-only stale mode visibility assertion strengthened (assignment before exact visibility mapping), shared build0 errors/355 warnings. Addressed Core626/626, WPF6/6. All eight earlier exact baseline source assertions and one newly included old prewarm literal strengthened without skipping actual invariants. Live company pair24, ordinary pair24, pending large prewarm and exact compact GUID history16 passed. Three WPF/SQL traces zero XE loss. Production+258/-127 tests+425/-93, 41 open/13 (no whole parent transfer, narrow acceptance done). No working DB/version/release.
+
+<a id="s01-accept-a1665"></a>
+
+- [x] **A1665 - Ordinary Summary work ACK protected insertion originals.** Exact same parent/source/document/identity/cursor and protected existing insertion membership revalidated against current native structure and article values. Forward1 and each history phase30 (91 selected reuses), fallback0, 30 independent inputs while writer held, all row/group/six tiles exact before ACK, 120 native receipts exact own Undo/Redo/restore. Removed one ReadDisplayedSections batch with four resultsets and repeated full membership per proven cut; observed diagnostic RPC2348->2251, batches403->402, transaction events618->616 incl harness; XE zero lost. The first held forward has one existing safe prefix-owner refusal, not an accepted wrong result.
+
+<a id="s01-accept-a1666"></a>
+
+- [x] **A1666 - Actual first KP viewport vs native readiness.** On the same isolated ordinary big document row_weight2567: initial SQL begin821.993ms/end918.932ms process clock, read-only prefix bound1131.930ms and first realized render1139.839ms (318ms from SQL start); 21 mounted, 17 actually intersecting. Native after DTO8407.704ms, scoped cells7801.404ms (10 consecutive ~0.75-0.88s RPC; 2547 candidates, 256 chunk), next large blocker. Reactivation/publish at9355.211ms; aggregate OPEN8805.6ms not first paint. No latency acceptance from diagnostics. Trace-only no admission, no DML; XE zero lost.
+
+<a id="s01-accept-a1667"></a>
+
+- [x] **A1667 - Existing bound GUID letter company picker.** Real owned company picker exact selected synthetic ID1, copies Sender and Signer literals only, journal delta0 until Save. Four real native operations Save/Undo/Redo/restore, exact receipts, revision5/history5, one owner session, unchanged company/object/contract/agreement and original raw document; no external mail/file. New draft creation still lacks absent-root lifecycle receipt and own inverse; not activated.
+
+<a id="s01-accept-a1668"></a>
+
+- [ ] **A1668 - Identity cross-tab blocker and own undo diagnostic.** I selected A unit change confirmed one exact receipt, B never written; test tried own inverse on Materials and protected identity owner refused, no replay. Fresh J actual A accepted/navigable under held writer, all source/identity/floor references current; CanProject false, offer/image/lease absent, mirror false, B first key refused. Return actual original Estimate then exact own inverse native restore, journal2, B unchanged, feature_pass=False; no production guard changes. Keep cross-tab scenario open.
+
+<a id="s01-accept-a1669"></a>
+
+- [ ] **A1669 - New KP actual route boundary.** Exact isolated KpEmptyCreate has installed ready folder index, enabled typed kind, unchanged three members. Actual primary button -> owned SectionPickerDialog -> exact parent selected -> warning finish current edit and reconciliation before creation. Exact native journal0/new KP0/audit0 both runs; no form or DML. Current guard CanLeaveScopedEstimate becomes false, passive hidden prewarm is candidate not measured cause. Next exact state trace and retire only owned hidden read if proven; no permission weakening. Rollback-only LocalDB missing FORCESEEK index8622 then scoped repair passed; actual DEMO not identified/modified.
+
+<a id="s01-accept-a1670"></a>
+
+- [ ] **A1670 - Combined verification.** Shared initial Release0 errors/538 warnings; final Release0 errors/369 warnings. Core709/711, 0 skipped incl rollback-only LocalDB index repair. Two existing EmptyKpTrashAcceptance MoveRefusesUnseenOrUnreviewedNativeCascadeInBothProofs(false,true) fail in base32bc: 826fc49cd removed complete metadata predicate; deliberately preserved tests pending common optional trash-specific visibility proof. Registration exact MAX alias and Materials line-ending stale source tests strengthened, pass. WPF6/6. Actual work, letter and J diagnostic complete, New KP refused before native writes. Prod+102/-1 tests+715/-18, 41 open/13 parent queue unchanged. No version/release/work DB.

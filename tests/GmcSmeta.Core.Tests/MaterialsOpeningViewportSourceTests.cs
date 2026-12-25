@@ -157,13 +157,18 @@ public sealed class MaterialsOpeningViewportSourceTests
     public void RapidColdFilterRetainsExactRowsAndReusesTheUnpublishedIndex()
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
-        Assert.Contains("if (DeferColdMaterialsFilter()) return;\n        HideMaterialsOpeningViewport", route);
+        // The guard must precede viewport retirement under either valid checkout line ending.
+        Assert.Contains("if (DeferColdMaterialsFilter()) return;\n        HideMaterialsOpeningViewport", route.ReplaceLineEndings("\n"));
         Assert.Contains("(opening.Complete || opening.ViewChanged) && ReferenceEquals(opening.Data, data)", route);
         Assert.Contains("LatestMaterialsOpeningAsync(prepared, () => !ScopedLoadInvalid(), token)", route);
         Assert.Contains("GridViewportOffsets.CaptureReferenceAnchors(grid, currentItem)", route);
         Assert.Contains("RestoreReferenceAnchorDeferred(grid, anchor", route);
         var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
         Assert.Contains("opening.ViewChanged = true", handoff);
+        Assert.Contains("!_materialsLoading || _materialsData is not null || _materialsBuilt.Count != 0", handoff);
+        Assert.Contains("_detached || _visibleEstimateMode != \"materials\"", handoff);
+        Assert.Contains("ReferenceEquals(source, MaterialsGrid?.ItemsSource)", handoff);
+        Assert.Contains("ReferenceEquals(prepared.Data, original.Data)", handoff);
         Assert.Contains("mounted: source => visit.Source = source", handoff);
         Assert.Contains("visit.ViewChanged && visit.Source is not null", handoff);
         Assert.Contains("!confirmed || !visit.Complete && !interrupted", handoff);
@@ -172,7 +177,9 @@ public sealed class MaterialsOpeningViewportSourceTests
             .Split("private void CancelMaterialsViewProjection")[0];
         Assert.Contains("prepared.InitialVisibility is not { } index", refresh);
         Assert.Contains("index.PrepareOpeningFilter", refresh);
-        Assert.Contains("request.IsCurrent && Current()", refresh);
+        Assert.Contains("index.PreparedFilterMatches(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId)", refresh);
+        Assert.Contains("ReferenceEquals(opening, _checkedMaterialsOpening)", refresh);
+        Assert.Contains("request.IsCurrent && Current() && filter == OpeningMaterialsFilter(prepared.Data, CaptureMaterialsFilter())", refresh);
         Assert.Contains("ReferenceEquals(source, grid?.ItemsSource)", refresh);
         Assert.DoesNotContain("PrepareMaterialsProjection(", refresh);
         Assert.DoesNotContain("MaterialsVisibleRows.PrepareDetached", refresh);

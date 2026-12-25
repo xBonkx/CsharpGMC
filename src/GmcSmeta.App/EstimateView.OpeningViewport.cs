@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Threading;
 using System.Windows.Controls;
+using System.Windows.Media;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -14,6 +16,32 @@ public partial class EstimateView
         int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null, Action? interacted = null) where T : class
         => OpeningGridRows.Bind(grid, rows, current, undo, completed, retained, collection, stillOwned,
             () => grid.ActualHeight > 0 ? grid.ActualHeight : DocumentBodyRow.ActualHeight, measuredPrefix, mounted, interacted);
+
+    // Opt-in evidence from the real read-only prefix and the first WPF
+    // render with realized intersecting rows. This does not force layout,
+    // start a render, admit an editor or claim physical screen scan-out.
+    private void ObserveInitialEstimateViewportRender(KpOpening opening, Func<bool> current)
+    {
+        if(!StartupTrace.Enabled || !current() || !EstimateGrid.IsReadOnly ||
+            opening.Source is not IReadOnlyCollection<EditableEstimateRow> mounted ||
+            !ReferenceEquals(EstimateGrid.ItemsSource,opening.Source))return;
+        StartupTrace.Mark("estimate_initial_viewport_bound");
+        StartupTrace.Sample("estimate_initial_viewport_bound_rows",mounted.Count,opening.Document.Rows.Count);
+        EventHandler? render=null;
+        void Detach()=>CompositionTarget.Rendering-=render;
+        render=(_,_) =>
+        {
+            if(!current() || !EstimateGrid.IsReadOnly || !ReferenceEquals(EstimateGrid.ItemsSource,opening.Source))
+            {Detach();return;}
+            var visible=GridViewportOffsets.VisibleItems(EstimateGrid).OfType<EditableEstimateRow>().Count();
+            if(visible==0)return; // actual first visible realization, not a guessed budget
+            Detach();
+            StartupTrace.Mark("estimate_initial_viewport_first_render");
+            StartupTrace.Sample("estimate_initial_viewport_render_rows",visible,mounted.Count);
+        };
+        opening.Undo.Push(Detach);
+        CompositionTarget.Rendering+=render;
+    }
 
     private void ConfigureOpeningColumns(EstimateDocument document, EditableEstimateRow[] rows, KpOpening opening)
     {

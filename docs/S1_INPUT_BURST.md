@@ -246,3 +246,7 @@ Actual completed hidden Materials native prewarm reused1 identical data/checkpoi
 ### 26.12.2026 00:42 - A1660/A1661
 
 Actual same physical root both Summary work rates company and ordinary6/3 roots each, exact held preACK 6/6,24 native own receipts/restore each. Diagnostic trace next max26.3/10.7ms, first63.2/144.9, same-root staged Sum remains exact; selected forward1 and history18 each. Actual synthetic ordinary2547 pending read at switch20.8ms, same packet/checkpoint reused1, own receipt and restore. OPEN aggregate8.8s at rowweight2567 in diagnostic not first visible frame time. No clean speed claim from trace, zero XE drops.
+
+### 26.12.2026 01:08 - A1665/A1666/A1668
+
+Actual 30 ordinary Summary work held inputs and120 exact native receipts/own restore; selected insertion originals reuse91, observed overall RPC2348->2251, batch403->402, transactions618->616 incl harness. Warm max48.3ms next36.9ms, first99.9ms diagnostic, no strict50 claim. Big ordinary KP initial SQL begin821.993ms, first actual read-only 17 intersecting/21 mounted at1139.839ms process clock, full ready8805.6ms measured OPEN; native cells7801ms/10 RPC. Identity bridge blocked: A native admitted exact, same owner/floors, no mirror or B first key; fresh J exact own inverse from original Estimate restores A, journal2, B never written. I retained known confirmed A; never replayed. XE zero dropped in successful measured modes.

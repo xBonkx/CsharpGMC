@@ -25,11 +25,22 @@ internal static class RuntimeGuidLetterHeaderUIChecks
     internal static readonly Guid DatabaseId=Guid.Parse("b32cfb8e-cde8-4e68-b446-b27e4c1388f5");
     private const string HistoryDatabase="GmcSmetaPilot_Test_Dot_LetterGuidHistory_20261225";
     private static readonly Guid HistoryDatabaseId=Guid.Parse("848cb03a-9c2f-4b99-8b86-15dc2075462c");
+    private const string CompanyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidCompany_20261225";
+    private static readonly Guid CompanyDatabaseId=Guid.Parse("db2656f5-69c5-47fd-a40d-eac43dbb146f");
     internal static bool HistoryChain=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_CHAIN")=="1";
-    internal static string SelectedDatabase=>HistoryChain?HistoryDatabase:Database;
-    internal static Guid SelectedDatabaseId=>HistoryChain?HistoryDatabaseId:DatabaseId;
+    internal static bool CompanyPicker=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_COMPANY_PICKER")=="1";
+    private static (string Name,Guid Id) SelectedFixture=>(HistoryChain,CompanyPicker) switch
+    {
+        (true,false)=>(HistoryDatabase,HistoryDatabaseId),
+        (false,true)=>(CompanyDatabase,CompanyDatabaseId),
+        (false,false)=>(Database,DatabaseId),
+        _=>throw new InvalidOperationException("Select precisely one exact GUID letter fixture.")
+    };
+    internal static string SelectedDatabase=>SelectedFixture.Name;
+    internal static Guid SelectedDatabaseId=>SelectedFixture.Id;
     private const string AbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHeader-noarchive";
     private const string HistoryAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHistory-noarchive";
+    private const string CompanyAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidCompany-noarchive";
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -110,6 +121,66 @@ internal static class RuntimeGuidLetterHeaderUIChecks
         var result=new Journal(r.GetGuid(0),r.GetGuid(1),(byte[])r.GetValue(2),r.GetInt32(3),r.GetByte(4),(byte[])r.GetValue(5),(byte[])r.GetValue(6));
         Need(!r.Read(),"ambiguous operation");return result;
     }
+    private sealed record CompanyImage(long Id,string Name,string Full,string Post,string Signer,
+        string CompaniesDigest,string ObjectDigest,string ContractDigest,string AgreementDigest);
+    private static CompanyImage ReadCompanyImage(string cs,string nonce)
+    {
+        // Independent, test-only SQL oracle. Exact synthetic company and full
+        // native owner/contract/agreement/company images; no write, no new
+        // identity or role granted by the chosen display text.
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        using var cmd=new SqlCommand("""
+            SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies WHERE id=1;
+            SELECT HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT * FROM dbo.companies ORDER BY id FOR JSON PATH,INCLUDE_NULL_VALUES))),
+                   HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT * FROM dbo.objects WHERE id=@object FOR JSON PATH,INCLUDE_NULL_VALUES))),
+                   HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT * FROM dbo.contracts WHERE id=@document FOR JSON PATH,INCLUDE_NULL_VALUES))),
+                   HASHBYTES('SHA2_256',CONVERT(varbinary(max),(SELECT a.* FROM dbo.agreements a JOIN dbo.contracts c
+                        ON c.agreement_id=a.id AND c.object_id=a.object_id WHERE c.id=@document AND c.object_id=@object FOR JSON PATH,INCLUDE_NULL_VALUES)));
+            """,conn);
+        cmd.Parameters.AddWithValue("@object",Owner);cmd.Parameters.AddWithValue("@document",Document);
+        using var r=cmd.ExecuteReader();
+        Need(r.Read()&&SqlInteger.ReadInt64(r,0)==1&&r.GetString(1)=="S01 QA picker company"&&
+            r.GetString(2)=="S01 synthetic full company for picker"&&r.GetString(3)=="S01 QA director"&&r.GetString(4)=="S01 QA signer B",
+            "not the exact reviewed synthetic company witness");
+        string name=r.GetString(1),full=r.GetString(2),post=r.GetString(3),signer=r.GetString(4);
+        Need(!r.Read()&&r.NextResult()&&r.Read(),"missing native company/owner digest witness");
+        string Digest(int i)=>r.GetValue(i) is byte[] {Length:32} bytes?Convert.ToHexString(bytes):throw new InvalidOperationException("missing native digest");
+        var image=new CompanyImage(1,name,full,post,signer,Digest(0),Digest(1),Digest(2),Digest(3));
+        Need(!r.Read()&&!r.NextResult(),"ambiguous native owner/company image");
+        return image;
+    }
+
+    private static void PickCompany(LetterEditorWindow editor,CompanyImage company)
+    {
+        bool answered=false;Exception? failure=null;
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        timer.Tick+=(_,_)=>
+        {
+            var dialog=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>
+                ReferenceEquals(w.Owner,editor)&&w.IsVisible&&w.Title=="Наши организации");
+            if(dialog is null||!dialog.IsLoaded)return;
+            try
+            {
+                var list=Visuals<ListBox>(dialog).Single();var expected=$"{company.Id}: {company.Name}";
+                var items=list.Items.Cast<object>().Select((o,index)=>(o,index)).Where(v=>Equals(v.o,expected)).ToArray();
+                Need(items.Length==1,"actual company selector missing exact synthetic ID/name");
+                list.SelectedIndex=items[0].index;
+                var ok=Visuals<Button>(dialog).Single(b=>Equals(b.Content,"Выбрать"));
+                Need(Equals(list.SelectedItem,expected),"actual selection not the native company");
+                answered=true;timer.Stop();Click(ok);
+            }
+            catch(Exception ex){failure=ex;timer.Stop();if(dialog.IsVisible)dialog.DialogResult=false;}
+        };
+        timer.Start();
+        try
+        {
+            var button=Named<Button>(editor,"CompanyButton");button.BringIntoView();
+            InvokeAndWait(()=>Click(button),()=>!Busy(editor),"actual owned company picker");
+        }
+        finally{timer.Stop();}
+        if(failure is not null)throw new InvalidOperationException("Owned company selector failed",failure);
+        Need(answered,"actual owned company selector was not reached");
+    }
     // Only the isolated test process is bounded. An unexpected owned or
     // unrelated modal is never answered; timeout prints a no-replay failure.
     private static void InvokeAndWait(Action invoke,Func<bool> ready,string label)
@@ -131,8 +202,8 @@ internal static class RuntimeGuidLetterHeaderUIChecks
         var originalRoot=Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
         try
         {
-            bool chainMode=HistoryChain;
-            string absentArchive=chainMode?HistoryAbsentArchive:AbsentArchive;
+            bool chainMode=HistoryChain,companyMode=CompanyPicker;
+            string absentArchive=chainMode?HistoryAbsentArchive:companyMode?CompanyAbsentArchive:AbsentArchive;
             Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedDatabaseId&&
                 !Directory.Exists(absentArchive),"only the exact empty synthetic header fixture and absent private archive");
             Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",absentArchive);
@@ -278,6 +349,33 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 Need(basis.Raw==original,label+" did not restore exact raw bytes");
             }
 
+            if(companyMode)
+            {
+                var company=ReadCompanyImage(cs,lease.Nonce);
+                var editor=OpenEditor(basis);var proposed=FromRaw(initialRaw);
+                string sender=company.Full,signer=company.Post+" "+company.Signer;
+                proposed.Sender=sender.Trim();proposed.Signer=signer.Trim();
+                Need(proposed.Sender!=seed.Sender&&proposed.Signer!=seed.Signer,"synthetic company did not change both literal fields");
+                PickCompany(editor,company);
+                Need(Named<TextBox>(editor,"SenderBox").Text==sender&&Named<TextBox>(editor,"SignerBox").Text==signer&&
+                    Json(editor.DraftInput())==Json(proposed)&&!Undo(editor).IsEnabled&&!Redo(editor).IsEnabled&&
+                    known.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor))&&
+                    ReadCompanyImage(cs,lease.Nonce)==company,"picker changed native data before Save or copied wrong literal/owner");
+                Console.WriteLine("GUID_LETTER_COMPANY_PICKER selected_id=1 literal_sender_signer=true journal_delta=0 no_company_binding=true");
+                string changed=Json(proposed);
+                void CheckCompany()=>Need(ReadCompanyImage(cs,lease.Nonce)==company,"native company, object, agreement or contract changed");
+                ActionCheck(editor,"company_picker_save",Named<Button>(editor,"SaveButton"),changed,false,false,true,false);CheckCompany();
+                ActionCheck(editor,"company_picker_undo",Undo(editor),initialRaw,true,false,false,true);CheckCompany();
+                ActionCheck(editor,"company_picker_redo",Redo(editor),changed,false,false,true,false);CheckCompany();
+                ActionCheck(editor,"company_picker_restore",Undo(editor),initialRaw,true,false,false,true);CheckCompany();
+                CloseEditor(editor,"company picker restored");
+                Need(operations==4&&known.Count==4&&basis.Key.Revision==5&&basis.History.Count==5&&
+                    basis.Raw==initialRaw&&sessions.Count==1&&known.SetEquals(JournalIds(cs,lease.Nonce))&&
+                    basis.SameImage(ReadCard(basis.Cursor))&&ReadCompanyImage(cs,lease.Nonce)==company&&!Directory.Exists(absentArchive),
+                    "exact 4 native receipts/5 history/current raw/unchanged company-owner-archive required");
+                Console.WriteLine("GUID_LETTER_COMPANY_PICKER_RESULT actual_owned_picker=true picker_Journal_delta=0 operations=4 history=5 own_sessions=1 exact_restore=true unchanged_company_owner_contract_agreement=true external_file_or_mail=false");
+                return 0;
+            }
             if(chainMode)
             {
                 // Fresh exact fixture and isolated owner: four independent

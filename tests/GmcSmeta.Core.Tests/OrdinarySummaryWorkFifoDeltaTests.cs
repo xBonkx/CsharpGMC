@@ -113,6 +113,40 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
     }
 
     [Fact]
+    public void OwnWorkReusesInsertionMembershipOnlyWithCurrentTreeArticlesAndSameParentFrame()
+    {
+        var app=AppResourceSource.ReadSource("EstimateView.ScopedSummaryAckReadback.cs");
+        Assert.Contains("ReferenceEquals(_scopedIdentityCursor,floor)",app);
+        Assert.Contains("identity.Nonce==nonce && identity.Owner==parent.Original.Identity",app);
+        Assert.Contains("_scopedPositionInsertOriginals is {Count:>0} inserts",app);
+        Assert.Contains("writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true})",app);
+        Assert.Contains("new ScalarStructure(floor,identity,inserts)",app);
+        var parent=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        int selected=parent.IndexOf("Source.Readback.Structure:{} retainedWork",StringComparison.Ordinal);
+        int confirm=parent.IndexOf("retainedWork.ConfirmInserts(systemCreateOriginal,articles)",selected,StringComparison.Ordinal);
+        int read=parent.IndexOf("SqlRootPositionInsertCommand.ReadDisplayedSections",confirm,StringComparison.Ordinal);
+        Assert.True(selected>=0 && confirm>selected && read>confirm);
+        var owner=parent[selected..confirm];
+        Assert.Contains("ReferenceEquals(selectedWork.Parent,parentWork.Financial)",owner);
+        Assert.Contains("ReferenceEquals(selectedWork.Source.Readback.Document,document)",owner);
+        Assert.Contains("ReferenceEquals(parentWork.Identity,retainedWork.Identity)",owner);
+        Assert.Contains("ReferenceEquals(retainedWork.Cursor,selectedWork.Source.Parent.Cursor)",owner);
+        Assert.Contains("ReferenceEquals(parentWork.Financial.Cursor,cursor)",owner);
+        Assert.Contains("if(positionInserts is null)",parent[confirm..read]);
+        Assert.Contains("estimate_scoped_summary_work_insert_originals_reused",parent[confirm..read]);
+        var shared=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        var proof=shared.Split("ConfirmInserts(")[1].Split("// Freeze the displayed owner")[0];
+        Assert.Contains("tree.Identity == Identity.Owner",proof);
+        Assert.Contains("tree.Sections.Count == Inserts.Count",proof);
+        Assert.Contains("prior.RequiresProtectedIdentity && prior.Identity == tree.Identity",proof);
+        Assert.Contains("prior.ParentSystemId == s.ParentId",proof);
+        Assert.Contains("prior.Name == s.Native?.Name && prior.ContractName == tree.Title.Name",proof);
+        Assert.Contains("prior.Smr.Equals(money.Value(SqlTotalsArticle.SmrAmount))",proof);
+        Assert.Contains("prior.Transport.Equals(money.Value(SqlTotalsArticle.TransportAmount))",proof);
+        Assert.Contains("prior.Pnr.Equals(money.Value(SqlTotalsArticle.PnrAmount))",proof);
+    }
+
+    [Fact]
     public void OrdinaryWorkHistoryKeepsCurrentGraphAndSelectedNativePublication()
     {
         var cost=new SqlWriteTarget(SqlWriteEntity.Position,1,"work_cost");

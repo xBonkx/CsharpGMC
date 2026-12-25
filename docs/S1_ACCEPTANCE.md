@@ -1366,3 +1366,7 @@
 - 11.5.1/01.3 same physical row both Summary SMR fields company/ordinary exact6/24 each. - [A1660](S1_ACCEPT_A1000.md#s01-accept-a1660)
 - 09.6.1 ordinary still-pending native Materials prewarm exact same task, 2547 rows. - [A1661](S1_ACCEPT_A1000.md#s01-accept-a1661)
 - 07.3 bound repeated text-only own chain actual16/17. - [A1662](S1_ACCEPT_A1000.md#s01-accept-a1662)
+
+- 01.4/11.3.3/11.3.4 actual ordinary selected work insertion originals reused 91. - [A1665](S1_ACCEPT_A1000.md#s01-accept-a1665)
+- 09.6.1 actual first visible and native readiness decomposition. - [A1666](S1_ACCEPT_A1000.md#s01-accept-a1666)
+- 07.3 actual company picker literal copy and exact own history4. - [A1667](S1_ACCEPT_A1000.md#s01-accept-a1667)

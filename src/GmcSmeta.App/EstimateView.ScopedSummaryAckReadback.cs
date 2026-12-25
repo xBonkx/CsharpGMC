@@ -72,7 +72,16 @@ public partial class EstimateView
             session==_scopedSession && !_serverConflict && _scopedUnresolved is null &&
             (capturedBurst is null || !capturedBurst.Running && capturedBurst.Accepted.Count==writes.Length &&
                 capturedBurst.Next==writes.Length);
-        return CaptureAddressedSummaryRead(parent,new(document,cells,writes),floor,session,Owner,work:true);
+        // The work-only parent keeps its exact physical KP document and
+        // identity. Preserve the existing protected insertion originals as
+        // candidates only; the worker must still revalidate their native
+        // tree, title and article values in this own-only Snapshot.
+        var structure=ReferenceEquals(_scopedIdentityCursor,floor) && _scopedEstimateIdentity is {EstimateCells:true} identity &&
+            identity.Nonce==nonce && identity.Owner==parent.Original.Identity &&
+            _scopedPositionInsertOriginals is {Count:>0} inserts &&
+            writes.All(w=>w.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true})
+            ? new ScalarStructure(floor,identity,inserts):null;
+        return CaptureAddressedSummaryRead(parent,new(document,cells,writes,Structure:structure),floor,session,Owner,work:true);
     }
 
     private static SqlSectionIdentity? ExactSummaryPlanningOwner(SqlConnection conn,string nonce,AddressedCostRead source,
