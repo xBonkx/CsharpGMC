@@ -16,6 +16,25 @@ public partial class EstimateView
         internal bool LegalAddendumSummaryPlanProven { get; init; }
     }
     private ScopedFinancialBasis? _scopedEstimateFinancial;
+    private LinkedStageClientMoney.ReadSource? _linkedStageOpening;
+
+    // Immutable, already authoritative parent money only. No pending forecast,
+    // archived/foreign owner, stale cursor or failed readback may leave the page.
+    internal LinkedStageClientMoney.ReadSource? CaptureLinkedMoneySource(string connection,string nonce,SqlWriteFeedCursor floor,bool navigation)
+    {
+        if(connection!=_sqlConnectionString || nonce!=_scopedReadNonce ||
+            _doc is not {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,Locked:false} ||
+            _estimate is not {MoneyFromStages:false,Locked:false} || _serverConflict || _cellMoneyUnknown ||
+            _scopedWritePending || _scopedCellBurst is not null || _scopedConfirmedReadback is not null ||
+            _scopedUnresolved is not null || HasUnsettledCacheWrites || navigation && !CanTransferDocument ||
+            _publishedEstimateRevision!=_serverRevision || _scopedCursor is not {} cursor ||
+            !floor.IsSameCompletedCheckpoint(cursor) || !(_scopedFeedCursor??cursor).IsSameCompletedCheckpoint(cursor) ||
+            _scopedFeedKinds is not {} kinds || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) ||
+            _scopedEstimateFinancial is not {} basis || !FinancialBasisCurrent(basis,cursor) ||
+            basis.Original.ClientStageMoney?.Owns(basis.Original.Graph)!=true || !basis.Original.Graph.HasOtherContract)return null;
+        return new(basis.Original,cursor,kinds.ToHashSet(StringComparer.Ordinal));
+    }
+
     // Never install the historical single-price proof as a general financial snapshot.
     private ScopedFinancialBasis? _historicalKpSale;
 
@@ -34,7 +53,8 @@ public partial class EstimateView
     // separate read did; the table of that batch does not depend on it.
     private static ScopedFinancialBasis? ReadScopedFinancialBasis(SqlConnection connection, SqlTransaction transaction,
         string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token, bool allowNumberedMainPrice = false, bool estimateCells = false,
-        SqlMaterialsSnapshotRead.Result? shared = null, SqlMaterialMarkupOriginal.SummarySelection? summaryPlans = null)
+        SqlMaterialsSnapshotRead.Result? shared = null, SqlMaterialMarkupOriginal.SummarySelection? summaryPlans = null,
+        LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null)
     {
         if (cursor.IsPartial || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
         token.ThrowIfCancellationRequested();
@@ -50,7 +70,13 @@ public partial class EstimateView
             // Optional exact linked client display proof; an unsupported
             // graph must not revoke the existing writer.
             if(original.Graph.HasOtherContract || original.Identity.StageOf is not null)
-                original=original with {ClientStageMoney=LinkedStageClientMoney.TryRead(connection,transaction,original,token)};
+            {
+                // The destination still owns its fresh native graph and
+                // legal identity. Borrow only exact sidecar data, once.
+                var borrowed=linkedDocument is not null?linkedOpening?.TryBorrowStage(original,linkedDocument,cursor,kinds,token):null;
+                if(borrowed is not null)StartupTrace.Mark("estimate_scoped_stage_client_money_handoff");
+                original=original with {ClientStageMoney=borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token)};
+            }
             return new(cursor, original);
         }
         catch (SqlWriteDependencyException) { return null; }

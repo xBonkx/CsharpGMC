@@ -119,7 +119,9 @@ internal static class SqlRuntimeInstaller
             command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
             command.ExecuteNonQuery();
         }
-        var kinds = SqlWriteProtocolAdmission.RuntimeInstallKinds
+        var kinds = (contractVersion==SqlRuntimeSecurity.GuidContractVersion?
+            SqlWriteProtocolAdmission.RuntimeInstallKinds.Append(SqlServerLetters.DraftCommand.FixtureKind):
+            SqlWriteProtocolAdmission.RuntimeInstallKinds)
             .Where(kind=>kind!=SqlCatalogRenameCommand.FixtureKind || catalogRenameReady)
             .Where(kind=>kind!=SqlCatalogUnusedMergeCommand.FixtureKind || catalogMergeReady)
             .Where(kind=>kind!=SqlCatalogUnusedMergeCommand.HistoryKind || catalogHistoryMergeReady)
@@ -159,7 +161,7 @@ internal static class SqlRuntimeInstaller
         {
             command.CommandText = "SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate + " AND (" +
                 SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate + ") AND (" +
-                SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command) + ") AND ("+
+                SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command,contractVersion==SqlRuntimeSecurity.GuidContractVersion) + ") AND ("+
                 SqlRuntimeSecurity.IdentityPredicateFor(contractVersion)+") AND ("+SqlRuntimeSecurity.ActiveDeploymentPredicate+") "+
                 "AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count THEN 1 ELSE 0 END;";
             command.Parameters.Add("@nonce",SqlDbType.NVarChar,32).Value=deployment;

@@ -258,9 +258,20 @@ public sealed class LettersWindowLifecycleTests
         Assert.Equal("exports/confirmed", Assert.Single(original.Releases));
         Assert.Equal(4L, original.Revision);
 
-        var save = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
-        AssertBefore(save, "private void SaveCore", "tx.Commit();", "original.AcceptSaved(document);");
-        AssertBefore(save, "using (var history", "CommitPreservingArchive(tx);", "original.AcceptSaved(document);");
+        var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        var save = source[source.IndexOf("private void SaveCore(", StringComparison.Ordinal)..
+            source.IndexOf("private static long WriteLetterAndHistory(", StringComparison.Ordinal)];
+        AssertBefore(save, "JsonSerializer.Serialize(existing, LettersRules.Json) == json && release is null", "tx.Commit();", "original.AcceptSaved(document);");
+        AssertBefore(save, "var historyId=WriteLetterAndHistory(conn,tx,document,day,rev,json,existing?.Revision)",
+            "VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json", "CommitPreservingArchive(tx);");
+        AssertBefore(save, "VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json", "CommitPreservingArchive(tx);", "original.AcceptSaved(document);");
+        var history = source[source.IndexOf("private static long WriteLetterAndHistory(", StringComparison.Ordinal)..
+            source.IndexOf("private static void BindLetterAfterImage(", StringComparison.Ordinal)];
+        AssertBefore(history, "using (var history", "OUTPUT INSERTED.id INTO @written", "return historyId;");
+        var scoped = Source("LetterEditorWindow.ScopedDraft.cs");
+        AssertBefore(scoped, "private async Task<bool> ResolveDraftAsync()", "SqlWriteReceipt.IsConfirmed(draft.Session,pending.Command.Intent,result)",
+            "pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default)");
+        AssertBefore(scoped, "pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default)", "if(!EditorWriteAdmissionCurrent)", "_letter=confirmed.Basis.Document();");
     }
 
     private static void AssertBefore(string source, string anchor, string first, string second)
@@ -392,7 +403,15 @@ public sealed class LettersWindowLifecycleTests
         AssertBefore(code, "private async Task<string?> BuildAsync", "RequireLegacyAdmission();", "await RunStaAsync(() => _archive.Build");
         AssertBefore(code, "private async void Sent_Click", "dialog.ShowDialog()", "RequireLegacyAdmission();");
         AssertBefore(code, "private async void Sent_Click", "RequireLegacyAdmission();", "await Task.Run(() => _archive.Sql.MarkSent");
-        Assert.Contains("_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent", code);
+        Assert.Contains("if (_commitUncertain || _revisionConflict || !EditorWriteAdmissionCurrent)", code);
+        Assert.Contains("if (!allowReadOnly && (_commitUncertain || _revisionConflict || !EditorWriteAdmissionCurrent))", code);
+        Assert.Contains("private bool LegacyAdmissionCurrent => !SnapshotOnly && !_closed && MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString);", code);
+        AssertBefore(code, "private async Task<bool> TrySaveAsync", "if(_scopedDraft is not null)return await TrySaveScopedDraftAsync();", "RequireLegacyAdmission();");
+        var scoped = Source("LetterEditorWindow.ScopedDraft.cs");
+        Assert.Contains("private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?", scoped);
+        Assert.Contains("!_closed && draft.Owner() && SqlRuntimeAdmission.GuidReaderReady:LegacyAdmissionCurrent;", scoped);
+        Assert.Contains("if(!EditorWriteAdmissionCurrent || _revisionConflict)return false;", scoped);
+        AssertBefore(scoped, "private async Task<bool> TrySaveScopedDraftAsync()", "if(draft.Pending is not null)return await ResolveDraftAsync();", "SqlServerLetters.DraftCommand.Create(");
         Assert.Contains("ProtectOwnerCloseWhile(this, () => _busy)", code);
     }
 

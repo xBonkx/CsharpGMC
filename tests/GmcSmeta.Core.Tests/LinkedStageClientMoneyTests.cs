@@ -22,10 +22,12 @@ public sealed class LinkedStageClientMoneyTests
         {
             void C(string f,object? v)=>Put(SqlWriteEntity.Contract,id,f,v);
             C("object_id",7L);C("kind","kp");C("stage_of",id==1?null:1L);C("stage_rest",false);
+            C("name",id==1?"Полное КП":"Этап");
             C("stage_sum",null);C("locked",false);C("form",form);C("material_tag_id",90L);
             C("smr_mode",mode);C("smr_amount",10d);C("smr_percent",10d);C("transport_amount",5d);C("pnr_amount",2d);
             long sy=id+10,p=id+20;
             Put(SqlWriteEntity.System,sy,"contract_id",id);Put(SqlWriteEntity.System,sy,"smr_amount",8d);
+            Put(SqlWriteEntity.System,sy,"name","Раздел");
             Put(SqlWriteEntity.System,sy,"stage_sys_src",id==1?null:11L);
             Put(SqlWriteEntity.Position,p,"system_id",sy);Put(SqlWriteEntity.Position,p,"parent_id",null);
             Put(SqlWriteEntity.Position,p,"stage_src",id==1?null:21L);Put(SqlWriteEntity.Position,p,"out_of_kp",false);
@@ -79,6 +81,45 @@ public sealed class LinkedStageClientMoneyTests
                 NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[position]=(sy,null,1,id==1?null:21L,false)}
             };
             document=EstimateDeletePreview.Calculate(document,document.Rows,round);
+            if(id==1)
+            {
+                var cursor=new SqlWriteFeedCursor(owner.ProtocolEpoch,15,2,7);
+                var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+                var offer=new LinkedStageClientMoney.ReadSource(basis,cursor,kinds);
+                var stages=new[]{new SqlServerStages.StageInfo(2,1,false,"Этап","Этап",null)};
+                var rows=new[]{new SqlServerStages.StageTableRow(11,"Раздел",21,"Материал","шт",4m,25.125m,[2m],2m){StageFormulas=[""]}};
+                var cards=Assert.IsAssignableFrom<IReadOnlyList<ContractTotals>>(offer.TryStageTotals(basis.FixtureNonce,1,cursor,"Полное КП",stages,null,rows,default));
+                Assert.Equal(frame.Before[2].Totals,Assert.Single(cards));
+                Assert.Equal(3m,cards[0].DiscountPercent);Assert.Equal(10m,cards[0].VatRate);
+                Assert.Null(offer.TryStageTotals(basis.FixtureNonce,1,new(owner.ProtocolEpoch,16,2,7),"Полное КП",stages,null,rows,default));
+                Assert.Null(offer.TryStageTotals(Guid.NewGuid().ToString("N"),1,cursor,"Полное КП",stages,null,rows,default));
+                Assert.Null(offer.TryStageTotals(basis.FixtureNonce,1,cursor,"Полное КП",[stages[0] with {StageSum=10m}],null,rows,default));
+                Assert.Null(offer.TryStageTotals(basis.FixtureNonce,1,cursor,"Полное КП",stages,null,[rows[0] with {PerStage=[1m],Rest=3m}],default));
+                Assert.Null(offer.TryStageTotals(basis.FixtureNonce,1,cursor,"Полное КП",stages,null,[rows[0] with {StageFormulas=["1+1"]}],default));
+                Assert.Null(offer.TryStageTotals(basis.FixtureNonce,1,cursor,"Полное КП",[],null,rows,default));
+            }
+            else
+            {
+                // Fresh child graph is a different immutable object. Only
+                // raw sidecar terms and one canonical owner amount transfer.
+                var borrowed=Assert.IsType<LinkedStageClientMoney>(model.MatchStageOwner(ownerGraph,document,default));
+                Assert.True(borrowed.Owns(ownerGraph));Assert.False(borrowed.Owns(original));
+                Assert.Equal(own,Assert.IsType<LinkedStageClientMoney.Frame>(borrowed.Project(ownerGraph,ownerGraph,default)).Before[2]);
+                Assert.Null(model.MatchStageOwner(ownerGraph,document with {NativeDiscountRate=SqlWriteValue.From(Math.BitIncrement(3d))},default));
+                Assert.Null(model.MatchStageOwner(ownerGraph,document with {NativeVatRate=SqlWriteValue.From(Math.BitIncrement(10d))},default));
+                Assert.Null(model.MatchStageOwner(ownerGraph,document with {NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[22]=(12,null,2,21L,false)}},default));
+                var drift=ownerGraph.Cells.ToDictionary();drift[new(SqlWriteEntity.Position,22,"price")]=SqlWriteValue.From(Math.BitIncrement(25.125d));
+                Assert.Null(model.MatchStageOwner(new(2,drift),document,default));
+                drift=ownerGraph.Cells.ToDictionary();drift[new(SqlWriteEntity.Contract,2,"smr_amount")]=SqlWriteValue.From(Math.BitIncrement(10d));
+                Assert.Null(model.MatchStageOwner(new(2,drift),document,default));
+                // A caller-supplied map cannot act as the actual child's SQL
+                // Snapshot even when its rows and figures are exactly equal.
+                var nonce=Guid.NewGuid().ToString("N");var cursor=new SqlWriteFeedCursor(owner.ProtocolEpoch,15,2,7);
+                var parentBasis=new SqlFinancialGraphOriginal(nonce,owner with {ContractId=1,StageOf=null},original){EstimateCells=true,ClientStageMoney=model};
+                var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+                Assert.Null(new LinkedStageClientMoney.ReadSource(parentBasis,cursor,kinds).TryBorrowStage(basis with {FixtureNonce=nonce},document,cursor,kinds,default));
+                basis=basis with {ClientStageMoney=borrowed};
+            }
             var command=SqlFinancialGraphCommand.CreateCells(basis,"price",new Dictionary<long,string>{[position]="30.125"},Guid.NewGuid(),Guid.NewGuid());
             Assert.True(command.HasLinkedClientMoney);
             var preview=Assert.IsType<SqlFinancialGraphCommand.LinkedClientPreview>(command.PreviewLinkedClientMoney(document,default,selected:[position]));
@@ -92,6 +133,38 @@ public sealed class LinkedStageClientMoneyTests
         Assert.Null(LinkedStageClientMoney.FromNative(original,terms,new Dictionary<long,long?>{[21]=1}));
         next[new(SqlWriteEntity.Contract,2,"locked")]=SqlWriteValue.From(true);
         Assert.Null(model.Project(original,new(1,next),default));
+    }
+
+    [Fact]
+    public void ActualStageNavigationAndCardsUseSameConfirmedOwnerCheckpointWithoutNewAuthority()
+    {
+        var app=AppResourceSource.AppDirectory();var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
+        var handoff=File.ReadAllText(Path.Combine(db,"SqlLinkedFinancialGraph.ClientMoney.Handoff.cs"));
+        Assert.Contains("actual.IsSameCompletedCheckpoint(Cursor)",handoff);
+        Assert.Contains("!child.Graph.HasCompleteNativeSnapshot",handoff);
+        Assert.Contains("!Kinds.SetEquals(kinds)",handoff);
+        Assert.Contains("owner.CompanyId!=Original.Identity.CompanyId",handoff);
+        Assert.Contains("!actual.Equals(pair.Value)",handoff);
+        Assert.Contains("money.Totals!=document.Totals",handoff);
+        Assert.Contains("new StageDistributionProjection(stages,allocations,formulas)",handoff);
+        var shell=File.ReadAllText(Path.Combine(app,"MainWindow.SqlServer.cs"));
+        Assert.Contains("parentPage.CaptureLinkedMoneySource(connection,nonce,cursor,navigation:true)",shell);
+        Assert.Contains("page.RequireScopedRefreshOnAttach(cursor,linkedOpening)",shell);
+        Assert.Contains("new EstimateView(_serverConn, restored, connection, nonce, cursor,linkedOpening)",shell);
+        Assert.Contains("if (!CanLeaveScopedEstimate())",shell);
+        var read=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("var linkedOpening=_linkedStageOpening;",read);
+        Assert.Contains("_linkedStageOpening=null;",read);
+        Assert.Contains("linkedOpening:pending is null && !hasCellReadbacks && !checkpoint.HistoryLost",read);
+        var finance=File.ReadAllText(Path.Combine(app,"EstimateView.FinancialGraph.cs"));
+        Assert.Contains("HasUnsettledCacheWrites || navigation && !CanTransferDocument",finance);
+        Assert.Contains("linkedOpening?.TryBorrowStage(original,linkedDocument,cursor,kinds,token)",finance);
+        Assert.Contains("borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token)",finance);
+        var stages=File.ReadAllText(Path.Combine(app,"EstimateView.ScopedStages.cs"));
+        Assert.Contains("CaptureLinkedMoneySource(connection,nonce,floor,navigation:false)",stages);
+        var distribution=File.ReadAllText(Path.Combine(db,"SqlServerStages.ScopedRead.cs"));
+        Assert.Contains("source.TryStageTotals(nonce,fullId,cursor,name,stages,rest,rows,ct)",distribution);
+        Assert.Contains("borrowed??Totals.ReadSelected(conn, selected, ct, tx, rehearsalSchema: 32)",distribution);
     }
 
     [Fact]

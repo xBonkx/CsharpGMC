@@ -193,7 +193,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         if (linkedQuantity is not null && selectedIds.Contains(id))
         { yield return "catalog_item_id"; yield return "area_manual"; yield return "formulas"; }
         if (IsCostTabRootText || IsSummaryGroupText) yield return "formulas";
-        if (IsCostTabFamilyText || IsSummaryGroupText && summaryGroupFamilies?.ContainsKey(id)==true) yield return "qty";
+        if (IsCostTabFamilyText || IsSummaryGroupText && (summaryGroupFamilies?.ContainsKey(id)==true || summaryGroupDraft?.Linked==true)) yield return "qty";
     }
 
     internal static SqlEstimateIdentityCommand Create(SqlEstimateIdentityOriginal original, string field,
@@ -378,6 +378,10 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             .Concat(linkedQuantity?.Scopes(selected[0]) ?? [])
             .Concat(summaryGroupDraft?.Acts.SelectMany(act=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
                 .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Act,act,role),SqlWriteLockMode.Shared)))??[])
+            .Concat(summaryGroupDraft?.Links.Select(link=>link.PeerOwner).Distinct().SelectMany(peer=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
+                .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,peer,role),SqlWriteLockMode.Shared)))??[])
+            .Concat(summaryGroupDraft?.Links.Select(link=>link.Peer).Distinct().SelectMany(peer=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Structure}
+                .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Position,peer,role),SqlWriteLockMode.Shared)))??[])
             .Concat(IsExcelReplacement ? ExcelReplacementCatalogScopes() : []).Concat(ExcelReplacementLegalScopes()).Concat(membership).Concat(formulaLocks).Concat(
             before.Keys.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
                 .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, id, role),

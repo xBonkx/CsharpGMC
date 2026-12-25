@@ -89,10 +89,20 @@ public partial class MainWindow
                     status.Text = "Выбор или источник изменился. Откройте список заново.";
                     return;
                 }
-                var detail = LetterEditorWindow.ViewSnapshot(card.Letter, plain);
-                detail.Owner = window;
-                status.Text = "Письма · только просмотр.";
+                var detail=card.Draft is {} draft?LetterEditorWindow.EditScopedDraft(draft,plain,connection,_shellTrashOrder,
+                    ()=>!ended && current() && ReferenceEquals(grid.SelectedItem,row)):LetterEditorWindow.ViewSnapshot(card.Letter,plain);
+                detail.Owner=window;
+                status.Text=card.Draft is null?"Письма · только просмотр.":"Правка подтверждённого черновика.";
                 detail.ShowDialog();
+                if(card.Draft is not null && !ended && current())
+                {
+                    var refreshed=await read(cancellation.Token);
+                    if(!ended && current() && refreshed.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                    {
+                        listCursor=refreshed.Cursor;grid.ItemsSource=refreshed.Headers;
+                        status.Text=$"Писем: {refreshed.Headers.Count}. Выберите письмо.";
+                    }
+                }
             }
             catch (OperationCanceledException) when (ended) { }
             catch (Exception)

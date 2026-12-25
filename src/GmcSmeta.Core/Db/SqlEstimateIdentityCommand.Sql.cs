@@ -173,7 +173,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
     }
 
-    internal static void BindCostTabLeafReferenceProbe(SqlCommand references,IReadOnlyList<long> selected,bool writing,long? retainedDraftOwner=null)
+    internal static void BindCostTabLeafReferenceProbe(SqlCommand references,IReadOnlyList<long> selected,bool writing,long? retainedDraftOwner=null,bool retainStageLinks=false)
     {
         if (selected.Count is < 1 or > 128 || selected.Any(id=>id<=0) || selected.Distinct().Count()!=selected.Count)
             throw new SqlWriteDependencyException("Недоступен точный состав строк КП.");
@@ -184,6 +184,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             references.Parameters.Add(parameter, SqlDbType.BigInt).Value = id;
             return parameter;
         }));
+        if(retainStageLinks && retainedDraftOwner is null)throw new SqlWriteDependencyException("Недоступен исходный владелец этапа.");
         if(retainedDraftOwner is <=0)throw new SqlWriteDependencyException("Недоступен исходный владелец КС-2.");
         if(retainedDraftOwner is long owner)references.Parameters.Add("@draftOwner",SqlDbType.BigInt).Value=owner;
         var actGuard=retainedDraftOwner is null ? $"OR EXISTS(SELECT 1 FROM dbo.act_lines{hold} WHERE position_id IN ({ids}))" : $"""
@@ -195,7 +196,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             """;
         references.CommandText = $"""
             SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE parent_id IN ({ids}))
-             OR EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE stage_src IN ({ids}))
+             {(retainStageLinks?"":$"OR EXISTS(SELECT 1 FROM dbo.positions{hold} WHERE stage_src IN ({ids}))")}
              {actGuard}
              THEN 1 ELSE 0 END;
             """ + (retainedDraftOwner is null?"":$"""
@@ -203,6 +204,19 @@ internal sealed partial class SqlEstimateIdentityCommand
             FROM dbo.act_lines l{hold} JOIN dbo.acts a{hold} ON a.id=l.act_id
             WHERE l.position_id IN ({ids}) ORDER BY l.id;
             """);
+        if(retainStageLinks)references.CommandText+=$"""
+            WITH edges AS (
+                SELECT l.stage_src AS selected,l.id AS peer,0 AS outgoing FROM dbo.positions l{hold} WHERE l.stage_src IN ({ids})
+                UNION ALL SELECT p.id,p.stage_src,1 FROM dbo.positions p{hold} WHERE p.id IN ({ids}) AND p.stage_src IS NOT NULL)
+            SELECT e.selected,e.outgoing,p.id,p.stage_src,p.system_id,sy.stage_sys_src,sy.contract_id,
+                c.object_id,c.company_id,c.agreement_id,c.stage_of,c.stage_rest,c.locked,p.parent_id,p.out_of_kp,
+                ownSystem.stage_sys_src,c.kind,
+                CASE WHEN EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id) THEN 1 ELSE 0 END,p.*
+            FROM edges e LEFT JOIN dbo.positions p{hold} ON p.id=e.peer
+            LEFT JOIN dbo.systems sy{hold} ON sy.id=p.system_id LEFT JOIN dbo.contracts c{hold} ON c.id=sy.contract_id
+            JOIN dbo.positions own{hold} ON own.id=e.selected JOIN dbo.systems ownSystem{hold} ON ownSystem.id=own.system_id
+            ORDER BY e.selected,e.outgoing,e.peer;
+            """;
     }
 
     private void RequireGroup(SqlConnection conn, SqlTransaction tx, bool terminal)

@@ -467,52 +467,7 @@ END;
             return;
         }
         var rev = (existing?.Revision ?? 0) + 1;
-        using (var cmd = new SqlCommand(existing is null
-            ? """
-              INSERT INTO dbo.gmc_letters
-              (id,outgoing_number,letter_date,subject,object_name,recipient,status,payload_json,revision)
-              VALUES (@id,@number,@date,@subject,@object,@recipient,@status,@json,@rev)
-              """
-            : """
-              UPDATE dbo.gmc_letters
-              SET outgoing_number=@number,letter_date=@date,subject=@subject,
-                  object_name=@object,recipient=@recipient,status=@status,
-                  payload_json=@json,revision=@rev,updated_utc=SYSUTCDATETIME()
-              WHERE id=@id AND revision=@previous
-              """, conn, tx))
-        {
-            BindLetterAfterImage(cmd, document, day, rev, json);
-            if (existing is not null)
-                cmd.Parameters.Add("@previous", SqlDbType.BigInt).Value = existing.Revision;
-            try
-            {
-                if (cmd.ExecuteNonQuery() != 1)
-                    throw new DBConcurrencyException("Письмо уже изменено другим клиентом.");
-            }
-            catch (SqlException ex) when (ex.Number is 2601 or 2627)
-            {
-                throw new InvalidOperationException("Этот исходящий номер уже используется в выбранном году.", ex);
-            }
-        }
-        long historyId;
-        using (var history = new SqlCommand("""
-            DECLARE @written table(id bigint NOT NULL);
-            INSERT INTO dbo.gmc_letter_history(letter_id,revision,payload_json)
-                OUTPUT INSERTED.id INTO @written VALUES(@id,@rev,@json);
-            SELECT id AS history_id FROM @written;
-            """, conn, tx))
-        {
-            history.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
-            history.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
-            history.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
-            using var reader = history.ExecuteReader();
-            if (reader.FieldCount != 1 || reader.GetName(0) != "history_id" ||
-                reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
-                throw new DBConcurrencyException("Не подтверждён ID новой записи истории письма.");
-            historyId = SqlInteger.ReadInt64(reader, 0);
-            if (historyId <= 0 || reader.Read() || reader.NextResult())
-                throw new DBConcurrencyException("Неоднозначная новая запись истории письма.");
-        }
+        var historyId=WriteLetterAndHistory(conn,tx,document,day,rev,json,existing?.Revision);
         using (var purge = new SqlCommand("DELETE FROM dbo.gmc_letter_files WHERE letter_id=@id", conn, tx))
         {
             purge.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
@@ -557,6 +512,59 @@ END;
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
+    }
+
+    // Same physical root DML and BIGINT history OUTPUT for legacy and S-01.
+    private static long WriteLetterAndHistory(SqlConnection conn,SqlTransaction tx,LetterDocument document,
+        DateTime day,long rev,string json,long? previousRevision)
+    {
+        using (var cmd = new SqlCommand(previousRevision is null
+            ? """
+              INSERT INTO dbo.gmc_letters
+              (id,outgoing_number,letter_date,subject,object_name,recipient,status,payload_json,revision)
+              VALUES (@id,@number,@date,@subject,@object,@recipient,@status,@json,@rev)
+              """
+            : """
+              UPDATE dbo.gmc_letters
+              SET outgoing_number=@number,letter_date=@date,subject=@subject,
+                  object_name=@object,recipient=@recipient,status=@status,
+                  payload_json=@json,revision=@rev,updated_utc=SYSUTCDATETIME()
+              WHERE id=@id AND revision=@previous
+              """, conn, tx))
+        {
+            BindLetterAfterImage(cmd, document, day, rev, json);
+            if (previousRevision is not null)
+                cmd.Parameters.Add("@previous", SqlDbType.BigInt).Value = previousRevision.Value;
+            try
+            {
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new DBConcurrencyException("Письмо уже изменено другим клиентом.");
+            }
+            catch (SqlException ex) when (ex.Number is 2601 or 2627)
+            {
+                throw new InvalidOperationException("Этот исходящий номер уже используется в выбранном году.", ex);
+            }
+        }
+        long historyId;
+        using (var history = new SqlCommand("""
+            DECLARE @written table(id bigint NOT NULL);
+            INSERT INTO dbo.gmc_letter_history(letter_id,revision,payload_json)
+                OUTPUT INSERTED.id INTO @written VALUES(@id,@rev,@json);
+            SELECT id AS history_id FROM @written;
+            """, conn, tx))
+        {
+            history.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
+            history.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
+            history.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
+            using var reader = history.ExecuteReader();
+            if (reader.FieldCount != 1 || reader.GetName(0) != "history_id" ||
+                reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+                throw new DBConcurrencyException("Не подтверждён ID новой записи истории письма.");
+            historyId = SqlInteger.ReadInt64(reader, 0);
+            if (historyId <= 0 || reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("Неоднозначная новая запись истории письма.");
+        }
+        return historyId;
     }
 
     private static void BindLetterAfterImage(SqlCommand cmd, LetterDocument document, DateTime day, long rev, string json)

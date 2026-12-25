@@ -14,7 +14,7 @@ public static partial class SqlServerStages
 
     internal static Task<ScopedDistribution> CaptureOwnedStageDistributionAsync(
         string cs, string nonce, long fullId, SqlWriteFeedCursor? displayed = null,
-        CancellationToken token = default) =>
+        CancellationToken token = default,LinkedStageClientMoney.ReadSource? linkedSource=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed, out var minimum);
@@ -23,11 +23,15 @@ public static partial class SqlServerStages
             var ids = stages.Select(stage => checked((int)stage.Id));
             if (rest is not null) ids = ids.Append(checked((int)rest.Id));
             var selected = ids.ToArray();
-            var totals = Totals.ReadSelected(conn, selected, ct, tx, rehearsalSchema: 32);
+            var historyLost=SqlFeedSnapshot.CannotRetainHistory(cursor,displayed,minimum);
+            var borrowed=!historyLost && problem is null && linkedSource is {} source && minimum<=source.Cursor.Version
+                ? source.TryStageTotals(nonce,fullId,cursor,name,stages,rest,rows,ct):null;
+            if(borrowed is not null)StartupTrace.Mark("estimate_scoped_stage_cards_client_money_reused");
+            var totals = borrowed??Totals.ReadSelected(conn, selected, ct, tx, rehearsalSchema: 32);
             if (!totals.Select(t => t.Id).OrderBy(id => id).SequenceEqual(selected.OrderBy(id => id)))
                 throw new SqlWriteDependencyException("Не получены итоги всех этапов и остатка.");
             return new ScopedDistribution(fullId, name, cursor, stages.AsReadOnly(), rows.AsReadOnly(),
-                rest, totals, problem, SqlFeedSnapshot.CannotRetainHistory(cursor, displayed, minimum));
+                rest, totals, problem, historyLost);
         }, token);
 
     private static (string Name, string? Problem) ReadDistributionParent(SqlConnection conn, SqlTransaction tx, long fullId,

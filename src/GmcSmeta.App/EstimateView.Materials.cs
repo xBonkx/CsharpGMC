@@ -638,9 +638,13 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if (CrossTabNoteEditor(burst,row,id,editor.Field,"materials") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,
-                ()=>editor.Field=="qty"?BeginPreparedCostTabQuantityPreview(row,editor.Ids,prepared):
-                    BeginMaterialsPreparedPreview(editor,input,prepared,scalarPair:true),CaptureCostGridIdleRow(grid,row,Owns),
-                noteHandoff:noteArrival,noteTargetOwner:Owns);
+                ()=>
+                {
+                    var settle=editor.Field=="qty"?BeginPreparedCostTabQuantityPreview(row,editor.Ids,prepared):
+                        BeginMaterialsPreparedPreview(editor,input,prepared,scalarPair:true);
+                    return editor.Field=="cost_note" && settle is not null
+                        ? outcome=>settle(outcome==PendingCellOutcome.Uncertain?PendingCellOutcome.Rejected:outcome):settle;
+                },CaptureCostGridIdleRow(grid,row,Owns),noteHandoff:noteArrival,noteTargetOwner:Owns);
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
             var field=editor.Field;

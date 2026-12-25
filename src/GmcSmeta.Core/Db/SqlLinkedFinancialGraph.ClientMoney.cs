@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 // Read-only supplemental terms for the actual linked native graph. It carries
 // no new writer admission and never inherits an old reader/transaction seal.
 // Document totals use Totals, NOT the proportional stage allocation policy.
-internal sealed class LinkedStageClientMoney
+internal sealed partial class LinkedStageClientMoney
 {
     internal sealed record Frame(IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney> Before,
         IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney> After);
@@ -16,6 +16,7 @@ internal sealed class LinkedStageClientMoney
     private readonly Dictionary<long,long?> orders;
     private readonly long[] owners;
     private readonly TagRules rules;
+    private IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney>? currentMoney;
     private const SqlWriteEntity C=SqlWriteEntity.Contract,S=SqlWriteEntity.System,P=SqlWriteEntity.Position;
 
     private LinkedStageClientMoney(SqlLinkedFinancialGraph.Snapshot source,
@@ -181,10 +182,19 @@ internal sealed class LinkedStageClientMoney
                 if(pair.Value.Equals(value))continue;
                 if(!IsClientEffect(pair.Key))return null;
             }
-            return new(Calculate(before,token),Calculate(after,token));
+            var current=CurrentMoney(token);
+            return new(current,ReferenceEquals(before,after)?current:Calculate(after,token));
         }
         catch(Exception ex) when(ex is KeyNotFoundException or OverflowException or ArgumentException or SqlWriteDependencyException)
         {return null;}
+    }
+
+    private IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney> CurrentMoney(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(Volatile.Read(ref currentMoney) is {} current)return current;
+        current=Calculate(source,token);
+        return Interlocked.CompareExchange(ref currentMoney,current,null)??current;
     }
 
     private IReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney> Calculate(SqlLinkedFinancialGraph.Snapshot graph,CancellationToken token)
@@ -214,7 +224,7 @@ internal sealed class LinkedStageClientMoney
             var total=Totals.CalculateOne(rules,header,sy,rows,rows.Length);
             result.Add((int)owner,new(total,mode,rules.Has(form,"vat_top"),rules.ExactForm(form),vat,discount));
         }
-        return result;
+        return new System.Collections.ObjectModel.ReadOnlyDictionary<int,SqlStageTargetCommand.ClientMoney>(result);
     }
 }
 

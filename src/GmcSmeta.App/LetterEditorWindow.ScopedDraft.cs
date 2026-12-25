@@ -1,0 +1,180 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class LetterEditorWindow
+{
+    private sealed class ScopedDraftEditor(SqlServerLetters.DraftBasis basis,OrderedWriteGate order,Func<bool> owner)
+    {
+        internal SqlServerLetters.DraftBasis Basis=basis;
+        internal readonly OrderedWriteGate Order=order;
+        internal readonly Func<bool> Owner=owner;
+        internal readonly Guid Session=Guid.NewGuid();
+        internal PendingDraft? Pending;
+        internal SqlServerLetters.DraftCommand.Confirmed? Undo,Redo;
+        internal string InitialBody="",OwnBody="";
+    }
+    private sealed record PendingDraft(SqlServerLetters.DraftCommand Command,int Direction,SqlWriteExecutionResult? Result=null);
+    private readonly ScopedDraftEditor? _scopedDraft;
+    private Button? _draftUndo,_draftRedo;
+    private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?
+        !_closed && draft.Owner() && SqlRuntimeAdmission.GuidReaderReady:LegacyAdmissionCurrent;
+
+    internal static LetterEditorWindow EditScopedDraft(SqlServerLetters.DraftBasis basis,string plain,string connection,
+        OrderedWriteGate order,Func<bool> owner)=>new(null,basis.Document(),connection,plain,new(basis,order,owner));
+
+    private void ConfigureScopedDraftEditor()
+    {
+        foreach(UIElement action in EditorActions.Children)
+            if(action!=CloseButton && action!=SaveButton)action.Visibility=Visibility.Collapsed;
+        NumberButton.Visibility=FormattingBar.Visibility=CompanyButton.Visibility=ObjectButton.Visibility=
+            FileCommands.Visibility=CombineBox.Visibility=Visibility.Collapsed;
+        FilesGrid.IsEnabled=false;RoleBox.IsEnabled=false;
+        _draftUndo=new Button{Content="Отменить сохранение"};
+        _draftRedo=new Button{Content="Повторить сохранение"};
+        WorkspaceWindowUi.StyleButton(_draftUndo);WorkspaceWindowUi.StyleButton(_draftRedo);
+        _draftUndo.Click+=async (_,_)=>await RunAsync(()=>RunDraftHistoryAsync(undo:true));
+        _draftRedo.Click+=async (_,_)=>await RunAsync(()=>RunDraftHistoryAsync(undo:false));
+        EditorActions.Children.Insert(1,_draftUndo);EditorActions.Children.Insert(2,_draftRedo);
+        RefreshDraftButtons();
+    }
+
+    private bool CanEditDraftBody=>_scopedDraft is {} draft &&
+        (!_letter.Body.StartsWith("xaml:",StringComparison.Ordinal) || draft.OwnBody==_letter.Body);
+    private FlowDocument ScopedDraftBody(string? plain)
+    {
+        // Never instantiate arbitrary stored XAML in an S-01 card. An exact
+        // locally generated body is safe; otherwise retain the original bytes.
+        return CanEditDraftBody?LettersPdf.ReadBody(_letter.Body):LettersPdf.PlainBody(plain??LettersPdf.SnapshotBodyText(_letter.Body));
+    }
+
+    private void RefreshScopedDraftFields()
+    {
+        if(_scopedDraft is not {} draft)return;
+        NumberBox.IsReadOnly=DateBox.IsReadOnly=true;
+        BodyBox.IsReadOnly=!CanEditDraftBody;
+        draft.InitialBody=new TextRange(BodyBox.Document.ContentStart,BodyBox.Document.ContentEnd).Text;
+        StatusText.Text=$"Черновик · версия {_letter.Revision}. "+
+            (CanEditDraftBody?"Номер, дата и файлы сохраняются без изменений.":"Форматированный текст сохранён без изменений; доступны реквизиты.");
+        RefreshDraftButtons();
+    }
+
+    private void RefreshDraftButtons()
+    {
+        if(_scopedDraft is not {} draft)return;
+        if(_draftUndo is not null)_draftUndo.IsEnabled=draft.Pending is null && draft.Undo is not null;
+        if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && draft.Redo is not null;
+    }
+
+    private LetterDocument DraftInput()
+    {
+        var draft=_scopedDraft!;
+        var proposed=draft.Basis.Document();
+        proposed.Object=ObjectBox.Text.Trim();proposed.Subject=SubjectBox.Text.Trim();
+        proposed.Sender=SenderBox.Text.Trim();proposed.Recipient=RecipientBox.Text.Trim();
+        proposed.Greeting=GreetingBox.Text.Trim();proposed.Signer=SignerBox.Text.Trim();proposed.UseScan=ScanMode.IsChecked==true;
+        if(CanEditDraftBody && new TextRange(BodyBox.Document.ContentStart,BodyBox.Document.ContentEnd).Text!=draft.InitialBody)
+            proposed.Body=draft.OwnBody=LettersPdf.SaveBody(BodyBox.Document);
+        return proposed;
+    }
+
+    private async Task<bool> TrySaveScopedDraftAsync()
+    {
+        var draft=_scopedDraft!;
+        if(!EditorWriteAdmissionCurrent || _revisionConflict)return false;
+        if(draft.Pending is not null)return await ResolveDraftAsync();
+        var command=SqlServerLetters.DraftCommand.Create(draft.Basis,DraftInput(),Guid.NewGuid(),draft.Session);
+        return command is null || await SubmitDraftAsync(command,0);
+    }
+
+    private async Task RunDraftHistoryAsync(bool undo)
+    {
+        var draft=_scopedDraft!;
+        if(draft.Pending is not null || !EditorWriteAdmissionCurrent || _revisionConflict)return;
+        if(SqlServerLetters.DraftCommand.Create(draft.Basis,DraftInput(),Guid.NewGuid(),draft.Session) is not null)
+        {
+            StatusText.Text="Сначала сохраните введённые изменения.";
+            return;
+        }
+        var previous=undo?draft.Undo:draft.Redo;
+        if(previous is null || !draft.Basis.SameImage(previous.Basis))return;
+        await SubmitDraftAsync(previous.Command.CreateInverse(draft.Session,previous,Guid.NewGuid()),undo?-1:1);
+    }
+
+    private async Task<bool> SubmitDraftAsync(SqlServerLetters.DraftCommand command,int direction)
+    {
+        var draft=_scopedDraft!;
+        if(draft.Pending is not null || !EditorWriteAdmissionCurrent)return false;
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(draft.Session,command.Intent.ProtocolEpoch!.Value,
+            submitted=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,submitted))));
+        var pending=new PendingDraft(command,direction);
+        draft.Pending=pending;RefreshDraftButtons();
+        OrderedWriteGate.Ticket? ticket=null;
+        try
+        {
+            ticket=draft.Order.Reserve();
+            var ack=await queue.EnqueueScoped(prepared,ticket);
+            if(!ack.RequiresScopedReconciliation(draft.Session,command.Intent))
+            {
+                if(!ack.Saved)
+                {
+                    draft.Pending=null;StatusText.Text="Запись отклонена. Откройте актуальную версию.";
+                    _revisionConflict=true;RefreshDraftButtons();return false;
+                }
+                draft.Pending=pending with {Result=ack.ScopedResult};
+            }
+        }
+        catch
+        {
+            ticket?.DiscardIfUnused();
+            if(ticket is null || !ticket.HasQueueAdmission)draft.Pending=null;
+            else StatusText.Text="Исход записи неизвестен. Сверьте её, не повторяйте.";
+            throw;
+        }
+        finally {await queue.SealScopedAndDrainAsync();}
+        return await ResolveDraftAsync();
+    }
+
+    private async Task<bool> ResolveDraftAsync()
+    {
+        var draft=_scopedDraft!;
+        if(draft.Pending is not {} pending || !EditorWriteAdmissionCurrent)return false;
+        var result=pending.Result??await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,
+            pending.Command.FixtureNonce,pending.Command.Intent));
+        if(SqlWriteReceipt.IsConfirmedNonApplication(draft.Session,pending.Command.Intent,result,journalOnly:true))
+        {
+            draft.Pending=null;RefreshDraftButtons();StatusText.Text="Запись не выполнена. Ввод сохранён в редакторе.";return false;
+        }
+        if(!SqlWriteReceipt.IsConfirmed(draft.Session,pending.Command.Intent,result))
+        {
+            StatusText.Text="Исход записи не подтверждён. Сохранить — сверить, не повторять.";
+            return false;
+        }
+        // COMMIT is confirmed independently of the current native readback.
+        // Never replay it if a peer superseded the terminal draft meanwhile.
+        draft.Pending=pending with {Result=result};
+        try
+        {
+            var confirmed=await pending.Command.ReadConfirmedAsync(_connectionString,result,draft.Session,default);
+            if(!EditorWriteAdmissionCurrent)throw new SqlWriteDependencyException("Изменился владелец редактора.");
+            draft.Basis=confirmed.Basis;
+            if(pending.Direction<0){draft.Undo=null;draft.Redo=confirmed;}
+            else {draft.Undo=confirmed;draft.Redo=null;}
+            _letter=confirmed.Basis.Document();
+            draft.Pending=null;
+            LoadLetter();
+            return true;
+        }
+        catch(SqlWriteDependencyException)
+        {
+            draft.Pending=null;draft.Undo=draft.Redo=null;_revisionConflict=true;
+            RefreshDraftButtons();StatusText.Text="Запись подтверждена, но текущая версия изменилась. Откройте письмо заново.";
+            return false;
+        }
+    }
+}

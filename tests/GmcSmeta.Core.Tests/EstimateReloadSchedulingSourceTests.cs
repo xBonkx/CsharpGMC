@@ -71,7 +71,7 @@ public sealed class EstimateReloadSchedulingSourceTests
     public void CachedEstimateReattachCarriesShellFloorButNeverUsesItAsEvidenceOfDisplayedRows()
     {
         var route = ReadApp("MainWindow.SqlServer.cs");
-        var attach = route.IndexOf("page.RequireScopedRefreshOnAttach(cursor);", StringComparison.Ordinal);
+        var attach = route.IndexOf("page.RequireScopedRefreshOnAttach(cursor,linkedOpening);", StringComparison.Ordinal);
         Assert.True(attach > route.IndexOf("var cursor = RequireScopedShellCursor();", StringComparison.Ordinal));
         var owned = ReadApp("EstimateView.ScopedDiscount.cs");
         Assert.Contains("RequireRecoveryBasis(_scopedAttachFloor ?? _scopedLaunchCursor, shellCursor)", owned);

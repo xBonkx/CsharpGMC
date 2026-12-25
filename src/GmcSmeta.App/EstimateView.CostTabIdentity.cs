@@ -77,18 +77,20 @@ public partial class EstimateView
         // A filter can hide unrelated groups, but must never hide a member
         // of the edited group. The shared native writer below proves exact
         // full-key membership against both original SQL and full Summary data.
-        if (_summaryMode != "same" || _doc is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,
+        if (_summaryMode != "same" || _doc is not {Kind:"kp",Locked:false,StageRest:false,IsKpArchived:false,
                 BaseContractId:null,CompanyId:null or >0,LegalIdentity:{AgreementId:null}} || _doc.LegalIdentity.CompanyId!=_doc.CompanyId ||
-            row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, SupplierGroupKey: null } || _estimate is not { Locked: false, MoneyFromStages: false } ||
+            row is not { Kind: "pos", IsMerged: true, PositionId: 0, IsTransport: false, SupplierGroupKey: null } || _estimate is not { Locked: false } ||
             _scopedCursor is not { IsPartial: false } owner || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             !ReferenceEquals(_scopedIdentityCursor,owner) || cursor.Version != owner.Version ||
             !cursor.IsCompletedContinuationOf(owner) || _summaryFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             _scopedEstimateIdentity is not { } native || native.Nonce != _scopedReadNonce ||
             native.Owner.ContractId != _contractId || native.Owner.ObjectId != _objectId || native.Owner.ProtocolEpoch != owner.ProtocolEpoch ||
-            native.Owner.CompanyId != _doc.CompanyId || _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+            native.Owner.CompanyId != _doc.CompanyId || native.Owner.StageOf != _doc.StageOf || _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             !SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,_costSummaryData,row.MemberIds,row.Name,row.Unit,field))
             return null;
+        if((_doc.IsStage || _estimate.MoneyFromStages) && (!FinancialBasisCurrent(_scopedEstimateFinancial,owner) ||
+            _scopedEstimateFinancial is not {Original.Graph.HasCompleteNativeSnapshot:true} related || related.Original.Identity!=native.Owner))return null;
         return native;
     }
 
@@ -514,7 +516,7 @@ public partial class EstimateView
         var preparing = false;
         Action<PendingCellOutcome>? preview = null;
         bool Current() => !_detached && IsLoaded && IsVisible && IsEnabled &&
-            snapshot is { Locked: false, MoneyFromStages: false } && ReferenceEquals(snapshot, _estimate) &&
+            snapshot is { Locked: false } && (!snapshot.MoneyFromStages || groupMembers is not null && relatedGraph is {HasCompleteNativeSnapshot:true,HasOtherContract:true}) && ReferenceEquals(snapshot, _estimate) &&
             session == _scopedSession && connection == _sqlConnectionString && original.Nonce == _scopedReadNonce &&
             ReferenceEquals(metadata, _doc) && ReferenceEquals(cursor, _scopedCursor) &&
             ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(window, Window.GetWindow(this)) &&

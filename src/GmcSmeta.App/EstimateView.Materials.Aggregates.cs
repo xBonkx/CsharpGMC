@@ -326,8 +326,9 @@ public partial class EstimateView
                     ReferenceEquals(built,_materialsBuilt) && mode==_materialsMode && order==_materialsOrderVersion && sort==_materialsSort && filter==ExportFilter() &&
                     _materialsSalePreviews.Count==retained.Length && retained.All(p=>!p.Value.Uncertain && !p.Value.SupersededFinancial &&
                         ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key))) &&
-                    accepted.Length==tab.Burst.Accepted.Count && accepted.Select((a,i)=>ReferenceEquals(a,tab.Burst.Accepted[i]) &&
-                        PendingOrConfirmedPrice(a) && (a.ConfirmedReceipt is null || OwnCellReceipt(tab.Burst,a))).All(own=>own);
+                    (accepted.Length==tab.Burst.Accepted.Count && accepted.Select((a,i)=>ReferenceEquals(a,tab.Burst.Accepted[i]) &&
+                        PendingOrConfirmedPrice(a) && (a.ConfirmedReceipt is null || OwnCellReceipt(tab.Burst,a))).All(own=>own) ||
+                        accepted is [var first] && ReferenceEquals(ExactCrossNoteMoneyTail(tab.Burst),first.Command));
                 tab.MaterialsOriginReturn=ArmAcceptedCostVisits(tab,"materials",Stable);
             }
             bool OwnWarm() => tab is {Mode:"materials",Burst.AdoptedPrefix:not null} && RunningWarmPaint(tab,"materials") is not null;
@@ -382,7 +383,7 @@ public partial class EstimateView
                 repeatedRoot=tickets.Count!=batches.Length || tickets.Any(t=>!t.Before.Plan.Formulas.Equals(t.After.Plan.Formulas));
                 if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
             }
-            var projectContract = (warm || AllPending() || OwnMixedMoney()) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
+            var projectContract = (warm || AllPending() || OwnMixedMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
                 exactRootOrder && (!repeatedRoot || rootContract is not null);
             var contractWriter=CurrentMoneyWriter(batches is [var contractBatch]?contractBatch.NativeWriter:null,cursor);
             var detachedTextOwner=CaptureMixedTextNumberProjection("materials",contractWriter);

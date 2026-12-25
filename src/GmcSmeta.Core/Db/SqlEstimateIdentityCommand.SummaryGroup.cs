@@ -26,11 +26,14 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         if (field is not ("name" or "unit") || original.Owner is not
             { Kind: "kp", Locked: false, Schema32Fixture: true, Form: "" or "kp", CompanyId: null or >0,
-                StageOf: null, AgreementId: null, BaseContractId: null, AnnexNumber: "" } ||
+                StageOf: null or >0, AgreementId: null, BaseContractId: null, AnnexNumber: "" } ||
             data?.Origin?.ContractId != original.Owner.ContractId || members.Count is < 2 or > EstimateDragPlan.MaxPositions)
             return false;
         var ids = members.Order().ToArray();
-        if (ids.Distinct().Count() != ids.Length || ids.Any(id => !SupportsCostTabRootText(original,id,field) ||
+        if (ids.Distinct().Count() != ids.Length || ids.Any(id => !(original.Owner.StageOf is null?SupportsCostTabRootText(original,id,field):
+                original.Supports(id,field) && original.Rows[id] is {Parent:null,Outside:false} root &&
+                    (root.StageSource is null?root.SourceOwner is null:root.StageSource>0 && root.SourceOwner==original.Owner.StageOf) &&
+                    !SqlEstimateIdentityOriginal.Summary(root)) ||
             !OrdinarySummaryGroupMetadata(original.Rows[id].Extra.Value as string))) return false;
         var key = MaterialsMerge.IdentityKey(name, unit);
         if (!original.Rows.Values.Where(row => row.Parent is null && row.Outside != true &&
@@ -61,7 +64,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyList<long> members,string field,string input,SqlLinkedFinancialGraph.Snapshot? shownGraph=null)
     {
         var ids=members.ToHashSet();
-        return HasSummaryGroupDraftLines(shownGraph,ids) || original.Owner.CompanyId is >0 || SummaryGroupReclassification(original,members,field,input) ||
+        return HasSummaryGroupStageScope(original,shownGraph,ids) || HasSummaryGroupDraftLines(shownGraph,ids) || original.Owner.CompanyId is >0 || SummaryGroupReclassification(original,members,field,input) ||
             data.Rows.Any(row=>ids.Contains(row.Id) && ComplexSummaryGroupMember(original,row,field,input));
     }
 
@@ -79,13 +82,15 @@ internal sealed partial class SqlEstimateIdentityCommand
                 !SupportsSummaryGroupText(original,data,members,name,unit,field))throw InvalidSummaryGroup();
             var ids=members.ToHashSet();var families=new Dictionary<long,ExcelReplacementFamily>();var size=0;
             SummaryGroupDraftWitness? draft=null;
-            if(HasSummaryGroupDraftLines(shownGraph,ids))
+            var linked=HasSummaryGroupStageScope(original,shownGraph,ids);
+            if(linked || HasSummaryGroupDraftLines(shownGraph,ids))
             {
                 if(shownGraph is not {HasCompleteNativeSnapshot:true} || shownGraph.OwnerId!=original.Owner.ContractId ||
                     SummaryGroupReclassification(original,members,field,input) || data.Rows.Any(row=>ids.Contains(row.Id) &&
                         (row.NativeProcurementId is not null || row.Supplier.Length!=0 || ComplexSummaryGroupMember(original,row,field,input))))throw InvalidSummaryGroup();
-                draft=ReadSummaryGroupDraftWitness(conn,tx,original.Owner.ContractId,members,ct);
-                if(!MatchesSummaryGroupDraftGraph(shownGraph,ids,draft.Lines))throw InvalidSummaryGroup();
+                draft=ReadSummaryGroupDraftWitness(conn,tx,original.Owner.ContractId,members,ct,linked?original:null);
+                if((draft.Lines.Length!=0 || HasSummaryGroupDraftLines(shownGraph,ids)) && !MatchesSummaryGroupDraftGraph(shownGraph,ids,draft.Lines) ||
+                    linked && !MatchesSummaryGroupStageGraph(original,shownGraph,ids,draft.Links))throw InvalidSummaryGroup();
             }
             foreach(var row in data.Rows.Where(row=>ids.Contains(row.Id) && ComplexSummaryGroupMember(original,row,field,input)))
             {
@@ -113,7 +118,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         if(summaryGroupDraft is {} draft)
         {
-            var actual=ReadSummaryGroupDraftWitness(conn,tx,original.Owner.ContractId,selected,token);
+            var actual=ReadSummaryGroupDraftWitness(conn,tx,original.Owner.ContractId,selected,token,draft.Linked?original:null);
             if(summaryGroupFamilies?.Count>0 || SummaryGroupKindChange || actual.Digest!=draft.Digest || !actual.Acts.SequenceEqual(draft.Acts))throw InvalidSummaryGroup();
             return;
         }
@@ -139,7 +144,40 @@ internal sealed partial class SqlEstimateIdentityCommand
     // Existing leaf guard pins exact draft-act edges and native values;
     // other acts/rows do not get a new global lock or a synthetic write.
     internal sealed record SummaryGroupDraftLine(long Id,long Position,long Act,SqlWriteValue Qty,SqlWriteValue Price,SqlWriteValue Work);
-    private sealed record SummaryGroupDraftWitness(string Digest,long[] Acts,SummaryGroupDraftLine[] Lines);
+    internal sealed record SummaryGroupStageLine(long Selected,long Peer,bool Outgoing,long PeerOwner,long PeerSystem,long? PeerSourceSystem,long? OwnSourceSystem);
+    private sealed record SummaryGroupDraftWitness(string Digest,long[] Acts,SummaryGroupDraftLine[] Lines,bool Linked,SummaryGroupStageLine[] Links);
+
+    private static bool HasSummaryGroupStageScope(SqlEstimateIdentityOriginal original,SqlLinkedFinancialGraph.Snapshot? graph,IReadOnlySet<long> ids) =>
+        original.Owner.StageOf is >0 || graph is not null && graph.Cells.Any(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} &&
+            p.Value.Value is long id && ids.Contains(id));
+
+    // Stage copies retain their own actual name/unit; legacy text edits never
+    // refresh linked metadata. Only exact source-system/position edges may be
+    // retained. Computed rest and hidden child trees are not guessed.
+    internal static bool MatchesSummaryGroupStageGraph(SqlEstimateIdentityOriginal original,SqlLinkedFinancialGraph.Snapshot graph,
+        IReadOnlySet<long> ids,IReadOnlyList<SummaryGroupStageLine> links)
+    {
+        if(graph.OwnerId!=original.Owner.ContractId)return false;
+        SqlWriteValue? Field(SqlWriteEntity entity,long id,string field)=>graph.Cells.GetValueOrDefault(new(entity,id,field));
+        if(original.Owner.StageOf is long full)
+        {
+            var expected=ids.Where(id=>original.Rows[id].StageSource is not null).Order().ToArray();
+            return expected.SequenceEqual(links.Select(l=>l.Selected).Order()) && links.Select(l=>l.Peer).Distinct().Count()==links.Count &&
+                links.All(l=>l.Outgoing && l.PeerOwner==full && original.Rows[l.Selected].StageSource==l.Peer &&
+                    original.Rows[l.Selected].SourceOwner==full && l.PeerSourceSystem is null && l.OwnSourceSystem==l.PeerSystem &&
+                    Field(SqlWriteEntity.Position,l.Selected,"stage_src")?.MatchesNative(l.Peer)==true &&
+                    Field(SqlWriteEntity.System,original.Rows[l.Selected].System,"stage_sys_src")?.MatchesNative(l.PeerSystem)==true);
+        }
+        var incoming=graph.Cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} &&
+            p.Value.Value is long id && ids.Contains(id)).Select(p=>p.Key.Id).Order().ToArray();
+        return incoming.SequenceEqual(links.Select(l=>l.Peer).Order()) && links.All(l=>!l.Outgoing && ids.Contains(l.Selected) &&
+            l.PeerOwner!=original.Owner.ContractId && l.PeerSourceSystem==original.Rows[l.Selected].System && l.OwnSourceSystem is null &&
+            Field(SqlWriteEntity.Position,l.Peer,"stage_src")?.MatchesNative(l.Selected)==true &&
+            Field(SqlWriteEntity.Position,l.Peer,"system_id")?.MatchesNative(l.PeerSystem)==true &&
+            Field(SqlWriteEntity.System,l.PeerSystem,"contract_id")?.MatchesNative(l.PeerOwner)==true &&
+            Field(SqlWriteEntity.System,l.PeerSystem,"stage_sys_src")?.MatchesNative(l.PeerSourceSystem)==true &&
+            Field(SqlWriteEntity.Contract,l.PeerOwner,"stage_of")?.MatchesNative(original.Owner.ContractId)==true);
+    }
 
     private static bool HasSummaryGroupDraftLines(SqlLinkedFinancialGraph.Snapshot? graph,IReadOnlySet<long> ids) =>
         graph is not null && graph.Cells.Any(p=>p.Key is {Entity:SqlWriteEntity.ActLine,Field:"position_id"} &&
@@ -162,15 +200,15 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static SummaryGroupDraftWitness ReadSummaryGroupDraftWitness(SqlConnection conn,SqlTransaction tx,long owner,
-        IReadOnlyList<long> selected,CancellationToken token)
+        IReadOnlyList<long> selected,CancellationToken token,SqlEstimateIdentityOriginal? stageOriginal=null)
     {
-        var lines=new List<SummaryGroupDraftLine>();var seen=new HashSet<long>();
+        var lines=new List<SummaryGroupDraftLine>();var seen=new HashSet<long>();var links=new List<SummaryGroupStageLine>();
         var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
         {
             foreach(var chunk in selected.Order().Chunk(128))
             {
                 using var cmd=new SqlCommand{Connection=conn,Transaction=tx};
-                BindCostTabLeafReferenceProbe(cmd,chunk,tx.IsolationLevel==System.Data.IsolationLevel.ReadCommitted,owner);
+                BindCostTabLeafReferenceProbe(cmd,chunk,tx.IsolationLevel==System.Data.IsolationLevel.ReadCommitted,owner,stageOriginal is not null);
                 using var cancel=SqlReadCancellation.Register(cmd,token);
                 using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
                 if(!reader.Read() || SqlInteger.ReadInt32(reader,0)!=0 || reader.Read() || !reader.NextResult() || reader.FieldCount!=9)throw InvalidSummaryGroup();
@@ -184,11 +222,36 @@ internal sealed partial class SqlEstimateIdentityCommand
                     lines.Add(new(id,pos,act,Number(2),Number(4),Number(5)));
                     for(var column=0;column<reader.FieldCount;column++)SqlNativeValueWitness.WriteEvidence(writer,reader,column,token);
                 }
+                if(stageOriginal is not null)
+                {
+                    if(!reader.NextResult() || reader.FieldCount<=18)throw InvalidSummaryGroup();
+                    var stageOwner=stageOriginal.Owner;
+                    while(reader.Read())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        long? Key(int i)=>reader.IsDBNull(i)?null:SqlInteger.ReadInt64(reader,i);
+                        var chosen=SqlInteger.ReadInt64(reader,0);var outgoing=SqlFlag.Read(reader,1);
+                        if(links.Count>=SqlWriteBinaryCodec.MaxItems || !chunk.Contains(chosen) ||
+                            Key(2) is not long peer || Key(4) is not long peerSystem || Key(6) is not long peerOwner ||
+                            Key(7)!=stageOwner.ObjectId || Key(8)!=stageOwner.CompanyId || Key(9)!=stageOwner.AgreementId ||
+                            reader.IsDBNull(11) || SqlFlag.Read(reader,11) || reader.IsDBNull(12) || Key(13) is not null ||
+                            reader.IsDBNull(14) || SqlFlag.Read(reader,14) || reader.GetString(16)!="kp" || SqlFlag.Read(reader,17))throw InvalidSummaryGroup();
+                        var root=stageOriginal.Rows[chosen];
+                        if(outgoing ? stageOwner.StageOf!=peerOwner || root.StageSource!=peer || root.SourceOwner!=peerOwner ||
+                            Key(10) is not null || Key(3) is not null || Key(5) is not null || Key(15)!=peerSystem || SqlFlag.Read(reader,12) :
+                            stageOwner.StageOf is not null || Key(10)!=owner || Key(3)!=chosen || Key(5)!=root.System || Key(15) is not null)
+                            throw InvalidSummaryGroup();
+                        links.Add(new(chosen,peer,outgoing,peerOwner,peerSystem,Key(5),Key(15)));
+                        // Exact retained peer row (including native catalog,
+                        // local label, formulas and all private metadata).
+                        for(var column=0;column<reader.FieldCount;column++)SqlNativeValueWitness.WriteEvidence(writer,reader,column,token);
+                    }
+                }
                 if(reader.NextResult())throw InvalidSummaryGroup();
             }
         });
-        if(lines.Count==0)throw InvalidSummaryGroup();
-        return new(digest,lines.Select(l=>l.Act).Distinct().Order().ToArray(),lines.ToArray());
+        if(lines.Count==0 && stageOriginal is null)throw InvalidSummaryGroup();
+        return new(digest,lines.Select(l=>l.Act).Distinct().Order().ToArray(),lines.ToArray(),stageOriginal is not null,links.ToArray());
     }
 
     // An ordinary root cannot carry collapsed-area origin metadata. A broken

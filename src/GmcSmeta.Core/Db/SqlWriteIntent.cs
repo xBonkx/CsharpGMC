@@ -101,6 +101,7 @@ public sealed class SqlWriteIntent
     public string RequestFingerprint { get; }
     internal int EncodedPayloadBytes { get; }
     internal bool HasGuidTargets { get; }
+    internal bool NativeLetterDraft { get; }
     public ReadOnlyCollection<SqlWriteChange> Changes { get; }
     public ReadOnlyCollection<SqlWriteExpectation> Expectations { get; }
 
@@ -110,12 +111,30 @@ public sealed class SqlWriteIntent
     // operation or terminal journal row may carry these targets.
     internal void RequireDurableTargets()
     {
-        if (HasGuidTargets) throw new SqlWriteDependencyException("Native GUID addresses are not admitted by the durable v2 protocol.");
+        if (HasGuidTargets && !(NativeLetterDraft && SqlRuntimeAdmission.GuidReaderReady))
+            throw new SqlWriteDependencyException("Native GUID addresses are not admitted by the durable v2 protocol.");
     }
 
     public SqlWriteIntent(Guid operationId, Guid clientSessionId, string kind, IEnumerable<SqlWriteChange> changes,
         IEnumerable<SqlWriteExpectation>? dependencies = null, Guid? atomicGroupId = null, Guid? protocolEpoch = null)
+        :this(operationId,clientSessionId,kind,changes,dependencies,atomicGroupId,protocolEpoch,false) { }
+
+    internal static SqlWriteIntent CreateLetterDraft(Guid operation,Guid session,Guid epoch,Guid letter,
+        string before,string after,long revision,string history,DateTime created,DateTime updated)
     {
+        SqlWriteTarget Target(string name)=>new(SqlWriteEntity.Letter,letter,name);
+        return new(operation,session,SqlServerLetters.DraftCommand.FixtureKind,
+            [new(Target("payload_digest"),SqlWriteValue.From(before),SqlWriteValue.From(after)),
+             new(Target("revision"),SqlWriteValue.From(revision),SqlWriteValue.From(checked(revision+1)))],
+            [new(Target("history_digest"),SqlWriteValue.From(history)),
+             new(Target("created_utc"),SqlWriteValue.From(created)),new(Target("updated_utc"),SqlWriteValue.From(updated))],
+            null,epoch,true);
+    }
+
+    private SqlWriteIntent(Guid operationId,Guid clientSessionId,string kind,IEnumerable<SqlWriteChange> changes,
+        IEnumerable<SqlWriteExpectation>? dependencies,Guid? atomicGroupId,Guid? protocolEpoch,bool nativeLetterDraft)
+    {
+        NativeLetterDraft=nativeLetterDraft;
         if (operationId == Guid.Empty) throw new ArgumentException("Operation identity required.", nameof(operationId));
         if (clientSessionId == Guid.Empty) throw new ArgumentException("Client session identity required.", nameof(clientSessionId));
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Empty atomic group identity.", nameof(atomicGroupId));

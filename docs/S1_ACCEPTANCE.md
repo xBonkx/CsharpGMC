@@ -1295,3 +1295,8 @@
 - 10.6 Complete ordinary group with own unsigned draft act name/unit · [№A1590](S1_ACCEPT_A1000.md#s01-accept-a1590)
 - former 13.4.4/5/6 → 12.4.4/5/6 Actual nonfixed parent and stage-local money preview · [№A1591](S1_ACCEPT_A1000.md#s01-accept-a1591)
 - former 14.1.5.1 → 13.1.5.1 Experimental exact native first-frame row labels · [№A1592](S1_ACCEPT_A1000.md#s01-accept-a1592)
+
+- 01.3 Warm native numeric→note across tabs · [№A1593](S1_ACCEPT_A1000.md#s01-accept-a1593)
+- 10.6 Complete physical stage and source group identity · [№A1594](S1_ACCEPT_A1000.md#s01-accept-a1594)
+- 12.4.4–6 Shared stage/client money source handoff · [№A1595](S1_ACCEPT_A1000.md#s01-accept-a1595)
+- 07.3/4 Existing bound letter draft + append-only own history · [№A1596](S1_ACCEPT_A1000.md#s01-accept-a1596)

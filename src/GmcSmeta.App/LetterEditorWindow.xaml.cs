@@ -18,9 +18,9 @@ public partial class LetterEditorWindow : Window
 {
     private readonly LettersArchive? _legacyArchive;
     private LettersArchive _archive => _legacyArchive ?? throw new InvalidOperationException("Доступен только просмотр.");
-    private bool SnapshotOnly => _legacyArchive is null;
+    private bool SnapshotOnly => _legacyArchive is null && _scopedDraft is null;
     private readonly string _connectionString;
-    private readonly LetterDocument _letter;
+    private LetterDocument _letter;
     private bool _loading;
     private bool _commitUncertain, _busy, _closed, _closeApproved, _revisionConflict;
     private long _numberRequest;
@@ -49,8 +49,9 @@ public partial class LetterEditorWindow : Window
 
     internal static LetterEditorWindow ViewSnapshot(LetterDocument letter, string plainBody) => new(null, letter, "", plainBody);
 
-    private LetterEditorWindow(LettersArchive? archive, LetterDocument letter, string connectionString, string? plainBody)
+    private LetterEditorWindow(LettersArchive? archive, LetterDocument letter, string connectionString, string? plainBody,ScopedDraftEditor? scopedDraft=null)
     {
+        _scopedDraft=scopedDraft;
         _legacyArchive = archive;
         _letter = letter;
         _loading = true;
@@ -68,6 +69,7 @@ public partial class LetterEditorWindow : Window
             StatusText.Text = $"Сохранённая версия {letter.Revision} · только просмотр. " +
                 (letter.Sent is { } sent ? $"Отправлено {sent.Date} · {sent.Channel} · {sent.Destination}" : "Черновик.");
         }
+        if(_scopedDraft is not null)ConfigureScopedDraftEditor();
         Closed += (_, _) => { _closed = true; _numberRequest++; };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);
         PreviewKeyDown += async (_, args) =>
@@ -93,7 +95,8 @@ public partial class LetterEditorWindow : Window
             GreetingBox.Text = _letter.Greeting;
             SignerBox.Text = _letter.Signer;
             ScanMode.IsChecked = _letter.UseScan;
-            BodyBox.Document = SnapshotOnly ? LettersPdf.PlainBody(plainBody ?? "") : LettersPdf.ReadBody(_letter.Body);
+            BodyBox.Document = SnapshotOnly ? LettersPdf.PlainBody(plainBody ?? "") :
+                _scopedDraft is not null ? ScopedDraftBody(plainBody) : LettersPdf.ReadBody(_letter.Body);
             ContextNote.Text = _letter.ContractId is not null ? "Привязка: " + _letter.ContractLabel : "";
             StatusText.Text = _letter.Sent is { } s
                 ? $"Отправлено {s.Date} · {s.Channel} · {s.Destination}"
@@ -113,6 +116,7 @@ public partial class LetterEditorWindow : Window
                 RoleBox.IsEnabled = false;
             }
             RefreshFiles();
+            if(_scopedDraft is not null)RefreshScopedDraftFields();
         }
         finally { _loading = false; }
     }
@@ -129,6 +133,7 @@ public partial class LetterEditorWindow : Window
 
     private async Task<bool> TrySaveAsync()
     {
+        if(_scopedDraft is not null)return await TrySaveScopedDraftAsync();
         if (_commitUncertain || _revisionConflict) return false;
         try
         {
@@ -576,7 +581,7 @@ public partial class LetterEditorWindow : Window
         if (_busy) { e.Cancel = true; return; }
         if (SnapshotOnly || _closeApproved) return;
         e.Cancel = true;
-        if (_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent)
+        if (_commitUncertain || _revisionConflict || !EditorWriteAdmissionCurrent)
         {
             if (MessageBox.Show(this, "Закрыть без повторной записи? Проверьте историю письма.",
                 "Письмо", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -594,7 +599,7 @@ public partial class LetterEditorWindow : Window
     private async Task RunAsync(Func<Task> action, bool allowReadOnly = false)
     {
         if (SnapshotOnly || _busy || _closed) return;
-        if (!allowReadOnly && (_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent))
+        if (!allowReadOnly && (_commitUncertain || _revisionConflict || !EditorWriteAdmissionCurrent))
         {
             MessageBox.Show(this, "Запись заблокирована. Откройте письмо заново после проверки истории.", "Письмо");
             return;

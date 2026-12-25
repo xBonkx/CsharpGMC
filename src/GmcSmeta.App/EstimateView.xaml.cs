@@ -161,7 +161,7 @@ public partial class EstimateView : UserControl
     private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
 
     internal EstimateView(DbConnection conn, DocRow doc, string sqlConnectionString, string? scopedNonce,
-        SqlWriteFeedCursor? scopedLaunchCursor = null)
+        SqlWriteFeedCursor? scopedLaunchCursor = null,LinkedStageClientMoney.ReadSource? linkedOpening=null)
     {
         _contractId = doc.Id;
         _objectId = doc.ObjectId;
@@ -174,6 +174,7 @@ public partial class EstimateView : UserControl
         if (scopedLaunchCursor is { IsPartial: true } || scopedLaunchCursor is not null && scopedNonce is null)
             throw new ArgumentException("Для S-01 требуется полный исходный cursor и nonce.", nameof(scopedLaunchCursor));
         _scopedLaunchCursor = scopedLaunchCursor;
+        _linkedStageOpening=linkedOpening;
         if (scopedNonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(_sqlConnectionString, scopedNonce);

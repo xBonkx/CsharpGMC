@@ -86,6 +86,11 @@ internal static class SqlWriteProtocolAdmission
     internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null,
         string? schema32FixtureNonce = null)
     {
+        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind)
+        {
+            if(!intent.NativeLetterDraft)throw new SqlWriteDependencyException("Exact letter draft intent required.");
+            intent.RequireDurableTargets();
+        }
         if (schema32FixtureNonce is null) SqlWriteClientAdmission.RequireLegacyProcess();
         else DemoMode.RequireOwnedProcessNonce(schema32FixtureNonce);
         AppendRequireEpoch(command, intent);
@@ -239,7 +244,7 @@ internal static class SqlWriteProtocolAdmission
             SqlPositionToSectionCommand.FixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
-            SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind;
+            SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind or SqlServerShipments.OwnedShipmentCreate.FixtureKind or SqlServerLetters.DraftCommand.FixtureKind;
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
@@ -273,16 +278,17 @@ internal static class SqlWriteProtocolAdmission
     // The base manifest is historical 45, ordinary 46, or an explicitly
     // installed runtime extensions; KP archive, subject, customer signer,
     // material unit, folder archive, object create, and empty KP are optional.
-    internal static string BindSchema32RuntimeManifest(SqlCommand command)
+    internal static string BindSchema32RuntimeManifest(SqlCommand command,bool? guidRuntime=null)
     {
         if (Schema32PreviousKinds.Length != 44 || Fixture32.Count != 61 ||
             !Fixture32.ContainsKey(SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind))
             throw new InvalidOperationException("Re-review the exact schema32 runtime manifest versions.");
-        return BindAdapterManifest(command, Schema32PreviousKinds, requireDisabled: false, allowLinkedNoteExtension: true);
+        return BindAdapterManifest(command, Schema32PreviousKinds, requireDisabled: false, allowLinkedNoteExtension: true,
+            allowLetterDraft:guidRuntime??SqlRuntimeAdmission.ContractVersion==SqlRuntimeSecurity.GuidContractVersion);
     }
 
     private static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds,
-        bool requireDisabled, bool allowLinkedNoteExtension)
+        bool requireDisabled, bool allowLinkedNoteExtension,bool allowLetterDraft=false)
     {
         if (kinds.Count is < 1 or > 512) throw new ArgumentOutOfRangeException(nameof(kinds));
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -354,6 +360,7 @@ internal static class SqlWriteProtocolAdmission
             var shipmentDelete = BindExtension("@manifestShipmentDeleteKind", SqlServerShipments.OwnedShipmentDelete.FixtureKind);
             var shipmentHeader = BindExtension("@manifestShipmentHeaderKind", SqlServerShipments.OwnedShipmentHeader.FixtureKind);
             var orderIssue = BindExtension("@manifestOrderIssueKind", SqlOrderIssueCommand.FixtureKind);
+            var letterDraft=allowLetterDraft?BindExtension("@manifestLetterDraftKind",SqlServerLetters.DraftCommand.FixtureKind):null;
             var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
@@ -380,7 +387,8 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + shipmentCreate + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + shipmentDelete + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + shipmentHeader + " THEN 1 ELSE 0 END" +
-                " + CASE WHEN " + orderIssue + " THEN 1 ELSE 0 END)";
+                " + CASE WHEN " + orderIssue + " THEN 1 ELSE 0 END"+
+                (letterDraft is null?"":" + CASE WHEN "+letterDraft+" THEN 1 ELSE 0 END")+")";
             countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
                 " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
         }
@@ -411,6 +419,7 @@ internal static class SqlWriteProtocolAdmission
             nonce = kind switch
             {
                 SqlCompanyCreateCommand.FixtureKind => (adapter as SqlCompanyCreateCommand)?.FixtureNonce,
+                SqlServerLetters.DraftCommand.FixtureKind => SqlRuntimeAdmission.GuidReaderReady?(adapter as SqlServerLetters.DraftCommand)?.FixtureNonce:null,
                 SqlKpCopyCommand.FixtureKind => (adapter as SqlKpCopyCommand)?.FixtureNonce,
                 SqlSystemCopyCommand.FixtureKind => (adapter as SqlSystemCopyCommand)?.FixtureNonce,
                 SqlPositionToSectionCommand.FixtureKind => (adapter as SqlPositionToSectionCommand)?.FixtureNonce,

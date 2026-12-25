@@ -53,11 +53,12 @@ public partial class EstimateView
     private bool MeetsScopedEstimateReadFloor(SqlWriteFeedCursor? cursor) =>
         _scopedAttachFloor is null || cursor?.IsCompletedContinuationOf(_scopedAttachFloor) == true;
 
-    internal void RequireScopedRefreshOnAttach(SqlWriteFeedCursor shellCursor)
+    internal void RequireScopedRefreshOnAttach(SqlWriteFeedCursor shellCursor,LinkedStageClientMoney.ReadSource? linkedOpening=null)
     {
         if (_scopedReadNonce is null || !CanTransferDocument)
             throw new InvalidOperationException("Редактор не готов к повторному открытию S-01.");
         RetainScopedEstimateReadFloor(shellCursor);
+        _linkedStageOpening=linkedOpening;
         _checkCachedEstimateOnAttach = true;
     }
 
@@ -119,6 +120,8 @@ public partial class EstimateView
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null)
     {
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
+        var linkedOpening=_linkedStageOpening;
+        _linkedStageOpening=null; // one attach, never a global or retry cache
         var displayedHistory=_historicalKpSale;
         var historicalWrites=_scopedCellBurst is {LinkedPriceSeries:{IsHistorical:true} historicalSeries} historicalBurst &&
             ReferenceEquals(displayedHistory?.LinkedPriceSeries,historicalSeries) && ReferenceEquals(historicalBurst.Cursor,requiredDisplayed) &&
@@ -899,7 +902,9 @@ public partial class EstimateView
                     catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
                     { /* existing complete native reader remains authoritative */ }
                     return null;
-                });
+                },linkedOpening:pending is null && !hasCellReadbacks && !checkpoint.HistoryLost &&
+                    linkedOpening is {} stageOffer && checkpoint.MinimumValidVersion<=stageOffer.Cursor.Version && stageParent is not null
+                    ? stageOffer:null,linkedDocument:document);
             if(addressedCost is null && capturedSummaryPlanning is {} summaryPlanning && financialBasis is {} planningTerminal &&
                 !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=summaryPlanning.Parent.Cursor.Version && enabled.SetEquals(summaryPlanning.Kinds) &&
                 pendingReadback is {Command.Adapter:{} planningWriter})

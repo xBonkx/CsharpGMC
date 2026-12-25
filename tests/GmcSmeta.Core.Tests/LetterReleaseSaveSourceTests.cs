@@ -27,11 +27,18 @@ public sealed class LetterReleaseSaveSourceTests
         var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
         var context = File.ReadAllText(Path.Combine(root.FullName,
             "src/GmcSmeta.Core/Db/SqlServerLetters.AgreementContext.cs"));
-        var owner = source.IndexOf("agreementOwner = ApplyAgreementContext(conn, tx", StringComparison.Ordinal);
-        var history = source.IndexOf("INSERT INTO dbo.gmc_letter_history", owner + 1, StringComparison.Ordinal);
-        var proof = source.IndexOf("historyId, json, release, copyBefore, agreementOwner,", StringComparison.Ordinal);
-        var commit = source.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
+        var save = source[source.IndexOf("private void SaveCore(", StringComparison.Ordinal)..
+            source.IndexOf("private static long WriteLetterAndHistory(", StringComparison.Ordinal)];
+        var owner = save.IndexOf("agreementOwner = ApplyAgreementContext(conn, tx", StringComparison.Ordinal);
+        var history = save.IndexOf("var historyId=WriteLetterAndHistory(conn,tx,document,day,rev,json,existing?.Revision)", StringComparison.Ordinal);
+        var proof = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner,", StringComparison.Ordinal);
+        var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
         Assert.True(owner >= 0 && history > owner && proof > history && commit > proof);
+        var shared = source[source.IndexOf("private static long WriteLetterAndHistory(", StringComparison.Ordinal)..
+            source.IndexOf("private static void BindLetterAfterImage(", StringComparison.Ordinal)];
+        Assert.Contains("INSERT INTO dbo.gmc_letter_history(letter_id,revision,payload_json)", shared);
+        Assert.Contains("OUTPUT INSERTED.id INTO @written VALUES(@id,@rev,@json)", shared);
+        Assert.Contains("return historyId;", shared);
         Assert.Contains("return new(objectId, contractId, agreementId);", context);
         Assert.Contains("a.id=c.agreement_id AND a.object_id=c.object_id", context);
         Assert.Contains("c.id=@contract AND c.object_id=@object_id", context);
@@ -55,7 +62,10 @@ public sealed class LetterReleaseSaveSourceTests
             source.IndexOf("private static void BindLetterAfterImage(", StringComparison.Ordinal)];
         var admission = save.IndexOf("RequireLegacyWriteAdmission(conn, tx)", StringComparison.Ordinal);
         var lockedRead = save.IndexOf("Read(conn, tx, copySource.Id, true, out var sourceJson)", StringComparison.Ordinal);
-        var audit = save.IndexOf("INSERT INTO dbo.gmc_letter_history", StringComparison.Ordinal);
+        var audit = save.IndexOf("WriteLetterAndHistory(conn,tx,document,day,rev,json,existing?.Revision)", StringComparison.Ordinal);
+        var shared=save[save.IndexOf("private static long WriteLetterAndHistory(",StringComparison.Ordinal)..];
+        Assert.Contains("INSERT INTO dbo.gmc_letter_history",shared);
+        Assert.Contains("OUTPUT INSERTED.id INTO @written",shared);
         var proof = save.IndexOf("json, release, copyBefore, agreementOwner,", StringComparison.Ordinal);
         var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
         Assert.True(admission >= 0 && lockedRead > admission && audit > lockedRead && proof > audit && commit > proof);

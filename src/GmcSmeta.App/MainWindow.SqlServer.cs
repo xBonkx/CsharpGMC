@@ -721,6 +721,8 @@ public partial class MainWindow
             throw new InvalidOperationException("Документ содержит незавершённые локальные операции.");
         RetainScopedShellBinding();
         var cursor = RequireScopedShellCursor();
+        var linkedOpening=restored is {Kind:"kp",StageOf:int full,StageRest:false,Locked:false} &&
+            _estimateCache.TryGetValue(full,out var parentPage)?parentPage.CaptureLinkedMoneySource(connection,nonce,cursor,navigation:true):null;
         _pendingEstimateFocus = focusPosition;
         _pendingEstimateActs = showActs;
         ActivateDocumentsWorkspace();
@@ -730,13 +732,13 @@ public partial class MainWindow
             cached.MatchesDocumentIdentity(restored))
         {
             page = cached;
-            page.RequireScopedRefreshOnAttach(cursor);
+            page.RequireScopedRefreshOnAttach(cursor,linkedOpening);
         }
         else
         {
             _estimateCache.Remove(restored.Id);
             _estimateCacheOrder.Remove(restored.Id);
-            page = new EstimateView(_serverConn, restored, connection, nonce, cursor);
+            page = new EstimateView(_serverConn, restored, connection, nonce, cursor,linkedOpening);
             CacheEstimate(restored.Id, page);
         }
         ShowPage(page);

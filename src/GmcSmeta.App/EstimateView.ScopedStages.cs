@@ -32,13 +32,14 @@ public partial class EstimateView
             _scopedSession == session && ReferenceEquals(estimate, _estimate) && revision == _serverRevision &&
             ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(observed, _scopedStageObservedCursor) &&
             ReferenceEquals(feed, _scopedFeedCursor);
+        var linkedSource=CaptureLinkedMoneySource(connection,nonce,floor,navigation:false);
         await _inlineStagesReadGate.WaitAsync(token);
         SqlServerStages.ScopedDistribution data;
         try
         {
             if (!Current()) throw new SqlWriteDependencyException("Контекст этапов изменился.");
             data = await SqlServerStages.CaptureOwnedStageDistributionAsync(
-                connection, nonce, contract, floor, token);
+                connection, nonce, contract, floor, token,linkedSource);
         }
         finally { _inlineStagesReadGate.Release(); }
         // The stage table is a coherent independent Snapshot. Compare the

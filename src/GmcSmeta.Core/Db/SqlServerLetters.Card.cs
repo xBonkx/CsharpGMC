@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 
 public sealed partial class SqlServerLetters
 {
-    internal static Task<(LetterDocument Letter, SqlWriteFeedCursor Cursor)> ObjectLetterCardAsync(
+    internal static Task<(LetterDocument Letter, SqlWriteFeedCursor Cursor,DraftBasis? Draft)> ObjectLetterCardAsync(
         string connection, string nonce, SqlWriteFeedCursor floor, ObjectLetterHeader header, CancellationToken token)
     {
         if (header.Key is not { Revision: > 0, ObjectId: > 0 } key || key.LetterId == Guid.Empty ||
@@ -16,6 +16,15 @@ public sealed partial class SqlServerLetters
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
+            if(SqlRuntimeAdmission.GuidReaderReady && header.Status=="Черновик" &&
+                SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(DraftCommand.FixtureKind))
+                try
+                {
+                    var editable=ReadDraftImage(conn,tx,nonce,cursor,key,ct);
+                    if(editable.Key==key && editable.Header==(header with {ObjectName="",Key=null}))
+                        return (editable.Document(),cursor,editable);
+                }
+                catch(SqlWriteDependencyException) { /* preserve actual read-only card fallback */ }
             using var cmd = new SqlCommand("""
                 SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,l.object_name,
                        CASE WHEN DATALENGTH(l.payload_json)<=8388608 THEN l.payload_json END
@@ -41,7 +50,7 @@ public sealed partial class SqlServerLetters
                 """ + "\n" + ReadNativeSending;
             using var rows = SqlReadCancellation.ExecuteReader(cmd, ct);
             if (!CardChildrenMatch(rows, letter, ct)) throw Changed();
-            return (letter, cursor);
+            return (letter, cursor,(DraftBasis?)null);
         }, token);
     }
 
@@ -63,7 +72,7 @@ public sealed partial class SqlServerLetters
         return d;
     }
 
-    internal static bool CardChildrenMatch(DbDataReader r, LetterDocument d, CancellationToken ct = default)
+    internal static bool CardChildrenMatch(DbDataReader r, LetterDocument d, CancellationToken ct = default,bool historyTail=false)
     {
         if (r.FieldCount != 9 || !NativeIdColumn(r, 0, "file_id") || !NativeIdColumn(r, 8, "letter_id")) return false;
         for (var i = 0; i < d.Files.Count; i++)
@@ -86,6 +95,6 @@ public sealed partial class SqlServerLetters
         }
         return releases.Count == 0 && r.NextResult() &&
             (d.Sent is null || d.Releases.Contains(d.Sent.Release)) &&
-            HasExactSendingAfterImage(r, d.Id, d.Sent) && !r.NextResult();
+            HasExactSendingAfterImage(r, d.Id, d.Sent) && (historyTail?r.NextResult():!r.NextResult());
     }
 }

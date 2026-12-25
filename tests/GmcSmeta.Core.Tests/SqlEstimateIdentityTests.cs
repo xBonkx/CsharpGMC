@@ -912,6 +912,60 @@ public sealed class SqlEstimateIdentityTests
     }
 
     [Fact]
+    public void SummaryGroupPhysicalStageUsesExactOriginalSourceRowsAndSections()
+    {
+        var owner=Owner(stage:true) with {Form="kp"};
+        var a=R(1) with {StageSource=101,SourceOwner=owner.StageOf};
+        var b=R(2) with {StageSource=102,SourceOwner=owner.StageOf};
+        var native=new SqlEstimateIdentityOriginal(Nonce,owner,[a,b]);
+        var row=new CostSummaryRow(1,11,(string)a.Name.Value!,(string)a.Unit.Value!,5m,"",15m,20m,8m,10m,false,false,true,true,
+            3m,4m,2m,2m,false,3m,false,false){ProcurementIdentityKnown=true};
+        var data=new CostSummaryData([], [row,row with {Id=2}],[],[],0m) {Origin=new((int)owner.ContractId,"qa","fixture","",true)};
+        Assert.True(SqlEstimateIdentityCommand.SupportsSummaryGroupText(native,data,[1,2],row.Name,row.Unit,"unit"));
+        Assert.True(SqlEstimateIdentityCommand.RequiresSummaryGroupNativeProof(native,data,[1,2],"unit","шт"));
+        Assert.False(SqlEstimateIdentityCommand.SupportsSummaryGroupText(new(Nonce,owner,[a,b with {SourceOwner=999}]),data,[1,2],row.Name,row.Unit,"unit"));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateSummaryGroupText(native,data,[1,2],row.Name,row.Unit,"unit","шт",Guid.NewGuid(),Guid.NewGuid()));
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>
+        {
+            [new(SqlWriteEntity.Position,1,"stage_src")]=V(101L),[new(SqlWriteEntity.Position,2,"stage_src")]=V(102L),
+            [new(SqlWriteEntity.System,11,"stage_sys_src")]=V(91L)
+        };
+        var graph=new SqlLinkedFinancialGraph.Snapshot(owner.ContractId,cells);
+        var links=new[]{new SqlEstimateIdentityCommand.SummaryGroupStageLine(1,101,true,owner.StageOf!.Value,91,null,91),
+            new SqlEstimateIdentityCommand.SummaryGroupStageLine(2,102,true,owner.StageOf!.Value,91,null,91)};
+        var ids=new HashSet<long>{1,2};
+        Assert.True(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(native,graph,ids,links));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(native,graph,ids,[links[0]]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(native,graph,ids,[links[0],links[1] with {Peer=101}]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(native,graph,ids,[links[0],links[1] with {PeerOwner=999}]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(native,graph,ids,[links[0],links[1] with {OwnSourceSystem=90}]));
+    }
+
+    [Fact]
+    public void SummaryGroupIncomingStageCopiesMustKeepTheirExactNativeEdges()
+    {
+        var original=Original(R(1),R(2));var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>
+        {
+            [new(SqlWriteEntity.Position,71,"stage_src")]=V(1L),[new(SqlWriteEntity.Position,71,"system_id")]=V(81L),
+            [new(SqlWriteEntity.System,81,"contract_id")]=V(91L),[new(SqlWriteEntity.System,81,"stage_sys_src")]=V(11L),
+            [new(SqlWriteEntity.Contract,91,"stage_of")]=V(original.Owner.ContractId)
+        };
+        var graph=new SqlLinkedFinancialGraph.Snapshot(original.Owner.ContractId,cells);var ids=new HashSet<long>{1,2};
+        var link=new SqlEstimateIdentityCommand.SummaryGroupStageLine(1,71,false,91,81,11,null);
+        Assert.True(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(original,graph,ids,[link]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(original,graph,ids,[]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(original,graph,ids,[link with {PeerSourceSystem=12}]));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSummaryGroupStageGraph(original,graph,ids,[link with {PeerOwner=999}]));
+        using var probe=new Microsoft.Data.SqlClient.SqlCommand();
+        SqlEstimateIdentityCommand.BindCostTabLeafReferenceProbe(probe,[1,2],true,12,retainStageLinks:true);
+        Assert.Contains("l.stage_src AS selected,l.id AS peer",probe.CommandText);
+        Assert.Contains("ownSystem.stage_sys_src",probe.CommandText);
+        Assert.Contains("p.*",probe.CommandText);
+        Assert.Contains("c.stage_of,c.stage_rest,c.locked",probe.CommandText);
+        Assert.Contains("a.contract_id=@draftOwner AND a.signed=0",probe.CommandText);
+    }
+
+    [Fact]
     public void SummaryGroupDraftActProofKeepsOnlyExactUnsignedOwnNativeEdges()
     {
         var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();

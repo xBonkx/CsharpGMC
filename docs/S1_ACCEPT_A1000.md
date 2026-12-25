@@ -2600,3 +2600,21 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1592 — №former 14.1.5.1 → 13.1.5.1 — Experimental exact native first-frame row labels — CODE READY (узкий набор).** Подготовительный узкий набор: shared actual raw NativeSaleCents display in first-frame KP/Materials/Summary only existing explicit diagnostic case, canonical row/contract totals unchanged and zero ordinary query overhead. Pending/ACK/Undo, normal default authority remain.
 
 Общая проверка A1587–A1592: App.Checks Release cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 685/694 (9 прежних source failures воспроизведены на прежнем main, exact names match). Все новые runtime tests пройдены. 07.2 и остаток 12.7.3 целиком переданы; 50→48 открытых подпунктов, 14→13 основных, прежние №13→12, №14→13. Живая WPF/SQL отдельно, working DB untouched.
+
+<a id="s01-accept-a1593"></a>
+
+- [ ] **A1593 — №01.3 — Warm native numeric→note across tabs.** Узкий набор: exact distinct ordinary roots on warm KP/Materials/Summary; actual first numeric origin retained and note has separate FIFO/receipt; independent note withdrawn if skipped after failure. Cold, longer, linked and live timing remain.
+
+<a id="s01-accept-a1594"></a>
+
+- [ ] **A1594 — №10.6 — Complete physical stage and source group identity.** Узкий набор: same-kind complete group, exact physical stage/source native pairs and held incoming/outgoing ranges, no stage DML, own inverse. m² derived and protected/dirty/foreign remain.
+
+<a id="s01-accept-a1595"></a>
+
+- [ ] **A1595 — №12.4.4–6 — Shared stage/client money source handoff.** CODE DONE для трёх оставшихся подпунктов: existing common linked native owner calculation accepts current completed parent source into own fresh stage native graph with exact raw subset/order/terms/cursor; same model powers stage cards and avoids repeated stage Totals.ReadSelected. Inexact, fixed/protected and stale use authoritative fallback; live WPF/SQL separately.
+
+<a id="s01-accept-a1596"></a>
+
+- [ ] **A1596 — №07.3/4 — Existing bound letter draft + append-only own history.** Узкий набор: explicit fresh gen2 registered typed draft, eligible existing ordinary draft body/header editor uses common queue, exact native pre/post journal+history ID, append-only own Undo/Redo, unknown reconcile-only. Existing shared DML, no legacy Save; new draft, date/number, file/send, foreign rich body and full history remaining.
+
+Общая проверка A1593–A1596: App.Checks cross-target и RuntimeSetup Release 0 ошибок; Core.Tests 521/537 (16 прежних source failures воспроизведены на прежнем main, exact names match). 48→45 подпунктов, 13 основных; 12.4.4–6 целиком. Живая WPF/SQL отдельно, working DB untouched.

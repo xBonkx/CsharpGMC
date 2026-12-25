@@ -1168,7 +1168,7 @@ public partial class EstimateView
         try
         {
             var noteTail=ExactCrossNoteMoneyTail(burst);
-            if (!Current() || (noteTail is not null ? burst.Accepted[^1].PricePreview is null : burst.Accepted.Any(a => a.PricePreview is null)) || tab.Delta is null && (noteTail is not null
+            if (!Current() || (noteTail is not null ? burst.Accepted.Single(a=>ReferenceEquals(a.Command,noteTail)).PricePreview is null : burst.Accepted.Any(a => a.PricePreview is null)) || tab.Delta is null && (noteTail is not null
                 ? !SqlServerCostSummary.UnsignedMaterialOwner(noteTail,_contractId)
                 : burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
                     !SqlServerCostSummary.UnsignedMaterialOwner(a.Command, _contractId)))) return;

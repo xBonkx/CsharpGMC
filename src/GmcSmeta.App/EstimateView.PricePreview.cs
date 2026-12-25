@@ -84,6 +84,7 @@ public partial class EstimateView
 
         var visit = _scopedEstimateVisit;
         var document = _estimate;
+        var source=row.Source;
         if (row.IsGroup) _scopedGroupPricePreview = row;
         // The SQL writer uses FLOAT; project the same native round trip as
         // the reader only for an ordinary root with independent quantities.
@@ -106,8 +107,9 @@ public partial class EstimateView
         if (groupAmount.HasValue) row.SetEditAmountPreview(false, groupAmount);
         return outcome =>
         {
-            if (visit != _scopedEstimateVisit || !ReferenceEquals(document, _estimate)) return;
-            var paintOutcome = row.IsGroup && outcome == PendingCellOutcome.Uncertain ? PendingCellOutcome.Rejected : outcome;
+            var retained=RetainedCrossNoteEstimateNumber(row,field,source,document);
+            if (visit != _scopedEstimateVisit && !retained || !ReferenceEquals(document, _estimate)) return;
+            var paintOutcome = (row.IsGroup || retained) && outcome == PendingCellOutcome.Uncertain ? PendingCellOutcome.Rejected : outcome;
             if (RowCurrent())
             {
                 complete(paintOutcome);
@@ -221,7 +223,8 @@ public partial class EstimateView
             cursor.IsCompletedContinuationOf(burst.Cursor);
         bool SourceBasis() => ReferenceEquals(tab.Rows, tab.Grid.ItemsSource) && ReferenceEquals(_scopedCells, cells) && ReferenceEquals(_rowViewIndex, index) &&
             ReferenceEquals(index.Rows, _rows) && ReferenceEquals(index.MountedPosition((int)item.Id), target) && SameFloor(_scopedFeedCursor ?? burst.Cursor) && sourceCurrent();
-        bool Current() => ReferenceEquals(tab,NavigableCellTab) && burst.Accepted.Count==1 && PendingOrConfirmedPrice(item) && SourceBasis();
+        bool Current() => ReferenceEquals(tab,NavigableCellTab) &&
+            (burst.Accepted.Count==1 || ReferenceEquals(ExactCrossNoteMoneyTail(burst),item.Command)) && PendingOrConfirmedPrice(item) && SourceBasis();
         if (!SameFloor(sourceCursor) || token.Text != EstimateVisualPolicy.Money(value) || !Current()) return;
         if (calculation is null || calculation.IsCompletedSuccessfully) Paint(calculation?.Result);
         else

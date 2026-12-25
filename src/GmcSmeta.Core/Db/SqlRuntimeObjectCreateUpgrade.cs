@@ -212,11 +212,11 @@ internal static class SqlRuntimeObjectCreateUpgrade
     internal static bool HasExactInstallation(SqlConnection conn, SqlTransaction tx, string deployment, Guid epoch,int? contractVersion=null)
     {
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
-        var registry = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(cmd);
-        // Administrative tools inspect either exact supported installation;
-        // a running client always has a single immutable selected generation.
-        var identity=contractVersion is int version?SqlRuntimeSecurity.IdentityPredicateFor(version):
-            "("+SqlRuntimeSecurity.IdentityPredicate+") OR ("+SqlRuntimeSecurity.GuidIdentityPredicate+")";
+        using var generation=new SqlCommand("SELECT contract_version FROM dbo.gmc_write_runtime WHERE id=1;",conn,tx);
+        if(generation.ExecuteScalar() is not int version || !SqlRuntimeSecurity.SupportedContractVersion(version) ||
+            contractVersion is int requested && requested!=version)return false;
+        var registry=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(cmd,version==SqlRuntimeSecurity.GuidContractVersion);
+        var identity=SqlRuntimeSecurity.IdentityPredicateFor(version);
         cmd.CommandText="SELECT CASE WHEN ("+identity.Replace("@nonce","@deployment",StringComparison.Ordinal)+") AND ("+
             SqlRuntimeSecurity.ActiveDeploymentPredicate+") AND EXISTS(SELECT 1 FROM dbo.gmc_write_protocol "+
             "WHERE id=1 AND protocol_version=2 AND epoch=@epoch) AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+") AND ("+

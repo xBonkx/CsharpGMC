@@ -629,8 +629,8 @@ public partial class EstimateView
 
     // The first actual literal is still the only known estimate draft. A
     // warm continuation must not seed the next one from formatted cells.
-    private bool HasMixedRootDraft(ScopedCellInput prior) =>
-        _cellMoneyPreviewActive && !_cellMoneyUnknown && !_cellMoneyWaiting &&
+    private bool HasMixedRootDraft(ScopedCellInput prior,bool allowWaiting=false) =>
+        _cellMoneyPreviewActive && !_cellMoneyUnknown && (allowWaiting || !_cellMoneyWaiting) &&
         _cellMoneyEdits is [var edit] && edit.PositionId==prior.Id && edit.Field==prior.Field && edit.Input==prior.Recovery.Input &&
         _pendingEstimateInserts.Count==0 && _bulkInsertPreview is null && _draftDeleteHiddenIds.Count==0 &&
         _deletePreview is null && !_moveReadbackPending;
@@ -1185,7 +1185,7 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         if (CrossTabNoteEditor(burst,row,row.Id,field,"estimate") is {} noteArrival)
             return EnqueueScopedBurstInput(burst,row.Id,field,input,row.Source.Name,prepared,
-                ()=>BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival);
+                ()=>field=="note"?BeginCrossTabEstimateNote(burst,row,noteArrival,prepared):BeginScopedPricePreview(row,field,input),estimateRow:row,noteHandoff:noteArrival);
         var afterPurchase = burst.CostTabOwner is not null;
         var reverse=afterPurchase ? WarmEstimateTarget(burst,row,field) : null;
         if(reverse is WarmEstimateArticle && (field is not ("qty" or "price") || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
@@ -1513,12 +1513,15 @@ public partial class EstimateView
             burst.CostTabOwner=acceptedTransfer.Owner;
             burst.Arrival=acceptedTransfer.Prefix;
         }
+        var keepNumericOrigin=noteHandoff?.Offer.Native.Command.Adapter is SqlPurchasePriceKeyCommand &&
+            prepared.Adapter is SqlSchema32NoteCommand && ReferenceEquals(_acceptedCellTab,noteHandoff.Offer.Tab);
         if(noteHandoff is not null)
         {
             // The destination owns its actual accepted scalar only after the
             // common FIFO reserved it; the borrowed visit was not writer admission.
             burst.CrossNotesJoined=true;
             burst.CrossNoteSeries=new(noteHandoff.Offer,crossNoteNative!);
+            burst.HasCrossTabSale |= keepNumericOrigin;
             burst.CostTabOwner=noteTargetOwner;
             burst.CostTabReadOwner=null;
         }
@@ -1528,7 +1531,7 @@ public partial class EstimateView
             planOwner.InputPrefix=retainedPlan;
             planOwner.Image??=retainedPlan.Image;
         }
-        CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber ?? retainedPlan);
+        if(!keepNumericOrigin)CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber ?? retainedPlan);
         burst.FinishCostRow = finishIdleRow;
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
@@ -1704,6 +1707,7 @@ public partial class EstimateView
                         _serverConflict = true;
                         FenceFailedCrossFinancialRoot(burst,PendingCellOutcome.Uncertain);
                         NotifyPendingCellOutcome(item.PricePreview,PendingCellOutcome.Uncertain);
+                        WithdrawSkippedCrossNote(burst,item);
                         InvalidateScopedBurstMoney(burst);
                         await queue.SealScopedAndDrainAsync();
                         try
@@ -1751,6 +1755,7 @@ public partial class EstimateView
                             _cellRecovery.RecordFailure(item.Recovery, false, _saveError);
                         }
                     }
+                    if(!saved)WithdrawSkippedCrossNote(burst,item);
                     // Do not leave a rejected/uncertain series displayed as a monetary prediction.
                     if (_serverConflict) InvalidateScopedBurstMoney(burst);
                     // Definite skipped/rejected receipts are not lost COMMITs.

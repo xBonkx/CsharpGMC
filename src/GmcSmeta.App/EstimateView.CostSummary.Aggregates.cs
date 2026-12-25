@@ -411,14 +411,18 @@ public partial class EstimateView
         bool SameAcceptedFrame() => tab is {Mode:"summary",StandaloneCurrent:null} &&
             ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Grid,grid) && ReferenceEquals(tab.Rows,source) &&
             ReferenceEquals(tab.Burst.Document,estimate) && ReferenceEquals(tab.Burst.Cursor,owner) &&
-            tab.Burst is {Arrival:null,CostTabOwner:not null} burst && OrdinaryEstimateMoneyOwner && SameSource() && SameContractBasis() &&
+            tab.Burst is {Arrival:null} burst && (burst.CostTabOwner is not null || ExactCrossNoteMoneyTail(burst) is not null) &&
+            OrdinaryEstimateMoneyOwner && SameSource() && SameContractBasis() &&
             !_summaryLoading && !_summaryBusy && mode==_summaryMode && session==_scopedSession &&
             ReferenceEquals(native,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
             (_scopedFeedCursor ?? owner) is {} seen && seen.Version==owner!.Version && seen.IsCompletedContinuationOf(owner) &&
-            burst.Accepted.Count==_summaryMoneyDrafts.Count && burst.Accepted.All(a=>
+            (burst.Accepted.Count==_summaryMoneyDrafts.Count && burst.Accepted.All(a=>
                 a.Command.Adapter is SqlPurchasePriceKeyCommand && PendingOrConfirmedPrice(a) &&
                 _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) && own.Complete &&
-                ReferenceEquals(own.Inputs,a.Command.Intent.Changes));
+                ReferenceEquals(own.Inputs,a.Command.Intent.Changes)) ||
+                ExactCrossNoteMoneyTail(burst) is {} noteMoney && _summaryMoneyDrafts.Count==1 &&
+                    _summaryMoneyDrafts.TryGetValue(noteMoney.Intent.OperationId,out var sole) && sole.Complete &&
+                    ReferenceEquals(sole.Inputs,noteMoney.Intent.Changes));
         if(_scopedEstimatePollTimer is not null && tab is {BeginOwnMove:null} ownTab && SameAcceptedFrame())
             ownTab.SummaryOriginReturn=ArmAcceptedCostVisits(ownTab,"summary",SameAcceptedFrame,allCostPages:true);
         bool Current() => SameSource() && _visibleEstimateMode == "summary" &&

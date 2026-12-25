@@ -63,6 +63,9 @@ public static class SqlWriteExecutor
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
         var fixtureNonce = SqlWriteProtocolAdmission.RequireFixtureNonce(intent.Kind, adapter);
+        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind &&
+            (adapter is not SqlServerLetters.DraftCommand draft || !ReferenceEquals(draft.Intent,intent) || !intent.NativeLetterDraft))
+            throw new InvalidOperationException("The exact registered letter draft command is required.");
         if (intent.Kind == SqlKpCopyCommand.FixtureKind &&
             (adapter is not SqlKpCopyCommand copy || fixtureNonce != copy.FixtureNonce || !copy.OwnsIntent(intent)))
             throw new ArgumentException("KP copy requires the exact registered owned adapter.", nameof(adapter));
@@ -106,6 +109,13 @@ public static class SqlWriteExecutor
         ArgumentNullException.ThrowIfNull(prepared);
         var intent = prepared.Intent;
         var adapter = prepared.Adapter;
+        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind)
+        {
+            intent.RequireDurableTargets();
+            if(adapter is not SqlServerLetters.DraftCommand draft || !ReferenceEquals(draft.Intent,intent) ||
+                draft.FixtureNonce!=prepared.FixtureNonce || !intent.NativeLetterDraft)
+                throw new InvalidOperationException("The exact registered letter draft command is required.");
+        }
         if (intent.Kind == SqlCatalogRenameCommand.FixtureKind &&
             (adapter is not SqlCatalogRenameCommand catalog || catalog.FixtureNonce != prepared.FixtureNonce ||
              catalog.Intent.RequestFingerprint != intent.RequestFingerprint))
@@ -244,6 +254,8 @@ public static class SqlWriteExecutor
                     .ApplyAndRecordOwnedPurchaseGroup(conn, tx, intent)), false);
             if (adapter is SqlStageCreationCommand { RequiresRestTagProof: true } stageRest)
                 return (SqlWriteJournalResult.Recorded(stageRest.ApplyAndRecord(conn, tx, intent)), false);
+            if(adapter is SqlServerLetters.DraftCommand letterDraft)
+                return (SqlWriteJournalResult.Recorded(letterDraft.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlStageDeleteCommand stageDeletion)
                 return (SqlWriteJournalResult.Recorded(stageDeletion.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlStageRestoreCommand restoration)
@@ -365,6 +377,9 @@ public static class SqlWriteExecutor
     private static SqlWriteExecutionResult ReconcileCore(string connectionString, SqlWriteIntent intent, string? schema32FixtureNonce)
     {
         ArgumentNullException.ThrowIfNull(intent);
+        intent.RequireDurableTargets();
+        if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind && !intent.NativeLetterDraft)
+            throw new InvalidOperationException("The exact letter draft ticket is required.");
         if (SqlWriteProtocolAdmission.IsFixture32Kind(intent.Kind) != (schema32FixtureNonce is not null))
             throw new InvalidOperationException("Schema32 fixture reconciliation requires exact owned route.");
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));

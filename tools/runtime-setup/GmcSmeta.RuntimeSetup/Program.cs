@@ -65,10 +65,11 @@ try
         if (!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,optionalBinding.Deployment!,optionalBinding.Epoch))
             throw new InvalidOperationException("The selected S-01 installation does not match.");
         var status=SqlLetterOwnerRanges.ReadStatus(conn,tx);
+        bool draftEnabled=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default).Contains(SqlServerLetters.DraftCommand.FixtureKind);
         var missing=status.MissingSlots.Select(slot=>SqlLetterOwnerRanges.Ranges[slot-1].Table+".letter_id").ToArray();
         tx.Commit(); // metadata only, never installs or enables letter writes
         Console.WriteLine(JsonSerializer.Serialize(new{Scope="DATABASE_METADATA_ONLY",status.NativeOwnerShape,
-            Missing=missing,NativeRangesReady=status.Ready,DurableGuidWriterReady=false,RuntimeStartupVerified=false}));
+            Missing=missing,NativeRangesReady=status.Ready,LetterDraftKindEnabled=draftEnabled,DurableGuidWriterReady=false,RuntimeStartupVerified=false}));
         return status.Ready?0:1;
     }
     if (catalogStatus)
@@ -269,7 +270,8 @@ try
     }
     var evidence = new { Status="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED", target.Server, target.Database, target.DatabaseGuid,
         result.Deployment, result.Epoch, result.Guards, result.Adapters,result.ContractVersion,
-        GuidReaderFenceInstalled=result.ContractVersion==SqlRuntimeSecurity.GuidContractVersion,DurableGuidWriterReady=false,Backup=backup,
+        GuidReaderFenceInstalled=result.ContractVersion==SqlRuntimeSecurity.GuidContractVersion,
+        LetterDraftKindRegistered=result.ContractVersion==SqlRuntimeSecurity.GuidContractVersion,DurableGuidWriterReady=false,Backup=backup,
         OriginalValuesVerifiedBeforeCommit=true };
     File.WriteAllText(Path.Combine(output,"installation-status.json"), JsonSerializer.Serialize(evidence,
         new JsonSerializerOptions { WriteIndented=true }));
