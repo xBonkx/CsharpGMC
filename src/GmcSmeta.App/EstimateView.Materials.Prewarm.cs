@@ -23,17 +23,29 @@ public partial class EstimateView
     private sealed record MaterialsAcceptedPrewarm(int Version,int Visit,EstimateDocument Document,
         SqlWriteFeedCursor Owner,int Contract,string Connection,string Nonce,string Revision,Guid Session,
         IReadOnlySet<string> Kinds,Task<ScopedMaterialsSnapshot> Read,
-        Func<SqlFeedSnapshot.OwnedProjectionCheckpoint?> Checkpoint);
+        Func<SqlFeedSnapshot.OwnedProjectionCheckpoint?> Checkpoint)
+    {
+        // Dispatcher-owned loan of only the live accepted display. The
+        // original reader still owns the native task and its cancellation.
+        internal Func<ScopedMaterialsSnapshot,bool>? AcceptedFormatterOwner;
+    }
     private MaterialsAcceptedPrewarm? _materialsAcceptedPrewarm;
 
-    // Adopt only a *completed* old read on the first actual Materials visit
-    // of an already accepted ordinary KP literal. The existing cold-money
-    // reader/projector still independently checks the accepted delta. Pending
-    // SQL, a different checkpoint or an already mounted destination may not
-    // inherit this loan, and no numeric editor or Undo witness is exported.
-    private bool TryAdoptCompletedMaterialsPrewarm(AcceptedCellTab tab,Func<bool> acceptedCurrent)
+    private static SqlFeedSnapshot.OwnedProjectionCheckpoint? MatchAcceptedPrewarmPacket(MaterialsAcceptedPrewarm prewarm,
+        ScopedMaterialsSnapshot snapshot,SqlWriteFeedCursor floor,IReadOnlySet<string>? kinds) =>
+        prewarm.Read.IsCompletedSuccessfully && ReferenceEquals(snapshot,prewarm.Read.Result) &&
+        prewarm.Checkpoint() is {} checkpoint && checkpoint.MatchesDisplayFloor(floor,kinds) &&
+        !snapshot.HistoryLost && ReferenceEquals(snapshot.Cursor,checkpoint.Cursor) &&
+        snapshot.EnabledKinds.SetEquals(prewarm.Kinds) && !snapshot.Data.Locked ? checkpoint:null;
+
+    // Lend the existing native task on the first actual Materials visit of
+    // an already accepted ordinary KP literal. Await only its immutable full
+    // result (not a provisional prefix), without blocking input/navigation or
+    // canceling the reader when the display lease ends. The same completed
+    // packet/checkpoint proof below covers both ready and still-running reads.
+    private async Task<bool> TryAdoptMaterialsPrewarmAsync(AcceptedCellTab tab,Func<bool> acceptedCurrent,CancellationToken token)
     {
-        if(_materialsAcceptedPrewarm is not {} prewarm || !prewarm.Read.IsCompletedSuccessfully ||
+        if(_materialsAcceptedPrewarm is not {} prewarm ||
             _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible || tab.Mode!="estimate" ||
             tab.StandaloneCurrent is not null || tab.ColdMaterials is not null || tab.ColdMaterialsRead is not null ||
             !_isKp || _doc.CompanyId is not null || _doc.IsStage || _inlineStagesOn ||
@@ -53,26 +65,62 @@ public partial class EstimateView
             tab.DisplayKinds is {} kinds && _scopedFeedKinds is {} live &&
             prewarm.Kinds.SetEquals(kinds) && kinds.SetEquals(live) &&
             visit==unchecked(prewarm.Visit+1) && visit==_materialsFeedVisit;
-        if(!SourceCurrent() || prewarm.Version!=_materialsLoadVersion ||
-            _materialsBusy || _materialsLoading && !_materialsLoadingAsPrewarm ||
-            MaterialsGrid is not {ItemsSource:null} || _materialsData is not null || _materialsBuilt.Count!=0 ||
-            _materialsFeedBasis is not null || _materialsFeedObserved is not null || _scopedMaterialsCursor is not null ||
-            _scopedMaterialsCells is not null || _scopedMaterialsInvoiceFact is not null || _materialsSalePreviews.Count!=0 ||
-            prewarm.Checkpoint() is not {} checkpoint || !checkpoint.MatchesDisplayFloor(burst.Cursor,tab.DisplayKinds))
+        bool OwnColdRead()=>SourceCurrent() && ReferenceEquals(prewarm,_materialsAcceptedPrewarm) && prewarm.Version==_materialsLoadVersion &&
+            !_materialsBusy && (!_materialsLoading || _materialsLoadingAsPrewarm) &&
+            MaterialsGrid is {ItemsSource:null} && _materialsData is null && _materialsBuilt.Count==0 &&
+            _materialsFeedBasis is null && _materialsFeedObserved is null && _scopedMaterialsCursor is null &&
+            _scopedMaterialsCells is null && _scopedMaterialsInvoiceFact is null && _materialsSalePreviews.Count==0;
+        void RetireCompletedRead()
+        {
+            // Never cancel someone else's load or a still-running native read.
+            if(!OwnColdRead() || !prewarm.Read.IsCompleted)return;
+            if(_materialsLoading)CancelMaterialsRead();
+            else _materialsAcceptedPrewarm=null;
+        }
+        if(!OwnColdRead())return false;
+        var waited=!prewarm.Read.IsCompleted;
+        Func<ScopedMaterialsSnapshot,bool>? waitingOwner=null;
+        if(waited)
+        {
+            waitingOwner=snapshot=>OwnColdRead() && !token.IsCancellationRequested &&
+                MatchAcceptedPrewarmPacket(prewarm,snapshot,burst.Cursor,tab.DisplayKinds) is not null;
+            prewarm.AcceptedFormatterOwner=waitingOwner;
+            StartupTrace.Mark("accepted_materials_prewarm_native_wait");
+        }
+        ScopedMaterialsSnapshot snapshot;
+        try
+        {
+            // Only the accepted display wait is canceled on a tab/owner
+            // change. The original request still owns the single SQL task.
+            snapshot=await prewarm.Read.WaitAsync(token);
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested){return false;}
+        catch(Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine(ex);
+            RetireCompletedRead(); // the matching old load failed; normal cold proof may retry the read
             return false;
-        var snapshot=prewarm.Read.Result;
-        if(snapshot.HistoryLost || !ReferenceEquals(snapshot.Cursor,checkpoint.Cursor) ||
-            !snapshot.EnabledKinds.SetEquals(prewarm.Kinds) || snapshot.Data.Locked)return false;
+        }
+        finally
+        {
+            if(ReferenceEquals(prewarm.AcceptedFormatterOwner,waitingOwner))prewarm.AcceptedFormatterOwner=null;
+        }
+        if(!OwnColdRead())return false;
+        if(MatchAcceptedPrewarmPacket(prewarm,snapshot,burst.Cursor,tab.DisplayKinds) is not {} checkpoint)
+        {
+            RetireCompletedRead(); // only this completed native packet may be discarded, never substituted
+            return false;
+        }
         // Match the same early native publication the normal accepted cold
         // read would lend. A late diagnostic sidecar is not substituted.
         var sales=OrdinarySalePublication<CostMaterialsPosition>.OpeningPublicationFor(snapshot.Data,checkpoint.Cursor);
-        if(_materialsLoading)CancelMaterialsRead(); // completed SQL cannot be canceled; retire old formatter/prefix
-        else _materialsAcceptedPrewarm=null;
+        RetireCompletedRead(); // SQL is complete; retire only the original formatter/prefix
         if(!SourceCurrent() || !ColdAcceptedBasis("materials") || MaterialsGrid?.ItemsSource is not null)return false;
         tab.ColdMaterialsRead=(checkpoint,visit);
         tab.ColdMaterials=snapshot.Data;
         tab.ColdMaterialsOrdinarySales=sales is null?null:(sales,checkpoint.Cursor);
         StartupTrace.Mark("accepted_materials_prewarm_native_reused");
+        if(waited)StartupTrace.Mark("accepted_materials_prewarm_pending_native_reused");
         return true;
     }
 

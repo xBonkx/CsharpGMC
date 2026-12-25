@@ -1373,6 +1373,73 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Fact]
+    public void ConsecutiveSameRowWorkFieldsAndRepeatedOwnRateRetainOneExactTerminalNativeRow()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var cells=basis.Graph.Cells.ToDictionary();
+        cells[P(3,"work_cost")]=V(null);cells[P(3,"work_sell")]=V(0d);
+        operands[3]=operands[3] with {Quantity=V(8d),ProcurementId=null,WorkCost=V(null),WorkSell=V(0d)};
+        basis=basis with {Graph=new(10,cells),IndependentCompanyQuantities=new HashSet<long>{3L}};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        // Every input is accepted before the SQL head confirms. No new native
+        // command for the next physical scalar exists until its own prefix is confirmed.
+        Assert.True(series.TryProject(basis,3,"work_cost","12",null,out var a));
+        Assert.True(series.TryProject(basis,3,"work_sell","17",a,out var b));
+        Assert.True(series.TryProject(basis,3,"work_cost","26",b,out var c));
+        Assert.Same(a,b!.Previous);Assert.Same(a!.After,b.Before);Assert.Equal(2,b.Depth);
+        Assert.Same(b,c!.Previous);Assert.Same(b.After,c.Before);Assert.Equal(3,c.Depth);
+        Assert.Equal(V(12d),b.After.WorkCost);Assert.Equal(V(17d),b.After.WorkSell);
+        Assert.Equal(V(12d),c.Change.Expected);Assert.Equal(V(26d),c.After.WorkCost);Assert.Equal(V(17d),c.After.WorkSell);
+        Assert.Null(c.After.ProcurementId);Assert.Equal(V(null),c.After.Fact);Assert.Equal(V(8d),c.After.Quantity);
+        Assert.Same(operands[3].Sale,c.After.Sale);Assert.Same(operands[3].Plan,c.After.Plan);
+        var first=series.Prepare(basis,a,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,b,Guid.NewGuid(),session));
+        var second=series.Prepare(basis,b,Guid.NewGuid(),session,first,Confirm(first));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,c,Guid.NewGuid(),session,first,Confirm(first)));
+        var third=series.Prepare(basis,c,Guid.NewGuid(),session,second,Confirm(second));
+        Assert.False(first.PrepareScope(first.Intent).ConflictsWith(second.PrepareScope(second.Intent)));
+        Assert.True(first.PrepareScope(first.Intent).ConflictsWith(third.PrepareScope(third.Intent)));
+        Assert.Equal(P(3,"work_cost"),Assert.Single(first.Intent.Changes).Target);
+        Assert.Equal(P(3,"work_sell"),Assert.Single(second.Intent.Changes).Target);
+        Assert.Equal(P(3,"work_cost"),Assert.Single(third.Intent.Changes).Target);
+        var stale=series.Prepare(basis,3,"work_cost","26",Guid.NewGuid(),Guid.NewGuid());
+        Assert.Equal(V(null),stale.Intent.Changes[0].Expected);Assert.Equal(V(12d),third.Intent.Changes[0].Expected);
+        Assert.True(stale.PrepareScope(stale.Intent).ConflictsWith(first.PrepareScope(first.Intent)));
+        var writes=new[]{first,second,third}.Select(command=>(Command:command,Receipt:Receipt(command))).ToArray();
+        Assert.True(series.FollowsConfirmedPrefix(second,writes[..1],session));
+        Assert.True(series.FollowsConfirmedPrefix(third,writes[..2],session));
+        Assert.False(series.FollowsConfirmedPrefix(third,writes[..1],session));
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,13,1,7);
+        var events=writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(w.Receipt,epoch),
+            w.Receipt.OperationId,session,epoch,w.Receipt.RequestFingerprint,11+i)).ToArray();
+        var page=new SqlWriteFeedPage(end,events);
+        int termsReads=0,rangeReads=0;
+        SqlFinancialGraphOriginal? Read(SqlMaterialMarkupOriginal native,SqlWriteFeedPage observed,Guid owner)=>
+            SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,new Dictionary<long,SqlMaterialMarkupOriginal>{{3,native}},
+                owner,floor,observed,end,()=>{termsReads++;return true;},ranges=>{
+                    rangeReads++;return ranges.SequenceEqual(new[]{(3L,(long?)null)});
+                });
+        var terminal=Read(c.After,page,session);Assert.NotNull(terminal);
+        Assert.Equal(1,termsReads);Assert.Equal(1,rangeReads); // three receipts, one physical row/range
+        Assert.Same(third.ExpectedGraph,terminal.Graph);
+        var advanced=series.AdvanceOwn(terminal,writes,new Dictionary<long,SqlMaterialMarkupOriginal>{{3,c.After}},session);
+        Assert.NotNull(advanced);Assert.Equal(V(26d),advanced.Operands[3].WorkCost);Assert.Equal(V(17d),advanced.Operands[3].WorkSell);
+        Assert.Same(series.Operands[4],advanced.Operands[4]);
+        Assert.Null(Read(c.After with {WorkCost=V(12d)},page,session));
+        Assert.Null(Read(c.After with {WorkSell=V(0d)},page,session));
+        Assert.Null(Read(c.After with {Quantity=V(Math.BitIncrement(8d))},page,session));
+        Assert.Null(Read(c.After with {ProcurementId=503L},page,session));
+        Assert.Null(Read(c.After with {Fact=V(0d)},page,session));
+        Assert.Null(Read(c.After,new(end,events.Reverse()),session));
+        Assert.Null(Read(c.After,page,Guid.NewGuid()));
+        Assert.Equal(1,termsReads);Assert.Equal(1,rangeReads);
+        // Undo is the selected repeated scalar, never an old whole-row image.
+        var inverse=third.CreateInverse(session,Confirm(third),Guid.NewGuid());
+        Assert.Equal(V(26d),Assert.Single(inverse.Intent.Changes).Expected);Assert.Equal(V(12d),inverse.Intent.Changes[0].Desired);
+        Assert.Equal(V(17d),inverse.ExpectedGraph.Cells[P(3,"work_sell")]);
+    }
+
+    [Fact]
     public void TypedWorkOperandsExtendExistingExactPacketsWithoutChangingOrdinaryOrdinals()
     {
         var (basis,_)=Basis();var epoch=basis.Identity.ProtocolEpoch;

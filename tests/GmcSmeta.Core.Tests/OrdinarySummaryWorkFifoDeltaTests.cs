@@ -76,6 +76,43 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
     }
 
     [Fact]
+    public void SamePhysicalWorkPairUsesOneSelectedRootAndIndependentFieldInverse()
+    {
+        var a=Native(1,null,4d);var b=Native(2,2d,null);var untouched=Native(3,3d,5d);
+        var data=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([a,b,untouched],default),[],[],0m);
+        var opening=CostSummaryAmounts.PrepareSnapshot(data);
+        var cost=Work(1,"work_cost",null,0d);var sell=Work(1,"work_sell",4d,7d);
+        var next=Work(2,"work_sell",null,8d);
+        var actualA=Native(1,0d,7d);var actualB=Native(2,2d,8d);
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(a,cost,true));
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(a,sell,true));
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(actualA,cost,false));
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(actualA,sell,false));
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(actualB,next,false));
+        Assert.False(SqlServerCostSummary.MatchesNativeSummaryWork(Native(1,null,7d),cost,false));
+        Assert.False(SqlServerCostSummary.MatchesNativeSummaryWork(Native(1,0d,4d),sell,false));
+        var masks=new Dictionary<long,SqlPositionFeedFields>
+        { [1]=SqlPositionFeedFields.WorkCost|SqlPositionFeedFields.WorkSell,[2]=SqlPositionFeedFields.WorkSell };
+        var terminal=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,masks,[actualA,actualB],out _));
+        Assert.Equal(2,CostRowPreview.TryGetChangedIndices(data.Rows,terminal.Rows)!.Count);
+        Assert.Same(actualA,terminal.Rows[0]);Assert.Same(actualB,terminal.Rows[1]);Assert.Same(untouched,terminal.Rows[2]);
+        var amounts=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(opening,terminal));
+        Assert.True(amounts.Exact);
+        Assert.Equal(CostSummaryAmounts.Calculate(terminal),amounts.Amounts);
+        // Own Undo of sell leaves the confirmed sibling field's native ZERO
+        // intact (distinct from NULL), plus every other root.
+        var inverseSell=Work(1,"work_sell",7d,4d);var actualInverse=Native(1,0d,4d);
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(actualA,inverseSell,true));
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(actualInverse,inverseSell,false));
+        var sellOnly=new Dictionary<long,SqlPositionFeedFields>{{1,SqlPositionFeedFields.WorkSell}};
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(terminal,sellOnly,[Native(1,null,4d)],out _));
+        var undo=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(terminal,sellOnly,[actualInverse],out _));
+        Assert.Same(actualInverse,undo.Rows[0]);Assert.Same(actualB,undo.Rows[1]);Assert.Same(untouched,undo.Rows[2]);
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(undo.Rows[0],cost,false));
+        Assert.Equal(CostSummaryAmounts.Calculate(undo),CostSummaryAmounts.TryUpdateSnapshot(amounts,undo)!.Amounts);
+    }
+
+    [Fact]
     public void OrdinaryWorkHistoryKeepsCurrentGraphAndSelectedNativePublication()
     {
         var cost=new SqlWriteTarget(SqlWriteEntity.Position,1,"work_cost");
@@ -95,12 +132,14 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
             after.ProjectCell(new(peer,SqlWriteValue.From(42d),SqlWriteValue.From(0d))),inverse));
 
         var app=AppResourceSource.ReadSource("EstimateView.ScopedSummaryAckReadback.cs");
-        var history=app.Split("TryReadOwnOrdinarySummaryWorkHistory(")[1].Split("private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(")[0];
-        Assert.Contains("page.ProvesCellWrites(floor,[receipt],exactFifo:true)",history);
+        var history=app.Split("TryReadOwnOrdinarySummaryWork(")[1].Split("private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(")[0];
+        Assert.Contains("page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true)",history);
         Assert.Contains("OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(document,floor) is not null",history);
         Assert.Contains("ReadCellOriginals(conn,tx,nonce,source.Readback",history);
         Assert.Contains("SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,before.Graph,token)",history);
-        Assert.Contains("before with {Graph=before.Graph.ProjectCell(delta)}",history);
+        Assert.Contains("foreach(var delta in ordered)graph=graph.ProjectCell(delta)",history);
+        Assert.Contains("before with {Graph=graph}",history);
+        Assert.Contains("!targets.Add(actual.Target)",history);
         Assert.Contains("requireNoProcurement:true",history);
         Assert.DoesNotContain("ReadSparseSqlAsync",history);
         Assert.Contains("SqlLinkedFinancialGraph.IsExactCellChange(before.Graph,after.Graph",app);
@@ -108,6 +147,8 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
         Assert.Contains("addressedCost=selected.Summary",parent);
         Assert.Contains("estimate_scoped_summary_work_history_sparse_exact",parent);
         Assert.Contains("estimate_scoped_summary_work_history_sparse_refused",parent);
+        Assert.Contains("estimate_scoped_summary_work_series_sparse_exact",parent);
+        Assert.Contains("estimate_scoped_summary_work_series_sparse_refused",parent);
     }
 
     [Fact]

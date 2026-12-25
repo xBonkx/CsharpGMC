@@ -23,7 +23,13 @@ internal static class RuntimeGuidLetterHeaderUIChecks
 {
     internal const string Database="GmcSmetaPilot_Test_Dot_LetterGuidHeader_20261225";
     internal static readonly Guid DatabaseId=Guid.Parse("b32cfb8e-cde8-4e68-b446-b27e4c1388f5");
+    private const string HistoryDatabase="GmcSmetaPilot_Test_Dot_LetterGuidHistory_20261225";
+    private static readonly Guid HistoryDatabaseId=Guid.Parse("848cb03a-9c2f-4b99-8b86-15dc2075462c");
+    internal static bool HistoryChain=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_CHAIN")=="1";
+    internal static string SelectedDatabase=>HistoryChain?HistoryDatabase:Database;
+    internal static Guid SelectedDatabaseId=>HistoryChain?HistoryDatabaseId:DatabaseId;
     private const string AbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHeader-noarchive";
+    private const string HistoryAbsentArchive=@"C:\Users\user\GMC_S01_Dot_20261225\letterguidHistory-noarchive";
     private static readonly Guid LetterId=Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9100");
     private static readonly Guid[] Files=[Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9101"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
@@ -125,12 +131,14 @@ internal static class RuntimeGuidLetterHeaderUIChecks
         var originalRoot=Environment.GetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT");
         try
         {
-            Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==DatabaseId&&
-                !Directory.Exists(AbsentArchive),"only the exact empty synthetic header fixture and absent private archive");
-            Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",AbsentArchive);
+            bool chainMode=HistoryChain;
+            string absentArchive=chainMode?HistoryAbsentArchive:AbsentArchive;
+            Need(Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==SelectedDatabaseId&&
+                !Directory.Exists(absentArchive),"only the exact empty synthetic header fixture and absent private archive");
+            Environment.SetEnvironmentVariable("GMC_SMETA_LETTERS_ROOT",absentArchive);
             string cs=Env("GMC_SMETA_SQL_CONNECTION"),deployment=Env("GMC_COST_DEPLOYMENT");Guid epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             Need(Guid.TryParseExact(deployment,"N",out _)&&epoch!=Guid.Empty,"actual installed gen2 identities required");
-            var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,Database,DatabaseId);
+            var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,SelectedDatabase,SelectedDatabaseId);
             using(var conn=new SqlConnection(target.ConnectionString)){conn.Open();target.RequireIdentity(conn);}
             using var lease=AwaitResult(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(
                 cs,deployment,epoch,default,SqlRuntimeSecurity.GuidContractVersion),"actual gen2 startup");
@@ -190,7 +198,7 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 var visible=editor.DraftInput();
                 Need(visible.Revision==expected.Key.Revision&&Json(visible)==expected.Raw&&
                     Named<TextBox>(editor,"NumberBox").Text==visible.Number&&Named<TextBox>(editor,"DateBox").Text==visible.Date&&
-                    Named<TextBox>(editor,"SubjectBox").Text==visible.Subject&&
+                    Named<TextBox>(editor,"SubjectBox").Text==visible.Subject&&Named<TextBox>(editor,"RecipientBox").Text==visible.Recipient&&
                     !Busy(editor)&&Member(editor,"_revisionConflict") is false&&Member(Member(editor,"_scopedDraft"),"Pending") is null,
                     "editor did not publish the exact confirmed native header/number/body");
             }
@@ -270,6 +278,36 @@ internal static class RuntimeGuidLetterHeaderUIChecks
                 Need(basis.Raw==original,label+" did not restore exact raw bytes");
             }
 
+            if(chainMode)
+            {
+                // Fresh exact fixture and isolated owner: four independent
+                // native text saves, including consecutive edits of the same
+                // Subject, then the real buttons Undo all, Redo all, Undo all.
+                var history=OpenEditor(basis);var raw=new List<string>{initialRaw};
+                foreach(var (name,value) in new[]{("SubjectBox","S01 chain A"),("RecipientBox","S01 chain B"),
+                    ("SubjectBox","S01 chain C longer"),("SubjectBox","S01 chain D")})
+                {
+                    var proposed=FromRaw(raw[^1]);
+                    if(name=="SubjectBox")proposed.Subject=value;else proposed.Recipient=value;
+                    TextInput(Named<TextBox>(history,name),value);
+                    string saved=Json(proposed);raw.Add(saved);
+                    Need(Json(history.DraftInput())==saved,"actual repeated header input did not form exact proposal");
+                    ActionCheck(history,"history_save_"+(raw.Count-1),Named<Button>(history,"SaveButton"),saved,false,false,true,false);
+                }
+                for(int i=raw.Count-2;i>=0;i--)
+                    ActionCheck(history,"history_undo_"+(i+1),Undo(history),raw[i],true,false,i!=0,true);
+                for(int i=1;i<raw.Count;i++)
+                    ActionCheck(history,"history_redo_"+i,Redo(history),raw[i],false,false,true,i!=raw.Count-1);
+                for(int i=raw.Count-2;i>=0;i--)
+                    ActionCheck(history,"history_restore_"+(i+1),Undo(history),raw[i],true,false,i!=0,true);
+                CloseEditor(history,"repeated same-owner header chain");
+                Need(operations==16&&known.Count==16&&basis.Key.Revision==17&&basis.History.Count==17&&
+                    basis.Raw==initialRaw&&sessions.Count==1&&known.SetEquals(JournalIds(cs,lease.Nonce))&&
+                    basis.SameImage(ReadCard(basis.Cursor))&&!Directory.Exists(absentArchive),
+                    "exact 16 native receipts/17 history/current raw/empty archive restore required");
+                Console.WriteLine("GUID_LETTER_HEADER_HISTORY_CHAIN_RESULT repeated_subject=true saves=4 undo=4 redo=4 restored=4 operations=16 exact_native_key=true exact_restore=true own_sessions=1 history=17 external_file_or_mail=false");
+                return 0;
+            }
             var manual=OpenEditor(basis);var expected=FromRaw(initialRaw);
             expected.Number="s01-Header-Mixed";expected.Date="02.01.2027";expected.NumberAuto=false;
             expected.Subject="S01 actual header subject";expected.Object="S01 actual object caption";

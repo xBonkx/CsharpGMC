@@ -345,7 +345,7 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Fact]
-    public void TwoIndependentHeaderSavesUndoRedoThroughOnlyContiguousOwnNativeHistory()
+    public void RepeatedOrdinaryHeaderSavesUndoRedoThroughOnlyContiguousOwnNativeHistory()
     {
         var (_,initial)=Basis();var session=Guid.NewGuid();var current=initial;
         var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
@@ -375,25 +375,31 @@ public sealed class ScopedLetterDraftTests
             history.CreateInverse(current,undo,Guid.NewGuid())),raw,undo?-1:1);
 
         string a=Save(d=>d.Subject="A");
-        string b=Save(d=>d.Recipient="B");
+        string b=Save(d=>d.Recipient="B \\\"quoted\\\"");
+        string c=Save(d=>d.Subject="C длиннее текста");
+        string e=Save(d=>d.Subject="D");
         Assert.True(history.CanUndo);Assert.False(history.CanRedo);
         Assert.Null(history.CreateInverse(initial,true,Guid.NewGuid()));
         Assert.Null(history.CreateInverse(current with {History=[..current.History]},true,Guid.NewGuid()));
-        Move(true,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
-        Move(true,initial.Raw);Assert.False(history.CanUndo);Assert.True(history.CanRedo);
-        Move(false,a);Assert.True(history.CanUndo);Assert.True(history.CanRedo);
-        Move(false,b);Assert.True(history.CanUndo);Assert.False(history.CanRedo);
-        Move(true,a);Move(true,initial.Raw);
+        // A same-looking peer snapshot or a changed audit must never be
+        // substituted for the exact current own confirmed basis.
+        Assert.Null(history.CreateInverse(current with {History=[..current.History.Take(current.History.Count-1),
+            current.History[^1] with {Digest=Hash("foreign")}]},true,Guid.NewGuid()));
+        foreach(string raw in new[]{c,b,a,initial.Raw})Move(true,raw);
+        Assert.False(history.CanUndo);Assert.True(history.CanRedo);
+        foreach(string raw in new[]{a,b,c,e})Move(false,raw);
+        Assert.True(history.CanUndo);Assert.False(history.CanRedo);
+        foreach(string raw in new[]{c,b,a,initial.Raw})Move(true,raw);
         Assert.Equal(initial.Raw,current.Raw);
-        Assert.Equal(initial.Key.Revision+8,current.Key.Revision);
-        Assert.Equal(initial.History.Count+8,current.History.Count);
+        Assert.Equal(initial.Key.Revision+16,current.Key.Revision);
+        Assert.Equal(initial.History.Count+16,current.History.Count);
         Assert.Equal(initial.History,current.History.Take(initial.History.Count));
-        Assert.Equal(8,current.History.Skip(initial.History.Count).Select(h=>h.Id).Distinct().Count());
+        Assert.Equal(16,current.History.Skip(initial.History.Count).Select(h=>h.Id).Distinct().Count());
         Assert.False(history.CanUndo);Assert.True(history.CanRedo);
     }
 
     [Fact]
-    public void HeaderHistoryCannotAdvanceOnForeignUnknownOrNonIndependentReceipt()
+    public void HeaderHistoryCannotAdvanceOnForeignUnknownOrMixedPayloadReceipt()
     {
         var (doc,basis)=Basis();var session=Guid.NewGuid();
         var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
@@ -413,9 +419,9 @@ public sealed class ScopedLetterDraftTests
         Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b with {HistoryId=9},0));
         Assert.Throws<SqlWriteDependencyException>(()=>history.Accept(a.Basis,b,-1));
         Assert.Same(a,history.LastAccepted);
-        // A new save changing that same header has only the prior one-slot
-        // behavior. No historical whole-payload restoration is inferred.
-        next=a.Basis.Document();next.Subject="same field again";
+        // A new mixed save (header and non-text-body formatting) has only
+        // the prior one-slot behavior. No arbitrary payload chain is inferred.
+        next=a.Basis.Document();next.Subject="mixed header";next.Body="mixed body";
         raw=JsonSerializer.Serialize(next,LettersRules.Json);
         own=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
         b=ConfirmHeaderCommand(own,a.Basis,raw,10);
@@ -427,6 +433,37 @@ public sealed class ScopedLetterDraftTests
         Assert.Null(history.CreateInverse(restored.Basis,true,Guid.NewGuid()));
         history.Clear();Assert.False(history.CanUndo);Assert.False(history.CanRedo);
         Assert.Null(history.LastAccepted);
+    }
+    [Fact]
+    public void HeaderHistoryRequiresExactRetainedNativeHistoryWitnessAndGeneratedReceipt()
+    {
+        var (doc,basis)=Basis();var session=Guid.NewGuid();var history=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        doc.Subject="first";
+        var first=SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session)!;
+        var a=ConfirmHeaderCommand(first,basis,JsonSerializer.Serialize(doc,LettersRules.Json),9);
+        history.Accept(basis,a,0);
+        var next=a.Basis.Document();next.Subject="next";
+        var command=SqlServerLetters.DraftCommand.Create(a.Basis,next,Guid.NewGuid(),session)!;
+        var b=ConfirmHeaderCommand(command,a.Basis,JsonSerializer.Serialize(next,LettersRules.Json),10);
+        var rows=b.Basis.History.ToList();b=b with {Basis=b.Basis with {History=rows}};
+        history.Accept(a.Basis,b,0);
+        var last=rows[^1];rows[^1]=last with {Id=11};
+        Assert.Throws<SqlWriteDependencyException>(()=>history.CreateInverse(b.Basis,true,Guid.NewGuid()));
+        rows[^1]=last;
+        Assert.NotNull(history.CreateInverse(b.Basis,true,Guid.NewGuid()));
+
+        // The current native readback may prove a journaled action without a
+        // generated identity on its response object. Existing one-step own
+        // inverse still works; it just cannot extend the compact old chain.
+        var oneStep=new SqlServerLetters.DraftCommand.OwnHistory(session);
+        oneStep.Accept(basis,a,0);
+        var receiptWithoutGenerated=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var without=b with {Result=new(SqlWriteExecutionState.ConfirmedApplied,receiptWithoutGenerated)};
+        oneStep.Accept(a.Basis,without,0);
+        var inverse=oneStep.CreateInverse(without.Basis,true,Guid.NewGuid())!;
+        var restored=ConfirmHeaderCommand(inverse,without.Basis,a.Basis.Raw,11);
+        oneStep.Accept(without.Basis,restored,-1);
+        Assert.False(oneStep.CanUndo);Assert.True(oneStep.CanRedo);
     }
     [Fact]
     public void OneExistingFileRenameUsesExactGuidOwnerReceiptAndOwnUndoRedo()

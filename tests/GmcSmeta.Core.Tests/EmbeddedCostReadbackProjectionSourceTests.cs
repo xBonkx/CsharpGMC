@@ -18,7 +18,11 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("var options = CaptureSummaryProjectionOptions();", queue);
         Assert.Contains("var cache = CaptureSummaryPreparationCache();", queue);
         Assert.Contains("var cache = CaptureSummaryPreparationCache();", Source("EstimateView.CostSummary.cs"));
-        Assert.Contains("PrepareSummaryProjection(data, options, token, cache)", Source("EstimateView.CostSummary.cs"));
+        var main = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("var prepared = PrepareSummaryProjection(data, options, token, cache,", main);
+        Assert.Contains("firstPaintRows, openingPicker: previewView is not null", main);
+        Assert.Contains("if (scopedPrepared is null || !ReferenceEquals(scopedPrepared.Input.Data, scopedData.Data))", main);
+        Assert.Contains("PrepareSummaryProjection(scopedData.Data,options,token,exactCache,openingPicker:previewView is not null,rawSales:raw,prepareHeaderRefs:true)", main);
         Assert.Contains("Prepared: PrepareSummaryProjection(data, options, CancellationToken.None, cache)", queue);
         Assert.Contains("_summaryCellQueue.Count == 0 ? observed.Prepared : null", queue);
         var projection = Source("EstimateView.CostSummary.Projection.cs");
@@ -30,7 +34,9 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
             "!options.CollapsedSuppliers.SetEquals(old.CollapsedSuppliers)" })
             Assert.Contains(guard, projection);
         Assert.Contains("private static PreparedSummaryProjection PrepareSummaryProjection", projection);
-        Assert.Contains("BuildSummaryProjection(input, token, firstRows)", projection);
+        Assert.Contains("opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows)", projection);
+        Assert.Contains("var indices = RefreshSummaryIndices(data, cache?.Indices, token", projection);
+        Assert.Contains("Input(indices.Search, indices.Labels) with { OpeningSource = openingPicker ? indices : null }", projection);
         Assert.Contains("TryPublishPreparedSummary(data, forceRebind, continuePublication)) return;", Source("EstimateView.CostSummary.cs"));
     }
 
@@ -181,7 +187,17 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.DoesNotContain("_summarySearchIndex = null;", queue);
         Assert.DoesNotContain("_summaryMissingIndex = new CostMissingPriceIndex", queue);
         var main = Source("EstimateView.CostSummary.cs");
-        Assert.Contains("_summaryIndexedData = snapshot.Data;", main);
+        var feed = Source("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData)", feed);
+        Assert.Contains("_summaryRevision = \"\";", feed);
+        Assert.Contains("_summaryPreparedProjection = prepared;", feed);
+        Assert.Contains("_summaryMissingIndex = prepared.Missing;", feed);
+        Assert.Contains("_summaryLabels = prepared.Input.Labels;", feed);
+        Assert.Contains("_summarySearchIndex = prepared.Input.Index;", feed);
+        Assert.Contains("_summaryIndexedData = data;", feed);
+        var bind = feed.IndexOf("SummaryRebuild(continuePublication: owner is null ? null : ContinuePublication);", StringComparison.Ordinal);
+        var evidence = feed.IndexOf("PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);", StringComparison.Ordinal);
+        Assert.True(bind >= 0 && evidence > bind);
         Assert.Contains("_summaryIndexedData = null;", main);
     }
 
@@ -196,7 +212,11 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("GridSearchQuery.EquivalentQueries(_query, next.Search)", projection);
         Assert.Contains("var shown = retained?.Shown", projection);
         Assert.Contains("retained is null && ranges is null ? rows.ToLookup", projection);
-        Assert.Contains("group.Expand(member => SummaryRowFromRec(ToRec(member)", projection);
+        Assert.Contains("SameRawSales(next.RawSales)", projection);
+        Assert.Contains("ReferenceEquals(raw,input.RawSales) && firstRows is null && input.CachedKpMembership?.Matches(input) == true", projection);
+        Assert.Contains("var raw=ReferenceEquals(input.RawSales?.Target,data)?input.RawSales:null", projection);
+        Assert.Contains("record.OrdinarySaleCents=raw?.AmountFor(row)", projection);
+        Assert.Contains("group.Expand(member => SummaryRowFromRec(DisplayRec(member)", projection);
         Assert.Contains("ReferenceEquals(groupsResult, retained?.Groups)", projection);
         var group = Source("SummaryKpGroupProjection.cs");
         var expand = group.Split("internal SummaryKpGroupProjection Expand(", StringSplitOptions.None)[1]
@@ -206,7 +226,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var main = Source("EstimateView.CostSummary.cs");
         Assert.Contains("_summaryPublishedKpMembership = result.KpMembership;", main);
         Assert.Contains("_summaryPublishedKpMembership = null;", main);
-        Assert.Contains("Rows = [], KpGroups = null, KpMembership = null", main);
+        Assert.Contains("var baseline=result with {Rows=[],KpGroups=null,KpMembership=null,HeaderRefs=null};", main);
     }
 
     [Fact]

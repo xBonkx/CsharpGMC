@@ -62,6 +62,8 @@ internal static class RuntimeSummaryWorkBurstChecks
     {
         bool company=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1";
         bool ordinary30=RuntimeOrdinarySummaryWorkBurst30Checks.Enabled;
+        bool sameRootPair=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR")=="1";
+        bool positiveOrdinary=ordinary30||sameRootPair&&!company;
         bool companyCold=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_COLD")=="1";
         bool companyTrace=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_TRACE")=="1";
         bool companyHistory=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_HISTORY")=="1";
@@ -70,22 +72,25 @@ internal static class RuntimeSummaryWorkBurstChecks
         bool ordinaryHistory=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST_30_HISTORY")=="1";
         Need(!ordinaryHistory||ordinary30&&!ordinaryCold&&!company,"exact ordinary history fixture requires ordinary 30 trace only");
         bool traceMode=companyTrace||ordinaryHistory;
+        Need(!sameRootPair||!ordinary30&&!ordinaryCold&&!ordinaryHistory&&!companyCold&&!companyTrace&&!companyHistory,
+            "same-row work pair is its own exact fixture");
         Need((!company||!ordinary30)&&(!companyCold||company)&&(!companyTrace||company)&&(!companyCold||!companyTrace)&&(!ordinaryCold||ordinary30),
             "select only one reviewed work burst fixture");
         Need(!traceMode||StartupTrace.Enabled,"work trace requires opt-in GMC_SMETA_STARTUP_TRACE_DIR before process start");
         Need(!(companyCold||ordinaryCold)||!StartupTrace.Enabled,"clean cold timing must have StartupTrace disabled");
-        bool coldOracle=companyCold||traceMode||ordinaryCold;
-        string mode=ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
-        string database=companyHistory?"GmcSmetaPilot_Test_Dot_WorkCompanyHistory_20261225":companyTrace?CompanyTraceDatabase:companyCold?CompanyColdDatabase:company?CompanyDatabase:
+        bool coldOracle=companyCold||traceMode||ordinaryCold||sameRootPair;
+        string mode=sameRootPair?(company?"company_pair":"ordinary_pair"):ordinaryHistory?"ordinary_history":companyHistory?"company_history":companyCold?"company_cold":companyTrace?"company_trace":ordinaryCold?"ordinary_cold":"existing";
+        string database=sameRootPair?(company?"GmcSmetaPilot_Test_Dot_WorkCompanyPair_20261225":"GmcSmetaPilot_Test_Dot_WorkSummaryPair_20261225"):companyHistory?"GmcSmetaPilot_Test_Dot_WorkCompanyHistory_20261225":companyTrace?CompanyTraceDatabase:companyCold?CompanyColdDatabase:company?CompanyDatabase:
             ordinaryHistory?"GmcSmetaPilot_Test_Dot_WorkSummaryF_20261225":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabase:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Database:Database;
-        Guid databaseGuid=companyHistory?Guid.Parse("821aa2b7-34ec-47bf-a3ef-1e59ea3d5119"):companyTrace?CompanyTraceDatabaseGuid:companyCold?CompanyColdDatabaseGuid:company?CompanyDatabaseGuid:
+        Guid databaseGuid=sameRootPair?Guid.Parse(company?"ee06bfc8-90e8-4136-90ef-7878eba216e1":"e3d6c3a3-ea5d-4f04-8dc1-29872f141466"):companyHistory?Guid.Parse("821aa2b7-34ec-47bf-a3ef-1e59ea3d5119"):companyTrace?CompanyTraceDatabaseGuid:companyCold?CompanyColdDatabaseGuid:company?CompanyDatabaseGuid:
             ordinaryHistory?Guid.Parse("89ca387f-2d4d-4b71-be05-dae1621cf69d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDatabaseGuid:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.DatabaseGuid:DatabaseGuid;
-        Guid epoch=companyHistory?Guid.Parse("f286b425-5729-4c4b-9442-df0259b88931"):companyTrace?CompanyTraceEpoch:companyCold?CompanyColdEpoch:company?CompanyEpoch:
+        Guid epoch=sameRootPair?Guid.Parse(company?"6684e7ec-3db2-4092-a4ae-284818ce0f99":"79564d5b-79f6-42e9-9b22-e4a59e52563f"):companyHistory?Guid.Parse("f286b425-5729-4c4b-9442-df0259b88931"):companyTrace?CompanyTraceEpoch:companyCold?CompanyColdEpoch:company?CompanyEpoch:
             ordinaryHistory?Guid.Parse("67d309d9-e18a-4db6-bb16-8b89e08c225d"):ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdEpoch:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Epoch:Epoch;
-        string deployment=companyHistory?"24ce56cd725246fb8150b073c20a70ad":companyTrace?CompanyTraceDeployment:companyCold?CompanyColdDeployment:company?CompanyDeployment:
+        string deployment=sameRootPair?(company?"89859f9af3984e8e831bd9c0fec1e8da":"cb2e6c3b2fc04adbb72cbcb50063c276"):companyHistory?"24ce56cd725246fb8150b073c20a70ad":companyTrace?CompanyTraceDeployment:companyCold?CompanyColdDeployment:company?CompanyDeployment:
             ordinaryHistory?"fd34ca94b07940afbab3f20db75de139":ordinaryCold?RuntimeOrdinarySummaryWorkBurst30Checks.ColdDeployment:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Deployment:Deployment;
-        int expectedDocument=company?CompanyDocument:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
-        long[] ids=company?CompanyIds:ordinary30?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
+        int expectedDocument=company?CompanyDocument:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Document:Document;
+        long[] ids=company?CompanyIds:positiveOrdinary?RuntimeOrdinarySummaryWorkBurst30Checks.Ids:Ids;
+        if(sameRootPair)ids=ids.Take(3).ToArray();
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1" &&
             new SqlConnectionStringBuilder(connection).InitialCatalog==database && document==expectedDocument &&
@@ -115,12 +120,12 @@ internal static class RuntimeSummaryWorkBurstChecks
         var original=ReadRows();
         Need(original.Keys.Select(k=>k.Item1).Distinct().Count()==(company?616:47)&&ids.All(id=>
             original[(id,"parent_id")].Value is null&&original[(id,"stage_src")].Value is null&&original[(id,"out_of_kp")].MatchesNative(false)&&
-            (ordinary30||original[(id,"work_cost")].Value is null&&original[(id,"work_sell")].Value is null)&&
+            (positiveOrdinary||original[(id,"work_cost")].Value is null&&original[(id,"work_sell")].Value is null)&&
             original[(id,"procurement_count")].MatchesNative(0L)&&original[(id,"child_count")].MatchesNative(0L)&&
             original[(id,"linked_count")].MatchesNative(0L)&&original[(id,"act_count")].MatchesNative(0L)&&
             original[(id,"qty")].Value is double q&&q>0&&
             Row(id) is {Kind:"pos",IsFact:false,HasKids:false,IsTransport:false,SupplierGroupKey:null,MemberIds:[var physical]}&&physical==id&&
-            (ordinary30||!Row(id).IsWork)),"seed or singleton native work row changed; no retry/replay");
+            (positiveOrdinary||!Row(id).IsWork)),"seed or singleton native work row changed; no retry/replay");
         Need(nativeOwner is not null&&nativeOwner["kind"].MatchesNative("kp")&&nativeOwner["locked"].MatchesNative(false)&&
             nativeOwner["stage_of"].Value is null&&nativeOwner["agreement_id"].Value is null&&nativeOwner["base_contract_id"].Value is null&&
             nativeOwner["linked_count"].MatchesNative(0L)&&nativeOwner["act_count"].MatchesNative(0L)&&
@@ -135,8 +140,11 @@ internal static class RuntimeSummaryWorkBurstChecks
             original[(key,"system_id")].MatchesNative(1640L)&&original[(key,"procurement_count")].MatchesNative(0L)&&
             original[(key,"child_count")].MatchesNative(0L)&&original[(key,"linked_count")].MatchesNative(0L)&&original[(key,"act_count")].MatchesNative(0L)),
             "exact 616 company leaves changed");
-        if(ordinary30)Need(RuntimeOrdinarySummaryWorkBurst30Checks.MatchesSeed(original),"exact ordinary thirty-leaf input seed changed");
-        var edits=ids.Select((id,i)=>
+        if(positiveOrdinary)Need(RuntimeOrdinarySummaryWorkBurst30Checks.MatchesSeed(original,sameRootPair),"exact ordinary seed changed");
+        // Same physical root, different exact native fields. Both gestures
+        // must be admitted before ACK; no same-field repeat or second FIFO.
+        var gestureIds=sameRootPair?ids.SelectMany(id=>new[]{id,id}).ToArray():ids;
+        var edits=gestureIds.Select((id,i)=>
         {
             string field=i%2==0?"work_cost":"work_sell";double after=7d+i;
             if(original[(id,field)].MatchesNative(after))after+=0.25d;
@@ -164,25 +172,33 @@ internal static class RuntimeSummaryWorkBurstChecks
         // one changed work rate; the shared Money.Amount rounding suffices.
         // Compare that independent detached oracle to the canonical finalizer
         // only AFTER the timed series and successful held paint below.
-        CostSummaryRow ColdExpected(Edit e)
+        CostSummaryRow ColdExpected(CostSummaryRow before,Edit e)
         {
-            var before=warm.Rows.Single(r=>r.Id==e.Id);var rate=Money.FromDouble(e.After);
+            var rate=Money.FromDouble(e.After);
             var nativeQty=Money.FromDouble((double)original[(e.Id,"qty")].Value!);
             Need(before.Qty==nativeQty,"cold oracle native quantity mismatch");
             var amount=Money.Amount(nativeQty,rate,MidpointRounding.ToEven);
             return e.Field=="work_cost"?before with {UWcost=rate,WCost=amount,NowCost=false}:
                 before with {UWsell=rate,WSell=amount,NowSell=false};
         }
-        var coldImages=coldOracle?edits.ToDictionary(e=>e.Id,ColdExpected):null;
+        Dictionary<long,CostSummaryRow>? coldImages=coldOracle?new():null;
         var frames=new CostSummaryData[edits.Length+1];frames[0]=warm;
         for(int count=1;count<frames.Length;count++)
         {
             var prefix=edits.Take(count).ToArray();
             var changes=prefix.Select(e=>new SqlWriteChange(e.Target,original[(e.Id,e.Field)],SqlWriteValue.From(e.After))).ToArray();
-            IReadOnlyDictionary<long,CostSummaryRow> post=coldImages is not null?
-                prefix.ToDictionary(e=>e.Id,e=>coldImages[e.Id]):
-                SqlServerCostSummary.PreparedMoneyRows(warm,prefix.Select(e=>e.Id).ToArray(),changes);
-            Need(post.Count==count,"no canonical work preview for seed prefix "+count);
+            IReadOnlyDictionary<long,CostSummaryRow> post;
+            if(coldImages is not null)
+            {
+                // Fold only the independently known raw input for this step
+                // over the *expected* prior row, never over actual UI output.
+                // This preserves the first rate when its sibling changes.
+                var edit=edits[count-1];
+                var before=coldImages.GetValueOrDefault(edit.Id)??warm.Rows.Single(r=>r.Id==edit.Id);
+                coldImages[edit.Id]=ColdExpected(before,edit);post=coldImages;
+            }
+            else post=SqlServerCostSummary.PreparedMoneyRows(warm,prefix.Select(e=>e.Id).Distinct().ToArray(),changes);
+            Need(post.Count==prefix.Select(e=>e.Id).Distinct().Count(),"no canonical work preview for seed prefix "+count);
             frames[count]=warm with{Rows=warm.Rows.Select(r=>post.GetValueOrDefault(r.Id,r)).ToArray()};
         }
         void VerifyColdOracle()
@@ -190,7 +206,7 @@ internal static class RuntimeSummaryWorkBurstChecks
             if(!coldOracle)return;
             var changes=edits.Select(e=>new SqlWriteChange(e.Target,original[(e.Id,e.Field)],SqlWriteValue.From(e.After))).ToArray();
             var canonical=SqlServerCostSummary.PreparedMoneyRows(warm,ids,changes);
-            Need(canonical.Count==edits.Length&&coldImages!.All(x=>
+            Need(canonical.Count==ids.Length&&coldImages!.All(x=>
                 canonical.TryGetValue(x.Key,out var actual)&&actual.SystemId==x.Value.SystemId&&actual.Qty==x.Value.Qty&&
                 actual.UWcost==x.Value.UWcost&&actual.UWsell==x.Value.UWsell&&actual.WCost==x.Value.WCost&&actual.WSell==x.Value.WSell&&
                 actual.MCost==x.Value.MCost&&actual.MSell==x.Value.MSell&&actual.NowCost==x.Value.NowCost&&actual.NowSell==x.Value.NowSell),
@@ -199,10 +215,10 @@ internal static class RuntimeSummaryWorkBurstChecks
         bool ExactPaint(int count,bool pending=false)
         {
             var expected=frames[count];var amounts=CostSummaryAmounts.Calculate(expected);
-            foreach(var e in edits)
+            foreach(var id in ids)
             {
-                var row=Row(e.Id);var native=expected.Rows.Single(r=>r.Id==e.Id);
-                var unit=Units(native,pending&&edits.Take(count).Any(a=>a.Id==e.Id));
+                var row=Row(id);var native=expected.Rows.Single(r=>r.Id==id);
+                var unit=Units(native,pending&&edits.Take(count).Any(a=>a.Id==id));
                 if(row.PreviewWorkCostText!=unit.Cost||row.PreviewWorkSellText!=unit.Sell||
                    !Paint(row).SequenceEqual(Values(native.MCost,native.MSell,native.WCost,native.WSell)))return false;
             }
@@ -222,14 +238,14 @@ internal static class RuntimeSummaryWorkBurstChecks
         void ReportPaint(int count,string phase)
         {
             var expected=frames[count];var amounts=CostSummaryAmounts.Calculate(expected);
-            foreach(var e in edits)
+            foreach(var id in ids)
             {
-                var row=Row(e.Id);var native=expected.Rows.Single(r=>r.Id==e.Id);
-                var unit=Units(native,phase=="held"&&edits.Take(count).Any(a=>a.Id==e.Id));
+                var row=Row(id);var native=expected.Rows.Single(r=>r.Id==id);
+                var unit=Units(native,phase=="held"&&edits.Take(count).Any(a=>a.Id==id));
                 string[] got=[row.PreviewWorkCostText,row.PreviewWorkSellText,..Paint(row)];
                 string[] want=[unit.Cost,unit.Sell,
                     ..Values(native.MCost,native.MSell,native.WCost,native.WSell)];
-                Console.WriteLine($"SUMMARY_WORK_COMPONENT phase={phase} row={e.Id} exact={got.SequenceEqual(want)} got='{string.Join("|",got)}' want='{string.Join("|",want)}'");
+                Console.WriteLine($"SUMMARY_WORK_COMPONENT phase={phase} row={id} exact={got.SequenceEqual(want)} got='{string.Join("|",got)}' want='{string.Join("|",want)}'");
             }
             foreach(var pair in groupMembers)
             {
@@ -343,13 +359,22 @@ internal static class RuntimeSummaryWorkBurstChecks
                 for(int i=0;i<slots.Length;i++)
                 {
                     var slot=slots[i];var e=edits[i];
+                    var previous=sameRootPair?slots.Take(i).LastOrDefault(s=>s.Position==e.Id):null;
+                    SqlWriteValue ExpectedWork(string field,bool changed)
+                    {
+                        if(!sameRootPair)return changed&&e.Field==field?SqlWriteValue.From(e.After):original[(e.Id,field)];
+                        var earlier=edits.Take(i+(changed?1:0)).LastOrDefault(x=>x.Id==e.Id&&x.Field==field);
+                        return earlier is null?original[(e.Id,field)]:SqlWriteValue.From(earlier.After);
+                    }
                     bool NativeOperand(SqlMaterialMarkupOriginal operand,bool changed)=>operand.PositionId==e.Id&&
                         operand.ProcurementId is null&&operand.Fact.Value is null&&operand.Quantity?.Equals(original[(e.Id,"qty")])==true&&
                         operand.Sale.Price.Equals(original[(e.Id,"price")])&&operand.Plan.Price.Equals(original[(e.Id,"purchase_price")])&&
                         operand.Sale.Formulas.Equals(original[(e.Id,"formulas")])&&operand.Plan.Formulas.Equals(original[(e.Id,"formulas")])&&
-                        operand.WorkCost?.Equals(changed&&e.Field=="work_cost"?SqlWriteValue.From(e.After):original[(e.Id,"work_cost")])==true&&
-                        operand.WorkSell?.Equals(changed&&e.Field=="work_sell"?SqlWriteValue.From(e.After):original[(e.Id,"work_sell")])==true;
-                    Need(slot.Position==e.Id&&slot.Field==e.Field&&slot.Previous is null&&slot.Depth==1&&slot.Change.Target==e.Target&&
+                        operand.WorkCost?.Equals(ExpectedWork("work_cost",changed))==true&&
+                        operand.WorkSell?.Equals(ExpectedWork("work_sell",changed))==true;
+                    Need(slot.Position==e.Id&&slot.Field==e.Field&&ReferenceEquals(slot.Previous,previous)&&slot.Depth==(previous?.Depth??0)+1&&
+                        (previous is null||ReferenceEquals(slot.Before,previous.After))&&
+                        (!sameRootPair||series!.OwnsReservation(originalGraph!,slot,previous))&&slot.Change.Target==e.Target&&
                         slot.Change.Expected.Equals(original[(e.Id,e.Field)])&&slot.Change.Desired.MatchesNative(e.After)&&
                         NativeOperand(slot.Before,false)&&NativeOperand(slot.After,true)&&
                         (i>=reserved.Length||ReferenceEquals(slot,reserved[i])),"wrong immutable physical work reservation "+i);
@@ -456,7 +481,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         bool cleanTiming=maxEnter<500&&maxNext<500;
         bool pass=immediate&&(traceMode?traceReadable:cleanTiming)&&(!(companyHistory||ordinaryHistory)||historyOptimized);
         if(traceMode)Console.WriteLine($"SUMMARY_WORK_TRACE_RESULT actual_markers_readable={traceReadable} immediate_count={immediateTraceCount} immediate_all_markers={immediateTraceCount>=edits.Length} forward_sparse_exact={forwardSparse} history_sparse_all={historyOptimized} timing_kind=diagnostic_io_not_benchmark");
-        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} edits={edits.Length} company={company} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
+        Console.WriteLine($"SUMMARY_WORK_BURST_RESULT mode={mode} edits={edits.Length} company={company} physical_roots={ids.Length} same_root_pair={sameRootPair} journal={opIds.Count} exact_native=true exact_restore=true own_undo_redo=true immediate_all_rows={immediate} enter_max_ms={maxEnter:F1} warm_enter_max_ms={warmEnter:F1} next_max_ms={maxNext:F1} under_50ms={maxEnter<50&&maxNext<50} warm_under_50ms={warmEnter<50&&maxNext<50} timing_kind={(StartupTrace.Enabled?"diagnostic_io":"clean")} pass={pass}");
         return pass?0:1;
 
         void ReportInputs()
@@ -483,7 +508,13 @@ internal static class RuntimeSummaryWorkBurstChecks
             var elapsed=enterClock.Elapsed.TotalMilliseconds;nextClock.Restart();
             Need(commits==1&&!canceled&&!cell.IsEditing,"Enter did not commit exactly once "+e.Id);
             var native=frames[index+1].Rows.Single(r=>r.Id==e.Id);
-            times.Add((ready,elapsed,Paint(row).SequenceEqual(Values(native.MCost,native.MSell,native.WCost,native.WSell))));
+            bool instant=Paint(row).SequenceEqual(Values(native.MCost,native.MSell,native.WCost,native.WSell));
+            if(sameRootPair)
+            {
+                var units=Units(native,heldRow:true);
+                instant&=row.PreviewWorkCostText==units.Cost&&row.PreviewWorkSellText==units.Sell;
+            }
+            times.Add((ready,elapsed,instant));
         }
         void VerifyReceipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,Edit e,bool inverse)
         {

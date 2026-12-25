@@ -151,6 +151,11 @@ public partial class EstimateView
             _summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered ? capturedSummaryPlanning:null;
         if(pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true}})
             StartupTrace.Mark(capturedOrdinaryWorkHistory is not null?"ordinary_summary_work_history_capture_exact":"ordinary_summary_work_history_capture_refused");
+        var ordinaryWorkSeries=pendingReadback is null && _doc.CompanyId is null && _visibleEstimateMode=="summary" &&
+            _scopedCellBurst is {Running:false,CostTabOwner:not null} directWork && directWork.Accepted.Count>0 &&
+            directWork.Accepted.All(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true});
+        var capturedOrdinaryWork=ordinaryWorkSeries?capturedSummaryPlanning:capturedOrdinaryWorkHistory;
+        if(ordinaryWorkSeries)StartupTrace.Mark(capturedOrdinaryWork is not null?"ordinary_summary_work_series_capture_exact":"ordinary_summary_work_series_capture_refused");
         var capturedMaterialsProcurement=CaptureConfirmedMaterialsProcurementRead(displayedFinancial,requiredDisplayed,pendingReadback);
         var systemReadbackKinds=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlSystemSmrTransferCommand} &&
             requiredDisplayed is not null && ReferenceEquals(displayedFinancial?.Cursor,requiredDisplayed) ? _scopedFeedKinds : null;
@@ -226,12 +231,12 @@ public partial class EstimateView
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkWorkHistory=capturedWorkHistory is not null && requiredDisplayed is not null &&
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
-            var checkOrdinaryWorkHistory=capturedOrdinaryWorkHistory is not null && requiredDisplayed is not null &&
+            var checkOrdinaryWork=capturedOrdinaryWork is not null && requiredDisplayed is not null &&
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWorkHistory ? null : recoveryBasis,
-                probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWorkHistory ? requiredDisplayed : mayReuse ? probeCursor : null,
-                probeKinds: checkOrdinaryWorkHistory ? capturedOrdinaryWorkHistory!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
+                displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? null : recoveryBasis,
+                probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? requiredDisplayed : mayReuse ? probeCursor : null,
+                probeKinds: checkOrdinaryWork ? capturedOrdinaryWork!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
                 retainedDisplayed: requiredDisplayed);
             var cursor = checkpoint.Cursor;
             // A full read (including a fallback after lost feed history) must
@@ -376,17 +381,17 @@ public partial class EstimateView
                 }
                 else StartupTrace.Mark("estimate_scoped_financial_root_history_sparse_refused");
             }
-            if(document is null && checkOrdinaryWorkHistory && capturedOrdinaryWorkHistory is {} ordinaryHistory &&
-                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=ordinaryHistory.Parent.Cursor.Version &&
-                enabled.SetEquals(ordinaryHistory.Kinds) && checkpoint.Window is {} ordinaryPage)
+            if(document is null && checkOrdinaryWork && capturedOrdinaryWork is {} ordinary &&
+                !checkpoint.HistoryLost && checkpoint.MinimumValidVersion<=ordinary.Parent.Cursor.Version &&
+                enabled.SetEquals(ordinary.Kinds) && checkpoint.Window is {} ordinaryPage)
             {
-                if(TryReadOwnOrdinarySummaryWorkHistory(conn,tx,nonce,ordinaryHistory,displayedIdentity,ordinaryPage,cursor,enabled,ct) is {} selected)
+                if(TryReadOwnOrdinarySummaryWork(conn,tx,nonce,ordinary,displayedIdentity,ordinaryPage,cursor,enabled,ct) is {} selected)
                 {
                     companySparse=selected.Parent;document=companySparse.Document;metadata=companySparse.Metadata;
                     sparseCells=selected.Cells;addressedCost=selected.Summary;
-                    StartupTrace.Mark("estimate_scoped_summary_work_history_sparse_exact");
+                    StartupTrace.Mark(ordinaryWorkSeries?"estimate_scoped_summary_work_series_sparse_exact":"estimate_scoped_summary_work_history_sparse_exact");
                 }
-                else StartupTrace.Mark("estimate_scoped_summary_work_history_sparse_refused");
+                else StartupTrace.Mark(ordinaryWorkSeries?"estimate_scoped_summary_work_series_sparse_refused":"estimate_scoped_summary_work_history_sparse_refused");
             }
             bool linkedSaleHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand ownSale} confirmedSale &&
                 (ownSale.IsAddressedLinkedSale || ownSale.IsHistoricalSale) &&

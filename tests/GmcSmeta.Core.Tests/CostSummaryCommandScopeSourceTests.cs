@@ -503,12 +503,16 @@ public sealed class CostSummaryCommandScopeSourceTests
             "SqlServerCostSummary.ReadFinancialRootRows","SqlServerCostSummary.TryPatchPlanningRows",
             "updatedNumbers[(id,column)]=now","var transfer=old.Transfer","SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:true)",
             "SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:false)","!before.Graph.Cells.ContainsKey(delta.Target)",
-            "!fields.TryAdd(delta.Target.Id,mask)","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document)"})
+            "!changes.TryAdd(delta.Target,delta)","fields[delta.Target.Id]=previous|mask","ExactSummaryPlanningOwner(conn,nonce,source,terminal,document)"})
             Assert.Contains(fragment,proof);
         var core=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db","SqlServerCostSummary.Delta.cs"));
         Assert.Contains("NativeComponents:{Complete:true,Count:0}",core);
         Assert.Contains("native.MatchesBefore(change.Target.Field,before?change.Before:change.After)",core);
         Assert.Contains("!OwnCellReceipt(burst,item)",src);
+        Assert.Contains("!targets.Add(delta.Target)",src);
+        Assert.Contains("(previous & mask)!=0",proof);
+        Assert.Contains("!MatchesTerminal(\"work_cost\")",proof);
+        Assert.Contains("!MatchesTerminal(\"work_sell\")",proof);
         Assert.Contains("ReferenceEquals(burst.Cursor,floor)",src);
         Assert.Contains("writes[i]=(writer,receipt)",src);
         Assert.Contains("!ReferenceEquals(old.Financial,source.Tab)",src);

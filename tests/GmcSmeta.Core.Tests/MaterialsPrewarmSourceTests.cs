@@ -117,8 +117,51 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("ScheduleCellRecoveryReport();", view[(published - 160)..published]);
         Assert.Contains("UpdateUndoButtons();", view[(published - 80)..published]);
         // Leaving the tab still collapses it; the hidden layout is never shown by the mode switch.
-        Assert.Contains("MaterialsPanel.Visibility = _visibleEstimateMode == \"materials\" ? Visibility.Visible : Visibility.Collapsed;",
-            view);
+        var selectedMode = view.IndexOf("_visibleEstimateMode = mode;", StringComparison.Ordinal);
+        var visibility = view.IndexOf("MaterialsPanel.Visibility = mode == \"materials\" ? Visibility.Visible : Visibility.Collapsed;", StringComparison.Ordinal);
+        Assert.True(selectedMode >= 0 && visibility > selectedMode, "The selected mode is published before its exact visibility mapping");
+    }
+
+    [Fact]
+    public void PendingAcceptedMaterialsBorrowsTheExistingTaskAndOnlyItsExactCompletedNativePacket()
+    {
+        var prewarm=Source("EstimateView.Materials.Prewarm.cs");
+        var packet=prewarm.Split("private static SqlFeedSnapshot.OwnedProjectionCheckpoint? MatchAcceptedPrewarmPacket(")[1]
+            .Split("private async Task<bool> TryAdoptMaterialsPrewarmAsync(")[0];
+        foreach(var guard in new[]{"prewarm.Read.IsCompletedSuccessfully","ReferenceEquals(snapshot,prewarm.Read.Result)",
+            "checkpoint.MatchesDisplayFloor(floor,kinds)","!snapshot.HistoryLost","ReferenceEquals(snapshot.Cursor,checkpoint.Cursor)",
+            "snapshot.EnabledKinds.SetEquals(prewarm.Kinds)","!snapshot.Data.Locked"}) Assert.Contains(guard,packet);
+        var loan=prewarm.Split("private async Task<bool> TryAdoptMaterialsPrewarmAsync(")[1].Split("private bool NeedsMaterialsPrewarm(")[0];
+        foreach(var guard in new[]{"Accepted:[var input],FinancialRootBasis:null,LinkedPriceSeries:null,Arrival:null",
+            "input.Field is not (\"qty\" or \"price\")","UnsignedMaterialOwner(input.Command,_contractId)",
+            "ReferenceEquals(prewarm.Document,burst.Document)","ReferenceEquals(prewarm.Owner,_scopedCursor)",
+            "prewarm.Nonce==burst.Nonce","prewarm.Connection==burst.Connection","prewarm.Session==tab.DisplaySession",
+            "prewarm.Kinds.SetEquals(kinds) && kinds.SetEquals(live)","visit==unchecked(prewarm.Visit+1)",
+            "ReferenceEquals(prewarm,_materialsAcceptedPrewarm)","prewarm.Version==_materialsLoadVersion",
+            "MaterialsGrid is {ItemsSource:null}","_scopedMaterialsCursor is null","!prewarm.Read.IsCompleted)return",
+            "snapshot=await prewarm.Read.WaitAsync(token)","if(ReferenceEquals(prewarm.AcceptedFormatterOwner,waitingOwner))prewarm.AcceptedFormatterOwner=null",
+            "if(!OwnColdRead())return false;","MatchAcceptedPrewarmPacket(prewarm,snapshot,burst.Cursor,tab.DisplayKinds)",
+            "tab.ColdMaterialsRead=(checkpoint,visit)","tab.ColdMaterials=snapshot.Data"}) Assert.Contains(guard,loan);
+        Assert.DoesNotContain("RunOwnedSchema32Async",loan);
+        Assert.DoesNotContain("Task.Run",loan);
+        Assert.DoesNotContain("Delay(",loan);
+        var awaitNative=loan.IndexOf("snapshot=await prewarm.Read.WaitAsync(token)",StringComparison.Ordinal);
+        var checkedAgain=loan.IndexOf("if(!OwnColdRead())return false;",awaitNative,StringComparison.Ordinal);
+        var publish=loan.IndexOf("tab.ColdMaterialsRead=(checkpoint,visit)",StringComparison.Ordinal);
+        Assert.True(awaitNative>=0 && checkedAgain>awaitNative && publish>checkedAgain);
+        var accepted=Source("EstimateView.AcceptedMoney.cs");
+        var adopt=accepted.IndexOf("await TryAdoptMaterialsPrewarmAsync(tab,Current,token)",StringComparison.Ordinal);
+        var cold=accepted.IndexOf("cold = tab.ColdDisplay = CaptureAcceptedColdTarget",adopt,StringComparison.Ordinal);
+        Assert.True(adopt>=0 && cold>adopt);
+        Assert.Contains("if(!Current())return;",accepted[adopt..cold]);
+        Assert.Contains("ReuseAcceptedColdRead(tab.ColdMaterialsRead,burst.Cursor,kinds,visit)",accepted);
+        var load=Source("EstimateView.Materials.cs");
+        var obsolete=load.IndexOf("AcceptedFormatterOwner:{} waiting",StringComparison.Ordinal);
+        var format=load.IndexOf("var (prepared, supplierMatches) =",obsolete,StringComparison.Ordinal);
+        Assert.True(obsolete>=0 && format>obsolete);
+        Assert.Contains("loanVersion==version && ReferenceEquals(loanRead,read) && read.IsCompletedSuccessfully && waiting(scoped)",load[obsolete..format]);
+        Assert.Contains("earlyCancel?.Cancel();",load[obsolete..format]); // formatter, not shared SQL
+        Assert.DoesNotContain("_materialsLoadRequest.Cancel()",load[obsolete..format]);
     }
 
     [Fact]

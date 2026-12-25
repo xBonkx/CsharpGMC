@@ -51,7 +51,9 @@ public partial class EstimateView
         {
             // The target-key map is not FIFO order. Only the actual settled
             // submitted inputs and their exact own receipts can own this window.
-            var roots=new HashSet<long>();writes=new (ISqlWriteAdapter,SqlWriteReceipt)[burst.Accepted.Count];
+            // Distinct physical work fields may share one root; the same
+            // field never owns two concurrent terminal tickets.
+            var targets=new HashSet<SqlWriteTarget>();writes=new (ISqlWriteAdapter,SqlWriteReceipt)[burst.Accepted.Count];
             for(int i=0;i<writes.Length;i++)
             {
                 var item=burst.Accepted[i];
@@ -59,7 +61,7 @@ public partial class EstimateView
                     !ReferenceEquals(item.Command.Intent,writer.Intent) || !kinds.Contains(writer.Kind) ||
                     item.Field!=SqlPositionNumericPolicy.Column(writer.Field) ||
                     item.Command.Intent.Changes is not [var delta] || delta.Target.Entity!=SqlWriteEntity.Position ||
-                    delta.Target.Id!=item.Id || delta.Target.Field!=item.Field || !roots.Add(item.Id) ||
+                    delta.Target.Id!=item.Id || delta.Target.Field!=item.Field || !targets.Add(delta.Target) ||
                     !OwnCellReceipt(burst,item) || item.ConfirmedReceipt is not {} receipt)return null;
                 writes[i]=(writer,receipt);
             }
@@ -94,62 +96,83 @@ public partial class EstimateView
         return owner;
     }
 
-    // One ordinary (no company) Summary work-only history receipt. This
-    // planning column has no client KP row/contract effect. The same typed
-    // selected SQL reader and current owner/term checks prove the complete
-    // own-only cut before any parent graph or Summary row may be published.
-    private (CompanyScalarSparse Parent,ScopedCells Cells,AddressedCostReadback Summary)? TryReadOwnOrdinarySummaryWorkHistory(
+    // Ordinary (no company) Summary work-only history and the actual
+    // admitted direct-work FIFO share this selected receipt publication.
+    // These private planning fields have no client KP row/contract effect.
+    private (CompanyScalarSparse Parent,ScopedCells Cells,AddressedCostReadback Summary)? TryReadOwnOrdinarySummaryWork(
         SqlConnection conn,SqlTransaction tx,string nonce,AddressedCostRead source,SqlEstimateIdentityOriginal? identity,
         SqlWriteFeedPage page,SqlWriteFeedCursor cursor,IReadOnlySet<string> kinds,CancellationToken token)
     {
         var before=source.Parent.Original;var floor=source.Parent.Cursor;var document=source.Readback.Document;
+        var writes=source.Readback.Writes;
         if(source.Summary is not {} summary || summary.Original.OrdinarySales is not null ||
             OrdinarySalePublication<EstimateRow>.OpeningPublicationFor(document,floor) is not null ||
-            source.Readback.Writes is not [(SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true} writer,var receipt)] ||
-            writer.Intent.Changes is not [var delta] || receipt.Changes is not [var actual] ||
-            actual.Target!=delta.Target || !actual.Before.Equals(delta.Expected) || !actual.After.Equals(delta.Desired) ||
-            actual.Before.Equals(actual.After) || actual.Target.Entity!=SqlWriteEntity.Position ||
-            actual.Target.Field is not ("work_cost" or "work_sell") || writer.FixtureNonce!=nonce ||
-            writer.Intent.ProtocolEpoch!=floor.ProtocolEpoch || receipt.ClientSessionId!=source.Session ||
-            receipt.OperationId!=writer.Intent.OperationId || receipt.RequestFingerprint!=writer.Intent.RequestFingerprint ||
+            writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
             before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,StageOf:null,
                 AgreementId:null,BaseContractId:null,AnnexNumber:""} owner || !before.EstimateCells ||
             before.SummaryLink is not null || before.HistoricalSale is not null || before.AddressedPurchases is not null ||
             before.IndependentCompanyQuantities is not null || source.Parent.FinancialRoots is not null ||
             before.FixtureNonce!=nonce || document.ContractId!=owner.ContractId || document.Locked || document.MoneyFromStages ||
             document.SmrMode is not ("sum" or "pos" or "percent") ||
-            !cursor.IsSameCompletedCheckpoint(page.Cursor) || !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
-            !source.Kinds.SetEquals(kinds) || !kinds.Contains(writer.Kind) ||
-            !before.Graph.Cells.TryGetValue(actual.Target,out var original) || !original.Equals(actual.Before) ||
-            identity is not {EstimateCells:true} || identity.Nonce!=nonce || identity.Owner!=owner ||
-            !identity.Rows.TryGetValue(actual.Target.Id,out var root) ||
-            root is not {Parent:null,StageSource:null,Outside:false} || root.Manual.Value is not null ||
-            SqlEstimateIdentityOriginal.Summary(root) || identity.HasChildren(root.Id))return null;
+            !cursor.IsSameCompletedCheckpoint(page.Cursor) ||
+            !page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true) ||
+            !source.Kinds.SetEquals(kinds) || identity is not {EstimateCells:true} ||
+            identity.Nonce!=nonce || identity.Owner!=owner)return null;
+        var targets=new HashSet<SqlWriteTarget>();
+        var ordered=new List<SqlWriteChange>(writes.Length);
+        var roots=new Dictionary<long,SqlEstimateIdentityOriginal.Row>();
+        foreach(var (adapter,receipt) in writes)
+        {
+            token.ThrowIfCancellationRequested();
+            if(adapter is not SqlPurchasePriceKeyCommand {RequiresOwnedSummaryWorkJournalProof:true} writer ||
+                writer.Intent.Changes is not [var delta] || receipt.Changes is not [var actual] ||
+                actual.Target!=delta.Target || !actual.Before.Equals(delta.Expected) || !actual.After.Equals(delta.Desired) ||
+                actual.Before.Equals(actual.After) || actual.Target.Entity!=SqlWriteEntity.Position ||
+                actual.Target.Field is not ("work_cost" or "work_sell") || !targets.Add(actual.Target) ||
+                writer.FixtureNonce!=nonce || writer.Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
+                writer.Intent.ClientSessionId!=source.Session || receipt.ClientSessionId!=source.Session ||
+                receipt.OperationId!=writer.Intent.OperationId || receipt.RequestFingerprint!=writer.Intent.RequestFingerprint ||
+                receipt.GeneratedIdentity is not null || !kinds.Contains(writer.Kind) ||
+                !before.Graph.Cells.TryGetValue(actual.Target,out var original) || !original.Equals(actual.Before) ||
+                !identity.Rows.TryGetValue(actual.Target.Id,out var root) ||
+                root is not {Parent:null,StageSource:null,Outside:false} || root.Manual.Value is not null ||
+                SqlEstimateIdentityOriginal.Summary(root) || identity.HasChildren(root.Id))return null;
+            ordered.Add(delta);
+            roots.TryAdd(root.Id,root);
+        }
         try
         {
-            // Reuse the existing selected typed read: no second native cell
-            // read or client sparse KP decoder for private planning money.
+            // Reuse the selected typed read for the complete accepted FIFO.
+            // Opposite work fields on the same row share its native packet;
+            // no client sparse KP decoder or per-field SQL reader.
             var cells=ReadCellOriginals(conn,tx,nonce,source.Readback,cursor.ProtocolEpoch,token,out var ids,out _);
-            if(cells is null || !ids.SetEquals([root.Id]) ||
-                !cells.Numbers.TryGetValue((root.Id,actual.Target.Field),out var current) ||
-                !source.Readback.Cells.Numbers.TryGetValue((root.Id,"purchase_price"),out var oldCell) ||
-                !SqlPlainPositionRead.SameIdentity(oldCell.Identity,current.Identity) || current.Identity.SystemId!=root.System ||
-                !current.Identity.Name.Equals(root.Name) || !current.Identity.Unit.Equals(root.Unit) ||
-                !current.Identity.CatalogId.Equals(root.Catalog) || !current.FormulaEvidence.Equals(SqlWriteValue.From(null)) ||
-                !current.Value.Equals(actual.After) ||
-                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
+            if(cells is null || !ids.SetEquals(roots.Keys))return null;
+            foreach(var delta in ordered)
+            {
+                var root=roots[delta.Target.Id];
+                if(!cells.Numbers.TryGetValue((root.Id,delta.Target.Field),out var current) ||
+                    !source.Readback.Cells.Numbers.TryGetValue((root.Id,"purchase_price"),out var oldCell) ||
+                    !SqlPlainPositionRead.SameIdentity(oldCell.Identity,current.Identity) || current.Identity.SystemId!=root.System ||
+                    !current.Identity.Name.Equals(root.Name) || !current.Identity.Unit.Equals(root.Unit) ||
+                    !current.Identity.CatalogId.Equals(root.Catalog) || current.FormulaEvidence.Value is not null ||
+                    !current.Value.Equals(delta.Desired))return null;
+            }
+            if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
                 SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,owner.ContractId,token,renameAndOrder:true)!=owner ||
                 !SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,before.Graph,token))return null;
             var metadata=Workspace.ReadDocumentMetadata(conn,document.ContractId,token,tx);
             if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:null,BaseContractId:null} ||
                 !SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,metadata,owner,floor) ||
                 metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)return null;
-            // Do not transplant a historical graph. This is a new exact
-            // single-cell edge from the current displayed parent checkpoint.
-            var terminal=new ScopedFinancialBasis(cursor,before with {Graph=before.Graph.ProjectCell(delta)});
+            // The current displayed graph is the only predecessor. Its
+            // persistent replacement map retains unrelated roots/fields;
+            // actual receipts, not target-map enumeration, define the order.
+            var graph=before.Graph;
+            foreach(var delta in ordered)graph=graph.ProjectCell(delta);
+            var terminal=new ScopedFinancialBasis(cursor,before with {Graph=graph});
             if(PrepareConfirmedSummaryWorkRead(conn,tx,nonce,source,terminal,document,page,kinds,cells.Numbers,token,
                 requireNoProcurement:true) is not {} cost)return null;
-            return (new(document,metadata,identity,terminal,new HashSet<Guid>{receipt.OperationId}),cells,cost);
+            return (new(document,metadata,identity,terminal,writes.Select(w=>w.Receipt.OperationId).ToHashSet()),cells,cost);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or ArgumentException or OverflowException)
         {return null;}
@@ -183,9 +206,14 @@ public partial class EstimateView
             var positions=writer.PositionIds.ToHashSet();
             if(positions.Count!=receipt.Changes.Count || positions.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
             foreach(var delta in receipt.Changes)
+            {
                 if(delta.Target.Entity!=SqlWriteEntity.Position || delta.Target.Field!=column ||
                     !positions.Contains(delta.Target.Id) || !before.Graph.Cells.ContainsKey(delta.Target) ||
-                    !changes.TryAdd(delta.Target,delta) || !fields.TryAdd(delta.Target.Id,mask))return null;
+                    !changes.TryAdd(delta.Target,delta))return null;
+                var previous=fields.GetValueOrDefault(delta.Target.Id);
+                if((previous & mask)!=0 || previous!=0 && !writer.RequiresOwnedSummaryWorkJournalProof)return null;
+                fields[delta.Target.Id]=previous|mask;
+            }
         }
         if(fields.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions)return null;
         // A selected own-only history edge already proves every other graph
@@ -228,10 +256,11 @@ public partial class EstimateView
         var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,view,ids,token,roundClientRows:old.Data.RoundClientRows);
         foreach(var row in observed)
         {
-            if(!fields.TryGetValue(row.Id,out var mask))return null;
-            var column=mask==SqlPositionFeedFields.WorkCost?"work_cost":"work_sell";
-            if(!changes.TryGetValue(new(SqlWriteEntity.Position,row.Id,column),out var delta) ||
-                !SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:false))return null;
+            if(!fields.TryGetValue(row.Id,out var mask) ||
+                (mask & SqlPositionFeedFields.WorkCost)!=0 && !MatchesTerminal("work_cost") ||
+                (mask & SqlPositionFeedFields.WorkSell)!=0 && !MatchesTerminal("work_sell"))return null;
+            bool MatchesTerminal(string column)=>changes.TryGetValue(new(SqlWriteEntity.Position,row.Id,column),out var delta) &&
+                SqlServerCostSummary.MatchesNativeSummaryWork(row,delta,before:false);
         }
         if(SqlServerCostSummary.TryPatchPlanningRows(baseline,fields,observed,out _,token) is not {} projected)return null;
         var financial=source.Tab with {Cursor=terminal.Cursor,Original=tab with {Graph=after.Graph}};
@@ -241,7 +270,7 @@ public partial class EstimateView
         // or eligibility. But the SMR transfer source SHA includes work_sell.
         // Refresh that separate proof once for the whole work FIFO.
         var transfer=old.Transfer;var articles=old.Articles;
-        if(fields.Values.Contains(SqlPositionFeedFields.WorkSell) && kinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
+        if(fields.Values.Any(mask=>(mask & SqlPositionFeedFields.WorkSell)!=0) && kinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
         {
             transfer=SqlSystemSmrTransferOriginal.Read(conn,tx,owner.ContractId,token,schema32Fixture:true,
                 includeTransportNote:kinds.Contains(SqlTotalsArticleCommand.FixtureKind));

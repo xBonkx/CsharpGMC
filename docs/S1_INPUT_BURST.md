@@ -242,3 +242,7 @@ Actual PosPairF trace both held ordinary work/plan directions8/8 each, reverse A
 ### 26.12.2026 00:28 - A1654/A1655
 
 Actual completed hidden Materials native prewarm reused1 identical data/checkpoint, actual first qty frame exact while SQL held, no second cold read, own receipt/native restore. Ordinary work history diagnostic actual 30+120, each history phase30 selected exact/zero refusals, observed overall RPC2618->2348 (-270), batches403 and tx events618 same, both zero XE lost. Diagnostic timing not clean acceptance. Identity cross G mirror exact proof missing, B never attempted, experimental code removed.
+
+### 26.12.2026 00:42 - A1660/A1661
+
+Actual same physical root both Summary work rates company and ordinary6/3 roots each, exact held preACK 6/6,24 native own receipts/restore each. Diagnostic trace next max26.3/10.7ms, first63.2/144.9, same-root staged Sum remains exact; selected forward1 and history18 each. Actual synthetic ordinary2547 pending read at switch20.8ms, same packet/checkpoint reused1, own receipt and restore. OPEN aggregate8.8s at rowweight2567 in diagnostic not first visible frame time. No clean speed claim from trace, zero XE drops.

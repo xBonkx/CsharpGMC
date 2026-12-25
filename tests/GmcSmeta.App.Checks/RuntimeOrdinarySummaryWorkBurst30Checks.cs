@@ -39,9 +39,9 @@ internal static class RuntimeOrdinarySummaryWorkBurst30Checks
         (42965,1d,40000d,null),(42966,1d,8500d,null),(42966,1d,800d,null)
     ];
 
-    internal static bool MatchesSeed(IReadOnlyDictionary<(long,string),SqlWriteValue> original)
+    internal static bool MatchesSeed(IReadOnlyDictionary<(long,string),SqlWriteValue> original,bool exactPair=false)
     {
-        if(!Enabled || !original.Keys.Select(k=>k.Item1).Distinct().Order()
+        if((!Enabled&&!exactPair) || !original.Keys.Select(k=>k.Item1).Distinct().Order()
             .SequenceEqual(Enumerable.Range(71124,47).Select(id=>(long)id)) || Seed.Length!=Ids.Length)
             return false;
         bool Match(long id,string field,object? value)=>

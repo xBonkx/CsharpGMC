@@ -1362,3 +1362,7 @@
 - 09.6.1 completed hidden Materials prewarm exact reuse with actual first accepted qty. - [A1654](S1_ACCEPT_A1000.md#s01-accept-a1654)
 - 11.3.3/11.3.4 ordinary own work history90/90 exact selected. - [A1655](S1_ACCEPT_A1000.md#s01-accept-a1655)
 - 07.3 existing bound exact manual/auto date/header/rich and independent two-step own history20. - [A1656](S1_ACCEPT_A1000.md#s01-accept-a1656)
+
+- 11.5.1/01.3 same physical row both Summary SMR fields company/ordinary exact6/24 each. - [A1660](S1_ACCEPT_A1000.md#s01-accept-a1660)
+- 09.6.1 ordinary still-pending native Materials prewarm exact same task, 2547 rows. - [A1661](S1_ACCEPT_A1000.md#s01-accept-a1661)
+- 07.3 bound repeated text-only own chain actual16/17. - [A1662](S1_ACCEPT_A1000.md#s01-accept-a1662)

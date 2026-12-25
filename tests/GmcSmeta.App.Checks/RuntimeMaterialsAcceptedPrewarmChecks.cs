@@ -13,8 +13,9 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
-// A real completed hidden native read, actual pending routed quantity, first
-// visible Materials loan. Dispatcher priority is test orchestration only.
+// A real completed or still-running hidden native read, actual pending
+// routed quantity, first visible Materials loan. Dispatcher priority is
+// test orchestration only.
 internal static class RuntimeMaterialsAcceptedPrewarmChecks
 {
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
@@ -41,21 +42,34 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        bool pendingMode=Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM_PENDING")=="1";
+        string database=pendingMode?"GmcSmetaPilot_Test_Dot_PosPairPendingLarge_20261225":Database;
+        string deployment=pendingMode?"f392a2cc96d04c05a3cdec90e00bc550":Deployment;
+        Guid databaseGuid=pendingMode?Guid.Parse("e28a415f-ab1b-4cb2-82e8-097be64a3002"):DatabaseGuid;
+        Guid epoch=pendingMode?Guid.Parse("9bd7edc8-e193-4640-8102-0671e8654eea"):Epoch;
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
             Environment.GetEnvironmentVariable("GMC_INPUT_MATERIALS_ACCEPTED_PREWARM")=="1" &&
-            new SqlConnectionStringBuilder(connection).InitialCatalog==Database && document==Document &&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid) && guid==DatabaseGuid &&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment &&
-            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) && StartupTrace.Enabled,"exact reviewed disposable PosPairH and trace directory only");
+            new SqlConnectionStringBuilder(connection).InitialCatalog==database && document==Document &&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid) && guid==databaseGuid &&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==deployment &&
+            (!pendingMode || Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var suppliedEpoch) && suppliedEpoch==epoch) &&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) && StartupTrace.Enabled,"exact reviewed disposable prewarm fixture and trace directory only");
+        if(pendingMode)
+        {
+            using var seed=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            using var journal=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",seed);
+            Need(Convert.ToInt64(journal.ExecuteScalar(),CultureInfo.InvariantCulture)==0,"pending prewarm fixture has operations; no replay");
+        }
         object? State(string name)=>Member(page,name);
         bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History(string name)=>
             State(name) is IEnumerable<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)> h?h.ToArray():[];
         var floor=State("_scopedCursor") as SqlWriteFeedCursor;
-        Need(floor is {IsPartial:false} && floor.ProtocolEpoch==Epoch && History("_scopedUndo").Length==0 && !Unsafe(),"fresh actual owner/history required");
+        Need(floor is {IsPartial:false} && floor.ProtocolEpoch==epoch && History("_scopedUndo").Length==0 && !Unsafe(),"fresh actual owner/history required");
         var session=(Guid)State("_scopedSession")!;
         var doc=(EstimateDocument)State("_estimate")!;
+        Need(!pendingMode || doc.PositionsInOrder.Count==2547,"exact large ordinary prewarm fixture required");
         var baseline=ReadNative(connection,nonce);
         Need(Same(baseline[(A,"qty")],2d)&&Same(baseline[(A,"price")],11d)&&Same(baseline[(B,"qty")],2d)&&Same(baseline[(B,"price")],0d),"fixture baseline already changed; no retry");
         var desired=new Dictionary<(long,string),object?>(baseline){[(A,"qty")]=3d};
@@ -72,6 +86,7 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
         var prewarm=State("_materialsAcceptedPrewarm");
         Need(prewarm is not null && State("_materialsData") is null && Member(prewarm,"Read") is Task,"hidden native prewarm already published or not started; scenario not exercised");
         var nativeTask=(Task)Member(prewarm,"Read")!;
+        if(pendingMode)Need(!nativeTask.IsCompleted,"pending native task already completed; scenario not exercised");
         Guid operation=Guid.Empty;bool held=false,done=false;Exception? failure=null;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
@@ -80,19 +95,28 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                 "WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL",conn,tx);
             hold.Parameters.AddWithValue("@id",A);hold.Parameters.AddWithValue("@doc",Document);hold.CommandTimeout=5;
             Need(Convert.ToInt64(hold.ExecuteScalar())==A,"exact A hold refused");
-            // Queue a real UI input at Send when the actual native transaction
-            // has completed, ahead of the normal hidden ApplicationIdle bind.
-            _=nativeTask.ContinueWith(_=>page.Dispatcher.InvokeAsync(()=>
+            // Real input for the pending case is queued immediately while the
+            // actual original native task runs; the completed control retains
+            // its old continuation ordering. No fake task or production delay.
+            Action exercise=()=>
             {
                 try
                 {
-                    Need(nativeTask.IsCompletedSuccessfully && ReferenceEquals(prewarm,State("_materialsAcceptedPrewarm")) &&
+                    Need((pendingMode?!nativeTask.IsCompleted:nativeTask.IsCompletedSuccessfully) && ReferenceEquals(prewarm,State("_materialsAcceptedPrewarm")) &&
                         State("_materialsData") is null && ReferenceEquals(floor,Member(prewarm,"Owner")),"prewarm retired/replaced before actual input");
-                    var checkpoint=(Member(prewarm,"Checkpoint") as Func<SqlFeedSnapshot.OwnedProjectionCheckpoint?>)?.Invoke();
-                    var native=Member(Member(nativeTask,"Result"),"Data") as CostMaterialsData;
-                    Need(checkpoint is not null && checkpoint.MatchesDisplayFloor(floor!,State("_scopedFeedKinds") as IReadOnlySet<string>) && native is not null,"completed packet is not the exact old checkpoint");
-                    var oldA=native!.Positions.Single(p=>p.Id==A);var oldB=native.Positions.Single(p=>p.Id==B);
-                    Need(oldA.Qty==2m&&oldA.Price==11m&&oldB.Qty==2m&&oldB.Price==0m,"prewarm native before-image mismatch");
+                    (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint,CostMaterialsData Native) ValidatePacket()
+                    {
+                        Need(nativeTask.IsCompletedSuccessfully,"native task failed while accepted input held");
+                        var checkpoint=(Member(prewarm,"Checkpoint") as Func<SqlFeedSnapshot.OwnedProjectionCheckpoint?>)?.Invoke();
+                        var native=Member(Member(nativeTask,"Result"),"Data") as CostMaterialsData;
+                        Need(checkpoint is not null && checkpoint.MatchesDisplayFloor(floor!,State("_scopedFeedKinds") as IReadOnlySet<string>) && native is not null,"completed packet is not the exact old checkpoint");
+                        var oldA=native!.Positions.Single(p=>p.Id==A);var oldB=native.Positions.Single(p=>p.Id==B);
+                        Need(oldA.Qty==2m&&oldA.Price==11m&&oldB.Qty==2m&&oldB.Price==0m && (!pendingMode||native.Positions.Count>=2500),"prewarm native before-image mismatch");
+                        return (checkpoint!,native);
+                    }
+                    // Preserve the completed-control proof before writing;
+                    // a pending task must supply that same proof after switch.
+                    (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint,CostMaterialsData Native)? completed=pendingMode?null:ValidatePacket();
                     GridEditingChecks.Click(cell!,1);Need(!cell!.IsEditing,"single click opened editor");
                     var typed=GridEditingChecks.TypeAtCell(cell,"3");
                     var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(kp));
@@ -104,8 +128,17 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                     var command=(SqlWritePreparedCommand)Member(accept![0],"Command")!;operation=command.Intent.OperationId;
                     var target=new SqlWriteTarget(SqlWriteEntity.Position,A,"qty");
                     Need(command.Intent.ClientSessionId==session && command.Intent.Changes.Any(c=>c.Target==target&&Same(c.Expected.Value,2d)&&Same(c.Desired.Value,3d)),"accepted native target differs");
+                    bool pendingAtSwitch=!nativeTask.IsCompleted;
+                    if(pendingMode)Need(pendingAtSwitch,"native task already completed at actual switch; pending case not exercised");
+                    var switchTimer=System.Diagnostics.Stopwatch.StartNew();
                     ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
+                    Need(Equals(State("_visibleEstimateMode"),"materials"),"actual Materials switch refused");
+                    Console.WriteLine($"ACCEPTED_PREWARM_SWITCH pending_native={pendingAtSwitch} ms={switchTimer.Elapsed.TotalMilliseconds:F1}");
                     EstimateMaterialsPanel? panel()=>((Border)page.FindName("MaterialsPanel")).Child as EstimateMaterialsPanel;
+                    if(pendingMode && !nativeTask.IsCompleted)Need(State("_materialsData") is null && panel()?.MaterialsGrid.ItemsSource is null,"unproved native rows mounted");
+                    if(pendingMode)Program.PumpUntil(()=>Unsafe()||nativeTask.IsCompleted,"same pending native task completes");
+                    Need(!Unsafe(),"unsafe state while actual native task held");
+                    var (checkpoint,native)=completed??ValidatePacket();
                     EstimateView.MaterialsRow? Mat(long id)=>panel()?.MaterialsGrid.Items.OfType<EstimateView.MaterialsRow>().SingleOrDefault(r=>r.PositionId==id&&!r.IsSystemHeader&&!r.IsSub);
                     var tiles=MaterialsTileTotals.IncludeTransport(MaterialsTileTotals.Count(native.Positions.Select(p=>p.Id==A?p with {Qty=3m}:p)),native.TransportAmount,native.TransportCost);
                     bool Paint()=>panel() is {} view && view.MaterialsGrid.IsVisible && Mat(A) is {Source:{Qty:3m,Price:11m}} a &&
@@ -114,15 +147,22 @@ internal static class RuntimeMaterialsAcceptedPrewarmChecks
                     Program.PumpUntil(()=>Unsafe()||Paint(),"first actual accepted Materials frame");
                     var tab=State("_acceptedCellTab");var coldRead=Member(tab,"ColdMaterialsRead");
                     var traces=System.IO.Directory.GetFiles(Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")!,$"startup-{Environment.ProcessId}-*.csv")
-                        .SelectMany(System.IO.File.ReadLines).Count(line=>line.Contains(",accepted_materials_prewarm_native_reused,",StringComparison.Ordinal));
+                        .SelectMany(System.IO.File.ReadLines).ToArray();
+                    int Count(string phase)=>traces.Count(line=>line.Contains(","+phase+",",StringComparison.Ordinal));
+                    var reused=Count("accepted_materials_prewarm_native_reused");
+                    var pendingReused=Count("accepted_materials_prewarm_pending_native_reused");
+                    var waits=Count("accepted_materials_prewarm_native_wait");
                     held=!Unsafe()&&Paint()&&ReferenceEquals(native,Member(tab,"ColdMaterials"))&&ReferenceEquals(checkpoint,Member(coldRead,"Item1"))&&
-                        State("_materialsData") is null&&Member(accept[0],"Completion") is Task {IsCompleted:false}&&History("_scopedUndo").Length==0&&traces==1;
-                    Console.WriteLine($"ACCEPTED_PREWARM_HELD exact_frame={Paint()} same_native_ref={ReferenceEquals(native,Member(tab,"ColdMaterials"))} same_checkpoint_ref={ReferenceEquals(checkpoint,Member(coldRead,"Item1"))} reused={traces} pass={held}");
+                        State("_materialsData") is null&&Member(accept[0],"Completion") is Task {IsCompleted:false}&&History("_scopedUndo").Length==0&&reused==1&&
+                        (!pendingMode||pendingAtSwitch&&waits==1&&pendingReused==1);
+                    Console.WriteLine($"ACCEPTED_PREWARM_HELD exact_frame={Paint()} same_native_ref={ReferenceEquals(native,Member(tab,"ColdMaterials"))} same_checkpoint_ref={ReferenceEquals(checkpoint,Member(coldRead,"Item1"))} reused={reused} pending_wait={waits} pending_reused={pendingReused} obsolete_formatter_skipped={Count("accepted_materials_prewarm_formatter_superseded")} pass={held}");
                 }
                 catch(Exception ex){failure=ex;}
                 finally{done=true;}
-            },DispatcherPriority.Send),TaskContinuationOptions.ExecuteSynchronously);
-            try{Program.PumpUntil(()=>done,"actual prewarm completed and accepted visit");}
+            };
+            if(pendingMode)_=page.Dispatcher.InvokeAsync(exercise,DispatcherPriority.Send);
+            else _=nativeTask.ContinueWith(_=>page.Dispatcher.InvokeAsync(exercise,DispatcherPriority.Send),TaskContinuationOptions.ExecuteSynchronously);
+            try{Program.PumpUntil(()=>done,"actual prewarm accepted visit");}
             finally{tx.Rollback();}
         }
         Program.PumpUntil(()=>Unsafe()||Idle(),"actual quantity receipt");

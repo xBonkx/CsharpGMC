@@ -20,7 +20,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
             .Split("private Action? _clearPreparedGroupPricePreview")[0];
         foreach (var guard in new[] { "CostPricePaintCurrent(", "LiteralRootPrice(item.Command)", "basis.Value.Equals(change.Expected)",
             "CurrentMaterialMoneyPair(", "ReferenceEquals(draft.RootWriter, item.Command)", "ReferenceEquals(token, s.DisplayedPrice(sale))",
-            "PendingOrConfirmedPrice(item)", "SameFloor(sourceCursor)", "target.ShareCostPrice(token, Current, frame?.After)" })
+            "PendingOrConfirmedPrice(item)", "SameFloor(sourceCursor)", "target.ShareCostPrice(token, Current, frame?.After, frame?.OrdinarySale)" })
             Assert.Contains(guard, share);
         foreach (var prohibited in new[] { "Enqueue", "BeginNumericPreview", "LoadMaterialsAsync", "SetDocument(", "ComposeSummaryPriceInputs" })
             Assert.DoesNotContain(prohibited, share);
@@ -36,7 +36,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         foreach (var adapter in new[] { materials, summary })
         {
             Assert.Contains("BeginSaleCalculation(estimate!", adapter);
-            Assert.Contains("share: Capture", adapter);
+            Assert.Contains("share:Capture", adapter);
+            Assert.Contains("void Capture(EstimateDocument result)", adapter);
             Assert.Contains("ready?.Capture(result)", adapter);
             Assert.Contains("KeepAcceptedMoney(tab, image", adapter);
             Assert.Contains("finally { ready?.Complete(false); }", adapter);
@@ -358,8 +359,13 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "tab.EstimateArrival==CostToEstimateVisit(tab.Mode)", "new WarmEstimateNumber(first,target,pair.After.Qty"})
             Assert.Contains(part,paint);
         Assert.Contains("OfferWarmEstimateQuantity(tab,delta,index,Owns)",Read("EstimateView.AcceptedMoney.cs"));
-        Assert.Contains("protectCostTabQuantity:true",Read("EstimateView.Materials.cs"));
-        Assert.Contains("protectCostTabQuantity:true",Read("EstimateView.CostSummary.cs"));
+        var materials=Read("EstimateView.Materials.cs");
+        Assert.Contains("CreateDirectScopedRootNumber(nonce,rows[0],operation,_scopedSession,value,",materials);
+        Assert.Contains("estimateFormula:ProtectedOrdinaryCostQuantity(rows[0],\"materials\"),protectCostQuantity:true,clearPrice:clearSalePrice",materials);
+        Assert.Contains("CreateDirectScopedRootNumber(plan.Nonce,rows[0],operation,session,input,directCostPrice:directRootPrice,estimateFormula:protectFormula,protectCostQuantity:true)",Read("EstimateView.CostSummary.cs"));
+        var shared=Read("EstimateView.CostTabIdentity.cs");
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation,session,input,requireInEstimate:true",shared);
+        Assert.Contains("clearMaterialsPrice:clearPrice,formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity",shared);
         var cell=Read("EstimateView.ScopedCells.cs");
         Assert.Contains("BeginScopedPricePreview(scalarPrefix.Source,scalarPrefix.Input.Field",cell);
         Assert.Contains("_bulkMoneyBasis=scalarPrefix.Image",cell);
@@ -382,7 +388,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("warm.First.PricePreview+=firstPaint",summary);
         Assert.Contains("warm.RetainFirstSale()",summary);
         Assert.Contains("warm.RetainQuantity(this,burst.Accepted[^1],edit.Row)",summary);
-        Assert.Contains("WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,\"qty\",joint.QtyText,new(()=>joint))",summary);
+        Assert.Contains("rec.OrdinarySaleCents=SummaryDisplayRawCents(edit.Data,id,post,[warm.First.Command,prepared],out var rawRequired)",summary);
+        Assert.Contains("WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,\"qty\",joint.QtyText,",summary);
+        Assert.Contains("rawRequired && rec.OrdinarySaleCents is null?null:new(()=>joint))",summary);
     }
 
     [Fact]
@@ -607,7 +615,10 @@ public sealed class ScopedEstimateTabDraftSourceTests
             paint.IndexOf("var lease = tab.Display",StringComparison.Ordinal));
         var material=paint.Split("CaptureMaterialsRecoveryCheckpoint(")[1].Split("tab.ColdMaterials = data")[0];
         Assert.Contains("Checked(checkpoint)",material);
-        Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false).Data",material);
+        Assert.Contains("var native=cached ?? SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false,",material);
+        Assert.Contains("openingSales:SqlOrdinarySaleOpening.Begin(tx,image.ContractId,burst.Nonce,checkpoint.Cursor,ordinaryHint)).Data",material);
+        Assert.Contains("RebindSameCompletedCheckpoint(cached,checkpoint.Cursor,burst.Nonce)",material);
+        Assert.Contains("ReuseAcceptedColdRead(tab.ColdMaterialsRead,burst.Cursor,kinds,visit)",paint);
         var summary=paint.Split("CaptureSummaryRecoveryCheckpoint(")[1].Split("tab.ColdSummary = source")[0];
         Assert.Contains("if (!Checked(checkpoint)) return null",summary);
         Assert.Contains("retained?.BorrowSummary(conn,burst.Nonce,image.ContractId,burst.Document.Locked,checkpoint)",summary);

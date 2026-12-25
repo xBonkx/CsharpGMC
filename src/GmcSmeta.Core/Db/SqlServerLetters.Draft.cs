@@ -205,14 +205,13 @@ public sealed partial class SqlServerLetters
         private readonly bool numberingChanged,numberingKeyChanged,ownInverse;
         private readonly string desiredDate,desiredNumber;
         private readonly DraftFileMetadataDelta? fileMetadata;
-        private readonly Lazy<string?> headerScalar;
+        private readonly Lazy<TextDelta?> textDelta;
         internal bool RequiresNumberAllocation {get;}
         internal IReadOnlyList<int> NumberingYears {get;}
 
         private DraftCommand(DraftBasis basis,string raw,Guid operation,Guid session,bool ownInverse=false)
         {
             before=basis;desired=raw;this.ownInverse=ownInverse;
-            headerScalar=new(()=>IndependentHeaderScalar(before.Raw,desired));
             var old=basis.Document();var next=ReadNativeLetter(raw,old.Id)??throw Changed();
             LettersRules.Validate(next);
             numberingChanged=DraftNumberingChanged(old,next);
@@ -231,6 +230,12 @@ public sealed partial class SqlServerLetters
             fileMetadata=DraftFileMetadataDelta.Create(basis,old,next,ownInverse);
             Intent=SqlWriteIntent.CreateLetterDraft(operation,session,basis.Cursor.ProtocolEpoch,old.Id,
                 basis.Digest,Hash(raw),basis.Key.Revision,basis.HistoryDigest,basis.Created,basis.Updated,fileMetadata?.Changes);
+            string? field=old.Subject!=next.Subject && old.Recipient==next.Recipient?nameof(LetterDocument.Subject):
+                old.Recipient!=next.Recipient && old.Subject==next.Subject?nameof(LetterDocument.Recipient):null;
+            string? original=field==nameof(LetterDocument.Subject)?old.Subject:old.Recipient;
+            string? changed=field==nameof(LetterDocument.Subject)?next.Subject:next.Recipient;
+            textDelta=new(()=>field is null || numberingChanged || fileMetadata is not null || original is null || changed is null
+                ?null:TextDelta.Capture(before.Raw,desired,field,original,changed,PayloadChange));
         }
 
         internal static DraftCommand? Create(DraftBasis basis,LetterDocument proposed,Guid operation,Guid session)
@@ -351,95 +356,128 @@ public sealed partial class SqlServerLetters
             return new(confirmed.Basis,before.Raw,operation,session,ownInverse:true);
         }
 
-        // Only a single literal Subject or Recipient difference is eligible
-        // for retaining an older undo entry. Check the actual JSON members,
-        // including unknown properties and duplicate names, not a projection
-        // of the current text boxes. Evaluate only when there is another step.
-        private static string? IndependentHeaderScalar(string beforeRaw,string afterRaw)
+        private SqlWriteChange PayloadChange=>Intent.Changes.Single(c=>c.Target.Field=="payload_digest");
+        private static string DigestValue(SqlWriteValue value)=>(string)value.Value!;
+
+        // Only an exact replacement of one ordinary header string literal is
+        // eligible for retained history. Preserve all bytes outside that
+        // literal, including unknown JSON members, formatting and ordering.
+        // Noncanonical/ambiguous payloads keep the original single-step route.
+        private sealed record TextDelta(int Offset,string Before,string After,string BeforeDigest,string AfterDigest)
         {
-            using var beforeJson=JsonDocument.Parse(beforeRaw);
-            using var afterJson=JsonDocument.Parse(afterRaw);
-            if(beforeJson.RootElement.ValueKind!=JsonValueKind.Object || afterJson.RootElement.ValueKind!=JsonValueKind.Object)return null;
-            var after=new Dictionary<string,JsonElement>(StringComparer.Ordinal);
-            foreach(var p in afterJson.RootElement.EnumerateObject())if(!after.TryAdd(p.Name,p.Value))return null;
-            string? changed=null;
-            foreach(var p in beforeJson.RootElement.EnumerateObject())
+            internal static TextDelta? Capture(string beforeRaw,string afterRaw,string field,string beforeText,string afterText,SqlWriteChange proof)
             {
-                if(!after.Remove(p.Name,out var next))return null;
-                if(JsonElement.DeepEquals(p.Value,next))continue;
-                if(changed is not null || p.Name is not (nameof(LetterDocument.Subject) or nameof(LetterDocument.Recipient)) ||
-                    p.Value.ValueKind!=JsonValueKind.String || next.ValueKind!=JsonValueKind.String)return null;
-                changed=p.Name;
+                var original=JsonSerializer.Serialize(beforeText,LettersRules.Json);
+                var changed=JsonSerializer.Serialize(afterText,LettersRules.Json);
+                var anchor=JsonSerializer.Serialize(field,LettersRules.Json)+":";
+                int start=beforeRaw.IndexOf(anchor,StringComparison.Ordinal);
+                if(start<0 || beforeRaw.IndexOf(anchor,start+anchor.Length,StringComparison.Ordinal)>=0)return null;
+                int offset=start+anchor.Length;
+                if(offset+original.Length>beforeRaw.Length || offset+changed.Length>afterRaw.Length ||
+                    !beforeRaw.AsSpan(offset,original.Length).SequenceEqual(original.AsSpan()) ||
+                    !afterRaw.AsSpan(offset,changed.Length).SequenceEqual(changed.AsSpan()) ||
+                    !beforeRaw.AsSpan(0,offset).SequenceEqual(afterRaw.AsSpan(0,offset)) ||
+                    !beforeRaw.AsSpan(offset+original.Length).SequenceEqual(afterRaw.AsSpan(offset+changed.Length)))return null;
+                using var json=JsonDocument.Parse(beforeRaw);
+                if(json.RootElement.ValueKind!=JsonValueKind.Object)return null;
+                var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool found=false;
+                foreach(var p in json.RootElement.EnumerateObject())
+                {
+                    if(!names.Add(p.Name))return null;
+                    if(p.Name==field)found=p.Value.ValueKind==JsonValueKind.String && p.Value.GetString()==beforeText;
+                }
+                return found?new(offset,original,changed,DigestValue(proof.Expected),DigestValue(proof.Desired)):null;
             }
-            return after.Count==0?changed:null;
+            internal string Restore(string current)
+            {
+                if(Offset+After.Length>current.Length || !current.AsSpan(Offset,After.Length).SequenceEqual(After.AsSpan()))throw Changed();
+                return string.Concat(current.AsSpan(0,Offset),Before.AsSpan(),current.AsSpan(Offset+After.Length));
+            }
         }
 
-        // A two-entry logical history is deliberately narrower than arbitrary
-        // multi-step whole-payload restoration. Each retained entry's Tail
-        // advances ONLY through another positively confirmed, contiguous own
-        // draft revision on the other independent header. No operation list
-        // grows with repeated Undo/Redo, and an old receipt is never substituted
-        // for the current native basis at admission.
+        // One contiguous own session, naturally bounded by the existing
+        // native draft history admission. A historical text step retains only
+        // its exact literal delta and receipt/audit witness, not a second full
+        // payload or history list. The one current confirmed basis is reused
+        // for every new inverse; no older entry is walked/rebased on each save.
         internal sealed class OwnHistory(Guid session)
         {
-            private sealed record Entry(Confirmed Edge,Confirmed Tail)
+            private sealed record TextStep(TextDelta Delta,SqlWriteIntent Intent,SqlWriteExecutionResult Result,int Index,DraftHistory Witness)
             {
-                internal Entry? Advance(Confirmed next)
+                internal bool Owns(Guid owner,DraftBasis current,string digest)
                 {
-                    var a=Edge.Command.headerScalar.Value;var b=next.Command.headerScalar.Value;
-                    return a is not null && b is not null && a!=b && Tail.Basis.SameImage(next.Command.before)
-                        ?this with {Tail=next}:null;
+                    return Delta.AfterDigest==digest && Index>=0 && Index<current.History.Count &&
+                        current.History[Index]==Witness && Witness.Digest==Delta.AfterDigest &&
+                        Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Letter && c.Target.GuidId==current.Key.LetterId) &&
+                        SqlWriteReceipt.IsConfirmed(owner,Intent,Result) && Result.Receipt!.GeneratedIdentity is {} payload &&
+                        SqlWriteGeneratedIds.Decode(payload,Intent,current.Nonce,1).Single()==Witness.Id;
                 }
             }
-            private readonly List<Entry> undo=new(2),redo=new(2);
+            private sealed record Entry(Confirmed? Single,TextStep? Text)
+            {
+                internal static Entry From(Confirmed confirmed)
+                {
+                    var command=confirmed.Command;var rows=confirmed.Basis.History;
+                    return command.textDelta.Value is {} delta && rows.Count!=0 && rows[^1].Id==confirmed.HistoryId &&
+                        confirmed.Result.Receipt!.GeneratedIdentity is not null
+                        ?new(null,new(delta,command.Intent,confirmed.Result,rows.Count-1,rows[^1])):new(confirmed,null);
+                }
+            }
+            private readonly List<Entry> undo=[],redo=[];
             internal bool CanUndo=>undo.Count!=0;
             internal bool CanRedo=>redo.Count!=0;
             internal Confirmed? LastAccepted {get;private set;}
             private List<Entry> Steps(bool reverse)=>reverse?undo:redo;
-            private static void Advance(List<Entry> steps,Confirmed next)
-            {
-                // The oldest of two entries is never retained across a third
-                // forward save. Only the adjacent independent pair is supported.
-                var retained=steps.Count==0?null:steps[^1].Advance(next);
-                steps.Clear();
-                if(retained is not null)steps.Add(retained);
-            }
             internal void Clear(){undo.Clear();redo.Clear();LastAccepted=null;}
-
             internal Guid Session=>session;
+
             internal DraftCommand? CreateInverse(DraftBasis current,bool reverse,Guid operation)
             {
                 var steps=Steps(reverse);
-                if(steps.Count==0)return null;
+                if(steps.Count==0 || LastAccepted is not {} last || !ReferenceEquals(last.Basis,current))return null;
                 var entry=steps[^1];
-                if(!ReferenceEquals(entry.Tail.Basis,current) || entry.Edge.Basis.Raw!=current.Raw)return null;
-                if(ReferenceEquals(entry.Edge,entry.Tail))return entry.Edge.Command.CreateInverse(session,entry.Edge,operation);
-                entry.Edge.Command.RequireOwnConfirmed(session,entry.Edge);
-                entry.Tail.Command.RequireOwnConfirmed(session,entry.Tail);
-                if(entry.Edge.Command.headerScalar.Value is null || entry.Tail.Command.headerScalar.Value is null ||
-                    entry.Edge.Command.headerScalar.Value==entry.Tail.Command.headerScalar.Value)throw Changed();
-                return new(current,entry.Edge.Command.before.Raw,operation,session,ownInverse:true);
+                if(entry.Single is {} single)
+                    return ReferenceEquals(single,last)?single.Command.CreateInverse(session,single,operation):null;
+                var text=entry.Text!;
+                SqlWriteReceipt.RequireConfirmed(session,last.Command.Intent,last.Result);
+                if(!text.Owns(session,current,DigestValue(last.Command.PayloadChange.Desired)))throw Changed();
+                var command=new DraftCommand(current,text.Delta.Restore(current.Raw),operation,session,ownInverse:true);
+                if(DigestValue(command.PayloadChange.Expected)!=text.Delta.AfterDigest ||
+                    DigestValue(command.PayloadChange.Desired)!=text.Delta.BeforeDigest)throw Changed();
+                return command;
             }
 
             internal void Accept(DraftBasis current,Confirmed confirmed,int direction)
             {
                 var command=confirmed.Command;
                 command.RequireOwnConfirmed(session,confirmed);
-                if(!ReferenceEquals(command.before,current) || LastAccepted is {} last && !last.Basis.SameImage(current) ||
+                if(!ReferenceEquals(command.before,current) || LastAccepted is {} last && !ReferenceEquals(last.Basis,current) ||
                     direction is not (-1 or 0 or 1) || (direction!=0)!=command.ownInverse)throw Changed();
+                var entry=Entry.From(confirmed);
                 if(direction==0)
                 {
-                    redo.Clear();Advance(undo,confirmed);
-                    undo.Add(new(confirmed,confirmed));
+                    redo.Clear();
+                    if(entry.Text is null || undo.Count!=0 && undo[^1].Text is null)undo.Clear();
+                    undo.Add(entry);
                 }
                 else
                 {
                     var from=Steps(direction<0);var to=Steps(direction>0);
-                    if(from.Count==0 || !from[^1].Tail.Basis.SameImage(current) || from[^1].Edge.Basis.Raw!=current.Raw ||
-                        from[^1].Edge.Command.before.Raw!=command.desired)throw Changed();
+                    if(from.Count==0 || LastAccepted is not {} anchor)throw Changed();
+                    var previous=from[^1];
+                    if(previous.Single is {} single)
+                    {
+                        if(!ReferenceEquals(single,anchor) || single.Command.before.Raw!=command.desired)throw Changed();
+                    }
+                    else if(previous.Text is not {} text || !text.Owns(session,current,DigestValue(anchor.Command.PayloadChange.Desired)) ||
+                        text.Delta.BeforeDigest!=DigestValue(command.PayloadChange.Desired))throw Changed();
                     from.RemoveAt(from.Count-1);
-                    Advance(from,confirmed);Advance(to,confirmed);
-                    to.Add(new(confirmed,confirmed));
+                    // A non-text edit (or unavailable exact generated proof)
+                    // never grants a wider history route. Keep one old step.
+                    if(entry.Text is null){from.Clear();to.Clear();}
+                    else if(to.Count!=0 && to[^1].Text is null)to.Clear();
+                    to.Add(entry);
                 }
                 LastAccepted=confirmed;
             }

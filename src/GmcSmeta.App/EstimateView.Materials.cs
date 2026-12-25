@@ -1451,6 +1451,17 @@ public partial class EstimateView
                     try { await early; } catch { /* only the replacement table can now be published */ }
                     early = null;
                 }
+                // The pending accepted display owns this ONE completed native packet.
+                // Don't start the obsolete hidden formatter when its exact current
+                // owner/checkpoint was already proved for the accepted reader.
+                if(prewarm && _materialsAcceptedPrewarm is {Version:var loanVersion,Read:var loanRead,AcceptedFormatterOwner:{} waiting} &&
+                    loanVersion==version && ReferenceEquals(loanRead,read) && read.IsCompletedSuccessfully && waiting(scoped))
+                {
+                    earlyCancel?.Cancel(); // only any already started row formatter
+                    if(early is not null)try { await early; } catch(OperationCanceledException) { }
+                    StartupTrace.Mark("accepted_materials_prewarm_formatter_superseded");
+                    return; // finally retains the exact completed native task for its current borrower
+                }
                 var (prepared, supplierMatches) = early is not null ? (await early, false) : supplierPublication is null
                     ? (await PrepareCheckedMaterialsGridAsync(scoped.Data, options, initialFilter, version,
                         () => !scoped.HistoryLost && !scoped.Cursor.IsPartial &&

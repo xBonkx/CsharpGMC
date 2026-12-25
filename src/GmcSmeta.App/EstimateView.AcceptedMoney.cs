@@ -1303,7 +1303,7 @@ public partial class EstimateView
                 ? !SqlServerCostSummary.UnsignedMaterialOwner(noteTail,_contractId)
                 : burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
                     !SqlServerCostSummary.UnsignedMaterialOwner(a.Command, _contractId)))) return;
-            if(mode=="materials")TryAdoptCompletedMaterialsPrewarm(tab,Current);
+            if(mode=="materials")await TryAdoptMaterialsPrewarmAsync(tab,Current,token);
             if(!Current())return;
             cold = tab.ColdDisplay = CaptureAcceptedColdTarget(mode, out var matOptions, out var matFilter, out var sumOptions);
             if (!Current()) return;
