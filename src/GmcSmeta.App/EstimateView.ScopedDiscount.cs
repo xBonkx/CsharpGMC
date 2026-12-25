@@ -889,7 +889,7 @@ public partial class EstimateView
                         structureIdentity is not {} linkedOwner || checkpoint.HistoryLost ||
                         checkpoint.MinimumValidVersion>linkedFloor.Version || linkedFullReadbackKinds is null ||
                         !enabled.SetEquals(linkedFullReadbackKinds) || !ReferenceEquals(linkedBefore.Cursor,linkedFloor) ||
-                        !linkedBefore.Original.Graph.HasOtherContract)return null;
+                        !SqlFinancialGraphCommand.HasLinkedRootPublicationGraph(linkedBefore.Original))return null;
                     try
                     {
                         var linkedPage=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,linkedFloor,token:ct);
@@ -897,7 +897,9 @@ public partial class EstimateView
                             fullSale.ReadOwnLinkedRootPublication(conn,tx,nonce,linkedBefore.Original,linkedOwner,linkedFloor,
                                 linkedPage,ownSale.Receipt,literalSession,ct) is {} retainedLinked)
                         {
-                            StartupTrace.Mark(fullSale.Intent.Changes.Any(c=>c.Target.Field=="qty") ?
+                            StartupTrace.Mark(retainedLinked.Identity.StageOf is not null ?
+                                "estimate_scoped_full_linked_leaf_stage_graph_retained" :
+                                fullSale.Intent.Changes.Any(c=>c.Target.Field=="qty") ?
                                 "estimate_scoped_full_linked_quantity_graph_retained" :
                                 fullSale.Intent.Changes.Any(c=>c.Target.Field=="work_price") ? "estimate_scoped_full_linked_work_graph_retained" :
                                 fullSale.Intent.Changes.Any(c=>c.Target.Field=="purchase_price") ? "estimate_scoped_full_linked_purchase_graph_retained" :

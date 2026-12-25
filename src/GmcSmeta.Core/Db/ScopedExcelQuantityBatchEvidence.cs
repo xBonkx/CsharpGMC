@@ -54,12 +54,15 @@ internal sealed class ScopedExcelQuantityBatchEvidence
     internal string FileFingerprint { get; }
     internal string PlanId { get; }
     internal IReadOnlyList<Edit> Edits { get; }
-    internal IReadOnlyList<SqlExcelAppendCommand.KeptRow> ReviewedFamily { get; }
+    internal ExcelExistingUpdatePlan.ReviewedQuantityFamily? ReviewedScope { get; }
+    internal IReadOnlyList<SqlExcelAppendCommand.KeptRow> ReviewedFamily=>ReviewedScope?.Mapped??Array.Empty<SqlExcelAppendCommand.KeptRow>();
+    internal IReadOnlyList<ExcelExistingDbRow> ReviewedOmittedChildren=>ReviewedScope?.OmittedChildren??Array.Empty<ExcelExistingDbRow>();
+    internal IReadOnlyList<ExcelExistingDbRow> ReviewedNativeFamily=>ReviewedScope?.NativeRows??Array.Empty<ExcelExistingDbRow>();
     internal string? ReviewedFamilyDigest { get; }
 
     private ScopedExcelQuantityBatchEvidence(string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
         string fileFingerprint, string planId, Edit[] edits,
-        IReadOnlyList<SqlExcelAppendCommand.KeptRow>? reviewedFamily=null,string? reviewedFamilyDigest=null)
+        ExcelExistingUpdatePlan.ReviewedQuantityFamily? reviewedFamily=null,string? reviewedFamilyDigest=null)
     {
         Nonce = nonce;
         Owner = owner;
@@ -67,7 +70,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         FileFingerprint = fileFingerprint;
         PlanId = planId;
         Edits = Array.AsReadOnly(edits);
-        ReviewedFamily=Array.AsReadOnly(reviewedFamily?.ToArray()??[]);
+        ReviewedScope=reviewedFamily;
         ReviewedFamilyDigest=reviewedFamilyDigest;
     }
 
@@ -75,12 +78,12 @@ internal sealed class ScopedExcelQuantityBatchEvidence
     // family preimage. Never manufacture a digest from display decimals.
     internal ScopedExcelQuantityBatchEvidence CaptureReviewedFamily(SqlConnection conn,SqlTransaction tx,CancellationToken token)
     {
-        if(ReviewedFamily.Count==0)return this;
+        if(ReviewedScope is not {} family)return this;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if(ReviewedFamilyDigest is not null)throw new InvalidOperationException("Reviewed Excel family already captured.");
-        SqlExcelAppendCommand.AttestReviewedQuantityFamily(conn,tx,Owner.ContractId,ReviewedFamily,token);
-        var digest=SqlEstimateIdentityCommand.ReadReviewedExcelFamilyDigest(conn,tx,Owner.ContractId,ReviewedFamily,token);
-        return new(Nonce,Owner,Cursor,FileFingerprint,PlanId,Edits.ToArray(),ReviewedFamily,digest);
+        SqlExcelAppendCommand.AttestReviewedQuantityFamily(conn,tx,Owner.ContractId,family,token);
+        var digest=SqlEstimateIdentityCommand.ReadReviewedExcelFamilyDigest(conn,tx,Owner.ContractId,family,token);
+        return new(Nonce,Owner,Cursor,FileFingerprint,PlanId,Edits.ToArray(),family,digest);
     }
 
     internal static ScopedExcelQuantityBatchEvidence Prepare(ExcelExistingUpdatePlan plan, string checkedFingerprint,
@@ -109,15 +112,20 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         var reviewedFamily=appendSelection is null && plan.HasReviewedFamily ? plan.ReviewedQuantityOnlyFamily(expectedOwner):null;
         if((plan.HasUnreviewedRequiredFamilyParents || plan.HasReviewedFamily && reviewedFamily is null) && appendSelection is null)
             throw new SqlWriteDependencyException("Рассмотренная семья требует полного пакета добавлений с проверкой всех её исходных строк.");
-        if(reviewedFamily is not null)
-            foreach(var kept in reviewedFamily)
+        if(reviewedFamily is {} family)
+        {
+            if(family.Mapped.Any(kept=>selected.Contains(kept.Source.Ordinal)))
+                throw new SqlWriteDependencyException("Reviewed Excel family is read-only.");
+            // Guard every physical member, including native-only omitted children.
+            // The latter have no Excel ordinal and cannot be selected as a write.
+            foreach(var kept in family.NativeRows)
             {
                 token.ThrowIfCancellationRequested();
-                if(selected.Contains(kept.Source.Ordinal) ||
-                    !native.Rows.TryGetValue(kept.Existing.Id,out var keptNative) ||
-                    !NativeMatches(keptNative,kept.Existing,retainedFamilyFormula:true))
+                if(!native.Rows.TryGetValue(kept.Id,out var keptNative) ||
+                    !NativeMatches(keptNative,kept,retainedFamilyFormula:true))
                     throw new SqlWriteDependencyException("Reviewed Excel family original changed; compare again.");
             }
+        }
         Dictionary<int,ExcelExistingSourceRow>? appended=null;
         Dictionary<int,SqlExcelAppendCommand.KeptRow>? preservedRows=null;
         if(appendSelection is not null)
@@ -195,7 +203,8 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         }
         token.ThrowIfCancellationRequested();
         if (selected.Count != 0 || appended is {Count:>0} || preservedRows is {Count:>0} || edits.Count != requested.Length ||
-            edits.Select(edit => edit.Existing.Id).Distinct().Count() != edits.Count)
+            edits.Select(edit => edit.Existing.Id).Distinct().Count() != edits.Count ||
+            reviewedFamily is {} guarded && edits.Any(edit=>guarded.NativeRows.Any(row=>row.Id==edit.Existing.Id)))
             throw new SqlWriteDependencyException("Выбор не соответствует уникальным позициям текущего КП.");
         return new(native.Nonce, expectedOwner, cursor, plan.FileSha256, plan.PlanId,
             edits.OrderBy(edit => edit.Existing.Id).ToArray(),reviewedFamily);
@@ -211,7 +220,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         var selected = Edits.Where(edit => ids.Remove(edit.SourceOrdinal)).ToArray();
         if (ids.Count != 0 || selected.Length != ordinals.Count)
             throw new SqlWriteDependencyException("Часть выбранных строк отсутствует в проверенном сравнении.");
-        return new(Nonce, Owner, Cursor, FileFingerprint, PlanId, selected,ReviewedFamily,ReviewedFamilyDigest);
+        return new(Nonce, Owner, Cursor, FileFingerprint, PlanId, selected,ReviewedScope,ReviewedFamilyDigest);
     }
 
     private static bool NativeMatches(SqlEstimateIdentityOriginal.Row raw, ExcelExistingDbRow old,bool retainedFamilyFormula=false)

@@ -353,12 +353,12 @@ public partial class EstimateView
     }
 
     private bool PaintSummaryTileValues(SummaryProjection result, CostMissingPriceIndex missing, int? matches = null,
-        Func<bool>? publicationCurrent = null)
+        Func<bool>? publicationCurrent = null,ContractTotals? provisionalContract=null)
     {
         return SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, result.AmountSnapshot.Data,
             result.Amounts, result.Filtered, missing.CountAny(CostMissingPrice.MaterialCost),
             _summaryDraftShown ?? result.FoldedVisible ?? result.Shown, result.AmountSnapshot.Data.Rows.Count,
-            matches ?? (result.FoldedVisible.HasValue ? result.Shown : null), publicationCurrent);
+            matches ?? (result.FoldedVisible.HasValue ? result.Shown : null), publicationCurrent,provisionalContract);
     }
 
     private void PaintSummaryContractPreview(ContractTotals contract,Func<bool>? publicationCurrent=null)

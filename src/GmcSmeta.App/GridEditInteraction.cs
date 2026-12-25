@@ -138,6 +138,73 @@ internal static class GridEditInteraction
         if (TryPasteInEditingCell(grid)) e.Handled = true;
     }
 
+    // PreparingCellForEdit normally sees a not-yet-loaded editor, while
+    // BeginOnTyping focuses that very same editor synchronously immediately
+    // after native BeginEdit returns. Keep its original guarded retry only
+    // until the exact routed typing gesture has proved successful focus.
+    [ThreadStatic] private static TypingFocusGesture? _typingFocusGesture;
+    private sealed class TypingFocusGesture:IDisposable
+    {
+        private readonly TypingFocusGesture? previous;
+        private readonly DataGrid grid;
+        private readonly DataGridRow row;
+        private readonly DataGridCell cell;
+        private readonly DataGridColumn column;
+        private readonly object item;
+        private readonly object? source;
+        private Action? retry;
+        private FrameworkElement? retryElement;
+        private TextBox? retryEditor;
+        private bool beginning=true,completed;
+
+        internal TypingFocusGesture(DataGrid grid,DataGridRow row,DataGridCell cell,DataGridColumn column,object item,object? source)
+        {
+            this.grid=grid;this.row=row;this.cell=cell;this.column=column;this.item=item;this.source=source;
+            previous=_typingFocusGesture;_typingFocusGesture=this;
+        }
+        internal void NativeBeginFinished()=>beginning=false;
+        internal bool TryDefer(DataGrid owner,DataGridRow mounted,DataGridColumn target,FrameworkElement element,
+            object? items,TextBox? pinned,Action attempt)
+        {
+            // Do not defer another editor's retry, even if a callback begins
+            // a value-equal replacement edit during native preparation.
+            if(!beginning || retry is not null || !ReferenceEquals(grid,owner) || !ReferenceEquals(row,mounted) ||
+                !ReferenceEquals(column,target) || !ReferenceEquals(source,items) || !ReferenceEquals(grid.ItemsSource,source) ||
+                !ReferenceEquals(row.Item,item) || !ReferenceEquals(grid.CurrentCell.Item,item) || grid.CurrentCell.Column!=column ||
+                !ReferenceEquals(Ancestor<DataGridCell>(element),cell))return false;
+            retry=attempt;retryElement=element;retryEditor=pinned;
+            InputObservation(grid)?.Record("prepare_focus_retry_deferred",0);
+            return true;
+        }
+        internal void Complete(FrameworkElement element,TextBox editor)
+        {
+            // The caller has just rechecked the actual focused editor after
+            // routed character insertion. A different pinned editor or
+            // replacement element must leave the original retry intact.
+            if(!completed && ReferenceEquals(retryElement,element) && (retryEditor is null || ReferenceEquals(retryEditor,editor)))
+            {
+                completed=true;
+                // The old Loaded retry marked this exact ready editor. Emit
+                // the same diagnostic at the real successful typing edge.
+                TraceCellInput(grid,"editor_ready");
+            }
+        }
+        public void Dispose()
+        {
+            if(ReferenceEquals(_typingFocusGesture,this))_typingFocusGesture=previous;
+            if(retry is not {} pending)return;
+            retry=null;
+            if(completed)InputObservation(grid)?.Record("prepare_focus_retry_suppressed",0);
+            else QueueFocusRetry(grid,pending);
+        }
+    }
+
+    private static void QueueFocusRetry(DataGrid grid,Action retry)
+    {
+        InputObservation(grid)?.Record("prepare_focus_retry_queued",0);
+        grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,retry);
+    }
+
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
     {
         if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
@@ -165,9 +232,11 @@ internal static class GridEditInteraction
             ReferenceEquals(grid.CurrentCell.Item, current.Item) && grid.CurrentCell.Column == column;
         var wasEditing = cell.IsEditing;
         if (!wasEditing) TraceCellInput(grid, "next_input");
+        using var focusGesture=wasEditing?null:new TypingFocusGesture(grid,mountedRow,cell,column,current.Item,itemsSource);
         bool began;
         using(MeasureInputPhase(grid,"typing_native_begin"))
             began = wasEditing || (column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit());
+        focusGesture?.NativeBeginFinished();
         FrameworkElement content;
         using(MeasureInputPhase(grid,"typing_content_owner"))
         {
@@ -227,8 +296,13 @@ internal static class GridEditInteraction
                 var start = editor.SelectionStart;
                 editor.SelectedText = e.Text;
                 if (editor.IsKeyboardFocusWithin && SameEditor())
+                {
                     editor.CaretIndex = start + e.Text.Length;
+                    if (editor.IsKeyboardFocusWithin && SameEditor())focusGesture?.Complete(content,editor);
+                }
             }
+            else if(forwarded.Handled && editor.IsKeyboardFocusWithin && SameEditor())
+                focusGesture?.Complete(content,editor);
         }
     }
 
@@ -357,11 +431,12 @@ internal static class GridEditInteraction
 
         if (FocusCurrentEditor()) return;
         if (ownershipLost) return;
-        InputObservation(grid)?.Record("prepare_focus_retry_queued",0);
-        grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        var retry=new Action(() =>
         {
             FocusCurrentEditor(retry: true);
-        }));
+        });
+        if(_typingFocusGesture?.TryDefer(grid,row,column,element,itemsSource,pinnedEditor,retry)==true)return;
+        QueueFocusRetry(grid,retry);
     }
 
     /// <summary>

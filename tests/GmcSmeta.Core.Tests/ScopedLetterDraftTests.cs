@@ -239,6 +239,147 @@ public sealed class ScopedLetterDraftTests
         Assert.Contains("action!=HistoryButton",AppResourceSource.ReadSource("LetterEditorWindow.ScopedDraft.cs"));
     }
 
+    private static (LetterDocument Doc,SqlServerLetters.DraftBasis Basis) FileBasis(bool ready=true,bool orderReady=true)
+    {
+        var (doc,basis)=Basis();
+        for(int i=0;i<3;i++)
+        {
+            var id=Guid.NewGuid();
+            doc.Files.Add(new(){Id=id,Title=i==0?"  A  ":$"file {i}",Path=$"files/{id:N}.pdf",
+                Pages=i+1,Sha256=new string((char)('a'+i),64),Included=i!=0});
+        }
+        var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+        return (doc,basis with {Raw=raw,FileMetadataReady=ready,FileOrderReady=orderReady,
+            History=basis.History.Select(h=>h with {Bytes=raw.Length*2L,Digest=Hash(raw)}).ToArray()});
+    }
+
+    private static SqlServerLetters.DraftCommand.Confirmed ConfirmFileCommand(SqlServerLetters.DraftCommand command,
+        SqlServerLetters.DraftBasis before,string raw,long historyId)
+    {
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(command.Intent,before.Nonce,[historyId])};
+        var decoded=SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(receipt),command.Intent);
+        Assert.Equal(receipt.Changes.ToArray(),decoded.Changes.ToArray());
+        var revision=before.Key.Revision+1;
+        var post=before with {Key=before.Key with {Revision=revision},Raw=raw,
+            History=[..before.History,new(historyId,revision,before.Updated,raw.Length*2L,Hash(raw))]};
+        return new(command,new(SqlWriteExecutionState.ConfirmedApplied,receipt),post,historyId);
+    }
+
+    [Fact]
+    public void OneExistingFileRenameUsesExactGuidOwnerReceiptAndOwnUndoRedo()
+    {
+        var (doc,basis)=FileBasis();var file=doc.Files[0].Id;var session=Guid.NewGuid();
+        doc.Files[0].Title="renamed";
+        var command=Assert.IsType<SqlServerLetters.DraftCommand>(SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session));
+        var target=new SqlWriteTarget(SqlWriteEntity.LetterFile,file,"title");
+        var change=Assert.Single(command.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile));
+        Assert.Equal(target,change.Target);
+        Assert.True(change.Expected.MatchesNative("  A  "));
+        Assert.True(change.Desired.MatchesNative("renamed"));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.LetterFile,file,"letter_id") &&
+            e.Expected.MatchesNative(doc.Id));
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,r=>r.Key==SqlWriteScopeKey.ForField(target) && r.Mode==SqlWriteLockMode.Exclusive);
+        var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+        var first=ConfirmFileCommand(command,basis,raw,9);
+        var undo=command.CreateInverse(session,first,Guid.NewGuid());
+        var reversed=Assert.Single(undo.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile));
+        Assert.Equal(target,reversed.Target);
+        Assert.True(reversed.Expected.MatchesNative("renamed") && reversed.Desired.MatchesNative("  A  "));
+        Assert.Contains(undo.Intent.Changes,c=>c.Target.Field=="payload_digest" && c.Desired.MatchesNative(basis.Digest));
+        var restored=ConfirmFileCommand(undo,first.Basis,basis.Raw,10);
+        var redo=undo.CreateInverse(session,restored,Guid.NewGuid());
+        Assert.Equal(change,Assert.Single(redo.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile)));
+        Assert.Throws<SqlWriteDependencyException>(()=>command.CreateInverse(session,
+            first with {Basis=first.Basis with {FileMetadataReady=false}},Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),first,Guid.NewGuid()));
+        Assert.Equal(basis.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Kind,f.Pages)),
+            restored.Basis.Document().Files.Select(f=>(f.Id,f.Path,f.Sha256,f.Kind,f.Pages)));
+    }
+
+    [Fact]
+    public void ExistingIncludedToggleAndAdjacentOrderHaveOnlyTheirOwnFieldReceipts()
+    {
+        var (doc,basis)=FileBasis();var session=Guid.NewGuid();
+        doc.Files[1].Included=!doc.Files[1].Included;
+        var toggle=Assert.IsType<SqlServerLetters.DraftCommand>(SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session));
+        var bit=Assert.Single(toggle.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile));
+        Assert.Equal(doc.Files[1].Id,bit.Target.GuidId);Assert.Equal("included",bit.Target.Field);
+        Assert.True(bit.Expected.MatchesNative(true) && bit.Desired.MatchesNative(false));
+        var toggleAck=ConfirmFileCommand(toggle,basis,JsonSerializer.Serialize(doc,LettersRules.Json),9);
+        var toggleUndo=toggle.CreateInverse(session,toggleAck,Guid.NewGuid());
+        Assert.True(Assert.Single(toggleUndo.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile)).Desired.MatchesNative(true));
+
+        doc=basis.Document();
+        var a=doc.Files[0].Id;var b=doc.Files[1].Id;
+        (doc.Files[0],doc.Files[1])=(doc.Files[1],doc.Files[0]);
+        var swap=Assert.IsType<SqlServerLetters.DraftCommand>(SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session));
+        var positions=swap.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.LetterFile).ToArray();
+        Assert.Equal(2,positions.Length);
+        Assert.Contains(positions,c=>c.Target.GuidId==a && c.Target.Field=="position" && c.Expected.MatchesNative(0) && c.Desired.MatchesNative(1));
+        Assert.Contains(positions,c=>c.Target.GuidId==b && c.Target.Field=="position" && c.Expected.MatchesNative(1) && c.Desired.MatchesNative(0));
+        Assert.Contains(swap.PrepareScope(swap.Intent).Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Letter,doc.Id,SqlWriteScopeRole.Membership) && r.Mode==SqlWriteLockMode.Exclusive);
+        var swapAck=ConfirmFileCommand(swap,basis,JsonSerializer.Serialize(doc,LettersRules.Json),9);
+        var swapUndo=swap.CreateInverse(session,swapAck,Guid.NewGuid());
+        Assert.Contains(swapUndo.Intent.Changes,c=>c.Target.GuidId==a && c.Target.Field=="position" && c.Desired.MatchesNative(0));
+        Assert.Contains(swapUndo.Intent.Changes,c=>c.Target.GuidId==b && c.Target.Field=="position" && c.Desired.MatchesNative(1));
+        Assert.Throws<SqlWriteDependencyException>(()=>swap.CreateInverse(session,swapAck with {Basis=swapAck.Basis with {FileOrderReady=false}},Guid.NewGuid()));
+    }
+
+    [Theory]
+    [InlineData("new")]
+    [InlineData("delete")]
+    [InlineData("id")]
+    [InlineData("path")]
+    [InlineData("hash")]
+    [InlineData("kind")]
+    [InlineData("pages")]
+    [InlineData("mixed")]
+    [InlineData("nonadjacent")]
+    [InlineData("long title")]
+    [InlineData("no metadata proof")]
+    [InlineData("no order proof")]
+    public void NativeDraftDoesNotAcceptNewFileStorageMembershipOrUnprovedOrder(string mode)
+    {
+        var (doc,basis)=FileBasis();
+        if(mode=="new")doc.Files.Add(new(){Id=Guid.NewGuid(),Title="new",Path="files/new.pdf",Pages=1,Sha256=new string('d',64)});
+        if(mode=="delete")doc.Files.RemoveAt(0);
+        if(mode=="id")doc.Files[0].Id=Guid.NewGuid();
+        if(mode=="path")doc.Files[0].Path="files/replacement.pdf";
+        if(mode=="hash")doc.Files[0].Sha256=new string('e',64);
+        if(mode=="kind")doc.Files[0].Kind="Скан письма";
+        if(mode=="pages")doc.Files[0].Pages++;
+        if(mode=="mixed"){doc.Files[0].Title="renamed";doc.Files[0].Included=true;}
+        if(mode=="nonadjacent")(doc.Files[0],doc.Files[2])=(doc.Files[2],doc.Files[0]);
+        if(mode=="long title")doc.Files[0].Title=new string('x',256);
+        if(mode=="no metadata proof"){basis=basis with {FileMetadataReady=false};doc.Files[0].Title="renamed";}
+        if(mode=="no order proof"){basis=basis with {FileOrderReady=false};(doc.Files[0],doc.Files[1])=(doc.Files[1],doc.Files[0]);}
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void ExistingFileMetadataUsesOnlyAddressedUpdateAndSharedDraftJournal()
+    {
+        var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerLetters.DraftFileMetadata.cs");
+        Assert.Contains("c.is_computed=0",source);
+        Assert.Contains("i.is_unique=1",source);
+        Assert.Contains("WHERE id=@file AND letter_id=@letter",source);
+        Assert.Contains("ExecuteNonQuery()!=1",source);
+        Assert.Contains("ExecuteNonQuery()!=2",source);
+        Assert.DoesNotContain("DELETE FROM",source);
+        Assert.DoesNotContain("INSERT INTO",source);
+        Assert.DoesNotContain("File.Open",source);
+        var draft=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerLetters.Draft.cs");
+        Assert.Contains("fileMetadata?.Apply(conn,tx)",draft);
+        Assert.Contains("MatchesPostimage(terminal,historyId)",draft);
+        Assert.Contains("CreateLetterDraft(operation",draft);
+        var editor=AppResourceSource.ReadSource("LetterEditorWindow.ScopedDraft.cs");
+        Assert.Contains("FileAddButton.Visibility=FileOpenButton.Visibility=Visibility.Collapsed",editor);
+        Assert.Contains("var proposed=DraftInput(fileEdit)",editor);
+        Assert.Contains("return fileEdit is null && await ResolveDraftAsync()",editor);
+        Assert.DoesNotContain("_archive.",editor);
+    }
+
     [Fact]
     public void RuntimeTwoOnlyRegistryAndActualSharedDraftDmlAreUsed()
     {

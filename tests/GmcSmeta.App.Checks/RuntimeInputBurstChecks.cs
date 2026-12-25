@@ -31,8 +31,11 @@ internal static class RuntimeInputBurstChecks
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")));
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
+            bool leafStage=Environment.GetEnvironmentVariable("GMC_INPUT_LEAF_STAGE_ONLY")=="1";
+            if(leafStage)RuntimeLeafStageReadbackChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),document);
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
-            if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.IsStage && !d.StageRest)) throw new InvalidOperationException("Exact ordinary KP required");
+            if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.StageRest &&
+                (leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
             bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication(); GridEditInteraction.Install();
@@ -40,13 +43,13 @@ internal static class RuntimeInputBurstChecks
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
-            if(Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_OVERLAP")=="1")
+            if(!leafStage && Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_OVERLAP")=="1")
             {
                 var destination=int.Parse(Env("GMC_INPUT_SECOND_DOCUMENT"));
                 return RuntimeOpeningOverlapChecks.Run(window,cs,
                     lease.Documents.Single(d=>d.Id==document),lease.Documents.Single(d=>d.Id==destination));
             }
-            if(Environment.GetEnvironmentVariable("GMC_INPUT_RECOVERY_NAV")=="1") return RuntimeRecoveryNavigationChecks.Run(window, lease.Documents.Single(d=>d.Id==document), lease.Documents.Single(d=>d.Id==int.Parse(Env("GMC_INPUT_SECOND_DOCUMENT"))), long.Parse(Env("GMC_INPUT_RECOVERY_POSITION")));
+            if(!leafStage && Environment.GetEnvironmentVariable("GMC_INPUT_RECOVERY_NAV")=="1") return RuntimeRecoveryNavigationChecks.Run(window, lease.Documents.Single(d=>d.Id==document), lease.Documents.Single(d=>d.Id==int.Parse(Env("GMC_INPUT_SECOND_DOCUMENT"))), long.Parse(Env("GMC_INPUT_RECOVERY_POSITION")));
             bool historicalSale=Environment.GetEnvironmentVariable("GMC_INPUT_HISTORICAL_KP_SALE")=="1";
             bool summaryWorkRead=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_READ")=="1";
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
@@ -54,9 +57,10 @@ internal static class RuntimeInputBurstChecks
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1" ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly || physicalMixed || historicalSale || summaryWorkRead || warmPlanPair ? 1 : 2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly || physicalMixed || historicalSale || summaryWorkRead || warmPlanPair || leafStage ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
+            if(leafStage)return RuntimeLeafStageReadbackChecks.Run(page,cs,lease.Nonce,document);
             if(openingOnly)
             {
                 var excel=typeof(EstimateView).GetField("_scopedExcelAppendOriginal",Private)!.GetValue(page);

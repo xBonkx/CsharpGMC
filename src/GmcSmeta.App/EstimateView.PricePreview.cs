@@ -138,29 +138,49 @@ public partial class EstimateView
     {
         var burst = tab.Burst;
         var retained=tab.Mode=="materials" && tab.MaterialsOriginReturn?.Invoke()==true;
-        if (!OrdinaryEstimateMoneyOwner || tab.Mode != _visibleEstimateMode || tab.Mode is not ("materials" or "summary") ||
-            burst.Accepted is not [{ Field: "purchase_price" or "price", PricePreview: not null } item] ||
-            item.Id is <= 0 or > int.MaxValue || (!CostPricePaintCurrent(burst, tab.Mode, item.Id, [item.Command]) &&
-                !(retained && PendingOrConfirmedPrice(item))) ||
-            !SqlServerCostSummary.UnsignedMaterialOwner(item.Command, _contractId) ||
-            !HasPublishedIndependentLeaf(item.Id, burst.Cursor, burst.Nonce) ||
-            _scopedCells is not { } cells || !cells.Numbers.TryGetValue((item.Id, item.Field), out var basis) ||
-            basis.ContractId != _contractId || basis.Identity.ProtocolEpoch != burst.Cursor.ProtocolEpoch ||
-            basis.FormulaEvidence.Value is not null || _rowViewIndex is not { } index || !ReferenceEquals(index.Rows, _rows) ||
+        // Opt-in phase-only diagnostics; these are the existing guards in
+        // their original order, with no different admission or fallback.
+        static void TraceShare(string phase)
+        {
+            if(StartupTrace.Enabled)StartupTrace.Mark("warm_cost_share_"+phase);
+        }
+        TraceShare("begin");
+        if (!OrdinaryEstimateMoneyOwner || tab.Mode != _visibleEstimateMode || tab.Mode is not ("materials" or "summary"))
+        { TraceShare("refused_owner"); return; }
+        if (burst.Accepted is not [{ Field: "purchase_price" or "price", PricePreview: not null } item] ||
+            item.Id is <= 0 or > int.MaxValue)
+        { TraceShare("refused_pending_preview"); return; }
+        if (!CostPricePaintCurrent(burst, tab.Mode, item.Id, [item.Command]) &&
+                !(retained && PendingOrConfirmedPrice(item)))
+        { TraceShare("refused_fifo_owner"); return; }
+        if (!SqlServerCostSummary.UnsignedMaterialOwner(item.Command, _contractId))
+        { TraceShare("refused_unsigned"); return; }
+        if (!HasPublishedIndependentLeaf(item.Id, burst.Cursor, burst.Nonce))
+        { TraceShare("refused_leaf_identity"); return; }
+        if (_scopedCells is not { } cells || !cells.Numbers.TryGetValue((item.Id, item.Field), out var basis))
+        { TraceShare("refused_kp_number"); return; }
+        if (basis.ContractId != _contractId || basis.Identity.ProtocolEpoch != burst.Cursor.ProtocolEpoch ||
+            basis.FormulaEvidence.Value is not null)
+        { TraceShare("refused_kp_number_owner"); return; }
+        if (_rowViewIndex is not { } index || !ReferenceEquals(index.Rows, _rows) ||
             index.MountedPosition((int)item.Id) is not { IsVirtual: false, IsGroup: false, IsSystem: false, IsSub: false,
-                IsAreaSummary: false, OutOfKp: false } target) return;
+                IsAreaSummary: false, OutOfKp: false } target)
+        { TraceShare("refused_kp_mounted_row"); return; }
         var sale = item.Field == "price";
         var scalar = sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
         var change = SqlServerCostSummary.LiteralRootPrice(item.Command);
         if (change?.Desired.Value is not double desired || change.Target.Id != item.Id || change.Target.Field != item.Field ||
             desired is not (>= 0 and <= (double)NumberText.MaxNumber) || !basis.Value.Equals(change.Expected) ||
-            change.Expected.Value is not (null or (double and >= 0 and <= (double)NumberText.MaxNumber)) ||
-            (sale ? !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing ||
+            change.Expected.Value is not (null or (double and >= 0 and <= (double)NumberText.MaxNumber)))
+        { TraceShare("refused_literal_native"); return; }
+        if (sale ? !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing ||
                 target.PreviewPriceText != target.DisplayPriceText || target.PriceText != EstimateVisualPolicy.Money(target.Source.Price) ||
                 target.QtyText != EstimateVisualPolicy.Quantity(target.Source.Qty) :
-                target.PreviewPurchaseText != target.PurchaseText || target.PurchaseText != EstimateVisualPolicy.Money(target.Source.PurchasePrice)) ||
-            (change.Expected.Value is double old ? Money.FromDouble(old) : (decimal?)null) !=
-                (sale ? target.Source.Price : target.Source.PurchasePrice)) return;
+                target.PreviewPurchaseText != target.PurchaseText || target.PurchaseText != EstimateVisualPolicy.Money(target.Source.PurchasePrice))
+        { TraceShare("refused_kp_display_before"); return; }
+        if ((change.Expected.Value is double old ? Money.FromDouble(old) : (decimal?)null) !=
+                (sale ? target.Source.Price : target.Source.PurchasePrice))
+        { TraceShare("refused_kp_source_before"); return; }
         var value = Money.FromDouble(desired);
         PendingCellDisplay.Edit token;
         Func<bool> sourceCurrent;
@@ -171,12 +191,18 @@ public partial class EstimateView
         decimal? summaryAmount = null;
         var mayOfferInput=true;
         EditableEstimateRow? section = null;
-        if (tab.Row is MaterialsRow m && tab.Mode == "materials" && _materialsSalePreviews.TryGetValue((m, scalar), out var material) &&
-            CurrentMaterialMoneyPair(material, m, item, out var before, out var after,displayOnly:retained) && (sale ? after.Price : after.Plan) == value &&
-            SqlServerCostSummary.MatchesRootPriceSnapshot(item.Command, before, after))
+        if (tab.Row is MaterialsRow m && tab.Mode == "materials")
         {
+            if (!_materialsSalePreviews.TryGetValue((m, scalar), out var material))
+            { TraceShare("refused_material_token"); return; }
+            if (!CurrentMaterialMoneyPair(material, m, item, out var before, out var after,displayOnly:retained))
+            { TraceShare("refused_material_pair"); return; }
+            if ((sale ? after.Price : after.Plan) != value ||
+                !SqlServerCostSummary.MatchesRootPriceSnapshot(item.Command, before, after))
+            { TraceShare("refused_material_native_postimage"); return; }
             if (sale && ((calculation = material.EstimateSale) is null || before.Qty != target.Source.Qty ||
-                before.SystemId != target.Source.SystemId || (section = index.FindSection(target.Source.SystemId)) is null)) return;
+                before.SystemId != target.Source.SystemId || (section = index.FindSection(target.Source.SystemId)) is null))
+            { TraceShare("refused_material_sale_basis"); return; }
             samePeer = row => _materialsById.TryGetValue(row.Id,out var cost) &&
                 cost is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
                 cost.SystemId==row.SystemId && cost.Qty==row.Qty && cost.Price==row.Price && cost.Name==row.Name && cost.Unit==row.Unit;
@@ -225,7 +251,9 @@ public partial class EstimateView
             ReferenceEquals(index.Rows, _rows) && ReferenceEquals(index.MountedPosition((int)item.Id), target) && SameFloor(_scopedFeedCursor ?? burst.Cursor) && sourceCurrent();
         bool Current() => ReferenceEquals(tab,NavigableCellTab) &&
             (burst.Accepted.Count==1 || ReferenceEquals(ExactCrossNoteMoneyTail(burst),item.Command)) && PendingOrConfirmedPrice(item) && SourceBasis();
-        if (!SameFloor(sourceCursor) || token.Text != EstimateVisualPolicy.Money(value) || !Current()) return;
+        if (!SameFloor(sourceCursor)) { TraceShare("refused_source_checkpoint"); return; }
+        if (token.Text != EstimateVisualPolicy.Money(value)) { TraceShare("refused_token_text"); return; }
+        if (!Current()) { TraceShare("refused_source_current"); return; }
         if (calculation is null || calculation.IsCompletedSuccessfully) Paint(calculation?.Result);
         else
         {
@@ -249,7 +277,7 @@ public partial class EstimateView
                 frame.After.Price != value || summaryAmount.HasValue && frame.After.Amount != summaryAmount ||
                 section?.Source != frame.SectionBefore)) return;
             var release = target.ShareCostPrice(token, Current, frame?.After);
-            if (!Current()) { release(); return; }
+            if (!Current()) { TraceShare("retired_during_paint"); release(); return; }
             if (frame is not null && section is not null)
             {
                 var hint = (SmrHintText.Text, SmrHintText.Visibility);
@@ -278,7 +306,9 @@ public partial class EstimateView
                 }
             }
             else tab.SharedPrice = release;
-            if (!Current() && ReferenceEquals(tab.SharedPrice, release)) tab.RetireSharedPrice();
+            if (!Current() && ReferenceEquals(tab.SharedPrice, release))
+            { TraceShare("retired_after_paint"); tab.RetireSharedPrice(); }
+            else TraceShare("paint_returned");
         }
     }
 

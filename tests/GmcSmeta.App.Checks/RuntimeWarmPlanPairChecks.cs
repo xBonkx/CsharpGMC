@@ -31,9 +31,14 @@ internal static class RuntimeWarmPlanPairChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        bool diagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR_DIAGNOSTIC")=="1";
+        // Separate fresh restore: never replay the already confirmed A on the
+        // original PosPair fixture.
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || document!=30072 ||
-            new SqlConnectionStringBuilder(connection).InitialCatalog!="GmcSmetaPilot_Test_Dot_PosPair_20261225")
-            throw new InvalidOperationException("Reviewed disposable pos-mode pair fixture required.");
+            new SqlConnectionStringBuilder(connection).InitialCatalog!="GmcSmetaPilot_Test_Dot_PosPairB_20261225")
+            throw new InvalidOperationException("Reviewed fresh disposable pos-mode pair fixture required.");
+        if(diagnostic&&!StartupTrace.Enabled)
+            throw new InvalidOperationException("Diagnostic requires GMC_SMETA_STARTUP_TRACE_DIR.");
         object? State(string name)=>Member(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
@@ -75,6 +80,10 @@ internal static class RuntimeWarmPlanPairChecks
                 State("_scopedCursor") is SqlWriteFeedCursor floor && State("_scopedMaterialsCursor") is SqlWriteFeedCursor matCursor &&
                 floor.IsSameCompletedCheckpoint(matCursor),"different warm owners/checkpoints");
             var native=ReadRows();
+            Need(SeededRoots.All(id=>native.TryGetValue((id,"purchase_price"),out var plan)&&plan.MatchesNative(3d)&&
+                native.TryGetValue((id,"work_price"),out var work)&&work.MatchesNative(2d)&&
+                native.TryGetValue((id,"procurement_count"),out var count)&&count.MatchesNative(0L)),
+                "fixture not the exact untouched seed; no replay");
             var candidates=SeededRoots.Where(id=>kp.Items.OfType<EditableEstimateRow>().Any(r=>r.Id==id&&!r.IsSystem) &&
                 materials.Items.OfType<EstimateView.MaterialsRow>().Any(r=>r.PositionId==id&&!r.IsSystemHeader) &&
                 native.TryGetValue((id,"purchase_price"),out var plan)&&plan.MatchesNative(3d)&&
@@ -111,6 +120,8 @@ internal static class RuntimeWarmPlanPairChecks
             int historyCount=History("_scopedUndo").Length;
             Need(historyCount==0,"this isolated run must own only its pair");
             object? burst=null,queue=null;
+            var operations=new HashSet<Guid>();
+            bool firstBorrow=false;
             bool Pending(int count)=>burst is not null&&ReferenceEquals(burst,State("_scopedCellBurst"))&&
                 ReferenceEquals(queue,State("_scopedQueue"))&&queue is ContractCellSaveQueue {PendingCount:>0,Blocked:false} &&
                 Member(burst,"Accepted") is System.Collections.IEnumerable entries &&
@@ -130,6 +141,40 @@ internal static class RuntimeWarmPlanPairChecks
                     (tab=="Estimate"?kp.IsVisible:materials.IsVisible));
                 Console.WriteLine($"WARM_PLAN_PAIR_SWITCH direction={reverse} tab={tab} held=True ms={clock.Elapsed.TotalMilliseconds:F1}");
             }
+            // Only observe existing state; no invocation of writer/admission,
+            // no forcing a lazy row map, and no changing any owner or token.
+            void Diagnose(string phase)
+            {
+                if(!diagnostic)return;
+                var m=Mat(planId);var k=Kp(planId);var tab=State("_acceptedCellTab");
+                var entries=(Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().ToArray()??[];
+                var cmd=entries.Length==1?Member(entries[0],"Command") as SqlWritePreparedCommand:null;
+                object? paint=null;
+                if(State("_materialsSalePreviews") is System.Collections.IDictionary paints)
+                    foreach(System.Collections.DictionaryEntry p in paints)
+                        if(ReferenceEquals(Member(p.Key,"Item1"),m)&&Member(p.Key,"Item2")?.ToString()=="Cost")
+                        {paint=p.Value;break;}
+                var batch=Member(paint,"Batch");var token=Member(paint,"Token");
+                var before=Member(batch,"Before") as IReadOnlyDictionary<long,CostMaterialsPosition>;
+                var after=Member(batch,"After") as IReadOnlyDictionary<long,CostMaterialsPosition>;
+                SqlScopedNumericCell? Number(string state,string field)=>
+                    Member(State(state),"Numbers") is IReadOnlyDictionary<(long,string),SqlScopedNumericCell> numbers
+                        ? numbers.GetValueOrDefault((planId,field)):null;
+                bool SameNumber(string field)=>Number("_scopedCells",field) is {} a&&Number("_scopedMaterialsCells",field) is {} b&&
+                    SqlPlainPositionRead.SameIdentity(a.Identity,b.Identity)&&a.FormulaEvidence.Value is null&&b.FormulaEvidence.Value is null&&a.Value.Equals(b.Value);
+                var floor=State("_scopedCursor") as SqlWriteFeedCursor;
+                bool SameFloor(string key)=>floor is not null&&State(key) is SqlWriteFeedCursor cursor&&floor.IsSameCompletedCheckpoint(cursor);
+                var index=State("_rowViewIndex");
+                var mounted=Member(index,"_byPositionId") as System.Collections.IDictionary;
+                var key=checked((int)planId);
+                bool present=mounted?.Contains(key)==true;
+                var identity=State("_scopedEstimateIdentity") as SqlEstimateIdentityOriginal;
+                var revision=State("_serverRevision");
+                Console.WriteLine($"WARM_PLAN_DIAG phase={phase} mode={State("_visibleEstimateMode")} unsafe={Unsafe()} pending={Pending(1)} accepted={tab is not null} accepted_same_burst={ReferenceEquals(Member(tab,"Burst"),burst)} source_row={ReferenceEquals(Member(tab,"Row"),m)} source_grid_same={ReferenceEquals(Member(tab,"Rows"),materials.ItemsSource)} shared={Member(tab,"SharedPrice") is not null} first_preview={entries.Length==1&&Member(entries[0],"PricePreview") is not null} ordinary_command={cmd?.Adapter is SqlPurchasePriceKeyCommand} financial_basis={Member(burst,"FinancialRootBasis") is not null} addressed={Member(burst,"AddressedPurchaseLane") is true} running={Member(burst,"Running") is true} history={History("_scopedUndo").Length}");
+                Console.WriteLine($"WARM_PLAN_DIAG_NATIVE phase={phase} plan_same={SameNumber("purchase_price")} qty_same={SameNumber("qty")} sale_same={SameNumber("price")} kp_plan_before={Number("_scopedCells","purchase_price")?.Value.MatchesNative(3d)==true} kp_mount={present&&ReferenceEquals(mounted![key],k)} identity={identity?.Rows.ContainsKey(planId)==true} identity_floor={ReferenceEquals(State("_scopedIdentityCursor"),floor)} materials_floor={SameFloor("_scopedMaterialsCursor")} materials_basis={ReferenceEquals(State("_scopedMaterialsCursor"),State("_materialsFeedBasis"))} materials_observed={SameFloor("_materialsFeedObserved")} estimate_observed={SameFloor("_scopedFeedCursor")} kp_revision={Equals(State("_publishedEstimateRevision"),revision)} materials_revision={Equals(State("_materialsRevision"),revision)}");
+                Console.WriteLine($"WARM_PLAN_DIAG_TOKEN phase={phase} matched_paint={paint is not null} pending={Equals(Member(paint,"SettledAfter"),long.MaxValue)} financial={Member(paint,"Financial") is true} superseded={Member(paint,"SupersededFinancial") is true} uncertain={Member(paint,"Uncertain") is true} source_snapshot={ReferenceEquals(Member(paint,"Snapshot"),State("_materialsData"))} visit={Equals(Member(paint,"Visit"),State("_materialsFeedVisit"))} writer={cmd is not null&&ReferenceEquals(Member(batch,"NativeWriter"),cmd)} inputs={cmd is not null&&ReferenceEquals(Member(batch,"Inputs"),cmd.Intent.Changes)} before_row={before?.Count==1&&ReferenceEquals(before.GetValueOrDefault(planId),m.Source)} after_plan={after?.Count==1&&after.GetValueOrDefault(planId)?.Plan==7m} token_text={Equals(Member(token,"Text"),EstimateVisualPolicy.Money(7m))} source_visible_plan={m.PendingCostText==Money.Format(7m)} kp_borrow_exact={k.PreviewPurchaseText==EstimateVisualPolicy.Money(7m)} kp_original_display={k.PreviewPurchaseText==k.PurchaseText}");
+            }
+
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
             {
@@ -138,9 +183,24 @@ internal static class RuntimeWarmPlanPairChecks
                     using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) AND NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id)",conn,tx);
                     hold.Parameters.AddWithValue("@id",first.Id);hold.Parameters.AddWithValue("@doc",document);hold.CommandTimeout=5;
                     Need(Convert.ToInt64(hold.ExecuteScalar(),CultureInfo.InvariantCulture)==first.Id,"native lock not acquired");
+                    Diagnose("before_A");
                     Gesture(first);burst=State("_scopedCellBurst");queue=State("_scopedQueue");
                     Await("first actual queue head",()=>Pending(1));
+                    Diagnose("A_held_before_switch");
                     SwitchHeld(second.Tab);
+                    Diagnose("immediate_after_switch");
+                    if(diagnostic)
+                    {
+                        // Only the first actual A is tested in this diagnostic.
+                        // Do not attempt B regardless of the observation.
+                        var clock=Stopwatch.StartNew();
+                        Program.PumpUntil(()=>Unsafe()||Kp(planId).PreviewPurchaseText==EstimateVisualPolicy.Money(7m)||
+                            clock.Elapsed>TimeSpan.FromSeconds(4),"diagnostic first warm borrow");
+                        firstBorrow=Pending(1)&&Kp(planId).PreviewPurchaseText==EstimateVisualPolicy.Money(7m);
+                        Diagnose("settled_local_while_A_held");
+                    }
+                    else
+                    {
                     Await("first visible across warmed views",()=>reverse?materials.IsVisible:
                         Kp(planId).PreviewPurchaseText==EstimateVisualPolicy.Money(7m));
                     Gesture(second);
@@ -158,16 +218,26 @@ internal static class RuntimeWarmPlanPairChecks
                     Await("combined visible return",()=>reverse?ExactKp():ExactMaterials(true));
                     Need(Pending(2),"warm return waited for SQL");
                     Console.WriteLine($"WARM_PLAN_PAIR_PENDING reverse={reverse} first={first.Id}:{first.Field} second={second.Id}:{second.Field} held=True two_actual_commands=True both_views_exact=True");
+                    }
                 }
                 finally{tx.Rollback();}
             }
 
             Program.PumpUntil(()=>Unsafe()||Idle(),"actual pair SQL and authoritative publication");
-            Need(!Unsafe()&&History("_scopedUndo").Length==2,"missing individual confirmed own history");
-            var confirmed=History("_scopedUndo");var operations=new HashSet<Guid>();
-            VerifyReceipt(confirmed[0],first,false);VerifyReceipt(confirmed[1],second,false);
+            Need(!Unsafe()&&History("_scopedUndo").Length==(diagnostic?1:2),"missing individual confirmed own history");
+            var confirmed=History("_scopedUndo");
+            VerifyReceipt(confirmed[0],first,false);
             var desired=new Dictionary<(long,string),SqlWriteValue>(native);
             desired[(first.Id,first.Field)]=SqlWriteValue.From(first.After);
+            if(diagnostic)
+            {
+                Confirm(desired);
+                HistoryAction(true,first);Confirm(native);
+                Need(operations.Count==2&&History("_scopedUndo").Length==0,"diagnostic own undo did not restore");
+                Console.WriteLine($"WARM_PLAN_DIAGNOSTIC_RESULT first_visible={firstBorrow} sole_own_A_confirmed=True restored=True journal_operations={operations.Count} second_mutation=False feature_pass=False");
+                return firstBorrow?0:1;
+            }
+            VerifyReceipt(confirmed[1],second,false);
             desired[(second.Id,second.Field)]=SqlWriteValue.From(second.After);
             Confirm(desired);
             void HistoryAction(bool undo,Edit edit)

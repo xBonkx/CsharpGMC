@@ -615,6 +615,106 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
+    public void QuantityOnlyReviewedSubsetRetainsOmittedNativeChildWithoutExcelOrdinal()
+    {
+        var old=Existing();
+        var parent=Existing(11,"group") with {Name="manual parent",Quantity=7m,HasChildren=true,
+            HasDependencies=true,OrdinaryFamilyChildCount=2,SourceRow=10};
+        var child=Existing(12,"part") with {Name="manual child",Quantity=8m,ParentId=parent.Id,
+            ParentName=parent.Name,HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=11};
+        var spare=child with {Id=13,Name="manual omitted",Quantity=5m,SourceRow=12,Note="manual note retained",
+            Formulas="{\"qty\":\"=2+3\"}",ExtraJson=ExcelSourceIdentity.Initial("{\"keep\":{\"id\":13}}","old omitted",1m)};
+        var native=new[]{old,parent,child,spare};
+        var sourceRoot=Incoming(parent,2,"group") with {StableId=null,Quantity=2m,SourceRow=4};
+        var sourceChild=Incoming(child,3,"renamed part") with {StableId=null,ParentOrdinal=2,ParentName="group",SourceRow=5};
+        var incoming=new[]{Incoming(old) with {StableId=null},sourceRoot,sourceChild};
+        SqlEstimateIdentityOriginal.Row Actual(ExcelExistingDbRow row)=>Raw(row) with
+            {Formulas=SqlWriteValue.From(row.Formulas.Length==0?null:row.Formulas)};
+        var raw=native.Select(Actual).ToArray();
+        var plan=Plan(native,incoming);
+        Assert.True(plan.HasUnreviewedRequiredFamilyParents);
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan,raw,[1]));
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner,allowFamilyAppend:false));
+        var shown=Assert.Single(offer.Rows);
+        Assert.Contains(parent,shown.Candidates);
+        Assert.Null(shown.FamilyFor(parent.Id)); // actual subset must explicitly choose a physical member
+        var members=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(shown.FamilyReviewFor(parent.Id));
+        Assert.False(members.AllowsNewChildren);
+        Assert.Contains(child,Assert.Single(members.Rows).Candidates);
+        var choice=offer.Choose([],2,parent.Id,[new(Assert.Single(members.Rows).Source,child)]);
+        var reviewed=plan.ResolveScopedQuantityMapping(Owner,choice,allowFamilyAppend:false);
+        var omitted=Assert.Single(reviewed.Differences,d=>d.Existing==spare);
+        Assert.Null(omitted.Source);Assert.Equal(ExcelExistingChangeKind.DeletedInSource,omitted.Kind);
+        Assert.Equal(ExcelExistingAction.Skip,omitted.Action);Assert.False(reviewed.IsReviewedMapping(Owner,omitted));
+
+        var evidence=Prepare(reviewed,raw,[1]);
+        Assert.Equal(new[]{2,3},evidence.ReviewedFamily.Select(row=>row.Source.Ordinal));
+        Assert.Equal(new[]{parent.Id,child.Id},evidence.ReviewedFamily.Select(row=>row.Existing.Id));
+        Assert.Equal(spare,Assert.Single(evidence.ReviewedOmittedChildren));
+        Assert.Equal(new[]{parent.Id,child.Id,spare.Id},evidence.ReviewedNativeFamily.Select(row=>row.Id));
+        var edit=Assert.Single(evidence.Edits);
+        Assert.Equal(old.Id,edit.Existing.Id);
+        Assert.Equal(new[]{"qty","extra_json"},edit.Changes.Select(change=>change.Target.Field));
+        Assert.All(edit.Changes,change=>Assert.Equal(old.Id,change.Target.Id));
+        Assert.Equal(SqlWriteValue.From((double)old.Quantity),edit.Changes[0].Expected);
+        Assert.Equal(SqlWriteValue.From(3d),edit.Changes[0].Desired);
+        Assert.Null(evidence.ReviewedFamilyDigest);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw,[2]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw,[3]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw,[4])); // no fictitious Excel ordinal for the omitted child
+        Assert.Same(evidence.ReviewedScope,evidence.SelectOrdinals([1]).ReviewedScope);
+
+        // Every omitted native original is required at comparison; a different
+        // raw value, formula, parent or missing member cannot be silently retained.
+        foreach(var changed in new[]{
+            Actual(spare) with {Quantity=SqlWriteValue.From(Math.BitIncrement((double)spare.Quantity))},
+            Actual(spare) with {Formulas=SqlWriteValue.From("{\"qty\":\"=5\"}")},
+            Actual(spare) with {Extra=SqlWriteValue.From(spare.ExtraJson+" ")},
+            Actual(spare) with {Parent=child.Id}})
+            Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw.Select(row=>row.Id==spare.Id?changed:row).ToArray(),[1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,raw.Where(row=>row.Id!=spare.Id).ToArray(),[1]));
+        var protectedPlan=Plan(native.Select(row=>row.Id==spare.Id?row with{HasSignedAct=true}:row).ToArray(),incoming);
+        var protectedOffer=protectedPlan.ScopedQuantityMapping(Owner,allowFamilyAppend:false);
+        Assert.True(protectedOffer is null || Assert.Single(protectedOffer.Rows).Candidates.Count==0);
+        Assert.Throws<SqlWriteDependencyException>(()=>protectedPlan.ResolveScopedQuantityMapping(Owner,choice,allowFamilyAppend:false));
+    }
+
+    [Fact]
+    public void ReviewedSubsetNativeDigestIncludesOmittedChildAndRejectsLateRawOrMembershipDrift()
+    {
+        string Digest(double quantity=5d,string map="{\"qty\":\"=2+3\"}",string note="manual",bool remove=false,bool add=false)
+        {
+            object?[][] rows=[[11L,null,7d,"{}","parent"],[12L,11L,8d,"{}","child"],
+                [13L,11L,quantity,map,note]];
+            if(remove)rows=rows.Take(2).ToArray();
+            if(add)rows=rows.Append([14L,11L,1d,"{}","new"]).ToArray();
+            using var reader=ScriptedReader.Of((new[]{"id","name"},new object?[][]{[7L,"section"]}),
+                (new[]{"id","parent_id","qty","formulas","note"},rows));
+            return SqlEstimateIdentityCommand.DigestExcelNativeRows(reader,2,default,expectedRows:4);
+        }
+        var original=Digest();
+        Assert.Equal(original,Digest());
+        Assert.NotEqual(original,Digest(quantity:Math.BitIncrement(5d)));
+        Assert.NotEqual(original,Digest(map:"{\"qty\":\"=5\"}"));
+        Assert.NotEqual(original,Digest(note:"manual "));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(remove:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(add:true));
+        // The active typed command seals the complete native guard list before
+        // DML and checks the same digest after journaling, readback and inverse.
+        var db=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db");
+        var writer=File.ReadAllText(Path.Combine(db,"SqlEstimateIdentityCommand.Excel.cs"));
+        Assert.Contains("var native=family.NativeRows;",writer);
+        Assert.Contains("evidence.ReviewedNativeFamily.Any(row=>selected.Contains(row.Id))",writer);
+        Assert.Equal(2,writer.Split("RequireReviewedExcelFamily(conn,tx,default)").Length-1);
+        Assert.Contains("ReadReviewedExcelFamilyDigest(conn,tx,original.Owner.ContractId,family,token)",writer);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM @wanted member",writer);
+        Assert.Contains("dbo.procurement p{{hold}} ON p.position_id=w.id",writer);
+        Assert.Contains("RequireReviewedExcelFamily(conn,tx,token)",File.ReadAllText(Path.Combine(db,"SqlEstimateIdentityCommand.Sql.cs")));
+    }
+
+
+    [Fact]
     public void ReviewedFamilyNativeDigestRejectsRawPeerDriftAndMembershipChange()
     {
         string Digest(double quantity,string extra,bool addChild=false)

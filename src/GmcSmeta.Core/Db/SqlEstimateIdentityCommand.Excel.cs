@@ -17,10 +17,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         Guid operation, Guid session,bool inverse=false)
     {
         ArgumentNullException.ThrowIfNull(evidence);
-        if(evidence.ReviewedFamily.Count!=0 && evidence.ReviewedFamilyDigest is null)
+        if(evidence.ReviewedNativeFamily.Count!=0 && evidence.ReviewedFamilyDigest is null)
             throw new SqlWriteDependencyException("Reviewed Excel family must be sealed by the native comparison Snapshot.");
         var selected = evidence.Edits.Select(edit => edit.Existing.Id).ToArray();
-        if(evidence.ReviewedFamily.Any(row=>selected.Contains(row.Existing.Id)))
+        if(evidence.ReviewedNativeFamily.Any(row=>selected.Contains(row.Id)))
             throw new SqlWriteDependencyException("Reviewed Excel family is read-only.");
         var original = new SqlEstimateIdentityOriginal(evidence.Nonce, evidence.Owner, evidence.Edits.Select(edit => edit.NativeOriginal));
         var after = evidence.Edits.ToDictionary(edit => edit.Existing.Id,
@@ -251,10 +251,12 @@ internal sealed partial class SqlEstimateIdentityCommand
     // are not selected write targets. Checking both existing and missing child/
     // procurement/link ranges prevents a newly attached protected dependency.
     internal static string ReadReviewedExcelFamilyDigest(SqlConnection conn,SqlTransaction tx,long contract,
-        IReadOnlyList<SqlExcelAppendCommand.KeptRow> family,CancellationToken token)
+        ExcelExistingUpdatePlan.ReviewedQuantityFamily family,CancellationToken token)
     {
-        if(family.Count is <2 or >MaxExcelPreservedRows || family.Select(row=>row.Existing.Id).Distinct().Count()!=family.Count ||
-            family.Any(row=>!row.RetainsOrdinaryValues))throw new SqlWriteDependencyException("Incomplete reviewed Excel family.");
+        var native=family.NativeRows;
+        if(family.Mapped.Count<2 || native.Count is <2 or >MaxExcelPreservedRows || native.Select(row=>row.Id).Distinct().Count()!=native.Count ||
+            family.Mapped.Any(row=>!row.RetainsOrdinaryValues) || family.OmittedChildren.Any(row=>row.ParentId is null))
+            throw new SqlWriteDependencyException("Incomplete reviewed Excel family.");
         var locks=tx.IsolationLevel==IsolationLevel.ReadCommitted ? " WITH(ROWLOCK,HOLDLOCK,FORCESEEK)" : "";
         using var cmd=new SqlCommand("""
             DECLARE @wanted TABLE(id bigint PRIMARY KEY, system_id bigint NOT NULL, parent_id bigint NULL);
@@ -280,18 +282,18 @@ internal sealed partial class SqlEstimateIdentityCommand
             SELECT p.* FROM @wanted w JOIN dbo.positions p{{hold}} ON p.id=w.id ORDER BY p.id;
             """.Replace("{{hold}}",locks,StringComparison.Ordinal),conn,tx);
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
-        cmd.Parameters.Add("@family",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(family.Select(row=>
-            new {id=row.Existing.Id,system=row.Existing.SystemId,parent=row.Existing.ParentId}));
+        cmd.Parameters.Add("@family",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(native.Select(row=>
+            new {id=row.Id,system=row.SystemId,parent=row.ParentId}));
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        return DigestExcelNativeRows(reader,2,token,expectedRows:family.Count+family.Select(row=>row.Existing.SystemId).Distinct().Count());
+        return DigestExcelNativeRows(reader,2,token,expectedRows:native.Count+native.Select(row=>row.SystemId).Distinct().Count());
     }
 
     private void RequireReviewedExcelFamily(SqlConnection conn,SqlTransaction tx,CancellationToken token)
     {
-        if(excelQuantity is not {ReviewedFamily.Count:>0} reviewed)return;
+        if(excelQuantity is not {ReviewedScope:{} family} reviewed)return;
         if(reviewed.ReviewedFamilyDigest is not {} expected ||
-            !string.Equals(expected,ReadReviewedExcelFamilyDigest(conn,tx,original.Owner.ContractId,reviewed.ReviewedFamily,token),
+            !string.Equals(expected,ReadReviewedExcelFamilyDigest(conn,tx,original.Owner.ContractId,family,token),
                 StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Reviewed Excel family native preimage changed; compare again.");
     }

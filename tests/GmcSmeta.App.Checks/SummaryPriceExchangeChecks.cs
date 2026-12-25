@@ -89,6 +89,7 @@ internal static class SummaryPriceExchangeChecks
             SqlLinkedFinancialGraph.Same(original.Graph,cmd.CreateInverse(session,confirmed,Guid.NewGuid()).ExpectedGraph),
             "Native readback / one own receipt / exact Undo");
         CheckPendingSale(summary,cmd);
+        SummaryContractPreviewPublicationChecks.Run();
         var companyOriginal=original with
         {
             Identity=owner with {CompanyId=8}, IndependentCompanyQuantities=new HashSet<long>{10,11,12}

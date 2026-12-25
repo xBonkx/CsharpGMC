@@ -95,12 +95,12 @@
                                 <ComboBoxItem Content="Скан письма"/>
                                 <ComboBoxItem Content="Подтверждение отправки"/>
                             </ComboBox>
-                            <Button Style="{StaticResource PythonToolbarButton}" Content="Добавить PDF / фото…" Click="FileAdd_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
-                            <Button Style="{StaticResource PythonToolbarButton}" Content="Открыть" Click="FileOpen_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
-                            <Button Style="{StaticResource PythonToolbarButton}" Content="Название…" Click="FileRename_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
-                            <Button Style="{StaticResource PythonToolbarButton}" Content="Включить / исключить" Click="FileToggle_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
-                            <Button Style="{StaticResource PythonToolbarButton}" Content="Выше" ContentTemplate="{StaticResource IconOnlyArrowUp}" AutomationProperties.Name="Выше" ToolTip="Выше" Click="FileUp_Click" Margin="{StaticResource LayoutAuxActionGap}" Width="32" MinWidth="32" Padding="4" />
-                            <Button Style="{StaticResource PythonToolbarButton}" Content="Ниже" ContentTemplate="{StaticResource IconOnlyArrowDown}" AutomationProperties.Name="Ниже" ToolTip="Ниже" Click="FileDown_Click" Margin="{StaticResource LayoutAuxActionGap}" Width="32" MinWidth="32" Padding="4" />
+                            <Button Style="{StaticResource PythonToolbarButton}" Content="Добавить PDF / фото…" x:Name="FileAddButton" Click="FileAdd_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
+                            <Button Style="{StaticResource PythonToolbarButton}" Content="Открыть" x:Name="FileOpenButton" Click="FileOpen_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
+                            <Button Style="{StaticResource PythonToolbarButton}" Content="Название…" x:Name="FileRenameButton" Click="FileRename_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
+                            <Button Style="{StaticResource PythonToolbarButton}" Content="Включить / исключить" x:Name="FileToggleButton" Click="FileToggle_Click" Padding="10,5" Margin="{StaticResource LayoutAuxActionGap}"/>
+                            <Button Style="{StaticResource PythonToolbarButton}" Content="Выше" ContentTemplate="{StaticResource IconOnlyArrowUp}" AutomationProperties.Name="Выше" ToolTip="Выше" x:Name="FileUpButton" Click="FileUp_Click" Margin="{StaticResource LayoutAuxActionGap}" Width="32" MinWidth="32" Padding="4" />
+                            <Button Style="{StaticResource PythonToolbarButton}" Content="Ниже" ContentTemplate="{StaticResource IconOnlyArrowDown}" AutomationProperties.Name="Ниже" ToolTip="Ниже" x:Name="FileDownButton" Click="FileDown_Click" Margin="{StaticResource LayoutAuxActionGap}" Width="32" MinWidth="32" Padding="4" />
                         </WrapPanel>
                         <CheckBox x:Name="CombineBox" Margin="0,4,0,10" Content="Дополнительно собрать письмо и приложения в один PDF"/>
                         <TextBlock x:Name="ReleasesLabel" Text="Выпуски (двойной щелчок — открыть папку):" Margin="0,0,0,4"/>

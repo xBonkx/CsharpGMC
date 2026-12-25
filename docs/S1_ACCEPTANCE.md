@@ -1329,3 +1329,10 @@
 - 13.4.4.1/01.4 Standalone system SMR transfer native terminal packet. - [A1619](S1_ACCEPT_A1000.md#s01-accept-a1619)
 - 01.6/09.7.4 Reverse cost-origin proof diagnostic only. - [A1620](S1_ACCEPT_A1000.md#s01-accept-a1620)
 - 09.7.1/01.7 Real ordinary pos-mode warm purchase/work pair attempt. - [A1621](S1_ACCEPT_A1000.md#s01-accept-a1621)
+
+- 01.7 Common native typed editor focus without redundant dispatcher retry. - [A1622](S1_ACCEPT_A1000.md#s01-accept-a1622)
+- 09.7.4/01.7 Summary shared final provisional sell label. - [A1623](S1_ACCEPT_A1000.md#s01-accept-a1623)
+- 07.5 Existing bound GUID attachment metadata buttons. - [A1624](S1_ACCEPT_A1000.md#s01-accept-a1624)
+- 04.5.2 Reviewed explicit child subset with independent quantity only. - [A1625](S1_ACCEPT_A1000.md#s01-accept-a1625)
+- 11.3.4 Stable Summary supplier assignment reuses exact complete work pairs. - [A1626](S1_ACCEPT_A1000.md#s01-accept-a1626)
+- 13.4.4.2/09.7.1/01.6 Leaf stage exact ACK and real warm pos pair diagnostic. - [A1627](S1_ACCEPT_A1000.md#s01-accept-a1627)

@@ -264,8 +264,22 @@ public sealed class ExcelExistingUpdatePlan
 
     // Freeze the complete explicitly mapped direct family for a quantity-only
     // packet. Every source member remains read-only, including manual values.
-    // A native extra child or new Excel child still belongs to the append path.
-    internal IReadOnlyList<SqlExcelAppendCommand.KeptRow>? ReviewedQuantityOnlyFamily(SqlSectionIdentity owner)
+    // Unlisted native children are a read-only guard, never a made-up source ordinal.
+    // New Excel children still require the atomic append path.
+    internal sealed class ReviewedQuantityFamily
+    {
+        internal IReadOnlyList<SqlExcelAppendCommand.KeptRow> Mapped {get;}
+        internal IReadOnlyList<ExcelExistingDbRow> OmittedChildren {get;}
+        internal IReadOnlyList<ExcelExistingDbRow> NativeRows {get;}
+        internal ReviewedQuantityFamily(IEnumerable<SqlExcelAppendCommand.KeptRow> mapped,IEnumerable<ExcelExistingDbRow> omitted)
+        {
+            Mapped=Array.AsReadOnly(mapped.OrderBy(row=>row.Existing.Id).ToArray());
+            OmittedChildren=Array.AsReadOnly(omitted.OrderBy(row=>row.Id).ToArray());
+            NativeRows=Array.AsReadOnly(Mapped.Select(row=>row.Existing).Concat(OmittedChildren).OrderBy(row=>row.Id).ToArray());
+        }
+    }
+
+    internal ReviewedQuantityFamily? ReviewedQuantityOnlyFamily(SqlSectionIdentity owner)
     {
         if(!HasReviewedFamily || ReviewedNoWriteProof(owner) is null || _reviewedChildAppends.Count!=0 ||
             Differences.Any(d=>d.ReviewedNewChild || d is {Kind:ExcelExistingChangeKind.Added,Source:not null}))return null;
@@ -278,18 +292,34 @@ public sealed class ExcelExistingUpdatePlan
         var roots=mapped.Where(d=>d.Source!.ParentOrdinal is null).ToDictionary(d=>d.Source!.Ordinal);
         var children=mapped.Where(d=>d.Source!.ParentOrdinal is not null).ToLookup(d=>d.Source!.ParentOrdinal!.Value);
         if(roots.Count==0 || children.Any(group=>!roots.ContainsKey(group.Key)))return null;
+        var nativeChildren=_originalRows.Where(row=>row.ParentId.HasValue).ToLookup(row=>row.ParentId!.Value);
+        var mappedIds=mapped.Select(d=>d.Existing!.Id).ToHashSet();
+        var differencesByNative=Differences.Where(d=>d.Existing is not null).ToLookup(d=>d.Existing!.Id);
+        var omitted=new List<ExcelExistingDbRow>();var allIds=new HashSet<long>(mappedIds);
         foreach(var (ordinal,difference) in roots)
         {
             var parent=difference.Existing!;
             var members=children[ordinal].ToArray();
-            if(members.Length==0 || !MatchesRetainedFamilyMember(difference.Source!,parent,null,members.Length) ||
-                !_originalRows.Where(r=>r.ParentId==parent.Id).Select(r=>r.Id).Order()
-                    .SequenceEqual(members.Select(d=>d.Existing!.Id).Order()) ||
-                members.Any(child=>!MatchesRetainedFamilyMember(child.Source!,child.Existing!,parent,0,allowReviewedRename:true)))
-                return null;
+            var actual=nativeChildren[parent.Id].ToArray();
+            var matched=members.Select(d=>d.Existing!.Id).ToHashSet();
+            if(members.Length==0 || actual.Length<members.Length || !MatchesRetainedFamilyMember(difference.Source!,parent,null,actual.Length) ||
+                actual.Select(row=>row.Id).Distinct().Count()!=actual.Length ||
+                !matched.IsSubsetOf(actual.Select(row=>row.Id)) ||
+                members.Any(child=>!MatchesRetainedFamilyMember(child.Source!,child.Existing!,parent,0,allowReviewedRename:true)) ||
+                actual.Any(child=>!IsRetainableFamilyMember(child,parent,0)))return null;
+            foreach(var child in actual.Where(row=>!matched.Contains(row.Id)))
+            {
+                // The exact original child must still be represented as a
+                // native-only read-only omission. Never assign another source,
+                // silently drop an ID or let the independent qty writer own it.
+                if(!allIds.Add(child.Id) || differencesByNative[child.Id].Take(2).ToArray() is not
+                    [{Source:null,Existing:{} retained,Kind:ExcelExistingChangeKind.DeletedInSource,Action:ExcelExistingAction.Skip,
+                      SafeToApply:false,SafeForBulk:false}] || retained!=child)return null;
+                omitted.Add(child);
+            }
         }
-        return Array.AsReadOnly(mapped.Select(d=>new SqlExcelAppendCommand.KeptRow(d.Source!,d.Existing!,RetainsOrdinaryValues:true))
-            .OrderBy(row=>row.Existing.Id).ToArray());
+        if(allIds.Count>SqlEstimateIdentityCommand.MaxExcelPreservedRows)return null;
+        return new(mapped.Select(d=>new SqlExcelAppendCommand.KeptRow(d.Source!,d.Existing!,RetainsOrdinaryValues:true)),omitted);
     }
 
     internal sealed record ScopedMappingOffer(string PlanId,IReadOnlyList<ScopedMappingRow> Rows,
@@ -538,15 +568,16 @@ public sealed class ExcelExistingUpdatePlan
         if(!independentAppend && !hasExpansionOffer && rows.Any(row=>row.CoveredFamily is not null))
         {
             if(!independent)return null;
-            // Quantity-only review can retain a complete mapped direct family.
-            // A subset or new-child offer still needs the append transaction;
-            // otherwise the only valid choice is to skip that entire family.
+            // Quantity-only review retains the complete native direct family,
+            // even when Excel explicitly maps only a subset. Omitted children
+            // have their own guarded native preimage, never fictitious Excel rows.
+            // New child offers still need the append transaction.
             var needsAppend=Differences.Any(d=>d is {Kind:ExcelExistingChangeKind.Added,Source:not null});
             rows=rows.Select(row=>
             {
                 if(row.CoveredFamily is not {} covered)return row;
                 var candidates=row.Candidates.Where(parent=>!needsAppend &&
-                    parent.OrdinaryFamilyChildCount==covered.Count &&
+                    parent.OrdinaryFamilyChildCount>=covered.Count &&
                     (row.FamilyFor(parent.Id)?.Count==covered.Count ||
                         row.FamilyReviewFor(parent.Id) is {AllowsNewChildren:false} review && review.Rows.Count==covered.Count)).ToArray();
                 var keys=candidates.Select(parent=>parent.Id).ToHashSet();

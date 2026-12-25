@@ -98,7 +98,17 @@ internal static class GridEditingChecks
             CellEditingTemplate = new DataTemplate { VisualTree = input }
         });
         grid.ItemsSource = new[] { row };
-        grid.PreparingCellForEdit += (_, e) => GridEditInteraction.FocusTextEditor(grid, e);
+        bool delayTypedFocus=false;TextBox? delayedEditor=null;
+        grid.PreparingCellForEdit += (_, e) =>
+        {
+            if(delayTypedFocus)
+            {
+                e.EditingElement.ApplyTemplate();
+                delayedEditor=GridEditInteraction.FindTextEditor(e.EditingElement)??throw new InvalidOperationException("Delayed test editor unavailable");
+                delayedEditor.IsEnabled=false;
+            }
+            GridEditInteraction.FocusTextEditor(grid,e);
+        };
         var host = new Window { Content = grid, Width = 600, Height = 240, ShowInTaskbar = false, ShowActivated = false };
         host.Show();
         host.Activate();
@@ -158,6 +168,10 @@ internal static class GridEditingChecks
                     phases.Any(p=>p.Phase is "typing_focus_already" or "typing_focus")&&
                     phases.Any(p=>p.Phase=="typing_forward")&&phases.Any(p=>p.Phase=="typing_insert")&&
                     phases.All(p=>p.Milliseconds>=0),"Optional editor phase observer follows the actual first symbol");
+                Require(phases.Count(p=>p.Phase=="prepare_focus_retry_deferred")==
+                    phases.Count(p=>p.Phase=="prepare_focus_retry_suppressed") &&
+                    phases.All(p=>p.Phase!="prepare_focus_retry_queued"),
+                    "A successfully focused native typing gesture must not queue a redundant Loaded focus retry.");
                 int observed=phases.Count;
                 Require(inputEvent.Handled && cell.IsEditing, "KP one click + typing must start edit");
                 var inputEditor = GridEditInteraction.FindTextEditor(cell)!;
@@ -173,6 +187,28 @@ internal static class GridEditingChecks
                     "KP native commit must preserve typed value");
                 Pump();
             }
+            // Simulate an editor which is not yet enabled during preparation.
+            // Its synchronous typing bridge cannot deliver the first symbol;
+            // the very same guarded Loaded fallback must remain scheduled.
+            grid.CurrentCell = new DataGridCellInfo(row,cells[1].Column);
+            Require(cells[1].Focus(),"Delayed template cell focus");
+            delayTypedFocus=true;
+            var delayedPhases=new List<string>();var original=row.Value;
+            using(GridEditInteraction.ObserveInputPhases(grid,(phase,_)=>delayedPhases.Add(phase)))
+            {
+                TypeAtCell(cells[1],"7");
+                Require(delayedEditor is not null && cells[1].IsEditing && !delayedEditor.IsEnabled &&
+                    delayedPhases.Count(p=>p=="prepare_focus_retry_deferred")==1 &&
+                    delayedPhases.Count(p=>p=="prepare_focus_retry_queued")==1 &&
+                    !delayedPhases.Contains("prepare_focus_retry_suppressed"),
+                    "A genuine synchronous focus failure must retain exactly one guarded Loaded callback.");
+                delayTypedFocus=false;delayedEditor!.IsEnabled=true;
+                Require(grid.IsKeyboardFocusWithin || cells[1].Focus(),"Delayed editor still belongs to the focused cell.");
+                Pump();
+                Require(delayedPhases.Count(p=>p=="prepare_focus_retry")==1 && delayedEditor.IsKeyboardFocusWithin &&
+                    row.Value==original,"Genuine fallback must focus its original editor without inventing a submitted change.");
+            }
+            grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);Pump();
             grid.CurrentCell = new DataGridCellInfo(row, cells[1].Column);
             cells[1].Focus();
             grid.BeginningEdit += reject;
@@ -341,6 +377,7 @@ internal static class GridEditingChecks
             ItemsSource = new[] { first } };
         var column = new DataGridTextColumn { Binding = new Binding(nameof(Row.Value)) { Mode = BindingMode.TwoWay } };
         grid.Columns.Add(column);
+        grid.PreparingCellForEdit+=(_,e)=>GridEditInteraction.FocusTextEditor(grid,e);
         var host = new Window { Content = grid, Width = 350, Height = 200, ShowInTaskbar = false };
         host.Show();
         host.Activate();
@@ -364,7 +401,14 @@ internal static class GridEditingChecks
                 // Leave the forwarded event unhandled: the bridge must
                 // suppress its own fallback because the owner changed here.
             }));
-            var input = TypeAtCell(cell, "X");
+            var phases=new List<string>();TextCompositionEventArgs input;
+            using(GridEditInteraction.ObserveInputPhases(grid,(phase,_)=>phases.Add(phase)))
+            {
+                input=TypeAtCell(cell,"X");Pump();
+            }
+            Require(!phases.Contains("prepare_focus_retry_suppressed") &&
+                phases.Count(p=>p=="prepare_focus_retry_deferred")<=phases.Count(p=>p=="prepare_focus_retry_queued"),
+                "A departed owner must never be treated as a successful synchronous focus.");
             Require(input.Handled && departedEditor is not null && departedEditor.Text == beforeFallback &&
                     first.Value == "Первая" && next.Value == "Вторая" &&
                     ReferenceEquals(grid.CurrentCell.Item, next),

@@ -46,6 +46,8 @@ public partial class LetterEditorWindow
         !_closed && draft.Owner() && SqlRuntimeAdmission.GuidReaderReady:LegacyAdmissionCurrent;
     private bool ScopedNumberingCurrent=>_scopedDraft is {Basis.NumberingReady:true,Pending:null} &&
         EditorWriteAdmissionCurrent && !_revisionConflict;
+    private bool ScopedFilesCurrent=>_scopedDraft is {Basis.FileMetadataReady:true,Pending:null} &&
+        EditorWriteAdmissionCurrent && !_revisionConflict;
 
     internal static LetterEditorWindow EditScopedDraft(SqlServerLetters.DraftBasis basis,string plain,string connection,
         OrderedWriteGate order,Func<bool> owner)=>new(null,basis.Document(),connection,plain,new(basis,order,owner));
@@ -54,9 +56,10 @@ public partial class LetterEditorWindow
     {
         foreach(UIElement action in EditorActions.Children)
             if(action!=CloseButton && action!=SaveButton && action!=HistoryButton)action.Visibility=Visibility.Collapsed;
-        ObjectButton.Visibility=
-            FileCommands.Visibility=CombineBox.Visibility=Visibility.Collapsed;
-        FilesGrid.IsEnabled=false;RoleBox.IsEnabled=false;
+        ObjectButton.Visibility=CombineBox.Visibility=Visibility.Collapsed;
+        FileAddButton.Visibility=FileOpenButton.Visibility=Visibility.Collapsed;
+        RoleBox.IsEnabled=false;
+        RefreshScopedFileButtons();
         _draftUndo=new Button{Content="Отменить сохранение"};
         _draftRedo=new Button{Content="Повторить сохранение"};
         WorkspaceWindowUi.StyleButton(_draftUndo);WorkspaceWindowUi.StyleButton(_draftRedo);
@@ -92,10 +95,31 @@ public partial class LetterEditorWindow
         FormattingBar.Visibility=CanEditDraftBody?Visibility.Visible:Visibility.Collapsed;
         draft.InitialHeaders=CurrentDraftHeaders();
         draft.InitialRichBody=CanEditDraftBody?LettersPdf.SaveBody(BodyBox.Document):null;
+        RefreshScopedFileButtons();
         StatusText.Text=$"Черновик · версия {_letter.Revision}. "+
-            (CanEditDraftBody?"Номер, дата и файлы сохраняются без изменений.":"Форматированный текст сохранён без изменений; доступны реквизиты.");
+            (CanEditDraftBody?"Оригиналы файлов не изменяются.":"Форматированный текст сохранён без изменений; доступны реквизиты.");
         RefreshDraftButtons();
     }
+
+    private void RefreshScopedFileButtons()
+    {
+        if(_scopedDraft is not {} draft)return;
+        FileCommands.Visibility=draft.Basis.FileMetadataReady?Visibility.Visible:Visibility.Collapsed;
+        FileAddButton.Visibility=FileOpenButton.Visibility=Visibility.Collapsed;
+        FileUpButton.Visibility=FileDownButton.Visibility=draft.Basis.FileOrderReady?Visibility.Visible:Visibility.Collapsed;
+        // The metadata grid is always read-only; select by exact GUID and
+        // physical order, never by a temporary user sort.
+        FilesGrid.IsEnabled=draft.Basis.FileMetadataReady;
+        FilesGrid.CanUserSortColumns=false;
+    }
+
+    private static LetterAttachment ScopedFile(LetterDocument document,Guid id)=>
+        document.Files.SingleOrDefault(f=>f.Id==id)??throw new SqlWriteDependencyException("Original file not found.");
+
+    // PromptDialog.Value trims for a new title. A confirmation of the
+    // unchanged displayed value must retain the exact stored original.
+    internal static string ScopedFileTitleInput(string original,string initialDisplay,string raw,string trimmed)=>
+        raw==initialDisplay?original:trimmed;
 
     private void RefreshDraftButtons()
     {
@@ -104,7 +128,7 @@ public partial class LetterEditorWindow
         if(_draftRedo is not null)_draftRedo.IsEnabled=draft.Pending is null && draft.Redo is not null;
     }
 
-    internal LetterDocument DraftInput()
+    internal LetterDocument DraftInput(Action<LetterDocument>? fileEdit=null)
     {
         var draft=_scopedDraft!;
         var proposed=draft.Basis.Document();
@@ -132,15 +156,25 @@ public partial class LetterEditorWindow
                 proposed.Body=current;
             }
         }
+        // A metadata command can only mutate this private proposal.
+        // DraftCommand subsequently proves its exact supported native delta.
+        if(fileEdit is not null)
+        {
+            if(!draft.Basis.FileMetadataReady)throw new SqlWriteDependencyException("Original file metadata is not admitted.");
+            fileEdit(proposed);
+        }
         return proposed;
     }
 
-    private async Task<bool> TrySaveScopedDraftAsync()
+    private async Task<bool> TrySaveScopedDraftAsync(Action<LetterDocument>? fileEdit=null)
     {
         var draft=_scopedDraft!;
         if(!EditorWriteAdmissionCurrent || _revisionConflict)return false;
-        if(draft.Pending is not null)return await ResolveDraftAsync();
-        var proposed=DraftInput();
+        if(draft.Pending is not null)return fileEdit is null && await ResolveDraftAsync();
+        if(fileEdit is not null && !ScopedFilesCurrent)return false;
+        // The displayed file list is replaced by the exact readback on ACK,
+        // never mutated on request or on an unknown result.
+        var proposed=DraftInput(fileEdit);
         if(SqlServerLetters.DraftNumberNeedsAllocation(draft.Basis.Document(),proposed))
         {
             var basis=draft.Basis;

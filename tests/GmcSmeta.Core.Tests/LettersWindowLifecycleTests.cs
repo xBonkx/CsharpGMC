@@ -430,7 +430,10 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?", scoped);
         Assert.Contains("!_closed && draft.Owner() && SqlRuntimeAdmission.GuidReaderReady:LegacyAdmissionCurrent;", scoped);
         Assert.Contains("if(!EditorWriteAdmissionCurrent || _revisionConflict)return false;", scoped);
-        AssertBefore(scoped, "private async Task<bool> TrySaveScopedDraftAsync()", "if(draft.Pending is not null)return await ResolveDraftAsync();", "SqlServerLetters.DraftCommand.Create(");
+        AssertBefore(scoped, "private async Task<bool> TrySaveScopedDraftAsync(Action<LetterDocument>? fileEdit=null)",
+            "if(draft.Pending is not null)return fileEdit is null && await ResolveDraftAsync();", "var proposed=DraftInput(fileEdit);");
+        AssertBefore(scoped, "private async Task<bool> TrySaveScopedDraftAsync(Action<LetterDocument>? fileEdit=null)",
+            "if(draft.Pending is not null)return fileEdit is null && await ResolveDraftAsync();", "SqlServerLetters.DraftCommand.Create(");
         Assert.Contains("ProtectOwnerCloseWhile(this, () => _busy)", code);
     }
 

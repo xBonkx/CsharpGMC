@@ -1,5 +1,7 @@
 # S‑01 · Недоступные штатные команды
 
+**25.12.2026 22:32 - [A1622-A1627](S1_ACCEPT_A1000.md#s01-accept-a1622):** 43->43 open /13; focus retry90->0 exact 90/90 native, strict50 FAIL, GUID metadata native16/16, reviewed subset, stable Summary native work pair read1->0, exact Stage leaf ACK proof/test-only blocked five orphan links. Next: actual warm ordinary plan origin unsigned proof before admission; exact enabled-edge timing; all-view raw row evidence; remaining letter Add/Open/live modal. No whole transfer.
+
 **25.12.2026 22:14 - [A1616-A1621](S1_ACCEPT_A1000.md#s01-accept-a1616):** 43->43 open / 13 parents; large Summary 616/280 exact held forward PASS, Materials B-only aggregate PASS, strict50 FAIL; no complete whole step. Next reverse owner diagnostic evidence (no gate relaxation), 09.7.1 actual ShareCostPriceWithEstimate witness, 07.5 metadata buttons, independent linked ACK. 13.1.5.1 raw cents proof remains blocked.
 
 **25.12.2026 21:51 — [A1610-A1615](S1_ACCEPT_A1000.md#s01-accept-a1610):** 44→43 open / 13 parents; 07.4 eligible bound editor transferred to acceptance (07.3/5/6 remain). Numeric same-root 90/90 native/6 history, duplicate projected graph removed. KP→Materials actual absent held cross PASS, Summary B refused by current 256 header bound on doc37 (616); next build shared exact header delta and reverse cost-origin warm ownership, no large synchronous scan or relaxed guard. 01.7 strict max50 remains open.

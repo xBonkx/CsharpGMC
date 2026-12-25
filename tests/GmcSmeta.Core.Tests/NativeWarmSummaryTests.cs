@@ -164,6 +164,122 @@ public sealed class NativeWarmSummaryTests
         Assert.True(SqlLinkedFinancialGraph.Same(graph,restored.Graph));
     }
 
+    [Theory]
+    [InlineData("price","ok",true)]
+    [InlineData("work_price","ok",false)]
+    [InlineData("price","source-postimage",true)]
+    [InlineData("work_price","system-source-postimage",false)]
+    [InlineData("price","raw-price",true)]
+    [InlineData("work_price","terms",true)]
+    [InlineData("price","missing",true)]
+    [InlineData("work_price","extra",false)]
+    [InlineData("price","foreign",true)]
+    [InlineData("price","silent",false)]
+    [InlineData("work_price","changed-owner",true)]
+    [InlineData("price","fixed",true)]
+    [InlineData("work_price","acts",true)]
+    [InlineData("price","detached-model",false)]
+    [InlineData("price","wrong-parent",true)]
+    [InlineData("work_price","no-source",false)]
+    [InlineData("price","child",true)]
+    [InlineData("price","group",true)]
+    public void LeafStageOwnScalarAndInverseReuseTheSameNativeTerminalReader(string field,string fault,bool company)
+    {
+        const long stage=18,position=12,other=14;
+        (string[] Names,object?[][] Rows)[] Native()
+        {
+            var data=NativeGraph();
+            var header=data[0].Rows[1];header[6]=fault=="fixed"?25d:null;header[9]=field=="work_price"?"pos":"sum";
+            data[0]=(data[0].Names,[header]);
+            data[1]=(data[1].Names,[data[1].Rows[1]]);
+            var row=data[2].Rows[1];
+            if(fault=="no-source")row[4]=null;
+            data[2]=(data[2].Names,[row,[other,"Other","pc",6L,13L,fault=="child"?position:null,false,3d,7d,4d,"{}",2d,0d,0d]]);
+            data[3]=(data[3].Names,fault=="acts"?[data[3].Rows[1]]:[]);
+            data[4]=(data[4].Names,fault=="acts"?[data[4].Rows[1]]:[]);
+            return data;
+        }
+        using var sourceReader=ScriptedReader.Of(Native());
+        var graph=Assert.IsType<SqlLinkedFinancialGraph.Snapshot>(SqlLinkedFinancialGraph.Read(stage,sourceReader,null));
+        Assert.False(graph.HasOtherContract);
+        var owner=new SqlSectionIdentity(stage,9,Epoch,"kp","kp",company?3L:null,null,null,"",null,null,null,false,true,
+            StageOf:Owner,ParentKind:fault=="wrong-parent"?"main":"kp");
+        var terms=new Dictionary<long,(SqlWriteValue Vat,SqlWriteValue Discount)> { [stage]=(SqlWriteValue.From(10d),SqlWriteValue.From(3d)) };
+        var orders=new Dictionary<long,long?>{[position]=1,[other]=2};
+        LinkedStageClientMoney? Fresh(SqlLinkedFinancialGraph.Snapshot g)=>LinkedStageClientMoney.FromNative(g,terms,orders);
+        var model=Fresh(fault=="detached-model"?new(stage,graph.Cells.ToDictionary()):graph);
+        var original=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),owner,graph)
+            {EstimateCells=true,ClientStageMoney=model};
+        bool scope=fault is not ("fixed" or "acts" or "detached-model" or "wrong-parent");
+        Assert.Equal(scope,SqlFinancialGraphCommand.HasLinkedRootPublicationGraph(original));
+        var session=Guid.NewGuid();
+        var inputs=new Dictionary<long,string>{{position,"15.25"}};
+        if(fault=="group")inputs.Add(other,"15.25");
+        var command=SqlFinancialGraphCommand.CreateCells(original,field,inputs,Guid.NewGuid(),session);
+        Assert.Equal(15.25d,command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,position,field)].Value);
+        Assert.Equal(fault=="group"?15.25d:field=="price"?7d:2d,
+            command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,other,field)].Value);
+        Assert.Equal(graph.Cells[new(SqlWriteEntity.Contract,stage,"smr_amount")],
+            command.ExpectedGraph.Cells[new(SqlWriteEntity.Contract,stage,"smr_amount")]);
+        int calls=0;
+        SqlWriteReceipt Receipt(SqlFinancialGraphCommand cmd)=>new(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlFinancialGraphOriginal? Advance(SqlFinancialGraphCommand cmd,SqlFinancialGraphOriginal prior,long version,string drift)
+        {
+            var receipt=Receipt(cmd);
+            var floor=new SqlWriteFeedCursor(Epoch,version,1,7);var cursor=new SqlWriteFeedCursor(Epoch,version+1,1,7);
+            var page=new SqlWriteFeedPage(cursor,[new(drift=="foreign"?Guid.NewGuid():receipt.OperationId,session,Epoch,
+                receipt.RequestFingerprint,version+1,receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())],
+                silentJournalEntries:drift=="silent");
+            return cmd.AdvanceOwnLinkedRootPublication(original.FixtureNonce,prior,
+                drift=="changed-owner"?(owner with {StageOf=Owner+100}):owner,floor,page,receipt,session,(expected,ids)=>
+            {
+                calls++;
+                Assert.Equal(new[]{position},ids.Order());
+                var sets=Native();
+                SqlWriteEntity[] entities=[SqlWriteEntity.Contract,SqlWriteEntity.System,SqlWriteEntity.Position,
+                    SqlWriteEntity.Act,SqlWriteEntity.ActLine,SqlWriteEntity.Object,SqlWriteEntity.Tag];
+                for(int set=0;set<sets.Length;set++)
+                    foreach(var row in sets[set].Rows)
+                        for(int col=1;col<row.Length;col++)
+                            row[col]=expected.Cells[new(entities[set],(long)row[0]!,sets[set].Names[col])].Value;
+                if(drift=="source-postimage")sets[2].Rows[0][4]=99L;
+                if(drift=="system-source-postimage")sets[1].Rows[0][3]=99L;
+                if(drift=="raw-price")sets[2].Rows[0][8]=Math.BitIncrement((double)sets[2].Rows[0][8]!);
+                if(drift=="terms")sets[0].Rows[0][12]=Math.BitIncrement((double)sets[0].Rows[0][12]!);
+                if(drift=="missing")sets[2]=(sets[2].Names,[]);
+                else if(drift!="extra")sets[2]=(sets[2].Names,sets[2].Rows.Where(r=>ids.Contains((long)r[0]!)).ToArray());
+                using var reader=ScriptedReader.Of(sets[0],sets[1],sets[3],sets[4],sets[5],sets[6],sets[2]);
+                return SqlLinkedFinancialGraph.DecodeLinkedTerminalCurrent(reader,expected,ids,default);
+            });
+        }
+        LinkedStageClientMoney.Frame? frame=fault=="ok"?model!.Project(graph,command.ExpectedGraph,default):null;
+        var retained=Advance(command,original,20,fault);
+        if(fault!="ok")
+        {
+            Assert.Null(retained);
+            Assert.Equal(fault is "source-postimage" or "system-source-postimage" or "raw-price" or "terms" or "missing" or "extra"?1:0,calls);
+            return;
+        }
+        var canonical=Assert.IsType<LinkedStageClientMoney.Frame>(frame);
+        var before=canonical.Before[(int)stage].Totals;var after=canonical.After[(int)stage].Totals;
+        Assert.Equal(10m,after.VatRate);Assert.Equal(3m,after.DiscountPercent);
+        Assert.Equal(field=="price"?before.Materials+2.75m:before.Materials,after.Materials);
+        Assert.Equal(field=="work_price"?before.Smr+15.25m:before.Smr,after.Smr);
+        var terminal=Assert.IsType<SqlFinancialGraphOriginal>(retained);
+        Assert.Same(command.ExpectedGraph,terminal.Graph);
+        Assert.Null(terminal.ClientStageMoney); // independent terms/order must be read before publishing
+        Assert.Null(terminal.IndependentCompanyQuantities);Assert.Null(terminal.AddressedPurchases);
+        var fresh=Assert.IsType<LinkedStageClientMoney>(Fresh(terminal.Graph));
+        Assert.True(fresh.TryReuseTerminalCalculation(command,default));
+        terminal=terminal with {ClientStageMoney=fresh};
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
+        var restored=Assert.IsType<SqlFinancialGraphOriginal>(Advance(inverse,terminal,21,"ok"));
+        Assert.Same(graph,restored.Graph);Assert.Equal(2,calls);
+        var inverseMoney=Assert.IsType<LinkedStageClientMoney>(Fresh(restored.Graph));
+        Assert.True(inverseMoney.TryReuseTerminalCalculation(inverse,default));
+        Assert.Equal(before,inverseMoney.Project(graph,graph,default)!.Before[(int)stage].Totals);
+    }
+
     [Fact]
     public void FullLinkedPublicationUsesOneTerminalGraphAndFreshIndependentCapabilities()
     {
@@ -183,6 +299,8 @@ public sealed class NativeWarmSummaryTests
             .Split("if(addressedCost is null && capturedSummaryPlanning")[0];
         Assert.Contains("linkedPage.Cursor.IsSameCompletedCheckpoint(cursor)",branch);
         Assert.Contains("fullSale.ReadOwnLinkedRootPublication(conn,tx,nonce,linkedBefore.Original,linkedOwner,linkedFloor,",branch);
+        Assert.Contains("SqlFinancialGraphCommand.HasLinkedRootPublicationGraph(linkedBefore.Original)",branch);
+        Assert.Contains("estimate_scoped_full_linked_leaf_stage_graph_retained",branch);
         Assert.DoesNotContain("linkedOwner.CompanyId is not null",branch);
         Assert.Contains("return new(cursor,retainedLinked);",branch);
     }

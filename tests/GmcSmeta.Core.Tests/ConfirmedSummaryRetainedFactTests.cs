@@ -124,6 +124,57 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Contains("summary_scoped_own_fact_sparse",File.ReadAllText(Path.Combine(app,"EstimateView.AddressedPurchaseCostReadback.cs")));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0d)]
+    [InlineData(2.67500049d)]
+    public void CompleteStableSupplierWorkCohortRetainsOnlyExactNativePairs(double? fact)
+    {
+        var epoch=Guid.NewGuid();var owner=new SqlSectionIdentity(42,9,epoch,"kp","kp",null,null,null,"",null,null,null,false,true);
+        var oldWitness=new SqlServerCostSummary.SummarySupplierWitness(54,10,"buy","A",2,9,"QA","m","kp",null){NativeInvoiceFact=fact};
+        var nextWitness=oldWitness with {SupplierId=20,SupplierName="B"};
+        var peerWitness=oldWitness with {ProcurementId=55,SupplierId=30,SupplierName="Peer",NativeInvoiceFact=null};
+        var oldSuppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{1,oldWitness},{2,peerWitness}};
+        var newSuppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{{1,nextWitness},{2,peerWitness}};
+        var previous=Read(1,54,10,"A",fact);var assigned=Read(1,54,20,"B",fact);var peer=Read(2,55,30,"Peer",null);
+        var baseline=new CostSummaryData([],SqlServerCostSummary.OwnFinancialRows([previous,peer],default),[],[],0m);
+        var projected=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(baseline,
+            new Dictionary<long,SqlPositionFeedFields>{{1,SqlPositionFeedFields.Supplier}},[assigned],out _));
+        IReadOnlySet<string> kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+        var prior=SqlServerCostSummary.SummarySupplierWorkTargets(baseline,oldSuppliers,42,false,kinds);
+        var current=SqlServerCostSummary.SummarySupplierWorkTargets(projected,newSuppliers,42,false,kinds);
+        Assert.Equal(2,prior.Keys.Length+prior.FactKeys.Length);
+        Assert.Equal(prior.Keys,current.Keys);Assert.Equal(prior.FactKeys,current.FactKeys);
+        var pairs=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var id in new long[]{1,2})
+        {
+            var identity=FactOriginal(id,id+53,epoch,null).Identity;
+            pairs.Add((id,"work_cost"),new(identity,SqlPositionNumericField.WorkCost,SqlWriteValue.From(3d),SqlWriteValue.From(null)));
+            pairs.Add((id,"work_sell"),new(identity,SqlPositionNumericField.WorkSell,SqlWriteValue.From(4d),SqlWriteValue.From(null)));
+        }
+        bool Keep(CostSummaryData data,IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> witnesses,
+            IReadOnlyDictionary<(long,string),SqlScopedNumericCell> cells,SqlSectionIdentity? currentOwner=null)=>
+            SqlServerCostSummary.CanRetainSummarySupplierWorkPairs(baseline,data,oldSuppliers,witnesses,prior,current,cells,currentOwner??owner);
+        Assert.True(Keep(projected,newSuppliers,pairs));
+        Assert.True(SqlServerCostSummary.CanRetainSummarySupplierWorkPairs(projected,baseline,newSuppliers,oldSuppliers,current,prior,pairs,owner));
+        var missing=new Dictionary<(long,string),SqlScopedNumericCell>(pairs);missing.Remove((2,"work_sell"));
+        Assert.False(Keep(projected,newSuppliers,missing));
+        var altered=new Dictionary<(long,string),SqlScopedNumericCell>(pairs);
+        altered[(1,"work_cost")]=new(pairs[(1,"work_cost")].Identity,SqlPositionNumericField.WorkCost,SqlWriteValue.From(Math.BitIncrement(3d)),SqlWriteValue.From(null));
+        Assert.False(Keep(projected,newSuppliers,altered));
+        altered[(1,"work_cost")]=new(pairs[(1,"work_cost")].Identity,SqlPositionNumericField.WorkCost,SqlWriteValue.From(null),SqlWriteValue.From(null));
+        Assert.False(Keep(projected,newSuppliers,altered));
+        Assert.False(Keep(projected,newSuppliers,pairs,owner with {ProtocolEpoch=Guid.NewGuid()}));
+        Assert.False(Keep(projected,newSuppliers,pairs,owner with {Locked=true}));
+        Assert.False(Keep(projected,newSuppliers,pairs,owner with {ObjectId=99}));
+        var drift=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(newSuppliers){[1]=nextWitness with {Source="other"}};
+        Assert.False(Keep(projected,drift,pairs));
+        drift[1]=nextWitness with {NativeInvoiceFact=fact is null?0d:null};Assert.False(Keep(projected,drift,pairs));
+        drift[1]=nextWitness with {SupplierId=null};Assert.False(Keep(projected,drift,pairs));
+        Assert.False(Keep(projected with {Rows=[assigned with {},peer]},newSuppliers,pairs));
+        Assert.False(SqlServerCostSummary.CanRetainSummarySupplierWorkPairs(baseline,projected,oldSuppliers,newSuppliers,prior,
+            (current.Keys.Skip(1).ToArray(),current.FactKeys),pairs,owner));
+    }
     [Fact]
     public void ActiveSupplierReadbackUsesSamePublishedRowProofBeforeAndAfterWithoutNewSummaryReader()
     {
@@ -136,6 +187,8 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Contains("!before.SameOwnership(after)",proof);
         Assert.Contains("SqlPositionFeedFields.Supplier",proof);
         Assert.Contains("SummarySupplierWorkTargets(projected,suppliers",proof);
+        Assert.Contains("CanRetainSummarySupplierWorkPairs(old.Data,projected,originalSuppliers,suppliers",proof);
+        Assert.Contains("else if(!AppendExactRegroupedSummaryWork",proof);
         Assert.DoesNotContain("witness.NativeInvoiceFact is not null",proof);
         Assert.DoesNotContain("SqlServerCostSummary.Summary(",proof);
         Assert.Contains("witness.MatchesPublishedRow(row)",src);

@@ -132,7 +132,7 @@ internal static class ScopedLetterEditorChecks
             Sender=" sender ",Greeting=" greeting ",Recipient=" line 1\nline 2 ",Object=" object ",Body="plain"};
         var basis=Basis(doc);var session=Guid.NewGuid();
         var window=LetterEditorWindow.EditScopedDraft(basis,"plain","",new(),()=>false);
-        LetterEditorWindow? reopened=null,numbered=null;
+        LetterEditorWindow? reopened=null,numbered=null,files=null;
         try
         {
             var first=window.DraftInput();
@@ -224,13 +224,38 @@ internal static class ScopedLetterEditorChecks
                 edited.Subject==doc.Subject && edited.Body==doc.Body,"Manual native numbering lost input or changed unrelated fields.");
             Check(SqlServerLetters.DraftCommand.Create(numbering,edited,Guid.NewGuid(),session) is {RequiresNumberAllocation:false},
                 "Manual native numbering unexpectedly allocated a number.");
-            Console.WriteLine("PASS scoped letter editor: exact no-op, rich re-open and format-only own inverse, native WPF vocabulary, opaque markup, manual numbering.");
+            var withFiles=basis.Document();
+            var id=Guid.NewGuid();
+            withFiles.Files.Add(new(){Id=id,Title="  original  ",Path=$"files/{id:N}.pdf",Pages=1,Sha256=new string('a',64),Included=false});
+            var fileBasis=Basis(withFiles) with {FileMetadataReady=true,FileOrderReady=true};
+            files=LetterEditorWindow.EditScopedDraft(fileBasis,"plain","",new(),()=>false);
+            foreach(var name in new[]{"FileRenameButton","FileToggleButton","FileUpButton","FileDownButton"})
+                Check(((Button)files.FindName(name)).Visibility==Visibility.Visible,"Proved existing metadata button was hidden.");
+            foreach(var name in new[]{"FileAddButton","FileOpenButton"})
+                Check(((Button)files.FindName(name)).Visibility==Visibility.Collapsed,"Unproved storage command became visible.");
+            var grid=(DataGrid)files.FindName("FilesGrid");
+            Check(grid.IsEnabled && grid.IsReadOnly && !grid.CanUserSortColumns,"Native file metadata selection not read-only in physical order.");
+            var prompt=new PromptDialog("rename","title","  original  ");
+            var initialDisplay=prompt.RawValue;
+            var unchangedTitle=LetterEditorWindow.ScopedFileTitleInput("  original  ",initialDisplay,prompt.RawValue,prompt.Value);
+            prompt.Close();
+            var unchanged=files.DraftInput(d=>d.Files.Single(f=>f.Id==id).Title=unchangedTitle);
+            Check(unchangedTitle=="  original  " &&
+                SqlServerLetters.DraftCommand.Create(fileBasis,unchanged,Guid.NewGuid(),session) is null,
+                "Unedited padded attachment title generated a native write.");
+            var editedTitle=LetterEditorWindow.ScopedFileTitleInput("  original  ",initialDisplay," renamed ","renamed");
+            var proposal=files.DraftInput(d=>d.Files.Single(f=>f.Id==id).Title=editedTitle);
+            Check(((LetterAttachment)grid.Items[0]).Title=="  original  ","File proposal changed visible original before ACK.");
+            Check(SqlServerLetters.DraftCommand.Create(fileBasis,proposal,Guid.NewGuid(),session) is {} rename &&
+                rename.Intent.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.LetterFile && c.Target.GuidId==id && c.Desired.MatchesNative("renamed")),
+                "Real file editor proposal did not reach typed GUID metadata intent.");
+            Console.WriteLine("PASS scoped letter editor: exact no-op, rich re-open and format-only own inverse, native WPF vocabulary, opaque markup, manual numbering and file metadata.");
         }
         finally
         {
             // Close these offline check windows without invoking the normal
             // save-on-close dialog or starting any database work.
-            foreach(var w in new[]{window,reopened,numbered})
+            foreach(var w in new[]{window,reopened,numbered,files})
                 if(w is not null)CloseOffline(w);
         }
     }

@@ -120,15 +120,37 @@ public sealed class SqlWriteIntent
         :this(operationId,clientSessionId,kind,changes,dependencies,atomicGroupId,protocolEpoch,false) { }
 
     internal static SqlWriteIntent CreateLetterDraft(Guid operation,Guid session,Guid epoch,Guid letter,
-        string before,string after,long revision,string history,DateTime created,DateTime updated)
+        string before,string after,long revision,string history,DateTime created,DateTime updated,
+        IReadOnlyList<SqlWriteChange>? fileChanges=null)
     {
         SqlWriteTarget Target(string name)=>new(SqlWriteEntity.Letter,letter,name);
-        return new(operation,session,SqlServerLetters.DraftCommand.FixtureKind,
-            [new(Target("payload_digest"),SqlWriteValue.From(before),SqlWriteValue.From(after)),
-             new(Target("revision"),SqlWriteValue.From(revision),SqlWriteValue.From(checked(revision+1)))],
-            [new(Target("history_digest"),SqlWriteValue.From(history)),
-             new(Target("created_utc"),SqlWriteValue.From(created)),new(Target("updated_utc"),SqlWriteValue.From(updated))],
-            null,epoch,true);
+        var changes=new List<SqlWriteChange>
+        {
+            new(Target("payload_digest"),SqlWriteValue.From(before),SqlWriteValue.From(after)),
+            new(Target("revision"),SqlWriteValue.From(revision),SqlWriteValue.From(checked(revision+1)))
+        };
+        var expectations=new List<SqlWriteExpectation>
+        {
+            new(Target("history_digest"),SqlWriteValue.From(history)),
+            new(Target("created_utc"),SqlWriteValue.From(created)),new(Target("updated_utc"),SqlWriteValue.From(updated))
+        };
+        if(fileChanges is {Count:>0})
+        {
+            // The registered draft adapter only adds its reviewed immutable
+            // one/two-file metadata delta. No new writer kind or GUID gate.
+            if(fileChanges.Count>2 || fileChanges.Any(c=>c.Target.Entity!=SqlWriteEntity.LetterFile ||
+                c.Target.GuidId is null || (c.Target.Field switch
+                {
+                    "title"=>c.Expected.Value is not string || c.Desired.Value is not string,
+                    "included"=>c.Expected.Value is not bool || c.Desired.Value is not bool,
+                    "position"=>c.Expected.Value is not int || c.Desired.Value is not int,
+                    _=>true
+                })))throw new ArgumentException("Exact letter file metadata changes required.",nameof(fileChanges));
+            changes.AddRange(fileChanges);
+            foreach(var file in fileChanges.Select(c=>c.Target.GuidId!.Value).Distinct())
+                expectations.Add(new(new(SqlWriteEntity.LetterFile,file,"letter_id"),SqlWriteValue.From(letter)));
+        }
+        return new(operation,session,SqlServerLetters.DraftCommand.FixtureKind,changes,expectations,null,epoch,true);
     }
 
     private SqlWriteIntent(Guid operationId,Guid clientSessionId,string kind,IEnumerable<SqlWriteChange> changes,

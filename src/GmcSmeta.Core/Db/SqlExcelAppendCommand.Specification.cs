@@ -483,17 +483,23 @@ internal sealed partial class SqlExcelAppendCommand
     }
 
     internal static void AttestReviewedQuantityFamily(SqlConnection conn,SqlTransaction tx,long doc,
-        IReadOnlyList<KeptRow> kept,CancellationToken ct)
+        ExcelExistingUpdatePlan.ReviewedQuantityFamily family,CancellationToken ct)
     {
-        if(kept.Count==0 || kept.Any(match=>!match.RetainsOrdinaryValues) ||
-            AttestKeptRows(conn,tx,doc,kept,ct) is null)throw Stale();
+        if(family.Mapped.Count==0 || family.Mapped.Any(match=>!match.RetainsOrdinaryValues) ||
+            family.OmittedChildren.Any(row=>row.ParentId is null) ||
+            AttestKeptRows(conn,tx,doc,family.Mapped,ct,family.OmittedChildren) is null)throw Stale();
     }
 
     private static KeptEvidence? AttestKeptRows(SqlConnection conn,SqlTransaction tx,long doc,
-        IReadOnlyList<KeptRow> kept,CancellationToken ct)
+        IReadOnlyList<KeptRow> kept,CancellationToken ct,IReadOnlyList<ExcelExistingDbRow>? omitted=null)
     {
         if(kept.Count==0)return null;
-        var sorted=kept.OrderBy(m=>m.Existing.Id).ToArray();
+        // A missing Match denotes an omitted native child, not a fictional
+        // workbook row. Reuse the same bounded native SELECT for all members.
+        var sorted=kept.Select(m=>(m.Existing,Match:(KeptRow?)m))
+            .Concat((omitted??Array.Empty<ExcelExistingDbRow>()).Select(row=>(Existing:row,Match:(KeptRow?)null)))
+            .OrderBy(row=>row.Existing.Id).ToArray();
+        if(sorted.Select(row=>row.Existing.Id).Distinct().Count()!=sorted.Length)throw Stale();
         using var cmd=new SqlCommand("""
             SELECT p.id,p.system_id,p.qty,p.price,p.purchase_price,p.work_price,p.basis
             FROM OPENJSON(@ids) WITH(id bigint '$.id', parent bigint '$.parent') wanted JOIN dbo.positions p ON p.id=wanted.id
@@ -507,22 +513,26 @@ internal sealed partial class SqlExcelAppendCommand
         using var cancel=SqlReadCancellation.Register(cmd,ct);
         using var rd=SqlReadCancellation.ExecuteReader(cmd,ct);
         object? Value(int i)=>rd.IsDBNull(i)?null:rd.GetValue(i);
-        foreach(var match in sorted)
+        foreach(var row in sorted)
         {
             ct.ThrowIfCancellationRequested();
-            var old=match.Existing;
-            if(!rd.Read() || SqlInteger.ReadInt64(rd,0)!=match.Existing.Id || SqlInteger.ReadInt64(rd,1)!=match.Existing.SystemId ||
-                !ExactSpecNumber(Value(2),match.PreserveParentQuantity || match.RetainsOrdinaryValues ? old.Quantity : match.Source.Quantity) || !ExactSpecNumber(Value(3),old.Price) ||
+            var old=row.Existing;var match=row.Match;
+            if(!rd.Read() || SqlInteger.ReadInt64(rd,0)!=old.Id || SqlInteger.ReadInt64(rd,1)!=old.SystemId ||
+                (match is null ? !ExactSpecNumber(Value(2),old.Quantity) :
+                    !ExactSpecNumber(Value(2),match.PreserveParentQuantity || match.RetainsOrdinaryValues ? old.Quantity : match.Source.Quantity)) ||
+                !ExactSpecNumber(Value(3),old.Price) ||
                 !ExactSpecNumber(Value(4),old.PurchasePrice) || !ExactSpecNumber(Value(5),old.WorkPrice) ||
                 // Exact retained ordinary source/mapping keeps native basis too. Original.Digest binds
                 // its exact original value instead of comparing it with the workbook's basis.
-                !match.RetainsOrdinaryValues && !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();
+                match is not null && !match.RetainsOrdinaryValues && !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();
         }
         if(rd.Read() || rd.NextResult())throw Stale();
         // ExistingDigest in the SAME snapshot binds every native original (including
         // notes, NULLs, links and untouched rows); the file hash binds the original ordinals.
-        return new(kept.Count,SqlActSignatureCommand.Digest(sorted.Select(m=>
-            new { m.Source.Ordinal,m.Source.SourceRow,m.Existing.Id,m.Existing.SystemId })));
+        // Only real workbook mappings enter the pre-existing source-identity digest.
+        // Omitted children are sealed by the full native family digest instead.
+        return new(kept.Count,SqlActSignatureCommand.Digest(sorted.Where(m=>m.Match is not null).Select(m=>
+            new { Ordinal=m.Match!.Source.Ordinal,SourceRow=m.Match.Source.SourceRow,Id=m.Existing.Id,SystemId=m.Existing.SystemId })));
     }
 
     internal static SqlExcelAppendCommand? SpecificationPreview(SqlConnection conn,SqlTransaction tx,string nonce,

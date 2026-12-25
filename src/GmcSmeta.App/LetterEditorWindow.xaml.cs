@@ -339,7 +339,7 @@ public partial class LetterEditorWindow : Window
     private async void FileAdd_Click(object sender, RoutedEventArgs e)
     => await RunAsync(async () =>
     {
-        if (!await TrySaveAsync()) return;
+        if (_scopedDraft is not null || !await TrySaveAsync()) return;
         var kind = (RoleBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Приложение";
         if (_letter.Sent is not null) kind = "Подтверждение отправки";
         var dlg = new OpenFileDialog
@@ -364,7 +364,7 @@ public partial class LetterEditorWindow : Window
     private async void FileOpen_Click(object sender, RoutedEventArgs e)
     => await RunAsync(async () =>
     {
-        if (SelectedFile is not { } f) return;
+        if (_scopedDraft is not null || SelectedFile is not { } f) return;
         try { OpenPath(await Task.Run(() => _archive.FilePath(f))); }
         catch (Exception ex) { if (ex is DBConcurrencyException) _revisionConflict = true; MessageBox.Show(this, ex.Message, "Вложение"); }
     }, allowReadOnly: true);
@@ -373,8 +373,19 @@ public partial class LetterEditorWindow : Window
     => await RunAsync(async () =>
     {
         if (_letter.Sent is not null || SelectedFile is not { } file) return;
+        var draft=_scopedDraft;
+        var basis=draft?.Basis;
+        if(draft is not null && !ScopedFilesCurrent)return;
         var dialog = new PromptDialog("Название файла", "Название в письме и выдаче", file.Title) { Owner = this };
+        var initialDisplay=dialog.RawValue;
         if (dialog.ShowDialog() != true || dialog.Value.Length == 0) return;
+        if(draft is not null)
+        {
+            if(!ScopedFilesCurrent || !ReferenceEquals(draft.Basis,basis) || SelectedFile?.Id!=file.Id)return;
+            var title=ScopedFileTitleInput(file.Title,initialDisplay,dialog.RawValue,dialog.Value);
+            await TrySaveScopedDraftAsync(proposed=>ScopedFile(proposed,file.Id).Title=title);
+            return;
+        }
         var before = file.Title;
         file.Title = dialog.Value;
         if (!await TrySaveAsync()) file.Title = before;
@@ -385,6 +396,16 @@ public partial class LetterEditorWindow : Window
     => await RunAsync(async () =>
     {
         if (_letter.Sent is not null || SelectedFile is not { } file) return;
+        if(_scopedDraft is not null)
+        {
+            if(!ScopedFilesCurrent)return;
+            await TrySaveScopedDraftAsync(proposed=>
+            {
+                var target=ScopedFile(proposed,file.Id);
+                target.Included=!target.Included;
+            });
+            return;
+        }
         file.Included = !file.Included;
         if (!await TrySaveAsync()) file.Included = !file.Included;
         RefreshFiles();
@@ -395,6 +416,23 @@ public partial class LetterEditorWindow : Window
     private Task MoveAsync(int offset)
     => RunAsync(async () =>
     {
+        if(_scopedDraft is {} draft)
+        {
+            if(!ScopedFilesCurrent || !draft.Basis.FileOrderReady || SelectedFile is not {} selected || offset is not (-1 or 1))return;
+            var from=_letter.Files.FindIndex(f=>f.Id==selected.Id);
+            var to=from+offset;
+            if(from<0 || to<0 || to>=_letter.Files.Count)return;
+            var neighbor=_letter.Files[to].Id;
+            var moved=await TrySaveScopedDraftAsync(proposed=>
+            {
+                if(from>=proposed.Files.Count || to>=proposed.Files.Count ||
+                    proposed.Files[from].Id!=selected.Id || proposed.Files[to].Id!=neighbor)
+                    throw new SqlWriteDependencyException("Original file order changed.");
+                (proposed.Files[from],proposed.Files[to])=(proposed.Files[to],proposed.Files[from]);
+            });
+            if(moved)FilesGrid.SelectedIndex=to;
+            return;
+        }
         var i = FilesGrid.SelectedIndex;
         var j = i + offset;
         if (_letter.Sent is not null || i < 0 || j < 0 || j >= _letter.Files.Count) return;

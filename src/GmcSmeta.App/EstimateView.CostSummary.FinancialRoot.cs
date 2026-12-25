@@ -35,8 +35,7 @@ public partial class EstimateView
         }
         if(!owner())return false;
         _summaryDisplayMissing=missing;
-        if(!PaintSummaryTileValues(projection,missing,publicationCurrent:owner))return false;
-        PaintSummaryContractPreview(contract,owner);
+        if(!PaintSummaryTileValues(projection,missing,publicationCurrent:owner,provisionalContract:contract))return false;
         if(owner())ShowSummaryMissingCaption();
         return owner();
     }

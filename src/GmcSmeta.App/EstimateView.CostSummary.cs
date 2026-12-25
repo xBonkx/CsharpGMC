@@ -867,7 +867,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ tiles
     private bool SummaryFillTiles(decimal mCost, decimal mSell, decimal wCost, decimal wSell,
         CostSummaryData data, CostSummaryAmounts amounts, bool filtered, int nNocost, int shownRows, int totalRows, int? matchingRows = null,
-        Func<bool>? publicationCurrent = null)
+        Func<bool>? publicationCurrent = null,ContractTotals? provisionalContract=null)
     {
         if (publicationCurrent?.Invoke() == false) return false;
         var smrContract = data.SmrContract;
@@ -891,13 +891,13 @@ public partial class EstimateView
         SummaryView!.SummaryTileCost.ToolTip = filtered ? "Себестоимость позиций по фильтру" :
             $"Материалы + СМР + отдельные статьи: {Money.Format(amounts.OtherCost)}";
         if (publicationCurrent?.Invoke() == false) return false;
-        SummaryView!.SummaryTileSell.ToolTip = filtered ? "Продажа позиций по фильтру" :
+        if(provisionalContract is null)SummaryView!.SummaryTileSell.ToolTip = filtered ? "Продажа позиций по фильтру" :
             $"Сумма статей документа до добавления НДС сверху и скидки; отдельные статьи: {Money.Format(amounts.OtherSell)}\n" +
             $"Общая маржа: {Money.Format(amounts.Margin)}";
         if (publicationCurrent?.Invoke() == false) return false;
         SummaryView!.SummaryTileCostDetail.Text = filtered ? "По фильтру, без общих расходов" : "Все статьи, как во вкладке «Итоги»";
         if (publicationCurrent?.Invoke() == false) return false;
-        SummaryView.SummaryTileSellDetail.Text = filtered ? "По позициям фильтра" : "Сумма статей, до НДС сверху и скидки";
+        if(provisionalContract is null)SummaryView.SummaryTileSellDetail.Text = filtered ? "По позициям фильтра" : "Сумма статей, до НДС сверху и скидки";
         if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileMatMarginValue.Text = Money.Format(filtered ? mSell - mCost : amounts.MaterialMargin);
         if (publicationCurrent?.Invoke() == false) return false;
@@ -924,6 +924,9 @@ public partial class EstimateView
         SummaryNote.Text = text;
         if (publicationCurrent?.Invoke() == false) return false;
         SummaryNote.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // A provisional frame owns the final sell text/tooltip. Do not bind
+        // the normal label just to overwrite it in the same owner turn.
+        if(provisionalContract is {} contract)PaintSummaryContractPreview(contract,publicationCurrent);
         return publicationCurrent?.Invoke() != false;
     }
 

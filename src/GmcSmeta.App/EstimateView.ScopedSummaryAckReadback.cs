@@ -290,25 +290,33 @@ public partial class EstimateView
         // Existing procurement identity and fact did not change. Plain
         // eligibility (NoProcurement) and purchase-plan selection are fixed.
         // Supplier grouping has a GLOBAL budget: recompute both complete
-        // selections, remove the old admitted work pairs and read the complete
-        // current bounded set, including other groups affected by priority.
+        // selections. Reuse an exact complete old native work cohort only
+        // when both ordered selections and every operand stay current; else
+        // retain the full bounded reader, including changed global priority.
         var prior=SqlServerCostSummary.SummarySupplierWorkTargets(old.Data,originalSuppliers,document.ContractId,false,kinds);
         var nextTargets=SqlServerCostSummary.SummarySupplierWorkTargets(projected,suppliers,document.ContractId,false,kinds);
         var oldTargets=prior.Keys.Concat(prior.FactKeys).Select(x=>x.PositionId).ToHashSet();
         var purchased=old.Data.Rows.Where(r=>r.NativeProcurementId is >0).Select(r=>r.Id).ToHashSet();
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+        var retainedWork=new Dictionary<(long,string),SqlScopedNumericCell>();
         if(old.Numbers is {} oldNumbers)
             foreach(var (key,cell) in oldNumbers.Numbers)
             {
                 if(purchased.Contains(key.Id))
                 {
                     if(!oldTargets.Contains(key.Id) || key.Field is not ("work_cost" or "work_sell"))return null;
+                    retainedWork.Add(key,cell);
                     continue;
                 }
                 numbers.Add(key,cell);
             }
         var expected=nextTargets.Keys.Concat(nextTargets.FactKeys).Select(x=>x.PositionId).ToHashSet();
-        if(!AppendExactRegroupedSummaryWork(conn,tx,projected,suppliers,owner,terminal.Cursor,nextTargets,numbers,token))return null;
+        if(SqlServerCostSummary.CanRetainSummarySupplierWorkPairs(old.Data,projected,originalSuppliers,suppliers,
+            prior,nextTargets,retainedWork,owner,token))
+        {
+            foreach(var pair in retainedWork)numbers.Add(pair.Key,pair.Value);
+        }
+        else if(!AppendExactRegroupedSummaryWork(conn,tx,projected,suppliers,owner,terminal.Cursor,nextTargets,numbers,token))return null;
         ScopedCells? nativeNumbers=old.Numbers is {} map?map with {Numbers=numbers}: expected.Count!=0?
             new(new Dictionary<long,SqlNoteWriteBaseline>(),numbers,new Dictionary<(long,string),SqlNoteWriteBaseline>()):null;
         var financial=source.Tab with {Cursor=terminal.Cursor,Original=source.Tab.Original with {Graph=terminal.Original.Graph}};
@@ -333,11 +341,7 @@ public partial class EstimateView
         {
             if(!expected.Contains(cell.PositionId) || !suppliers.TryGetValue(cell.PositionId,out var w) ||
                 !CostRowPreview.TryGetUniqueById(projected.Rows,cell.PositionId,SqlServerCostSummary.PreviewRowId,out var row,token) ||
-                row.NativeCostValues is not {} raw || cell.Identity.SystemId!=w.SystemId || cell.Identity.ObjectId!=w.ObjectId ||
-                !cell.Identity.Name.MatchesNative(w.PositionName) || !cell.Identity.Unit.MatchesNative(w.Unit) ||
-                !cell.Identity.Form.MatchesNative(w.Form) || !cell.Identity.CatalogId.MatchesNative(w.CatalogId) ||
-                !Totals.NativeClientValues.Bits(cell.Price.Value,out var bits) ||
-                (cell.Field==SqlPositionNumericField.WorkCost?raw.WorkCost:raw.WorkSell)!=bits)return false;
+                !SqlServerCostSummary.MatchesSummarySupplierWorkCell(row,w,owner,cell.Identity,cell.Field,cell.Price))return false;
         }
         SqlServerCostSummary.AppendSupplierWorkNumbers(numbers,supplierWork,owner.ContractId,cursor.ProtocolEpoch,token);
         return true;
