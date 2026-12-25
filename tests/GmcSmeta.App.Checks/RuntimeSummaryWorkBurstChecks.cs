@@ -61,6 +61,7 @@ internal static class RuntimeSummaryWorkBurstChecks
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
         if(RuntimeSummarySystemTransferChecks.Enabled)return RuntimeSummarySystemTransferChecks.Run(page,connection,nonce,document);
+        if(RuntimePercentHeaderSummaryWorkChecks.Enabled)return RuntimePercentHeaderSummaryWorkChecks.Run(page,connection,nonce,document);
         bool company=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1";
         bool ordinary30=RuntimeOrdinarySummaryWorkBurst30Checks.Enabled;
         bool large=RuntimeLargeSummaryWorkInputChecks.Enabled;

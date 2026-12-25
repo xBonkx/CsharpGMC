@@ -1247,6 +1247,9 @@ public partial class EstimateView
                 _totalsFeedObserved?.Version == burst.Cursor.Version && _totalsFeedObserved.IsCompletedContinuationOf(burst.Cursor);
         }
         if (tab.Image is not { } image || tab.ImageCurrent is not { } stillOwned) return;
+        var unitPlan=burst.CrossNoteSeries is {Origin.UnitOrigin:not null} && burst.Accepted is [_,{Field:"purchase_price"}];
+        var planDisplay=unitPlan?CaptureCrossUnitPlanDisplay(tab,image):null;
+        if(unitPlan && planDisplay is null)return; // only the exact, noncontractual return to KP
         var lease = tab.Display = new CancellationTokenSource();
         var token = lease.Token;
         var undo = new Stack<Action>();
@@ -1263,7 +1266,7 @@ public partial class EstimateView
             ReferenceEquals(tab, NavigableCellTab) && mode == _visibleEstimateMode && OrdinaryEstimateMoneyOwner &&
             ReferenceEquals(tab.Grid.ItemsSource, tab.Rows) && _publishedEstimateRevision == _serverRevision &&
             Same(_scopedFeedCursor ?? burst.Cursor) && SameKinds(_scopedFeedKinds) && session==_scopedSession &&
-            stillOwned() && tab.WarmDiscountTarget?.Invoke(mode) != false && burst.Accepted.All(a =>
+            stillOwned() && (planDisplay?.Current()??true) && tab.WarmDiscountTarget?.Invoke(mode) != false && burst.Accepted.All(a =>
                 a.Command.Intent.ClientSessionId==session && a.Command.Intent.ProtocolEpoch==burst.Cursor.ProtocolEpoch &&
                 a.Command.FixtureNonce==burst.Nonce && kinds!.Contains(a.Command.Intent.Kind) && PendingOrConfirmedPrice(a));
         bool SummaryCurrent() => _summaryRevision == _serverRevision && ReferenceEquals(_scopedSummaryOwner, burst.Cursor) &&
@@ -1299,7 +1302,14 @@ public partial class EstimateView
         try
         {
             var noteTail=ExactCrossNoteMoneyTail(burst);
-            if (!Current() || (noteTail is not null ? burst.Accepted.Single(a=>ReferenceEquals(a.Command,noteTail)).PricePreview is null : burst.Accepted.Any(a => a.PricePreview is null)) || tab.Delta is null && (noteTail is not null
+            if (!Current() || (noteTail is not null ? burst.Accepted.Single(a=>ReferenceEquals(a.Command,noteTail)).PricePreview is null : burst.Accepted.Any(a => a.PricePreview is null))) return;
+            // Noncontractual plan returns require their own exact display proof;
+            // all existing monetary paths retain their unsigned writer checks.
+            if(planDisplay is not null)
+            {
+                if(!ReferenceEquals(noteTail,planDisplay.Writer) || !planDisplay.Current())return;
+            }
+            else if(tab.Delta is null && (noteTail is not null
                 ? !SqlServerCostSummary.UnsignedMaterialOwner(noteTail,_contractId)
                 : burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
                     !SqlServerCostSummary.UnsignedMaterialOwner(a.Command, _contractId)))) return;
@@ -1315,7 +1325,8 @@ public partial class EstimateView
                 IReadOnlyList<SqlWriteChange>[] operations = noteTail is null?burst.Accepted.Select(a => a.Command.Intent.Changes).ToArray():[noteTail.Intent.Changes];
                 tab.Delta = Task.Run(() => AcceptedMoneyImage.Create(burst.Document, image, operations, CancellationToken.None));
             }
-            if (await tab.Delta is not { } delta || !Current() || cold is not null && !ColdCurrent()) return;
+            if (await tab.Delta is not { } delta || !Current() || cold is not null && !ColdCurrent() ||
+                planDisplay is not null && !planDisplay.Matches(delta,image)) return;
             var standalone=tab.StandaloneCurrent is not null && (tab.Mode=="estimate" || delta.HasMaterialFacts);
             var coldWriter=standalone && burst.Accepted is [var first] ? first.Command : null;
             bool Checked(SqlFeedSnapshot.OwnedProjectionCheckpoint ck) => ck.MatchesDisplayFloor(burst.Cursor,kinds) &&

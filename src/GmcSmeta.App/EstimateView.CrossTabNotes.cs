@@ -314,6 +314,18 @@ public partial class EstimateView
         ReferenceEquals(tab,NavigableCellTab) && tab.Burst.CrossNoteSeries is {Origin:{Tab.Mode:"materials",MaterialNoteReturn:not null}} &&
         tab.MaterialsOriginReturn?.Invoke()==true;
 
+    // The exact same unit mirror may lend a distinct Materials quantity or
+    // literal native plan. No fact-backed/markup/group/creation writer belongs
+    // to this route; the existing peer/native-plan checks still apply to B.
+    private static bool UnitMaterialNumber(string? field,SqlPositionNumericField? native) =>
+        (field,native) is ("qty",SqlPositionNumericField.Quantity) or ("purchase_price",SqlPositionNumericField.PurchasePrice);
+
+    private static bool UnitMaterialWriter(string field,SqlWritePreparedCommand command) =>
+        command.Adapter is SqlPurchasePriceKeyCommand {IsOrdinaryInputLiteral:true} writer && UnitMaterialNumber(field,writer.Field) &&
+        (field!="purchase_price" || writer.IsDirectMaterialsPurchasePrice && writer.IsIndependentLiteralPrice &&
+            command.Intent.Changes is [_,{Target.Field:"purchase_price",Desired.Value:double raw}] &&
+            double.IsFinite(raw) && raw>=0 && raw<=(double)GmcSmeta.Core.NumberText.MaxNumber);
+
     private CrossNoteAdmission? CrossTabNoteEditor(ScopedCellBurst burst,object row,long id,string? field,string mode)
     {
         if(burst.CrossNotesJoined || _refreshing || _reloadCancellation is not null || burst.SupersededOwnRead is not null ||
@@ -323,7 +335,7 @@ public partial class EstimateView
         var note=field==OrdinaryRootNoteField(mode)?MixedRootNote(mode,id):null;
         var number=field is ("qty" or "price" or "purchase_price")?MixedRootNumber(mode,id,field):null;
         if(offer.Native.Command.Adapter is SqlPurchasePriceKeyCommand && note is null)return null;
-        if(offer.UnitOrigin is not null && (mode!="materials" || field!="qty" || number?.Field!=SqlPositionNumericField.Quantity))return null;
+        if(offer.UnitOrigin is not null && (mode!="materials" || !UnitMaterialNumber(field,number?.Field)))return null;
         if(note is not null)
         {
             if(!SqlEstimateIdentityCommand.MatchesPlainRootNote(offer.Identity,note))return null;
@@ -374,8 +386,8 @@ public partial class EstimateView
     {
         if(!admission.Current() || !ReferenceEquals(admission.Offer.Tab.Burst,burst) ||
             !ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
-            admission.Offer.UnitOrigin is not null && (_visibleEstimateMode!="materials" || admission.Field!="qty" ||
-                admission.Number?.Field!=SqlPositionNumericField.Quantity || next.Adapter is not SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true}) ||
+            admission.Offer.UnitOrigin is not null && (_visibleEstimateMode!="materials" ||
+                !UnitMaterialNumber(admission.Field,admission.Number?.Field) || !UnitMaterialWriter(admission.Field,next)) ||
             (admission.Note is {} original ? next.Adapter is not SqlSchema32NoteCommand note ||
                 !(original.Field=="note"?note.IsDirectEstimateTextReadback:note.IsSingleMaterialNote) :
                 admission.Number is null || !DirectInput(next) || next.Adapter is not SqlPurchasePriceKeyCommand) ||
@@ -397,8 +409,7 @@ public partial class EstimateView
             !(first.Command.Adapter is SqlSchema32NoteCommand && last.Command.Adapter is SqlPurchasePriceKeyCommand ||
                 first.Command.Adapter is SqlPurchasePriceKeyCommand && last.Command.Adapter is SqlSchema32NoteCommand ||
                 pair.Origin.UnitOrigin is {} unit && ReferenceEquals(unit.Native,pair.Origin.Native) && unit.PaintCurrent() &&
-                first.Field=="unit" && first.Command.Adapter is SqlEstimateIdentityCommand && first.Id!=last.Id && last.Field=="qty" &&
-                last.Command.Adapter is SqlPurchasePriceKeyCommand {Field:SqlPositionNumericField.Quantity,IsOrdinaryInputLiteral:true}) ||
+                first.Field=="unit" && first.Command.Adapter is SqlEstimateIdentityCommand && first.Id!=last.Id && UnitMaterialWriter(last.Field,last.Command)) ||
             !ReferenceEquals(burst.Document,_estimate) || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
             !ReferenceEquals(burst.Cursor,_scopedIdentityCursor) || !pair.Origin.Native.CanPrecede(pair.Target))return null;
         bool Current(ScopedCellInput a,SqlEstimateIdentityCommand.IndependentRootInput native)=>
@@ -407,6 +418,51 @@ public partial class EstimateView
         return Current(first,pair.Origin.Native) && Current(last,pair.Target)
             ? (first.Command.Adapter is SqlPurchasePriceKeyCommand?first.Command:last.Command) : null;
     }
+    // A literal plan is not a contractual money operand. Its writer keeps
+    // its actual independent native protections (including its distinct
+    // signed-document policy). Only a display return to the exact original
+    // unsigned KP is possible here, not a financial writer/receipt loan.
+    private sealed record CrossUnitPlanDisplay(SqlWritePreparedCommand Writer,EstimateRow Before,decimal Plan,Func<bool> Current)
+    {
+        internal bool Matches(AcceptedMoneyImage delta,EstimateDocument source) =>
+            ReferenceEquals(delta.Basis,source) && ReferenceEquals(delta.Document,source) && delta.Sections.Count==0 &&
+            delta.Positions.Count==1 && delta.Positions.TryGetValue(Before.Id,out var row) && ReferenceEquals(row.Before,Before) &&
+            row.After==(Before with {PurchasePrice=Plan}) && delta.Changes is [var change] && ReferenceEquals(change,Writer.Intent.Changes[^1]);
+    }
+
+    private CrossUnitPlanDisplay? CaptureCrossUnitPlanDisplay(AcceptedCellTab tab,EstimateDocument image)
+    {
+        var burst=tab.Burst;
+        if(tab.Mode!="materials" || tab.PreviousMode!="estimate" || _visibleEstimateMode!="estimate" || !tab.Navigated ||
+            !ReferenceEquals(tab,NavigableCellTab) || !ReferenceEquals(image,burst.Document) || !OrdinaryEstimateMoneyOwner ||
+            image.Locked || burst.CrossNoteSeries is not {Origin:{UnitOrigin:not null,Identity.Owner:{Locked:false,CompanyId:null}}} pair ||
+            burst.Accepted is not [var first,var last] || first.Field!="unit" || last.Field!="purchase_price" ||
+            !ReferenceEquals(ExactCrossNoteMoneyTail(burst),last.Command) || last.PricePreview is null ||
+            tab.Row is not MaterialsRow {IsGroup:false,IsSub:false,HasChildren:false,HasFact:false,IsSystemHeader:false} row ||
+            row.PositionId!=last.Id || _materialsSalePreviews.Count!=1 ||
+            !_materialsSalePreviews.TryGetValue((row,MaterialDisplayCell.Cost),out var paint) ||
+            paint.Batch?.Scalar!=MaterialDisplayCell.Cost ||
+            !CurrentMaterialMoneyPair(paint,row,last,out var before,out var after,displayOnly:true) || after.Plan is not decimal plan ||
+            !SqlServerCostSummary.MatchesRootPriceSnapshot(last.Command,before,after) ||
+            last.Id is <=0 or >int.MaxValue || _rowViewIndex is not {} index ||
+            index.MountedPosition((int)last.Id) is not {} kp || !SameWarmMaterialPlanNative(burst,kp.Source,before) ||
+            _scopedMaterialsCursor is not {} cursor || !cursor.IsSameCompletedCheckpoint(burst.Cursor) ||
+            !ReferenceEquals(cursor,_materialsFeedBasis) || _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)!=true)return null;
+        var source=kp.Source;
+        // A's exact current identity/receipt and B's actual plan token are
+        // checked separately. Neither may confer a lock expectation on B.
+        bool Current()=>ReferenceEquals(tab,NavigableCellTab) && _visibleEstimateMode=="estimate" && OrdinaryEstimateMoneyOwner &&
+            ReferenceEquals(pair,burst.CrossNoteSeries) && ReferenceEquals(image,tab.Image) && ReferenceEquals(image,_estimate) &&
+            ReferenceEquals(ExactCrossNoteMoneyTail(burst),last.Command) && ReferenceEquals(index,_rowViewIndex) &&
+            ReferenceEquals(kp,index.MountedPosition((int)last.Id)) && ReferenceEquals(source,kp.Source) &&
+            ReferenceEquals(cursor,_scopedMaterialsCursor) && ReferenceEquals(cursor,_materialsFeedBasis) &&
+            _materialsFeedObserved?.IsSameCompletedCheckpoint(cursor)==true && ReferenceEquals(tab.Rows,tab.Grid.ItemsSource) &&
+            _materialsSalePreviews.Count==1 && ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,MaterialDisplayCell.Cost))) &&
+            CurrentMaterialMoneyPair(paint,row,last,out var old,out var next,displayOnly:true) && ReferenceEquals(old,before) && ReferenceEquals(next,after) &&
+            row.OwnsLiteralPriceToken(MaterialDisplayCell.Cost,paint.Token,paint.SettledAfter!=long.MaxValue) && SameWarmMaterialPlanNative(burst,source,before);
+        return Current()?new(last.Command,source,plan,Current):null;
+    }
+
     private Action<PendingCellOutcome>? BeginCrossTabEstimateNote(ScopedCellBurst burst,EditableEstimateRow row,
         CrossNoteAdmission admission,SqlWritePreparedCommand prepared)
     {

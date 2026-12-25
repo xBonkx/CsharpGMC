@@ -593,8 +593,8 @@ public partial class EstimateView
         {
             case "transport_amount": article = SqlTotalsArticle.TransportAmount; return true;
             case "pnr_amount": article = SqlTotalsArticle.PnrAmount; return true;
-            case "smr_amount": article = SqlTotalsArticle.SmrAmount; return original.SmrMode.Value == "sum";
-            case "smr_percent": article = SqlTotalsArticle.SmrPercent; return original.SmrMode.Value == "percent";
+            case "smr_amount": article = SqlTotalsArticle.SmrAmount; return original.SmrMode.Value is "sum";
+            case "smr_percent": article = SqlTotalsArticle.SmrPercent; return original.SmrMode.Value is "percent";
             default: return false;
         }
     }
@@ -759,11 +759,12 @@ public partial class EstimateView
         command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract } change }] &&
         IsPlainHeaderTotalsField(change.Field, out _);
 
-    private bool HeaderTotalsHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
+    private bool HeaderTotalsHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step, bool ownDispatch = false) =>
         IsVisibleHeaderTotalsHistory(step.Command) && !_detached && IsLoaded && IsVisible && IsEnabled &&
         EstimateTablePanel.IsVisible && !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
         !string.IsNullOrEmpty(_publishedEstimateRevision) && _publishedEstimateRevision == _serverRevision &&
-        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0 && _reloadCancellation is null &&
+        (ownDispatch ? _scopedWritePending && Volatile.Read(ref _pendingWrites) == 1 :
+            !_scopedWritePending && Volatile.Read(ref _pendingWrites) == 0) && ScopedQueuePending == 0 && _reloadCancellation is null &&
         _scopedArticleOriginal is { } original && original.ContractId == _contractId &&
         _scopedCursor is { IsPartial: false } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
         _scopedFeedKinds?.Contains(step.Command.Adapter.Kind) == true &&
@@ -773,18 +774,39 @@ public partial class EstimateView
         (original.Locked.Value is false || !SqlTotalsArticlePolicy.IsClient(changedArticle)) &&
         change.After.Equals(original.Value(changedArticle));
 
-    private Func<bool> CaptureHeaderTotalsHistoryOwner(bool undo,
-        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+    // This witness belongs only to the exact freshly prepared visible header
+    // inverse. Submit checks Idle before reserving its own pending write, then
+    // rechecks the same publication and native receipt before taking a FIFO ticket.
+    private sealed record HeaderTotalsHistoryInput(bool Undo, SqlWritePreparedCommand Source,
+        SqlWritePreparedCommand Inverse, Func<bool> Idle, Func<bool> BeforeAdmission);
+
+    private HeaderTotalsHistoryInput? CaptureHeaderTotalsHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step, SqlWritePreparedCommand inverse)
     {
+        if (!HeaderTotalsHistoryPublished(step) || _scopedArticleOriginal is not { } original ||
+            _estimate is not { } document || _scopedCursor is not { IsPartial:false } floor ||
+            _scopedReadNonce is not { } nonce || Window.GetWindow(this) is not { } window ||
+            !SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result) ||
+            step.Result.Receipt is not { Changes:[var originalChange] } receipt ||
+            inverse.Adapter is not SqlTotalsArticleCommand inverseArticle ||
+            !ReferenceEquals(inverseArticle.Intent,inverse.Intent) || !inverseArticle.MatchesReadbackOwner(original) ||
+            !inverseArticle.IsIndependentArticle(originalChange.Target.Field) || inverse.Intent.AtomicGroupId is not null ||
+            inverse.Intent.Changes is not [var inverseChange] || inverseChange.Target != originalChange.Target ||
+            !inverseChange.Expected.Equals(originalChange.After) || !inverseChange.Desired.Equals(originalChange.Before) ||
+            inverse.Intent.OperationId == receipt.OperationId) return null;
         var steps = undo ? _scopedUndo : _scopedRedo;
-        var original = _scopedArticleOriginal;
-        var document = _estimate;
         var visit = _scopedEstimateVisit;
-        return () => HeaderTotalsHistoryPublished(step) && visit == _scopedEstimateVisit &&
+        var metadata = _doc;
+        var session = _scopedSession;
+        var connection = _sqlConnectionString;
+        bool Current(bool ownDispatch) => HeaderTotalsHistoryPublished(step,ownDispatch) && visit == _scopedEstimateVisit &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(original, _scopedArticleOriginal) &&
+            ReferenceEquals(floor, _scopedCursor) && ReferenceEquals(metadata, _doc) &&
+            ReferenceEquals(window, Window.GetWindow(this)) && session == _scopedSession &&
+            ReferenceEquals(receipt, step.Result.Receipt) && ScopedQueueIntentCurrent(inverse,connection,nonce,floor.ProtocolEpoch) &&
             steps.Count != 0 && ReferenceEquals(steps[^1].Command, step.Command) &&
-            ReferenceEquals(steps[^1].Result, step.Result) &&
-            !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+            ReferenceEquals(steps[^1].Result, step.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+        return Current(false) ? new(undo,step.Command,inverse,()=>Current(false),()=>Current(true)) : null;
     }
 
     private async void SaveTotalsFieldFromEdit(TextBox box, string field, decimal? current, string caption)

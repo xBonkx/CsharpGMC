@@ -47,17 +47,18 @@ internal static class RuntimeGuidLetterMetadataChecks
             // legacy SqlServerDatabase.Open. Seed only these known synthetic
             // IDs as an installer prerequisite; never change its schema or
             // bypass an installed runtime guard. Verify in the SAME tx.
-            Need(!open||!header,"one reviewed fixture only");
-            string database=header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabase:open?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabase:Database;
-            Guid databaseId=header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabaseId:open?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabaseId:DatabaseId;
+            bool historyOnly=RuntimeGuidLetterHistoryUiChecks.ReadOnlyMode;
+            Need((!open||!header)&&(!historyOnly||header),"one reviewed fixture only");
+            string database=historyOnly?RuntimeGuidLetterHistoryUiChecks.ReadOnlyDatabase:header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabase:open?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabase:Database;
+            Guid databaseId=historyOnly?RuntimeGuidLetterHistoryUiChecks.ReadOnlyDatabaseId:header?RuntimeGuidLetterHeaderUIChecks.SelectedDatabaseId:open?RuntimeGuidLetterOpenReadOnlyChecks.SelectedSeedDatabaseId:DatabaseId;
             string cs=ExactConnection(database,databaseId);
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,database,databaseId);
             using var conn=new SqlConnection(target.ConnectionString);conn.Open();
             using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
             target.RequireIdentity(conn,tx);
             var letter=new LetterDocument{Id=LetterId,ObjectId=Owner,ContractId=Document,Date="25.12.2026",
-                NumberAuto=false,Number=header?"S01-GUID-HEADER-25122026":open?"S01-GUID-OPEN-25122026":"S01-GUID-METADATA-25122026",
-                Subject=header?"S01 synthetic header only":open?"S01 synthetic open only":"S01 synthetic metadata only",
+                NumberAuto=false,Number=historyOnly?"S01-GUID-READONLY-HISTORY-25122026":header?"S01-GUID-HEADER-25122026":open?"S01-GUID-OPEN-25122026":"S01-GUID-METADATA-25122026",
+                Subject=historyOnly?"S01 synthetic read-only history current":header?"S01 synthetic header only":open?"S01 synthetic open only":"S01 synthetic metadata only",
                 Recipient="S01 QA recipient",Sender="S01 QA sender",Body="S01 QA body",Signer="S01 QA signer"};
             using(var cmd=new SqlCommand("""
                 SELECT CASE WHEN OBJECT_ID(N'dbo.gmc_write_adapters',N'U') IS NULL
@@ -93,9 +94,11 @@ internal static class RuntimeGuidLetterMetadataChecks
                     Sha256=open?RuntimeGuidLetterOpenReadOnlyChecks.ExpectedHashes[i]:new string("ABC"[i],64),Included=i!=1});
             LettersRules.Validate(letter);
             string raw=Json(letter);DateTime day=LettersRules.ParseDate(letter.Date);
+            int revision=historyOnly?4:1;
+            var versionRaw=Enumerable.Range(1,revision).Select(v=>historyOnly?RuntimeGuidLetterHistoryUiChecks.ReadOnlyHistoryRaw(letter,v):raw).ToArray();
             using(var root=new SqlCommand("""
                 INSERT dbo.gmc_letters(id,outgoing_number,letter_date,subject,object_name,recipient,status,payload_json,revision)
-                VALUES(@id,@number,@date,@subject,@object,@recipient,@status,@json,1);
+                VALUES(@id,@number,@date,@subject,@object,@recipient,@status,@json,@revision);
                 """,conn,tx))
             {
                 root.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=LetterId;
@@ -106,18 +109,26 @@ internal static class RuntimeGuidLetterMetadataChecks
                 root.Parameters.Add("@recipient",SqlDbType.NVarChar,4000).Value=letter.Recipient;
                 root.Parameters.Add("@status",SqlDbType.NVarChar,20).Value=letter.Status;
                 root.Parameters.Add("@json",SqlDbType.NVarChar,-1).Value=raw;
+                root.Parameters.Add("@revision",SqlDbType.BigInt).Value=(long)revision;
                 Need(root.ExecuteNonQuery()==1,"synthetic root insert count");
             }
-            long historyId;
+            var historyIds=new List<long>(revision);
+            // Read-only QA history consists of four original pre-runtime
+            // synthetic snapshots, not fabricated runtime operation receipts.
             using(var history=new SqlCommand("""
                 INSERT dbo.gmc_letter_history(letter_id,revision,payload_json)
-                OUTPUT inserted.id VALUES(@id,1,@json);
+                OUTPUT inserted.id VALUES(@id,@revision,@json);
                 """,conn,tx))
             {
                 history.Parameters.Add("@id",SqlDbType.UniqueIdentifier).Value=LetterId;
-                history.Parameters.Add("@json",SqlDbType.NVarChar,-1).Value=raw;
-                historyId=Convert.ToInt64(history.ExecuteScalar());
-                Need(historyId>0,"synthetic history identity missing");
+                var historyRevision=history.Parameters.Add("@revision",SqlDbType.BigInt);
+                var payload=history.Parameters.Add("@json",SqlDbType.NVarChar,-1);
+                for(int i=0;i<revision;i++)
+                {
+                    historyRevision.Value=(long)i+1;payload.Value=versionRaw[i];
+                    var historyId=Convert.ToInt64(history.ExecuteScalar());
+                    Need(historyId>0&&!historyIds.Contains(historyId),"synthetic history identity missing");historyIds.Add(historyId);
+                }
             }
             for(int i=0;i<letter.Files.Count;i++)
             {
@@ -140,7 +151,7 @@ internal static class RuntimeGuidLetterMetadataChecks
             using(var verify=new SqlCommand("""
                 SELECT id,outgoing_number,letter_date,subject,object_name,recipient,status,payload_json,revision
                 FROM dbo.gmc_letters;
-                SELECT id,letter_id,revision,payload_json FROM dbo.gmc_letter_history;
+                SELECT id,letter_id,revision,payload_json FROM dbo.gmc_letter_history ORDER BY revision,id;
                 SELECT id,letter_id,title,kind,relative_path,pages,sha256,included,position
                 FROM dbo.gmc_letter_files ORDER BY position,id;
                 SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.gmc_letter_releases)
@@ -152,10 +163,11 @@ internal static class RuntimeGuidLetterMetadataChecks
             {
                 Need(r.Read()&&r.GetGuid(0)==LetterId&&r.GetString(1)==letter.Number&&r.GetDateTime(2)==day&&
                     r.GetString(3)==letter.Subject&&r.GetString(4)==letter.Object&&r.GetString(5)==letter.Recipient&&
-                    r.GetString(6)==letter.Status&&r.GetString(7)==raw&&r.GetInt64(8)==1&&!r.Read()&&r.NextResult(),
+                    r.GetString(6)==letter.Status&&r.GetString(7)==raw&&r.GetInt64(8)==revision&&!r.Read()&&r.NextResult(),
                     "synthetic root native postimage mismatch");
-                Need(r.Read()&&r.GetInt64(0)==historyId&&r.GetGuid(1)==LetterId&&r.GetInt64(2)==1&&
-                    r.GetString(3)==raw&&!r.Read()&&r.NextResult(),"synthetic history postimage mismatch");
+                for(int i=0;i<revision;i++)Need(r.Read()&&r.GetInt64(0)==historyIds[i]&&r.GetGuid(1)==LetterId&&r.GetInt64(2)==i+1&&
+                    r.GetString(3)==versionRaw[i],"synthetic history postimage mismatch");
+                Need(!r.Read()&&r.NextResult(),"unexpected synthetic history rows");
                 for(int i=0;i<letter.Files.Count;i++)
                 {
                     var file=letter.Files[i];
@@ -168,7 +180,7 @@ internal static class RuntimeGuidLetterMetadataChecks
                     "unexpected file/sending/release or runtime data");
             }
             tx.Commit(); // caller must reconcile an unknown COMMIT; never retry
-            Console.WriteLine($"GUID_LETTER_SEED letter={LetterId:D} owner={Owner} document={Document} files=3 revision=1 history={historyId}");
+            Console.WriteLine($"GUID_LETTER_SEED letter={LetterId:D} owner={Owner} document={Document} files=3 revision={revision} history={string.Join(',',historyIds)}");
             return 0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}

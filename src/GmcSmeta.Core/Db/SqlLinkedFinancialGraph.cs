@@ -38,6 +38,27 @@ internal static partial class SqlLinkedFinancialGraph
         internal bool HasCompleteNativeSnapshot => nativeCellCounts is not null;
         internal bool HasLinkedWarmTerms { get; }
         private readonly int[]? nativeCellCounts;
+        // Cardinalities only: a full-keyset equality already checked by the
+        // scalar Changes path can retain these immutable numbers. This is
+        // deliberately separate from nativeCellCounts/ordinaryRead and does
+        // not give a projected or inverse graph a native Snapshot seal.
+        private int[]? checkedShapeCounts;
+        internal static bool SameMembership(Snapshot before,Snapshot after)
+        {
+            if(before.OwnerId!=after.OwnerId || before.Cells.Count!=after.Cells.Count ||
+                before.Cells.Keys.Any(k=>!after.Cells.ContainsKey(k)))return false;
+            var known=before.nativeCellCounts??Volatile.Read(ref before.checkedShapeCounts);
+            if(known is not null && after.nativeCellCounts is null)
+                Interlocked.CompareExchange(ref after.checkedShapeCounts,known,null);
+            return true;
+        }
+        internal bool TryCopyCheckedShapeCounts(int[] destination)
+        {
+            var known=Volatile.Read(ref checkedShapeCounts);
+            if(known is null || destination.Length!=known.Length)return false;
+            known.CopyTo(destination,0);
+            return true;
+        }
         internal int NativeCellCount(int index)=>nativeCellCounts?[index]??
             throw new InvalidOperationException("Не подтверждён полный native снимок.");
         private readonly bool? hasOtherContract;
@@ -613,8 +634,19 @@ internal static partial class SqlLinkedFinancialGraph
         // while reading it; do not rescan all position cells at opening.
         var counts=new int[Entities.Length];
         if(graph.HasCompleteNativeSnapshot)
+        {
             for(var i=0;i<Entities.Length;i++) counts[i]=graph.NativeCellCount(i);
+            if(positionTail)StartupTrace.Mark("linked_terminal_native_shape_counts");
+        }
+        else if(graph.TryCopyCheckedShapeCounts(counts))
+        {
+            // Every current native row/field below is still independently
+            // matched; only this redundant full projected key recount is gone.
+            if(positionTail)StartupTrace.Mark("linked_terminal_projected_shape_counts_reused");
+        }
         else
+        {
+            if(positionTail)StartupTrace.Mark("linked_terminal_projected_shape_count_scan");
             foreach(var key in graph.Cells.Keys)
             {
                 token.ThrowIfCancellationRequested();
@@ -625,6 +657,7 @@ internal static partial class SqlLinkedFinancialGraph
                     counts[index]++;
                 }
             }
+        }
         for(var i=0;i<Entities.Length;i++)
         {
             var entity=Entities[i];
@@ -783,7 +816,7 @@ internal static partial class SqlLinkedFinancialGraph
     {
         if (ReferenceEquals(before, after)) return [];
         if (TryOverlayChanges(before, after, out var edge)) return edge.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
-        if (before.OwnerId != after.OwnerId || before.Cells.Count != after.Cells.Count || before.Cells.Keys.Any(k => !after.Cells.ContainsKey(k)))
+        if (!Snapshot.SameMembership(before,after))
             throw new SqlWriteDependencyException("Изменился состав финансового графа.");
         return before.Cells.Where(p => !p.Value.Equals(after.Cells[p.Key]))
             .Select(p => new SqlWriteChange(p.Key, p.Value, after.Cells[p.Key])).ToArray();

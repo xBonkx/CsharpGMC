@@ -25,15 +25,28 @@ public sealed class VisibleTotalsTransportHistoryTests
         foreach (var fence in new[] { "!_totalsBindingIncomplete", "!_totalsLoading", "TotalsPanel.IsVisible",
             "_totalsRevision == _serverRevision", "published.IsCompletedContinuationOf(_scopedCursor)",
             "ReferenceEquals(_totalsFeedOwner, _scopedCursor)", "article.MatchesReadbackOwner(original)",
-            "changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount or SqlTotalsArticle.SmrAmount or",
-            "SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or",
-            "SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost",
-            "original.SmrMode.Value is \"sum\"",
+            "SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var changedArticle)",
+            "SqlTotalsArticlePolicy.IsOwnReadbackArticle(changedArticle)",
+            "SqlTotalsArticlePolicy.RequiredMode(changedArticle) is not { } mode || original.SmrMode.MatchesNative(mode)",
+            "IsVisibleTotalsTransportHistory(step.Command, includeFooterPercent: true)",
+            "includeFooterPercent && change.Field == SqlTotalsArticlePolicy.Column(SqlTotalsArticle.SmrPercent)",
             "original.Locked.Value is false || !SqlTotalsArticlePolicy.IsClient(changedArticle)",
             "change.After.Equals(original.Value(changedArticle))",
             "visit == _totalsFeedVisit", "ReferenceEquals(original, _scopedTotalsGridOriginal)",
             "ReferenceEquals(steps[^1].Result, step.Result)" })
             Assert.Contains(fence, helper);
+        // The reused policy, not a second embedded whitelist, now guards the
+        // same exact native fields. Footer percentage is SINGLE readback only;
+        // the ruble grid's existing selection/admission below is unchanged.
+        foreach (var article in new[] { SqlTotalsArticle.TransportAmount, SqlTotalsArticle.PnrAmount, SqlTotalsArticle.SmrAmount,
+            SqlTotalsArticle.PnrCost, SqlTotalsArticle.TransportCost, SqlTotalsArticle.ConsumablesCost,
+            SqlTotalsArticle.OtherCost, SqlTotalsArticle.ReserveCost })
+            Assert.True(SqlTotalsArticlePolicy.IsOwnReadbackArticle(article));
+        Assert.True(SqlTotalsArticlePolicy.IsOwnReadbackArticle(SqlTotalsArticle.SmrPercent,1));
+        Assert.False(SqlTotalsArticlePolicy.IsOwnReadbackArticle(SqlTotalsArticle.SmrPercent,2));
+        Assert.False(SqlTotalsArticlePolicy.IsOwnReadbackArticle((SqlTotalsArticle)int.MaxValue));
+        Assert.Equal("sum",SqlTotalsArticlePolicy.RequiredMode(SqlTotalsArticle.SmrAmount));
+        Assert.Equal("percent",SqlTotalsArticlePolicy.RequiredMode(SqlTotalsArticle.SmrPercent));
         Assert.Contains("if (nonce is not null) UpdateUndoButtons();", view);
         // Plain client amounts in ordinary KP Totals share the visit owner and
         // exact article dictionary entry for both transport and direct PNR.
@@ -60,8 +73,8 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.Contains("_scopedArticleOriginal is not { LegalOwner: null, StageGroup: false } original", header);
         foreach (var field in new[] { "case \"transport_amount\": article = SqlTotalsArticle.TransportAmount; return true;",
             "case \"pnr_amount\": article = SqlTotalsArticle.PnrAmount; return true;",
-            "case \"smr_amount\": article = SqlTotalsArticle.SmrAmount; return original.SmrMode.Value == \"sum\";",
-            "case \"smr_percent\": article = SqlTotalsArticle.SmrPercent; return original.SmrMode.Value == \"percent\";" })
+            "case \"smr_amount\": article = SqlTotalsArticle.SmrAmount; return original.SmrMode.Value is \"sum\";",
+            "case \"smr_percent\": article = SqlTotalsArticle.SmrPercent; return original.SmrMode.Value is \"percent\";" })
             Assert.Contains(field, header);
         foreach (var fence in new[] { "TotalsFooterPanel.IsVisible", "_visibleEstimateMode == \"estimate\"",
             "visit == _scopedEstimateVisit", "ReferenceEquals(cursor, _scopedCursor)",
@@ -78,8 +91,20 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.Contains("ReferenceEquals(header, _headerTotalsInput) && header.Current()", header);
         Assert.Contains("ownerBeforeAdmission: ownerBeforeAdmission", route);
         Assert.Contains("IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])", route);
-        Assert.Contains("if (IsVisibleHeaderTotalsHistory(previous.Command))\n                numericOwner = CaptureHeaderTotalsHistoryOwner(undo, previous);",
-            route.Replace("\r\n", "\n", StringComparison.Ordinal));
+        Assert.Contains("var visibleHeaderHistory = IsVisibleHeaderTotalsHistory(previous.Command);", route);
+        Assert.Contains("CaptureHeaderTotalsHistoryOwner(undo, previous, prepared)", route);
+        Assert.Contains("if (visibleHeaderHistory && headerHistory is null)", route);
+        Assert.Contains("headerHistory: headerHistory", route);
+        Assert.Contains("!ReferenceEquals(header.Source,historySource) || !ReferenceEquals(header.Inverse,prepared)", route);
+        Assert.Contains("ownerBeforeAdmission is not null || !header.Idle()", route);
+        Assert.Contains("ownerBeforeAdmission = header.BeforeAdmission;", route);
+        Assert.Contains("ownDispatch ? _scopedWritePending && Volatile.Read(ref _pendingWrites) == 1", header);
+        Assert.Contains("!_scopedWritePending && Volatile.Read(ref _pendingWrites) == 0) && ScopedQueuePending == 0", header);
+        Assert.Contains("HeaderTotalsHistoryPublished(step,ownDispatch)", header);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result)", header);
+        Assert.Contains("!inverseChange.Expected.Equals(originalChange.After) || !inverseChange.Desired.Equals(originalChange.Before)", header);
+        Assert.Contains("ReferenceEquals(receipt, step.Result.Receipt) && ScopedQueueIntentCurrent(inverse,connection,nonce,floor.ProtocolEpoch)", header);
+        Assert.Contains("Current(false) ? new(undo,step.Command,inverse,()=>Current(false),()=>Current(true)) : null", header);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -21,6 +22,7 @@ internal static class RuntimeInputBurstChecks
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         Application? app=null; MainWindow? window=null;
+        var previousProfile=EstimateUiSettings.CheckProfileDirectory;
         try
         {
             string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
@@ -43,6 +45,13 @@ internal static class RuntimeInputBurstChecks
             bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             bool largeOrdinary=Environment.GetEnvironmentVariable("GMC_INPUT_LARGE_ORDINARY_BURST")=="1";
             if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
+            // The real footer check owns its own UI preferences; never make
+            // the operator's hidden totals or persisted layout part of admission.
+            if(RuntimePercentHeaderSummaryWorkChecks.Enabled)
+            {
+                var profile=Path.Combine(Path.GetTempPath(),"gmc-percent-header-check-"+Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+            }
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication(); GridEditInteraction.Install();
             window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
@@ -298,7 +307,11 @@ internal static class RuntimeInputBurstChecks
             return failed?1:0;
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
-        finally {window?.Close();app?.Shutdown();}
+        finally
+        {
+            try {window?.Close();app?.Shutdown();}
+            finally {EstimateUiSettings.CheckProfileDirectory=previousProfile;}
+        }
     }
     static bool GsNumericMatches(string shown,string input)
     {

@@ -16,8 +16,8 @@ namespace GmcSmeta.App.Checks;
 // editable, nonfixed stage copy, deliberately outside the zero-copy lane.
 internal static class RuntimeLinkedFullSaleReadbackChecks
 {
-    private const string Database="GmcSmetaPilot_Test_Dot_LinkedFullReadback_20261226",Deployment="ccc28a75ae0e4401819bf0fd363cdf68";
-    private static readonly Guid DatabaseGuid=Guid.Parse("d985b648-53df-4021-b537-f71d11f5d8f3"),Epoch=Guid.Parse("a1b191cb-da3b-43f9-b455-af506cd724d4");
+    private const string Database="GmcSmetaPilot_Test_Dot_LinkedFullShapeCounts_20261226",Deployment="4ff2192dd2a04912b8efe4295dcf3bb8";
+    private static readonly Guid DatabaseGuid=Guid.Parse("9d8a78eb-8bf2-46d1-bba9-9b29fed0390d"),Epoch=Guid.Parse("24f50ea1-656c-40a9-b1a0-d206eb238d7e");
     private const int Document=13,Stage=40,Root=4718,Copy=16880;
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private static object? Get(object o,string name)=>o.GetType().GetField(name,Members)?.GetValue(o)??o.GetType().GetProperty(name,Members)?.GetValue(o);
@@ -94,7 +94,7 @@ internal static class RuntimeLinkedFullSaleReadbackChecks
         var before=Read(connection,nonce);var origin=Published();var session=(Guid)S("_scopedSession")!;
         Need(!Unsafe()&&History().Length==0&&History(false).Length==0&&before.Journal==0&&
             origin.Identity is {ContractId:Document,CompanyId:2,StageOf:null,Locked:false}&&origin.IndependentCompanyQuantities is {Count:0}&&
-            origin.Graph.HasOtherContract&&origin.FixtureNonce==nonce&&SqlLinkedFinancialGraph.Same(origin.Graph,before.Graph)&&
+            origin.Graph.HasOtherContract&&origin.Graph.HasCompleteNativeSnapshot&&origin.FixtureNonce==nonce&&SqlLinkedFinancialGraph.Same(origin.Graph,before.Graph)&&
             S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor)&&
             Display() is {MoneyFromStages:true,SmrMode:"sum",Locked:false}&&Display().Totals==before.Parent.Totals,
             "fresh exact linked parent graph/readback required");
@@ -111,8 +111,10 @@ internal static class RuntimeLinkedFullSaleReadbackChecks
         if(cell is null){grid.ScrollIntoView(line,column);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,line,column);}
         Need(cell is not null&&line.Source.Price==106m,"actual parent root not visible");
         const string reuseMark="estimate_scoped_full_linked_company_quantity_absence_reused",graphMark="estimate_scoped_full_linked_sale_graph_retained";
+        const string shapeReuseMark="linked_terminal_projected_shape_counts_reused",shapeScanMark="linked_terminal_projected_shape_count_scan",nativeShapeMark="linked_terminal_native_shape_counts";
         int Marks(string name)=>ShipmentLiveSupport.ShipmentMarks(name).GetValueOrDefault(name);
-        int starts=Marks(reuseMark),graphStarts=Marks(graphMark);bool traceExact=true;
+        int starts=Marks(reuseMark),graphStarts=Marks(graphMark),shapeStarts=Marks(shapeReuseMark),scanStarts=Marks(shapeScanMark),nativeShapeStarts=Marks(nativeShapeMark);
+        int expectedProjected=0,expectedNative=0;bool traceExact=true;
         GridEditingChecks.Click(cell!,1);
         Need(!cell!.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,line),"single click must only select");
         var typed=GridEditingChecks.TypeAtCell(cell,"1");var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
@@ -151,8 +153,12 @@ internal static class RuntimeLinkedFullSaleReadbackChecks
                 ((TextBlock)page.FindName("TotalText")).Text==N2(shown.Totals.Total)&&((TextBlock)page.FindName("VatText")).Text.EndsWith(N2(shown.Totals.Vat)+" \u20BD",StringComparison.Ordinal)&&
                 native.StageDto.PositionsInOrder.Single(p=>p.Id==Copy).Price==price&&native.StageDto.Totals.Materials==before.StageDto.Totals.Materials+(applied?2.5m:0m),"canonical visible parent or active stage amount differs");
             int reused=Marks(reuseMark)-starts,graphs=Marks(graphMark)-graphStarts;
-            traceExact &= reused==journal&&graphs==journal&&ReferenceEquals(published.Graph,writer!.ExpectedGraph);
-            Console.WriteLine($"LINKED_FULL_SALE_CUT journal={journal} quantity_absence_reused={reused} native_graph_retained={graphs} native_parent_total={native.Parent.Totals.Total} stage_materials={native.StageDto.Totals.Materials} exact_native=true");
+            var shape=writer!.ExpectedGraph;
+            if(shape.HasCompleteNativeSnapshot)expectedNative++;else expectedProjected++;
+            int shapeReused=Marks(shapeReuseMark)-shapeStarts,shapeScans=Marks(shapeScanMark)-scanStarts,nativeShapes=Marks(nativeShapeMark)-nativeShapeStarts;
+            traceExact &= reused==journal&&graphs==journal&&ReferenceEquals(published.Graph,shape)&&
+                shapeReused==expectedProjected&&nativeShapes==expectedNative&&shapeScans==0;
+            Console.WriteLine($"LINKED_FULL_SALE_CUT journal={journal} quantity_absence_reused={reused} native_graph_retained={graphs} projected_shape_reused={shapeReused} projected_shape_scans={shapeScans} native_shape_counts={nativeShapes} projected_unsealed={(!shape.HasCompleteNativeSnapshot)} native_parent_total={native.Parent.Totals.Total} stage_materials={native.StageDto.Totals.Materials} exact_native=true");
         }
         Program.PumpUntil(()=>Unsafe()||Idle()&&History().Length==1,"actual full linked price confirmed");
         Need(!Unsafe()&&History().Length==1,"actual confirmation refused; no replay");Verify(true,1,History()[^1]);
@@ -164,8 +170,9 @@ internal static class RuntimeLinkedFullSaleReadbackChecks
             Need(!Unsafe()&&History(!undo).Length==1,"actual own history refused");Verify(!undo,journal,History(!undo)[^1]);
         }
         Reverse(true,2);Reverse(false,3);Reverse(true,4);
-        Need(operations.Count==4&&traceExact&&History().Length==0,"expected four exact retained own graphs and native stage-proved empty company quantity role after restoration");
-        Console.WriteLine("LINKED_FULL_SALE_RESULT native_receipts=4 actual_parent_price=106->107.25->106 stage_copy=16880 exact_native_restore=true canonical_totals=true company_quantity_absence_queries_removed=4 independent_quantity_admission=false");
+        Need(operations.Count==4&&traceExact&&History().Length==0&&expectedProjected>0&&expectedProjected+expectedNative==4,
+            "expected four exact retained own graphs, native stage-proved empty company quantity role and actual projected cardinality reuse without native seal after restoration");
+        Console.WriteLine($"LINKED_FULL_SALE_RESULT native_receipts=4 actual_parent_price=106->107.25->106 stage_copy=16880 exact_native_restore=true canonical_totals=true company_quantity_absence_queries_removed=4 independent_quantity_admission=false projected_shape_reused={expectedProjected} projected_shape_scans=0 native_shape_counts={expectedNative} graph_cells={before.Graph.Cells.Count} removed_key_checks={(long)before.Graph.Cells.Count*expectedProjected} sql_unchanged=true");
         return 0;
     }
 }

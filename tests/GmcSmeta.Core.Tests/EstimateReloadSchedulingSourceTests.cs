@@ -22,11 +22,16 @@ public sealed class EstimateReloadSchedulingSourceTests
     public void Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher()
     {
         var grid = ReadApp("EstimateView.xaml.cs");
-        Assert.Contains("Reconcile(previousRows, est.Rows, allowReuse: true)", grid);
+        Assert.Contains("Reconcile(previousRows, est.Rows, allowReuse: true,\n                    ordinarySale:OrdinarySalePublication<EstimateRow>.OpeningAccessor(est))", grid);
         Assert.DoesNotContain("_inlineStagesOn && !deleteReadback", grid);
         Assert.Contains("cancelled.TryReuseAuthoritative(cancelled.Source)", ReadApp("EstimateView.Cells.cs"));
         var graph = ReadApp("EstimateView.FinancialGraph.cs");
-        Assert.Contains("return PrepareScopedNumeric(", graph.Split("var prepared = await Task.Run")[1]);
+        var groupWorker=graph.IndexOf("var prepared = await Task.Run",StringComparison.Ordinal);
+        var groupPrepare=graph.IndexOf("var groupedCommand = PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true);",groupWorker,StringComparison.Ordinal);
+        var groupReturn=graph.IndexOf("return groupProof is null ? WithFinancialDisplay(groupedCommand) : groupedCommand;",groupPrepare,StringComparison.Ordinal);
+        var workerComplete=graph.IndexOf("_scopedWritePending = false;",groupReturn,StringComparison.Ordinal);
+        Assert.True(groupWorker>=0&&groupPrepare>groupWorker&&groupReturn>groupPrepare&&workerComplete>groupReturn);
+        Assert.Contains("if (!displayedMembers.SequenceEqual(ids)) throw new SqlWriteDependencyException",graph[groupPrepare..groupReturn]);
         Assert.Contains("await Task.Run(() => clipboardPrice", ReadApp("EstimateView.Work.cs"));
     }
 
@@ -80,11 +85,13 @@ public sealed class EstimateReloadSchedulingSourceTests
         var basis = owned.IndexOf("RequireRecoveryBasis(requiredDisplayed, requiredObserved)", StringComparison.Ordinal);
         var floor = owned.IndexOf("RequireRecoveryBasis(attachFloor, cachedBasis)", StringComparison.Ordinal);
         var probe = owned.IndexOf("ReferenceEquals(probeCursor, cachedBasis)", StringComparison.Ordinal);
-        var query = owned.IndexOf("probeCursor: checkCells || checkMarkup ? requiredDisplayed : mayReuse ? probeCursor : null", StringComparison.Ordinal);
+        var query = owned.IndexOf("probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? requiredDisplayed : mayReuse ? probeCursor : null", StringComparison.Ordinal);
         var verifyFloor = owned.IndexOf("!cursor.IsCompletedContinuationOf(recoveryBasis)", StringComparison.Ordinal);
         var noChange = owned.IndexOf("if (mayReuse && checkpoint.Unchanged)", StringComparison.Ordinal);
         Assert.True(basis >= 0 && floor > basis && probe > floor && query > probe &&
             verifyFloor > query && noChange > verifyFloor);
+        Assert.Contains("var checkWorkHistory=capturedWorkHistory is not null && requiredDisplayed is not null &&\n                requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);",owned[probe..query]);
+        Assert.Contains("var checkOrdinaryWork=capturedOrdinaryWork is not null && requiredDisplayed is not null &&\n                requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);",owned[probe..query]);
         Assert.Contains("retainedDisplayed: requiredDisplayed", owned[probe..]);
         var read = ReadEditor();
         var verify = read.IndexOf("!ReferenceEquals(attachFloor, _scopedAttachFloor)", StringComparison.Ordinal);
@@ -360,13 +367,14 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.True(checkpoint >= 0 && required > checkpoint && reuse > required && full > reuse);
         Assert.Contains("var cachedBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;", read[..checkpoint]);
         Assert.Contains("ReferenceEquals(probeCursor, cachedBasis) && probeKinds is not null", read[..checkpoint]);
-        Assert.Contains("displayed: mayReuse || checkCells || checkMarkup ? null : recoveryBasis", read[checkpoint..reuse]);
+        Assert.Contains("displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? null : recoveryBasis", read[checkpoint..reuse]);
+        Assert.Contains("probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? requiredDisplayed : mayReuse ? probeCursor : null", read[checkpoint..reuse]);
         Assert.Contains("requiredDisplayed.IsCompletedContinuationOf(recoveryBasis)", read[..checkpoint]);
         Assert.Contains("!checkpoint.HistoryLost && enabled.SetEquals", read[reuse..full]);
         Assert.Contains("checkpoint.Window?.ProvesCellWrites", read[reuse..full]);
         Assert.Contains("ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx,saleRead)", read[reuse..full]);
         Assert.Contains("sparseCells ?? ReadScopedCells", read[full..]);
-        Assert.Contains("probeKinds: checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null", read[checkpoint..reuse]);
+        Assert.Contains("probeKinds: checkOrdinaryWork ? capturedOrdinaryWork!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null", read[checkpoint..reuse]);
         Assert.Contains("retainedDisplayed: requiredDisplayed", read[checkpoint..required]);
         Assert.Contains("!cursor.IsCompletedContinuationOf(requiredDisplayed)", read[checkpoint..reuse]);
         Assert.Contains("!cursor.IsCompletedContinuationOf(_scopedLaunchCursor)", read[checkpoint..reuse]);

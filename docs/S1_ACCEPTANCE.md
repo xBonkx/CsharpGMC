@@ -1434,3 +1434,9 @@
 - 04.5.2 actual ordinary mixed Excel Apply and complete own history. - [A1746](S1_ACCEPT_A1000.md#s01-accept-a1746)
 - 06.5 exact four lifecycle seek prerequisites and actual positional Forget. - [A1747](S1_ACCEPT_A1000.md#s01-accept-a1747)
 - 13.2 exact non-sum opening negative SQL exclusion and reverse display reuse. - [A1748](S1_ACCEPT_A1000.md#s01-accept-a1748)
+
+- 11.5.2 P0 actual percent header before ACK and exact own history. - [A1753](S1_ACCEPT_A1000.md#s01-accept-a1753)
+- 09.7.4 actual unit room→Materials planned price→KP return pending. - [A1754](S1_ACCEPT_A1000.md#s01-accept-a1754)
+- 13.4.4.2 common checked structural cardinalities in projected linked graph. - [A1755](S1_ACCEPT_A1000.md#s01-accept-a1755)
+- 04.5.2 actual manual direct retained family and surplus child with independent qty. - [A1756](S1_ACCEPT_A1000.md#s01-accept-a1756)
+- 07.6 actual bound gen2 History writer-disabled read-only capability. - [A1757](S1_ACCEPT_A1000.md#s01-accept-a1757)

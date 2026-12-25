@@ -1686,8 +1686,7 @@ public partial class EstimateView
                 numericOwner = CaptureMaterialsSaleHistoryOwner(undo, previous);
             if (IsVisibleTotalsTransportHistory(previous.Command))
                 numericOwner = CaptureTotalsTransportHistoryOwner(undo, previous);
-            if (IsVisibleHeaderTotalsHistory(previous.Command))
-                numericOwner = CaptureHeaderTotalsHistoryOwner(undo, previous);
+            var visibleHeaderHistory = IsVisibleHeaderTotalsHistory(previous.Command);
             if (IsVisibleSmrModeHistory(previous.Command))
                 numericOwner = CaptureSmrModeHistoryOwner(undo, previous);
             if (previous.Command.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true })
@@ -1744,9 +1743,12 @@ public partial class EstimateView
                 SqlStageTargetCommand money => PrepareInverse(money.CreateInverse(_scopedSession, previous.Result, operation)),
                 _ => throw new InvalidOperationException("Операция необратима.")
             };
+            var headerHistory = visibleHeaderHistory ? CaptureHeaderTotalsHistoryOwner(undo, previous, prepared) : null;
+            if (visibleHeaderHistory && headerHistory is null)
+                throw new SqlWriteDependencyException("Контекст истории итогов изменился.");
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
                 prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
-                ownerBeforeAdmission: numericOwner ?? identityOwner);
+                ownerBeforeAdmission: numericOwner ?? identityOwner, headerHistory: headerHistory);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
         finally { UpdateUndoButtons(); }
@@ -1982,7 +1984,7 @@ public partial class EstimateView
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
-        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null)
+        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null, HeaderTotalsHistoryInput? headerHistory = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
@@ -1994,6 +1996,17 @@ public partial class EstimateView
         var connectionString = _sqlConnectionString;
         var history = historyDirection < 0 ? _scopedUndo : _scopedRedo;
         var historySource = historyDirection != 0 && history.Count != 0 ? history[^1].Command : null;
+        // A visible header inverse has a command-specific witness. Check the
+        // genuinely idle owner before this invocation reserves its own write.
+        // Only that exact witness may use the post-reservation owner callback.
+        if (headerHistory is { } header)
+        {
+            if (historyDirection == 0 || header.Undo != (historyDirection < 0) ||
+                !ReferenceEquals(header.Source,historySource) || !ReferenceEquals(header.Inverse,prepared) ||
+                ownerBeforeAdmission is not null || !header.Idle())
+                throw new SqlWriteDependencyException("Контекст истории итогов изменился.");
+            ownerBeforeAdmission = header.BeforeAdmission;
+        }
         var totalsInput = historyDirection != 0 && history.Count != 0 ? CaptureTotalsInverseInput(history[^1], prepared) : null;
         var recovery = recoveryPositions is not null
             ? _cellRecovery.Begin(recoveryPositions, field, input, caption)

@@ -1,9 +1,11 @@
+using System.Data;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
@@ -28,6 +30,23 @@ internal static class RuntimeGuidLetterHistoryUiChecks
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9102"),
         Guid.Parse("d018d01a-a3c1-4d85-9e10-033d8b8b9103")];
     private const int Owner=4,Document=4,Revision=33,Operations=32;
+    internal const string ReadOnlyDatabase="GmcSmetaPilot_Test_Dot_LetterGuidHistoryReadOnly_20261226";
+    internal static readonly Guid ReadOnlyDatabaseId=Guid.Parse("0640ee1c-8357-4686-8754-f43117b17c71");
+    internal static bool ReadOnlyMode=>Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_READONLY")=="1";
+    private const BindingFlags Members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+    internal static string ReadOnlyHistoryRaw(LetterDocument current,int revision)
+    {
+        var snapshot=JsonSerializer.Deserialize<LetterDocument>(Json(current),LettersRules.Json)!;
+        switch(revision)
+        {
+            case 1:snapshot.Subject="S01 historical initial subject";break;
+            case 2:snapshot.Files[1].Included=true;break;
+            case 3:snapshot.Files[0].Title="S01 historical attachment name";break;
+            case 4:break;
+            default:throw new InvalidOperationException("Unknown synthetic read-only version");
+        }
+        LettersRules.Validate(snapshot);return Json(snapshot);
+    }
     private static void Need(bool condition,string why)
     {
         if(!condition)throw new InvalidOperationException("GUID_LETTER_HISTORY_UI: "+why);
@@ -68,13 +87,10 @@ internal static class RuntimeGuidLetterHistoryUiChecks
     }
 
     private sealed record ExpectedVersion(SqlServerLetters.DraftHistory Witness,LetterDocument Snapshot);
-    private static ExpectedVersion ReadExpected(string cs,string nonce,SqlServerLetters.DraftBasis basis,long revision,string? expectedRaw=null)
+    private static ExpectedVersion ReadNativeExpected(string cs,string nonce,SqlServerLetters.DraftHistory witness,string expectedRaw,string? currentRaw=null)
     {
-        var witness=basis.History.Single(h=>h.Revision==revision);
-        // Independent, precise native lookup used only as test evidence.
-        // The production UI independently reads its own selected witness.
         string raw;
-        if(revision==basis.Key.Revision)raw=basis.Raw;
+        if(currentRaw is not null)raw=currentRaw;
         else
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -84,9 +100,9 @@ internal static class RuntimeGuidLetterHistoryUiChecks
                 """,conn);
             sql.Parameters.AddWithValue("@history",witness.Id);
             sql.Parameters.AddWithValue("@letter",LetterId);
-            sql.Parameters.AddWithValue("@revision",revision);
+            sql.Parameters.AddWithValue("@revision",witness.Revision);
             using var r=sql.ExecuteReader();
-            Need(r.Read()&&r.GetInt64(0)==witness.Id&&r.GetGuid(1)==LetterId&&r.GetInt64(2)==revision&&
+            Need(r.Read()&&r.GetInt64(0)==witness.Id&&r.GetGuid(1)==LetterId&&r.GetInt64(2)==witness.Revision&&
                 r.GetDateTime(3)==witness.SavedUtc&&r.GetInt64(4)==witness.Bytes&&!r.IsDBNull(5),"historical native identity mismatch");
             raw=r.GetString(5);
             Need(!r.Read(),"historical row ambiguous");
@@ -96,8 +112,15 @@ internal static class RuntimeGuidLetterHistoryUiChecks
             ??throw new InvalidOperationException("Unexpected synthetic history payload");
         Need(historical.Id==LetterId&&historical.ObjectId==Owner&&historical.ContractId==Document,"historical bound identity mismatch");
         LettersRules.Validate(historical);
-        // Reconstruct independent expected edits made by the already
-        // verified WPF metadata run, including old raw padded title.
+        Need(raw==expectedRaw,"independent synthetic history expectation mismatch at "+witness.Revision);
+        return new(witness,historical);
+    }
+
+    private static ExpectedVersion ReadExpected(string cs,string nonce,SqlServerLetters.DraftBasis basis,long revision,string? expectedRaw=null)
+    {
+        var witness=basis.History.Single(h=>h.Revision==revision);
+        // Reconstruct independent expected edits made by the already verified
+        // WPF metadata run, including old raw padded title.
         if(expectedRaw is null)
         {
             var expected=basis.Document();
@@ -112,8 +135,7 @@ internal static class RuntimeGuidLetterHistoryUiChecks
             }
             expectedRaw=Json(expected);
         }
-        Need(raw==expectedRaw,"independent synthetic history expectation mismatch at "+revision);
-        return new(witness,historical);
+        return ReadNativeExpected(cs,nonce,witness,expectedRaw,revision==basis.Key.Revision?basis.Raw:null);
     }
 
     private static void ExactDisplayed(TextBox details,ExpectedVersion expected)
@@ -134,11 +156,10 @@ internal static class RuntimeGuidLetterHistoryUiChecks
         Need(displayed.SequenceEqual(expectedLines),"displayed title/include/order/hash mismatch at "+witness.Revision);
     }
 
-    private static void ViewHistory(LetterEditorWindow editor,SqlServerLetters.DraftBasis basis,
+    private static void ViewHistory(LetterEditorWindow editor,IReadOnlyList<SqlServerLetters.DraftHistory> history,int currentRevision,
         IReadOnlyList<ExpectedVersion> expected,Action<bool> setOwnerCurrent)
     {
-        var witnesses=basis.History.OrderByDescending(h=>h.Revision).ThenByDescending(h=>h.Id).ToArray();
-        int currentRevision=checked((int)basis.Key.Revision);
+        var witnesses=history.OrderByDescending(h=>h.Revision).ThenByDescending(h=>h.Id).ToArray();
         Need(expected.Count>=4&&expected[0].Witness.Revision==currentRevision&&expected.Select(x=>x.Witness.Revision).Distinct().Count()==expected.Count&&
             witnesses.Select(h=>h.Revision).SequenceEqual(Enumerable.Range(1,currentRevision).Reverse().Select(i=>(long)i)),
             "fixture historical revision sequence changed");
@@ -236,12 +257,152 @@ internal static class RuntimeGuidLetterHistoryUiChecks
         // verified by native history ID, revision, digest and raw JSON.
         var expected=new[]{(5,originalRaw),(2,renamedRaw),(3,originalRaw),(4,renamedRaw),(1,originalRaw)}
             .Select(x=>ReadExpected(cs,nonce,basis,x.Item1,x.Item2)).ToArray();
-        ViewHistory(editor,basis,expected,setOwnerCurrent);
+        ViewHistory(editor,basis.History,checked((int)basis.Key.Revision),expected,setOwnerCurrent);
         Console.WriteLine("GUID_LETTER_ATTACHMENT_REVIEW_HISTORY versions=5 restored_current=true old_title_include_order=true exact_native_path_hash=true stale_owner_refused=true external_shell_launched=false");
+    }
+
+    private static SqlRuntimeInstallTarget ReadOnlyTarget()
+    {
+        Need(ReadOnlyMode&&Env("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&Guid.Parse(Env("GMC_INPUT_DATABASE_GUID"))==ReadOnlyDatabaseId,
+            "exact isolated read-only history fixture required");
+        var target=new SqlRuntimeInstallTarget(Env("GMC_SMETA_SQL_CONNECTION"),Environment.MachineName,ReadOnlyDatabase,ReadOnlyDatabaseId);
+        using var c=new SqlConnection(target.ConnectionString);c.Open();target.RequireIdentity(c);return target;
+    }
+    private sealed record Adapter(string Kind,int Protocol,bool Enabled);
+    private static Adapter[] Adapters(SqlConnection c,SqlTransaction tx)
+    {
+        using var cmd=new SqlCommand("SELECT kind,protocol_version,enabled FROM dbo.gmc_write_adapters ORDER BY kind;",c,tx);
+        using var r=cmd.ExecuteReader();var list=new List<Adapter>();while(r.Read())list.Add(new(r.GetString(0),r.GetInt32(1),r.GetBoolean(2)));
+        return list.ToArray();
+    }
+    private static string[] OriginalValues(SqlConnection c,SqlTransaction tx)
+    {
+        // Every archive row is synthetic; verify exact owner/card data and
+        // all letter history/metadata without resolving an archive file.
+        var tables=new (string,string,string)[]{("gmc_letters","1=1","id"),("gmc_letter_files","1=1","id"),
+            ("gmc_letter_history","1=1","id"),("gmc_letter_releases","1=1","id"),("gmc_letter_sending","1=1","letter_id"),
+            ("objects","id=4","id"),("contracts","id=4","id"),("agreements","id=2","id"),("companies","id=2","id"),
+            ("gmc_write_operations","1=1","operation_id")};
+        var values=new List<string>();foreach(var (table,where,order) in tables)
+        {
+            // The installed SQL Server returns SQL NULL from the nested
+            // FOR JSON for an empty table. Keep an explicit native row count
+            // and hash that exact empty set as [], rather than skipping it.
+            // Every named table must still exist and be readable.
+            using var cmd=new SqlCommand($"SELECT (SELECT COUNT_BIG(*) FROM dbo.[{table}] WHERE {where}),CONVERT(varchar(64),HASHBYTES('SHA2_256',COALESCE((SELECT * FROM dbo.[{table}] WHERE {where} ORDER BY [{order}] FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')),2);",c,tx);
+            using var r=cmd.ExecuteReader();Need(r.Read()&&!r.IsDBNull(0)&&!r.IsDBNull(1)&&r.GetString(1).Length==64,"missing native original fingerprint: "+table);
+            long count=r.GetInt64(0);string digest=r.GetString(1);Need(!r.Read()&&!r.NextResult(),"ambiguous native original fingerprint: "+table);
+            values.Add($"{count}:{digest}");
+        }
+        return values.ToArray();
+    }
+    private static string[] OriginalValues(string cs,string nonce)
+    {using var c=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);using var tx=c.BeginTransaction(IsolationLevel.Snapshot);var values=OriginalValues(c,tx);tx.Commit();return values;}
+    private static void VerifySeed(SqlConnection c,SqlTransaction tx)
+    {
+        using var cmd=new SqlCommand("""
+            SELECT id,revision,payload_json FROM dbo.gmc_letters;
+            SELECT id,letter_id,revision,payload_json FROM dbo.gmc_letter_history ORDER BY revision,id;
+            SELECT (SELECT COUNT_BIG(*) FROM dbo.gmc_letter_files),(SELECT COUNT_BIG(*) FROM dbo.gmc_letter_releases),
+                (SELECT COUNT_BIG(*) FROM dbo.gmc_letter_sending),(SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations);
+            """,c,tx);using var r=cmd.ExecuteReader();
+        Need(r.Read()&&r.GetGuid(0)==LetterId&&r.GetInt64(1)==4,"exact synthetic history current missing");
+        var letter=JsonSerializer.Deserialize<LetterDocument>(r.GetString(2),LettersRules.Json)!;
+        Need(letter.Id==LetterId&&letter.ObjectId==Owner&&letter.ContractId==Document&&letter.Subject=="S01 synthetic read-only history current"&&
+            letter.Number=="S01-GUID-READONLY-HISTORY-25122026"&&letter.Sent is null&&letter.Releases.Count==0&&letter.Files.Select(f=>f.Id).SequenceEqual(Files)&&!r.Read()&&r.NextResult(),"exact synthetic owner/current seed mismatch");
+        for(int rev=1;rev<=4;rev++)Need(r.Read()&&r.GetInt64(0)>0&&r.GetGuid(1)==LetterId&&r.GetInt64(2)==rev&&r.GetString(3)==ReadOnlyHistoryRaw(letter,rev),"pre-runtime historical payload mismatch");
+        Need(!r.Read()&&r.NextResult()&&r.Read()&&r.GetInt64(0)==3&&r.GetInt64(1)==0&&r.GetInt64(2)==0&&r.GetInt64(3)==0&&!r.Read()&&!r.NextResult(),"archive/receipt seed is not pristine");
+    }
+    private static int DisableWriterFixture()
+    {
+        var target=ReadOnlyTarget();var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
+        Need(!SqlRuntimeAdmission.Active&&Guid.TryParseExact(deployment,"N",out _)&&epoch!=Guid.Empty,"separate exact admin fixture process only");
+        using var c=new SqlConnection(target.ConnectionString);c.Open();using var tx=c.BeginTransaction(IsolationLevel.ReadCommitted);target.RequireIdentity(c,tx);
+        SqlRuntimeInstaller.RequireIdle(c,tx);
+        SqlWriteScopeLocks.Acquire(c,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]),0);
+        Need(SqlRuntimeObjectCreateUpgrade.HasExactInstallation(c,tx,deployment,epoch,SqlRuntimeSecurity.GuidContractVersion),"exact installed gen2 manifest required");
+        VerifySeed(c,tx);var original=OriginalValues(c,tx);var before=Adapters(c,tx);
+        var writer=before.Single(a=>a.Kind==SqlServerLetters.DraftCommand.FixtureKind);
+        Need(writer is {Protocol:2,Enabled:true},"only the fresh enabled writer may be disabled; no retry");
+        using(var cmd=new SqlCommand("""
+            UPDATE dbo.gmc_write_adapters SET enabled=0
+            WHERE protocol_version=2 AND enabled=1 AND DATALENGTH(kind)=DATALENGTH(@kind)
+              AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind);
+            """,c,tx))
+        {cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=writer.Kind;Need(cmd.ExecuteNonQuery()==1,"exact one fixture adapter was not disabled");}
+        var after=Adapters(c,tx);
+        Need(after.SequenceEqual(before.Select(a=>a==writer?a with {Enabled=false}:a))&&OriginalValues(c,tx).SequenceEqual(original)&&
+            SqlRuntimeObjectCreateUpgrade.HasExactInstallation(c,tx,deployment,epoch,SqlRuntimeSecurity.GuidContractVersion),
+            "disabled-row manifest, other adapters or original native values changed");
+        VerifySeed(c,tx);tx.Commit(); // on uncertain COMMIT inspect only, never repeat
+        Console.WriteLine("GUID_LETTER_HISTORY_READONLY_PREPARED exact_gen2_manifest=true one_writer_disabled=true other_adapters_unchanged=true native_originals_unchanged=true journal=0 no_grants=true");return 0;
+    }
+    private static object? Member(object? value,string name)=>value?.GetType().GetField(name,Members)?.GetValue(value)??value?.GetType().GetProperty(name,Members)?.GetValue(value);
+    private static int RunReadOnly()
+    {
+        LetterEditorWindow? editor=null;bool routeCurrent=true,closed=false;
+        try
+        {
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_GUID_LETTER_HISTORY_DISABLE")=="1")return DisableWriterFixture();
+            var target=ReadOnlyTarget();string cs=target.ConnectionString,deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
+            using var lease=AwaitResult(SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default,SqlRuntimeSecurity.GuidContractVersion),"actual installed read-only-capable gen2 runtime");
+            Need(SqlRuntimeAdmission.GuidReaderReady&&lease.Objects.Any(o=>o.Id==Owner&&!o.Archived)&&
+                lease.Documents.Any(d=>d.Id==Document&&d.ObjectId==Owner&&d.Kind=="main"&&!d.IsStage&&!d.StageRest),"exact native active bound main required");
+            Adapter[] ReadAdapters()
+            {using var c=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);using var tx=c.BeginTransaction(IsolationLevel.Snapshot);var rows=Adapters(c,tx);tx.Commit();return rows;}
+            var adapters=ReadAdapters();Need(adapters.Single(x=>x.Kind==SqlServerLetters.DraftCommand.FixtureKind) is {Protocol:2,Enabled:false},"actual draft writer must be disabled");
+            var before=OriginalValues(cs,lease.Nonce);Need(JournalIds(cs,lease.Nonce).Count==0,"read-only fixture requires zero operations");
+            var headers=AwaitResult(SqlServerLetters.ObjectHeadersAsync(cs,lease.Nonce,lease.Cursor,Owner,default,Document),"native bound headers");
+            Need(!headers.More&&headers.Headers.Count==1&&headers.Headers[0].Key is {LetterId:var key,Revision:4,BoundObject:Owner,BoundContract:Document}&&key==LetterId,"exact native read-only header missing");
+            var header=headers.Headers[0];
+            (LetterDocument Letter,SqlWriteFeedCursor Cursor,SqlServerLetters.ReadOnlyDraftHistory History) ReadCard(SqlWriteFeedCursor floor)
+            {
+                var card=AwaitResult(SqlServerLetters.ObjectLetterCardAsync(cs,lease.Nonce,floor,header,default),"actual native read-only card");
+                Need(card.Draft is null&&card.History is not null&&card.Cursor.IsCompletedContinuationOf(floor)&&card.History.Owns(card.Letter)&&card.Letter.Revision==4,
+                    "disabled writer leaked editable basis or no exact history capability");
+                return (card.Letter,card.Cursor,card.History!);
+            }
+            var basis=ReadCard(headers.Cursor);var seed=basis.Letter;var witnesses=basis.History.History.ToArray();string originalRaw=Json(seed);
+            Need(witnesses.Length==4&&seed.Subject=="S01 synthetic read-only history current"&&seed.Number=="S01-GUID-READONLY-HISTORY-25122026"&&
+                seed.Files.Select(f=>f.Id).SequenceEqual(Files)&&seed.Files[0].Title=="  A  "&&seed.Files[0].Included&&!seed.Files[1].Included&&seed.Files[2].Included,
+                "unexpected exact synthetic read-only original");
+            var expected=new[]{4,1,2,3}.Select(rev=>ReadNativeExpected(cs,lease.Nonce,witnesses.Single(h=>h.Revision==rev),ReadOnlyHistoryRaw(seed,rev))).ToArray();
+            // Refuse the same synthetic ID when presented under a foreign
+            // native object/document, without reading any unrelated letter.
+            var foreignHeader=header with {Key=header.Key! with {ObjectId=12,BoundObject=12,DocumentFilter=38,BoundContract=38}};
+            bool refused=false;try{_=AwaitResult(SqlServerLetters.ObjectLetterCardAsync(cs,lease.Nonce,basis.Cursor,foreignHeader,default),"foreign owner refusal");}
+            catch(SqlWriteDependencyException){refused=true;}
+            var foreign=JsonSerializer.Deserialize<LetterDocument>(originalRaw,LettersRules.Json)!;foreign.Revision=4;foreign.ObjectId=12;foreign.ContractId=38;
+            Need(refused&&!basis.History.Owns(foreign),"foreign bound owner received exact history capability");
+            editor=LetterEditorWindow.ViewHistorySnapshot(seed,LettersPdf.SnapshotBodyText(seed.Body),cs,basis.History,()=>routeCurrent&&!closed);
+            var view=editor;view.Closed+=(_,_)=>{closed=true;routeCurrent=false;};view.Show();Program.PumpUntil(()=>view.IsLoaded&&view.IsVisible,"actual historical read-only editor");
+            var history=(Button)view.FindName("HistoryButton");var close=(Button)view.FindName("CloseButton");
+            void ReadOnlyControls()
+            {
+                Need(Member(view,"SnapshotOnly") is true&&Member(view,"_scopedDraft") is null&&Member(view,"_legacyArchive") is null,"reader-only editor acquired a writer");
+                foreach(UIElement action in ((Panel)view.FindName("EditorActions")).Children)
+                    if(!ReferenceEquals(action,history)&&!ReferenceEquals(action,close))Need(action.Visibility==Visibility.Collapsed&&!action.IsEnabled,"reader-only action enabled");
+                foreach(string name in new[]{"NumberButton","FormattingBar","CompanyButton","ObjectButton","FileCommands","CombineBox"})
+                {var control=(UIElement)view.FindName(name);Need(control.Visibility==Visibility.Collapsed&&!control.IsEnabled,"reader-only edit/storage control enabled: "+name);}
+                foreach(string name in new[]{"NumberBox","DateBox","ObjectBox","SubjectBox","SenderBox","RecipientBox","GreetingBox","SignerBox"})
+                    Need(((TextBox)view.FindName(name)).IsReadOnly,"editable reader-only header: "+name);
+                Need(((RichTextBox)view.FindName("BodyBox")).IsReadOnly&&((DataGrid)view.FindName("FilesGrid")).IsReadOnly&&history.IsVisible&&history.IsEnabled,"actual reader-only body/files/history controls invalid");
+            }
+            ReadOnlyControls();ViewHistory(view,witnesses,4,expected,value=>routeCurrent=value);
+            Need(!routeCurrent&&Json((LetterDocument)Member(view,"_letter")!)==originalRaw,"History changed current reader snapshot");
+            var current=ReadCard(basis.Cursor);Need(Json(current.Letter)==originalRaw&&current.History.History.SequenceEqual(witnesses)&&
+                OriginalValues(cs,lease.Nonce).SequenceEqual(before)&&adapters.SequenceEqual(ReadAdapters())&&JournalIds(cs,lease.Nonce).Count==0,"read-only History changed native current/history or adapter state");
+            routeCurrent=true;ReadOnlyControls();view.Close();Program.PumpUntil(()=>closed,"normal reader-only close");
+            Need(OriginalValues(cs,lease.Nonce).SequenceEqual(before)&&adapters.SequenceEqual(ReadAdapters())&&JournalIds(cs,lease.Nonce).Count==0,"reader-only close changed native data");
+            Console.WriteLine("GUID_LETTER_HISTORY_READONLY_RESULT actual_gen2_card=true native_writer_disabled=true versions=4 actual_history_button=true stale_owner_refused=true foreign_bound_owner_refused=true edit_storage_undo_disabled=true journal_delta=0 original_values_unchanged=true no_grants=true");return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally{routeCurrent=false;if(editor is not null&&!closed)editor.Close();}
     }
 
     internal static int Run()
     {
+        if(ReadOnlyMode)return RunReadOnly();
         LetterEditorWindow? window=null;
         bool closed=false,routeCurrent=true;
         try
@@ -277,7 +438,7 @@ internal static class RuntimeGuidLetterHistoryUiChecks
             editor.Closed+=(_,_)=>{closed=true;routeCurrent=false;};
             editor.Show();
             Program.PumpUntil(()=>editor.IsLoaded&&editor.IsVisible,"actual bound editor loaded");
-            ViewHistory(editor,basis,expected,value=>routeCurrent=value);
+            ViewHistory(editor,basis.History,Revision,expected,value=>routeCurrent=value);
             // Restore the TEST parent selection only after independently
             // confirming that the actual card/metadata are still exact.
             Need(baseline.SetEquals(JournalIds(cs,lease.Nonce))&&basis.SameImage(ReadCard(basis.Cursor)),
