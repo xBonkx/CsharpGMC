@@ -166,10 +166,14 @@ public partial class EstimateView
                 FinancialReservations=financialRoot ? new() : null, LastFinancialReservation=financialRoot ? new() : null,
                 FinancialTextReservations=financialRoot ? new() : null };
         int reservedBefore=FinancialRootSlotCount(burst);
-        var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
+        ContractCellSaveQueue queue;
+        using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_get_or_create"))
+            queue=GetOrCreateScopedQueue(burst.Connection,cursor.ProtocolEpoch);
         // The existing TwoWay WPF note binding publishes the text at Enter. Keep
         // its exact original for a definitive refusal; unknown COMMIT still reconciles.
-        Action<PendingCellOutcome>? preview = row is EditableEstimateRow kp
+        Action<PendingCellOutcome>? preview;
+        using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_begin_preview"))
+        preview = row is EditableEstimateRow kp
             ? addressedNote is not null || financialLabel ? outcome =>
             {
                 if(outcome!=PendingCellOutcome.Rejected || !ReferenceEquals(doc,_estimate) || !Owner() || !_rows.Contains(kp))return;
@@ -247,8 +251,10 @@ public partial class EstimateView
         }
         if(financialRoot && !nonMoney && row is EditableEstimateRow financialKp && EstimateEditPreview.AffectsMoney(field))
         {
-            if(!HasFinancialRootNotes(burst))StartFinancialRootParentProjection(burst,financialReservation!);
-            TrackCellMoneyEdit(financialKp.Id,field,input);
+            using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_start_parent_projection"))
+                if(!HasFinancialRootNotes(burst))StartFinancialRootParentProjection(burst,financialReservation!);
+            using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_track_money"))
+                TrackCellMoneyEdit(financialKp.Id,field,input);
         }
         if(linkedPrice is not null)
         {
@@ -259,8 +265,11 @@ public partial class EstimateView
             if(linkedPriceAmount is null || !TryTrackLinkedPriceMoneyEdit(linkedRow!,input,basis!,linkedPrice,linkedPriceAmount))
                 InvalidateCellMoneyPreview();
         }
-        burst.Preparation = Prepare(burst.Preparation);
-        if (!burst.Running) StartCellBurst(burst,queue);
+        using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_post_prepare"))
+            burst.Preparation = Prepare(burst.Preparation);
+        if (!burst.Running)
+            using(GridEditInteraction.MeasureInputPhase(grid,"company_queue_start_burst"))
+                StartCellBurst(burst,queue);
         return true;
 
         async Task Prepare(Task prior)

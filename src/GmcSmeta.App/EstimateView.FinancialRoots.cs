@@ -666,6 +666,8 @@ public partial class EstimateView
     private bool TryFinancialRootReservation(ScopedFinancialBasis basis,long id,string field,string input,
         out FinancialReservation? reservation)
     {
+        var grid=_visibleEstimateMode switch {"estimate"=>EstimateGrid,"materials"=>MaterialsGrid,"summary"=>SummaryGrid,_=>null};
+        using var projectionTiming=grid is null?null:GridEditInteraction.MeasureInputPhase(grid,"financial_root_reserve_projection");
         reservation=null;
         var source=FinancialRootCommandBasis(basis);
         if(!FinancialRootAvailable(id,_visibleEstimateMode,basis,field) || !TryFinancialRootLatest(basis,id,out var prior))return false;
@@ -697,9 +699,13 @@ public partial class EstimateView
 
     private bool TrySubmitFinancialRoot(EditableEstimateRow row,string field,string input,Func<bool>? ownerBeforeAdmission,out bool accepted)
     {
+        using var rootSubmitTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"financial_root_submit");
         accepted=false;
-        if(!FinancialRootEditorReady(row,field,out var basis))
-            return _scopedCellBurst?.FinancialRootBasis is not null;
+        ScopedFinancialBasis? basis;
+        bool ready;
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"financial_root_editor_ready"))
+            ready=FinancialRootEditorReady(row,field,out basis);
+        if(!ready)return _scopedCellBurst?.FinancialRootBasis is not null;
         if(!TryFinancialRootReservation(basis!,row.Id,field,input,out var reservation))
         {
             // A plain reformat of the exact native value is a no-op, not
@@ -714,8 +720,9 @@ public partial class EstimateView
             }
             return _scopedCellBurst?.FinancialRootBasis is not null;
         }
-        accepted=QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,null,
-            financialField:field,financialEditorCurrent:ownerBeforeAdmission,financialReservation:reservation);
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"financial_root_queue_submit"))
+            accepted=QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,null,
+                financialField:field,financialEditorCurrent:ownerBeforeAdmission,financialReservation:reservation);
         return true;
     }
 

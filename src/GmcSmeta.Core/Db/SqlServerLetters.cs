@@ -267,18 +267,30 @@ END;
             item.Object.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
             item.Recipient.Contains(query, StringComparison.CurrentCultureIgnoreCase));
 
-    private static string Allocate(SqlConnection conn, SqlTransaction? tx, DateTime date, Guid exclude)
+    private static string Allocate(SqlConnection conn, SqlTransaction? tx, DateTime date, Guid exclude,
+        bool nativeYearRange=false,bool holdNativeRange=false,CancellationToken token=default)
     {
         var prefix = date.ToString("dd.MM-", CultureInfo.InvariantCulture);
+        if(holdNativeRange && (!nativeYearRange || tx is null || tx.IsolationLevel!=IsolationLevel.ReadCommitted))
+            throw new InvalidOperationException("Native letter number allocation requires its writer transaction.");
+        var from=nativeYearRange
+            ?"dbo.gmc_letters WITH (INDEX(UX_gmc_letters_year_number),FORCESEEK"+(holdNativeRange?",HOLDLOCK":"")+")"
+            :"dbo.gmc_letters";
         using var cmd = new SqlCommand(
-            "SELECT outgoing_number FROM dbo.gmc_letters WHERE letter_year=@year " +
+            "SELECT outgoing_number FROM "+from+" WHERE letter_year=@year " +
+            (nativeYearRange?"AND outgoing_number<>N'' ":"")+
             "AND outgoing_number LIKE @pattern AND id<>@exclude", conn, tx);
         cmd.Parameters.Add("@year", SqlDbType.Int).Value = date.Year;
         cmd.Parameters.Add("@pattern", SqlDbType.NVarChar, 140).Value = prefix + "%";
         cmd.Parameters.Add("@exclude", SqlDbType.UniqueIdentifier).Value = exclude;
         var existing = new List<string>();
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read()) existing.Add(reader.GetString(0));
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            existing.Add(reader.GetString(0));
+        }
         return LettersRules.NextNumber(date, existing);
     }
 

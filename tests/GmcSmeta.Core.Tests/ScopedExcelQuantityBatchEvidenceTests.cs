@@ -585,6 +585,64 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
+    public void QuantityOnlyReviewedCompleteFamilyCannotWriteOrReuseUnsealedNativeProof()
+    {
+        var old=Existing();
+        var parent=Existing(11,"group") with {Name="manual parent",Quantity=7m,HasChildren=true,
+            HasDependencies=true,OrdinaryFamilyChildCount=1,SourceRow=10};
+        var child=Existing(12,"part") with {Name="manual child",Quantity=8m,ParentId=parent.Id,
+            ParentName=parent.Name,HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=11};
+        var twin=parent with {Id=21,SourceRow=20};
+        var other=Existing(22,"other") with {ParentId=twin.Id,ParentName=twin.Name,
+            HasDependencies=true,OrdinaryFamilyChildCount=0,SourceRow=21};
+        var native=new[]{old,parent,child,twin,other};
+        var sourceRoot=Incoming(parent,2,"group") with {StableId=null,Quantity=2m,SourceRow=4};
+        var sourceChild=Incoming(child,3,"part") with {StableId=null,ParentOrdinal=2,ParentName="group",SourceRow=5};
+        var plan=Plan(native,[Incoming(old) with {StableId=null},sourceRoot,sourceChild]);
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner,allowFamilyAppend:false));
+        Assert.Contains(Assert.Single(offer.Rows).Candidates,row=>row.Id==parent.Id);
+        var reviewed=plan.ResolveScopedQuantityMapping(Owner,[new(offer.PlanId,2,parent.Id)],allowFamilyAppend:false);
+        var evidence=Prepare(reviewed,native.Select(Raw).ToArray(),[1]);
+        Assert.Equal(new[]{parent.Id,child.Id},evidence.ReviewedFamily.Select(row=>row.Existing.Id));
+        Assert.Equal(old.Id,Assert.Single(evidence.Edits).Existing.Id);
+        Assert.All(evidence.Edits.SelectMany(edit=>edit.Changes),change=>Assert.Equal(old.Id,change.Target.Id));
+        Assert.Null(evidence.ReviewedFamilyDigest);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,native.Select(Raw).ToArray(),[2]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,native.Select(row=>row.Id==child.Id?
+            Raw(row) with {Quantity=SqlWriteValue.From(Math.BitIncrement((double)row.Quantity))}:Raw(row)).ToArray(),[1]));
+        Assert.Equal(evidence.ReviewedFamily,evidence.SelectOrdinals([1]).ReviewedFamily);
+    }
+
+    [Fact]
+    public void ReviewedFamilyNativeDigestRejectsRawPeerDriftAndMembershipChange()
+    {
+        string Digest(double quantity,string extra,bool addChild=false)
+        {
+            object?[][] rows=[[11L,null,7d,"root"],[12L,11L,quantity,extra]];
+            if(addChild)rows=rows.Append([13L,11L,1d,"new"]).ToArray();
+            using var reader=ScriptedReader.Of((new[]{"id","name"},new object?[][]{[7L,"section"]}),
+                (new[]{"id","parent_id","qty","extra_json"},rows));
+            return SqlEstimateIdentityCommand.DigestExcelNativeRows(reader,2,default,expectedRows:3);
+        }
+        var original=Digest(8d,"{}");
+        Assert.Equal(original,Digest(8d,"{}"));
+        Assert.NotEqual(original,Digest(Math.BitIncrement(8d),"{}"));
+        Assert.NotEqual(original,Digest(8d,"{ }"));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(8d,"{}",true));
+        var db=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db");
+        var writer=File.ReadAllText(Path.Combine(db,"SqlEstimateIdentityCommand.Excel.cs"));
+        Assert.Equal(2,writer.Split("RequireReviewedExcelFamily(conn,tx,default)").Length-1);
+        Assert.Contains("ReviewedFamilyDigest is null",writer);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM @wanted member",writer);
+        Assert.Contains("dbo.procurement p{{hold}} ON p.position_id=w.id",writer);
+        var intent=File.ReadAllText(Path.Combine(db,"SqlEstimateIdentityCommand.cs"));
+        Assert.Contains("excel_reviewed_family",intent);
+        var readback=File.ReadAllText(Path.Combine(db,"SqlEstimateIdentityCommand.Sql.cs"));
+        Assert.Contains("RequireReviewedExcelFamily(conn,tx,token)",readback);
+    }
+
+    [Fact]
     public void ExplicitWholeFamilyChoiceBindsPhysicalChildUnderChosenParentAndRetainsManualFields()
     {
         var old=Existing();

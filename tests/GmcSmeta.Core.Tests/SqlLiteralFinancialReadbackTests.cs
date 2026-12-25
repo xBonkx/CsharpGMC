@@ -453,7 +453,10 @@ public sealed class SqlLiteralFinancialReadbackTests
         var graph=sparse.IndexOf("AdvanceOwnCompanyQuantity(conn,tx",StringComparison.Ordinal);
         Assert.True(read>=0 && identity>read && graph>identity);
         Assert.Contains("identityReady: (row,sale)=>nativeRows.Add(row.Id,(row,sale))",sparse);
-        Assert.Contains("return financial is null ? null : new(document,metadata,advanced",sparse);
+        var refused=sparse.IndexOf("if(financial is null)return null;",StringComparison.Ordinal);
+        var retained=sparse.IndexOf("prior.FinancialRoots?.RetainAfterOwnScalar(prior.Original,financial,command,receipt,session,floor,page,cursor)",StringComparison.Ordinal);
+        var published=sparse.IndexOf("return new(document,metadata,advanced,new ScopedFinancialBasis(cursor,financial){FinancialRoots=retained});",StringComparison.Ordinal);
+        Assert.True(refused>graph && retained>refused && published>retained);
         var parent=App("EstimateView.ScopedDiscount.cs");
         Assert.Contains("ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)",parent);
         Assert.Contains("if(companySparse is { } verified)",parent);

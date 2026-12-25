@@ -165,6 +165,18 @@ public sealed class LinkedStageClientMoneyTests
             exactTerms[id]=terms[id];exactOrders[position]=2;
             Assert.False(Fresh(command.ExpectedGraph).TryReuseTerminalCalculation(command,default));
             Assert.Null(command.PreviewLinkedClientMoney(document with {MoneyFromStages=true},default,selected:[position]));
+            if(mode=="pos")
+            {
+                var work=SqlFinancialGraphCommand.CreateCells(basis,"work_price",
+                    new Dictionary<long,string>{[position]="5.125"},Guid.NewGuid(),Guid.NewGuid());
+                var workPreview=Assert.IsType<SqlFinancialGraphCommand.LinkedClientPreview>(
+                    work.PreviewLinkedClientMoney(document,default,selected:[position]));
+                Assert.Equal((decimal)qty*5.125m,workPreview.Parent.Totals.Smr);
+                Assert.Equal(own.Totals.Materials,workPreview.Parent.Totals.Materials);
+                Assert.Equal(own.Totals.VatRate,workPreview.Parent.Totals.VatRate);
+                Assert.Equal(own.Totals.DiscountPercent,workPreview.Parent.Totals.DiscountPercent);
+                if(id==1)Assert.Equal(workPreview.Owners.Before[2],workPreview.Owners.After[2]);
+            }
         }
         Assert.Null(model.Project(after,projected,default)); // exact original reference
         Assert.Null(LinkedStageClientMoney.FromNative(original,terms,new Dictionary<long,long?>{[21]=1}));
@@ -202,6 +214,34 @@ public sealed class LinkedStageClientMoneyTests
         var distribution=File.ReadAllText(Path.Combine(db,"SqlServerStages.ScopedRead.cs"));
         Assert.Contains("source.TryStageTotals(nonce,fullId,cursor,name,stages,rest,rows,ct)",distribution);
         Assert.Contains("borrowed??Totals.ReadSelected(conn, selected, ct, tx, rehearsalSchema: 32)",distribution);
+    }
+
+    [Fact]
+    public void ActualScalarEstimateAdmissionPaintsAndRollsBackTheSameCanonicalFooterAsGroup()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var finance=File.ReadAllText(Path.Combine(app,"EstimateView.FinancialGraph.cs"))
+            .Split("private async Task SubmitFinancialInputAsync(")[1]
+            .Split("private async Task SubmitFinancialSummaryMarkupInputAsync(")[0];
+        Assert.Contains("(!groupWork && ids.Count==1 || groupRates is not null)",finance);
+        Assert.Contains("ReferenceEquals(command.Intent,linked.Intent)",finance);
+        Assert.Contains("linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids)",finance);
+        Assert.Contains("return WithFinancialDisplay(SqlWriteExecutor.Prepare(command.Intent, command));",finance);
+        var scalar=finance[(finance.IndexOf("var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field);",StringComparison.Ordinal))..];
+        var accepted=scalar.IndexOf("displayAccepted:()=>",StringComparison.Ordinal);
+        var native=scalar.IndexOf("source.MatchesNativeNumber(field,native.Expected)",StringComparison.Ordinal);
+        var paint=scalar.IndexOf("BeginAdmittedFinancialFooterPreview(document,linked,MoneySourceCurrent)",StringComparison.Ordinal);
+        Assert.True(accepted>=0 && native>accepted && paint>native);
+        Assert.Contains("if(native is null || !OwnerCurrent() || !ReferenceEquals(row.Source,source))return;",scalar);
+        Assert.Contains("NotifyPendingCellOutcome(moneyPreview,outcome);",scalar);
+        var display=File.ReadAllText(Path.Combine(app,"EstimateView.PricePreview.cs"));
+        var footer=display.Split("private Action<PendingCellOutcome>? BeginAdmittedFinancialFooterPreview(")[1]
+            .Split("private Task SubmitScopedGroupedPriceAsync(")[0];
+        Assert.Contains("if(document is null || !sourceCurrent())return null;",footer);
+        Assert.Contains("PublishCellMoneyTotals(image,preserveEditor:true);",footer);
+        Assert.Contains("if(outcome==PendingCellOutcome.Confirmed || !painted || !sourceCurrent())return;",footer);
+        Assert.Contains("PublishEstimateMoney(document,preserveEditor:true);",footer);
+        Assert.Contains("moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,SourceCurrent)",display);
     }
 
     [Fact]

@@ -1,4 +1,6 @@
 using System.Data;
+using System.Data.Common;
+using System.Text.Json;
 using System.Security.Cryptography;
 using Microsoft.Data.SqlClient;
 
@@ -15,7 +17,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         Guid operation, Guid session,bool inverse=false)
     {
         ArgumentNullException.ThrowIfNull(evidence);
+        if(evidence.ReviewedFamily.Count!=0 && evidence.ReviewedFamilyDigest is null)
+            throw new SqlWriteDependencyException("Reviewed Excel family must be sealed by the native comparison Snapshot.");
         var selected = evidence.Edits.Select(edit => edit.Existing.Id).ToArray();
+        if(evidence.ReviewedFamily.Any(row=>selected.Contains(row.Existing.Id)))
+            throw new SqlWriteDependencyException("Reviewed Excel family is read-only.");
         var original = new SqlEstimateIdentityOriginal(evidence.Nonce, evidence.Owner, evidence.Edits.Select(edit => edit.NativeOriginal));
         var after = evidence.Edits.ToDictionary(edit => edit.Existing.Id,
             edit => edit.NativeOriginal with { Quantity = edit.NextQuantity, Extra = edit.NextProvenance });
@@ -23,8 +29,27 @@ internal sealed partial class SqlEstimateIdentityCommand
             null, operation, session, excelQuantity: evidence);
     }
 
+    // Capture once from the same authoritative comparison Snapshot; the base
+    // quantity preflight below does not reread the freshly sealed family.
+    internal static ScopedExcelQuantityBatchEvidence PrepareExcelQuantityPreview(SqlConnection conn,SqlTransaction tx,
+        ScopedExcelQuantityBatchEvidence evidence,SqlServerExcelExistingUpdate.ComparisonSnapshot comparison,CancellationToken token)
+    {
+        if(comparison.Require(conn,tx,evidence.Nonce,evidence.Owner.ContractId)!=evidence.Owner || !comparison.WithinQuantityLimit)
+            throw new SqlWriteDependencyException("Reviewed Excel comparison changed.");
+        var captured=evidence.CaptureReviewedFamily(conn,tx,token);
+        CreateExcelQuantityBatch(captured,Guid.NewGuid(),Guid.NewGuid()).RequireExcelQuantitySnapshotCore(conn,tx,token,comparison);
+        return captured;
+    }
+
     internal void RequireExcelQuantitySnapshot(SqlConnection conn, SqlTransaction tx, CancellationToken token,
         SqlServerExcelExistingUpdate.ComparisonSnapshot? comparison = null)
+    {
+        RequireExcelQuantitySnapshotCore(conn,tx,token,comparison);
+        RequireReviewedExcelFamily(conn,tx,token);
+    }
+
+    private void RequireExcelQuantitySnapshotCore(SqlConnection conn,SqlTransaction tx,CancellationToken token,
+        SqlServerExcelExistingUpdate.ComparisonSnapshot? comparison)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (excelQuantity is null || previous is not null)
@@ -87,6 +112,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireExcelPreservedLimit(conn, tx, default);
         RequireCurrent(conn, tx, before, catalogs, default);
         RequireExcelQuantityTargets(conn, tx, default);
+        RequireReviewedExcelFamily(conn,tx,default);
         var preserved = ReadExcelPreservedDigest(conn, tx);
         WriteExcelQuantityPairs(conn, tx);
 
@@ -97,6 +123,7 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         RequireCurrent(conn, tx, after, catalogs, default);
         RequireExcelQuantityTargets(conn, tx, default);
+        RequireReviewedExcelFamily(conn,tx,default);
         VerifyExcelQuantityAudit(conn, tx, default);
         RequireExcelPreservedLimit(conn, tx, default);
         if (!string.Equals(preserved, ReadExcelPreservedDigest(conn, tx), StringComparison.Ordinal))
@@ -220,6 +247,55 @@ internal sealed partial class SqlEstimateIdentityCommand
         }));
     }
 
+    // Complete physical family in the current transaction. The readonly members
+    // are not selected write targets. Checking both existing and missing child/
+    // procurement/link ranges prevents a newly attached protected dependency.
+    internal static string ReadReviewedExcelFamilyDigest(SqlConnection conn,SqlTransaction tx,long contract,
+        IReadOnlyList<SqlExcelAppendCommand.KeptRow> family,CancellationToken token)
+    {
+        if(family.Count is <2 or >MaxExcelPreservedRows || family.Select(row=>row.Existing.Id).Distinct().Count()!=family.Count ||
+            family.Any(row=>!row.RetainsOrdinaryValues))throw new SqlWriteDependencyException("Incomplete reviewed Excel family.");
+        var locks=tx.IsolationLevel==IsolationLevel.ReadCommitted ? " WITH(ROWLOCK,HOLDLOCK,FORCESEEK)" : "";
+        using var cmd=new SqlCommand("""
+            DECLARE @wanted TABLE(id bigint PRIMARY KEY, system_id bigint NOT NULL, parent_id bigint NULL);
+            INSERT @wanted SELECT id,system_id,parent_id FROM OPENJSON(@family)
+                WITH(id bigint '$.id',system_id bigint '$.system',parent_id bigint '$.parent');
+            IF EXISTS(SELECT 1 FROM @wanted w WHERE NOT EXISTS(
+                SELECT 1 FROM dbo.positions p{{hold}} JOIN dbo.systems s{{hold}} ON s.id=p.system_id
+                WHERE p.id=w.id AND p.system_id=w.system_id AND s.contract_id=@contract AND
+                    (p.parent_id=w.parent_id OR p.parent_id IS NULL AND w.parent_id IS NULL) AND
+                    s.parent_id IS NULL AND s.stage_sys_src IS NULL AND p.stage_src IS NULL AND
+                    p.area_manual IS NULL AND ISNULL(p.out_of_kp,0)=0))
+              OR EXISTS(SELECT 1 FROM @wanted w JOIN dbo.positions child{{hold}} ON child.parent_id=w.id
+                WHERE NOT EXISTS(SELECT 1 FROM @wanted member WHERE member.id=child.id AND member.parent_id=w.id))
+              OR EXISTS(SELECT 1 FROM @wanted w JOIN dbo.positions p{{hold}} ON p.stage_src=w.id)
+              OR EXISTS(SELECT 1 FROM @wanted w JOIN dbo.act_lines a{{hold}} ON a.position_id=w.id)
+              OR EXISTS(SELECT 1 FROM @wanted w JOIN dbo.procurement p{{hold}} ON p.position_id=w.id)
+              OR EXISTS(SELECT 1 FROM @wanted w JOIN dbo.movements m{{hold}} ON m.position_id=w.id)
+              OR EXISTS(SELECT 1 FROM @wanted w JOIN dbo.shipment_lines sh{{hold}} ON sh.position_id=w.id)
+              THROW 51007,'Reviewed Excel family changed or acquired a protected dependency',1;
+
+            SELECT s.* FROM (SELECT DISTINCT system_id FROM @wanted) w
+            JOIN dbo.systems s{{hold}} ON s.id=w.system_id ORDER BY s.id;
+            SELECT p.* FROM @wanted w JOIN dbo.positions p{{hold}} ON p.id=w.id ORDER BY p.id;
+            """.Replace("{{hold}}",locks,StringComparison.Ordinal),conn,tx);
+        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@family",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(family.Select(row=>
+            new {id=row.Existing.Id,system=row.Existing.SystemId,parent=row.Existing.ParentId}));
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        return DigestExcelNativeRows(reader,2,token,expectedRows:family.Count+family.Select(row=>row.Existing.SystemId).Distinct().Count());
+    }
+
+    private void RequireReviewedExcelFamily(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        if(excelQuantity is not {ReviewedFamily.Count:>0} reviewed)return;
+        if(reviewed.ReviewedFamilyDigest is not {} expected ||
+            !string.Equals(expected,ReadReviewedExcelFamilyDigest(conn,tx,original.Owner.ContractId,reviewed.ReviewedFamily,token),
+                StringComparison.Ordinal))
+            throw new SqlWriteDependencyException("Reviewed Excel family native preimage changed; compare again.");
+    }
+
     private string ReadExcelPreservedDigest(SqlConnection conn, SqlTransaction tx)
     {
         // Whole ordinary document, excluding exactly the two owned columns
@@ -232,6 +308,12 @@ internal sealed partial class SqlEstimateIdentityCommand
             """, conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Owner.ContractId;
         using var reader = cmd.ExecuteReader();
+        return DigestExcelNativeRows(reader,3,default,selectedIds);
+    }
+
+    internal static string DigestExcelNativeRows(DbDataReader reader,int expectedResults,CancellationToken token,
+        IReadOnlySet<long>? selected=null,int? expectedRows=null)
+    {
         using var sha = SHA256.Create();
         using var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
         using var binary = new BinaryWriter(stream);
@@ -245,16 +327,16 @@ internal sealed partial class SqlEstimateIdentityCommand
                 if (++rows > MaxExcelPreservedRows)
                     throw new SqlWriteDependencyException("КП слишком велико для безопасной проверки всего пакета Excel.");
                 binary.Write((byte)1);
-                var isTarget = result == 3 && selectedIds.Contains(SqlInteger.ReadInt64(reader, reader.GetOrdinal("id")));
+                var isTarget = result == 3 && selected?.Contains(SqlInteger.ReadInt64(reader, reader.GetOrdinal("id")))==true;
                 for (var ordinal = 0; ordinal < reader.FieldCount; ordinal++)
                 {
                     if (isTarget && reader.GetName(ordinal) is "qty" or "extra_json") continue;
-                    SqlNativeValueWitness.WriteEvidence(binary, reader, ordinal);
+                    SqlNativeValueWitness.WriteEvidence(binary, reader, ordinal,token);
                 }
             }
             binary.Write((byte)0);
         } while (reader.NextResult());
-        if (result != 3 || rows == 0) throw new SqlWriteDependencyException("Неполный контрольный снимок КП.");
+        if (result != expectedResults || rows == 0 || expectedRows is int expected && rows!=expected) throw new SqlWriteDependencyException("Неполный контрольный снимок КП.");
         binary.Flush();
         stream.FlushFinalBlock();
         return Convert.ToHexString(sha.Hash!);

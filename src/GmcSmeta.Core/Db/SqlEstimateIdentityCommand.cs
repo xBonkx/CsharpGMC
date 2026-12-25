@@ -101,6 +101,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
                     SqlWriteValue.From(excel.FileFingerprint)))
                 .Append(new(new(SqlWriteEntity.Contract, original.Owner.ContractId, "excel_quantity_plan"),
                     SqlWriteValue.From(excel.PlanId)));
+        if(excelQuantity?.ReviewedFamilyDigest is {} reviewedExcel)
+            dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,original.Owner.ContractId,"excel_reviewed_family"),
+                SqlWriteValue.From(reviewedExcel)));
         if (excelReplacementSections is { } sections)
             dependencies = dependencies.Concat(sections.Entries.SelectMany(entry => new SqlWriteExpectation[]
             {

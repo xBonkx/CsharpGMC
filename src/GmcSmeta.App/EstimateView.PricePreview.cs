@@ -489,6 +489,22 @@ public partial class EstimateView
         };
     }
 
+    // Shared scalar/group provisional footer. Only called in displayAccepted
+    // with an exact prepared image; never claims native receipt authority.
+    private Action<PendingCellOutcome>? BeginAdmittedFinancialFooterPreview(EstimateDocument? document,
+        EstimateDocument image,Func<bool> sourceCurrent)
+    {
+        if(document is null || !sourceCurrent())return null;
+        PublishCellMoneyTotals(image,preserveEditor:true);
+        var painted=true;
+        return outcome=>
+        {
+            if(outcome==PendingCellOutcome.Confirmed || !painted || !sourceCurrent())return;
+            painted=false;
+            PublishEstimateMoney(document,preserveEditor:true);
+        };
+    }
+
     private Task SubmitScopedGroupedPriceAsync(SqlWritePreparedCommand prepared, EditableEstimateRow row,
         IReadOnlyList<long> ids, string field, string input, Func<bool>? ownerBeforeAdmission, decimal? groupAmount = null,
         EstimateGroups.PreparedRateFrame? groupRates = null, AcceptedMoneyImage? groupMoney = null,EstimateDocument? linkedGroupMoney=null)
@@ -507,21 +523,15 @@ public partial class EstimateView
             ReferenceEquals(document, _estimate) && ReferenceEquals(metadata, _doc);
         bool OwnerCurrent() => SourceCurrent() && EstimateGrid.Items.Contains(row) && row.GroupKey == key && row.GroupMemberIds.SequenceEqual(ids);
         Action<PendingCellOutcome>? preview = null;
-        var paintedMoney = false;
+        Action<PendingCellOutcome>? moneyPreview=null;
         return SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,
             ownerBeforeAdmission: () => (ownerBeforeAdmission?.Invoke() ?? true) && OwnerCurrent() && ScopedIdentityHandoffReady(),
             cellOutcome: outcome =>
             {
                 NotifyPendingCellOutcome(preview, outcome);
-                if (outcome != PendingCellOutcome.Confirmed && SourceCurrent())
-                {
-                    if (groupAmount.HasValue && EstimateGrid.Items.Contains(row)) row.SetEditAmountPreview(false);
-                    if (paintedMoney && document is not null)
-                    {
-                        paintedMoney = false;
-                        PublishEstimateMoney(document, preserveEditor: true);
-                    }
-                }
+                if (outcome != PendingCellOutcome.Confirmed && SourceCurrent() &&
+                    groupAmount.HasValue && EstimateGrid.Items.Contains(row))row.SetEditAmountPreview(false);
+                NotifyPendingCellOutcome(moneyPreview,outcome);
             },
             displayAccepted: () =>
             {
@@ -534,16 +544,10 @@ public partial class EstimateView
                 }
                 // Only an exact canonical postimage can cover dependent KP
                 // totals. Linked owners without that proof retain full readback.
-                if (groupMoney is not null && ReferenceEquals(groupMoney.Basis, document) && SourceCurrent())
-                {
-                    paintedMoney = true;
-                    PublishCellMoneyTotals(groupMoney.Document, preserveEditor: true);
-                }
-                else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:false} && SourceCurrent())
-                {
-                    paintedMoney=true;
-                    PublishCellMoneyTotals(linked,preserveEditor:true);
-                }
+                if (groupMoney is not null && ReferenceEquals(groupMoney.Basis, document))
+                    moneyPreview=BeginAdmittedFinancialFooterPreview(document,groupMoney.Document,SourceCurrent);
+                else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:false})
+                    moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,SourceCurrent);
             });
     }
 

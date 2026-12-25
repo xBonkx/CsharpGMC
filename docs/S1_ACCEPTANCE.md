@@ -1307,3 +1307,11 @@
 - 12.8.1 Immutable linked money frame — [A1600](S1_ACCEPT_A1000.md#s01-accept-a1600)
 - 11.3.1 Material generated supplier ACK — [A1601](S1_ACCEPT_A1000.md#s01-accept-a1601)
 - 11.3.3 Summary retaining fact — [A1602](S1_ACCEPT_A1000.md#s01-accept-a1602)
+
+- 01.3/01.5/01.6/01.7 Legacy ACK retained series & Summary raw qty — [A1603](S1_ACCEPT_A1000.md#s01-accept-a1603)
+- 01.7 Common cold numeric buffered phases — [A1604](S1_ACCEPT_A1000.md#s01-accept-a1604)
+- 12.8.1 Whole nonfixed scalar/group stage canonical money — [A1605](S1_ACCEPT_A1000.md#s01-accept-a1605)
+- 07.4 Exact native numbering and company picker — [A1606](S1_ACCEPT_A1000.md#s01-accept-a1606)
+- 11.3.2 Complete Material by-name group ACK — [A1607](S1_ACCEPT_A1000.md#s01-accept-a1607)
+- 04.5.2 Qty-only reviewed complete family — [A1608](S1_ACCEPT_A1000.md#s01-accept-a1608)
+- 01.6/13.3 Unknown commit WPF expectation — [A1609](S1_ACCEPT_A1000.md#s01-accept-a1609)

@@ -482,6 +482,13 @@ internal sealed partial class SqlExcelAppendCommand
             old.ExtraJson==ExcelSourceIdentity.InitialFromCells(new() { ["basis"]=source.Basis },source.Name,source.Quantity);
     }
 
+    internal static void AttestReviewedQuantityFamily(SqlConnection conn,SqlTransaction tx,long doc,
+        IReadOnlyList<KeptRow> kept,CancellationToken ct)
+    {
+        if(kept.Count==0 || kept.Any(match=>!match.RetainsOrdinaryValues) ||
+            AttestKeptRows(conn,tx,doc,kept,ct) is null)throw Stale();
+    }
+
     private static KeptEvidence? AttestKeptRows(SqlConnection conn,SqlTransaction tx,long doc,
         IReadOnlyList<KeptRow> kept,CancellationToken ct)
     {

@@ -12,32 +12,57 @@ public sealed class SqlMixedSummaryPlanReadTests
         [epoch, 2L, 3L, "Деталь", "шт", null, 2d, "КП", "Раздел", "kp", Math.BitIncrement(1d), "{}", purchase, fact, id];
 
 
-    [Fact]
-    public void SummaryRetainedProcurementReadsNativeQuantityFromExistingPurchasedSuffixOnly()
+    [Theory]
+    [InlineData("positive")]
+    [InlineData("sql-null")]
+    [InlineData("uncaptured")]
+    public void SummarySharedPacketReadsNativeQuantityForAbsentAndRetainedProcurement(string mode)
     {
         Guid epoch=Guid.NewGuid();long[] shown=[20,10,30];
         var selection=new SqlMaterialMarkupOriginal.SummarySelection(null!,1,shown,
             new Dictionary<long,long>{[10]=71},includeQuantity:true);
-        using var cmd=new SqlCommand(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,selection.IncludesIndependent));
+        Assert.True(selection.IncludeQuantity);
+        using var cmd=new SqlCommand(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,selection.IncludesIndependent,
+            summaryQuantity:selection.IncludeQuantity));
         var quantity=cmd.CommandText;selection.AppendPurchased(cmd);
+        // Same first statement and all native absence ranges, with one column
+        // after extra_json; retained-procurement suffix still reads its own qty.
+        Assert.Equal(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,summaryOperands:true)
+            .Replace("p.id,p.extra_json","p.id,p.extra_json,p.qty"),quantity);
         Assert.Equal(quantity+"\n"+SqlMaterialMarkupOriginal.MaterialOperandSql(true,includeQuantity:true),cmd.CommandText);
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,summaryQuantity:true));
         var selected=XElement.Parse((string)cmd.Parameters["@targets"].Value).Elements("t").ToArray();
         Assert.Equal(10L,(long)Assert.Single(selected).Attribute("id")!);
         string[] qtyNames=[..Names,"qty"];
         object?[] purchased=[..Row(epoch,10,71),Math.BitIncrement(8d)];
-        using var prior=ScriptedReader.Of((Names,[Row(epoch,20,null)]),(qtyNames,[purchased]));
+        string[] absentNames=mode=="uncaptured"?[..Names,"extra_json"]:[..Names,"extra_json","qty"];
+        double? absentQty=mode=="positive"?Math.BitIncrement(6d):null;
+        object?[] absent=mode=="uncaptured"?[..Row(epoch,20,null),"{}"]:[..Row(epoch,20,null),"{}",absentQty];
+        using var prior=ScriptedReader.Of((absentNames,[absent]),(qtyNames,[purchased]));
         var operands=new SqlMaterialMarkupOriginal.OperandReader(1);
         var found=new Dictionary<long,SqlMaterialMarkupOriginal>();
-        Assert.True(prior.Read());found.Add(20,operands.Read(prior,20));Assert.False(prior.Read());
+        Assert.True(prior.Read());
+        Assert.True(SqlFinancialGraphCommand.IsOrdinaryQuantityRow(prior,new SqlFeedProjectionBudget(),SqlMaterialMarkupOriginal.OperandColumns));
+        if(mode=="uncaptured")
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>selection.ReadIndependent(prior,20,operands));
+            // Even a previously decoded legacy operand with no raw quantity
+            // cannot lend its map or enter the partial-completion handoff.
+            found.Add(20,operands.Read(prior,20));
+        }
+        else found.Add(20,selection.ReadIndependent(prior,20,operands));
+        Assert.False(prior.Read());
         Assert.True(selection.ReadPurchased(prior,found,operands,default));Assert.False(prior.NextResult());
         selection.Finish(found,epoch,operands);
-        Assert.Null(selection.Complete);Assert.Equal(new[]{30L},selection.MissingPositions(epoch));
+        Assert.Null(selection.Complete);
+        if(mode=="uncaptured") { Assert.Null(selection.MissingPositions(epoch));return; }
+        Assert.Equal(new[]{30L},selection.MissingPositions(epoch));
         object?[] missing=[..Row(epoch,30,null),null];
         using var tail=ScriptedReader.Of((qtyNames,[missing]));
         var completed=selection.DecodeMissing(tail,[30],epoch,default);Assert.NotNull(completed);
-        Assert.Same(found[10],completed[1]);
+        Assert.Same(found[20],completed[0]);Assert.Same(found[10],completed[1]);
+        Assert.Equal(SqlWriteValue.From(absentQty),completed[0].Quantity);
         Assert.Equal(SqlWriteValue.From(Math.BitIncrement(8d)),completed[1].Quantity);
-        Assert.Null(completed[0].Quantity); // existing independent quantity result was not expanded
         Assert.Equal(SqlWriteValue.From(null),completed[2].Quantity); // SQL NULL, not an uncaptured scalar
         Assert.Equal(2,prior.MaterialOperandEpochReads);Assert.Equal(1,tail.MaterialOperandEpochReads);
     }

@@ -525,11 +525,16 @@ internal static class SummaryPriceExchangeChecks
             Require(first.PreviewSalePriceText==price && first.PreviewTotalSellText==price &&
                 first.PriceUnitText=="12,50" && first.TotalSellText=="12,50" && zero.DisplayedPrice(true) is not null &&
                 zero.PreviewSalePriceText=="" && other.DisplayedPrice(true) is null,"Wrong pending sale, amount or NULL → zero.");
+            var pendingFirst=first.DisplayedPrice(true);var pendingZero=zero.DisplayedPrice(true);
             finish(PendingCellOutcome.Uncertain);
-            Require(first.PreviewSalePriceText==price && data.Rows[0].UPrice==12.5m,"Unknown commit changed the original.");
+            Require(first.PreviewSalePriceText=="12,50" && first.PreviewTotalSellText=="12,50" &&
+                first.PriceUnitText=="12,50" && first.TotalSellText=="12,50" && data.Rows[0].UPrice==12.5m &&
+                pendingFirst is not null && pendingFirst.Text==price && ReferenceEquals(first.DisplayedPrice(true),pendingFirst) &&
+                pendingZero is not null && ReferenceEquals(zero.DisplayedPrice(true),pendingZero) && zero.PreviewSalePriceText=="",
+                "Unknown commit must hide forecast money and retain the original value and pending input identity.");
             finish(PendingCellOutcome.Rejected);
             Require(first.PreviewSalePriceText=="12,50" && first.PreviewTotalSellText=="12,50" &&
-                zero.DisplayedPrice(true) is null,"Rejected batch did not restore its display.");
+                first.DisplayedPrice(true) is null && zero.DisplayedPrice(true) is null,"Rejected batch did not restore its display.");
         }
         finally
         {

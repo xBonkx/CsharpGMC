@@ -18,17 +18,17 @@ internal static partial class RuntimePhysicalInputChecks
     // Hold the first physical SQL row lock while every distinct real editor
     // is opened and committed. No test-generated writer or synthetic ACK.
     private static int RunMixedIndependentSeries(EstimateView page,string connection,string nonce,int document,
-        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab,bool financialRootNotes=false,bool financialRootIdentity=false,bool clickCommit=false)
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab,bool financialRootNotes=false,bool financialRootIdentity=false,bool clickCommit=false,bool clickIncludePlan=false)
     {
         bool company=financialRootNotes || financialRootIdentity || clickCommit &&
             state("_scopedEstimateIdentity") is SqlEstimateIdentityOriginal clickIdentity && clickIdentity.Owner.CompanyId.HasValue;
-        if((!clickCommit && document!=(company?20066:30072)) || clickCommit && tab!="Estimate" ||
+        if((!clickCommit && document!=(company?20066:30072)) ||
             Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
-            throw new InvalidOperationException("Only the reviewed disposable documents 20066/30072 are supported.");
+            throw new InvalidOperationException(clickCommit?"Click-commit requires an exact disposable KP and supported tab.":"Only the reviewed disposable documents 20066/30072 are supported.");
         int Fail(string reason){Console.WriteLine((clickCommit?"CLICK_COMMIT_BLOCKED ":"MIXED_INDEPENDENT_BLOCKED ")+tab+" "+reason);return 1;}
         ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
         Program.PumpUntil(()=>idle()&&(tab=="Estimate" || (tab=="Materials"?state("_materialsData"):state("_costSummaryData")) is not null),"independent mixed open");
-        if(!clickCommit && tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)purchase.IsChecked=true;
+        if((!clickCommit||clickIncludePlan) && tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)purchase.IsChecked=true;
         var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):
             (DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
         DataGridColumn? Col(string f)=>grid.Columns.FirstOrDefault(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
@@ -41,7 +41,11 @@ internal static partial class RuntimePhysicalInputChecks
         if(beforePrepare && reverse)throw new InvalidOperationException("The unprepared-head check requires numeric before text.");
         if(company && reverse) (fields[0],fields[1])=(fields[1],fields[0]);
         if(!company && tab!="Summary")fields.Insert(2,tab=="Estimate"?"note":"cost_note");
-        if(clickCommit)fields=["qty","price","qty","price"];
+        if(clickCommit)fields=clickIncludePlan?["qty","price","purchase_price","qty"]:["qty","price","qty","price"];
+        string? procurementMode=clickCommit?Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_PROCUREMENT"):null;
+        if(procurementMode is not (null or "absent" or "retained"))return Fail("invalid procurement mode (absent or retained)");
+        bool ProcurementEligible(long? id)=>clickCommit?procurementMode switch
+        {"absent"=>id is null,"retained"=>id is >0,_=>id is null or >0}:company?id is >0:id is null;
         if(fields.Any(f=>Col(f) is null) || state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity ||
             state("_scopedSession") is not Guid session)return Fail("native owner/columns");
         if(clickCommit && (identity.Nonce!=nonce || identity.Owner is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
@@ -55,8 +59,8 @@ internal static partial class RuntimePhysicalInputChecks
                 !identity.HasChildren(id) && native is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
                 !EstimateStatistics.IsWorkName(native.Name.Value as string??"") && (row switch
                 {
-                    EstimateView.MaterialsRow {HasFact:false,HasChildren:false,Source:{Fact:null} material}=>company?material.NativeProcurementId is >0:material.NativeProcurementId is null,
-                    EstimateView.SummaryRow=>state("_costSummaryData") is CostSummaryData data && data.Rows.Any(r=>r.Id==id && !r.Kids && !r.Fact && r.FactPrice is null && (company?r.NativeProcurementId is >0:r.NativeProcurementId is null)),
+                    EstimateView.MaterialsRow {HasFact:false,HasChildren:false,Source:{Fact:null} material}=>ProcurementEligible(material.NativeProcurementId),
+                    EstimateView.SummaryRow=>state("_costSummaryData") is CostSummaryData data && data.Rows.Any(r=>r.Id==id && !r.Kids && !r.Fact && r.FactPrice is null && ProcurementEligible(r.NativeProcurementId)),
                     EditableEstimateRow=>true,_=>false
                 });
         }
@@ -73,7 +77,9 @@ internal static partial class RuntimePhysicalInputChecks
                 text.Where(p=>p.Key.Field==noteField).ToDictionary(p=>p.Key.Id,p=>p.Value):
                 Member(cells,"Notes") as IReadOnlyDictionary<long,SqlNoteWriteBaseline>;
             if(financialRootNotes && notes is null)return Fail("financial note originals");
-            var candidates=grid.Items.Cast<object>().Where(row=>Leaf(row)&&Visible(row)).ToArray();var selected=new List<object>();
+            var candidates=grid.Items.Cast<object>().Where(row=>Leaf(row)&&Visible(row) && (!clickCommit ||
+                series.Operands.TryGetValue(PhysicalId(row),out var operand) && ProcurementEligible(operand.ProcurementId))).ToArray();
+            var selected=new List<object>();
             foreach(var field in fields)
             {
                 bool IdentityCandidate(long id)
@@ -103,6 +109,9 @@ internal static partial class RuntimePhysicalInputChecks
             currentCursor is not SqlWriteFeedCursor {IsPartial:false} cursor || cursor.ProtocolEpoch!=identity.Owner.ProtocolEpoch))
             return Fail("exact displayed owner/checkpoint");
         var procBefore=clickCommit?ClickCommitProcurement(connection,nonce,document,ids):null;
+        if(clickCommit && (procurementMode=="absent" && procBefore!.Length!=0 || procurementMode=="retained" && !procBefore!.Select(row=>Convert.ToInt64(row[0],CultureInfo.InvariantCulture)).Order().SequenceEqual(ids.Order())))
+            return Fail("SQL procurement identity does not match the requested mode");
+        if(clickCommit)Console.WriteLine($"CLICK_COMMIT_FIXTURE tab={tab} document={document} fields={string.Join(',',fields)} procurement_mode={procurementMode??"proved_native"} procurement_rows_before={procBefore!.Length} targets={ids.Length}");
         bool withinBudget=true;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(System.Data.IsolationLevel.Serializable))
@@ -127,7 +136,7 @@ internal static partial class RuntimePhysicalInputChecks
                              reserved.SetEquals(samples.Take(accepted).Select(s=>s.Slot.Id)) &&
                              Member(burst,"FinancialReservations") is IList reservations && reservations.Count==accepted);
                     }
-                    if(!ClickCommitGestures(grid,roots,fields.Select(f=>Col(f)!).Append(Col("qty")!).ToArray(),samples,Pending,out withinBudget))
+                    if(!ClickCommitGestures(tab,grid,roots,fields.Select(f=>Col(f)!).Append(Col("qty")!).ToArray(),samples,Pending,out withinBudget))
                         return Fail("visible click/commit/editor/FIFO before ACK");
                     Program.PumpUntil(()=>unsafeState()||burst is not null && Member(burst,"Accepted") is IList {Count:>0},
                         "actual first native writer while click series lock held");
@@ -265,10 +274,8 @@ internal static partial class RuntimePhysicalInputChecks
         {
             EditableEstimateRow kp=>[EstimateVisualPolicy.AmountText(Money.Amount(number=="qty"?Money.FromDouble(nativeNumber):kp.Source.Qty,
                 number=="price"?Money.FromDouble(nativeNumber):kp.Source.Price))],
-            EstimateView.MaterialsRow {Source:{} source}=>MaterialPaint((EstimateView.MaterialsRow)typeof(EstimateView)
-                .GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,
-                    [number=="qty"?source with {Qty=Money.FromDouble(nativeNumber)}:number=="price"?source with {Price=Money.FromDouble(nativeNumber)}:
-                    source with {Plan=Money.FromDouble(nativeNumber)},"",null,null])!),
+            EstimateView.MaterialsRow {Source:{} source}=>MaterialPaint(MaterialOracle(number=="qty"?source with {Qty=Money.FromDouble(nativeNumber)}:
+                number=="price"?source with {Price=Money.FromDouble(nativeNumber)}:source with {Plan=Money.FromDouble(nativeNumber)})),
             EstimateView.SummaryRow when state("_costSummaryData") is CostSummaryData data=>ExpectedSummary(data),
             _=>[]
         };
@@ -369,8 +376,7 @@ internal static partial class RuntimePhysicalInputChecks
         var counts=MaterialsTileTotals.CountBySystem(data.Positions.Select(p=>p.Id==a?post:p));
         if(!counts.BySystem.TryGetValue(sourceA.SystemId,out var g))return Fail("system_totals");
         var expected=MaterialsTileTotals.IncludeTransport(counts.Total,data.TransportAmount,data.TransportCost);
-        var render=(EstimateView.MaterialsRow)typeof(EstimateView).GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
-            .Invoke(null,[post,"",null,null])!;
+        var render=MaterialOracle(post);
         bool MoneyExact()=>rowA.PendingAmountText==render.PendingAmountText && rowA.PendingPurchaseAmount==render.PendingPurchaseAmount &&
             header.PendingAmountText==Money.Format(g.Rev) &&
             (panel.FindName("MatTileRevValue") as TextBlock)?.Text==Money.Format(expected.Rev);

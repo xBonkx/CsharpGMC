@@ -195,6 +195,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         private Guid captureEpoch;
         internal HashSet<long> Wanted { get; } = ids.ToHashSet();
         internal bool IncludesIndependent => purchased.Length < ids.Length;
+        internal bool IncludeQuantity => includeQuantity;
         internal IReadOnlyList<SqlMaterialMarkupOriginal>? Complete { get; private set; }
 
         // The handoff can only complete the exact displayed selection that
@@ -230,6 +231,15 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             BindOperands(command, contract, purchased);
         }
 
+        // The independent absence statement appends qty after extra_json so the
+        // existing ordinary-area decoder retains its exact operand ordinal.
+        internal SqlMaterialMarkupOriginal ReadIndependent(IDataRecord reader,long id,OperandReader operands)
+        {
+            if(reader.FieldCount!=OperandColumns+1+(includeQuantity?1:0))
+                throw new SqlWriteDependencyException("Exact independent Summary operand shape required.");
+            return operands.Read(reader,id,includeQuantity?OperandColumns+1:null);
+        }
+
         internal bool ReadPurchased(System.Data.Common.DbDataReader reader, Dictionary<long, SqlMaterialMarkupOriginal>? found,
             OperandReader operands, CancellationToken token)
         {
@@ -253,7 +263,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             Reset();
             if(found is null || epoch==Guid.Empty || found.Count==0 || found.Count>ids.Length ||
                 !found.All(p=>Wanted.Contains(p.Key) && MatchesRow(p.Key,p.Value,procurements) &&
-                    (!includeQuantity || p.Value.ProcurementId is null || p.Value.Quantity is not null) &&
+                    (!includeQuantity || p.Value.Quantity is not null) &&
                     p.Value.Sale.ContractId==contract && p.Value.Plan.ContractId==contract &&
                     p.Value.Sale.ProtocolEpoch==epoch && p.Value.Plan.ProtocolEpoch==epoch)) return;
             captureEpoch=epoch;

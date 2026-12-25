@@ -61,6 +61,13 @@ internal sealed partial class SqlFinancialGraphCommand
             Operands=roots.ToFrozenDictionary(p=>p.Key,p=>p.Value.Row);
         }
 
+        // The new capability owns a fresh reservation seal at the next cut.
+        // If the edited root was not a candidate, even the frozen maps are shared.
+        private FinancialRootSeries(SqlFinancialGraphOriginal basis,FinancialRootSeries prior)
+        {
+            this.basis=basis;roots=prior.roots;Operands=prior.Operands;
+        }
+
         private static bool Owner(SqlFinancialGraphOriginal original)=>
             original.SummaryLink is null && IsIndependentCompanyQuantityOwner(original.Identity) &&
             original.Graph.OwnerId==original.Identity.ContractId && !original.Graph.HasOtherContract &&
@@ -428,6 +435,46 @@ internal sealed partial class SqlFinancialGraphCommand
             terminal.FixtureNonce==basis.FixtureNonce && ReferenceEquals(terminal.Graph,read.Original.Graph) &&
             SqlLinkedFinancialGraph.Same(basis.Graph,terminal.Graph) && read.Notes.All(n=>MatchesNoteNative(basis,n.Key,n.Value)) ?
                 ReferenceEquals(terminal,basis)?this:new(terminal,roots.ToDictionary(p=>p.Key,p=>p.Value)):null;
+
+        // A legacy single company scalar can finish via its own native sparse
+        // reader even if it could not enter this series. Preserve only untouched
+        // roots at that exact confirmed cut. The graph command's constructor
+        // already includes every actual graph effect in its canonical intent:
+        // these two graph references and the exact single scalar/map receipt
+        // prove unchanged peer operands without another graph diff or SQL read.
+        // The caller must pass the successful company sparse read, never a
+        // projected pre-ACK image or an arbitrary equal/full-refresh graph.
+        internal FinancialRootSeries? RetainAfterOwnScalar(SqlFinancialGraphOriginal displayed,
+            SqlFinancialGraphOriginal terminal,SqlFinancialGraphCommand command,SqlWriteReceipt receipt,
+            Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor)
+        {
+            if(!ReferenceEquals(displayed,basis) || !basis.EstimateCells || !terminal.EstimateCells || !command.original.EstimateCells ||
+                terminal.SummaryLink is not null || terminal.HistoricalSale is not null ||
+                command.original.SummaryLink is not null || command.addressedFinancialRoot is not null ||
+                command.addressedPurchase is not null || command.addressedLinkedSale is not null || command.historical is not null || command.linkedSale is not null ||
+                terminal.Identity!=basis.Identity || command.original.Identity!=basis.Identity ||
+                terminal.FixtureNonce!=basis.FixtureNonce || command.FixtureNonce!=basis.FixtureNonce ||
+                !ReferenceEquals(command.original.Graph,basis.Graph) || !ReferenceEquals(terminal.Graph,command.expected) ||
+                !ReferenceEquals(terminal.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) ||
+                !ReferenceEquals(command.original.IndependentCompanyQuantities,basis.IndependentCompanyQuantities) ||
+                !ReferenceEquals(page.Cursor,cursor) || floor.ProtocolEpoch!=basis.Identity.ProtocolEpoch ||
+                command.Intent.ProtocolEpoch!=floor.ProtocolEpoch || !cursor.IsCompletedContinuationOf(floor) ||
+                !page.ProvesCellWrites(floor,[receipt],exactFifo:true) ||
+                (command.OwnLiteralCompanyQuantity(receipt,session) ?? command.OwnLiteralCompanySale(receipt,session) ??
+                 command.OwnLiteralCompanyPlan(receipt,session)) is not {} changed)return null;
+            // Preserve the actual positive ownership and exact native values;
+            // neither display equality nor an unchanged-looking map is enough.
+            for(int i=0;i<receipt.Changes.Count;i++)
+            {
+                var actual=receipt.Changes[i];var intent=command.Intent.Changes[i];
+                if(actual.Target!=intent.Target || !actual.Before.Equals(intent.Expected) || !actual.After.Equals(intent.Desired))return null;
+            }
+            // The touched root may lack a complete current raw operand (e.g.
+            // procurement/quantity); do not infer one from the displayed value.
+            if(!roots.ContainsKey(changed.Target.Id))return new(terminal,this);
+            if(roots.Count==1)return null;
+            return new(terminal,roots.Where(p=>p.Key!=changed.Target.Id).ToDictionary());
+        }
 
         // Only a verified own-read terminal graph is handed back here. Reuse
         // untouched candidates, replacing one final native operand per affected

@@ -262,6 +262,36 @@ public sealed class ExcelExistingUpdatePlan
 
     internal bool HasUnreviewedRequiredFamilyParents => _reviewedQuantityOwner is null && RequiredParentFamilyReviews().Count!=0;
 
+    // Freeze the complete explicitly mapped direct family for a quantity-only
+    // packet. Every source member remains read-only, including manual values.
+    // A native extra child or new Excel child still belongs to the append path.
+    internal IReadOnlyList<SqlExcelAppendCommand.KeptRow>? ReviewedQuantityOnlyFamily(SqlSectionIdentity owner)
+    {
+        if(!HasReviewedFamily || ReviewedNoWriteProof(owner) is null || _reviewedChildAppends.Count!=0 ||
+            Differences.Any(d=>d.ReviewedNewChild || d is {Kind:ExcelExistingChangeKind.Added,Source:not null}))return null;
+        var mapped=Differences.Where(d=>d.ReviewedRetained && d.Source is not null && d.Existing is not null &&
+            (d.Source.ParentOrdinal is not null || d.Existing.HasChildren)).ToArray();
+        if(mapped.Length is <2 or >SqlEstimateIdentityCommand.MaxExcelPreservedRows ||
+            mapped.Any(d=>!IsReviewedMapping(owner,d) || d.Action!=ExcelExistingAction.Skip) ||
+            mapped.Select(d=>d.Existing!.Id).Distinct().Count()!=mapped.Length ||
+            mapped.Select(d=>d.Source!.Ordinal).Distinct().Count()!=mapped.Length)return null;
+        var roots=mapped.Where(d=>d.Source!.ParentOrdinal is null).ToDictionary(d=>d.Source!.Ordinal);
+        var children=mapped.Where(d=>d.Source!.ParentOrdinal is not null).ToLookup(d=>d.Source!.ParentOrdinal!.Value);
+        if(roots.Count==0 || children.Any(group=>!roots.ContainsKey(group.Key)))return null;
+        foreach(var (ordinal,difference) in roots)
+        {
+            var parent=difference.Existing!;
+            var members=children[ordinal].ToArray();
+            if(members.Length==0 || !MatchesRetainedFamilyMember(difference.Source!,parent,null,members.Length) ||
+                !_originalRows.Where(r=>r.ParentId==parent.Id).Select(r=>r.Id).Order()
+                    .SequenceEqual(members.Select(d=>d.Existing!.Id).Order()) ||
+                members.Any(child=>!MatchesRetainedFamilyMember(child.Source!,child.Existing!,parent,0,allowReviewedRename:true)))
+                return null;
+        }
+        return Array.AsReadOnly(mapped.Select(d=>new SqlExcelAppendCommand.KeptRow(d.Source!,d.Existing!,RetainsOrdinaryValues:true))
+            .OrderBy(row=>row.Existing.Id).ToArray());
+    }
+
     internal sealed record ScopedMappingOffer(string PlanId,IReadOnlyList<ScopedMappingRow> Rows,
         IReadOnlyList<long>? RequiredNativeChildren=null)
     {
@@ -439,7 +469,7 @@ public sealed class ExcelExistingUpdatePlan
                 var families=new Dictionary<long,IReadOnlyList<ScopedFamilyMatch>>();
                 var familyReviews=new Dictionary<long,ScopedMappingOffer>();
                 var familyCandidates=new List<ExcelExistingDbRow>();
-                if(allowFamilyAppend && covered.Length<ScopedExcelQuantityBatchEvidence.MaxSelected)
+                if((allowFamilyAppend || independent) && covered.Length<ScopedExcelQuantityBatchEvidence.MaxSelected)
                 {
                     // Stay within the existing review budget; no work for ordinary-only reviews.
                     sourceByOrdinal??=_sourceRows.ToDictionary(row=>row.Ordinal);
@@ -457,7 +487,7 @@ public sealed class ExcelExistingUpdatePlan
                         // The dedicated append payload only accepts ordinary
                         // direct new children with no stable ID or opaque metadata.
                         // Full parser/shape/number guards still run before writing.
-                        if(expands && covered.Any(ordinal=>!CanReviewNewChild(sourceByOrdinal[ordinal])))continue;
+                        if(expands && (!allowFamilyAppend || covered.Any(ordinal=>!CanReviewNewChild(sourceByOrdinal[ordinal]))))continue;
                         var used=new HashSet<long>();var pairs=new List<ScopedFamilyMatch>();
                         foreach(var ordinal in covered)
                         {
@@ -508,10 +538,22 @@ public sealed class ExcelExistingUpdatePlan
         if(!independentAppend && !hasExpansionOffer && rows.Any(row=>row.CoveredFamily is not null))
         {
             if(!independent)return null;
-            // Keep the old no-write review restriction when the package
-            // has no append of its own; deliberate whole-family skip remains.
-            rows=rows.Select(row=>row.CoveredFamily is null ? row : row with
-                {Candidates=[],FamilyMatches=null,FamilyReviews=null}).ToList();
+            // Quantity-only review can retain a complete mapped direct family.
+            // A subset or new-child offer still needs the append transaction;
+            // otherwise the only valid choice is to skip that entire family.
+            var needsAppend=Differences.Any(d=>d is {Kind:ExcelExistingChangeKind.Added,Source:not null});
+            rows=rows.Select(row=>
+            {
+                if(row.CoveredFamily is not {} covered)return row;
+                var candidates=row.Candidates.Where(parent=>!needsAppend &&
+                    parent.OrdinaryFamilyChildCount==covered.Count &&
+                    (row.FamilyFor(parent.Id)?.Count==covered.Count ||
+                        row.FamilyReviewFor(parent.Id) is {AllowsNewChildren:false} review && review.Rows.Count==covered.Count)).ToArray();
+                var keys=candidates.Select(parent=>parent.Id).ToHashSet();
+                return row with {Candidates=Array.AsReadOnly(candidates),
+                    FamilyMatches=row.FamilyMatches?.Where(pair=>keys.Contains(pair.Key)).ToDictionary(pair=>pair.Key,pair=>pair.Value),
+                    FamilyReviews=row.FamilyReviews?.Where(pair=>keys.Contains(pair.Key)).ToDictionary(pair=>pair.Key,pair=>pair.Value)};
+            }).ToList();
         }
         var offer=new ScopedMappingOffer(PlanId,rows.AsReadOnly());
         return offer.CanComplete([]) || independent || hasExpansionOffer ? offer : null;

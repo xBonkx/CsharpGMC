@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -263,17 +264,126 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         var src=Path.Combine(root!.FullName,"src");
         var ack=File.ReadAllText(Path.Combine(src,"GmcSmeta.App","EstimateView.ScopedMaterialsAckReadback.cs"));
         Assert.Contains("create.IsOwnedMaterialReassignment",ack);
-        Assert.Contains("native is not {Count:1}",ack);
+        Assert.Contains("native is not {Count:>0 and <=SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions}",ack);
         Assert.Contains("material_supplier_reassignment",ack);
         Assert.Contains("row.ConfirmProcurementReadback(prior,current,sale,plan)",ack);
         Assert.Contains("!create!.MayCreateMaterialReassignmentSupplier",ack);
         Assert.Contains("directory.Any(choice=>choice.Id==key)",ack);
         Assert.Contains("Directory=directory",ack);
-        Assert.Contains("isReassignment || (current.SupplierName?.Length??0)",ack);
+        Assert.Contains("rebuildSupplierRoles=true;",ack);
+        Assert.Contains("rebuildSupplierRoles |= (current.SupplierName?.Length??0)",ack);
         Assert.Contains("!MatchesMaterialSupplierRoles(roles,refreshed)",ack);
         var command=File.ReadAllText(Path.Combine(src,"GmcSmeta.Core","Db","SqlMaterialSupplierCreateCommand.cs"));
         Assert.Contains("ConfirmedMaterialReassignment(ownedReceipt,payload,current)",command);
         Assert.Contains("ConfirmedReassignment(receipt,payload,current)",command);
-        Assert.Contains("materialGroup is null && summaryFacts is null",command);
+        Assert.Contains("materialGroup is {IsOwnedMaterials:true,Mode:SqlCostGroupMode.Same}",command);
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(32, false)]
+    [InlineData(141, false)]
+    [InlineData(4, true)]
+    public void CompleteNamedMaterialGroupsAdvanceExactNativePairsAndSupplierRegroupWithOwnInverse(int count,bool severalGroups)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        SqlProcurementFieldOriginal Root(int i)
+        {
+            var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+            void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
+                .GetField($"<{property}>k__BackingField",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(identity,value);
+            Set("Field","supplier");Set("ProtocolEpoch",epoch);Set("Schema32Fixture",true);
+            Set("ContractId",5L);Set("SystemId",10L+(i%2));Set("ObjectId",6L);Set("PositionId",20L+i);
+            Set("Name",SqlWriteValue.From(severalGroups && i%2!=0?"Material B":"Material A"));
+            Set("Unit",SqlWriteValue.From("pcs"));Set("CatalogId",SqlWriteValue.From(null));Set("Form",SqlWriteValue.From("kp"));
+            long? supplier=i%3==0?null:i%3==1?31L:32L;
+            return new(identity,1000L-i,SqlProcurementField.Supplier,SqlWriteValue.From(supplier),
+                SqlWriteValue.From(i%2==0?"shop":"buy"),supplier is null?null:supplier==31L?"Old A":"Old B",materialSupplier:true);
+        }
+        var rows=Enumerable.Range(0,count).Select(Root).ToArray();
+        var command=severalGroups?
+            SqlMaterialSupplierCreateCommand.ReassignByName(nonce,rows,"New",Guid.NewGuid(),session,
+                sameGroups:[("Material A","pcs"),("Material B","pcs")]):
+            SqlMaterialSupplierCreateCommand.ReassignByName(nonce,rows,"New",Guid.NewGuid(),session,groupKey:("Material A","pcs"));
+        Assert.True(command.IsOwnedMaterialReassignment);Assert.False(command.IsOwnedSummaryReassignment);
+        Assert.True(command.MayCreateMaterialReassignmentSupplier);
+        Assert.Equal(count,command.Intent.Changes.Count);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="display_group");
+        Assert.All(command.Intent.Changes,c=>Assert.Equal("material_supplier_reassignment",c.Target.Field));
+        _=SqlWriteExecutor.Prepare(command.Intent,command);
+        var proof=new SqlMaterialSupplierCreateCommand.CreatedProof(rows[0].ProcurementId,default,"",new(55,"New"));
+        SqlWriteReceipt Receipt(SqlMaterialSupplierCreateCommand writer)=>new(writer.Intent,
+            writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) {GeneratedIdentity=writer.EncodeProof(writer.Intent,proof)};
+        var applied=Receipt(command);
+        var now=rows.Select(row=>row.WithConfirmed(SqlWriteValue.From(55L),row.Companion,"New")).ToArray();
+        var forward=command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,now)!;
+        Assert.Equal(count,forward.Count);
+        for(var i=0;i<count;i++){Assert.Same(rows[i],forward[i].Before);Assert.Same(now[i],forward[i].After);}
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,now.SkipLast(1).ToArray()));
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,now.Reverse().ToArray()));
+        var wrong=now.ToArray();
+        wrong[0]=new SqlProcurementFieldOriginal(rows[0].Identity,rows[1].ProcurementId,SqlProcurementField.Supplier,
+            now[0].Value,now[0].Companion,"New",materialSupplier:true);
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,wrong));
+        wrong[0]=now[0].WithConfirmed(now[0].Value,SqlWriteValue.From("peer"),"New");
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,wrong));
+        wrong[0]=now[0].WithConfirmed(SqlWriteValue.From(56L),now[0].Companion,"New");
+        Assert.Null(command.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,wrong));
+
+        var native=rows.Select((row,i)=>
+        {
+            double? fact=i%3==0?null:i%3==1?0d:9d;
+            return new CostMaterialsPosition(row.PositionId,row.Identity.SystemId,null,(string)row.Identity.Name.Value!,
+                (string)row.Identity.Unit.Value!,2m,7m,4m,fact is double d?Money.FromDouble(d):null,row.SupplierName??"","","",false)
+                {NativeProcurementId=row.ProcurementId}
+                .CaptureNativeSaleInputs(2d,7d).CaptureNativeCostInputs(4d,fact,true,(long?)row.Value.Value);
+        }).ToArray();
+        var untouched=new CostMaterialsPosition(9999,10,null,"Unrelated","pcs",1m,7m,4m,null,"Unrelated","","",false);
+        var original=new CostMaterialsData([(10L,"First",false,null),(11L,"Second",false,null)],[..native,untouched],0m,null,false);
+        var changed=new Dictionary<long,CostMaterialsPosition>();
+        for(var i=0;i<count;i++)
+        {
+            var prior=native[i];
+            var next=Assert.IsType<CostMaterialsPosition>(prior.ConfirmProcurementReadback(forward[i].Before,forward[i].After,
+                prior.NativeReadValues!.Value,SqlWriteValue.From(4d)));
+            Assert.Equal(prior.NativeCostValues!.Value.Fact,next.NativeCostValues!.Value.Fact);
+            Assert.Equal(prior.NativeCostValues!.Value.Plan,next.NativeCostValues!.Value.Plan);
+            Assert.Equal(prior.NativeReadValues,next.NativeReadValues);
+            Assert.Equal(prior.NativeProcurementId,next.NativeProcurementId);
+            changed.Add(next.Id,next);
+        }
+        var selected=changed.Keys.ToHashSet();
+        var projected=MaterialsProjection.PreviewRows(original,selected,row=>changed[row.Id]);
+        Assert.Same(untouched,projected.Positions[^1]);
+        var delta=Assert.IsType<MaterialsKpPatchPlan>(MaterialsKpPatchPlan.TryCreate(original,projected,maxChanged:count,orderedMode:"same"));
+        Assert.Equal(count,delta.Changed.Count);Assert.Empty(delta.FinancialChanges);
+        Assert.Null(MaterialsKpPatchPlan.TryCreate(original,projected,maxChanged:count,orderedMode:"sup"));
+        var newGroup=Assert.Single(MaterialsProjection.SupplierGroups(projected.Positions),group=>group.Supplier=="New");
+        Assert.Equal(rows.Select(row=>row.PositionId).Order(),newGroup.Members.Select(row=>row.Id).Order());
+        Assert.Equal(native.Sum(row=>(row.UnitCost??0m)*row.Qty),newGroup.Cost);
+        var counts=MaterialsTileTotals.CountSnapshot(original.Positions);
+        Assert.Equal(counts.Total,MaterialsTileTotals.TryApplyExactTotalDelta(counts,delta)!.Total);
+
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,applied),Guid.NewGuid());
+        var reversed=Receipt(undo);Assert.False(undo.MayCreateMaterialReassignmentSupplier);
+        var inverse=undo.ConfirmedMaterialReassignment(reversed,reversed.GeneratedIdentity!,rows)!;
+        Assert.Equal(count,inverse.Count);
+        var restored=MaterialsProjection.PreviewRows(projected,selected,row=>
+        {
+            var i=Array.FindIndex(rows,source=>source.PositionId==row.Id);
+            Assert.True(inverse[i].Before.SameEvidence(now[i]));
+            return Assert.IsType<CostMaterialsPosition>(row.ConfirmProcurementReadback(inverse[i].Before,inverse[i].After,
+                row.NativeReadValues!.Value,SqlWriteValue.From(4d)));
+        });
+        Assert.Same(untouched,restored.Positions[^1]);
+        for(var i=0;i<count;i++)
+        {
+            Assert.Equal(native[i],restored.Positions[i]);Assert.True(native[i].SameNativeInputs(restored.Positions[i]));
+        }
+        Assert.Equal(MaterialsProjection.SupplierGroups(original.Positions).Select(g=>(g.Supplier,g.Cost)),
+            MaterialsProjection.SupplierGroups(restored.Positions).Select(g=>(g.Supplier,g.Cost)));
+        Assert.Null(undo.ConfirmedMaterialReassignment(applied,applied.GeneratedIdentity!,rows));
     }
 }

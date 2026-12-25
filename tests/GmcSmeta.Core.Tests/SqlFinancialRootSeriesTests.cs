@@ -684,6 +684,96 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OwnLegacyCompanyScalarSparseRetainsOnlyUntouchedPreparedRoots(bool capturedTouched)
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;var session=Guid.NewGuid();
+        var cells=basis.Graph.Cells.ToDictionary();cells[P(3,"formulas")]=V("{}");
+        // Unlike the point-only addressed fixtures, the old complete price
+        // writer plans the native owner/stage graph, even with no stages.
+        cells[new(SqlWriteEntity.Contract,10,"object_id")]=V(19L);
+        cells[new(SqlWriteEntity.Contract,10,"locked")]=V(false);
+        basis=basis with {Graph=new(10,cells),IndependentCompanyQuantities=new HashSet<long>{3L,4L}};
+        operands[3]=Operand(epoch,3,formulas:"{}") with {ProcurementId=null,Quantity=V(8d)};
+        operands[4]=operands[4] with {ProcurementId=null,Quantity=V(8d)};
+        operands[5]=operands[5] with {Quantity=V(8d)};
+        if(!capturedTouched)operands.Remove(3); // old scalar is still supported; optional typed operand was incomplete
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.Equal(capturedTouched,series.CanReserve(basis,3,"price"));
+        var legacy=SqlFinancialGraphCommand.CreateCells(basis,"price",new Dictionary<long,string>{{3,"21"}},Guid.NewGuid(),session);
+        Assert.False(legacy.IsAddressedFinancialRoot);
+        var receipt=Receipt(legacy);Assert.NotNull(legacy.OwnLiteralCompanySale(receipt,session));
+        SqlWriteFeedPage Page(SqlWriteReceipt own,long version,bool silent=false)=>new(new(epoch,version,1,7),
+            [SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(own,epoch),own.OperationId,session,epoch,own.RequestFingerprint,version)],
+            silentJournalEntries:silent);
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var page=Page(receipt,11);
+        SqlFinancialGraphOriginal Read(SqlFinancialGraphCommand command,SqlWriteReceipt own,SqlFinancialGraphOriginal prior,SqlWriteFeedCursor before,SqlWriteFeedPage window)
+        {
+            var row=new SqlEstimateIdentityOriginal.Row(3,22,null,null,false,V("root3"),V("m"),V(null),V(8d),V(null),V("{}"),V("{}"));
+            var native=new SqlEstimateIdentityOriginal(prior.FixtureNonce,prior.Identity,[row]){EstimateCells=true};
+            int rootReads=0,termReads=0;
+            var result=command.AfterOwnCompanyQuantity(prior,native,before,window,own,session,
+                id=>{Assert.Equal(3L,id);rootReads++;return true;},()=>{termReads++;return true;},command.ExpectedGraph.Cells[P(3,"price")]);
+            Assert.Equal(1,rootReads);Assert.Equal(1,termReads);Assert.NotNull(result);
+            return result!;
+        }
+        var terminal=Read(legacy,receipt,basis,floor,page);
+        Assert.Same(legacy.ExpectedGraph,terminal.Graph);
+        var retained=series.RetainAfterOwnScalar(basis,terminal,legacy,receipt,session,floor,page,page.Cursor);
+        Assert.NotNull(retained);
+        Assert.Equal(2,retained.Operands.Count);
+        if(!capturedTouched)Assert.Same(series.Operands,retained.Operands); // zero extra operand copies
+        Assert.False(retained.CanReserve(terminal,3,"price"));
+        Assert.False(retained.CanReserve(basis,4,"qty")); // old exact owner cannot use the new series
+        Assert.Same(operands[4],retained.Operands[4]);Assert.Same(operands[5],retained.Operands[5]);
+        Assert.Equal(V(Raw),retained.Operands[4].Plan.Formulas);Assert.Null(retained.Operands[4].ProcurementId);
+        Assert.Equal(505L,retained.Operands[5].ProcurementId);
+        Assert.Equal(V(21d),terminal.Graph.Cells[P(3,"price")]);
+        Assert.Equal(V(12d),basis.Graph.Cells[P(3,"price")]);
+
+        // The next two independent roots can reserve before either ACK, then
+        // use the actual shared native FIFO writer and its own exact inverse.
+        Assert.True(retained.TryProject(terminal,4,"qty","9",null,out var a));
+        Assert.True(retained.TryProject(terminal,5,"price","18",null,out var b));
+        var first=retained.Prepare(terminal,a!,Guid.NewGuid(),session);
+        var second=retained.Prepare(terminal,b!,Guid.NewGuid(),session,first,Confirm(first));
+        Assert.True(first.IsAddressedFinancialRoot&&second.IsAddressedFinancialRoot);
+        Assert.False(first.PrepareScope(first.Intent).ConflictsWith(second.PrepareScope(second.Intent)));
+        Assert.Equal(V(21d),second.ExpectedGraph.Cells[P(3,"price")]);
+        Assert.Equal(V(9d),second.ExpectedGraph.Cells[P(4,"qty")]);
+        var undo=second.CreateInverse(session,Confirm(second),Guid.NewGuid());
+        Assert.Equal(V(21d),undo.ExpectedGraph.Cells[P(3,"price")]);
+        Assert.Equal(V(9d),undo.ExpectedGraph.Cells[P(4,"qty")]);
+        Assert.Equal(V(12d),undo.ExpectedGraph.Cells[P(5,"price")]);
+
+        // The original legacy Undo itself is also a proved one-scalar ACK; it
+        // does not recapture or fabricate the previously dropped operand.
+        var legacyUndo=legacy.CreateInverse(session,Confirm(legacy),Guid.NewGuid());var ownUndo=Receipt(legacyUndo);
+        var undoPage=Page(ownUndo,12);var restored=Read(legacyUndo,ownUndo,terminal,page.Cursor,undoPage);
+        var afterUndo=retained.RetainAfterOwnScalar(terminal,restored,legacyUndo,ownUndo,session,page.Cursor,undoPage,undoPage.Cursor);
+        Assert.NotNull(afterUndo);Assert.Same(retained.Operands,afterUndo.Operands);
+        Assert.Equal(V(12d),restored.Graph.Cells[P(3,"price")]);
+
+        Assert.Null(series.RetainAfterOwnScalar(basis with {},terminal,legacy,receipt,session,floor,page,page.Cursor));
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal,legacy,receipt,Guid.NewGuid(),floor,page,page.Cursor));
+        var silent=Page(receipt,11,silent:true);
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal,legacy,receipt,session,floor,silent,silent.Cursor));
+        var foreign=new SqlWriteFeedPage(page.Cursor,[new(Guid.NewGuid(),session,epoch,receipt.RequestFingerprint,11,page.Notifications[0].Targets.ToArray())]);
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal,legacy,receipt,session,floor,foreign,foreign.Cursor));
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal,legacy,receipt,session,floor,page,new(epoch,11,1,7)));
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal with {FixtureNonce=Guid.NewGuid().ToString("N")},legacy,receipt,session,floor,page,page.Cursor));
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal with {Identity=terminal.Identity with {Locked=true}},legacy,receipt,session,floor,page,page.Cursor));
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal with {Graph=new(10,terminal.Graph.Cells.ToDictionary())},legacy,receipt,session,floor,page,page.Cursor));
+        Assert.Null(series.RetainAfterOwnScalar(basis,terminal with {IndependentCompanyQuantities=new HashSet<long>{3L,4L}},legacy,receipt,session,floor,page,page.Cursor));
+        if(capturedTouched)
+        {
+            var last=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,new Dictionary<long,SqlMaterialMarkupOriginal>{{3,operands[3]}})!;
+            Assert.Null(last.RetainAfterOwnScalar(basis,terminal,legacy,receipt,session,floor,page,page.Cursor));
+        }
+    }
+
+    [Theory]
     [InlineData("9",9d,2)]
     [InlineData("8",8d,1)]
     public void MixedQtyOwnsExactRawPairAndPreservesOtherRootAndUnrelatedLogicalKeys(

@@ -254,8 +254,13 @@ internal static partial class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
-        if(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES")=="1")
-            return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,"Estimate",clickCommit:true);
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES") is {Length:>0} clickTab)
+        {
+            if(clickTab is not ("1" or "Estimate" or "Materials" or "Summary"))
+                throw new InvalidOperationException("Click-commit tab must be Estimate, Materials or Summary (1 retains the original qty/price check).");
+            return RunMixedIndependentSeries(page,connection,nonce,document,State,Idle,Unsafe,clickTab=="1"?"Estimate":clickTab,
+                clickCommit:true,clickIncludePlan:clickTab!="1");
+        }
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ROOT_SAME_ROW") is {} companyPairTab &&
             companyPairTab is ("Estimate" or "Materials" or "Summary"))
             return RunMixedIdentityMatrix(page,connection,nonce,document,State,Idle,Unsafe,companyPairTab,company:true);
@@ -485,9 +490,7 @@ internal static partial class RuntimePhysicalInputChecks
                                 }
                             var post=slot.Field switch {"qty"=>priorCost with{Qty=price},
                                 "price"=>priorCost with{Price=price},_=>priorCost with{Plan=price}};
-                            var rendered=(EstimateView.MaterialsRow)typeof(EstimateView)
-                                .GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
-                                .Invoke(null,[post,"",null,null])!;
+                            var rendered=MaterialOracle(post);
                             expectedMoney=MaterialPaint(rendered);
                         }
                         else if(tab=="Summary" && (sameRoot?summaryBaseline:State("_costSummaryData")) is CostSummaryData data)
@@ -657,8 +660,7 @@ internal static partial class RuntimePhysicalInputChecks
             string[]? expected=null;
             if(targetWarmRow is EstimateView.MaterialsRow {Source:{} cost})
             {
-                var painted=(EstimateView.MaterialsRow)typeof(EstimateView).GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
-                    .Invoke(null,[cost with{Price=requested},"",null,null])!;
+                var painted=MaterialOracle(cost with{Price=requested});
                 expected=MaterialPaint(painted);
             }
             else if(target=="Summary"&&warmSummary is not null&&warmSummary.Rows.SingleOrDefault(r=>r.Id==id) is {} native)
@@ -764,8 +766,7 @@ internal static partial class RuntimePhysicalInputChecks
             if(row is EstimateView.MaterialsRow {Source:{} cost})
             {
                 var post=sample.Slot.Field=="price"?cost with{Price=amount}:cost with{Plan=amount};
-                var painted=(EstimateView.MaterialsRow)typeof(EstimateView).GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
-                    .Invoke(null,[post,"",null,null])!;
+                var painted=MaterialOracle(post);
                 return MaterialPaint(painted);
             }
             if(tab=="Summary"&&summary?.Rows.SingleOrDefault(r=>r.Id==sample.Slot.Id) is {} native)
@@ -1014,6 +1015,12 @@ internal static partial class RuntimePhysicalInputChecks
     private static object? Member(object value,string name)=>
         value.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(value) ??
         value.GetType().GetProperty(name,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(value);
+    // The fifth argument is the optional presentation-only ordinary sale evidence.
+    // The oracle renders the independently computed postimage without a pending stamp.
+    private static EstimateView.MaterialsRow MaterialOracle(CostMaterialsPosition position)=>
+        (EstimateView.MaterialsRow)typeof(EstimateView).GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
+            .Invoke(null,[position,"",null,null,null])!;
+
     private static string[] MaterialPaint(EstimateView.MaterialsRow row)=>
         [row.PendingCostText,row.PendingPurchaseAmount,row.PendingMarginText,row.PendingSaleText];
     private static string SumText(decimal value)=>Math.Abs(value)>=0.005m?Money.Format(value):"";

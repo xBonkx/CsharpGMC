@@ -526,6 +526,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             if (IsExcelQuantityBatch)
             {
                 RequireExcelQuantityTargets(conn, tx, token);
+                RequireReviewedExcelFamily(conn,tx,token);
                 VerifyExcelQuantityAudit(conn, tx, token);
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);

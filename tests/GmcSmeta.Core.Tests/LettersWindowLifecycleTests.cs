@@ -14,7 +14,6 @@ public sealed class LettersWindowLifecycleTests
     }
 
     [Theory]
-    [InlineData("Company_Click", "using var command = new SqlCommand", "var co =")]
     [InlineData("Object_Click", "using var cmd = new SqlCommand", "var obj =")]
     public void LetterPickersRequireLegacyAdmissionBeforeReadAndDraftApplication(
         string handler, string query, string apply)
@@ -34,6 +33,25 @@ public sealed class LettersWindowLifecycleTests
         var secondOwner = route.IndexOf("|| !LegacyAdmissionCurrent", modal, StringComparison.Ordinal);
         Assert.True(sql < firstOwner && firstOwner < modal && modal < secondOwner &&
             secondOwner < route.IndexOf(apply, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CompanyPickerReusesScopedOrLegacyReaderAndRechecksOwnerBeforeApplyingText()
+    {
+        var source=Source("LetterEditorWindow.xaml.cs");
+        var start=source.IndexOf("private async void Company_Click(",StringComparison.Ordinal);
+        var end=source.IndexOf("private async void Object_Click(",start,StringComparison.Ordinal);
+        var route=source[start..end];
+        Assert.Contains("EditorWriteAdmissionCurrent",route);
+        Assert.Contains("ReferenceEquals(draft.Basis,basis)",route);
+        Assert.Contains("?await SqlServerLetters.ReadScopedDraftCompaniesAsync",route);
+        AssertBefore(route,"using var conn = SqlServerDatabase.Open","SqlWriteClientAdmission.RequireLegacyWorkspace(conn);",
+            "SqlServerAgreements.Companies(conn,sortByName:true)");
+        AssertBefore(route,"var values=draft is not null","if (!Current()) return;","var choice = Select(");
+        AssertBefore(route,"var choice = Select(","if (choice is null || !Current()) return;","SenderBox.Text");
+        Assert.DoesNotContain("new SqlCommand",route);
+        var core=Source(Path.Combine("..","GmcSmeta.Core","Db","SqlServerLetters.Draft.cs"));
+        AssertBefore(core,"ReadScopedDraftCompaniesAsync(","basis.SameImage(ReadDraftImage","SqlServerAgreements.Companies(conn,tx,ct,sortByName:true)");
     }
 
     [Fact]

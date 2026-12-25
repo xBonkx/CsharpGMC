@@ -192,15 +192,17 @@ public partial class EstimateView
         decimal? groupAmount = null;
         EstimateGroups.PreparedRateFrame? groupRates = null;
         AcceptedMoneyImage? groupMoney = null;
-        EstimateDocument? linkedGroupMoney=null;
+        EstimateDocument? linkedMoney=null;
         var canProjectGroupMoney = PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner;
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
-        bool OwnerCurrent() => ReferenceEquals(basis, ordinaryGroup?_scopedEstimateFinancial:FinancialForEditor(ids,field)) && ReferenceEquals(document, _estimate) &&
+        bool SourceCurrent() => ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && session == _scopedSession && nonce == _scopedReadNonce &&
             connection == _sqlConnectionString && !_detached && document is not null &&
             ReferenceEquals(metadata, _doc) && visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion;
+        bool OwnerCurrent() => SourceCurrent() &&
+            ReferenceEquals(basis, ordinaryGroup?_scopedEstimateFinancial:FinancialForEditor(ids,field));
         bool Current() => OwnerCurrent() && (ordinaryGroup
             ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key && ReferenceEquals(row.GroupMemberIds,displayedMembers) &&
                 CanEditScopedCell(row, field)
@@ -228,29 +230,32 @@ public partial class EstimateView
             else SyncTotalsEditAvailability();
             var prepared = await Task.Run(() =>
             {
-                SqlWritePreparedCommand StandaloneGroup(SqlWritePreparedCommand command)
+                SqlWritePreparedCommand WithFinancialDisplay(SqlWritePreparedCommand command)
                 {
-                    if (!groupWork || !displayedMembers.SequenceEqual(ids)) return command;
-                    var graph = command.Adapter is SqlFinancialGraphCommand financial && basis is not null && document is not null
+                    if(groupWork && !displayedMembers.SequenceEqual(ids))return command;
+                    var graph = groupWork && command.Adapter is SqlFinancialGraphCommand financial && basis is not null && document is not null
                         ? financial.PreparedEstimateGroupPreview(basis.Original,document,ids,field,input) : null;
-                    groupRates = command.Adapter is SqlFinancialGraphCommand ? graph?.Rates :
-                        EstimateGroups.PreparedRates(ids, field, command.Intent.Changes);
+                    if(groupWork)
+                        groupRates = command.Adapter is SqlFinancialGraphCommand ? graph?.Rates :
+                            EstimateGroups.PreparedRates(ids, field, command.Intent.Changes);
                     if(command.Adapter is SqlFinancialGraphCommand {HasLinkedClientMoney:true} linked)
                     {
-                        if(groupRates is not null && document is not null &&
+                        if((!groupWork && ids.Count==1 || groupRates is not null) && document is not null &&
+                            ReferenceEquals(command.Intent,linked.Intent) &&
                             linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids) is {} client)
                         {
-                            linkedGroupMoney=client.Parent;
-                            if(field=="price")
+                            linkedMoney=client.Parent;
+                            if(groupWork && field=="price")
                             {
                                 var members=ids.ToHashSet();
                                 groupAmount=client.Parent.PositionsInOrder.Where(r=>members.Contains(r.Id)).Sum(r=>r.Amount);
                             }
                         }
-                        // The linked native model owns this amount. No second
-                        // standalone forecast can replace a refused exact proof.
+                        // One native model for the scalar and grouped display.
+                        // A refused exact proof never becomes a second forecast.
                         return command;
                     }
+                    if(!groupWork)return command;
                     if (groupRates is null || !canProjectGroupMoney || document is null || field is not ("price" or "work_price")) return command;
                     var edits = command.Adapter is SqlFinancialGraphCommand ? graph?.Edits :
                         (command.Adapter as SqlPurchasePriceKeyCommand)?.PreparedEstimatePreviewEdits(field,input) ??
@@ -276,14 +281,14 @@ public partial class EstimateView
                         return SqlWriteExecutor.Prepare(groupProof.Command.Intent,groupProof.Command);
                     if (field == "price" && groupProof is null && document is not null)
                         groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
-                    return groupProof is null ? StandaloneGroup(groupedCommand) : groupedCommand;
+                    return groupProof is null ? WithFinancialDisplay(groupedCommand) : groupedCommand;
                 }
                 var command = basis!.Original.HistoricalSale is {} historical
                     ? historical.Prepare(basis.Original,ids.Single(),input,Guid.NewGuid(),session)
                     : field == "qty"
                     ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis!.Original, ids.Single(), input, Guid.NewGuid(), session)
                     : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session);
-                return StandaloneGroup(SqlWriteExecutor.Prepare(command.Intent, command));
+                return WithFinancialDisplay(SqlWriteExecutor.Prepare(command.Intent, command));
             });
             _scopedWritePending = false;
             preparing = false;
@@ -296,19 +301,30 @@ public partial class EstimateView
                 return;
             }
             if (groupWork)
-                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedGroupMoney);
+                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney);
             else
             {
                 var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,field);
                 var native=prepared.Intent.Changes.SingleOrDefault(change=>change.Target==target);
+                Action<PendingCellOutcome>? moneyPreview=null;
+                bool MoneySourceCurrent()=>SourceCurrent() && IsLoaded && IsVisible && IsEnabled &&
+                    EstimateTablePanel.IsVisible && _visibleEstimateMode=="estimate" && !_inlineStagesOn;
                 await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent,
-                    outcome=>NotifyPendingCellOutcome(pricePreview,outcome),displayAccepted:()=>
+                    outcome=>
+                    {
+                        NotifyPendingCellOutcome(pricePreview,outcome);
+                        NotifyPendingCellOutcome(moneyPreview,outcome);
+                    },displayAccepted:()=>
                     {
                         if(native is null || !OwnerCurrent() || !ReferenceEquals(row.Source,source))return;
                         NotifyPendingCellOutcome(pricePreview,PendingCellOutcome.Rejected);
                         pricePreview=null;
                         if(OwnerCurrent() && ReferenceEquals(row.Source,source) && source.MatchesNativeNumber(field,native.Expected))
+                        {
                             pricePreview=BeginScopedPricePreview(row,field,input,nativeChange:native);
+                            if(pricePreview is not null && linkedMoney is {} linked && document is {MoneyFromStages:false})
+                                moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,MoneySourceCurrent);
+                        }
                     });
             }
         }

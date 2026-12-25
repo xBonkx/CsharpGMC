@@ -17,6 +17,7 @@ public partial class LetterEditorWindow
         internal PendingDraft? Pending;
         internal SqlServerLetters.DraftCommand.Confirmed? Undo,Redo;
         internal DraftHeaders? InitialHeaders;
+        internal (SqlServerLetters.DraftBasis Basis,string Date,string Number)? NumberPreview;
         internal string? InitialRichBody,OwnBody,PreviousOwnBody;
         internal bool Authored(string body)=>body==OwnBody || body==PreviousOwnBody;
         internal void AdoptAuthored(string prior,string current,string? submitted)
@@ -28,7 +29,8 @@ public partial class LetterEditorWindow
     }
     private sealed record PendingDraft(SqlServerLetters.DraftCommand Command,int Direction,string? AuthoredBody=null,
         SqlWriteExecutionResult? Result=null);
-    private sealed record DraftHeaders(string Object,string Subject,string Sender,string Recipient,string Greeting,string Signer)
+    private sealed record DraftHeaders(string Object,string Subject,string Sender,string Recipient,string Greeting,string Signer,
+        string Date,string Number)
     {
         internal void Apply(LetterDocument document,DraftHeaders initial)
         {
@@ -43,11 +45,13 @@ public partial class LetterEditorWindow
         }
     }
     private DraftHeaders CurrentDraftHeaders()=>new(ObjectBox.Text,SubjectBox.Text,SenderBox.Text,
-        RecipientBox.Text,GreetingBox.Text,SignerBox.Text);
+        RecipientBox.Text,GreetingBox.Text,SignerBox.Text,DateBox.Text,NumberBox.Text);
     private readonly ScopedDraftEditor? _scopedDraft;
     private Button? _draftUndo,_draftRedo;
     private bool EditorWriteAdmissionCurrent=>_scopedDraft is {} draft?
         !_closed && draft.Owner() && SqlRuntimeAdmission.GuidReaderReady:LegacyAdmissionCurrent;
+    private bool ScopedNumberingCurrent=>_scopedDraft is {Basis.NumberingReady:true,Pending:null} &&
+        EditorWriteAdmissionCurrent && !_revisionConflict;
 
     internal static LetterEditorWindow EditScopedDraft(SqlServerLetters.DraftBasis basis,string plain,string connection,
         OrderedWriteGate order,Func<bool> owner)=>new(null,basis.Document(),connection,plain,new(basis,order,owner));
@@ -56,7 +60,7 @@ public partial class LetterEditorWindow
     {
         foreach(UIElement action in EditorActions.Children)
             if(action!=CloseButton && action!=SaveButton)action.Visibility=Visibility.Collapsed;
-        NumberButton.Visibility=CompanyButton.Visibility=ObjectButton.Visibility=
+        ObjectButton.Visibility=
             FileCommands.Visibility=CombineBox.Visibility=Visibility.Collapsed;
         FilesGrid.IsEnabled=false;RoleBox.IsEnabled=false;
         _draftUndo=new Button{Content="Отменить сохранение"};
@@ -80,7 +84,9 @@ public partial class LetterEditorWindow
     private void RefreshScopedDraftFields()
     {
         if(_scopedDraft is not {} draft)return;
-        NumberBox.IsReadOnly=DateBox.IsReadOnly=true;
+        NumberBox.IsReadOnly=DateBox.IsReadOnly=!draft.Basis.NumberingReady;
+        NumberButton.Visibility=draft.Basis.NumberingReady?Visibility.Visible:Visibility.Collapsed;
+        draft.NumberPreview=null;
         BodyBox.IsReadOnly=!CanEditDraftBody;
         FormattingBar.Visibility=CanEditDraftBody?Visibility.Visible:Visibility.Collapsed;
         draft.InitialHeaders=CurrentDraftHeaders();
@@ -101,7 +107,15 @@ public partial class LetterEditorWindow
     {
         var draft=_scopedDraft!;
         var proposed=draft.Basis.Document();
-        CurrentDraftHeaders().Apply(proposed,draft.InitialHeaders!);
+        var headers=CurrentDraftHeaders();
+        var initialHeaders=draft.InitialHeaders!;
+        headers.Apply(proposed,initialHeaders);
+        if(draft.Basis.NumberingReady)
+        {
+            if(headers.Number!=initialHeaders.Number)proposed.Number=headers.Number.Trim();
+            if(headers.Date!=initialHeaders.Date)proposed.Date=headers.Date.Trim();
+            proposed.NumberAuto=_letter.NumberAuto;
+        }
         proposed.UseScan=ScanMode.IsChecked==true;
         if(CanEditDraftBody && draft.InitialRichBody is {} initial)
         {
@@ -119,6 +133,25 @@ public partial class LetterEditorWindow
         if(!EditorWriteAdmissionCurrent || _revisionConflict)return false;
         if(draft.Pending is not null)return await ResolveDraftAsync();
         var proposed=DraftInput();
+        if(SqlServerLetters.DraftNumberNeedsAllocation(draft.Basis.Document(),proposed))
+        {
+            var basis=draft.Basis;
+            if(draft.NumberPreview is not {} preview || !ReferenceEquals(preview.Basis,basis) ||
+                preview.Date!=proposed.Date || preview.Number!=proposed.Number)
+            {
+                // Ctrl+S or Close can reach the date before LostFocus's
+                // advisory request returned. Obtain one exact suggestion.
+                // A displayed suggestion, in contrast, is never silently
+                // changed at Save: its writer must confirm or refuse it.
+                var value=await SqlServerLetters.SuggestScopedDraftNumberAsync(_connectionString,basis,proposed.Date);
+                if(!ScopedNumberingCurrent || !ReferenceEquals(draft.Basis,basis))return false;
+                draft.NumberPreview=(basis,proposed.Date,value);
+                proposed.Number=value;
+                _loading=true;
+                try { NumberBox.Text=value; }
+                finally { _loading=false; }
+            }
+        }
         var command=SqlServerLetters.DraftCommand.Create(draft.Basis,proposed,Guid.NewGuid(),draft.Session);
         return command is null || await SubmitDraftAsync(command,0,
             CanEditDraftBody && proposed.Body!=_letter.Body?proposed.Body:null);

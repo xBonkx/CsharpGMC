@@ -194,7 +194,7 @@ public sealed class PendingEstimatePriceTests
 
         var cells = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCells.cs"));
         var graph = File.ReadAllText(Path.Combine(app, "EstimateView.FinancialGraph.cs"));
-        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedGroupMoney)", graph);
+        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney)", graph);
         var groupDisplay = preview.Split("private Task SubmitScopedGroupedPriceAsync(")[1]
             .Split("private Task SubmitScopedColorPreviewAsync(")[0];
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(metadata, _doc)",groupDisplay);
@@ -255,13 +255,13 @@ public sealed class PendingEstimatePriceTests
         Assert.Contains("return SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,",groupDisplay);
         Assert.Contains("displayAccepted: () =>",groupDisplay);
         Assert.Contains("if (!groupWork)", price);
-        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedGroupMoney);", price);
+        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount, groupRates, groupMoney,linkedMoney);", price);
         Assert.Contains("linked.PreviewLinkedClientMoney(document,CancellationToken.None,ids) is {} client",price);
-        Assert.Contains("linkedGroupMoney=client.Parent;",price);
+        Assert.Contains("linkedMoney=client.Parent;",price);
         var accepted = groupDisplay.IndexOf("displayAccepted: () =>",StringComparison.Ordinal);
         var checkOwner = groupDisplay.IndexOf("if (!OwnerCurrent()) return;",accepted + 1,StringComparison.Ordinal);
-        var checkLinked = groupDisplay.IndexOf("else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:false} && SourceCurrent())",accepted + 1,StringComparison.Ordinal);
-        var paintLinked = groupDisplay.IndexOf("PublishCellMoneyTotals(linked,preserveEditor:true);",accepted + 1,StringComparison.Ordinal);
+        var checkLinked = groupDisplay.IndexOf("else if(linkedGroupMoney is {} linked && document is {MoneyFromStages:false})",accepted + 1,StringComparison.Ordinal);
+        var paintLinked = groupDisplay.IndexOf("moneyPreview=BeginAdmittedFinancialFooterPreview(document,linked,SourceCurrent);",accepted + 1,StringComparison.Ordinal);
         Assert.True(accepted >= 0 && checkOwner > accepted && checkLinked > checkOwner && paintLinked > checkLinked);
         var queue = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
         var admitted = queue.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal);

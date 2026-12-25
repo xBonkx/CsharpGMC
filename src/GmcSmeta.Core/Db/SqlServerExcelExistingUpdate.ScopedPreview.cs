@@ -211,9 +211,7 @@ public static partial class SqlServerExcelExistingUpdate
         {
             var native = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, owner, token);
             var candidate = ScopedExcelQuantityBatchEvidence.Prepare(plan, plan.FileSha256, cursor, owner, native, candidates, token,appendSelection);
-            SqlEstimateIdentityCommand.CreateExcelQuantityBatch(candidate, Guid.NewGuid(), Guid.NewGuid())
-                .RequireExcelQuantitySnapshot(conn, tx, token, sameSnapshot);
-            return (candidate, "");
+            return (SqlEstimateIdentityCommand.PrepareExcelQuantityPreview(conn,tx,candidate,sameSnapshot,token), "");
         }
         catch (SqlWriteDependencyException error) { return (null, error.Message); }
         catch (SqlException error) when (error.Number == 51007)

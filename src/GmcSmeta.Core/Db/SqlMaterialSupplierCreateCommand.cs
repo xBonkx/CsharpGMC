@@ -823,12 +823,16 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             string.Equals(pair.Second.SupplierName, pair.Third?.Name, StringComparison.Ordinal));
 
     // Directory-backed reassignment of existing procurement. The Materials
-    // addressed ACK admits one physical independent row; groups and mixed
-    // changes retain their authoritative complete reader.
+    // addressed ACK uses this already admitted physical pairing or exact
+    // same-name/unit membership; mixed creation and supplier transitions
+    // still require their own separately protected terminal witnesses.
     internal bool IsOwnedSummaryReassignment => summaryLeaves && !procurementAssignment && rows.Length!=0 &&
         createTargets.Length==0 && requestedName is not null;
-    internal bool IsOwnedMaterialReassignment => !summaryLeaves && !procurementAssignment && rows.Length==1 &&
-        createTargets.Length==0 && requestedName is not null && materialGroup is null && summaryFacts is null;
+    internal bool IsOwnedMaterialReassignment => !summaryLeaves && !procurementAssignment &&
+        rows.Length is >=1 and <=MaxMaterialsReassignmentPositions && createTargets.Length==0 &&
+        requestedName is not null && summaryFacts is null &&
+        (materialGroup is null || materialGroup is {IsOwnedMaterials:true,Mode:SqlCostGroupMode.Same} &&
+            rows.All(row=>row.NativeParentId is null));
     internal bool MayCreateMaterialReassignmentSupplier => IsOwnedMaterialReassignment && previous is null && !delete;
     internal IEnumerable<long> SummaryReassignmentPositionIds => rows.Select(r=>r.PositionId);
     internal bool IsOwnedSummaryCreation => summaryLeaves && !procurementAssignment && (rows.Length==0 || IsSummaryMixed) && summaryFirstName is not null;

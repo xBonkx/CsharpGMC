@@ -201,7 +201,12 @@ public partial class EstimateView
                         ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,prior.Original.Graph,token))
                     : AdvanceOwnCompanyQuantity(conn,tx,command,receipt,prior.Original,advanced,floor,page,session,token,
                         nativeRows[values[0].Target.Id].Sale);
-                return financial is null ? null : new(document,metadata,advanced,new(cursor,financial));
+                if(financial is null)return null;
+                // The verified legacy scalar changes no other root. Keep the
+                // prepared native candidates on its new exact owner/cursor;
+                // decline the optional reuse without weakening sparse readback.
+                var retained=prior.FinancialRoots?.RetainAfterOwnScalar(prior.Original,financial,command,receipt,session,floor,page,cursor);
+                return new(document,metadata,advanced,new ScopedFinancialBasis(cursor,financial){FinancialRoots=retained});
             }
             bool RootsCurrent(IReadOnlyList<long> ids)=>SqlFinancialGraphCommand.IndependentCompanyRowsCurrent(conn,tx,advanced.Owner,ids,token);
             bool TermsCurrent()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,prior.Original.Graph,token);

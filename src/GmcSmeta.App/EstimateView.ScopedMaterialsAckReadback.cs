@@ -50,7 +50,8 @@ public partial class EstimateView
         var isCreation=create is {IsOwnedMaterialCreation:true};
         var isReassignment=create is {IsOwnedMaterialReassignment:true};
         if(isCreation ? creation is not {Created.Count:>0,Existing.Count:0} || receipt.GeneratedIdentity is null || create!.FixtureNonce!=nonce :
-            isReassignment ? native is not {Count:1} || receipt.GeneratedIdentity is null || create!.FixtureNonce!=nonce :
+            isReassignment ? native is not {Count:>0 and <=SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions} ||
+                receipt.GeneratedIdentity is null || create!.FixtureNonce!=nonce :
             native is null || writer is not {MaterialSupplierTransition:null,IsOwnedSummarySupplier:false} ||
             !writer.IsMaterialInvoiceFact && !writer.IsMaterialSupplier || writer.FixtureNonce!=nonce || receipt.GeneratedIdentity is not null)return null;
         var intent=isCreation || isReassignment?create!.Intent:writer!.Intent;
@@ -65,7 +66,8 @@ public partial class EstimateView
             notification.RequestFingerprint!=receipt.RequestFingerprint ||
             !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(notification.Targets) ||
             ((isCreation || isReassignment) && !receipt.Changes.SequenceEqual(intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))) ||
-            (isReassignment ? receipt.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"material_supplier_reassignment"}}] :
+            (isReassignment ? receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position ||
+                c.Target.Field!="material_supplier_reassignment") :
                 !isCreation && receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement ||
                     (isFact ? c.Target.Field!="cost_price" : c.Target.Field is not ("supplier_id" or "source")))))return null;
         var old=material.Original;var before=source.Parent.Original;var after=terminal.Original;var tab=source.Tab.Original;
@@ -133,8 +135,13 @@ public partial class EstimateView
                     if(!isReassignment || !create!.MayCreateMaterialReassignmentSupplier ||
                         directory.Any(choice=>choice.Id==key) || current.SupplierName is not {Length:>0} name)return null;
                     directory=directory.Append(new SqlSupplierChoice(key,name,terminal.Cursor.ProtocolEpoch)).OrderBy(c=>c.Id).ToArray();
+                    rebuildSupplierRoles=true;
                 }
-                rebuildSupplierRoles |= isReassignment || (current.SupplierName?.Length??0)>(prior.SupplierName?.Length??0) ||
+                // A retained directory/operand map whose text budget cannot
+                // grow is equally authoritative for a single row or complete
+                // reassignment group; in particular, ordinary Undo need not
+                // issue any extra role SQL merely because the ID was generated.
+                rebuildSupplierRoles |= (current.SupplierName?.Length??0)>(prior.SupplierName?.Length??0) ||
                     newSource.Length>oldSource.Length;
                 suppliers[id]=current;
             }

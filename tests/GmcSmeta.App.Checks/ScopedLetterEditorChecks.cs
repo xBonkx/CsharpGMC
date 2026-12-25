@@ -36,7 +36,7 @@ internal static class ScopedLetterEditorChecks
             Sender=" sender ",Greeting=" greeting ",Recipient=" line 1\nline 2 ",Object=" object ",Body="plain"};
         var basis=Basis(doc);var session=Guid.NewGuid();
         var window=LetterEditorWindow.EditScopedDraft(basis,"plain","",new(),()=>false);
-        LetterEditorWindow? foreign=null;
+        LetterEditorWindow? foreign=null,numbered=null;
         try
         {
             var first=window.DraftInput();
@@ -45,6 +45,8 @@ internal static class ScopedLetterEditorChecks
             var box=(RichTextBox)window.FindName("BodyBox");
             var toolbar=(WrapPanel)window.FindName("FormattingBar");
             Check(!box.IsReadOnly && toolbar.Visibility==Visibility.Visible,"Eligible formatting was not reachable.");
+            Check(((Button)window.FindName("CompanyButton")).Visibility==Visibility.Visible,
+                "Bound draft company picker was not reachable.");
             box.Selection.Select(box.Document.ContentStart,box.Document.ContentEnd);
             ((Button)toolbar.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var changed=window.DraftInput();
@@ -77,14 +79,31 @@ internal static class ScopedLetterEditorChecks
                 "Untrusted stored markup became editable.");
             ((TextBox)foreign.FindName("SubjectBox")).Text="new";
             Check(foreign.DraftInput().Body==changed.Body,"A header edit rewrote foreign rich text.");
-            Console.WriteLine("PASS scoped letter editor: exact no-op, format-only save, own inverse, foreign markup.");
+            Check(((TextBox)window.FindName("NumberBox")).IsReadOnly && ((TextBox)window.FindName("DateBox")).IsReadOnly &&
+                ((Button)window.FindName("NumberButton")).Visibility==Visibility.Collapsed,
+                "Unproved native index exposed editable numbering.");
+            var numbering=basis with {NumberingReady=true};
+            numbered=LetterEditorWindow.EditScopedDraft(numbering,"plain","",new(),()=>false);
+            var numberBox=(TextBox)numbered.FindName("NumberBox");
+            var dateBox=(TextBox)numbered.FindName("DateBox");
+            Check(!numberBox.IsReadOnly && !dateBox.IsReadOnly &&
+                ((Button)numbered.FindName("NumberButton")).Visibility==Visibility.Visible,
+                "Native numbering controls were not exposed.");
+            numberBox.Text=" custom ";
+            dateBox.Text="24.12.2026";
+            var edited=numbered.DraftInput();
+            Check(edited.Number=="custom" && edited.Date=="24.12.2026" && !edited.NumberAuto &&
+                edited.Subject==doc.Subject && edited.Body==doc.Body,"Manual native numbering lost input or changed unrelated fields.");
+            Check(SqlServerLetters.DraftCommand.Create(numbering,edited,Guid.NewGuid(),session) is {RequiresNumberAllocation:false},
+                "Manual native numbering unexpectedly allocated a number.");
+            Console.WriteLine("PASS scoped letter editor: exact no-op, format-only save, own inverse, foreign markup, native manual numbering.");
         }
         finally
         {
             // Close these offline check windows without invoking the normal
             // save-on-close dialog or starting any database work.
             var close=typeof(LetterEditorWindow).GetField("_closeApproved",BindingFlags.Instance|BindingFlags.NonPublic)!;
-            foreach(var w in new[]{window,foreign})
+            foreach(var w in new[]{window,foreign,numbered})
                 if(w is not null){close.SetValue(w,true);w.Close();}
         }
     }

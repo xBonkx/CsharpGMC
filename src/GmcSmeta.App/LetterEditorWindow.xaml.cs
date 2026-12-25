@@ -176,7 +176,12 @@ public partial class LetterEditorWindow : Window
 
     private void Number_Changed(object sender, TextChangedEventArgs e)
     {
-        if (!SnapshotOnly && !_loading && _letter.Sent is null) { _numberRequest++; _letter.NumberAuto = false; }
+        if (!SnapshotOnly && !_loading && _letter.Sent is null &&
+            (_scopedDraft is null || _scopedDraft.Basis.NumberingReady))
+        {
+            _numberRequest++; _letter.NumberAuto = false;
+            if(_scopedDraft is {} draft)draft.NumberPreview=null;
+        }
     }
 
     private void Date_LostFocus(object sender, RoutedEventArgs e)
@@ -188,18 +193,25 @@ public partial class LetterEditorWindow : Window
     private async void AutoNumber_Click(object sender, RoutedEventArgs e)
     {
         if (SnapshotOnly || _loading || _busy || _closed || _letter.Sent is not null || _commitUncertain || _revisionConflict) return;
+        var draft=_scopedDraft;
+        if(draft is not null && !ScopedNumberingCurrent)return;
+        var basis=draft?.Basis;
         var date = DateBox.Text.Trim();
         var id = _letter.Id;
         var request = ++_numberRequest;
         try
         {
-            var value = await Task.Run(() => _archive.Sql.SuggestNumber(date, id));
-            if (_closed || _busy || request != _numberRequest || DateBox.Text.Trim() != date) return;
+            var value = draft is null
+                ?await Task.Run(() => _archive.Sql.SuggestNumber(date, id))
+                :await SqlServerLetters.SuggestScopedDraftNumberAsync(_connectionString,basis!,date);
+            if (_closed || _busy || request != _numberRequest || DateBox.Text.Trim() != date ||
+                draft is not null && (!ScopedNumberingCurrent || !ReferenceEquals(draft.Basis,basis))) return;
             _loading = true;
             try
             {
                 NumberBox.Text = value;
                 _letter.NumberAuto = true;
+                if(draft is not null)draft.NumberPreview=(basis!,date,value);
             }
             finally { _loading = false; }
         }
@@ -246,26 +258,22 @@ public partial class LetterEditorWindow : Window
         if (_letter.Sent is not null) return;
         try
         {
-            var values = await Task.Run(() =>
-            {
-                using var conn = SqlServerDatabase.Open(_connectionString);
-                SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
-                using var command = new SqlCommand(
-                    "SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies ORDER BY name,id", conn);
-                using var reader = command.ExecuteReader();
-                var rows = new List<(long Id, string Name, string Legal, string Position, string Signer)>();
-                while (reader.Read())
-                    rows.Add((SqlInteger.ReadInt64(reader, 0), reader.GetString(1),
-                        reader.IsDBNull(2) ? "" : reader.GetString(2),
-                        reader.IsDBNull(3) ? "" : reader.GetString(3),
-                        reader.IsDBNull(4) ? "" : reader.GetString(4)));
-                return rows;
-            });
-            if (!LegacyAdmissionCurrent) return;
+            var draft=_scopedDraft;
+            var basis=draft?.Basis;
+            bool Current()=>EditorWriteAdmissionCurrent && (draft is null || ReferenceEquals(draft.Basis,basis));
+            var values=draft is not null
+                ?await SqlServerLetters.ReadScopedDraftCompaniesAsync(_connectionString,basis!)
+                :await Task.Run(() =>
+                {
+                    using var conn = SqlServerDatabase.Open(_connectionString);
+                    SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
+                    return SqlServerAgreements.Companies(conn,sortByName:true);
+                });
+            if (!Current()) return;
             var choice = Select(this, "Наши организации", values.Select(v => (v.Id, v.Name)).ToArray());
-            if (choice is null || !LegacyAdmissionCurrent) return;
+            if (choice is null || !Current()) return;
             var co = values.First(v => v.Id == choice.Value.Id);
-            SenderBox.Text = string.IsNullOrWhiteSpace(co.Legal) ? co.Name : co.Legal;
+            SenderBox.Text = string.IsNullOrWhiteSpace(co.FullName) ? co.Name : co.FullName;
             SignerBox.Text = string.Join(' ', new[] { co.Position, co.Signer }.Where(s => !string.IsNullOrWhiteSpace(s)));
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Организация"); }

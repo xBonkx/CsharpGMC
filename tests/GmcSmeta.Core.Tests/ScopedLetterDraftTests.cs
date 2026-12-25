@@ -76,6 +76,82 @@ public sealed class ScopedLetterDraftTests
     }
 
     [Fact]
+    public void NativeDateAndNumberUseExactPayloadAndSortedYearLocksIncludingOwnInverse()
+    {
+        var (doc,basis)=Basis();
+        basis=basis with {NumberingReady=true};
+        var session=Guid.NewGuid();
+        doc.Date="01.01.2027";doc.Number="01.01-03";doc.NumberAuto=true;
+        var command=Assert.IsType<SqlServerLetters.DraftCommand>(SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session));
+        Assert.Equal(new[]{2026,2027},command.NumberingYears);
+        Assert.True(command.RequiresNumberAllocation);
+        var raw=JsonSerializer.Serialize(doc,LettersRules.Json);
+        Assert.Contains(command.Intent.Changes,c=>c.Target.Field=="payload_digest" && c.Desired.MatchesNative(Hash(raw)));
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(command.Intent,basis.Nonce,[9L])};
+        var post=basis with {Key=basis.Key with {Revision=3},Header=basis.Header with {Date=doc.Date,Number=doc.Number},Raw=raw,
+            History=[..basis.History,new(9,3,basis.Updated,raw.Length*2L,Hash(raw))]};
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var confirmed=new SqlServerLetters.DraftCommand.Confirmed(command,result,post,9);
+        var undo=command.CreateInverse(session,confirmed,Guid.NewGuid());
+        Assert.False(undo.RequiresNumberAllocation);
+        Assert.Equal(new[]{2026,2027},undo.NumberingYears);
+        Assert.Contains(undo.Intent.Changes,c=>c.Target.Field=="payload_digest" && c.Desired.MatchesNative(basis.Digest));
+        Assert.Throws<SqlWriteDependencyException>(()=>command.CreateInverse(session,confirmed with {Basis=post with {NumberingReady=false}},Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>command.CreateInverse(session,confirmed with {Basis=post with {Header=post.Header with {Number="foreign"}}},Guid.NewGuid()));
+
+        var undoReceipt=new SqlWriteReceipt(undo.Intent,undo.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(undo.Intent,basis.Nonce,[10L])};
+        var restored=post with {Key=post.Key with {Revision=4},Header=basis.Header,Raw=basis.Raw,
+            History=[..post.History,new(10,4,basis.Updated,basis.Raw.Length*2L,basis.Digest)]};
+        var redo=undo.CreateInverse(session,new(undo,new(SqlWriteExecutionState.ConfirmedApplied,undoReceipt),restored,10),Guid.NewGuid());
+        Assert.False(redo.RequiresNumberAllocation);
+        Assert.Contains(redo.Intent.Changes,c=>c.Target.Field=="payload_digest" && c.Desired.MatchesNative(Hash(raw)));
+    }
+
+    [Fact]
+    public void NativeManualNumberAndAutoFlagDoNotAllocateButMissingShapeCannotWrite()
+    {
+        var (doc,basis)=Basis();
+        var session=Guid.NewGuid();
+        doc.Date="24.12.2026";doc.Number="manual";doc.NumberAuto=false;
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerLetters.DraftCommand.Create(basis,doc,Guid.NewGuid(),session));
+        var admitted=basis with {NumberingReady=true};
+        var command=Assert.IsType<SqlServerLetters.DraftCommand>(SqlServerLetters.DraftCommand.Create(admitted,doc,Guid.NewGuid(),session));
+        Assert.Equal(new[]{2026},command.NumberingYears);
+        Assert.False(command.RequiresNumberAllocation);
+        var flagOnly=admitted.Document();flagOnly.NumberAuto=false;
+        command=Assert.IsType<SqlServerLetters.DraftCommand>(SqlServerLetters.DraftCommand.Create(admitted,flagOnly,Guid.NewGuid(),session));
+        Assert.False(command.RequiresNumberAllocation);
+        Assert.Null(SqlServerLetters.DraftCommand.Create(admitted,admitted.Document(),Guid.NewGuid(),session));
+    }
+
+    [Fact]
+    public void NativeNumberingRequiresRealUniqueShapeAndExactSharedAllocatorUnderWriterLock()
+    {
+        var sql=SqlServerLetters.DraftNumberingShapeSql;
+        Assert.Contains("COLLATE Latin1_General_100_BIN2",sql);
+        Assert.DoesNotContain("LOWER(",sql);
+        Assert.DoesNotContain("REPLACE(",sql);
+        Assert.Contains("is_unique=1",sql);
+        Assert.Contains("ignore_dup_key=0",sql);
+        Assert.Contains("key_ordinal>0)=2",sql);
+        Assert.Contains("is_persisted=1",sql);
+        Assert.Contains("datepart(year,[letter_date])",sql);
+        Assert.Contains("upper(ltrim(rtrim([outgoing_number])))",sql);
+        Assert.Contains("[outgoing_number]<>n",sql);
+        var draft=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerLetters.Draft.cs");
+        Assert.Contains("foreach(var year in NumberingYears)Lock",draft);
+        Assert.Contains("nativeYearRange:true,holdNativeRange:true)!=proposed.Number",draft);
+        Assert.Contains("RequireDraftNumberAvailable(conn,tx,proposed)",draft);
+        Assert.Contains("ownInverse:true",draft);
+        var core=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerLetters.DraftNumbering.cs");
+        Assert.Contains("basis.SameImage(current)",core);
+        Assert.Contains("Allocate(conn,tx,day,basis.Key.LetterId,nativeYearRange:true",core);
+        Assert.Contains("UPDLOCK,HOLDLOCK,INDEX(UX_gmc_letters_year_number),FORCESEEK",core);
+    }
+
+    [Fact]
     public void RuntimeTwoOnlyRegistryAndActualSharedDraftDmlAreUsed()
     {
         using var v1=new Microsoft.Data.SqlClient.SqlCommand();using var v2=new Microsoft.Data.SqlClient.SqlCommand();
