@@ -100,6 +100,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--linked-kp-money-opening-check"])
+        {
+            var app = CreateApplication();
+            try { LinkedKpMoneyOpeningChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--materials-prewarm-check"])
         {
             var app = CreateApplication();

@@ -1,11 +1,13 @@
 using System.Collections.Specialized;
 using System.Reflection;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App.Checks;
 
@@ -13,7 +15,39 @@ namespace GmcSmeta.App.Checks;
 // This measures projection work, NOT SQL, startup latency or physical input.
 internal static class LinkedKpMoneyOpeningChecks
 {
-    internal static void Run(EstimateView page)
+    // Different test process, profile and WPF tree: never change the Materials
+    // prewarm fixture's footer geometry, viewport anchor or dispatcher timing.
+    internal static void Run()
+    {
+        var profile=Path.Combine(Path.GetTempPath(),"gmc-linked-kp-opening-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(profile);
+        var previousProfile=EstimateUiSettings.CheckProfileDirectory;
+        EstimateUiSettings.CheckProfileDirectory=profile;
+        var window=new Window
+        {
+            Width=1280, Height=800, ShowActivated=false, ShowInTaskbar=false,
+            Left=-10000, Top=-10000, WindowStartupLocation=WindowStartupLocation.Manual
+        };
+        try
+        {
+            const string connection="Data Source=.;Initial Catalog=GmcSmeta_LinkedKpOpening;Integrated Security=true;TrustServerCertificate=true;Connect Timeout=1";
+            var page=new EstimateView(new SqlConnection(connection),
+                new DocRow(1,1,"kp","KP","","","","",false,0,0,0,0),connection);
+            window.Content=page;
+            window.Show();
+            window.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            Run(page);
+        }
+        finally
+        {
+            window.Close();
+            EstimateUiSettings.CheckProfileDirectory=previousProfile;
+            Directory.Delete(profile,recursive:true);
+        }
+    }
+
+    private static void Run(EstimateView page)
     {
         const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
         var grid=(DataGrid)page.FindName("EstimateGrid");
