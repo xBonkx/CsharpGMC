@@ -56,9 +56,14 @@ internal static class ProcurementFilterChecks
         AssertSearch(search, pane);
 
         var searchGrid = (Grid)VisualTreeHelper.GetParent(search);
-        var placeholder = Descendants(searchGrid).OfType<TextBlock>()
+        var placeholder = searchGrid.Children.OfType<TextBlock>()
             .Single(t => t.Text == "Найти позицию…");
-        var clear = Descendants(searchGrid).OfType<Button>().Single();
+        var clear = searchGrid.Children.OfType<Button>().Single();
+        // The shared template also instantiates opt-in chrome, but Procurement
+        // owns external controls; a hidden template button is not a second UI action.
+        var templateChrome = (Grid)search.Template.FindName("SearchChrome", search);
+        Require(!GridSearchChrome.GetEnabled(search) && !templateChrome.IsVisible,
+            "PRC-VIS-01: legacy external search chrome must not share a visible template chrome.");
         Require(search.Text.Length == 0, $"PRC-VIS-01: search starts with '{search.Text}'.");
         Require(placeholder.Visibility == Visibility.Visible,
             "PRC-VIS-01: the placeholder must be visible for an empty query.");
@@ -128,6 +133,8 @@ internal static class ProcurementFilterChecks
         fixture.Flush();
         Require(placeholder.Visibility == Visibility.Collapsed,
             "PRC-VIS-01: the placeholder must hide as soon as text is entered.");
+        Require(Descendants(searchGrid).OfType<Button>().Count(b => b.IsVisible && Equals(b.Content,clear.Content)) == 1,
+            "PRC-VIS-01: exactly one clear action must be visible while typing.");
         Require(clear.Visibility == Visibility.Visible &&
             Math.Abs(clear.ActualWidth - 26) <= Tolerance &&
             Math.Abs(clear.ActualHeight - 26) <= Tolerance,
@@ -164,7 +171,7 @@ internal static class ProcurementFilterChecks
 
         var host = (Grid)VisualTreeHelper.GetParent(search);
         var magnifier = Descendants(host).OfType<System.Windows.Shapes.Path>()
-            .Single(path => path.Data?.ToString() ==
+            .Single(path => path.IsVisible && path.Data?.ToString() ==
                 ((Geometry)pane.FindResource("GlyphSearch")).ToString());
         Require(ColorOf(magnifier.Stroke) == Muted,
             $"PRC-VIS-01: the leading magnifier is {ColorOf(magnifier.Stroke)}, expected #94A3B8.");
