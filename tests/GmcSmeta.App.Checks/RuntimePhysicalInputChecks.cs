@@ -250,6 +250,24 @@ internal static partial class RuntimePhysicalInputChecks
         // method, change a guard, or re-submit an uncertain write.
         object? State(string key)=>typeof(EstimateView).GetField(key,BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(page);
         bool Unsafe()=>State("_scopedUnresolved") is not null || State("_saveError") is not null || State("_serverConflict") is true;
+        // Observations after a failed gesture / terminal wait, outside the measured input span.
+        // Never dump the connection, native text/value or error detail; only owner-state flags and counts.
+        void DiagnosticSnapshot(string tab,string phase,int index)
+        {
+            var scoped=State("_scopedQueue") as ContractCellSaveQueue;
+            var legacy=State("_cellSaveQueue") as ContractCellSaveQueue;
+            var burst=State("_scopedCellBurst");
+            var accepted=burst is null?null:Member(burst,"Accepted") as System.Collections.ICollection;
+            var failure=scoped?.FirstFailure??legacy?.FirstFailure;
+            Console.WriteLine($"PHYSICAL_GUARD_STATE {tab} phase={phase} index={index} cache_busy={page.CacheReadOrWriteInProgress} " +
+                $"unsettled={page.HasUnsettledCacheWrites} nested_busy={page.NestedCacheAsyncInProgress} " +
+                $"refreshing={State("_refreshing") is true} reload={State("_reloadCancellation") is not null} pending_writes={State("_pendingWrites")??0} " +
+                $"scoped_pending={scoped?.PendingCount??0} scoped_blocked={scoped?.Blocked==true} legacy_pending={legacy?.PendingCount??0} legacy_blocked={legacy?.Blocked==true} " +
+                $"burst_present={burst is not null} accepted={accepted?.Count??0} stage_readback={State("_stageReadbackRequired") is true} " +
+                $"awaiting_readback={State("_saveAwaitingReadback") is true} save_error={State("_saveError") is not null} " +
+                $"unresolved={State("_scopedUnresolved") is not null} server_conflict={State("_serverConflict") is true} " +
+                $"queue_failure={failure is not null} unknown_commit={failure?.UnknownCommit==true}");
+        }
 
         if(State("_estimate") is not EstimateDocument owner || owner.ContractId!=document || owner.Locked)
             throw new InvalidOperationException("The mounted document is not the selected editable test KP");
@@ -400,6 +418,7 @@ internal static partial class RuntimePhysicalInputChecks
             var financialQueues=new HashSet<object>(ReferenceEqualityComparer.Instance);
             long previousEnter=0;
             int previousEnterIndex=0;
+            bool firstBlockedLogged=false;
             string stamp=DateTime.UtcNow.ToString("HHmmssfff",CultureInfo.InvariantCulture);
             using var dispatchPhases=dispatcherDiagnostic?new DispatcherWaitPhases(grid.Dispatcher,nativeDiagnostic):null;
             foreach(var slot in slots)
@@ -606,15 +625,25 @@ internal static partial class RuntimePhysicalInputChecks
                 if(slot.Index==1)
                     Console.WriteLine($"FIRST_VISIBLE_CLICK {tab} initially_visible={sample.InitiallyVisible} click_only={sample.ClickClean} first_symbol={sample.Ready}");
                 Log(tab,sample);
+                if(strict&&!firstBlockedLogged&&(!sample.Ready || !sample.Committed))
+                { DiagnosticSnapshot(tab,"first_failed_input",slot.Index);firstBlockedLogged=true; }
                 if(financialRoots&&sample.Committed&&!sample.FinancialLane)break;
             }
             dispatchPhases?.Dispose();
             var settle=Stopwatch.StartNew();
-            try{Program.PumpUntil(Idle,tab+" physical mixed SQL/readback settle");}
+            try{Program.PumpUntil(()=>Idle() || strict&&Unsafe(),tab+" physical mixed SQL/readback settle");}
             catch(TimeoutException ex)
             {
                 Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=settle ms={settle.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");
                 if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
+                Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
+                if(strict)DiagnosticSnapshot(tab,"settle_timeout",samples.LastOrDefault()?.Slot.Index??0);
+                if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
+                return 1;
+            }
+            if(strict&&Unsafe())
+            {
+                DiagnosticSnapshot(tab,"unsafe_terminal",samples.LastOrDefault()?.Slot.Index??0);
                 Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
                 if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
                 return 1;
