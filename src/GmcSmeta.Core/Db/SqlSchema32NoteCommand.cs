@@ -113,6 +113,24 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
     }
 
+    // A named profile in the mixed workbook adapter; no catalog creation or
+    // kind conversion. Do not broaden CreateMixedPart for ordinary clipboard input.
+    internal static SqlSchema32NoteCommand CreateMixedSummaryText(string nonce,SqlNoteWriteBaseline original,
+        Guid operation,Guid session,string input,Guid atomicGroupId)
+    {
+        if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || atomicGroupId==Guid.Empty ||
+            original is not {Schema32Fixture:true,EstimateScalarOnly:false,ComponentNumeric:false,ParentId:null,StageSourceId:null,NoteOwner:null,
+                Field:"name" or "unit"} || original.CatalogId.Value is not null || original.Form.Value is not ("" or "kp") ||
+            original.Field=="name" && (GmcSmeta.Core.Domain.EstimateStatistics.IsWorkName(original.Name.Value as string??"") ||
+                GmcSmeta.Core.Domain.EstimateStatistics.IsWorkName(input.Trim())))
+            throw new SqlWriteDependencyException("Не подтверждён текст независимой строки без номенклатуры.");
+        var adapter=new SqlNoteWriteBatchAdapter([original],CommandKind);
+        return new(nonce,adapter,adapter.CreateIntent(operation,session,new Dictionary<long,string>{{original.PositionId,input}},atomicGroupId));
+    }
+
+    internal void VerifyTerminalMixedSummaryText(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt receipt)=>
+        _implementation.VerifyTerminalMixedSummaryText(conn,tx,Intent,receipt);
+
     // Same dedicated fixture kind and admission, but exact before/after values
     // (including SQL NULL, empty text and whitespace) instead of input trimming.
     // The source command and own confirmed receipt, not a fresh SQL read,

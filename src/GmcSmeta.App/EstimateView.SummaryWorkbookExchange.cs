@@ -48,6 +48,8 @@ public partial class EstimateView
             SqlSummaryPriceExchange.SupportsTransportExchangeOwner(articles) && (!articles.StageGroup || kinds.Contains(SqlStageTargetCommand.FixtureKind));
         bool SupplierReady()=>SummarySupplierSelectionDocument && suppliers is {Count:>0} &&
             kinds.Contains(SqlProcurementFieldCommand.FixtureKind);
+        bool MixedExistingReady()=>SupplierReady() && numbers is not null &&
+            kinds.Contains(SqlMixedCellWriteCommand.FixtureKind);
         bool OwnerCurrent()=>menuOwner() && _visibleEstimateMode=="summary" && _summaryMode=="kp" && SummaryPanel.IsVisible &&
             ScopedSummaryUnfiltered && !HasActiveEstimateEdit() && !HasGridEdit(SummaryGrid) &&
             !HasNestedCacheActivity && !_summaryCellWorkerActive && !_summaryReadOnlyShape && SummaryDisplayCurrent &&
@@ -63,7 +65,7 @@ public partial class EstimateView
         bool Current()=>OwnerCurrent() && !_scopedWritePending && ScopedSummaryInputReady(estimate);
         if(!Current() || !RowsReady() && !TransportReady() && !SupplierReady() && !PricesReady())return;
         var group=new MenuItem{Header="Расчётная сводная с обратной загрузкой…",
-            ToolTip="Реквизиты, количество и цены строк вместе; отдельно — назначение поставщика или транспорт. Неподдерживаемое сочетание отменяет загрузку целиком."};
+            ToolTip="Реквизиты, количество и цены строк вместе. Для независимых строк допускается смешанный ввод с существующим поставщиком, по одному полю на позицию. Неподдерживаемое сочетание отменяет загрузку целиком."};
         var download=new MenuItem{Header="Выгрузить книгу для правки…"};
         var upload=new MenuItem{Header="Загрузить изменения и проверить…"};
         download.Click+=(_,_)=>_=Run(false);
@@ -130,7 +132,12 @@ public partial class EstimateView
                     change.Add(new(e,e.PositionId is long id?actual[id].Name:"Транспорт",e.Old,SummaryRoundTripPlan.Status.Apply));
                 var preview=new SummaryRoundTripPlan.Preview(file.Document,stamp,change);
                 SqlWritePreparedCommand prepared;
-                if(file.Edits.All(e=>e.Field is "price" or "purchase_price") && PricesReady())
+                if(file.Edits.Any(e=>e.Field=="supplier") && file.Edits.Any(e=>e.Field!="supplier") && MixedExistingReady())
+                {
+                    prepared=await SqlServerSummaryExcel.PrepareMixedExistingAsync(connection,nonce,contract,session,capture.Cursor,
+                        kinds,data,suppliers!,numbers!.Numbers,file.Edits,ct);
+                }
+                else if(file.Edits.All(e=>e.Field is "price" or "purchase_price") && PricesReady())
                 {
                     prepared=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,t)=>
                     {
@@ -224,6 +231,38 @@ public partial class EstimateView
             finally{if(ReferenceEquals(cancel,_summaryExcelCancellation))_summaryExcelCancellation=null;}
         }
         static SqlWriteDependencyException Changed()=>new("Снимок сводной изменился. Откройте обмен заново.");
+    }
+
+    private async Task<bool> TryRunScopedSummaryWorkbookHistoryAsync(bool undo,
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
+    {
+        if(previous.Command.Adapter is not SqlMixedCellWriteCommand {IsOwnedSummaryWorkbook:true} command)return false;
+        if(_estimate is not {Locked:false} estimate || _scopedCursor is not {IsPartial:false} parent ||
+            _scopedSummaryCursor is not {IsPartial:false} cursor || !cursor.IsCompletedContinuationOf(parent))
+            throw new SqlWriteDependencyException("Дождитесь сверки исходной Сводной.");
+        var doc=_doc;var data=_costSummaryData;var visit=_summaryFeedVisit;var session=_scopedSession;
+        var nonce=_scopedReadNonce;var kinds=_summaryFeedKinds;var connection=_sqlConnectionString;var window=Window.GetWindow(this);
+        var steps=undo?_scopedUndo:_scopedRedo;
+        bool OwnerCurrent()=>steps.Count!=0 && ReferenceEquals(previous.Command,steps[^1].Command) &&
+            ReferenceEquals(previous.Result,steps[^1].Result) && nonce==command.FixtureNonce && nonce==_scopedReadNonce &&
+            command.Intent.ProtocolEpoch==cursor.ProtocolEpoch && session==_scopedSession && connection==_sqlConnectionString &&
+            visit==_summaryFeedVisit && ReferenceEquals(estimate,_estimate) && ReferenceEquals(doc,_doc) &&
+            ReferenceEquals(data,_costSummaryData) && ReferenceEquals(parent,_scopedCursor) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
+            _summaryFeedObserved?.IsCompletedContinuationOf(cursor)==true &&
+            ReferenceEquals(kinds,_summaryFeedKinds) && kinds is not null && kinds.Contains(command.Kind) &&
+            command.RequiredKinds.All(kinds.Contains) && _visibleEstimateMode=="summary" && _summaryMode=="kp" &&
+            SummaryPanel.IsVisible && ScopedSummaryUnfiltered && !HasGridEdit(SummaryGrid) && !HasActiveEstimateEdit() &&
+            !HasNestedCacheActivity && !_summaryCellWorkerActive && !_summaryReadOnlyShape && SummaryDisplayCurrent &&
+            !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
+            !_detached && IsLoaded && IsVisible && IsEnabled && ReferenceEquals(window,Window.GetWindow(this));
+        bool Ready()=>OwnerCurrent() && ScopedHistoryReady(undo) && ScopedSummaryInputReady(estimate);
+        if(!Ready())throw new SqlWriteDependencyException("Вернитесь в исходную сводную и дождитесь её сверки.");
+        var inverse=await Task.Run(()=>command.CreateInverse(session,previous.Result,Guid.NewGuid()));
+        if(!Ready())return true;
+        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse),
+            undo?"Отмена смешанного импорта Сводной":"Повтор смешанного импорта Сводной","summary_workbook","Одна операция истории",undo?-1:1,
+            ownerBeforeAdmission:OwnerCurrent,recoveryPositions:inverse.OwnedLogicalKeys().Select(k=>k.Id).Distinct().ToArray());
+        return true;
     }
 
     private static IReadOnlyList<SqlEstimateIdentityCommand.ExcelReplacement> SummaryReplacementInputs(

@@ -1639,6 +1639,7 @@ public partial class EstimateView
             if (await TryRunScopedAreaHistoryAsync(undo, previous)) return;
             if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
             if (await TryRunScopedExcelQuantityHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedSummaryWorkbookHistoryAsync(undo, previous)) return;
             if (await TryRunScopedExcelReplacementHistoryAsync(undo, previous)) return;
             Func<bool>? identityOwner = null;
             if (previous.Command.Adapter is SqlEstimateIdentityCommand identityHistory &&

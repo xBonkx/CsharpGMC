@@ -352,7 +352,10 @@ public static class SqlWriteExecutor
             if (adapter is SqlProcurementFieldCommand procurement)
                 procurement.VerifyTerminalOwnedFields(conn, tx);
             if (adapter is SqlMixedCellWriteCommand mixedProcurement)
+            {
                 mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx);
+                mixedProcurement.VerifyTerminalSummary(conn,tx,receipt);
+            }
             if (adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } estimateText)
                 estimateText.VerifyTerminalEstimateText(conn, tx, receipt);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)

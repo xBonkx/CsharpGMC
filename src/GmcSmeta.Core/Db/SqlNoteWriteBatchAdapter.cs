@@ -246,8 +246,13 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     internal bool MatchesEstimateTextReadback(SqlWriteIntent intent, SqlWriteReceipt receipt, SqlNoteWriteBaseline current)
     {
         RequireIntent(intent);
-        if (originals.Length != 1 || intent.AtomicGroupId is not null ||
-            field is not ("note" or "basis" or "name" or "unit") ||
+        return intent.AtomicGroupId is null && MatchesSingleTextReadback(intent,receipt,current);
+    }
+
+    private bool MatchesSingleTextReadback(SqlWriteIntent intent,SqlWriteReceipt receipt,SqlNoteWriteBaseline current)
+    {
+        RequireIntent(intent);
+        if (originals.Length != 1 || field is not ("note" or "basis" or "name" or "unit") ||
             receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
             receipt.RequestFingerprint != intent.RequestFingerprint || receipt.Changes.Count != 1)
             return false;
@@ -293,6 +298,19 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             [(original.ContractId, original.PositionId)], field: field, estimateScalarOnly: original.EstimateScalarOnly);
         if (!MatchesEstimateTextReadback(intent, receipt, current.Single()))
             throw new SqlWriteDependencyException("Изменились строка или текст сметы после записи журнала.");
+    }
+
+    internal void VerifyTerminalMixedSummaryText(Microsoft.Data.SqlClient.SqlConnection connection,
+        Microsoft.Data.SqlClient.SqlTransaction transaction,SqlWriteIntent intent,SqlWriteReceipt receipt)
+    {
+        var original=originals.Single();
+        if(intent.AtomicGroupId is null || field is not ("name" or "unit") || original.CatalogId.Value is not null ||
+            original.EstimateScalarOnly || original.ComponentNumeric || original.ParentId is not null || original.StageSourceId is not null)
+            throw new SqlWriteDependencyException("Требуется исходный текст смешанной сводной без номенклатуры.");
+        var current=SqlPlainPositionRead.ReadSchema32Notes(connection,transaction,[(original.ContractId,original.PositionId)],
+            field:field);
+        if(!MatchesSingleTextReadback(intent,receipt,current.Single()))
+            throw new SqlWriteDependencyException("Не подтверждён текст смешанной сводной после записи общей квитанции.");
     }
 
     internal void VerifyTerminalMaterialNote(Microsoft.Data.SqlClient.SqlConnection connection,

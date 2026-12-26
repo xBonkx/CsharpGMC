@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 /// edits. Uses the existing domain adapters, one executor/journal/Undo step.
 /// Does not merge separate FIFO reservations or split a requested atomic group.
 /// No supplier creation, grouped financial operation or linked domain support.</summary>
-public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
+public sealed partial class SqlMixedCellWriteCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "mixed_existing_cells";
     public const string HistoryKind = "mixed_existing_cells_history";
@@ -29,7 +29,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
     internal IReadOnlyList<string> RequiredKinds { get; }
 
     private SqlMixedCellWriteCommand(IEnumerable<Part> sourceParts, Guid operationId, Guid session,
-        Guid epoch, Guid groupId, bool history, string? fixtureNonce = null, long? orderContractId = null)
+        Guid epoch, Guid groupId, bool history, string? fixtureNonce = null, long? orderContractId = null,long? summaryContractId=null)
     {
         FixtureNonce = fixtureNonce;
         // Construct each constituent only when the outer intent requests its
@@ -54,6 +54,16 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         this.orderContractId = orderContractId;
         var plans = parts.Select(p => p.Adapter.PrepareScope(p.Intent)).ToArray();
         var conflictPlans = plans;
+        this.summaryContractId=summaryContractId;
+        if(summaryContractId is long summary)
+        {
+            if(orderContractId is not null || fixtureNonce is null || !SummaryPartsAreIndependent(parts,summary,fixtureNonce))
+                throw new SqlWriteDependencyException("Требуются непересекающиеся исходные строки смешанной Сводной.");
+            // Like the owned order profile, coalesce only the common membership
+            // fence; no field, formula, catalog, or per-row scope is removed.
+            var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,summary,SqlWriteScopeRole.Membership);
+            conflictPlans=plans.Select(p=>new SqlWriteScopePlan(p.Requests.Where(r=>r.Key!=membership))).ToArray();
+        }
         if (orderContractId is long contract)
         {
             // All four reviewed order parts own disjoint SQL fields. Supplier
@@ -418,7 +428,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
             }
         }
         var group = new SqlMixedCellWriteCommand(inverse, operationId, ownerSession,
-            Intent.ProtocolEpoch!.Value, Intent.AtomicGroupId!.Value, history: true, fixtureNonce: FixtureNonce, orderContractId: orderContractId);
+            Intent.ProtocolEpoch!.Value, Intent.AtomicGroupId!.Value, history: true, fixtureNonce: FixtureNonce, orderContractId: orderContractId,summaryContractId:summaryContractId);
         if (group.Intent.RequestFingerprint != expected.RequestFingerprint)
             throw new InvalidOperationException("Mixed inverse lost exact targets or dependencies.");
         return group;
