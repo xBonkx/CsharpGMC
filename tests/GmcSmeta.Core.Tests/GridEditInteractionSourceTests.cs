@@ -149,12 +149,17 @@ public sealed class GridEditInteractionSourceTests
         var template = route.IndexOf("ApplyInputTemplate(grid,presenter,", StringComparison.Ordinal);
         var focus = route.IndexOf("editor.Focus()", StringComparison.Ordinal);
         var select = route.IndexOf("editor.SelectAll();", StringComparison.Ordinal);
-        var retry = route.IndexOf("DispatcherPriority.Loaded", StringComparison.Ordinal);
+        var retry = route.IndexOf("QueueFocusRetry(grid,retry);", StringComparison.Ordinal);
         Assert.True(template >= 0 && template < focus && focus < select && select < retry);
         Assert.Contains("!OwnsEdit()", route[template..focus]);
         Assert.Contains("!OwnsEdit()", route[focus..select]);
         Assert.Contains("!ReferenceEquals(FindTextEditor(element), editor)", route[focus..select]);
         Assert.Contains("if (ownershipLost) return;", route[select..retry]);
+        Assert.Contains("FocusCurrentEditor(retry: true);", route[select..retry]);
+        Assert.Contains("if(_typingFocusGesture?.TryDefer(grid,row,column,element,itemsSource,pinnedEditor,retry)==true)return;", route[select..retry]);
+        var queue = shared[shared.IndexOf("private static void QueueFocusRetry", StringComparison.Ordinal)..from];
+        Assert.Contains("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,retry);", queue);
+        Assert.Contains("else QueueFocusRetry(grid,pending);", shared);
     }
 
     [Fact]
@@ -202,7 +207,7 @@ public sealed class GridEditInteractionSourceTests
 
         var scoped = Source("EstimateView.ScopedCells.cs");
         Assert.Contains("SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission)", scoped);
-        Assert.Contains("recoveryPositions: ids.Count == 0 ? null : ids, ownerBeforeAdmission: ownerBeforeAdmission", scoped);
+        Assert.Matches(@"recoveryPositions: ids.Count == 0 \? null : ids,\s+ownerBeforeAdmission: ownerBeforeAdmission", scoped);
         var shared = Source("EstimateView.ScopedDiscount.cs");
         var dispatch = shared[shared.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringComparison.Ordinal)..];
         var refusal = dispatch.IndexOf("if (ownerBeforeAdmission?.Invoke() == false)", StringComparison.Ordinal);
@@ -227,15 +232,18 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor)", cells);
         var areaGuard = cells.IndexOf("pinned.Nonce != _scopedReadNonce", StringComparison.Ordinal);
         var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input, AreaOwnerCurrent)", StringComparison.Ordinal);
-        var otherSubmit = cells.IndexOf("CanEditIdentityCell(row, field) ? () => TextCommitCurrent() && FormulaCommitCurrent()", StringComparison.Ordinal);
+        var otherSubmit = cells.IndexOf("(CanEditIdentityCell(row, field) || field==\"note\" && AddressedNoteEditorReady(row,out _,out _))", StringComparison.Ordinal);
         var legacy = cells.IndexOf("else QueueSave(row.Id, field, input);", StringComparison.Ordinal);
-        var competingFormula = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged", StringComparison.Ordinal);
+        var competingFormula = cells.IndexOf("resolved=ResolveEstimateFormulaEdit(e,out formulaUnchanged,out scopedFormulaInput);", StringComparison.Ordinal);
         var competingStage = cells.IndexOf("!SaveInlineStageCell(row, e.Column, stageEditor.Text)", StringComparison.Ordinal);
         var competingDraft = cells.IndexOf("!CommitPendingInsertCell(row, field, input)", StringComparison.Ordinal);
         Assert.True(areaGuard >= 0 && areaGuard < competingFormula && areaGuard < competingStage && areaGuard < competingDraft);
         Assert.Contains("if ((_scopedAreaEdit is not null ||", cells);
         Assert.Contains("field != \"area_manual\" || _inlineStageColumns.Contains(e.Column)", cells);
         Assert.True(areaGuard >= 0 && submit > areaGuard && otherSubmit > submit && legacy > otherSubmit);
+        Assert.Contains("? () => TextCommitCurrent() && FormulaCommitCurrent()", cells[otherSubmit..legacy]);
+        Assert.Contains("(field != \"area_manual\" || AreaCommitCurrent()) : null", cells[otherSubmit..legacy]);
+        Assert.Contains("financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent()", cells[otherSubmit..legacy]);
         Assert.Contains("!ReferenceEquals(pinned.Row, row)", cells);
         Assert.Contains("!ReferenceEquals(pinned.Original, DisplayedAreaOriginal(row.Id))", cells);
         Assert.Contains("string.Equals(input, AreaOriginalText(areaOriginal), StringComparison.Ordinal)", cells);
@@ -261,7 +269,7 @@ public sealed class GridEditInteractionSourceTests
         Assert.True(textGuard >= 0 && textNoOp > textGuard && otherSubmit > textNoOp && legacy > otherSubmit);
         // A retained scoped text edit must not be reinterpreted as a draft,
         // stage or other field when a stale event comes back from WPF.
-        var formula = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)", StringComparison.Ordinal);
+        var formula = cells.IndexOf("resolved=ResolveEstimateFormulaEdit(e,out formulaUnchanged,out scopedFormulaInput);", StringComparison.Ordinal);
         var stage = cells.IndexOf("!SaveInlineStageCell(row, e.Column, stageEditor.Text)", StringComparison.Ordinal);
         var draft = cells.IndexOf("!CommitPendingInsertCell(row, field, input)", StringComparison.Ordinal);
         Assert.True(textGuard < formula && textGuard < stage && textGuard < draft);
@@ -272,7 +280,14 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();", cells);
         var writer = Source("EstimateView.ScopedCells.cs");
         Assert.Contains("_scopedCellBurst?.Text.GetValueOrDefault((row.Id, field))", writer);
-        Assert.Contains("SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input)", writer);
+        Assert.Contains("SqlSchema32NoteCommand.Create(nonce, field==\"note\"?MixedNoteWriterOriginal(\"estimate\",original):original, Guid.NewGuid(), _scopedSession, input)", writer);
+        var mixed = Source("EstimateView.CostTabIdentity.cs");
+        var noteRebase = mixed[mixed.IndexOf("private SqlNoteWriteBaseline MixedNoteWriterOriginal", StringComparison.Ordinal)..
+            mixed.IndexOf("private SqlEstimateIdentityCommand CreateMixedAwareRootText", StringComparison.Ordinal)];
+        Assert.Contains("!InputVisitCurrent(lease)", noteRebase);
+        Assert.Contains("!ConfirmedMixedNoteEditor(burst,note.PositionId,note.Field,mode)", noteRebase);
+        Assert.Contains("RebaseConfirmedTextNote(source,head.Command,head.Completion.Result.ScopedResult,note,_scopedSession)", noteRebase);
+        Assert.Contains("throw new SqlWriteDependencyException", noteRebase);
         var shared = Source("GridEditInteraction.cs");
         Assert.Contains("presenter.ApplyTemplate();", shared);
         Assert.Contains("if (FocusCurrentEditor()) return;", shared);
@@ -300,13 +315,14 @@ public sealed class GridEditInteractionSourceTests
         var summary = Source("EstimateView.CostSummary.cs");
         var summaryEdit = summary.IndexOf("internal void SummaryGrid_CellEditEnding(", StringComparison.Ordinal);
         Assert.True(summaryEdit >= 0);
-        const string noOp = "if (text == SummaryInlineText(row, column))";
+        const string noOp = "if (CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text))";
         var guard = summary.IndexOf(noOp, summaryEdit, StringComparison.Ordinal);
         var scopedWrite = summary.IndexOf("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,", summaryEdit, StringComparison.Ordinal);
         var legacyWrite = summary.IndexOf("_ = SummaryCommitAsync(column, ids, text, _summaryRevision);", summaryEdit, StringComparison.Ordinal);
         Assert.True(guard >= summaryEdit && scopedWrite > guard && legacyWrite > scopedWrite);
         var noOpBranch = summary[(guard + noOp.Length)..summary.IndexOf('}', guard)];
         Assert.Matches(@"^\s*\{\s*_scopedSummaryInlineEdit = null;\s*return;\s*$", noOpBranch);
-        Assert.Contains("if (editor.Text == (column == \"cost\" ? row.CostRaw : row.SellRaw)) return;", Source("EstimateView.CostTotals.cs"));
+        Assert.Contains("literal is null ? input==displayed : NumberText.SamePlainLiteral(literal,input);", Source("EstimateView.PricePreview.cs"));
+        Assert.Contains("if (editor.Text == (PendingArticlePredecessor(row,column)?.Recovery.Input ?? (column == \"cost\" ? row.CostRaw : row.SellRaw))) return;", Source("EstimateView.CostTotals.cs"));
     }
 }
