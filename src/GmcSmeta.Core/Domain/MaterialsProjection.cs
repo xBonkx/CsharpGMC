@@ -47,7 +47,7 @@ public static class MaterialsProjection
 
     /// <summary>Optimistic display only; SQL still validates and executes the
     /// accepted edit even if the display values are already equal.</summary>
-    private static readonly Func<CostMaterialsPosition, long> PreviewRowId = static row => row.Id;
+    internal static readonly Func<CostMaterialsPosition, long> PreviewRowId = static row => row.Id;
 
     public static CostMaterialsData PreviewRows(CostMaterialsData data, IReadOnlySet<long> ids,
         Func<CostMaterialsPosition, CostMaterialsPosition> project)

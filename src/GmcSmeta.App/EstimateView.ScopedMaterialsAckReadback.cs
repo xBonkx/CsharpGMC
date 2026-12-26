@@ -104,7 +104,7 @@ public partial class EstimateView
             (isCreation ? creation!.Created.Count!=ids.Count || creation.Created.Select(c=>c.Proof.Id).Distinct().Count()!=ids.Count :
                 native!.Count!=ids.Count || receipt.Changes.Count!=ids.Count*(isFact || isReassignment?1:2)))return null;
         var priorRows=new Dictionary<long,CostMaterialsPosition>();
-        foreach(var row in CostRowPreview.IndexedCandidatesOrAll(old.Data.Positions,ids,p=>p.Id))
+        foreach(var row in CostRowPreview.IndexedCandidatesOrAll(old.Data.Positions,ids,MaterialsProjection.PreviewRowId))
         {
             token.ThrowIfCancellationRequested();
             if(ids.Contains(row.Id) && !priorRows.TryAdd(row.Id,row))return null;
