@@ -30,9 +30,10 @@ internal sealed partial class LinkedStageClientMoney
 
     // Optional on both full reads and proven exact own readback. A refused
     // sidecar does not revoke the existing financial writer.
-    internal static LinkedStageClientMoney? TryRead(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
+    internal static LinkedStageClientMoney? TryRead(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token,
+        ParentOrderRead? fullParentOrders=null)
     {
-        try{return Read(conn,tx,original,token);}
+        try{return Read(conn,tx,original,token,fullParentOrders);}
         catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException)
         {return null;}
     }
@@ -41,7 +42,7 @@ internal sealed partial class LinkedStageClientMoney
     // after its complete current terms and changed native position proof.
     // The projected graph never acquires the native decoder's Snapshot seal.
     internal static LinkedStageClientMoney? TryReadOwnTerminal(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
-        SqlFinancialGraphCommand writer,SqlWriteReceipt own,Guid session,CancellationToken token)
+        SqlFinancialGraphCommand writer,SqlWriteReceipt own,Guid session,CancellationToken token,ParentOrderRead? fullParentOrders=null)
     {
         if(session==Guid.Empty || own.GeneratedIdentity is not null || !ReferenceEquals(original.Graph,writer.ExpectedGraph) || original.Identity!=writer.Original.Identity ||
             own.OperationId!=writer.Intent.OperationId || own.RequestFingerprint!=writer.Intent.RequestFingerprint ||
@@ -49,7 +50,7 @@ internal sealed partial class LinkedStageClientMoney
             !own.Changes.SequenceEqual(writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
         try
         {
-            var fresh=Read(conn,tx,original,token,ownTerminal:true);
+            var fresh=Read(conn,tx,original,token,fullParentOrders,ownTerminal:true);
             fresh?.TryReuseTerminalCalculation(writer,token);
             return fresh;
         }
@@ -82,27 +83,62 @@ internal sealed partial class LinkedStageClientMoney
         return true;
     }
 
+    // Issued only by the complete native document reader (never a sparse or
+    // carried DTO). Borrow only p.[order], scoped to that transaction and KP.
+    internal sealed class ParentOrderRead(SqlTransaction snapshot,DocRow owner,EstimateDocument document)
+    {
+        internal Dictionary<long,long?>? Orders(SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token)
+        {
+            if(!ReferenceEquals(tx,snapshot) || !original.EstimateCells || !original.Graph.HasOtherContract ||
+                original.Identity.StageOf is not null || original.Identity.ContractId!=owner.Id || original.Identity.ObjectId!=owner.ObjectId ||
+                original.Identity.CompanyId!=owner.CompanyId || owner.Id!=document.ContractId || document.Locked || document.MoneyFromStages ||
+                document.NativePositionOrders is not {} native || native.Count!=document.Positions)return null;
+            var result=new Dictionary<long,long?>(native.Count);
+            foreach(var (id,position) in native)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!original.Graph.Cells.TryGetValue(new(P,id,"system_id"),out var sy) || !sy.MatchesNative((long)position.SystemId) ||
+                    !original.Graph.Cells.TryGetValue(new(S,position.SystemId,"contract_id"),out var c) || !c.MatchesNative((long)owner.Id))return null;
+                result.Add(id,position.Order);
+            }
+            return result;
+        }
+    }
+
     // One small sidecar read in the very same Snapshot as the graph. Only
     // missing terms/order columns, not a second position-price/quantity read.
-    private static LinkedStageClientMoney? Read(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token,bool ownTerminal=false)
+    private static LinkedStageClientMoney? Read(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token,
+        ParentOrderRead? fullParentOrders,bool ownTerminal=false)
     {
         if(original.Identity is not {Kind:"kp",Locked:false,AgreementId:null,BaseContractId:null,Schema32Fixture:true} ||
             original.SummaryLink is not null || original.Graph.OwnerId!=original.Identity.ContractId ||
             (!original.Graph.HasCompleteNativeSnapshot && !ownTerminal) || !EligibleOwners(original.Graph,out _) ||
             !V(original.Graph,C,original.Graph.OwnerId,"stage_of").MatchesNative(original.Identity.StageOf))return null;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(fullParentOrders?.Orders(tx,original,token) is {} parent &&
+            ReadSidecar(conn,tx,original,token,parent) is {} shared)
+        {
+            StartupTrace.Mark("estimate_scoped_linked_parent_orders_reused");
+            return shared;
+        }
+        return ReadSidecar(conn,tx,original,token,null);
+    }
+
+    private static LinkedStageClientMoney? ReadSidecar(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
+        CancellationToken token,Dictionary<long,long?>? parent)
+    {
         using var cmd=new SqlCommand("""
             DECLARE @clientOwners TABLE(id bigint PRIMARY KEY);
             INSERT @clientOwners SELECT id FROM dbo.contracts WHERE id=@owner OR stage_of=@owner;
             SELECT c.id,c.vat_rate,c.discount_percent FROM dbo.contracts c JOIN @clientOwners o ON o.id=c.id ORDER BY c.id;
             SELECT p.id,p.[order] FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-            JOIN @clientOwners o ON o.id=s.contract_id ORDER BY p.id;
-            """,conn,tx);
+            JOIN @clientOwners o ON o.id=s.contract_id
+            """ + (parent is null ? "" : " WHERE o.id<>@owner") + " ORDER BY p.id;",conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=original.Identity.ContractId;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         var terms=new Dictionary<long,(SqlWriteValue,SqlWriteValue)>();
-        var order=new Dictionary<long,long?>();
+        var order=parent??new Dictionary<long,long?>();
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();

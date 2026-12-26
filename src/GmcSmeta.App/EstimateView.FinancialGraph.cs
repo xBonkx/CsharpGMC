@@ -55,7 +55,7 @@ public partial class EstimateView
     private static ScopedFinancialBasis? ReadScopedFinancialBasis(SqlConnection connection, SqlTransaction transaction,
         string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token, bool allowNumberedMainPrice = false, bool estimateCells = false,
         SqlMaterialsSnapshotRead.Result? shared = null, SqlMaterialMarkupOriginal.SummarySelection? summaryPlans = null,
-        LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null)
+        LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null,LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null)
     {
         if (cursor.IsPartial || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
         token.ThrowIfCancellationRequested();
@@ -76,7 +76,7 @@ public partial class EstimateView
                 // legal identity. Borrow only exact sidecar data, once.
                 var borrowed=linkedDocument is not null?linkedOpening?.TryBorrowStage(original,linkedDocument,cursor,kinds,token):null;
                 if(borrowed is not null)StartupTrace.Mark("estimate_scoped_stage_client_money_handoff");
-                original=original with {ClientStageMoney=borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token)};
+                original=original with {ClientStageMoney=borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token,fullParentOrders)};
             }
             return new(cursor, original);
         }

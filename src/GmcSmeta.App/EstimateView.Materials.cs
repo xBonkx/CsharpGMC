@@ -3158,15 +3158,22 @@ public partial class EstimateView
     private void FillMaterialsColorItems(ItemCollection items, Func<bool>? canExecute = null) =>
         FillRowColorItems(items, MaterialsSetColor, canExecute);
 
+    // Cache only immutable swatches. Each menu still owns its controls and selection callback.
+    private static class RowColorMenu
+    {
+        internal static readonly (string Name, string Hex, SolidColorBrush Brush)[] Swatches =
+            RowColorPalette.Colors.Select(c => (c.Name, c.Hex, CellRenderBrushes.FromHex(c.Hex))).ToArray();
+    }
+
     private static void FillRowColorItems(ItemCollection items, Action<string> apply, Func<bool>? canExecute = null)
     {
-        foreach (var (name, hex) in RowColorPalette.Colors)
+        foreach (var (name, hex, brush) in RowColorMenu.Swatches)
         {
             var item = new MenuItem { Header = name };
             item.Icon = new Border
             {
                 Width = 16, Height = 16, CornerRadius = new CornerRadius(0),
-                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)),
+                Background = brush,
             };
             var color = hex;
             item.Click += (_, _) => { if (canExecute?.Invoke() != false) apply(color); };

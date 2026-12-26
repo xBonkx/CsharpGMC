@@ -344,7 +344,8 @@ public partial class EstimateView
         IReadOnlySet<string> enabledKinds, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
         Func<ScopedFinancialBasis?> tryOwnCell, Func<ScopedFinancialBasis?> tryOwnMarkup,
-        Func<ScopedFinancialBasis?> tryOwnLinkedFull,LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null)
+        Func<ScopedFinancialBasis?> tryOwnLinkedFull,LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null,
+        LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null)
     {
         if(!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             pending is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand} &&
@@ -373,7 +374,7 @@ public partial class EstimateView
             catch (SqlWriteDependencyException) { return null; }
         }
         var basis = ReadScopedFinancialBasis(connection, transaction, nonce, contract, cursor, enabledKinds, token,
-            allowNumberedMainPrice: true, estimateCells: true,linkedOpening:linkedOpening,linkedDocument:linkedDocument);
+            allowNumberedMainPrice: true, estimateCells: true,linkedOpening:linkedOpening,linkedDocument:linkedDocument,fullParentOrders:fullParentOrders);
         if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { IsMaterialMarkupHistory: true } markup } confirmed)
         {
             token.ThrowIfCancellationRequested();

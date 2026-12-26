@@ -306,12 +306,7 @@ public partial class EstimateView
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Brush> StageBrushes =
         new(StringComparer.Ordinal);
 
-    private static Brush StageBrush(string hex) => StageBrushes.GetOrAdd(hex, static key =>
-    {
-        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(key));
-        brush.Freeze();
-        return brush;
-    });
+    private static Brush StageBrush(string hex) => StageBrushes.GetOrAdd(hex, CellRenderBrushes.FromHex);
 
     private static string ShortStageName(string name)
     {

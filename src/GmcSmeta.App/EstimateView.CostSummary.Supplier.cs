@@ -590,9 +590,7 @@ public partial class EstimateView
             {
                 var captured = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
                 {
-                    _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, observed);
-                    if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token))
-                        throw new SqlWriteDependencyException("Изменился допуск поставщика S-01.");
+                    _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, observed, out _, SqlPositionFeedFields.Supplier);
                     if (firstAssignment || mixedAssignment)
                     {
                         var absences = SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contract,

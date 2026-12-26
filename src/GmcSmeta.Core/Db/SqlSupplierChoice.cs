@@ -72,9 +72,7 @@ public sealed class SqlSupplierChoice
             throw new ArgumentException("Некорректная страница справочника поставщиков.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, observed);
-            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, ct))
-                throw new SqlWriteDependencyException("Изменился допуск выбора поставщика.");
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, observed, out _, SqlPositionFeedFields.Supplier);
             using var cmd = new SqlCommand("""
                 SELECT TOP (@limit) id,name FROM dbo.suppliers
                 WHERE id>@after

@@ -171,7 +171,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
     internal SqlFinancialGraphOriginal? ReadOwnLinkedRootPublication(SqlConnection conn,SqlTransaction tx,string nonce,
         SqlFinancialGraphOriginal displayed,SqlSectionIdentity current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
-        SqlWriteReceipt own,Guid session,CancellationToken token)
+        SqlWriteReceipt own,Guid session,CancellationToken token,LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null)
     {
         var retained=AdvanceOwnLinkedRootPublication(nonce,displayed,current,floor,page,own,session,
             (graph,ids)=>SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,graph,ids,token));
@@ -185,7 +185,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if(noCompanyQuantities)StartupTrace.Mark("estimate_scoped_full_linked_company_quantity_absence_reused");
         // Fresh addressed purchase and client-money witnesses remain separate.
         retained=retained with {AddressedPurchases=AddressedPurchase.CaptureAll(conn,tx,retained,token)};
-        var clientMoney=LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token);
+        var clientMoney=LinkedStageClientMoney.TryReadOwnTerminal(conn,tx,retained,this,own,session,token,fullParentOrders);
         if(current.StageOf is not null && clientMoney is null)return null;
         return retained with {ClientStageMoney=clientMoney};
     }

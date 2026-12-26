@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using GmcSmeta.Core.Domain;
+using static GmcSmeta.App.CellRenderBrushes;
 
 namespace GmcSmeta.App;
 
@@ -173,13 +174,6 @@ public sealed class SummaryHeaderBands : FrameworkElement
         InvalidateVisual();
     }
 
-    private static SolidColorBrush MakeBrush(string hex)
-    {
-        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        brush.Freeze();
-        return brush;
-    }
-
     private sealed record Design(string Title, Brush Background, Brush Foreground, Geometry? Glyph, Brush Icon);
     private static Geometry Icon(string data)
     {
@@ -190,13 +184,13 @@ public sealed class SummaryHeaderBands : FrameworkElement
 
     private static readonly Dictionary<SummaryHeaderLayout.Band, Design> Designs = new()
     {
-        [SummaryHeaderLayout.Band.Position] = new("ПОЗИЦИЯ", MakeBrush("#F0F4FA"), MakeBrush("#526782"), null, Brushes.Transparent),
-        [SummaryHeaderLayout.Band.Materials] = new("МАТЕРИАЛЫ", MakeBrush("#E5F0FC"), MakeBrush("#286297"),
-            Icon("M12 2l5 3-5 3-5-3z M7 5v5l5 3 5-3V5 M12 8v5 M6 11l5 3-5 3-5-3z M1 14v5l5 3 5-3v-5 M6 17v5 M18 11l5 3-5 3-5-3z M13 14v5l5 3 5-3v-5 M18 17v5"), MakeBrush("#2463EB")),
-        [SummaryHeaderLayout.Band.Work] = new("СМР", MakeBrush("#F7E9D7"), MakeBrush("#92591D"),
-            Icon("M14 6a5 5 0 0 0-6 6L2 18a2.8 2.8 0 0 0 4 4l6-6a5 5 0 0 0 6-6l-3 3-4-4 3-3z"), MakeBrush("#EA8313")),
-        [SummaryHeaderLayout.Band.Total] = new("ИТОГО ПО ПОЗИЦИИ", MakeBrush("#DDEFE2"), MakeBrush("#2E7547"),
-            Icon("M12 3 3 8l9 5 9-5z M3 13l9 5 9-5"), MakeBrush("#24934C"))
+        [SummaryHeaderLayout.Band.Position] = new("ПОЗИЦИЯ", FromHex("#F0F4FA"), FromHex("#526782"), null, Brushes.Transparent),
+        [SummaryHeaderLayout.Band.Materials] = new("МАТЕРИАЛЫ", FromHex("#E5F0FC"), FromHex("#286297"),
+            Icon("M12 2l5 3-5 3-5-3z M7 5v5l5 3 5-3V5 M12 8v5 M6 11l5 3-5 3-5-3z M1 14v5l5 3 5-3v-5 M6 17v5 M18 11l5 3-5 3-5-3z M13 14v5l5 3 5-3v-5 M18 17v5"), FromHex("#2463EB")),
+        [SummaryHeaderLayout.Band.Work] = new("СМР", FromHex("#F7E9D7"), FromHex("#92591D"),
+            Icon("M14 6a5 5 0 0 0-6 6L2 18a2.8 2.8 0 0 0 4 4l6-6a5 5 0 0 0 6-6l-3 3-4-4 3-3z"), FromHex("#EA8313")),
+        [SummaryHeaderLayout.Band.Total] = new("ИТОГО ПО ПОЗИЦИИ", FromHex("#DDEFE2"), FromHex("#2E7547"),
+            Icon("M12 3 3 8l9 5 9-5z M3 13l9 5 9-5"), FromHex("#24934C"))
     };
     private static Pen FrozenPen(Brush brush, double width, bool round = false)
     {
@@ -211,7 +205,7 @@ public sealed class SummaryHeaderBands : FrameworkElement
         return pen;
     }
 
-    private static readonly Pen Separator = FrozenPen(MakeBrush("#CBD8E9"), 1);
+    private static readonly Pen Separator = FrozenPen(FromHex("#CBD8E9"), 1);
     private static readonly Dictionary<SummaryHeaderLayout.Band, Pen> GlyphPens = Designs
         .Where(pair => pair.Value.Glyph is not null)
         .ToDictionary(pair => pair.Key, pair => FrozenPen(pair.Value.Icon, 1.9, round: true));

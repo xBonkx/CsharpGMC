@@ -11,7 +11,7 @@ namespace GmcSmeta.App;
 internal sealed class KsReferenceHighlights
 {
     private static readonly Brush[] Colors = KsFormulaReferenceColors.Palette
-        .Select(Freeze)
+        .Select(CellRenderBrushes.FromHex)
         .ToArray();
     private static readonly Brush[] Fills = BuildFills(KsFormulaReferenceColors.NowCellBackground);
     private static readonly Brush[] SelectedFills = BuildFills(SelectionBackground());
@@ -58,7 +58,7 @@ internal sealed class KsReferenceHighlights
 
     private static Brush[] BuildFills(string background) =>
         Enumerable.Range(0, KsFormulaReferenceColors.Palette.Count)
-            .Select(i => Freeze(KsFormulaReferenceColors.ShadeOver(i, background)))
+            .Select(i => CellRenderBrushes.FromHex(KsFormulaReferenceColors.ShadeOver(i, background)))
             .ToArray();
 
     // Python paints the alpha-30 shade over the cell, including when it is
@@ -69,12 +69,5 @@ internal sealed class KsReferenceHighlights
         if (Application.Current?.TryFindResource("GridSelectionBrush") is SolidColorBrush brush)
             return $"#{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}";
         return "#C9DBFB"; // App.xaml GridSelectionBrush fallback
-    }
-
-    private static Brush Freeze(string hex)
-    {
-        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        brush.Freeze();
-        return brush;
     }
 }

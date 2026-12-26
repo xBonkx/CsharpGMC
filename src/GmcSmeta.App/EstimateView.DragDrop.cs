@@ -1,7 +1,6 @@
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using GmcSmeta.Core.Db;
@@ -37,7 +36,6 @@ public partial class EstimateView
         int StageVersion, bool InlineStages);
     private DragGesture? _dragStart;
     private EstimateInsertionAdorner? _dragMarker;
-    private AdornerLayer? _dragMarkerLayer;
     private DragPayload? _activeDragPayload;
     private Point? _dragPointer;
     private bool _dragScrollQueued;
@@ -407,11 +405,11 @@ public partial class EstimateView
     private void EstimateGrid_DragOver(object sender, DragEventArgs e)
     {
         _dragPointer = e.GetPosition(EstimateGrid);
-        if (TryDragTarget(e, out _, out var destination,
+        if (TryDragTarget(e, out _, out _,
             out var row, out var before))
         {
             e.Effects = DragDropEffects.Move;
-            if (row is not null) MarkDragRow(row, before, destination.Description);
+            if (row is not null) MarkDragRow(row, before);
         }
         else
         {
@@ -421,24 +419,11 @@ public partial class EstimateView
         e.Handled = true;
     }
 
-    private void MarkDragRow(DataGridRow row, bool before, string description)
-    {
-        if (_dragMarker is null)
-        {
-            _dragMarkerLayer = AdornerLayer.GetAdornerLayer(EstimateGrid);
-            if (_dragMarkerLayer is null) return;
-            _dragMarker = new EstimateInsertionAdorner(EstimateGrid);
-            _dragMarkerLayer.Add(_dragMarker);
-        }
-        _dragMarker.Show(row, before, before ? "Вставить перед строкой" : "Вставить после строки / в раздел");
-    }
+    private void MarkDragRow(DataGridRow row, bool before) =>
+        (_dragMarker ??= EstimateInsertionAdorner.Attach(EstimateGrid))?.Show(row, before,
+            before ? "Вставить перед строкой" : "Вставить после строки / в раздел");
 
-    private void ClearDragMarker()
-    {
-        if (_dragMarker is not null) _dragMarkerLayer?.Remove(_dragMarker);
-        _dragMarker = null;
-        _dragMarkerLayer = null;
-    }
+    private void ClearDragMarker() => EstimateInsertionAdorner.Clear(ref _dragMarker);
 
     private void EstimateGrid_DragLeave(object sender, DragEventArgs e)
     {
@@ -458,8 +443,8 @@ public partial class EstimateView
         {
             _dragScrollQueued = false;
             if (!_dragMoving || _activeDragPayload is not { } payload || _dragPointer is not Point point) return;
-            if (TryDragTargetAt(payload, point, out var destination, out var row, out var before) && row is not null)
-                MarkDragRow(row, before, destination.Description);
+            if (TryDragTargetAt(payload, point, out _, out var row, out var before) && row is not null)
+                MarkDragRow(row, before);
             else ClearDragMarker();
         }), System.Windows.Threading.DispatcherPriority.Loaded);
     }

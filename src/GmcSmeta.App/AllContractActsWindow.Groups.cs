@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -16,7 +15,6 @@ public partial class AllContractActsWindow
     private TreeViewItem? _clickNode;
     private bool _ignoreMouseSelection;
     private EstimateInsertionAdorner? _treeDragMarker;
-    private AdornerLayer? _treeDragMarkerLayer;
     private const string DragFormat = "GmcSmeta.Ks2.Tree";
     private string? _acceptedDropTarget;
     private (long TargetId, bool Before)? _acceptedReorder;
@@ -192,18 +190,11 @@ public partial class AllContractActsWindow
         item.DataContext is Ks2RowVm && ItemsControl.ItemsControlFromItemContainer(item) is TreeViewItem parent
             ? parent : item;
 
-    private void MarkTreeDragTarget(TreeViewItem item)
-    {
-        if (item.Template?.FindName("HeaderBorder", item) is not FrameworkElement header) return;
-        if (_treeDragMarker is null)
-        {
-            _treeDragMarkerLayer = AdornerLayer.GetAdornerLayer(ActsTree);
-            if (_treeDragMarkerLayer is null) return;
-            _treeDragMarker = new EstimateInsertionAdorner(ActsTree);
-            _treeDragMarkerLayer.Add(_treeDragMarker);
-        }
-        _treeDragMarker.ShowHeader(header);
-    }
+    private static FrameworkElement? TreeDragHeader(TreeViewItem item) =>
+        item.Template?.FindName("HeaderBorder", item) as FrameworkElement;
+
+    private void MarkTreeDragTarget(FrameworkElement header, bool before = false) =>
+        (_treeDragMarker ??= EstimateInsertionAdorner.Attach(ActsTree))?.ShowHeader(header, before);
 
     private long[]? GetReorder(TreeTransferPayload payload, long targetId, bool before)
     {
@@ -220,7 +211,7 @@ public partial class AllContractActsWindow
     }
 
     private static bool IsBeforeTarget(TreeViewItem item, DragEventArgs e) =>
-        item.Template?.FindName("HeaderBorder", item) is FrameworkElement header &&
+        TreeDragHeader(item) is { } header &&
         e.GetPosition(header).Y < header.ActualHeight / 2;
 
     private async Task ReorderActAsync(TreeTransferPayload payload, long targetId, bool before)
@@ -287,12 +278,7 @@ public partial class AllContractActsWindow
         return Restore;
     }
 
-    private void ClearTreeDragMarker()
-    {
-        if (_treeDragMarker is not null) _treeDragMarkerLayer?.Remove(_treeDragMarker);
-        _treeDragMarker = null;
-        _treeDragMarkerLayer = null;
-    }
+    private void ClearTreeDragMarker() => EstimateInsertionAdorner.Clear(ref _treeDragMarker);
 
     private void TreeDragLeave(object sender, DragEventArgs e)
     {
@@ -315,11 +301,10 @@ public partial class AllContractActsWindow
             {
                 var before = IsBeforeTarget(item, e);
                 if (GetReorder(payload, target.Id, before) is not null &&
-                    item.Template?.FindName("HeaderBorder", item) is FrameworkElement header)
+                    TreeDragHeader(item) is { } header)
                 {
                     e.Effects = DragDropEffects.Move;
-                    MarkTreeDragTarget(item);
-                    _treeDragMarker?.ShowHeader(header, before);
+                    MarkTreeDragTarget(header, before);
                     OverviewStatus.Text = "Изменение порядка КС-2 в КС-3 № " + key;
                     return;
                 }
@@ -330,7 +315,7 @@ public partial class AllContractActsWindow
             if (CanDropTreePayload(payload, key))
             {
                 e.Effects = DragDropEffects.Move;
-                MarkTreeDragTarget(GroupDragTarget(item));
+                if (TreeDragHeader(GroupDragTarget(item)) is { } groupHeader) MarkTreeDragTarget(groupHeader);
                 var date = RequiredTransferDate(key, payload.Ids);
                 OverviewStatus.Text = date is DateTime newDate
                     ? $"Перенос в КС-3 № {key}: потребуется подтвердить дату {newDate:dd.MM.yyyy}."

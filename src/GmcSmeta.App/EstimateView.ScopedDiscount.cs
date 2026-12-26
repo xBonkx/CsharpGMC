@@ -260,6 +260,7 @@ public partial class EstimateView
             var identityRead = enabled.Contains(SqlSchema32NoteCommand.CommandKind) || enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
                 ? new SqlEstimateIdentityOriginal.DisplayRead(tx,_contractId,nonce,cursor) : null;
             EstimateDocument? document = null;
+            LinkedStageClientMoney.ParentOrderRead? fullParentOrders = null;
             ScopedCells? sparseCells = null;
             SqlPurchasePriceOriginal? literalNative = null;
             LiteralSeriesNatives? pairNative = null;
@@ -527,6 +528,8 @@ public partial class EstimateView
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
                     includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead,
                     identityRead:identityRead,openingSales:openingSales).GetAwaiter().GetResult();
+                if(metadata is {Kind:"kp",StageOf:null,StageRest:false,IsKpArchived:false,Locked:false} && metadata.Id==_contractId)
+                    fullParentOrders=new(tx,metadata,document);
             }
             else
                 metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
@@ -1019,7 +1022,7 @@ public partial class EstimateView
                         var linkedPage=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,linkedFloor,token:ct);
                         if(linkedPage.Cursor.IsSameCompletedCheckpoint(cursor) &&
                             fullSale.ReadOwnLinkedRootPublication(conn,tx,nonce,linkedBefore.Original,linkedOwner,linkedFloor,
-                                linkedPage,ownSale.Receipt,literalSession,ct) is {} retainedLinked)
+                                linkedPage,ownSale.Receipt,literalSession,ct,fullParentOrders) is {} retainedLinked)
                         {
                             StartupTrace.Mark(retainedLinked.Identity.StageOf is not null ?
                                 "estimate_scoped_full_linked_leaf_stage_graph_retained" :
@@ -1036,7 +1039,7 @@ public partial class EstimateView
                     return null;
                 },linkedOpening:pending is null && !hasCellReadbacks && !checkpoint.HistoryLost &&
                     linkedOpening is {} stageOffer && checkpoint.MinimumValidVersion<=stageOffer.Cursor.Version && stageParent is not null
-                    ? stageOffer:null,linkedDocument:document);
+                    ? stageOffer:null,linkedDocument:document,fullParentOrders:fullParentOrders);
             nativeGraphTiming?.Dispose();
             using var nativeReconcileTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_publication_reconcile") : null;
             if(addressedCost is null && capturedSummaryPlanning is {} summaryPlanning && financialBasis is {} planningTerminal &&

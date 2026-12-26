@@ -3673,3 +3673,16 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1824 — 05.3.2 — Связанный фиксированный КП: пакет окончательной сверки цены — CODE READY (узкий набор)
 
 - [ ] ConfirmFixedSeries объединяет два ExecuteReader на том же conn/tx в один SQL-пакет, отдельный ReadEstimateCellIdentity, обе owner-проверки, stage/tag/входящие строки/дети, условия no procurement/act/shipment/movement, exact receipt и fallback сохранены. SELECT и число строк не меняются. Проверить фиксированные/закрытые копии, серия цены, Ctrl+Z/Y, конкурентная смена состава/цены и число round trips. Долевой расчёт и реальная закупка отдельно.
+
+
+<a id="s01-accept-a1825"></a>
+
+## A1825 — 04.6 — Родительский порядок из той же транзакции — CODE READY (узкий набор)
+
+- [ ] Полный EstimateReader.ReadSqlDocumentAsync с native orders для того же tx/owner/object/company предоставляет точные физические root coordinates. LinkedStageClientMoney не читает их второй раз; дети, VAT/скидки, all-owner ID set/receipt и fallback сохранены. Sparse/неподтверждённый состав использует прежний reader. Проверить четыре режимa СМР, повторные правки и Undo/итоги.
+
+<a id="s01-accept-a1826"></a>
+
+## A1826 — 05.1 — Поставщики: общий манифест и допуск — CODE READY (узкий набор)
+
+- [ ] Смешанная/групповая команда Сводной и постраничный выбор поставщика проверяют manifest + обязательный adapter в существующем CaptureSchema32ReadCursor одним SELECT вместо двух. Отбор строк/факта/справочника и полнота курсора неизменны. Проверить число SQL, смену поколения/отключённый адаптер (отказ). Остальные чтения графа отдельно.

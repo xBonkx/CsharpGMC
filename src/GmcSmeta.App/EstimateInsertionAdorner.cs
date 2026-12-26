@@ -9,6 +9,7 @@ namespace GmcSmeta.App;
 internal sealed class EstimateInsertionAdorner : Adorner
 {
     private readonly FrameworkElement _grid;
+    private AdornerLayer? _layer;
     private FrameworkElement? _row;
     private object? _item;
     private bool _before;
@@ -29,24 +30,35 @@ internal sealed class EstimateInsertionAdorner : Adorner
         SnapsToDevicePixels = true;
     }
 
-    public void Show(DataGridRow row, bool before, string description = "")
+    internal static EstimateInsertionAdorner? Attach(FrameworkElement grid)
     {
-        _row = row;
-        _item = row.Item;
-        _before = before;
-        _description = description;
-        InvalidateVisual();
+        if (AdornerLayer.GetAdornerLayer(grid) is not { } layer) return null;
+        var marker = new EstimateInsertionAdorner(grid) { _layer = layer };
+        layer.Add(marker);
+        return marker;
     }
+
+    internal static void Clear(ref EstimateInsertionAdorner? marker)
+    {
+        if (marker is not null) marker._layer?.Remove(marker);
+        marker = null;
+    }
+
+    public void Show(DataGridRow row, bool before, string description = "") =>
+        SetTarget(row, row.Item, before, description);
 
     // A tree's item includes its children; the header alone defines the insertion edge.
     public void ShowHeader(FrameworkElement header) => ShowHeader(header, false);
 
-    public void ShowHeader(FrameworkElement header, bool before)
+    public void ShowHeader(FrameworkElement header, bool before) =>
+        SetTarget(header, header.DataContext, before, "");
+
+    private void SetTarget(FrameworkElement target, object? item, bool before, string description)
     {
-        _row = header;
-        _item = header.DataContext;
+        _row = target;
+        _item = item;
         _before = before;
-        _description = "";
+        _description = description;
         InvalidateVisual();
     }
 

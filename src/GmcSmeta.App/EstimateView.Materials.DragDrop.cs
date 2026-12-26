@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -35,7 +34,6 @@ public partial class EstimateView
     private MaterialsDrag? _materialsDrag;
     private object? _materialsTransferRelease;
     private EstimateInsertionAdorner? _materialsDragMarker;
-    private AdornerLayer? _materialsDragLayer;
 
     private bool MaterialsMoveViewReady => !MaterialsLocked &&
         _materialsMode == "kp" && _materialsSort == "kp" &&
@@ -237,29 +235,16 @@ public partial class EstimateView
     {
         if (TryMaterialsDrop(source, point, out _, out _, out var row, out var before))
         {
-            if (_materialsDragMarker is null)
-            {
-                _materialsDragLayer = AdornerLayer.GetAdornerLayer(MaterialsGrid!);
-                if (_materialsDragLayer is not null)
-                {
-                    _materialsDragMarker = new EstimateInsertionAdorner(MaterialsGrid!);
-                    _materialsDragLayer.Add(_materialsDragMarker);
-                }
-            }
-            _materialsDragMarker?.Show(row!, before, row!.Item is MaterialsRow { IsSystemHeader: true }
-                ? "В начало раздела" : before ? "Вставить перед строкой" : "Вставить после строки");
+            (_materialsDragMarker ??= EstimateInsertionAdorner.Attach(MaterialsGrid!))?.Show(row!, before,
+                row!.Item is MaterialsRow { IsSystemHeader: true } ? "В начало раздела"
+                    : before ? "Вставить перед строкой" : "Вставить после строки");
             return true;
         }
         ClearMaterialsDragMarker();
         return false;
     }
 
-    private void ClearMaterialsDragMarker()
-    {
-        if (_materialsDragMarker is not null) _materialsDragLayer?.Remove(_materialsDragMarker);
-        _materialsDragMarker = null;
-        _materialsDragLayer = null;
-    }
+    private void ClearMaterialsDragMarker() => EstimateInsertionAdorner.Clear(ref _materialsDragMarker);
 
     private async void MaterialsDrop(object sender, DragEventArgs e)
     {

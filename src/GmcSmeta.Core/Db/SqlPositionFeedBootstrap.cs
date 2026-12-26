@@ -184,11 +184,14 @@ internal static class SqlFeedSnapshot
     }
 
     internal static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn, SqlTransaction tx,
-        CancellationToken token, SqlWriteFeedCursor? displayed, out long minimum)
+        CancellationToken token, SqlWriteFeedCursor? displayed, out long minimum, SqlPositionFeedFields requiredFields = 0)
     {
         var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,out minimum,token,requireCompleteGuardCoverage:true);
+        // A field projection checks the same schema/runtime manifest AND its required adapters
+        // in one statement. Do not query the unqualified manifest first in the same Snapshot.
         if((displayed is not null && !current.IsCompletedContinuationOf(displayed)) ||
-            !IsSchema32ReadAdmitted(conn,tx,token))
+            !(requiredFields == 0 ? IsSchema32ReadAdmitted(conn,tx,token) :
+                IsSchema32ProjectionAdmitted(conn,tx,requiredFields,token)))
             throw new InvalidOperationException("S-01: недоступен согласованный снимок. Обновите данные.");
         return current;
     }
