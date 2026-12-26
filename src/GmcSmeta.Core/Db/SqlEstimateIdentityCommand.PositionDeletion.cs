@@ -14,29 +14,59 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     internal static bool SupportsPositionRemoval(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
         IReadOnlyList<long> ids) =>
-        ids.Count is >0 and <=EstimateDragPlan.MaxPositions && ids.Distinct().Count()==ids.Count &&
-        identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"",Locked:false,StageOf:null,AgreementId:null,
-            BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
-        financial.HistoricalSale is null && financial.EstimateCells && identity.Owner==financial.Identity &&
-        identity.Nonce==financial.FixtureNonce && financial.Graph.OwnerId==identity.Owner.ContractId &&
-        ids.All(id=>id>0 && identity.Rows.TryGetValue(id,out var row) &&
-            row is {System:>0,Parent:null,SourceOwner:null,StageSource:null,Outside:false} &&
-            !identity.HasChildren(id) && row.Extra.Value is (null or string) && OrdinarySummaryGroupMetadata(row.Extra.Value as string)) &&
-        (financial.Graph is {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} || !DependentReplacement(financial.Graph));
+        PositionRemovalMembers(identity,financial,ids) is not null;
+
+    // Legacy Del owns an explicit selection and its direct children, never the
+    // unselected parent of a selected child. This inverse needs complete roots.
+    private static HashSet<long>? PositionRemovalMembers(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
+        IReadOnlyList<long> ids)
+    {
+        if(ids.Count is <1 or >EstimateDragPlan.MaxPositions ||
+            identity.Owner is not { Schema32Fixture:true,Kind:"kp",Form:"",Locked:false,StageOf:null,AgreementId:null,
+                BaseContractId:null,AnnexNumber:"" } || !identity.EstimateCells ||
+            financial.HistoricalSale is not null || !financial.EstimateCells || identity.Owner!=financial.Identity ||
+            identity.Nonce!=financial.FixtureNonce || financial.Graph.OwnerId!=identity.Owner.ContractId ||
+            financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} && DependentReplacement(financial.Graph))return null;
+        static bool Ordinary(SqlEstimateIdentityOriginal.Row row) => row is
+            {Id:>0,System:>0,SourceOwner:null,StageSource:null,Outside:false} &&
+            row.Extra.Value is (null or string) && OrdinarySummaryGroupMetadata(row.Extra.Value as string);
+        var chosen=ids.ToHashSet();
+        if(chosen.Count!=ids.Count)return null;
+        foreach(var id in ids)
+            if(!identity.Rows.TryGetValue(id,out var row) || !Ordinary(row) || row.Parent is long parent &&
+                (!chosen.Contains(parent) || !identity.Rows.TryGetValue(parent,out var root) ||
+                    root.Parent.HasValue || root.System!=row.System || identity.HasChildren(id)))return null;
+        if(!ids.Any(identity.HasChildren))return chosen;
+        var physical=new HashSet<long>(chosen);
+        foreach(var row in identity.Rows.Values)
+            if(row.Parent is long parent && chosen.Contains(parent))
+            {
+                if(identity.Rows[parent].Parent.HasValue || identity.Rows[parent].System!=row.System ||
+                    !Ordinary(row) || identity.HasChildren(row.Id))return null;
+                physical.Add(row.Id);
+            }
+        return physical.Count<=EstimateDragPlan.MaxPositions?physical:null;
+    }
 
     internal static Task<SqlWritePreparedCommand> PreparePositionRemovalAsync(string connection,SqlEstimateIdentityOriginal owner,
         SqlFinancialGraphOriginal financial,EstimateDocument document,EstimateRow[] displayed,SqlWriteFeedCursor shown,Guid session) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,owner.Nonce,(conn,tx,ct)=>
         {
-            var ids=displayed.OrderBy(row=>row.SortKey).Select(row=>(long)row.Id).ToArray();
+            var selected=displayed.OrderBy(row=>row.SortKey).ToArray();
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || checkpoint.Cursor.Version!=shown.Version ||
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || owner.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
-                !SupportsPositionRemoval(owner,financial,ids) || document.ContractId!=owner.Owner.ContractId || document.Locked ||
+                PositionRemovalMembers(owner,financial,selected.Select(row=>(long)row.Id).ToArray()) is not {} members ||
+                document.ContractId!=owner.Owner.ContractId || document.Locked ||
                 document.MoneyFromStages || document.NativePositionOrders is not {} orders || orders.Count!=document.Positions ||
-                displayed.Any(row=>row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row) ||
-                    row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
-                    owner.Rows[row.Id].System!=row.SystemId)) throw RemovalChanged();
+                selected.Any(row=>row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row)))
+                throw RemovalChanged();
+            var physical=members.Count==selected.Length?selected:document.PositionsInOrder.Where(row=>members.Contains(row.Id)).ToArray();
+            var ids=physical.Select(row=>(long)row.Id).ToArray();
+            if(ids.Length!=members.Count || !members.SetEquals(ids) || physical.Any(row=>
+                row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row) ||
+                row.IsSystem || row.IsAreaSummary || row.OutOfKp || row.IsSub!=row.ParentPositionId.HasValue ||
+                owner.Rows[row.Id].Parent!=row.ParentPositionId || owner.Rows[row.Id].System!=row.SystemId))throw RemovalChanged();
             var systems=ids.Select(id=>owner.Rows[id].System).Distinct().ToArray();
             var touched=systems.ToHashSet();
             var source=ReadResize(conn,tx,owner,systems,ids,[],ct);
@@ -47,12 +77,15 @@ internal sealed partial class SqlEstimateIdentityCommand
                     source.Sections[parent]!=e.Value.SystemId)) ||
                 source.Tables[1].Select(q=>Number(q,"position_id")).Distinct().Count()!=source.Tables[1].Count ||
                 source.Tables[2].Count!=0 || source.Tables[3].Count!=0) throw RemovalChanged();
+            var hasComponents=physical.Any(row=>row.IsSub);
             foreach(var native in source.Tables[0])
             {
                 var id=Number(native);
-                if(!MatchesResizeDisplayed(owner.Rows[id],native) || !financial.Graph.Cells.TryGetValue(Target(id,"price"),out var sale) ||
-                    !sale.MatchesNative(native["price"]) || !financial.Graph.Cells.TryGetValue(Target(id,"purchase_price"),out var purchase) ||
-                    !purchase.MatchesNative(native["purchase_price"])) throw RemovalChanged();
+                bool ShownPrice(string field)=>native.TryGetValue(field,out var scalar) &&
+                    financial.Graph.Cells.TryGetValue(Target(id,field),out var shownPrice) && shownPrice.MatchesNative(scalar);
+                if(!MatchesResizeDisplayed(owner.Rows[id],native) || !ShownPrice("price") || !ShownPrice("purchase_price") ||
+                    hasComponents && (!ShownPrice("work_price") || !ShownPrice("work_sell") || !ShownPrice("work_cost")))
+                    throw RemovalChanged();
             }
             var procurementIds=source.Tables[1].Select(q=>Number(q)).ToArray();
             if(procurementIds.Any(id=>id<=0) || procurementIds.Distinct().Count()!=procurementIds.Length)throw RemovalChanged();

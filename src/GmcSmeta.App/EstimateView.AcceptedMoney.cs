@@ -242,29 +242,21 @@ public partial class EstimateView
     private void CaptureAdmittedSupplier(SqlWritePreparedCommand writer, SupplierHandoff proof,
         Task<ContractCellSaveQueue.Receipt> completion, CellEditRecoveryLedger.Attempt recovery, Action<PendingCellOutcome> settled)
     {
-        var before=proof.Original; var witness=proof.Witness; var choice=proof.Choice; var id=before.PositionId;
+        var choice=proof.Choice; var count=proof.Selected.Count;
         if(completion.IsCompleted || !SummarySupplierSelectionDocument || !OrdinaryEstimateMoneyOwner ||
             _estimate is not {} doc || _scopedCursor is not {IsPartial:false} owner || _scopedReadNonce is not {} nonce ||
-            !ScopedSummaryUnfiltered || _summaryMode!="kp" || _summarySalePreviewOwner is not {Cells.Count:1} paint ||
+            !ScopedSummaryUnfiltered || _summaryMode!="kp" || _summarySalePreviewOwner is not {} paint || paint.Cells.Count!=count ||
             !_summaryMoneyDrafts.TryGetValue(writer.Intent.OperationId,out var draft) || !ReferenceEquals(draft.DisplayWriter,writer) ||
             _summaryAggregateBaseline is not {} baseline || !ReferenceEquals(proof.Summary,baseline.AmountSnapshot.Data) ||
             writer.Adapter is not SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} cmd || !ReferenceEquals(cmd.Intent,writer.Intent) ||
-            recovery.PositionIds.Count!=1 || recovery.PositionIds[0]!=id || cmd.ReadbackKeys() is not [var key] ||
-            key!=(before.ProcurementId,id) || PreparedSupplierName(writer,choice.Id)!=choice.Name ||
-            choice.ProtocolEpoch!=owner.ProtocolEpoch || before is not {DocumentLocked:false,LegalOwner:null,LegalBase:null,
-                MaterialCompanyId:null,NativeParentId:null,Identity:{Schema32Fixture:true,ParentId:null,StageSourceId:null}} ||
-            before.LegalOutOfKp==true || witness.Form is not ("" or "kp") || !witness.Matches(before,owner.ProtocolEpoch,_contractId,id) ||
-            _scopedMaterialsSupplier is not {Locked:false} basis || !basis.Originals.TryGetValue(id,out var native) ||
-            !before.SameEvidence(native) || _materialsData is not {Locked:false} data || !MaterialsRowsPublished(data) ||
-            MaterialsGrid?.ItemsSource is not System.Collections.ObjectModel.ObservableCollection<MaterialsRow> initial ||
-            !_materialsById.TryGetValue(id,out var row) || row is not {ParentId:null,Work:false,IsAreaSummary:false,
-                NativeSaleValues:not null,NativeCostValues:{SupplierKnown:true} costs} ||
-            row.NativeProcurementId!=key.ProcurementId || row.SystemId!=witness.SystemId ||
-            row.Name!=witness.PositionName || row.Unit!=witness.Unit || row.Supplier!=witness.SupplierName ||
-            costs.SupplierId!=witness.SupplierId || !costs.MatchesBefore("cost_price",SqlWriteValue.From(witness.NativeInvoiceFact)))return;
+            recovery.PositionIds.Count!=count || _scopedSummarySuppliers is not {} supplies ||
+            choice is not null && choice.ProtocolEpoch!=owner.ProtocolEpoch ||
+            _scopedMaterialsSupplier is not {Locked:false} basis || _materialsData is not {Locked:false} data || !MaterialsRowsPublished(data) ||
+            MaterialsGrid?.ItemsSource is not System.Collections.ObjectModel.ObservableCollection<MaterialsRow> initial)return;
+        var sourceRows=_materialsById;
         var sumCursor=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved; var matSeen=_materialsFeedObserved;
         var kinds=_scopedFeedKinds; var conn=_sqlConnectionString; var session=_scopedSession;
-        var supplies=_scopedSummarySuppliers; var summaryRows=SummaryGrid.ItemsSource; var filter=_summaryTransportFilterVersion;
+        var summaryRows=SummaryGrid.ItemsSource; var filter=_summaryTransportFilterVersion;
         var rev=_serverRevision;
         bool Same(SqlWriteFeedCursor? c)=>c?.IsSameCompletedCheckpoint(owner)==true;
         bool Basis()=>!_detached && IsLoaded && IsVisible && IsEnabled && !_serverConflict && _scopedUnresolved is null &&
@@ -278,7 +270,7 @@ public partial class EstimateView
             ReferenceEquals(basis.Cursor,_materialsFeedBasis) && Same(basis.Cursor) && Same(matSeen) && ReferenceEquals(matSeen,_materialsFeedObserved) &&
             ReferenceEquals(proof.Summary,_costSummaryData) && ReferenceEquals(baseline,_summaryAggregateBaseline) &&
             ReferenceEquals(summaryRows,SummaryGrid.ItemsSource) && ReferenceEquals(supplies,_scopedSummarySuppliers) &&
-            ReferenceEquals(witness,supplies?.GetValueOrDefault(id)) && ReferenceEquals(paint,_summarySalePreviewOwner) &&
+            ReferenceEquals(paint,_summarySalePreviewOwner) && paint.Cells.Count==count &&
             ReferenceEquals(draft,_summaryMoneyDrafts.GetValueOrDefault(writer.Intent.OperationId)) && _summaryMoneyDrafts.Count==1 &&
             ReferenceEquals(owner,_scopedSummaryOwner) && ReferenceEquals(sumCursor,_scopedSummaryCursor) &&
             ReferenceEquals(sumCursor,_summaryFeedBasis) && Same(sumCursor) && ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen) &&
@@ -289,7 +281,7 @@ public partial class EstimateView
             page=>page switch {"estimate"=>EstimateTablePanel.IsVisible,"materials"=>MaterialsPanel.IsVisible,
                 "summary"=>SummaryPanel.IsVisible,_=>TotalsPanel.IsVisible},()=>_totalsFeedVisit);
         bool Owns()=>!completion.IsCompleted && visits.Current && Basis();
-        if(StartStandaloneMoney(doc,owner,nonce,id,writer,completion,recovery,settled,Owns,"supplier") is not {} tab)return;
+        if(StartStandaloneMoney(doc,owner,nonce,recovery.PositionIds[0],writer,completion,recovery,settled,Owns,"supplier") is not {} tab)return;
         void WithdrawSource()
         {
             // The readback owner can already be invalid. Never clear a newer cell or
@@ -306,7 +298,7 @@ public partial class EstimateView
             ClearSummaryAggregateLabels();
             if(Mounted())ClearSummarySalePreview(paint);
         }
-        var display=tab.SupplierDisplay=new SupplierMaterialDisplay(this,data,row,initial,
+        var display=tab.SupplierDisplay=new SupplierMaterialDisplay(this,data,p=>proof.Selected.ContainsKey(p.Id)?sourceRows[p.Id]:p,initial,
             ()=>ReferenceEquals(tab,NavigableCellTab),WithdrawSource);
         tab.BeginOwnMove=(from,to)=>from is ("summary" or "materials") && to is ("summary" or "materials") && display.Ready
             ? visits.Begin(from,to,Basis):null;
@@ -321,12 +313,40 @@ public partial class EstimateView
             {
                 var ready=await Task.Run(()=>
                 {
-                    if(!CostRowPreview.TryGetUniqueById(proof.Summary.Rows,id,SqlServerCostSummary.PreviewRowId,out var summary,token) ||
-                        summary is null || !witness.MatchesPublishedRow(summary) ||
-                        !CostRowPreview.TryGetUniqueById(data.Positions,id,MaterialsProjection.PreviewRowId,out var actual,token) ||
-                        !ReferenceEquals(actual,row))return null;
-                    var image=MaterialsProjection.PreviewRows(data,new HashSet<long>{id},r=>r with {Supplier=choice.Name});
-                    return ReferenceEquals(image,data)?null:display.Prepare(image,options,token);
+                    var ids=recovery.PositionIds.ToHashSet();
+                    if(ids.Count!=count || !ids.SetEquals(proof.Selected.Keys) ||
+                        PreparedSupplierName(writer,choice?.Id)!=proof.Name)return null;
+                    var keys=cmd.ReadbackKeys();
+                    if(keys.Length!=count || !keys.ToHashSet().SetEquals(proof.Originals.Select(o=>(o.ProcurementId,o.PositionId))))return null;
+                    foreach(var before in proof.Originals)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(before is not {DocumentLocked:false,LegalOwner:null,LegalBase:null,MaterialCompanyId:null,
+                            NativeParentId:null,Identity:{Schema32Fixture:true,ParentId:null,StageSourceId:null}} ||
+                            before.LegalOutOfKp==true || !proof.Selected.TryGetValue(before.PositionId,out var w) ||
+                            !ReferenceEquals(w,supplies.GetValueOrDefault(before.PositionId)) ||
+                            w.Form is not ("" or "kp") || !w.Matches(before,owner.ProtocolEpoch,doc.ContractId,before.PositionId) ||
+                            !basis.Originals.TryGetValue(before.PositionId,out var native) || !before.SameEvidence(native))return null;
+                    }
+                    // Verify every selected physical row on both sides, including SQL
+                    // NULL vs a real zero invoice. No per-ID scan of a large unindexed tab.
+                    var selected=proof.Originals.Select(o=>(o.PositionId,o.ProcurementId,proof.Selected[o.PositionId].SupplierId,o.SupplierName));
+                    if(SqlServerCostSummary.PreparedSummarySupplierRows(proof.Summary,writer.Intent.Changes,selected,choice?.Id,proof.Name,token,
+                        r=>proof.Selected[r.Id].MatchesPublishedRow(r)) is null)return null;
+                    var seen=new HashSet<long>(); var valid=true;
+                    var image=MaterialsProjection.PreviewRows(data,ids,r=>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var w=proof.Selected[r.Id];
+                        if(!seen.Add(r.Id) || !ReferenceEquals(r,sourceRows.GetValueOrDefault(r.Id)) ||
+                            r is not {ParentId:null,Work:false,IsAreaSummary:false,NativeSaleValues:not null,NativeCostValues:{SupplierKnown:true} costs} ||
+                            r.NativeProcurementId!=w.ProcurementId || r.SystemId!=w.SystemId || r.Name!=(w.PositionName??"") ||
+                            r.Unit!=(w.Unit??"") || r.Supplier!=(w.SupplierName??"") || costs.SupplierId!=w.SupplierId ||
+                            !costs.MatchesBefore("cost_price",SqlWriteValue.From(w.NativeInvoiceFact)))
+                        {valid=false;return r;}
+                        return r.Supplier==proof.Name ? r : r with {Supplier=proof.Name};
+                    });
+                    return !valid || seen.Count!=count || ReferenceEquals(image,data)?null:display.Prepare(image,options,token);
                 },token);
                 if(ready is not null && Owns() && ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(initial,MaterialsGrid?.ItemsSource) &&
                     options.OrderVersion==_materialsOrderVersion && options.Mode==_materialsMode && options.Sort==_materialsSort)

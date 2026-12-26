@@ -164,19 +164,20 @@ public static partial class SqlServerDatabase
         return receipt;
     }
 
-    // ReadResize has already pinned the complete, independent roots under
-    // each affected section. Never assign all the IDs to the primary row's section.
-    internal static void DeleteScopedPositionRoots(SqlConnection conn,SqlTransaction tx,long contract,long[] ids,
-        IReadOnlyDictionary<long,long> sections)
+    // Only the exact native preimage enters the common cascade. An omitted or
+    // reparented child cannot be silently adopted by a fresh WHERE parent_id IN (...).
+    internal static void DeleteScopedPositionFamilies(SqlConnection conn,SqlTransaction tx,long contract,long[] ids,
+        IReadOnlyDictionary<long,long> sections,IReadOnlyDictionary<long,long?> parents)
     {
         using (var table=new SqlCommand("CREATE TABLE #delete_positions (id bigint PRIMARY KEY, system_id bigint NOT NULL, parent_id bigint NULL);",conn,tx))
             table.ExecuteNonQuery();
         using (var rows=new SqlCommand("""
             INSERT #delete_positions(id,system_id,parent_id)
-            SELECT id,system_id,NULL FROM OPENJSON(@ids) WITH(id bigint '$.id',system_id bigint '$.system');
+            SELECT id,system_id,parent_id FROM OPENJSON(@ids)
+                WITH(id bigint '$.id',system_id bigint '$.system',parent_id bigint '$.parent');
             """,conn,tx))
         {
-            rows.Parameters.Add("@ids",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(ids.Select(id=>new {id,system=sections[id]}));
+            rows.Parameters.Add("@ids",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(ids.Select(id=>new {id,system=sections[id],parent=parents[id]}));
             if(SqlDmlCount.Execute(rows)!=ids.Length)throw new SqlWriteDependencyException("Изменился состав выделенных позиций.");
         }
         if(!DeleteStagedPositionRows(conn,tx,contract))

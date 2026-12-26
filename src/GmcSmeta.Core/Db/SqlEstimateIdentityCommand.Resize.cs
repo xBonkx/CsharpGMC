@@ -281,7 +281,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(plan.Removal is null)
             SqlServerDatabase.DeleteReplaced(conn,tx,contract,source.Ids);
         else if(source.Ids.Length!=0)
-            SqlServerDatabase.DeleteScopedPositionRoots(conn,tx,contract,source.Ids,source.Sections);
+            SqlServerDatabase.DeleteScopedPositionFamilies(conn,tx,contract,source.Ids,source.Sections,source.Parents);
         long[] made;
         if(plan.Removal is not null && source.Ids.Length!=0)
             made=[]; // deletion, also on Redo; never manufacture a replacement ID

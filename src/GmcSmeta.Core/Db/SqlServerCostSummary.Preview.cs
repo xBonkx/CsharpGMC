@@ -286,7 +286,7 @@ public static partial class SqlServerCostSummary
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummarySupplierRows(CostSummaryData data,
         IReadOnlyList<SqlWriteChange> changes,
         IEnumerable<(long Position, long Procurement, long? Supplier, string? Before)> selected,
-        long? supplier, string name, CancellationToken token = default)
+        long? supplier, string name, CancellationToken token = default, Func<CostSummaryRow,bool>? sourceMatches = null)
     {
         token.ThrowIfCancellationRequested();
         if (supplier is null ? name.Length != 0 : name.Length == 0) return null;
@@ -308,7 +308,7 @@ public static partial class SqlServerCostSummary
         }
         if (positions.Count == 0 || positions.Count != targets.Count) return null;
         return SelectSummaryPreviewRows(data, positions, (row, before) =>
-            !row.Work && row.Supplier == (before ?? "") ? row with { Supplier = name } : null, token);
+            !row.Work && row.Supplier == (before ?? "") && sourceMatches?.Invoke(row) != false ? row with { Supplier = name } : null, token);
     }
 
     // Shared display evidence: each selected ID must resolve exactly once. The caller validates its native before-image.

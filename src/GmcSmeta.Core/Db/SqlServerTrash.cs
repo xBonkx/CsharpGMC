@@ -205,6 +205,7 @@ public static partial class SqlServerTrash
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         if (emptyRestSource is not null) TrashRestoreSafety.ValidateEmptyRestSnapshot(snapshot, emptyRestSource);
         else TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage, allowStageAgreement);
+        if (!allowStage) RequireRestorableKpPositionMetadata(snapshot);
         ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
         if (checkExternal) RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;

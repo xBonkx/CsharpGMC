@@ -1,12 +1,35 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerTrash
 {
+    // Restore assigns new IDs. Before moving a standalone KP verify, using
+    // the restore routine itself, that every saved m² origin can be remapped.
+    // Identity mapping is only a dry run: never rewrite the saved native JSON.
+    private static void RequireRestorableKpPositionMetadata(JsonElement snapshot)
+    {
+        Dictionary<long, long>? systems = null;
+        foreach (var row in snapshot.GetProperty("positions").EnumerateArray())
+        {
+            if (!row.TryGetProperty("extra_json", out var extra) || extra.ValueKind != JsonValueKind.String) continue;
+            var metadata = extra.GetString();
+            if (string.IsNullOrWhiteSpace(metadata)) continue;
+            systems ??= snapshot.GetProperty("systems").EnumerateArray()
+                .Select(s => s.GetProperty("id").GetInt64()).ToDictionary(id => id);
+            try { _ = AreaCollapsePlan.RemapOriginalLocation(metadata, systems); }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+            {
+                var id = row.GetProperty("id").GetInt64();
+                throw new InvalidOperationException($"Перенос КП отменён: корзина не восстановит данные позиции №{id}.", ex);
+            }
+        }
+    }
+
     // Use the ordinary independently-restorable snapshot, never the discard
     // preview, which deliberately drops data that the trash cannot restore.
     internal static Dictionary<string, object?> CaptureEmptyKpPayload(SqlConnection conn, SqlTransaction tx,

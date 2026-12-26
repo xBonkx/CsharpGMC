@@ -3805,3 +3805,23 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1844 — 02.5 — Смена существующего поставщика Сводная→Материалы — CODE READY (узкий набор)
 
 - [ ] Одиночный A→B существующей закупки обычного КП, inline и меню Сводной без фильтра, тёплые Материалы того же owner/checkpoint. Exact native witness plus accepted FIFO completion; один display-only PreviewRows источник и индекс для нового supplier/name, поиска, групп/видимых сумм, фильтра/раскрытия/возврата. Native writer originals неизменны, borrowed rows read-only до completion, lease отзывается при отказе/unknown/завершении, обычный readback не обходится. Холодная вкладка, первый/массовый supplier и следующий ввод пока не расширены. Проверить Windows/SQL с отложенным ACK, искать A/B, свернуть/развернуть, сменить вкладку, возврат, отказ/unknown, собственную отмену и чужую правку.
+
+
+<a id="s01-accept-a1845"></a>
+
+## A1845 — 06.3 — Удаление ordinary root с прямыми комплектующими — CODE READY (узкий набор)
+
+- [ ] Один/несколько выбранных ordinary roots, включая разные разделы, плюс точный полный состав прямых children. Диалог считает дополнительно удаляемые строки без дубля. Native preimage каждой физической позиции, parent_id, work/sale/fact/plan, порядок, закупка, отсутствие входящих связей; общий cascade children first, одна квитанция всей family и собственные Undo/Redo. Выбранный ребёнок без корня не расширяется до чужого родителя; глубокая вложенность, m², linked/acts/движения/ведомости вне маршрута. Live: проверить один и несколько root, несмежный пакет, раздельный выбор ребёнка, собственную отмену/чужую правку и unknown COMMIT.
+
+<a id="s01-accept-a1846"></a>
+
+## A1846 — 05.3.1 — Точечный перенос native root map после ACK — CODE READY (узкий набор)
+
+- [ ] Точная mixed qty→note→price и собственная отмена work: FinancialRootSeries.AdvanceOwn больше не делает ToDictionary и два ToFrozenDictionary всего набора; k точечных обновлений неизменяемой карты, note без изменённого native operand сохраняет карту. Новый checked operand при равном значении, reservationSeal/chain и authoritative guards прежние. CPU/выделения проверить на 2500/10000 строках; SQL и полный fallback не менялись.
+
+
+<a id="s01-accept-a1847"></a>
+
+## A1847 — 02.5 — Пакетное назначение/снятие существующего поставщика — CODE READY (узкий набор)
+
+- [ ] Сводная ordinary KP → уже открытые Материалы → возврат: несколько existing procurement, в том числе native NULL→B и A→NULL. Exact ID/native fact/supplier/source каждого в обеих исходных публикациях, captured real FIFO completion; тот же PreparedSummarySupplierRows и один общий display projection/index/search/groups. Borrowed rows read-only до completion; rollback/unknown/readback прежние. Первый INSERT/новый справочник, холодная вкладка и независимый следующий ввод не разрешены. SQL/Windows замер отдельно; Contract.Membership conflict для next input требует отдельного доказательства.

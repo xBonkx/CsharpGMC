@@ -1,3 +1,0 @@
-Utc,ProcessId,Operation,Phase,MonotonicTicks,Frequency,PrivateBytes,WorkingSetBytes,ManagedLiveBytes,HeapSizeBytes,CommittedBytes,FragmentedBytes,AllocatedBytes,GcPauseMs,Gen0Collections,Gen1Collections,Gen2Collections,HandleCount,CacheEntries,CacheRowWeight
-2026-12-12T14:06:28.5731752Z,30356,0,estimate_cache_miss,6365465149518,10000000,79319040,128385024,7124768,3167488,9490432,43664,10405648,26.447,1,0,0,729,0,0
-2026-12-12T14:06:28.8588092Z,30356,0,estimate_cache_insert,6365468048086,10000000,81739776,133615616,5658288,5294304,12701696,30704,13360312,42.358,2,1,0,747,1,0

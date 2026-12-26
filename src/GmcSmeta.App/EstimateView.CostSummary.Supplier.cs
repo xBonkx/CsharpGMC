@@ -13,16 +13,22 @@ public partial class EstimateView
 
     // Keyed by the very prepared command admitted to the FIFO. A directory read or
     // a matching string alone cannot supply either tab's original or a display lease.
-    private sealed record SupplierHandoff(SqlProcurementFieldOriginal Original,
-        SqlServerCostSummary.SummarySupplierWitness Witness, SqlSupplierChoice Choice, CostSummaryData Summary);
+    private sealed record SupplierHandoff(IReadOnlyList<SqlProcurementFieldOriginal> Originals,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> Selected,
+        SqlSupplierChoice? Choice, CostSummaryData Summary)
+    {
+        internal string Name => Choice?.Name ?? "";
+    }
     private readonly ConditionalWeakTable<SqlWritePreparedCommand, SupplierHandoff> _supplierHandoffs = new();
 
-    private void CaptureSupplierHandoff(SqlWritePreparedCommand writer,SqlProcurementFieldOriginal native,
-        SqlServerCostSummary.SummarySupplierWitness witness,SqlSupplierChoice? choice,string input,CostSummaryData? data)
+    private void CaptureSupplierHandoff(SqlWritePreparedCommand writer,IReadOnlyList<SqlProcurementFieldOriginal> originals,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> selected,
+        SqlSupplierChoice? choice,string input,CostSummaryData? data)
     {
-        if(data is not null && choice is not null && native.Value.Value is long before && before!=choice.Id &&
-            choice.Name==input && witness.SupplierId==before)
-            _supplierHandoffs.Add(writer,new(native,witness,choice,data));
+        // Null means clear on an existing procurement, never a first INSERT. Do not
+        // offer a differently spelled directory entry while Summary paints the literal.
+        if(data is not null && (choice?.Name ?? "")==input && originals.Count>0 && originals.Count==selected.Count)
+            _supplierHandoffs.Add(writer,new(originals,selected,choice,data));
     }
 
     private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row,bool allowExistingFact=true)
@@ -328,7 +334,8 @@ public partial class EstimateView
                     operation, session, result.Choice, Guid.NewGuid(), groups: [], summarySingleton: true,exactFacts:exactFacts);
                 var writer = SqlWriteExecutor.Prepare(command.Intent, command);
                 if(edit.Mode=="kp" && edit.Unfiltered && SummarySupplierSelectionDocument)
-                    CaptureSupplierHandoff(writer,result.Original!,frozen,result.Choice,proposedName,edit.Data);
+                    CaptureSupplierHandoff(writer,[result.Original!],
+                        new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{[position]=frozen},result.Choice,proposedName,edit.Data);
                 return writer;
             }
         }
@@ -660,8 +667,8 @@ public partial class EstimateView
                         Guid.NewGuid(), session, choice, Guid.NewGuid(), groupKeys,exactFacts);
                     if(hasFacts) command.RequireSummaryFactSnapshot(conn,tx,token);
                     var writer=SqlWriteExecutor.Prepare(command.Intent, command);
-                    if(mode=="kp" && native is [var one] && existing is [var sole])
-                        CaptureSupplierHandoff(writer,one,sole.SelectedOriginal,choice,input,capturedData);
+                    if(mode=="kp")
+                        CaptureSupplierHandoff(writer,native,existing.ToDictionary(t=>t.Id,t=>t.SelectedOriginal),choice,input,capturedData);
                     return writer;
 
                     IReadOnlyList<SqlProcurementFieldOriginal> ReadExisting()

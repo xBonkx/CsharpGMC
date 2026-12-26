@@ -98,7 +98,7 @@ public partial class EstimateView
     // Only display objects enter this grid. All ordinary getters, writes, receipts and
     // Undo keep their native snapshot. Group formatting and search use one projected
     // row set; the native index is still available for an immediate withdrawal.
-    private sealed class SupplierMaterialDisplay(EstimateView view,CostMaterialsData source,CostMaterialsPosition before,
+    private sealed class SupplierMaterialDisplay(EstimateView view,CostMaterialsData source,Func<CostMaterialsPosition,CostMaterialsPosition> saleBasis,
         System.Collections.IEnumerable initial,Func<bool> owns,Action withdrawSource)
     {
         internal sealed record Frame(CostMaterialsData Image,List<MaterialsRow> Rows,MaterialsVisibleRows Index);
@@ -112,7 +112,7 @@ public partial class EstimateView
         {
             var sale=OrdinarySalePublication<CostMaterialsPosition>.OpeningAccessor(source);
             var projection=PrepareMaterialsProjection(image,options,token,
-                ordinarySaleOverride:sale is null ? null : p=>sale(p.Id==before.Id?before:p));
+                ordinarySaleOverride:sale is null ? null : p=>sale(saleBasis(p)));
             return new(image,projection.Rows,new MaterialsVisibleRows(projection.Rows,token));
         }
         // Preserve disclosure by native row identity, not display text: system names

@@ -1,4 +1,4 @@
-using System.Collections.Frozen;
+using System.Collections;
 using System.Collections.Immutable;
 using System.Data;
 using System.Diagnostics.CodeAnalysis;
@@ -23,7 +23,7 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         private readonly SqlFinancialGraphOriginal basis;
         private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase,bool Quantity,bool Work);
-        private readonly FrozenDictionary<long,Root> roots;
+        private readonly ImmutableDictionary<long,Root> roots;
         private readonly object reservationSeal=new();
         internal IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands{get;}
 
@@ -54,14 +54,33 @@ internal sealed partial class SqlFinancialGraphCommand
             internal bool IssuedBy(object issuer)=>ReferenceEquals(seal,issuer);
         }
 
-        private FinancialRootSeries(SqlFinancialGraphOriginal basis,Dictionary<long,Root> roots)
+        // A single immutable map supplies both role checks and exact native row
+        // references. An ACK replaces only its addressed roots, without retaining
+        // a chain of prior series or copying either map across checkpoints.
+        private sealed class NativeRows(ImmutableDictionary<long,Root> roots) : IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>
         {
-            this.basis=basis;this.roots=roots.ToFrozenDictionary();
-            Operands=roots.ToFrozenDictionary(p=>p.Key,p=>p.Value.Row);
+            public int Count=>roots.Count;
+            public IEnumerable<long> Keys=>roots.Keys;
+            public IEnumerable<SqlMaterialMarkupOriginal> Values=>roots.Values.Select(r=>r.Row);
+            public SqlMaterialMarkupOriginal this[long id]=>roots[id].Row;
+            public bool ContainsKey(long id)=>roots.ContainsKey(id);
+            public bool TryGetValue(long id,[MaybeNullWhen(false)] out SqlMaterialMarkupOriginal value)
+            {
+                if(roots.TryGetValue(id,out var root)){value=root.Row;return true;}
+                value=null;return false;
+            }
+            public IEnumerator<KeyValuePair<long,SqlMaterialMarkupOriginal>> GetEnumerator() =>
+                roots.Select(p=>KeyValuePair.Create(p.Key,p.Value.Row)).GetEnumerator();
+            IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
+        }
+
+        private FinancialRootSeries(SqlFinancialGraphOriginal basis,ImmutableDictionary<long,Root> roots)
+        {
+            this.basis=basis;this.roots=roots;Operands=new NativeRows(roots);
         }
 
         // The new capability owns a fresh reservation seal at the next cut.
-        // If the edited root was not a candidate, even the frozen maps are shared.
+        // If the candidate set did not change, even the native view is shared.
         private FinancialRootSeries(SqlFinancialGraphOriginal basis,FinancialRootSeries prior)
         {
             this.basis=basis;roots=prior.roots;Operands=prior.Operands;
@@ -125,7 +144,9 @@ internal sealed partial class SqlFinancialGraphCommand
         private static FinancialRootSeries? Capture(SqlFinancialGraphOriginal original,
             IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,HashSet<long> candidate,CancellationToken token)
         {
-            var roots=new Dictionary<long,Root>();
+            // Equal-valued rows at a new checkpoint still need the exact new
+            // native object, including when a series of edits had zero net effect.
+            var roots=ImmutableDictionary<long,Root>.Empty.WithComparers(null,ReferenceEqualityComparer.Instance).ToBuilder();
             foreach(var (id,row) in operands)
             {
                 token.ThrowIfCancellationRequested();
@@ -145,7 +166,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 }
                 catch(Exception ex) when(ex is InvalidDataException or ArgumentException) { }
             }
-            return roots.Count!=0?new(original,roots):null;
+            return roots.Count!=0?new(original,roots.ToImmutable()):null;
         }
 
         // A note is intentionally absent from the graph. The separate scalar
@@ -441,7 +462,7 @@ internal sealed partial class SqlFinancialGraphCommand
             read.Notes.Count!=0 && read.Operations.Count==read.Notes.Count && terminal.Identity==basis.Identity &&
             terminal.FixtureNonce==basis.FixtureNonce && ReferenceEquals(terminal.Graph,read.Original.Graph) &&
             SqlLinkedFinancialGraph.Same(basis.Graph,terminal.Graph) && read.Notes.All(n=>MatchesNoteNative(basis,n.Key,n.Value)) ?
-                ReferenceEquals(terminal,basis)?this:new(terminal,roots.ToDictionary(p=>p.Key,p=>p.Value)):null;
+                ReferenceEquals(terminal,basis)?this:new(terminal,this):null;
 
         // A legacy single company scalar can finish via its own native sparse
         // reader even if it could not enter this series. Preserve only untouched
@@ -480,7 +501,7 @@ internal sealed partial class SqlFinancialGraphCommand
             // procurement/quantity); do not infer one from the displayed value.
             if(!roots.ContainsKey(changed.Target.Id))return new(terminal,this);
             if(roots.Count==1)return null;
-            return new(terminal,roots.Where(p=>p.Key!=changed.Target.Id).ToDictionary());
+            return new(terminal,roots.Remove(changed.Target.Id));
         }
 
         // One exact, already verified history edge on the CURRENT mounted
@@ -512,9 +533,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 !(cost?actual.WorkCost:actual.WorkSell).Equals(change.After) ||
                 !SameFinancialRootOperands(prior.Row,cost?actual with {WorkCost=prior.Row.WorkCost}:
                     actual with {WorkSell=prior.Row.WorkSell}))return null;
-            var next=roots.ToDictionary(p=>p.Key,p=>p.Value);
-            next[actual.PositionId]=prior with {Row=actual};
-            return new(terminal,next);
+            return new(terminal,roots.SetItem(actual.PositionId,prior with {Row=actual}));
         }
 
         // Only a verified own-read terminal graph is handed back here. Reuse
@@ -528,14 +547,14 @@ internal sealed partial class SqlFinancialGraphCommand
                 terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
                 !ReferenceEquals(terminal.Graph,last.ExpectedGraph) ||
                 !FinancialRootTerminalMatches(last,changed))return null;
-            var next=roots.ToDictionary(p=>p.Key,p=>p.Value);
+            var next=roots;
             var actual=writes[0].Command.financialRootSeries!;
             foreach(var (id,operand) in changed)
             {
                 if(!actual.roots.TryGetValue(id,out var prior) || !next.TryGetValue(id,out var previous) ||
                     !SameFinancialRootOperands(previous.Row,prior.Row))return null;
-                next[id]=previous with {Row=operand,Quantity=previous.Quantity && operand.Quantity is not null,
-                    Work=previous.Work && operand is {WorkCost:not null,WorkSell:not null}};
+                next=next.SetItem(id,previous with {Row=operand,Quantity=previous.Quantity && operand.Quantity is not null,
+                    Work=previous.Work && operand is {WorkCost:not null,WorkSell:not null}});
             }
             return new(terminal,next);
         }

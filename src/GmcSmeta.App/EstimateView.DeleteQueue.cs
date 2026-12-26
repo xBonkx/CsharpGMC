@@ -21,7 +21,7 @@ public partial class EstimateView
         EstimateGrid.SelectedItem is EditableEstimateRow primary && selection.Any(row=>ReferenceEquals(row,primary)) &&
         _estimate is { MoneyFromStages:false,NativePositionOrders:not null } snapshot &&
         ScopedExcelReplacementContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
-        CommandSelectionCurrent(selection) && selection.All(row=>!row.IsSystem && !row.IsSub && !row.IsAreaSummary &&
+        CommandSelectionCurrent(selection) && selection.All(row=>!row.IsSystem && !row.IsAreaSummary &&
             !row.IsPendingInsert && !row.Source.OutOfKp) &&
         _scopedCursor is { IsPartial:false } cursor && _scopedEstimateIdentity is {} original &&
         _scopedEstimateFinancial is {} money && FinancialBasisCurrent(money,cursor) &&
@@ -53,10 +53,11 @@ public partial class EstimateView
             var command=await SqlEstimateIdentityCommand.PreparePositionRemovalAsync(connection,original,money.Original,snapshot,sources,cursor,session);
             if(!Current())return;
             var names=sources.OrderBy(row=>row.SortKey).Select(row=>row.Name).ToArray();
-            if(new DeletePositionsDialog(names,0){Owner=window}.ShowDialog()!=true || !Current())return;
+            var physical=command.Intent.Changes.Select(change=>change.Target.Id).ToArray();
+            if(new DeletePositionsDialog(names,physical.Length-names.Length){Owner=window}.ShowDialog()!=true || !Current())return;
             var caption=names.Length==1?"Удаление позиции":$"Удаление позиций: {names.Length}";
             await SubmitScopedEstimateAsync(command,caption,"position_deletion",names.Length==1?names[0]:caption,
-                ownerBeforeAdmission:OwnerCurrent,recoveryPositions:sources.Select(row=>(long)row.Id).ToArray());
+                ownerBeforeAdmission:OwnerCurrent,recoveryPositions:physical);
         }
         catch(Exception ex){if(Current())ShowPositionDeleteError(ex.Message);}
     }
