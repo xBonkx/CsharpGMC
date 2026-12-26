@@ -58,7 +58,7 @@ public sealed class RestComponentFormulaReadbackTests
         var batchRefresh=batch.IndexOf("RefreshStageGroup(conn,tx,fullId,verifyMoney:true,distribution:distribution.Rows,afterRefresh:",StringComparison.Ordinal);
         var completeBatch=batch.IndexOf("CompleteRemappedSnapshot(",batchRefresh,StringComparison.Ordinal);
         var recordBatch=batch.IndexOf("recordReceipt(identities.AsReadOnly());",completeBatch,StringComparison.Ordinal);
-        var verifyBatch=batch.IndexOf("VerifyRestoredRows(conn,tx,"contract"",recordBatch,StringComparison.Ordinal);
+        var verifyBatch=batch.IndexOf("VerifyRestoredRows(conn,tx,\"contract\"",recordBatch,StringComparison.Ordinal);
         Assert.True(batchRefresh>=0&&completeBatch>batchRefresh&&recordBatch>completeBatch&&verifyBatch>recordBatch);
         Assert.Single(batch.Split("RefreshStageGroup(").Skip(1));
         Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!, deferredMoney)", stages);
