@@ -307,10 +307,22 @@ internal static class SqlSummaryWorkbookStageChecks
                 graph.Identity.Kind==seed.Kind && graph.Identity.BaseContractId is null && graph.Identity.StageOf is null &&
                 !graph.Graph.HasOtherContract && native.Rows.ContainsKey(seed.Root) && header.LegalOwner==graph.Identity,
                 "Direct legal/company fixture did not capture the exact independent native owner.");
+            if(seed.Agreement is long agreement)
+            {
+                // Compare native timestamp bytes independently of either
+                // header/graph decoder; their agreeing on a lossy SQL string
+                // is not evidence that the actual eight-byte identity matches.
+                using var card=new SqlCommand("SELECT row_version FROM dbo.agreements WHERE id=@agreement;",conn,tx);
+                card.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreement;
+                Check(card.ExecuteScalar() is byte[] {Length:8} bytes &&
+                    header.LegalOwner!.AgreementVersion==Convert.ToHexString(bytes),"Direct MAIN agreement rowversion is not exact canonical native hex.");
+            }
+            else Check(header.LegalOwner!.AgreementVersion is null,"Independent company KP acquired a false legal agreement version.");
             var view=SqlServerCostSummary.Summary(conn,checked((int)seed.Contract),out _,out _,ct,tx,32);
-            var transport=SqlSummaryPriceExchange.CaptureTransport(header,view,cursor,conn.DataSource,conn.Database,nonce)
-                ??throw new InvalidOperationException("Missing real legal transport workbook source.");
-            var part=SqlSummaryPriceExchange.PrepareLegalTransportWorkbookPart(conn,tx,transport,graph,new Dictionary<long,string>
+            var transport=SqlSummaryPriceExchange.CaptureTransport(header,view,cursor,conn.DataSource,conn.Database,nonce);
+            Check(transport is not null,"Direct workbook real transport source was refused; supported owner="+
+                SqlSummaryPriceExchange.SupportsTransportExchangeOwner(header)+", actual transport row count="+view.Extra.Count(row=>row.Kind=="trans"));
+            var part=SqlSummaryPriceExchange.PrepareLegalTransportWorkbookPart(conn,tx,transport!,graph,new Dictionary<long,string>
                 {[(long)SqlTotalsArticle.TransportCost]="31.125",[(long)SqlTotalsArticle.TransportAmount]="42.125"},
                 nonce,operation,session,group,ct);
             var link=((ISqlSummaryWorkbookLegalTransportPart)part).LegalTransportLink;
