@@ -480,23 +480,7 @@ public partial class EstimateView
         {
             if(reuse && prior!.Latest.TryGetValue(id,out var before) && ReferenceEquals(before,ticket))continue;
             var (post,row)=posts[id];
-            if(!scopes.TryGetValue(row.SystemId,out var scope))
-            {
-                if(CaptureCrossSummaryHeader(row,options) is not {Delta:not null} captured)return false;
-                scopes.Add(row.SystemId,scope=captured);
-            }
-            if(!CrossSummaryHeaderCurrent(scope,grid))return false;
-            var projection=candidate?.Projection ?? (baseline with {AmountSnapshot=seed});
-            var data=projection.AmountSnapshot.Data;
-            if(!CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var original) ||
-                original is null || original.SystemId!=post.SystemId || original.Work || original.Kids || original.Fact ||
-                original.Qty!=post.Qty || original.UPrice!=post.UPrice || original.Plan!=post.Plan ||
-                original.MCost!=post.MCost || original.MSell!=post.MSell || original.Supplier!=post.Supplier)
-                return false;
-            var next=data with {Rows=CostRowPreview.MapSelectedById(data.Rows,new HashSet<long>{id},
-                SqlServerCostSummary.PreviewRowId,_=>post),Origin=null};
-            if(PrepareCrossSummarySparse(projection,next,scope,candidate?.Labels,candidate?.Missing??missing,
-                candidate?.Deltas,default) is not {} advanced)return false;
+            if(AdvanceFixedSummaryWork(baseline,seed,missing,grid,options,scopes,candidate,row,id,post) is not {} advanced)return false;
             candidate=advanced;
         }
         if(candidate is null || !current() || !scopes.Values.All(s=>CrossSummaryHeaderCurrent(s,grid)))return false;

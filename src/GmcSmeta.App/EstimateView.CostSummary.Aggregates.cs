@@ -3,6 +3,7 @@ using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 using GmcSmeta.Core.Db;
 using System.Runtime.CompilerServices;
+using System.Windows.Controls;
 
 namespace GmcSmeta.App;
 
@@ -484,6 +485,7 @@ public partial class EstimateView
         _summaryCombinedPrices.Clear();
         _summaryAggregateBaseline = null;
         _summaryFixedWorkFrame = null;
+        _ordinaryWorkFrame = null;
         foreach (var owner in owners) owner.SetBurstPriceMoney(null);
         _summaryConfirmedOrder = null;
         _summaryPreFilterSelection = null;
@@ -510,6 +512,93 @@ public partial class EstimateView
 
     private void ShowSummaryMissingCaption() => SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(
         CostMissingPrice.None, (mask, key) => mask | SummaryFlag(key)));
+
+    // The company reservation path and ordinary addressed work rates use the same
+    // certified row/system/document delta. Its native source never becomes a writer.
+    private CrossSummarySparse? AdvanceFixedSummaryWork(SummaryProjection baseline,CostSummaryAmounts.Snapshot seed,
+        CostMissingPriceIndex missing,DataGrid grid,SummaryProjectionOptions options,Dictionary<long,CrossSummaryHeader> scopes,
+        CrossSummarySparse? candidate,SummaryRow row,long id,CostSummaryRow post,bool allowWorkRow=false)
+    {
+        if(!scopes.TryGetValue(row.SystemId,out var scope))
+        {
+            if(CaptureCrossSummaryHeader(row,options) is not {Delta:not null} captured)return null;
+            scopes.Add(row.SystemId,scope=captured);
+        }
+        if(!CrossSummaryHeaderCurrent(scope,grid))return null;
+        var projection=candidate?.Projection ?? (baseline with {AmountSnapshot=seed});
+        var data=projection.AmountSnapshot.Data;
+        if(!CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var original) ||
+            original is null || original.SystemId!=post.SystemId || (allowWorkRow ? original.Work!=post.Work : original.Work) || original.Kids || original.Fact ||
+            original.Qty!=post.Qty || original.UPrice!=post.UPrice || original.Plan!=post.Plan ||
+            original.MCost!=post.MCost || original.MSell!=post.MSell || original.Supplier!=post.Supplier)
+            return null;
+        var next=data with {Rows=CostRowPreview.MapSelectedById(data.Rows,new HashSet<long>{id},
+            SqlServerCostSummary.PreviewRowId,_=>post),Origin=null};
+        if(PrepareCrossSummarySparse(projection,next,scope,candidate?.Labels,candidate?.Missing??missing,
+            candidate?.Deltas,default) is not {} advanced)return null;
+        return advanced;
+    }
+
+    private sealed record OrdinaryWorkFrame(ScopedCellBurst Burst,SummaryProjection Baseline,CostMissingPriceIndex Missing,
+        SummaryMoneyDraft[] Prefix,CrossSummarySparse Image,Dictionary<long,CrossSummaryHeader> Scopes);
+    private OrdinaryWorkFrame? _ordinaryWorkFrame;
+
+    // Ordinary КП: only append the last exact native work-rate draft to an
+    // already proved prefix. A retired owner, same-key repeat, another lane,
+    // undo or uncertain result goes through canonical reconciliation instead.
+    private bool PaintOrdinaryWorkOnEnter(SummaryProjection baseline,DataGrid grid,SummaryProjectionOptions options,Func<bool> current)
+    {
+        if(!OrdinaryEstimateMoneyOwner || !SummarySupplierSelectionDocument || !ScopedSummaryUnfiltered ||
+            _summaryMode!="kp" || _summarySort!="kp" || _summarySearchDirty || _summaryReadOnlyShape ||
+            _summaryConfirmedOrder is not null || _summaryDeferredRows is not null || _summaryLoading || _summaryBusy ||
+            _summarySupplierDialogOpen || _summarySearchProjection.IsPending || _summaryProjection.IsPending ||
+            _scopedCellBurst is not {CostTabOwner:not null,Arrival:null,SupersededOwnRead:null,CrossNotesJoined:false} burst ||
+            burst.Accepted.Count==0 || burst.Accepted.Count!=_summaryMoneyDrafts.Count ||
+            !ReferenceEquals(burst.Document,_estimate) || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
+            _costSummaryData is not {} data || !ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) ||
+            SummaryFinancialIndex(baseline,data) is not {Exact:true} seed || !current())return false;
+        int n=burst.Accepted.Count;
+        var last=burst.Accepted[n-1];var cmd=last.Command;var id=last.Id;
+        if(last.Field is not ("work_cost" or "work_sell") || cmd.Adapter is not SqlPurchasePriceKeyCommand
+            {RequiresOwnedSummaryWorkJournalProof:true,IsIndependentLiteralPrice:true} ||
+            !IsDirectCostBurstScalarCommand(cmd,id,last.Field) ||
+            !_summaryMoneyDrafts.TryGetValue(cmd.Intent.OperationId,out var draft) ||
+            draft is not {Complete:true,FixedDocument:true,Text:false,RootReservation:null,TextBase:null,PriceOwner:{} row} ||
+            !ReferenceEquals(draft.Inputs,cmd.Intent.Changes) || draft.Rows.Count!=1 || !draft.Rows.TryGetValue(id,out var post) ||
+            row is not {Kind:"pos",IsTransport:false,IsFact:false,HasKids:false,SupplierGroupKey:null,MemberIds:[var member]} ||
+            member!=id || row.PositionId!=id || row.SystemId!=post.SystemId || row.IsWork!=post.Work ||
+            !post.ProcurementIdentityKnown || post.NativeProcurementId is not null || post.Fact || post.Kids || post.FactPrice is not null ||
+            !GridSelectionScope.IsCurrentRow(grid,row))return false;
+        var missing=_summaryMissingIndex;var prior=n==1?null:_ordinaryWorkFrame;
+        if(n>1 && (prior is null || !ReferenceEquals(prior.Burst,burst) || !ReferenceEquals(prior.Baseline,baseline) ||
+            !ReferenceEquals(prior.Missing,missing) || prior.Prefix.Length!=n-1 ||
+            !prior.Scopes.Values.All(v=>CrossSummaryHeaderCurrent(v,grid))))return false;
+        var prefix=new SummaryMoneyDraft[n];bool sameRow=false;
+        for(int i=0;i<n-1;i++)
+        {
+            var a=burst.Accepted[i];
+            if(!_summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var held) || !ReferenceEquals(prior!.Prefix[i],held))return false;
+            if(a.Id==id)
+            {
+                if(a.Field==last.Field || sameRow || !ReferenceEquals(held.PriceOwner,row))return false;
+                sameRow=true;
+            }
+            prefix[i]=held;
+        }
+        if(sameRow)
+        {
+            if(!_summaryCombinedPrices.TryGetValue(row,out var joint) || joint.Count!=1 || !joint.TryGetValue(id,out post))return false;
+        }
+        else if(_summaryCombinedPrices.ContainsKey(row))return false;
+        prefix[n-1]=draft;
+        var scopes=prior is null?new Dictionary<long,CrossSummaryHeader>():new(prior.Scopes);
+        if(AdvanceFixedSummaryWork(baseline,seed,missing,grid,options,scopes,prior?.Image,row,id,post,true) is not {} image)return false;
+        bool Owns()=>current() && ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(missing,_summaryMissingIndex) &&
+            GridSelectionScope.IsCurrentRow(grid,row) && scopes.Values.All(s=>CrossSummaryHeaderCurrent(s,grid));
+        if(!Owns() || !PublishCrossSummaryMoney(image.Projection,image.Missing,image.Labels,null,Owns) || !Owns())return false;
+        _ordinaryWorkFrame=new(burst,baseline,missing,prefix,image,scopes);
+        return true;
+    }
 
     private async void RefreshSummaryMoneyDrafts(SummaryProjection baseline, bool discardPrevious = false)
     {
@@ -617,6 +706,12 @@ public partial class EstimateView
                 if (cannotProject || !Current()) return;
             }
             var options = CaptureSummaryProjectionOptions();
+            // The sparse image contains the amounts/labels, not the complete
+            // detached warm-tab row projection. Retain the canonical background
+            // calculation for a navigable source that may need that second image.
+            if(!discardPrevious && _scopedCellBurst is {Accepted.Count:>0} ordinary &&
+                ordinary.Accepted[^1].Field is ("work_cost" or "work_sell") && SameContractBasis() &&
+                PaintOrdinaryWorkOnEnter(baseline,grid!,options,()=>Current() && SameContractBasis()) && tab is null)return;
             var cache = CaptureSummaryPreparationCache();
             // The common proof revalidated every corresponding native ticket and paint above.
             // Reuse a completed prefix only on its exact last ticket; never wait for an in-flight one.
