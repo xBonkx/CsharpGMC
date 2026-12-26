@@ -80,5 +80,10 @@ internal static class SummaryGroupEditorOwnerChecks
             data.PlanComponents.Single().Procurement!=97)
             throw new InvalidOperationException("Retired group lost/duplicated exact input, relabeled a fact or wrote to another owner");
         Console.WriteLine("PASS actual Summary group editor: mixed retained fact/component and absent plan, raw draft retained exactly once across equal-row replacement, no SQL dispatch.");
+        // The entire recovered input and database non-dispatch have been checked.
+        // Acknowledge only this fixture's exact report so disposal cannot prompt.
+        ledger.Acknowledge(failed);
+        if(ledger.Count!=0) throw new InvalidOperationException("The verified recovery report was not acknowledged");
+        typeof(EstimateView).GetMethod("DetachSaveCloseGuard",flags)!.Invoke(h.Page,[false]);
     }
 }
