@@ -49,8 +49,18 @@ internal static class SummaryScopedRoundTripWorkbook
                         if(c is 10 or 15 && src.HasFormula && dst.Value.IsBlank)throw Invalid();
                         continue;
                     }
-                    // Never trust a cached result from a user formula. Only calculated
-                    // cells with the original formula may have a changed cached value.
+                    // Preserve the established workbook grammar: a new formula in
+                    // an editable numeric cell is read ONLY as its stored literal
+                    // result, never evaluated by the application. Text inputs and
+                    // every protected calculated formula remain exact.
+                    bool sameFormula=src.HasFormula && dst.HasFormula &&
+                        string.Equals(src.FormulaA1,dst.FormulaA1,StringComparison.OrdinalIgnoreCase);
+                    if(input && dst.HasFormula && !sameFormula && c is 4 or 6 or 8 or 10 or 12 or 13 or 15)
+                    {
+                        var cached=dst.CachedValue;
+                        if(!cached.IsNumber && !cached.IsText)throw Invalid();
+                        continue;
+                    }
                     if(src.HasFormula!=dst.HasFormula || (src.HasFormula ?
                         !string.Equals(src.FormulaA1,dst.FormulaA1,StringComparison.OrdinalIgnoreCase) :
                         !src.Value.Equals(dst.Value)))throw Invalid();

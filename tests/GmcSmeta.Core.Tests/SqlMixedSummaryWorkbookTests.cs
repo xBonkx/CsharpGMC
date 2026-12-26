@@ -61,6 +61,25 @@ public sealed class SqlMixedSummaryWorkbookTests
         Assert.Contains("SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse)",ui);
     }
 
+    [Fact]
+    public void SameRowWorkCostAndWorkSellUseOnlyDisjointLiteralScopes()
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var operation=Guid.NewGuid();var group=Guid.NewGuid();
+        var id=31L;
+        SqlSummaryWorkbookPart Part(SqlPositionNumericField field,string input)=>SqlServerSummaryExcel.PrepareWorkbookWorkPart(
+            nonce,1,operation,session,group,field,[new(Row(epoch,id),field,V(2d),V(null))],
+            new Dictionary<long,string>{{id,input}});
+        var cost=Part(SqlPositionNumericField.WorkCost,"3");
+        var sell=Part(SqlPositionNumericField.WorkSell,"5");
+        Assert.False(cost.Scope.ConflictsWith(sell.Scope));
+        var forward=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,[cost,sell]);
+        var reverse=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,[sell,cost]);
+        Assert.Equal(forward.Intent.RequestFingerprint,reverse.Intent.RequestFingerprint);
+        Assert.Equal(2,forward.Intent.Changes.Count);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,[cost,cost]));
+    }
+
     private static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
     private static SqlNoteWriteBaseline Row(Guid epoch,long id,long? catalog=null)
     {

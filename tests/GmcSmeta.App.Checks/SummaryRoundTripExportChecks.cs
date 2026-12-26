@@ -40,6 +40,17 @@ internal static class SummaryRoundTripExportChecks
             Require(physical.Worksheet(SummaryRoundTrip.Meta).Cell("A1").GetString()==SummaryScopedRoundTripWorkbook.Format,
                 "Legacy marker must not escape scoped parsing.");
         }
+        using(var formulas=SummaryScopedRoundTripWorkbook.Create(scoped,"owner-A",default))
+        {
+            // Simulate an Excel-saved calculated cell; only this test creates
+            // the stored result. The application reader never evaluates it.
+            formulas.Worksheet(SummaryRoundTrip.Sheet).Cell("D5").FormulaA1="2+3";
+            using var saved=new System.IO.MemoryStream();
+            formulas.SaveAs(saved,new SaveOptions{EvaluateFormulasBeforeSaving=true});saved.Position=0;
+            using var imported=new XLWorkbook(saved);
+            var proposed=SummaryScopedRoundTripWorkbook.Read(imported,scoped,"owner-A",default).Edits;
+            Require(proposed is [{Field:"qty",New:5m}],"Cached numeric formula must be imported only as the saved literal.");
+        }
         using var book = SummaryRoundTripExport.Create(snapshot);
         using var bytes = new System.IO.MemoryStream();
         book.SaveAs(bytes);

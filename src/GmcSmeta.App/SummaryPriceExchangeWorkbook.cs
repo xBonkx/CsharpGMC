@@ -54,6 +54,7 @@ internal static class SummaryPriceExchangeWorkbook
         var book = new XLWorkbook();
         AddSheet(book,source.Sale);
         AddSheet(book,source.Plan);
+        if(source.Transport is {} transport)AddSheet(book,transport);
         return book;
     }
 
@@ -90,6 +91,10 @@ internal static class SummaryPriceExchangeWorkbook
         string path,SqlSummaryPriceExchange.MixedSource source) =>
         ReadFile(path,book=>MixedChanges(book,source));
 
+    internal static (IReadOnlyDictionary<long,string> Sale,IReadOnlyDictionary<long,string> Plan,IReadOnlyDictionary<long,string> Transport) ReadMixedAll(
+        string path,SqlSummaryPriceExchange.MixedSource source)=>
+        ReadFile(path,book=>MixedChangesAll(book,source));
+
     internal static T ReadFile<T>(string path,Func<XLWorkbook,T> read)
     {
         using var stream = File.OpenRead(path);
@@ -114,12 +119,25 @@ internal static class SummaryPriceExchangeWorkbook
     internal static (IReadOnlyDictionary<long,string> Sale,IReadOnlyDictionary<long,string> Plan) MixedChanges(
         XLWorkbook book,SqlSummaryPriceExchange.MixedSource source)
     {
-        if (book.Worksheets.Count!=2 || !book.Worksheets.TryGetWorksheet(SheetName(source.Sale),out var sale) ||
+        if(source.Transport is not null)throw Invalid();
+        var result=MixedChangesAll(book,source);
+        return (result.Sale,result.Plan);
+    }
+
+    internal static (IReadOnlyDictionary<long,string> Sale,IReadOnlyDictionary<long,string> Plan,IReadOnlyDictionary<long,string> Transport) MixedChangesAll(
+        XLWorkbook book,SqlSummaryPriceExchange.MixedSource source)
+    {
+        if (book.Worksheets.Count!=(source.Transport is null?2:3) || !book.Worksheets.TryGetWorksheet(SheetName(source.Sale),out var sale) ||
             !book.Worksheets.TryGetWorksheet(SheetName(source.Plan),out var plan)) throw Invalid();
         var sales=SheetChanges(sale,source.Sale);var plans=SheetChanges(plan,source.Plan);
-        if (sales.Count+plans.Count>source.ChangeLimit)
-            throw new InvalidDataException("Книга содержит изменения вне её исходного состава.");
-        return (sales,plans);
+        IReadOnlyDictionary<long,string> transport=new Dictionary<long,string>();
+        if(source.Transport is {} header)
+        {
+            if(!book.Worksheets.TryGetWorksheet(SheetName(header),out var sheet))throw Invalid();
+            transport=SheetChanges(sheet,header);
+        }
+        if((long)sales.Count+plans.Count+transport.Count>source.ChangeLimit)throw Invalid();
+        return (sales,plans,transport);
     }
 
     private static IReadOnlyDictionary<long,string> SheetChanges(IXLWorksheet sheet,SqlSummaryPriceExchange.Source source)
@@ -188,6 +206,14 @@ internal static class SummaryPriceExchangeWorkbook
     {
         var sale=Preview(s.Sale,sales);
         return sale with {Changes=sale.Changes.Concat(Preview(s.Plan,plans).Changes).ToArray()};
+    }
+
+    internal static SummaryRoundTripPlan.Preview MixedPreviewAll(SqlSummaryPriceExchange.MixedSource source,
+        IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans,IReadOnlyDictionary<long,string> transport)
+    {
+        var preview=MixedPreview(source,sales,plans);
+        return source.Transport is {} header?
+            preview with {Changes=preview.Changes.Concat(Preview(header,transport).Changes).ToArray()}:preview;
     }
 
     private static InvalidDataException Invalid() =>

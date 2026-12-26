@@ -29,7 +29,8 @@ public sealed partial class SqlMixedCellWriteCommand
         // A part is ordered by its closed domain and first immutable root,
         // never the user's selection order nor the order of SQL OUTPUT IDs.
         // Multiple supplier/financial parts are permitted only on distinct roots.
-        var staged=source.Take(MaxCells+2).OrderBy(p=>p.PartKind).ThenBy(p=>p.PositionIds.Count==0?0:p.PositionIds.Min()).ToArray();
+        var staged=source.Take(MaxCells+2).OrderBy(p=>p.PartKind).ThenBy(p=>p.PositionIds.Count==0?0:p.PositionIds.Min())
+            .ThenBy(p=>p.NativeAdapter is SqlPurchasePriceKeyCommand number?(int)number.Field:-1).ToArray();
         if(staged.Length is <1 or >MaxCells+1 || staged.Length==1 && staged[0].PartKind!=SqlSummaryWorkbookPartKind.Financial && staged[0] is not ISqlSummaryWorkbookRetainedIdentityPart ||
             staged.Count(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity)>1 ||
             staged.Count(p=>p.PartKind==SqlSummaryWorkbookPartKind.Transport)>1 ||
@@ -80,12 +81,13 @@ public sealed partial class SqlMixedCellWriteCommand
         // Native leaf/family envelope must not overlap. The reviewed header
         // part has no roots. No part may touch contract owner/state/structure.
         var roots=new HashSet<long>();
+        var firstPartByRoot=new Dictionary<long,SqlSummaryWorkbookPart>();
         for(var partIndex=0;partIndex<staged.Length;partIndex++)
         {
             var part=staged[partIndex];
             var ids=part.PositionIds.ToHashSet();
             if(ids.Count!=part.PositionIds.Count || (part.PartKind==SqlSummaryWorkbookPartKind.Transport?ids.Count!=0:ids.Count==0) ||
-                ids.Any(id=>id<=0 || !roots.Add(id) && !(connectedRoot==id && partIndex==linkedSupplierIndex)) || part.Intent.Changes.Any(c=>
+                ids.Any(id=>id<=0 || !AdmitRoot(id,part,partIndex)) || part.Intent.Changes.Any(c=>
                     c.Target.Entity switch
                     {
                         SqlWriteEntity.Position=>part.PartKind==SqlSummaryWorkbookPartKind.Transport || !ids.Contains(c.Target.Id) ||
@@ -97,6 +99,12 @@ public sealed partial class SqlMixedCellWriteCommand
                     }))throw InvalidStaged();
         }
         if(roots.Count>MaxCells)throw InvalidStaged();
+        bool AdmitRoot(long id,SqlSummaryWorkbookPart part,int index)
+        {
+            if(roots.Add(id)){firstPartByRoot.Add(id,part);return true;}
+            return connectedRoot==id && index==linkedSupplierIndex ||
+                IndependentWorkPair(firstPartByRoot[id],part);
+        }
         // These are protective ancestor fences of the same immutable ordinary
         // owner. Coalesce only conflict testing, retaining the strongest
         // original mode in the actual combined lock plan. No field or formula
@@ -131,6 +139,16 @@ public sealed partial class SqlMixedCellWriteCommand
         RequiredKinds=Array.AsReadOnly(staged.Select(p=>p.Intent.Kind).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
         _=EnvelopeSize(staged);
     }
+
+    private static bool IndependentWorkPair(SqlSummaryWorkbookPart a,SqlSummaryWorkbookPart b)=>
+        a.PartKind==SqlSummaryWorkbookPartKind.Financial && b.PartKind==SqlSummaryWorkbookPartKind.Financial &&
+        a.NativeAdapter is SqlPurchasePriceKeyCommand first && b.NativeAdapter is SqlPurchasePriceKeyCommand second &&
+        first.Field!=second.Field && first.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+        second.Field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+        !first.HasMarkupCostDependency && !second.HasMarkupCostDependency &&
+        // Actual field/dependency scopes must remain independent. No extra
+        // coalescing for work pairs, including same physical row.
+        !a.Scope.ConflictsWith(b.Scope);
 
     private static bool LinkedPairScopesCompatible(SqlWriteScopePlan first,SqlWriteScopePlan second,long root)
     {

@@ -68,6 +68,7 @@ public partial class EstimateView
                     SummaryRoundTripUi.AddPriceExchange(menu,() => _ = Exchange(s,false),() => _ = Exchange(s,true),s.Transport is not null,s.IsPlan,documentKind:document.Kind,changeLimit:s.ChangeLimit);
             }
             // Small contract-only evidence does not require the material graph or any positions.
+            SqlSummaryPriceExchange.Source? transportSource=null;
             if (TransportAvailable())
             {
                 SqlSummaryPriceExchange.TransportStageBasis? group=null;
@@ -84,7 +85,8 @@ public partial class EstimateView
                     },default);
                     if(!Ready()) return;
                 }
-                Offer(SqlSummaryPriceExchange.CaptureTransport(articles,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,group));
+                transportSource=SqlSummaryPriceExchange.CaptureTransport(articles,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,group);
+                Offer(transportSource);
             }
             SqlSummaryPriceExchange.Source? linkedSale=null;
             if(LinkedSalesAvailable())
@@ -109,15 +111,29 @@ public partial class EstimateView
                     settings.DataSource,settings.InitialCatalog,numbers?.Numbers,suppliers));
                 if(linkedSale is null) Offer(offers.Sale);
                 Offer(offers.Plan);
-                OfferMixed(offers.Mixed??SqlSummaryPriceExchange.CaptureLegalMixed(linkedSale,offers.Plan)??SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSale,data));
+                await OfferMixed(offers.Mixed??SqlSummaryPriceExchange.CaptureLegalMixed(linkedSale,offers.Plan)??SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSale,data));
             }
-            else OfferMixed(SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSale,data));
+            else await OfferMixed(SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSale,data));
 
-            void OfferMixed(SqlSummaryPriceExchange.MixedSource? mixed)
+            async Task OfferMixed(SqlSummaryPriceExchange.MixedSource? mixed)
             {
-                if(mixed is not null && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
-                    SummaryRoundTripUi.AddPriceExchange(menu,()=>_ = Exchange(mixed.Plan,false,mixed),
-                        ()=>_ = Exchange(mixed.Plan,true,mixed),mixed:true,documentKind:document.Kind,changeLimit:mixed.ChangeLimit);
+                if(mixed is null || !Ready() || !menu.IsOpen || !ReferenceEquals(menu,button.ContextMenu))return;
+                Add(mixed);
+                if(transportSource is not {} header || document.Kind is not ("main" or "dop") || document.IsStage || mixed.Sale.LinkedSale is null)return;
+                try
+                {
+                    var all=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+                    {
+                        var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:observed);
+                        if(!cp.MatchesDisplayFloor(observed,kinds))throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
+                        return SqlSummaryPriceExchange.CaptureLegalTransportMixed(conn,tx,mixed,header,ct);
+                    },default);
+                    if(all is not null && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))Add(all);
+                }
+                catch(SqlWriteDependencyException){ /* keep the separately confirmed price and transport books */ }
+
+                void Add(SqlSummaryPriceExchange.MixedSource s)=>SummaryRoundTripUi.AddPriceExchange(menu,()=>_ = Exchange(s.Plan,false,s),
+                    ()=>_ = Exchange(s.Plan,true,s),mixed:true,documentKind:document.Kind,changeLimit:s.ChangeLimit,combinedTransport:s.Transport is not null);
             }
 
             async Task Exchange(SqlSummaryPriceExchange.Source source,bool import,SqlSummaryPriceExchange.MixedSource? mixed=null)
@@ -126,7 +142,7 @@ public partial class EstimateView
                 using var cancel = new CancellationTokenSource();
                 _summaryExcelCancellation = cancel;
                 var ct = cancel.Token;
-                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? "План закупки материалов " + SummaryRoundTripUi.PlanOwnerTitle(document.Kind) : source.Transport is null ? "Цены материалов "+
+                var caption = mixed is not null ? "Цены клиенту и план закупки "+SummaryRoundTripUi.PlanOwnerTitle(document.Kind)+(mixed.Transport is not null?" и транспорт":"") : source.IsPlan ? "План закупки материалов " + SummaryRoundTripUi.PlanOwnerTitle(document.Kind) : source.Transport is null ? "Цены материалов "+
                     (document.IsStage?"этапа":SummaryRoundTripUi.PlanOwnerTitle(document.Kind)) : "Транспорт " +
                     (document.IsStage ? "этапа" : SummaryRoundTripUi.PlanOwnerTitle(document.Kind));
                 bool Current() => !ct.IsCancellationRequested && Ready();
@@ -198,29 +214,30 @@ public partial class EstimateView
                         Filter = "Excel (*.xlsx)|*.xlsx", CheckFileExists = true, Multiselect = false };
                     if (picker.ShowDialog(window) != true || !Current()) return;
                     var path = picker.FileName;
-                    var (prices,sales,preview,prepared) = await Task.Run(() =>
+                    var (prices,sales,preview,prepared,transportCount) = await Task.Run(() =>
                     {
                         if (mixed is not null)
                         {
-                            var (sell,plan)=SummaryPriceExchangeWorkbook.ReadMixed(path,mixed);
-                            var view=SummaryPriceExchangeWorkbook.MixedPreview(mixed,sell,plan);
-                            if (sell.Count+plan.Count==0)
-                                return (plan,sell,view,(SqlWritePreparedCommand?)null);
-                            var batch=SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixed,sell,plan,Guid.NewGuid(),session);
-                            return (plan,sell,view,SqlWriteExecutor.Prepare(batch.Intent,batch));
+                            var (sell,plan,transport)=SummaryPriceExchangeWorkbook.ReadMixedAll(path,mixed);
+                            var view=SummaryPriceExchangeWorkbook.MixedPreviewAll(mixed,sell,plan,transport);
+                            if ((long)sell.Count+plan.Count+transport.Count==0)
+                                return (plan,sell,view,(SqlWritePreparedCommand?)null,0);
+                            var batch=mixed.Transport is null?SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixed,sell,plan,Guid.NewGuid(),session):
+                                SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixed,sell,plan,transport,Guid.NewGuid(),session);
+                            return (plan,sell,view,SqlWriteExecutor.Prepare(batch.Intent,batch),transport.Count);
                         }
                         var changes = SummaryPriceExchangeWorkbook.Read(path,source);
                         var display = SummaryPriceExchangeWorkbook.Preview(source,changes);
-                        if (changes.Count == 0) return (changes,(IReadOnlyDictionary<long,string>?)null,display,(SqlWritePreparedCommand?)null);
+                        if (changes.Count == 0) return (changes,(IReadOnlyDictionary<long,string>?)null,display,(SqlWritePreparedCommand?)null,0);
                         if (source.Transport is not null)
                         {
                             var transport = SqlSummaryPriceExchange.PrepareTransportCommand(source,changes,nonce,session);
-                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,transport);
+                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,transport,0);
                         }
                         if (source.IsPlan)
                         {
                             var planned=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,changes,Guid.NewGuid(),session);
-                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(planned.Intent,planned));
+                            return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(planned.Intent,planned),0);
                         }
                         var command = source.LinkedSale is not null
                             ? SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(source,changes,Guid.NewGuid(),session)
@@ -228,7 +245,7 @@ public partial class EstimateView
                                 ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)
                                 : SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
                         if (source.LinkedSale is null && source.CompanySaleBasis is null) SqlFinancialGraphCommand.RequireExchangeGraph(command,source);
-                        return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(command.Intent,command));
+                        return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(command.Intent,command),0);
                     },ct);
                     if (!Current()) throw new SqlWriteDependencyException("Снимок КП изменился. Откройте обмен заново.");
                     if (prepared is null) { SetStatus("В книге нет изменений.",false); return; }
@@ -237,13 +254,13 @@ public partial class EstimateView
                     IReadOnlyDictionary<long,CostSummaryRow>? money=null;
                     string? detail=null;
                     var ids=source.Transport is null ? prices.Keys.Union(sales?.Keys??[]).ToArray() : Array.Empty<long>();
-                    if (source.Transport is null)
+                    if (source.Transport is null && ids.Length!=0)
                     {
                         var paint=await Task.Run(() =>
                         {
                             var images=SqlServerCostSummary.PreparedMoneyRows(data,ids,prepared.Intent.Changes);
                             if (!source.IsPlan) return (Images:images,Before:0m,After:0m);
-                            if (images.Count!=ids.Length || prices.Any(pair=>!images.TryGetValue(pair.Key,out var next) ||
+                            if (mixed?.Sale.LinkedSale is null && images.Count!=ids.Length || prices.Any(pair=>!images.TryGetValue(pair.Key,out var next) ||
                                 next.Plan.HasValue != (pair.Value.Length != 0)))
                                 throw new SqlWriteDependencyException("План и суммы строк не совпадают с исходным снимком.");
                             return (Images:images,Before:data.Rows.Where(r=>images.ContainsKey(r.Id)).Sum(r=>r.MCost),
@@ -251,7 +268,9 @@ public partial class EstimateView
                         },ct);
                         // A missing sale projection must not veto an already valid writer or
                         // publish a partial total. The plan confirmation still needs every row.
-                        if (paint.Images.Count==ids.Length) money=paint.Images;
+                        // A combined transport write changes header totals too.
+                        // Do not publish a row-only aggregate as its full result.
+                        if (paint.Images.Count==ids.Length && transportCount==0) money=paint.Images;
                         if (source.IsPlan)
                         {
                             detail=$"Закуп по изменённым строкам ({ids.Length}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
@@ -274,8 +293,8 @@ public partial class EstimateView
                         pending=WithSummaryAggregate(label,prepared,money);
                     }
                     await SubmitScopedCellAsync(prepared,ids,
-                        caption,source.IsPlan ? "purchase_price" : source.Transport is null ? "price" : "transport_amount",
-                        $"Изменено значений: {prices.Count+(sales?.Count??0)}",ownerBeforeAdmission:OwnerCurrent,
+                        caption,transportCount>0 && ids.Length==0?"transport_amount":source.IsPlan ? "purchase_price" : source.Transport is null ? "price" : "transport_amount",
+                        $"Изменено значений: {prices.Count+(sales?.Count??0)+transportCount}",ownerBeforeAdmission:OwnerCurrent,
                         cellOutcome:money is not null ? outcome=>NotifyPendingCellOutcome(pending,outcome) : null,
                         displayAccepted:money is not null ? ShowPrices : null);
                 }

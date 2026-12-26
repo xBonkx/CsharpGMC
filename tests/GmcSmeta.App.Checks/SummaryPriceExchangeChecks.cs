@@ -240,6 +240,36 @@ internal static class SummaryPriceExchangeChecks
             }
             finally { File.Delete(mixedPath); }
         }
+        // Physical three-sheet grammar: changing the third sheet may
+        // never turn a stale/deleted sheet into a successful two-sheet load.
+        var headerValues=SqlTotalsArticlePolicy.Articles.Select(_=>SqlWriteValue.From(null)).ToArray();
+        headerValues[(int)SqlTotalsArticle.TransportCost]=SqlWriteValue.From(11d);
+        headerValues[(int)SqlTotalsArticle.TransportAmount]=SqlWriteValue.From(14d);
+        var headerOriginal=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+                [1L,9L,epoch,SqlWriteValue.From(""),headerValues,SqlWriteValue.From(false),SqlWriteValue.From("sum"),true,
+                SqlWriteValue.From("Расчёт"),null,false,false,false,false]);
+        var headerData=new CostSummaryData([],[],[("Транспорт",11m,14m,"trans")],[],0m);
+        var header=SqlSummaryPriceExchange.CaptureTransport(headerOriginal,headerData,cursor,"server","db",
+            mixedOriginal.FixtureNonce)??throw new Exception("Missing header workbook grammar.");
+        var triple=mixedSource with {Transport=header};
+        using(var tripleBook=SummaryPriceExchangeWorkbook.CreateMixed(triple))
+        {
+            Require(tripleBook.Worksheets.Count==3,"Missing transport sheet.");
+            var untouched=SummaryPriceExchangeWorkbook.MixedChangesAll(tripleBook,triple);
+            Require(untouched.Sale.Count+untouched.Plan.Count+untouched.Transport.Count==0,"Untouched triple changed.");
+            tripleBook.Worksheet(1).Cell("F3").Value=23d;
+            tripleBook.Worksheet(2).Cell("F3").Value=17d;
+            tripleBook.Worksheet(3).Cell("F3").Value=19d;
+            var changes=SummaryPriceExchangeWorkbook.MixedChangesAll(tripleBook,triple);
+            Require(changes.Sale.Count==1 && changes.Plan.Count==1 && changes.Transport.Count==1,
+                "One change on each sheet must survive the shared parser.");
+            try{SummaryPriceExchangeWorkbook.MixedChanges(tripleBook,triple);throw new Exception("Two-sheet route dropped transport.");}
+            catch(InvalidDataException){}
+            tripleBook.Worksheet(3).Cell("E3").Value="foreign";
+            try{SummaryPriceExchangeWorkbook.MixedChangesAll(tripleBook,triple);throw new Exception("Stale transport source admitted.");}
+            catch(InvalidDataException){}
+        }
         CheckWidePhysicalWorkbook(companyMixedOriginal,mixedData,cursor);
         CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,false);
         CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true);

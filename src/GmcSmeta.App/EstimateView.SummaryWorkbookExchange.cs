@@ -255,7 +255,8 @@ public partial class EstimateView
                     prepared=await SqlServerSummaryExcel.PrepareMixedExistingAsync(connection,nonce,contract,session,capture.Cursor,
                         kinds,data,suppliers!,numbers!.Numbers,file.Edits,ct);
                 }
-                else if(file.Edits.All(e=>e.Field is "price" or "purchase_price") && PricesReady())
+                else if(file.Edits.All(e=>e.Field is "price" or "purchase_price" or "transport_cost" or "transport_amount") &&
+                    rowEdits.Length>0 && PricesReady() && (transportEdits.Length==0 || TransportReady()))
                 {
                     prepared=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,t)=>
                     {
@@ -270,7 +271,7 @@ public partial class EstimateView
                             var proof=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,linkBasis.Original,t,
                                 companyFamilyRoots:SqlSummaryPriceExchange.CompanyFamilySaleRoots(linkBasis.Original,data));
                             linkedSource=SqlSummaryPriceExchange.CaptureLinkedSale(proof,data,cursor,settings.DataSource,settings.InitialCatalog);
-                            if(plans.Count==0 && linkedSource is not null && Matches(linkedSource,"price"))
+                            if(transportEdits.Length==0 && plans.Count==0 && linkedSource is not null && Matches(linkedSource,"price"))
                                 command=SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(linkedSource,sales,op,session);
                         }
                         if(command is null && priceBasis is not null && FinancialBasisCurrentAt(priceBasis) && !doc.IsStage && !estimate.MoneyFromStages)
@@ -280,15 +281,14 @@ public partial class EstimateView
                             if((offers.Mixed??SqlSummaryPriceExchange.CaptureLegalMixed(linkedSource,offers.Plan)??SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSource,data)) is {} mixed &&
                                 Matches(mixed.Sale,"price") && Matches(mixed.Plan,"purchase_price"))
                             {
-                                SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,mixed,t);
-                                command=SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixed,sales,plans,op,session);
+                                command=PrepareMixed(mixed);
                             }
-                            else if(sales.Count==0 && offers.Plan is {} plan && Matches(plan,"purchase_price"))
+                            else if(transportEdits.Length==0 && sales.Count==0 && offers.Plan is {} plan && Matches(plan,"purchase_price"))
                             {
                                 SqlFinancialGraphCommand.RequireSummaryPlanExchangeSources(conn,tx,plan,t);
                                 command=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,plans,op,session);
                             }
-                            else if(plans.Count==0 && offers.Sale is {} sale && Matches(sale,"price"))
+                            else if(transportEdits.Length==0 && plans.Count==0 && offers.Sale is {} sale && Matches(sale,"price"))
                             {
                                 command=sale.CompanySaleBasis is not null
                                     ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(sale,sales,op,session)
@@ -299,11 +299,28 @@ public partial class EstimateView
                         if(command is null && SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSource,data) is {} linkedMixed &&
                             Matches(linkedMixed.Sale,"price") && Matches(linkedMixed.Plan,"purchase_price"))
                         {
-                            SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,linkedMixed,t);
-                            command=SqlFinancialGraphCommand.CreateSummaryMixedExchange(linkedMixed,sales,plans,op,session);
+                            command=PrepareMixed(linkedMixed);
                         }
                         if(command is null)throw new SqlWriteDependencyException("Цены и связи строк не подтверждены единым исходным снимком.");
                         return SqlWriteExecutor.Prepare(command.Intent,command);
+
+                        SqlFinancialGraphCommand PrepareMixed(SqlSummaryPriceExchange.MixedSource prices)
+                        {
+                            if(transportEdits.Length==0)
+                            {
+                                SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,prices,t);
+                                return SqlFinancialGraphCommand.CreateSummaryMixedExchange(prices,sales,plans,op,session);
+                            }
+                            var headerProof=SqlSummaryPriceExchange.ReadTransportProof(conn,tx,articles!,t);
+                            var header=SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,headerProof.Group)
+                                ??throw Changed();
+                            var values=transportEdits.ToDictionary(e=>(long)(e.Field=="transport_cost"?SqlTotalsArticle.TransportCost:SqlTotalsArticle.TransportAmount),
+                                e=>e.New is decimal n?SqlSummaryPriceExchange.PriceText(n):"");
+                            var complete=SqlSummaryPriceExchange.CaptureLegalTransportMixed(conn,tx,prices,header,t)??throw Changed();
+                            // CaptureLegalTransportMixed independently validates the exact native
+                            // graph and both source proofs in this same Snapshot.
+                            return SqlFinancialGraphCommand.CreateSummaryMixedExchange(complete,sales,plans,values,op,session);
+                        }
 
                         bool FinancialBasisCurrentAt(ScopedFinancialBasis b)=>ReferenceEquals(b.Cursor,cursor) &&
                             b.Original.Identity.ContractId==contract && b.Original.Identity.ObjectId==obj && b.Original.FixtureNonce==nonce;
@@ -317,6 +334,9 @@ public partial class EstimateView
                                 (f=="price"?r.Price??0m:r.Price)==(decimal?)e.Old);
                         }
                     },ct);
+                    if(transportEdits.Any(e=>e.Field=="transport_cost") && articles?.TransportNote is {} note && !note.MatchesNative(""))
+                        preview=preview with {Changes=preview.Changes.Append(new SummaryRoundTripPlan.Change(
+                            new(null,null,null,null,"transport_note",note.Value,"Очистить"),"Транспорт",note.Value,SummaryRoundTripPlan.Status.Apply)).ToArray()};
                 }
                 else if(file.Edits.All(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price") && RowsReady())
                 {
@@ -405,8 +425,7 @@ public partial class EstimateView
             if(!orders.TryGetValue(row.Id,out var native) || native.Order is not int order ||
                 !identity.Rows.TryGetValue(row.Id,out var original) || native.SystemId!=original.System ||
                 fields.Values.Any(e=>e.SystemId!=native.SystemId || e.OriginalName!=(original.Name.Value as string)?.Trim() ||
-                    e.OriginalUnit!=(original.Unit.Value as string)?.Trim()) ||
-                fields.TryGetValue("purchase_price",out var plan) && plan.New is null)throw Invalid();
+                    e.OriginalUnit!=(original.Unit.Value as string)?.Trim()))throw Invalid();
             foreach(var e in fields.Values)
             {
                 if(!graph.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,e.Field),out var raw) ||
@@ -415,8 +434,9 @@ public partial class EstimateView
                     throw Invalid();
             }
             object? Value(string key)=>fields.GetValueOrDefault(key)?.New;
-            result.Add(new(new(row.Id,(string?)Value("name"),(string?)Value("unit"),(decimal?)Value("qty"),
-                (decimal?)Value("price"),(decimal?)Value("purchase_price")),order));
+            result.Add(new SqlEstimateIdentityCommand.ExcelReplacement(new(row.Id,(string?)Value("name"),(string?)Value("unit"),(decimal?)Value("qty"),
+                (decimal?)Value("price"),(decimal?)Value("purchase_price")),order)
+                {ClearPurchase=fields.TryGetValue("purchase_price",out var plan) && plan.New is null});
         }
         if(result.Count!=groups.Count || !SqlEstimateIdentityCommand.SupportsExcelReplacement(identity,result.Select(r=>r.Input.PositionId).ToArray()))throw Invalid();
         return result;
