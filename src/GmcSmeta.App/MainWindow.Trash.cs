@@ -67,7 +67,12 @@ public partial class MainWindow
                     throw new InvalidOperationException("Контекст корзины изменился.");
                 var operation = Guid.NewGuid();
                 SqlWritePreparedCommand prepared;
-                if (dialog.ScopedForgetSelection is { } discard)
+                if (dialog.ScopedForgetBatch is { } batch)
+                {
+                    var command = SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,batch,operation,_shellTrashSession);
+                    prepared = SqlWriteExecutor.Prepare(command.Intent,command);
+                }
+                else if (dialog.ScopedForgetSelection is { } discard)
                 {
                     var command = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, operation, _shellTrashSession);
                     prepared = SqlWriteExecutor.Prepare(command.Intent, command);

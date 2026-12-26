@@ -2922,6 +2922,72 @@ internal static partial class SqlSchema32StructuralChecks
             "Permanent discard changed another protected or historical snapshot.");
         Pass("s1_schema32_trash_forget_exact_standalone_receipt_and_protected_snapshot");
         Pass("s1_schema32_trash_forget_native_three_roots_retain_protected_and_incomplete");
+        // A fresh two-root selection goes through a single read checkpoint,
+        // then a single typed intent. Drift only the second root after the
+        // prompt, so the first member's DELETE and audit must roll back.
+        var batchA=SeedRestore(false,true);
+        var batchB=SeedRestore(false,true);
+        SqlTrashForgetCommand BatchForget(Guid owner)
+        {
+            var (entries,cursor)=Await(SqlServerTrash.ReadOwnedStageListAsync(cs,nonce,0,epoch,default,
+                includeStandalone:true,displayed:null));
+            var selected=entries.Where(e=>e.Id==batchA.Trash || e.Id==batchB.Trash).ToArray();
+            var originals=Await(SqlTrashForgetCommand.CaptureOwnedEntriesAsync(cs,nonce,selected,epoch,default,cursor));
+            return SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,originals,Guid.NewGuid(),owner);
+        }
+        var staleBatch=BatchForget(session);
+        Check(staleBatch.Intent.Changes.Count==2 && staleBatch.Intent.Changes[0].Target.Id==batchA.Trash &&
+            staleBatch.Intent.Changes[1].Target.Id==batchB.Trash,"Batch does not address both native entries.");
+        var firstBefore=Shown(batchA.Trash);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlTrashForgetCommand.FixtureKind,creationParent);
+            using var drift=new SqlCommand("UPDATE dbo.trash SET title=title+N' peer' WHERE id=@id",conn,tx);
+            drift.Parameters.Add("@id",SqlDbType.BigInt).Value=batchB.Trash;
+            Check(SqlDmlCount.Execute(drift)==1,"Missing second root drift.");
+            tx.Commit();
+        }
+        var secondBefore=Shown(batchB.Trash);
+        string[] BatchPayloads()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var values=new List<string>();
+            foreach(var id in new[]{batchA.Trash,batchB.Trash})
+            {
+                using var record=SqlServerTrash.ReadStageRestoreRecord(conn,tx,id,token:ct,allowObject:true);
+                values.Add(record.Digest);
+            }
+            return values.ToArray();
+        },default));
+        var payloadsBefore=BatchPayloads();
+        Check(Execute(staleBatch.Intent,staleBatch).State==SqlWriteExecutionState.Rejected,
+            "Stale second root accepted or partial first deletion committed.");
+        Check(SqlServerTrash.SameTrashMetadata(firstBefore,Shown(batchA.Trash)) &&
+            SqlServerTrash.SameTrashMetadata(secondBefore,Shown(batchB.Trash)) &&
+            payloadsBefore.SequenceEqual(BatchPayloads()) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,staleBatch.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Rejected batch failed exact rollback of both snapshots.");
+        var staleAuditCount=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'trash' AND action=N'forget' AND details LIKE @marker;",conn,tx);
+            cmd.Parameters.Add("@marker",SqlDbType.NVarChar,100).Value=$"S1:{staleBatch.Intent.OperationId:N}:trash:%";
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        Check(staleAuditCount==0,"Failed batch left a partial native forget audit.");
+        var freshBatch=BatchForget(peer);
+        var batchAck=Applied(freshBatch.Intent,freshBatch);
+        var batchReceipt=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var removed=freshBatch.ReadReceiptValues(conn,tx,ct);
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation;",conn,tx);
+            cmd.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=freshBatch.Intent.OperationId;
+            Check(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))==1,"Batch did not write precisely one immutable journal operation.");
+            return removed;
+        },default));
+        Check(batchReceipt.Count==2 && batchAck.Receipt!.Changes.Count==2 &&
+            batchAck.Receipt.Changes.All(c=>batchReceipt.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
+            "Batch receipt has no exact per-entry terminal native proof.");
+        Pass("s1_schema32_trash_forget_atomic_batch_rolls_back_first_on_stale_second");
         // Use the real trash capture on isolated synthetic rows rather than a
         // shortened hand-authored JSON; exact restore requires every column.
         (long Trash,long Object,long Contract,long Agreement,long Company) SeedRestore(bool wholeObject,bool removeObject,bool multiRoot=false)

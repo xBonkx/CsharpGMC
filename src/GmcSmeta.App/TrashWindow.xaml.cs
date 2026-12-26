@@ -30,6 +30,7 @@ public partial class TrashWindow : Window
     private bool ScopedReadCurrent => _scopedReadCurrent?.Invoke() ?? true;
     internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
     internal SqlTrashForgetCommand.Original? ScopedForgetSelection { get; private set; }
+    internal IReadOnlyList<SqlTrashForgetCommand.Original>? ScopedForgetBatch { get; private set; }
     internal SqlStandaloneTrashRestoreCommand.Original? ScopedStandaloneSelection { get; private set; }
     internal SqlEmptyDopTrashRestoreCommand.Original? ScopedEmptyDopSelection { get; private set; }
     private string _revision = "";
@@ -67,6 +68,11 @@ public partial class TrashWindow : Window
         if (scopedNonce is not null)
         {
             EmptyDocumentEntryNumberColumn.Visibility = Visibility.Visible;
+            if(fullId==0)
+            {
+                TrashGrid.SelectionMode=System.Windows.Controls.DataGridSelectionMode.Extended;
+                System.Windows.Controls.ToolTipService.SetShowOnDisabled(ForgetButton,true);
+            }
             Title = fullId == 0 ? "Корзина" : "Корзина — этапы открытого КП и отдельные записи";
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(RestoreButton, true);
             TrashGrid.SelectionChanged += (_, _) => RefreshScopedSelectionButtons();
@@ -152,13 +158,21 @@ public partial class TrashWindow : Window
     {
         if (_scopedNonce is null) return;
         var ready = _canWrite && IsLoaded && ScopedReadCurrent && _loadCancellation is null && !_mutationBusy &&
-            !_commitUncertain && TrashGrid.SelectedItems.Count == 1;
-        var row = ready ? TrashGrid.SelectedItem as Row : null;
+            !_commitUncertain;
+        var row = ready && TrashGrid.SelectedItems.Count==1 ? TrashGrid.SelectedItem as Row : null;
         RestoreButton.IsEnabled = row is not null && CanSelectScoped(row, forget: false);
-        ForgetButton.IsEnabled = row is not null && CanSelectScoped(row, forget: true);
+        var selected=TrashGrid.SelectedItems.OfType<Row>().ToArray();
+        ForgetButton.IsEnabled = ready && (row is not null && CanSelectScoped(row, forget: true) || CanSelectBatch(selected));
+        ForgetButton.ToolTip=selected.Length>1
+            ? "Только независимые записи (до 16). Связанные этапы и допсоглашения проверяются отдельно." : null;
         RestoreButton.ToolTip = row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
             ? "Восстановление допсоглашения пока не допущено на этом подключении. Запись остаётся в корзине." : null;
     }
+
+    private bool CanSelectBatch(IReadOnlyCollection<Row> rows) =>
+        _scopedFullId==0 && rows.Count is >=2 and <=SqlTrashForgetCommand.OrdinaryBatchLimit &&
+        rows.All(row=>!row.Entry.IsPairedEmptyDop && row.Entry.StageOf is null &&
+            row.Entry.Kind is "object" or "contract");
 
     private bool CanSelectScoped(Row row, bool forget)
     {
@@ -327,11 +341,66 @@ public partial class TrashWindow : Window
         else if (reload && IsLoaded) await SafeReloadAsync();
     }
 
+    private async Task SelectScopedForgetBatchAsync(string nonce)
+    {
+        if(!_canWrite || !IsLoaded || !ScopedReadCurrent || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+            _scopedDisplayedCursor is not { IsPartial:false } shown) return;
+        var selected=TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id).ToArray();
+        if(!CanSelectBatch(selected)) return;
+        using var cancellation=new CancellationTokenSource();
+        _loadCancellation=cancellation;
+        var token=cancellation.Token;
+        RestoreButton.IsEnabled=ForgetButton.IsEnabled=false;
+        TrashGrid.IsEnabled=false;
+        EmptyText.Text="Проверка выбранных снимков корзины…";
+        EmptyText.Visibility=Visibility.Visible;
+        bool SameSelection()=>!token.IsCancellationRequested && IsLoaded && ScopedReadCurrent &&
+            ReferenceEquals(_scopedDisplayedCursor,shown) &&
+            selected.SequenceEqual(TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id));
+        IReadOnlyList<SqlTrashForgetCommand.Original>? batch=null;
+        bool accepted=false,reload=false;
+        try
+        {
+            batch=await SqlTrashForgetCommand.CaptureOwnedEntriesAsync(_connectionString,nonce,
+                selected.Select(row=>row.Entry).ToArray(),_scopedEpoch,token,shown);
+            if(!SameSelection()) return;
+            var details=string.Join("\n",selected.Select(row=>$"№{row.Id}: {row.ObjectName} — {row.Title} (позиций: {row.RowsText})"));
+            accepted=MessageBox.Show(this,$"Удалить навсегда все {selected.Length} записей?\n{details}\n"+
+                "Снимки будут удалены без возможности возврата. При изменении или защите хотя бы одной записи все останутся в корзине.",
+                "Удалить навсегда",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes && SameSelection();
+        }
+        catch(Exception ex)
+        {
+            if(token.IsCancellationRequested || !IsLoaded) return;
+            reload=true;
+            var ticket=new ErrorLog().Record(ErrorCategory.TrashRejected,ex);
+            MessageBox.Show(this,ex is SqlWriteDependencyException?ex.Message:ticket.Notification,
+                "Корзина",MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _loadCancellation=null;
+            if(IsLoaded && !token.IsCancellationRequested)
+            {
+                TrashGrid.IsEnabled=true;
+                RefreshScopedSelectionButtons();
+                EmptyText.Visibility=Visibility.Collapsed;
+            }
+        }
+        if(accepted && batch is not null && SameSelection())
+        {
+            ScopedForgetBatch=batch;
+            DialogResult=true;
+        }
+        else if(reload && IsLoaded) await SafeReloadAsync();
+    }
+
     private async Task ForgetAsync()
     {
         if (_scopedNonce is { } nonce)
         {
-            await SelectScopedStageAsync(nonce, forget: true);
+            if(TrashGrid.SelectedItems.Count>1) await SelectScopedForgetBatchAsync(nonce);
+            else await SelectScopedStageAsync(nonce, forget: true);
             return; // no legacy fallback in scoped selector
         }
         if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||

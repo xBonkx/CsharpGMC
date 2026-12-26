@@ -9,6 +9,7 @@ namespace GmcSmeta.Core.Db;
 /// and legal-history safeguards remain in the common ForgetCore.</summary>
 internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
 {
+    internal const int OrdinaryBatchLimit = 16;
     internal const string FixtureKind = "fixture32_trash_forget";
     internal static bool IsTrashOnlyTarget(SqlWriteTarget target) =>
         target.Entity == SqlWriteEntity.Trash && target.Field == "snapshot";
@@ -21,6 +22,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly SqlServerTrash.RetiredTrashRows? ordinaryRows;
+    private readonly SqlTrashForgetCommand[]? ordinaryBatch;
 
     private SqlTrashForgetCommand(string nonce, Original original, Guid operation, Guid session)
     {
@@ -67,6 +69,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         {
             if(original.Stage is not null || original.Paired is not null) throw new ArgumentException("Ambiguous trash snapshot.");
             ordinaryRows=SqlServerTrash.ReadOrdinaryForgetRows(envelope,original.Entry.Kind,original.Entry.Rows);
+            original=original with{Ordinary=envelope.Clone()};
         }
         this.original = original;
         Intent = new(operation, session, FixtureKind,
@@ -77,6 +80,94 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
 
     internal static SqlTrashForgetCommand CreateOwnedSchema32(string nonce, Original original,
         Guid operation, Guid session) => new(nonce, original, operation, session);
+
+    // One existing operation, one session and journal. The private single
+    // entry adapters below are only the exact existing validation/DML/proof;
+    // they are never submitted separately to the executor.
+    private SqlTrashForgetCommand(SqlTrashForgetCommand[] members)
+    {
+        ordinaryBatch=members;
+        FixtureNonce=members[0].FixtureNonce;
+        original=members[0].original;
+        var first=members[0].Intent;
+        Intent=new(first.OperationId,first.ClientSessionId,FixtureKind,
+            members.SelectMany(m=>m.Intent.Changes),members.SelectMany(m=>m.Intent.Expectations),
+            atomicGroupId:first.OperationId,protocolEpoch:original.Epoch);
+        scope=new(members.SelectMany(m=>m.scope.Requests));
+    }
+
+    internal static SqlTrashForgetCommand CreateOwnedBatchSchema32(string nonce,IReadOnlyList<Original> originals,
+        Guid operation,Guid session)
+    {
+        RequireOrdinaryBatchSelection(originals.Select(o=>o.Entry).ToArray());
+        var members=originals.OrderBy(o=>o.Entry.Id).Select(o=>new SqlTrashForgetCommand(nonce,o,operation,session)).ToArray();
+        if(members.Any(m=>m.ordinaryRows is null || m.original.Ordinary is null ||
+            m.original.Stage is not null || m.original.Paired is not null || m.original.Epoch!=members[0].original.Epoch))
+            throw new SqlWriteDependencyException("Записи корзины не относятся к одной проверенной версии.");
+        var owners=new HashSet<long>();var docs=new HashSet<long>();var systems=new HashSet<long>();var positions=new HashSet<long>();
+        foreach(var member in members)
+        {
+            var rows=member.ordinaryRows!;
+            var root=member.original.Ordinary!.Value;
+            if(rows.Object is long obj && !owners.Add(obj) ||
+                rows.Documents.Any(id=>!docs.Add(id)) || rows.Systems.Any(id=>!systems.Add(id)) || rows.Positions.Any(id=>!positions.Add(id)) ||
+                root.TryGetProperty("kp_source_links",out var links) && links.GetArrayLength()!=0)
+                throw new SqlWriteDependencyException("Снимки имеют общие строки или внешние связи. Удалите их отдельно после проверки.");
+        }
+        // A whole retired object and a separate retired contract from that
+        // object do not form independent snapshots, even with disjoint PKs.
+        if(members.Any(m=>m.original.Entry.Kind=="contract" && owners.Contains(
+            m.original.Ordinary!.Value.GetProperty("contracts")[0].GetProperty("object_id").GetInt64())) ||
+            (long)docs.Count+systems.Count+positions.Count>SqlWriteGeneratedIds.MaxCount)
+            throw new SqlWriteDependencyException("Снимки не независимы или превышают проверяемый объём.");
+        return new(members);
+    }
+
+    private static void RequireOrdinaryBatchSelection(IReadOnlyCollection<SqlServerTrash.TrashEntry> entries)
+    {
+        if(entries.Count is <2 or >OrdinaryBatchLimit || entries.Select(e=>e.Id).Distinct().Count()!=entries.Count ||
+            entries.Any(e=>e.Id<=0 || e.Kind is not ("object" or "contract") || e.StageOf is not null || e.IsPairedEmptyDop))
+            throw new SqlWriteDependencyException("Выберите от 2 до 16 независимых записей. Связанные этапы и ДС проверяются отдельно.");
+    }
+
+    internal static Task<IReadOnlyList<Original>> CaptureOwnedEntriesAsync(string cs,string nonce,
+        IReadOnlyList<SqlServerTrash.TrashEntry> displayed,Guid epoch,CancellationToken token,SqlWriteFeedCursor shown)
+    {
+        var entries=displayed.OrderBy(e=>e.Id).ToArray();
+        RequireOrdinaryBatchSelection(entries);
+        return SqlFeedSnapshot.RunOwnedSchema32Async<IReadOnlyList<Original>>(cs,nonce,(conn,tx,ct)=>
+        {
+            if(shown.IsPartial || SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,shown).ProtocolEpoch!=epoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
+            var originals=new List<Original>(entries.Length);
+            foreach(var entry in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                originals.Add(ReadOrdinary(conn,tx,entry,epoch,ct));
+            }
+            // Validate independence before displaying the irreversible prompt.
+            _=CreateOwnedBatchSchema32(nonce,originals,Guid.NewGuid(),Guid.NewGuid());
+            return originals.AsReadOnly();
+        },token);
+    }
+
+    private static Original ReadOrdinary(SqlConnection conn,SqlTransaction tx,SqlServerTrash.TrashEntry displayed,
+        Guid epoch,CancellationToken token)
+    {
+        using var record=SqlServerTrash.ReadStageRestoreRecord(conn,tx,displayed.Id,token:token,allowObject:true);
+        if(!SqlServerTrash.SameTrashMetadata(record.Entry,displayed))
+            throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
+        return ReadOrdinary(conn,tx,record,epoch,token);
+    }
+
+    private static Original ReadOrdinary(SqlConnection conn,SqlTransaction tx,SqlServerTrash.StageRestoreRecord record,
+        Guid epoch,CancellationToken token)
+    {
+        var rows=SqlServerTrash.ReadOrdinaryForgetRows(record.Document.RootElement,record.Entry.Kind,record.Entry.Rows);
+        SqlServerTrash.RequireOrdinaryForgetColumns(conn,tx,record.Document.RootElement);
+        SqlServerTrash.RequireOrdinaryRowsRetired(conn,tx,rows,false,token);
+        return new Original(record.Entry,record.Digest,epoch,Ordinary:record.Document.RootElement.Clone());
+    }
 
     internal static async Task<Original> CaptureOwnedEntryAsync(string cs, string nonce,
         SqlServerTrash.TrashEntry displayed, Guid epoch, CancellationToken token = default, SqlWriteFeedCursor? shown = null)
@@ -102,10 +193,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
                 if(stage.Stage.Snapshot.FullId!=parent) throw new SqlWriteDependencyException("Изменился исходный этап корзины.");
                 return new Original(displayed,record.Digest,epoch,Stage:stage);
             }
-            var rows=SqlServerTrash.ReadOrdinaryForgetRows(record.Document.RootElement,record.Entry.Kind,record.Entry.Rows);
-            SqlServerTrash.RequireOrdinaryForgetColumns(conn,tx,record.Document.RootElement);
-            SqlServerTrash.RequireOrdinaryRowsRetired(conn,tx,rows,false,ct);
-            return new Original(record.Entry, record.Digest, epoch, Ordinary:record.Document.RootElement.Clone());
+            return ReadOrdinary(conn,tx,record,epoch,ct);
         }, token).ConfigureAwait(false);
     }
 
@@ -115,12 +203,16 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         VerifyTerminalForget(conn, tx, token);
-        return new Dictionary<SqlWriteTarget, SqlWriteValue>
-        { [Intent.Changes[0].Target] = SqlWriteValue.From(null) };
+        return Intent.Changes.ToDictionary(c=>c.Target,_=>SqlWriteValue.From(null));
     }
 
     internal void VerifyTerminalForget(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool forWrite = false)
     {
+        if(ordinaryBatch is { } batch)
+        {
+            foreach(var member in batch) member.VerifyTerminalForget(conn,tx,token,forWrite);
+            return;
+        }
         // Absence alone is not proof: a different employee may have restored
         // or discarded the entry. Require our exact immutable journal marker.
         using var cmd = new SqlCommand("""
@@ -167,6 +259,13 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        if(ordinaryBatch is { } batch)
+        {
+            // The common executor records only this combined receipt after
+            // every member succeeded, then runs the complete terminal proof.
+            var changes=batch.SelectMany(member=>member.Apply(conn,tx,member.Intent).Changes).ToArray();
+            return new(intent,changes);
+        }
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, original.Entry.Id,
             forWrite: true, allowObject: true);
         if (record.Digest != original.Digest || !SqlServerTrash.SameTrashMetadata(record.Entry, original.Entry))

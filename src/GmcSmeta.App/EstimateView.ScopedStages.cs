@@ -167,6 +167,13 @@ public partial class EstimateView
                 IsVisibleChanged -= RetireVisibility;
             }
             if (!owner()) return;
+            if(dialog.ScopedForgetBatch is { } ordinaryBatch)
+            {
+                var forget=SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,ordinaryBatch,Guid.NewGuid(),session);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent,forget),
+                    "Окончательное удаление из корзины","trash_snapshot",$"Выбранные записи: {ordinaryBatch.Count}");
+                return;
+            }
             if (dialog.ScopedForgetSelection is { } discard)
             {
                 var forget = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, Guid.NewGuid(), session);
