@@ -240,11 +240,9 @@ public partial class EstimateView
     private static bool MatchesMaterialCreationRoles(ScopedMaterialsSupplierBasis before,ScopedMaterialsSupplierBasis after,
         SqlMaterialSupplierCreateCommand.CreationReadback creation,IReadOnlySet<long> changed)
     {
-        static IReadOnlyDictionary<long,SqlProcurementFieldOriginal> Without(IReadOnlyDictionary<long,SqlProcurementFieldOriginal>? map,IReadOnlySet<long> ids) =>
-            map?.Where(pair=>!ids.Contains(pair.Key)).ToDictionary(pair=>pair.Key,pair=>pair.Value) ?? new Dictionary<long,SqlProcurementFieldOriginal>();
-        if(!OriginalsMatch(Without(before.Originals,changed),Without(after.Originals,changed)) ||
-            !OriginalsMatch(Without(before.InvoiceFact?.Originals,changed),Without(after.InvoiceFact?.Originals,changed)) ||
-            !before.Absent.Where(c=>!changed.Contains(c.Key)).OrderBy(c=>c.Key).SequenceEqual(after.Absent.Where(c=>!changed.Contains(c.Key)).OrderBy(c=>c.Key)) ||
+        if(!OriginalsMatch(before.Originals,after.Originals,changed) ||
+            !OriginalsMatch(before.InvoiceFact?.Originals,after.InvoiceFact?.Originals,changed) ||
+            !SqlProcurementFieldOriginal.SamePeerRoles(before.Absent,after.Absent,static (a,b)=>a==b,changed) ||
             before.Locked!=after.Locked || before.CanReassignByName!=after.CanReassignByName)return false;
         foreach(var (absence,_,proof) in creation.Created)
         {
@@ -268,15 +266,15 @@ public partial class EstimateView
         return allowed.SetEquals(after.Directory.Select(c=>(c.Id,c.Name,c.ProtocolEpoch)));
     }
 
-    private static bool OriginalsMatch(IReadOnlyDictionary<long,SqlProcurementFieldOriginal> expected,
-        IReadOnlyDictionary<long,SqlProcurementFieldOriginal> actual) => expected.Count==actual.Count &&
-        expected.All(pair=>actual.TryGetValue(pair.Key,out var value) && pair.Value.SameEvidence(value));
+    private static bool OriginalsMatch(IReadOnlyDictionary<long,SqlProcurementFieldOriginal>? expected,
+        IReadOnlyDictionary<long,SqlProcurementFieldOriginal>? actual,IReadOnlySet<long>? selected=null) =>
+        SqlProcurementFieldOriginal.SamePeerRoles(expected,actual,static (a,b)=>a.SameEvidence(b),selected);
 
     private static bool MatchesMaterialSupplierRoles(ScopedMaterialsSupplierBasis expected,ScopedMaterialsSupplierBasis actual) =>
         ReferenceEquals(expected.Cursor,actual.Cursor) && expected.Locked==actual.Locked &&
         expected.CanCreateSupplierRow==actual.CanCreateSupplierRow && expected.CanReassignByName==actual.CanReassignByName &&
-        OriginalsMatch(expected.Originals,actual.Originals) && expected.Absent.Count==actual.Absent.Count &&
-        expected.Absent.All(pair=>actual.Absent.TryGetValue(pair.Key,out var value) && pair.Value==value) &&
+        OriginalsMatch(expected.Originals,actual.Originals) &&
+        SqlProcurementFieldOriginal.SamePeerRoles(expected.Absent,actual.Absent,static (a,b)=>a==b) &&
         (expected.InvoiceFact is null ? actual.InvoiceFact is null : actual.InvoiceFact is not null &&
             OriginalsMatch(expected.InvoiceFact.Originals,actual.InvoiceFact.Originals)) &&
         (expected.Directory is null ? actual.Directory is null : actual.Directory is not null &&

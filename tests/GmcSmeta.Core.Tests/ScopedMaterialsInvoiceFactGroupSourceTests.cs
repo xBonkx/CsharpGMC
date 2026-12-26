@@ -93,9 +93,9 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("ReadScopedMaterialsSuppliers(conn,tx,checked((int)owner.ContractId),projected,terminal.Cursor,kinds,token)",src);
         Assert.Contains("!MatchesMaterialSupplierRoles(roles,refreshed)",src);
         Assert.Contains("roles=refreshed;",src);
-        Assert.Contains("pair.Value.SameEvidence(value)",src);
+        Assert.Contains("SamePeerRoles(expected,actual,static (a,b)=>a.SameEvidence(b),selected)",src);
         Assert.Contains("OriginalsMatch(expected.InvoiceFact.Originals,actual.InvoiceFact.Originals)",src);
-        Assert.Contains("expected.Absent.All(pair=>actual.Absent.TryGetValue(pair.Key,out var value) && pair.Value==value)",src);
+        Assert.Contains("SamePeerRoles(expected.Absent,actual.Absent,static (a,b)=>a==b)",src);
         Assert.Contains("row.ConfirmSupplierCreationReadback(absence,proof,creation.Delete,sale,plan)",src);
         Assert.Contains("!MatchesMaterialCreationRoles(roles,refreshed,creation!,ids)",src);
         Assert.Contains("ReadScopedMaterialsCells(conn,tx,nonce,checked((int)owner.ContractId),common,terminal.Cursor",src);
@@ -395,6 +395,65 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("TryShowSummaryMoneyShape(projection.Result,fixedDocument:true",facts);
         Assert.Contains("RestoreSummaryMoneyShape(SameBasis)",facts);
         Assert.Contains("row.OwnsCrossFinancialMoney(next)",facts);
+    }
+
+    [Fact]
+    public void SingleMaterialSupplierCreationAndUndoCompareAllPeersWithoutSortingOrCopyingTerminalRoles()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var original=new SqlMaterialSupplierAbsence(12,1200,epoch,14,13,null,"Material","ea",false,null,null)
+            {OrdinaryRootForm="kp"};
+        var selected=new HashSet<long>{original.PositionId};
+        var absences=Enumerable.Range(1,2501).ToDictionary(i=>(long)i,i=>original with {PositionId=i});
+        var refreshed=absences.ToDictionary();refreshed.Remove(original.PositionId);
+        bool Match(IReadOnlyDictionary<long,SqlMaterialSupplierAbsence> a,
+            IReadOnlyDictionary<long,SqlMaterialSupplierAbsence> b) =>
+            SqlProcurementFieldOriginal.SamePeerRoles(a,new LookupOnly<SqlMaterialSupplierAbsence>(b),static (x,y)=>x==y,selected);
+        Assert.True(Match(absences,refreshed));Assert.True(Match(refreshed,absences));
+        refreshed[2401]=refreshed[2401] with {SystemId=7};
+        Assert.False(Match(absences,refreshed));refreshed[2401]=absences[2401];
+        refreshed.Remove(2501);refreshed[4000]=original with {PositionId=4000};
+        Assert.False(Match(absences,refreshed));Assert.False(Match(refreshed,absences));
+
+        var choice=new SqlSupplierChoice(55,"Known",epoch);
+        var command=SqlMaterialSupplierCreateCommand.Create(Guid.NewGuid().ToString("N"),original,choice,Guid.NewGuid(),session);
+        var proof=new SqlMaterialSupplierCreateCommand.CreatedProof(123,new DateTime(123456),"operator",new(55,"Known"));
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            {GeneratedIdentity=command.EncodeProof(command.Intent,proof)};
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var inverse=command.CreateInverse(session,result,Guid.NewGuid());
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),result,Guid.NewGuid()));
+        Assert.Null(Assert.Single(inverse.Intent.Changes).Desired.Value);
+
+        var row=new CostMaterialsPosition(1200,14,null,"Material","ea",15m,7m,4m,null,"","","",false)
+            .CaptureNativeSaleInputs(15d,7d).CaptureNativeCostInputs(4d,null,true,null);
+        var sale=row.NativeReadValues!.Value;var plan=SqlWriteValue.From(4d);
+        var saved=row.ConfirmSupplierCreationReadback(original,proof,false,sale,plan);
+        Assert.NotNull(saved);Assert.Equal((15m,7m,(decimal?)4m),(saved.Qty,saved.Price,saved.Plan));
+        Assert.Null(saved.ConfirmSupplierCreationReadback(original,proof with {Id=124},true,sale,plan));
+        var undone=saved.ConfirmSupplierCreationReadback(original,proof,true,sale,plan);
+        Assert.Equal(row,undone);Assert.True(row.SameNativeInputs(undone!));
+
+        var peer=NativeFact(11,111,8d,epoch);
+        var before=new Dictionary<long,SqlProcurementFieldOriginal>{{11,peer}};
+        var after=new Dictionary<long,SqlProcurementFieldOriginal>{{11,peer},{1200,NativeFact(1200,123,null,epoch)}};
+        bool MatchFacts()=>SqlProcurementFieldOriginal.SamePeerRoles(before,after,static (x,y)=>x.SameEvidence(y),selected);
+        Assert.True(MatchFacts());
+        after[11]=NativeFact(11,112,8d,epoch);Assert.False(MatchFacts());
+        after[11]=NativeFact(11,111,8.00000000001d,epoch);Assert.False(MatchFacts());
+    }
+
+    // A terminal role map may be queried by key, never enumerated or copied.
+    private sealed class LookupOnly<T>(IReadOnlyDictionary<long,T> map):IReadOnlyDictionary<long,T>
+    {
+        public int Count=>map.Count;
+        public bool ContainsKey(long id)=>map.ContainsKey(id);
+        public bool TryGetValue(long id,out T value)=>map.TryGetValue(id,out value!);
+        public T this[long id]=>map[id];
+        public IEnumerable<long> Keys=>throw new NotSupportedException();
+        public IEnumerable<T> Values=>throw new NotSupportedException();
+        public IEnumerator<KeyValuePair<long,T>> GetEnumerator()=>throw new NotSupportedException();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
     }
 
     private static SqlProcurementFieldOriginal NativeFact(long position, long procurement, double? value, Guid epoch,

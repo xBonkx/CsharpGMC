@@ -67,6 +67,26 @@ public sealed class SqlProcurementFieldOriginal
         SameOwnership(other) && Value.Equals(other.Value) && Equals(Companion, other.Companion) &&
         string.Equals(SupplierName, other.SupplierName, StringComparison.Ordinal);
 
+    // Compare every unchanged role and reject extra terminal peers. Only the
+    // selected receipt IDs may be absent from one side; their own evidence is
+    // checked by the creation/deletion reader. No filtered maps or sorting.
+    internal static bool SamePeerRoles<T>(IReadOnlyDictionary<long,T>? before,
+        IReadOnlyDictionary<long,T>? after,Func<T,T,bool> equal,IReadOnlySet<long>? selected=null)
+    {
+        int terminalPeers=after?.Count??0;
+        if(selected is null && (before?.Count??0)!=terminalPeers)return false;
+        if(selected is not null && after is not null)
+            foreach(var id in selected)if(after.ContainsKey(id))terminalPeers--;
+        if(before is not null)
+            foreach(var (id,original) in before)
+            {
+                if(selected?.Contains(id)==true)continue;
+                if(after is null || !after.TryGetValue(id,out var current) || !equal(original,current))return false;
+                terminalPeers--;
+            }
+        return terminalPeers==0;
+    }
+
     internal SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
         SqlProcurementField field, SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null,
         SqlSectionIdentity? legalOwner = null, long? nativeParentId = null, bool? legalOutOfKp = null,
