@@ -38,7 +38,8 @@ internal static class SqlSchema32NumericChecks
         }
         // Logical evidence is a canonical JSON string token, not raw formula text.
         bool FormulaEquals(SqlPurchasePriceOriginal original, string? formula) =>
-            Equals(original.FormulaEvidence.Value, formula is null ? null : System.Text.Json.JsonSerializer.Serialize(formula));
+            Equals(original.FormulaEvidence.Value, formula is null ? null : System.Text.Json.JsonSerializer.Serialize(formula,
+                new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
         void Refuse<T>(Action action) where T : Exception
         {
             try { action(); }
@@ -145,7 +146,7 @@ internal static class SqlSchema32NumericChecks
             CREATE TRIGGER dbo.s1_fixture_numeric_after_audit ON dbo.change_log AFTER INSERT AS
             BEGIN
                 SET NOCOUNT ON;
-                UPDATE p SET formulas=N'{"purchase_price":"5*7","price":"123"}'
+                UPDATE p SET formulas=N'{"purchase_price":"=5*7","price":"=123"}'
                 FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id
                 WHERE i.entity=N'position' AND p.purchase_price=35;
             END;
@@ -199,7 +200,7 @@ internal static class SqlSchema32NumericChecks
                 END;
                 """),ex=>ex is InvalidDataException && ex.Message=="Physical numeric evidence mismatch.", formulaJournalFault:true);
         }
-        RejectFormulaJournal(logicalCommand,"""formulas=N'{"qty":"1*6"}'""");
+        RejectFormulaJournal(logicalCommand,"""formulas=N'{"qty":"=1*6"}'""");
         var restoredCreatedFormula=Read(logicalId,SqlPositionNumericField.Quantity);
         Check(restoredCreatedFormula.Price.Equals(logical.Value) && restoredCreatedFormula.FormulaEvidence.Equals(logical.FormulaEvidence),
             "Rollback retained a faulted formula creation.");
@@ -208,7 +209,7 @@ internal static class SqlSchema32NumericChecks
         var undoLogical=logicalCommand.CreateInverse(session,logicalAck,Guid.NewGuid());
         Check(undoLogical.RequiresOwnedFormulaCreationJournalProof,"Formula Undo skipped journal proof.");
         RejectFormulaJournal(undoLogical,"qty=999");
-        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"=2*3");
         var undoLogicalAck=Applied(undoLogical);
         Check(!undoLogicalAck.AlreadyRecorded,"Formula fault left a durable Undo receipt.");
         var undoneLogical=Read(logicalId,SqlPositionNumericField.Quantity);
@@ -219,7 +220,7 @@ internal static class SqlSchema32NumericChecks
         RejectFormulaJournal(redoLogical,"qty=999");
         var redoLogicalAck=Applied(redoLogical);
         Check(!redoLogicalAck.AlreadyRecorded,"Formula fault left a durable Redo receipt.");
-        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"=2*3");
         Pass("s1_schema32_direct_formula_create_undo_redo_verify_after_journal");
 
         // Reuse a seeded nonsummary component; do not modify fixture schema.
@@ -378,18 +379,18 @@ internal static class SqlSchema32NumericChecks
         Applied(materialChildPlanRedo.CreateInverse(session, materialChildPlanRedoAck, Guid.NewGuid()));
         Pass("s1_schema32_material_component_plan_exact_noop_peer_conflict_and_own_history");
         var next=redoLogical.AdvanceOwnedLogical(session,redoLogicalAck);
-        Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
+        Check(Equals(next.Value.Value,6d) && next.InputText=="=2*3","Logical ACK did not preserve formula.");
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
         var nextCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,next,Guid.NewGuid(),session,"3*4",
             requireInEstimate:true,formulaCreationFromEstimateEditor:true);
         Check(nextCommand.Intent.Expectations.Any(e=>e.Target.Field=="out_of_kp" &&
             e.Equals(new SqlWriteExpectation(new(SqlWriteEntity.Position,logicalId,"out_of_kp"),SqlWriteValue.From(false)))),"Repeated KP cell lost exact membership.");
         // The target key and value still match; a journal trigger changed only the peer key.
-        RejectFormulaJournal(nextCommand,"""formulas=N'{"qty":"3*4","price":"8*7"}'""");
-        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
-        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        RejectFormulaJournal(nextCommand,"""formulas=N'{"qty":"=3*4","price":"=8*7"}'""");
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"=2*3");
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"=7*8");
         var nextAck=Applied(nextCommand);
-        Check(!nextAck.AlreadyRecorded && nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4",
+        Check(!nextAck.AlreadyRecorded && nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="=3*4",
             "Next logical edit retained a faulted receipt or lost exact formula.");
         var peerFormula=Make(Read(logicalId,SqlPositionNumericField.Quantity),"4*3",peer);
         var peerFormulaAck=Applied(peerFormula);
@@ -397,17 +398,17 @@ internal static class SqlSchema32NumericChecks
         Check(staleUndo.State==SqlWriteExecutionState.Rejected &&
             staleUndo.Conflict is { Target.Field: "formula_qty", Isolated: true },
             "Undo missed a peer formula conflict with the same numeric value.");
-        Value(logicalId,SqlPositionNumericField.Quantity,12d,"4*3");
+        Value(logicalId,SqlPositionNumericField.Quantity,12d,"=4*3");
         Applied(peerFormula.CreateInverse(peer,peerFormulaAck,Guid.NewGuid()));
         var undoEdit=nextCommand.CreateInverse(session,nextAck,Guid.NewGuid());
         RejectFormulaJournal(undoEdit,"qty=999");
         var undoEditAck=Applied(undoEdit);
-        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"=2*3");
         var redoEdit=undoEdit.CreateInverse(session,undoEditAck,Guid.NewGuid());
         RejectFormulaJournal(redoEdit,"qty=999");
         Check(!Applied(redoEdit).AlreadyRecorded,"Formula edit fault retained a Redo receipt.");
-        Value(logicalId,SqlPositionNumericField.Quantity,12d,"3*4");
-        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        Value(logicalId,SqlPositionNumericField.Quantity,12d,"=3*4");
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"=7*8");
         Pass("s1_schema32_direct_formula_edit_undo_redo_verify_after_journal_and_peer_conflict");
         var planSetup=Make(Read(logicalId,SqlPositionNumericField.PurchasePrice),"50*2");
         var planSetupAck=Applied(planSetup);
@@ -438,23 +439,23 @@ internal static class SqlSchema32NumericChecks
         var peerPlanAck=Applied(peerPlan);
         Check(!SqlWriteReceipt.IsConfirmed(session,stalePlan.Intent,Execute(stalePlan)),
             "Planned markup accepted a different plan formula with the same displayed price.");
-        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"=7*8");
         var markupPlan=PlannedMarkup();
         RejectPlanJournal(markupPlan,false);
         RejectPlanJournal(markupPlan,true); // NULL cost still means a physical procurement row.
-        Value(logicalId,SqlPositionNumericField.PurchasePrice,100d,"25*4");
+        Value(logicalId,SqlPositionNumericField.PurchasePrice,100d,"=25*4");
         var markupAck=Applied(markupPlan);
         Check(!markupAck.AlreadyRecorded,"Planned markup fault left a durable receipt.");
         Value(logicalId,SqlPositionNumericField.SalePrice,120d);
         var undoPlan=markupPlan.CreateInverse(session,markupAck,Guid.NewGuid());
         RejectPlanJournal(undoPlan,true);
         var undonePlan=Applied(undoPlan);
-        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"=7*8");
         var redoPlan=undoPlan.CreateInverse(session,undonePlan,Guid.NewGuid());
         RejectPlanJournal(redoPlan,false);
         Applied(redoPlan);
         Value(logicalId,SqlPositionNumericField.SalePrice,120d);
-        Value(logicalId,SqlPositionNumericField.PurchasePrice,100d,"25*4");
+        Value(logicalId,SqlPositionNumericField.PurchasePrice,100d,"=25*4");
         // Preserve the established fixture state for later independent checks.
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
         Applied(peerPlan.CreateInverse(peer,peerPlanAck,Guid.NewGuid()));
@@ -471,7 +472,7 @@ internal static class SqlSchema32NumericChecks
         try
         {
             SetIdentity(logicalId,committedIdentity.Name.Value,"S1 peer unit after ACK");
-            Value(logicalId,SqlPositionNumericField.Quantity,12d,"3*4");
+            Value(logicalId,SqlPositionNumericField.Quantity,12d,"=3*4");
             Check(!nextCommand.MatchesOwnedReadback(nextAck.Receipt!,LatestLogicalReadback()),
                 "Unchanged numeric value and formula concealed a changed row identity after ACK.");
         }
@@ -515,7 +516,7 @@ internal static class SqlSchema32NumericChecks
                 "Formula clear accepted a stale same-key original.");
             var undoClear=clearFormula.CreateInverse(session,clearAck,Guid.NewGuid());
             var formulaClearUndoAck=Applied(undoClear);
-            Value(logicalId,field,221d,"13*17");
+            Value(logicalId,field,221d,"=13*17");
             var redoClear=undoClear.CreateInverse(session,formulaClearUndoAck,Guid.NewGuid());
             var redoAck=Applied(redoClear);
             Check(Read(logicalId,field).FormulaEvidence.Value is null,"Redo did not remove the formula.");
@@ -561,7 +562,7 @@ internal static class SqlSchema32NumericChecks
         var logicalGroup=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,logicalGroupOriginals,Guid.NewGuid(),session,
             logicalGroupRows.ToDictionary(position=>position,_=>"3*7"),Guid.NewGuid());
         var logicalGroupAck=Applied(logicalGroup);
-        Check(logicalGroup.AdvanceOwnedLogicalCells(session,logicalGroupAck).All(cell=>cell.InputText=="3*7"),
+        Check(logicalGroup.AdvanceOwnedLogicalCells(session,logicalGroupAck).All(cell=>cell.InputText=="=3*7"),
             "Logical group ACK did not advance all exact values.");
         Applied(Make(Read(logicalGroupRows[0],SqlPositionNumericField.Quantity),"7*9",peer));
         var logicalUndo=logicalGroup.CreateInverse(session,logicalGroupAck,Guid.NewGuid());
@@ -570,7 +571,7 @@ internal static class SqlSchema32NumericChecks
         Check(restoredLogical.Length==2 && restoredLogical.Zip(logicalGroupOriginals).All(pair=>
             pair.First.Value.Equals(pair.Second.Value) && pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
             "Logical group exact originals not restored.");
-        Value(logicalGroupRows[0],SqlPositionNumericField.Quantity,63d,"7*9");
+        Value(logicalGroupRows[0],SqlPositionNumericField.Quantity,63d,"=7*9");
         Pass("s1_schema32_logical_numeric_group_exact_ack_and_own_history");
 
         // KP group key differs from MaterialsMerge. A new matching peer must
@@ -602,7 +603,7 @@ internal static class SqlSchema32NumericChecks
             Guid.NewGuid(),kpGroup);
         var kpCommand=MakeKp("23*2");
         var kpAck=Applied(kpCommand);
-        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.PurchasePrice,46d,"23*2");
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.PurchasePrice,46d,"=23*2");
         Applied(kpCommand.CreateInverse(session,kpAck,Guid.NewGuid()));
         var kpStale=MakeKp("87");
         SetIdentity(kpIds[2],tag+" Е","м2");
@@ -626,7 +627,7 @@ internal static class SqlSchema32NumericChecks
         var peerSource=Make(Read(kpIds[0],SqlPositionNumericField.PurchasePrice),"99",peer);
         var peerSourceAck=Applied(peerSource);
         Check(Execute(stalePriceLike).State==SqlWriteExecutionState.Rejected,"Price-like used a stale source.");
-        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"=10+1");
         Applied(peerSource.CreateInverse(peer,peerSourceAck,Guid.NewGuid()));
         // The source is an exact no-op witness, but must still be in the
         // displayed KP after audit. A purchase-price group also requires the
@@ -646,9 +647,9 @@ internal static class SqlSchema32NumericChecks
                 "BEGIN SET NOCOUNT ON; "+faultSql+" END;",
                 ex=>ex is InvalidDataException && ex.Message is
                     ("Unexpected numeric evidence." or "Unexpected numeric row or order."));
-            Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
-            Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
-            Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+            Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"=43*2");
+            Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"=40+46");
+            Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"=10+1");
         }
         void RejectPriceLikeJournalMembership(SqlPurchasePriceKeyCommand edit, bool requireProvisionalJournal = false)
         {
@@ -667,11 +668,11 @@ internal static class SqlSchema32NumericChecks
                 formulaJournalFault:requireProvisionalJournal);
         }
         RejectPriceLikeJournalMembership(priceLike);
-        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"=10+1");
         var priceAck=Applied(priceLike);
         Check(!priceAck.AlreadyRecorded,"Faulted price-like transfer left a durable receipt.");
-        Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
-        Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
+        Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"=43*2");
+        Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"=40+46");
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,86d);
         Check(priceAck.Receipt!.Changes.Count(c=>!c.Before.Equals(c.After))==2,"Price-like modified a witness.");
         var inversePrice=priceLike.CreateInverse(session,priceAck,Guid.NewGuid());
@@ -683,7 +684,7 @@ internal static class SqlSchema32NumericChecks
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,86d);
         Applied(peerWitness.CreateInverse(peer,peerAck,Guid.NewGuid()));
         Applied(priceLike.CreateInverse(session,priceAck,Guid.NewGuid()));
-        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"=10+1");
         for(var i=0;i<seeds.Length;i++) Applied(seeds[i].CreateInverse(session,seedAcks[i],Guid.NewGuid()));
         // Material identity is trim/case invariant, not the KP/catalog key.
         SetIdentity(kpIds[0],tag+" Ё","шт");

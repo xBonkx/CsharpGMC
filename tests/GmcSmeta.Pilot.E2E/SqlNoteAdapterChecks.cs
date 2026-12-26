@@ -67,12 +67,17 @@ internal static class SqlNoteAdapterChecks
             evidence.Entered.Value is not "my note" || !Equals(Scalar("positions", "note", row), "foreign note"))
             throw new InvalidOperationException("Real note conflict did not preserve original/current/entered.");
         Pass("real_note_conflict_returns_original_current_entered_without_overwrite");
+        if (SqlWriteReceipt.IsConfirmed(session, conflictIntent, conflict))
+            throw new InvalidOperationException("Rejected result was treated as confirmed receipt evidence.");
         try
         {
             stale.AdvanceConfirmed(conflictIntent, conflict);
             throw new InvalidOperationException("Rejected write advanced the displayed original.");
         }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Only the exact confirmed", StringComparison.Ordinal)) { }
+        catch (InvalidOperationException ex) when (ex.Message == "The exact confirmed own SQL receipt is required.") { }
+        if (!Equals(stale.OriginalNote.Value, "after independent price") ||
+            !Equals(Scalar("positions", "note", row), "foreign note"))
+            throw new InvalidOperationException("Rejected original advancement changed the frozen or native note.");
         Pass("real_note_rejected_result_cannot_advance_original");
 
         var identityOriginal = Read();

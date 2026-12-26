@@ -1,3 +1,7 @@
+## S-01 — 26.12 — третья пакетная техническая приёмка
+
+- 31 точный сценарий удалён из приёмки (1230→1199); всего 92 за три пачки. [Архив с исходными критериями и PASS](S1_COMPLETED.md#третья-пакетная-приёмка--31-сценарий--26122026). Единая Release-сборка 0 errors/198 warnings, 7/7 WPF, полный Core 12783 PASS/0 FAIL/8 SKIP, адресные Core PASS, native tempdb rowversion CAS PASS. Production +0/−0, четыре test-only файла; protocol 127 PASS и schema32 writer 41 PASS до следующих явно открытых блокеров (см. CURRENT_TASK). Strict 50 ms, SQL без edge indexes, живая запись для controlled writers и выпуск остаются отдельно.
+
 ## S-01 — 26.12 — только №03, точный смешанный кадр поставщика
 
 [A1816](S1_ACCEPT_A1000.md#s01-accept-a1816) · 24→24 открытых подпункта, 5→5 основных. Existing mixed procurement/fact preview uses current shared detached row projection; a real group save/Undo + peer raw-editor probe is compiled, not executed. Код +42/−1, тесты +158/−0, App.Checks 0 ошибок, Core 214/216 (2 старых SQL shape assertions in unchanged predicate). Live active editor proof remains; no working DB, release or version change.
@@ -190,9 +194,9 @@
 
 25.12.2026 · S-01 [A1492–A1497](S1_ACCEPT_A1000.md#s01-accept-a1492): 16.1.6.1/2/3/4,16.3.2,06.3/4 целиком; №06 parent в живую приёмку; 75→68 open steps, 16→15 parents. +804/−157 src, +705/−10 tests; App.Checks 0 errors, 756/763 addressed Core (7 reproduced identical baseline source). Other paths partial. WPF/SQL not run.
 
-25.12.2026 · S-01 [A1486–A1491](S1_ACCEPT_A1000.md#s01-accept-a1486): 13.4.2,13.7.1/2,16.3.3.2 целиком; 79→75 open steps, 16 parents. +607/−223 src, +594/−39 tests; App.Checks 0 errors, 902/910 addressed Core (8 reproduced identical baseline source). 06/07/13.4.3/16 partial. WPF/SQL not run.
+25.12.2026 · S-01 [A1486–A1491](S1_COMPLETED.md#s01-accept-a1486): 13.4.2,13.7.1/2,16.3.3.2 целиком; 79→75 open steps, 16 parents. +607/−223 src, +594/−39 tests; App.Checks 0 errors, 902/910 addressed Core (8 reproduced identical baseline source). 06/07/13.4.3/16 partial. WPF/SQL not run.
 
-25.12.2026 · S-01 [A1480–A1485](S1_ACCEPT_A1000.md#s01-accept-a1480): 13.4.1,10.7.3,16.4.3.1 целиком; 82→79 open steps, 16 parents. +342/−68 src, +626/−12 tests; App.Checks 0 errors, 519/528 addressed Core (9 reproduced identical baseline source). 13.3/14.4/15.5 partial, 07.6 blocked. WPF/SQL not run.
+25.12.2026 · S-01 [A1480–A1485](S1_COMPLETED.md#s01-accept-a1480): 13.4.1,10.7.3,16.4.3.1 целиком; 82→79 open steps, 16 parents. +342/−68 src, +626/−12 tests; App.Checks 0 errors, 519/528 addressed Core (9 reproduced identical baseline source). 13.3/14.4/15.5 partial, 07.6 blocked. WPF/SQL not run.
 
 25.12.2026 · S-01 [A1474–A1479](S1_ACCEPT_A1000.md#s01-accept-a1474): 10.6.3 целиком; 83→82 open steps, 16 parents. +743/−189 src, +501/−27 tests; App.Checks 0 errors, 492/498 addressed Core (6 reproduced identical baseline source). 04/10/13/14/15 partial. WPF/SQL not run.
 

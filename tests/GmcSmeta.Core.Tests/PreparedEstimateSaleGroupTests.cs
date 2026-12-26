@@ -371,6 +371,114 @@ public sealed class PreparedEstimateSaleGroupTests
         Assert.DoesNotContain(group.CreateInverse(session,own,Guid.NewGuid()).Intent.Changes,c=>c.Target.Field=="qty");
     }
 
+    [Theory]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed)]
+    public async Task PreparedGroupMemberQuantityRequiresConfirmedQueueReceiptAndSeparatelyOwnedInverse(SqlWriteExecutionState state)
+    {
+        const int count=9, member=1;
+        var ids=Enumerable.Range(1,count).Select(i=>(long)i).ToArray();
+        var identity=new SqlEstimateIdentityOriginal(nonce,Owner,ids.Append(100L).Select(Root)){EstimateCells=true};
+        var document=Document(count,false);
+        var cells=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var id in ids.Append(100L))
+        {
+            cells[(id,"qty")]=Cell(id,Qty,.5d);
+            cells[(id,"price")]=Cell(id,Sale,2d);
+            cells[(id,"work_price")]=Cell(id,Work,4d);
+            cells[(id,"area_manual")]=Cell(id,SqlPositionNumericField.ManualArea,null);
+        }
+        var proof=Assert.IsType<SqlPurchasePriceKeyCommand.PreparedEstimateGroup>(
+            SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(Group(count),identity,key,document,count,cells));
+        var group=proof.Command;
+        var quantity=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cells[(member,"qty")],Guid.NewGuid(),session,
+            "4.00000049",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var third=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cells[(100L,"qty")],Guid.NewGuid(),session,
+            "7",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var gate=new OrderedWriteGate();
+        var groupEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quantityEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var groupResult=new TaskCompletionSource<SqlWriteExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quantityResult=new TaskCompletionSource<SqlWriteExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls=new System.Collections.Concurrent.ConcurrentQueue<Guid>();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,prepared=>
+        {
+            calls.Enqueue(prepared.Intent.OperationId);
+            if(prepared.Intent.OperationId==group.Intent.OperationId)
+            {
+                groupEntered.TrySetResult();
+                return groupResult.Task;
+            }
+            if(prepared.Intent.OperationId==quantity.Intent.OperationId)
+            {
+                quantityEntered.TrySetResult();
+                return quantityResult.Task;
+            }
+            return Task.FromResult(Confirm(prepared.Intent));
+        }));
+        Task<ContractCellSaveQueue.Receipt> Enqueue(SqlPurchasePriceKeyCommand command)=>
+            queue.EnqueueScoped(SqlWriteExecutor.Prepare(command.Intent,command),gate.Reserve());
+        var first=Enqueue(group);
+        try
+        {
+            await groupEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(first.IsCompleted);
+            Assert.False(proof.CanFollowConfirmedMemberQuantity(identity,key,cells,null,member));
+            Assert.Null(proof.ComposeConfirmedMemberQuantity(identity,key,cells,null,quantity));
+            Assert.Equal(new[]{group.Intent.OperationId},calls);
+            groupResult.SetResult(state==SqlWriteExecutionState.ConfirmedApplied?Confirm(group.Intent):new(state));
+            var acknowledged=await first.WaitAsync(TimeSpan.FromSeconds(5));
+            var tail=proof.ComposeConfirmedMemberQuantity(identity,key,cells,acknowledged.ScopedResult,quantity);
+            if(state!=SqlWriteExecutionState.ConfirmedApplied)
+            {
+                Assert.False(acknowledged.Saved);
+                Assert.Equal(state==SqlWriteExecutionState.Unconfirmed,acknowledged.UnknownCommit);
+                Assert.False(proof.CanFollowConfirmedMemberQuantity(identity,key,cells,acknowledged.ScopedResult,member));
+                Assert.Null(tail);
+                Assert.Equal(new[]{group.Intent.OperationId},calls);
+                return;
+            }
+
+            Assert.True(acknowledged.Saved);
+            Assert.NotNull(tail);
+            Assert.True(proof.CanFollowConfirmedMemberQuantity(identity,key,cells,acknowledged.ScopedResult,member));
+            Assert.Equal(group.Intent.OperationId,acknowledged.ScopedResult!.Receipt!.OperationId);
+            var second=Enqueue(quantity);
+            await quantityEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // No subsequent reservation can dispatch while the exact member quantity is held.
+            var later=Enqueue(third);
+            Assert.False(second.IsCompleted);
+            Assert.False(later.IsCompleted);
+            Assert.Equal(new[]{group.Intent.OperationId,quantity.Intent.OperationId},calls);
+            quantityResult.SetResult(Confirm(quantity.Intent));
+            var secondAck=await second.WaitAsync(TimeSpan.FromSeconds(5));
+            var thirdAck=await later.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(secondAck.Saved);
+            Assert.True(thirdAck.Saved);
+            Assert.Equal(new[]{group.Intent.OperationId,quantity.Intent.OperationId,third.Intent.OperationId},calls);
+
+            var after=new Dictionary<(long,string),SqlScopedNumericCell>(cells);
+            foreach(var change in acknowledged.ScopedResult.Receipt.Changes.Where(c=>c.Target.Field=="price"))
+                after[(change.Target.Id,"price")]=Cell(change.Target.Id,Sale,(double)change.After.Value!);
+            after[(member,"qty")]=tail!.After;
+            Assert.True(group.MatchesOwnedReadback(acknowledged.ScopedResult.Receipt,after));
+            Assert.True(quantity.MatchesOwnedReadback(secondAck.ScopedResult!.Receipt!,after));
+            Assert.True(tail.Matches(after));
+            Assert.Equal(8m,tail.Quantity);Assert.Equal(16.12m,tail.Amount);
+            var inverse=quantity.CreateInverse(session,secondAck.ScopedResult!,Guid.NewGuid());
+            Assert.Single(inverse.Intent.Changes.Where(c=>c.Target.Field=="qty"));
+            Assert.DoesNotContain(group.CreateInverse(session,acknowledged.ScopedResult,Guid.NewGuid()).Intent.Changes,c=>c.Target.Field=="qty");
+            Assert.Throws<InvalidOperationException>(()=>quantity.CreateInverse(Guid.NewGuid(),secondAck.ScopedResult!,Guid.NewGuid()));
+        }
+        finally
+        {
+            groupResult.TrySetResult(new(SqlWriteExecutionState.Unconfirmed));
+            quantityResult.TrySetResult(new(SqlWriteExecutionState.Unconfirmed));
+            await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public void TerminalVerificationAndViewportAreTheExistingOwnedPaths()
     {

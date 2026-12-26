@@ -2501,16 +2501,15 @@ internal static class SqlSchema32NoteWriterChecks
                 admitMissing: true, schema32FixtureNonce: nonce);
             Check(priorMaterialFault.State == SqlWriteJournalState.NotRecorded, "Fresh fault note had terminal evidence.");
             faultNote.Validate(conn, tx, faultNote.Intent);
-            using var fault = new SqlCommand($"""
-                CREATE TRIGGER dbo.s1_fixture_material_note_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
-                BEGIN
-                    SET NOCOUNT ON;
-                    UPDATE dbo.positions SET cost_note=N'Journal changed note'
-                    WHERE id={procurementNoteRow.ToString(System.Globalization.CultureInfo.InvariantCulture)};
-                END;
-                """, conn, tx);
-            fault.ExecuteNonQuery();
+            // The terminal DML barrier separately forbids journal-trigger
+            // writes. To exercise the terminal proof itself, perturb the exact
+            // material note after Apply and before its terminal receipt.
             var receipt = faultNote.Apply(conn, tx, faultNote.Intent);
+            faultNote.VerifyTerminalMaterialNote(conn, tx, receipt);
+            using var fault = new SqlCommand(
+                "UPDATE dbo.positions SET cost_note=N'Journal changed note' WHERE id=@position;", conn, tx);
+            fault.Parameters.Add("@position", SqlDbType.BigInt).Value = procurementNoteRow;
+            fault.ExecuteNonQuery();
             SqlWriteReceiptStore.Record(conn, tx, faultNote.Intent, receipt);
             try
             {
@@ -2926,7 +2925,12 @@ internal static class SqlSchema32NoteWriterChecks
                         refusedSignature=SqlWriteReceiptStore.Lookup(conn,faultSignature,disturbedSignature.Intent).State==
                             SqlWriteJournalState.Recorded;
                     }
-                    finally { faultSignature.Rollback(); }
+                    // A terminal business guard can reject the journal-trigger
+                    // injection before the final native graph proof is reached.
+                    catch (SqlException error) when (error.Number == 51005 &&
+                        error.Message.Contains("Missing operation ownership or terminal operation", StringComparison.Ordinal))
+                    { refusedSignature = true; }
+                    finally { if (faultSignature.Connection is not null) faultSignature.Rollback(); }
                     Check(refusedSignature,"Signature accepted a changed native postimage after journal INSERT.");
                 }
                 using var signatureJournal=new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation",conn);
