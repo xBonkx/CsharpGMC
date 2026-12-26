@@ -101,6 +101,8 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("current.NativeDigest==original.NativeDigest && (confirmedSupplierChange || current==original)",sql);
         Assert.Contains("own.Current!=current || own.OperationId!=operation",sql);
         Assert.Contains("state.RetainedLink=retained; state.Removing=reverse",sql);
+        Assert.Contains("var expected=RequireRetainedState(current,Intent.OperationId)",sql);
+        Assert.Contains("retainedProcurement:expected).SequenceEqual(state.Leaves)",sql);
         Assert.Contains("retainedProcurement:current",sql);
         Assert.Contains("new(catalog,link.Before,null)",sql);
         Assert.Contains("ResolveRetainedCatalog(retained,reverse,receipt)",sql);

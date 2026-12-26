@@ -486,6 +486,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal bool Applied {get;set;}
         internal SqlSummaryWorkbookSupplierLink? Link {get;set;}
         internal SqlSummaryWorkbookRetainedLink? RetainedLink {get;set;}
+        internal SqlSummaryWorkbookRetainedNative? RetainedPreimage {get;set;}
         internal bool Removing {get;set;}
     }
 
@@ -856,22 +857,36 @@ internal sealed partial class SqlEstimateIdentityCommand
             var current=RequireRetainedState(preimage,command.previous?.OperationId??Guid.Empty);
             var state=command.PrepareExcelReplacementExecution(conn,tx,priorArtifact,retainedProcurement:current);
             state.RetainedLink=retained; state.Removing=reverse;
+            state.RetainedPreimage=preimage;
             return state;
         }
 
         public SqlSummaryWorkbookRetainedStaged ApplyRetained(SqlConnection conn,SqlTransaction tx,Prepared prepared,
-            SqlSummaryWorkbookRetainedLink retained,bool reverse)
+            SqlSummaryWorkbookRetainedLink retained,bool reverse,SqlSummaryWorkbookRetainedNative current)
         {
             if(prepared is not ExcelReplacementExecution state || state.RetainedLink!=retained || state.Removing!=reverse ||
-                !MatchesRetainedLink(retained,reverse))throw InvalidReplacementTerms();
+                state.RetainedPreimage is not {} preimage || preimage.CatalogId!=current.CatalogId ||
+                !MatchesRetainedLink(retained,reverse) || !reverse && current!=preimage)
+                throw InvalidReplacementTerms();
+            command.RequireReplacementPhase(conn,tx,state,applied:false);
+            if(reverse)
+            {
+                // A supplier Undo writes its own precise supplier/touch
+                // postimage before identity changes. Recheck THAT native row,
+                // not the old preimage and not an arbitrary new observation.
+                var expected=RequireRetainedState(current,Intent.OperationId);
+                if(!command.ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true,
+                    retainedProcurement:expected).SequenceEqual(state.Leaves))throw InvalidReplacementTerms();
+            }
+            else _=RequireRetainedState(current,command.previous?.OperationId??Guid.Empty);
             var receipt=command.ExecuteExcelReplacement(conn,tx,state);
             var artifact=receipt.GeneratedIdentity!.ToArray();
             return new(receipt,(c,t,terminal)=>
             {
                 if(terminal.CatalogId!=ResolveRetainedCatalog(retained,reverse,receipt))throw InvalidReplacementTerms();
-                var current=RequireRetainedState(terminal,Intent.OperationId);
+                var final=RequireRetainedState(terminal,Intent.OperationId);
                 command.VerifyExcelReplacementExecution(c,t,state,()=>command.DecodeProof(artifact,new(Intent)),default,
-                    retainedProcurement:current);
+                    retainedProcurement:final);
             });
         }
 
@@ -898,7 +913,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         internal override Staged ApplyStaged(SqlConnection conn,SqlTransaction tx,Prepared prepared)
         {
-            var staged=ApplyRetained(conn,tx,prepared,link,reversing);
+            if(prepared is not ExcelReplacementExecution {RetainedPreimage:{} current})throw InvalidReplacementTerms();
+            var staged=ApplyRetained(conn,tx,prepared,link,reversing,current);
             var terminal=new SqlSummaryWorkbookRetainedNative(ResolveRetainedCatalog(link,reversing,staged.Receipt),link.Before,null);
             return new(staged.Receipt,(c,t)=>staged.VerifyTerminal(c,t,terminal));
         }
