@@ -35,34 +35,56 @@ internal static class ConcurrentCellChecks
         Directory.CreateDirectory(directory);
         string Marker(string peer, string phase) => Path.Combine(directory, peer + "-" + phase);
         void Mark(string phase) => File.WriteAllText(Marker(role, phase), "ok");
-        void Wait(string peer, string phase) => Program.PumpUntil(() => File.Exists(Marker(peer, phase)), peer + " " + phase);
+        void Wait(string peer, string phase)
+        {
+            Program.PumpUntil(() => File.Exists(Marker(peer, phase)) || File.Exists(Marker(peer,"failed")), peer + " " + phase);
+            Require(!File.Exists(Marker(peer,"failed")), "Peer failed before phase " + phase);
+        }
         void Barrier(string phase) { Mark(phase); Wait(role == "a" ? "b" : "a", phase); }
 
         Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", cs);
-        var host = new MainWindow { WindowState = WindowState.Normal, ShowActivated = false, ShowInTaskbar = false };
-        host.InitializeWorkspaceNavigation();
-        var startup = host.InitializeWorkspaceAsync(offerRetry: false);
-        Program.PumpUntil(() => startup.IsCompleted, "initialize synthetic workspace");
-        Require(startup.GetAwaiter().GetResult(), "Workspace initialization");
-        // A standalone editor avoids the shell's external-change polling. Both
-        // clients must really retain their old revision at the controlled barrier.
-        var page = new EstimateView(c, Workspace.ReadDocumentMetadata(c, doc)!, cs);
-        var editorHost = new Window { Content = page, ShowActivated = false, ShowInTaskbar = false, Width = 1200, Height = 800 };
-        editorHost.Show();
+        var previousProfile=EstimateUiSettings.CheckProfileDirectory;
+        string profile=Path.Combine(directory,"profile-"+role);
+        Directory.CreateDirectory(profile);
+        EstimateUiSettings.CheckProfileDirectory=profile;
+        var host = new MainWindow { WindowState = WindowState.Normal, ShowActivated = false, ShowInTaskbar = false, Width=1200, Height=800 };
+        typeof(MainWindow).GetField("_navigationSettings",Private)!.SetValue(host,
+            new GmcSmeta.Core.WpfSettingsStore(Path.Combine(profile,"settings.json")));
+        EstimateView page=null!;
         object? Field(string name) => typeof(EstimateView).GetField(name, Private)!.GetValue(page);
         bool Idle() => (int)Field("_pendingWrites")! == 0 && !(bool)Field("_refreshing")! && !(bool)Field("_saveAwaitingReadback")!;
+        bool WriterReady()=>(bool)typeof(EstimateView).GetMethod("ActiveEstimateDeleteWriter",Private)!.Invoke(page,null)!;
         void StopTimer() => ((EstimateRefreshScheduler)Field("_reloadTimer")!).Stop();
-        void Load()
+        void Open(int document)
         {
-            Program.PumpUntil(() => page.IsLoaded && Field("_estimate") is not null && Idle(), "load live editor");
+            // QueueSaveAsync deliberately refuses detached/test-only Window hosts.
+            // Use the real owning shell and let its actual navigation/cache fence
+            // finish; only the refresh scheduler is paused for the stale barrier.
+            host.RetentionOpen(document);
+            Program.PumpUntil(() =>
+            {
+                if(((ContentControl)host.FindName("PageHost")).Content is not EstimateView target || !target.IsEnabled ||
+                    (int)typeof(EstimateView).GetField("_contractId",Private)!.GetValue(target)!=document)return false;
+                page=target;
+                return page.IsLoaded && Field("_estimate") is not null && Idle() && WriterReady();
+            },"load current owned shell editor");
             StopTimer();
+            Require(ReferenceEquals(Window.GetWindow(page),host) && WriterReady() && Field("_scopedReadNonce") is null,
+                "Actual current legacy pilot writer (not detached/scoped fixture)");
+            // Suppress only the automatic recovery-report modal. The ledger,
+            // server conflict and literal rejected input remain test assertions.
+            typeof(EstimateView).GetField("_lastPresentedCellRecovery",Private)!.SetValue(page,long.MaxValue);
+            Console.WriteLine("F61 "+role+" mounted current writable pilot document");
         }
         bool Save(int row, string field, string input)
         {
+            Require(WriterReady(),"Current shell writer before edit");
             var task = (Task<bool>)typeof(EstimateView).GetMethod("QueueSaveAsync", Private)!
                 .Invoke(page, new object?[] { row, field, input, null })!;
             Program.PumpUntil(() => task.IsCompleted, "cell receipt");
-            StopTimer(); return task.GetAwaiter().GetResult();
+            StopTimer(); var accepted=task.GetAwaiter().GetResult();
+            Console.WriteLine($"F61 {role} field={field} accepted={accepted} conflict={Field("_serverConflict")} recovery={((CellEditRecoveryLedger)Field("_cellRecovery")!).Snapshot().Count()}");
+            return accepted;
         }
         void Reload()
         {
@@ -74,18 +96,43 @@ internal static class ConcurrentCellChecks
         void Check(decimal qty, decimal price)
         {
             var row = ((EstimateDocument)Field("_estimate")!).Rows.Single(row => row.Id == position && !row.IsSystem);
-            Require(row.Qty == qty && row.Price == price && row.Amount == qty * price, "Visible row and exact amount");
+            Require(row.Qty == qty && row.Price == price && row.Amount == qty * price, "Model row and exact amount");
+            var view=((DataGrid)page.FindName("EstimateGrid")).Items.OfType<EditableEstimateRow>().Single(r=>r.Id==position&&!r.IsSystem);
+            Require(GmcSmeta.Core.NumberText.Parse(view.QtyText)==qty && GmcSmeta.Core.NumberText.Parse(view.PriceText)==price &&
+                view.DisplayAmount==qty*price,"Visible bound cell values and amount");
+        }
+        void Native(int document,int row,decimal quantity,decimal? price=null)
+        {
+            using var cmd=new SqlCommand("SELECT p.qty,p.price FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@position AND s.contract_id=@doc",c){CommandTimeout=15};
+            cmd.Parameters.AddWithValue("@position",row);cmd.Parameters.AddWithValue("@doc",document);
+            using var read=cmd.ExecuteReader();
+            Require(read.Read() && Convert.ToDecimal(read.GetValue(0))==quantity &&
+                (!price.HasValue || Convert.ToDecimal(read.GetValue(1))==price.Value) && !read.Read(),
+                "Exact native SQL row/owner/value");
         }
         void CloseEditor()
         {
-            typeof(EstimateView).GetMethod("DetachSaveCloseGuard", Private)!.Invoke(page, new object[] { true });
-            editorHost.Close();
+            if(page is null)return;
+            Program.PumpUntil(Idle,"settled editor before navigation");
+            StopTimer();
+            // The test already asserted and acknowledged any known rejected
+            // input below. Do not detach to make an unsettled write disappear.
+            Require(!(bool)typeof(EstimateView).GetProperty("HasCellRecovery",Private)!.GetValue(page)!,
+                "No unacknowledged recovery before navigation");
+            host.RetentionClose();
+            page=null!;
         }
         try
         {
-            Load(); Barrier("loaded");
+            host.InitializeWorkspaceNavigation();
+            var startup=host.InitializeWorkspaceAsync(offerRetry:false);
+            Program.PumpUntil(()=>startup.IsCompleted,"initialize synthetic workspace");
+            Require(startup.GetAwaiter().GetResult(),"Workspace initialization");
+            host.Show();
+            Open(doc); Barrier("loaded");
+
             Require(Save(position, role == "a" ? "qty" : "price", role == "a" ? "25" : "75"), "Concurrent independent cells");
-            Barrier("independent-written"); Reload(); Check(25, 75);
+            Barrier("independent-written"); Reload(); Check(25, 75); Native(doc,position,25,75);
             Require(!(bool)Field("_serverConflict")! && !(bool)typeof(EstimateView).GetProperty("HasCellRecovery", Private)!.GetValue(page)!, "No false recovery");
             Barrier("independent-readback");
             Console.WriteLine("PASS " + role + ": independent qty/price, visible readback, sums, no recovery");
@@ -96,37 +143,39 @@ internal static class ConcurrentCellChecks
             if (role == "a") { Require(Save(position, "qty", "26"), "First same-cell write"); Mark("same-cell-written"); Wait("b", "conflict-rejected"); }
             else
             {
-                Wait("a", "same-cell-written");
+                Wait("a", "same-cell-written"); Check(25,75); // the second editor must retain its stale baseline
                 Require(!Save(position, "qty", "27"), "Stale same-cell write must reject");
                 Require((bool)Field("_serverConflict")! && (string)Field("_saveError")! is { } error &&
                     error.Contains("25") && error.Contains("26") && error.Contains("27"), "Three-way conflict reaches WPF");
                 var ledger = (CellEditRecoveryLedger)Field("_cellRecovery")!;
-                Require(ledger.Snapshot().Any(entry => entry.Edit.Input == "27"), "Exact rejected input retained");
+                Require(ledger.Snapshot() is [{UnknownCommit:false,Edit:{Input:"27",Field:"qty"}}] &&
+                    ledger.Snapshot()[0].Edit.PositionIds.SequenceEqual(new long[]{position}), "Exact definitively rejected input retained");
                 Mark("conflict-rejected");
             }
-            Reload(); Check(26, 75); Barrier("conflict-readback");
+            Reload(); Check(26, 75); Native(doc,position,26,75);
+            if(role=="b")
+            {
+                var ledger=(CellEditRecoveryLedger)Field("_cellRecovery")!;
+                var failures=ledger.Snapshot();
+                Require(failures.All(f=>!f.UnknownCommit && f.Edit.Input=="27"),"Only verified definitive rejected input acknowledged");
+                ledger.Acknowledge(failures); // only after exact conflict and input evidence
+            }
+            Barrier("conflict-readback");
             Console.WriteLine("PASS " + role + ": same-cell conflict, original/current/input, readback without replay");
 
             // Closing/reopening starts a new baseline. B opens the independent
             // document, A reopens the original, in separate Windows processes.
             CloseEditor();
             var selected = role == "a" ? doc : otherDoc;
-            page = new EstimateView(c, Workspace.ReadDocumentMetadata(c, selected)!, cs);
-            editorHost = new Window { Content = page, ShowActivated = false, ShowInTaskbar = false, Width = 1200, Height = 800 };
-            editorHost.Show(); Load(); Barrier("documents-loaded");
+            Open(selected); Barrier("documents-loaded");
             Require(Save(role == "a" ? position : otherPosition, "qty", role == "a" ? "28" : "8"), "Independent documents");
-            Barrier("documents-written"); Reload();
+            Barrier("documents-written"); Reload(); Native(selected,role=="a"?position:otherPosition,role=="a"?28:8);
             Require(!(bool)Field("_serverConflict")!, "Independent documents have no conflict");
             Console.WriteLine("PASS " + role + ": fresh WPF open, independent documents");
             Barrier("documents-readback");
             if (role == "a")
             {
-                CloseEditor(); host.Show();
-                typeof(MainWindow).GetMethod("OpenEstimate", Private, null,
-                    new[] { typeof(int), typeof(int?), typeof(bool), typeof(bool) }, null)!
-                    .Invoke(host, new object?[] { doc, null, false, false });
-                page = (EstimateView)((ContentControl)host.FindName("PageHost")).Content;
-                editorHost = host; Load();
+                CloseEditor(); Open(doc);
                 var grid = (DataGrid)page.FindName("EstimateGrid");
                 var anchor = grid.Items.OfType<EditableEstimateRow>().First(row => row.Id == position && !row.IsSystem);
                 grid.SelectedItem = anchor; grid.CurrentCell = new DataGridCellInfo(anchor, grid.Columns[0]);
@@ -144,6 +193,7 @@ internal static class ConcurrentCellChecks
                 Reload();
                 Require(((EstimateDocument)Field("_estimate")!).Rows.Any(row => !row.IsSystem && row.Id != position && row.Qty == 41),
                     "Buffered input saved to new SQL row");
+                var inserted=((EstimateDocument)Field("_estimate")!).Rows.Single(row => !row.IsSystem && row.Id != position && row.Qty == 41); Native(doc,inserted.Id,41);
                 Console.WriteLine("PASS a: actual WPF insert and buffered input use committed insertion revision");
                 if (Environment.GetEnvironmentVariable("GMC_F61_RELEASE_SUMMARY") == "1")
                     SummaryReleaseChecks.Run(page, c, doc, position);
@@ -152,7 +202,19 @@ internal static class ConcurrentCellChecks
             else Wait("a", "insert-done");
             Barrier("complete");
         }
-        finally { CloseEditor(); host.Close(); }
+        catch
+        {
+            Mark("failed"); throw;
+        }
+        finally
+        {
+            // Stop only this test shell. Never replay a receipt or force SQL
+            // cleanup; the isolated runner owns its disposable database.
+            if(page is not null && Idle() && !(bool)typeof(EstimateView).GetProperty("HasCellRecovery",Private)!.GetValue(page)!)
+                CloseEditor();
+            if(page is null)host.Close();
+            EstimateUiSettings.CheckProfileDirectory=previousProfile;
+        }
     }
 
     private static void Require(bool ok, string error) { if (!ok) throw new Exception(error); }
