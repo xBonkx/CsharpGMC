@@ -438,10 +438,31 @@ public partial class EstimateView
             if(ReferenceEquals(previous,label))continue;
             cache.Remove(row);
             cache.Add(row,label);
-            if(previous!=label)row.NotifyAggregateMoney();
+            // The same exact projected amounts may arrive first through the
+            // sparse editor and then through its background worker. Detached
+            // headers have separately cloned MemberIds; reference/record
+            // equality does not describe the money actually bound by XAML.
+            if(row.IsTotalRow || row.IsSystemHeader && row.SupplierGroupKey is null)
+            {
+                if(previous is null || !SameAggregateMoneyValues(previous,label))row.NotifyAggregateMoney();
+            }
+            else if(previous!=label)row.NotifyAggregateMoney();
         }
         return current();
     }
+
+    // These are exactly the source fields read by ShownMoney's XAML bindings
+    // and PreviewTotal{Cost,Sell}Text. Legacy margin text AND all three sign
+    // flags derive from raw decimals; do not compare rounded text in their place.
+    // The mounted identity, editor originals, and aggregate label references
+    // remain untouched by this display comparison.
+    private static bool SameAggregateMoneyValues(SummaryRow before,SummaryRow after)=>
+        before.MCostText==after.MCostText && before.MSellText==after.MSellText &&
+        before.WCostText==after.WCostText && before.WSellText==after.WSellText &&
+        before.TotalCostText==after.TotalCostText && before.TotalSellText==after.TotalSellText &&
+        before.MatMarginText==after.MatMarginText && before.WorkMarginText==after.WorkMarginText &&
+        before.MatMarginNeg==after.MatMarginNeg && before.WorkMarginNeg==after.WorkMarginNeg &&
+        before.MatLegacyMargin==after.MatLegacyMargin && before.WorkLegacyMargin==after.WorkLegacyMargin;
 
     // The projected rows are detached. Join only their affected aggregate labels to
     // the mounted rows after sorting/filtering; never bind worker rows to editors.

@@ -201,6 +201,15 @@ public static partial class ExcelImportParser
             }
             var work = Number(Cell(row, workCol));
             var material = Number(Cell(row, materialCol));
+            // The DNS preview represents one of these prices, not their combination.
+            // Matching material-only totals must not hide a second nonzero price.
+            if (work is decimal w && w != 0m && material is decimal m && m != 0m)
+            {
+                var warning = $"Стр. {i + 1}: две ненулевые цены (Работы за ед: {Text(Cell(row, workCol))}; " +
+                    $"Материал за ед: {Text(Cell(row, materialCol))}). Предпросмотр учитывает только одну цену; проверьте строку.";
+                block.Warnings.Add(warning);
+                block.RowChecks.Add(new(false, warning));
+            }
             var pos = new ExcelImportPosition
             {
                 Number = Text(Cell(row, ncol)), Name = Regex.Replace(name, @"\s+", " ").Trim(),

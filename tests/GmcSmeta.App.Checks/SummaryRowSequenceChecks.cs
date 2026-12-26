@@ -113,6 +113,60 @@ internal static class SummaryRowSequenceChecks
             exact && count==61 && painted.Count==1 && !cache.TryGetValue(group,out _),
             "Only the removed group may notify on layout retirement.");
         Console.WriteLine("SUMMARY_AGGREGATE_LABEL_EVENTS edits=30 published=60 previous_clear_repaint=118 stale_owner_refused=true");
+        CheckEquivalentAggregateOwners();
+    }
+
+    private static void CheckEquivalentAggregateOwners()
+    {
+        var group=new Row {Kind="system",SystemId=7,MemberIds=[1,2]};
+        var total=new Row {Kind="total"};
+        var merged=new Row {Kind="pos",PositionId=1,MemberIds=[1,2]};
+        var supplier=new Row {Kind="system",SupplierGroupKey="supplier",MemberIds=[1,2]};
+        var cache=new System.Runtime.CompilerServices.ConditionalWeakTable<Row,Row>();
+        var painted=new List<Row>();
+        var labels=new Dictionary<Row,Row>(ReferenceEqualityComparer.Instance);
+        var counts=new Dictionary<Row,int>(ReferenceEqualityComparer.Instance);
+        foreach(var row in new[]{group,total,merged,supplier})
+        {
+            labels[row]=row with {MemberIds=row.MemberIds.ToArray()};
+            counts[row]=0;
+            row.PropertyChanged+=(_,ev)=>
+            {
+                if(ev.PropertyName is not (nameof(Row.ShownMoney) or nameof(Row.PreviewTotalCostText) or nameof(Row.PreviewTotalSellText)))return;
+                Require(labels.TryGetValue(row,out var label) && cache.TryGetValue(row,out var current) && ReferenceEquals(current,label),
+                    "A money subscriber saw a superseded aggregate reference.");
+                counts[row]++;
+            };
+        }
+        bool Publish(Func<bool>? current=null,Func<Row,bool>? mounted=null)=>
+            EstimateView.PublishSummaryAggregateLabels(cache,painted,labels,current??(()=>true),mounted??(_=>true));
+        Require(Publish() && counts.Values.All(n=>n==3),"Opening aggregate labels did not publish once.");
+        foreach(var row in labels.Keys.ToArray())
+            labels[row]=labels[row] with {MemberIds=[..labels[row].MemberIds],IsOdd=!labels[row].IsOdd};
+        Require(Publish() && counts[group]==3 && counts[total]==3 && counts[merged]==6 && counts[supplier]==6 &&
+            labels.All(p=>cache.TryGetValue(p.Key,out var owner)&&ReferenceEquals(owner,p.Value)),
+            "Equal money must replace exact header/total label identity without rebinding; other selectors retain their old fallback.");
+        var edits=new Action<Row>[]{
+            r=>r.MCostText="1",r=>r.MSellText="1",r=>r.WCostText="1",r=>r.WSellText="1",
+            r=>r.TotalCostText="1",r=>r.TotalSellText="1",r=>r.MatMarginText="1",r=>r.WorkMarginText="1",
+            r=>r.MatMarginNeg=true,r=>r.WorkMarginNeg=true,r=>r.MatLegacyMargin=0.0001m,r=>r.WorkLegacyMargin=0.0001m
+        };
+        for(int i=0;i<edits.Length;i++)
+        {
+            var previous=labels[group];var changed=previous with {};
+            edits[i](changed);
+            if(i>=10)Require(changed.MatLegacyMarginText==previous.MatLegacyMarginText &&
+                changed.WorkLegacyMarginText==previous.WorkLegacyMarginText,"Raw-margin test must retain rendered legacy text.");
+            labels[group]=changed;
+            Require(Publish() && counts[group]==3+(i+1)*3 && counts[total]==3 && counts[merged]==6 && counts[supplier]==6,
+                "Distinct money source field suppressed: "+i);
+        }
+        var retained=labels[group];labels[group]=retained with {WCostText="777"};
+        var count=counts[group];
+        Require(!Publish(()=>false) && !Publish(mounted:r=>!ReferenceEquals(r,group)) &&
+            cache.TryGetValue(group,out var exact)&&ReferenceEquals(exact,retained) && counts[group]==count,
+            "Retired owner or changed mounted identity accepted an aggregate label.");
+        Console.WriteLine($"SUMMARY_AGGREGATE_SAME_MONEY duplicate_header_total_events=0 changed_fields={edits.Length} raw_margin=true fallback=true exact_replacement=true");
     }
 
     internal static void Run()

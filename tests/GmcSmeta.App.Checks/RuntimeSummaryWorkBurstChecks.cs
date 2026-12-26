@@ -106,6 +106,8 @@ internal static class RuntimeSummaryWorkBurstChecks
         // pre-install backup. Never accept a caller-supplied identity/epoch or replay
         // a used fixture. Native graph, opening and journal checks below still apply.
         var instantPair=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062");
+        Need(!RuntimeSummaryWorkColdProfile.NotifyPairEnabled||RuntimeSummaryWorkColdProfile.IsProfile(instantPair),
+            "exact paired notification fixture requires the native profile");
         if(instantPair is not null)
         {
             Need(sameRootPair && !company && !StartupTrace.Enabled && instantPair is ("before" or "after" or "profile-before" or "profile-after"),"exact ordinary immediate-work pair required");
@@ -474,6 +476,8 @@ internal static class RuntimeSummaryWorkBurstChecks
             return commands;
         }
         var coldProfile=RuntimeSummaryWorkColdProfile.IsProfile(instantPair)?new RuntimeSummaryWorkColdProfile():null;
+        using var notifySeries=RuntimeSummaryWorkColdProfile.NotifyPairEnabled?new RuntimeSummaryWorkColdProfile.NotifySeries(
+            grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.IsTotalRow||r.IsSystemHeader&&groupMembers.ContainsKey(r.SystemId))):null;
         var immediateFrames=new List<(double Editor,bool Paint,bool Group,bool Total,int Tiles)>();
         (bool Group,bool Total,int Tiles) VisibleWorkFrame(int i)
         {
@@ -522,6 +526,7 @@ internal static class RuntimeSummaryWorkBurstChecks
                 held=HeldCommands(edits.Length,requireHead:true);
                 ReportTrace("held");
                 VerifyColdOracle();
+                notifySeries?.Finish();
             }
             catch
             {
@@ -588,6 +593,7 @@ internal static class RuntimeSummaryWorkBurstChecks
             }
             if(instantPair is "after" or "profile-after")pass &= n==edits.Length;
             coldProfile?.Report();
+            if(notifySeries is not null)pass &= notifySeries.Report(instantPair,edits.Length,groupMembers.Count+1);
         }
         return pass?0:1;
 

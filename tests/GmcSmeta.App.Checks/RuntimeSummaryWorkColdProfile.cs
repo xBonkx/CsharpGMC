@@ -12,7 +12,18 @@ namespace GmcSmeta.App.Checks;
 internal sealed class RuntimeSummaryWorkColdProfile
 {
     internal static bool IsProfile(string? side)=>side is "profile-before" or "profile-after";
-    internal static (string Database,Guid Guid,string Deployment,Guid Epoch) Target(string side)=>side switch
+    internal static bool NotifyPairEnabled=>Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_NOTIFY_PAIR_062")=="1";
+    internal static (string Database,Guid Guid,string Deployment,Guid Epoch) Target(string side)
+    {
+        if(NotifyPairEnabled)return side switch
+        {
+            "profile-before"=>("GmcSmetaPilot_Test_Dot_Smr062NotifyBefore_20261227",Guid.Parse("5efe4668-d3a4-47f3-9e4c-16cc4120c8ef"),
+                "efde103e00f142e19e416f17a634c9fe",Guid.Parse("e2b7f510-aadb-4038-93ce-2df062fb4727")),
+            "profile-after"=>("GmcSmetaPilot_Test_Dot_Smr062NotifyAfter_20261227",Guid.Parse("6056f709-3149-4b0d-a474-432574f7b2dd"),
+                "6c06e20db387452898161a605f44b73e",Guid.Parse("fa533ae5-fa55-468d-8823-7dc661e74a3c")),
+            _=>throw new InvalidOperationException("No reviewed SMR notification fixture")
+        };
+        return side switch
     {
         // Restored from the checksum-verified ordinary same-row pre-install seed;
         // never accept caller-supplied database names or GUID/deployment/epoch.
@@ -21,7 +32,8 @@ internal sealed class RuntimeSummaryWorkColdProfile
         "profile-after"=>("GmcSmetaPilot_Test_Dot_Smr062ProfileAfter_20261227",Guid.Parse("21f74940-b071-43ff-a8f6-a4288aaf8b38"),
             "0d4d31aaf31648f5a05a704d919cb114",Guid.Parse("010a7248-4de0-4a67-b188-9dc012b54c68")),
         _=>throw new InvalidOperationException("No reviewed cold SMR fixture")
-    };
+        };
+    }
 
     private readonly List<RuntimeLargeSummaryWorkInputChecks.GestureProbe> gestures=new(6);
     private readonly List<CommitObservation> commits=new(6);
@@ -64,6 +76,57 @@ internal sealed class RuntimeSummaryWorkColdProfile
         // JIT counts cover actual dispatcher execution including diagnostic callbacks;
         // last_ms is when an observer received the notification, not its CPU cost.
         Console.WriteLine("SMR062_PROFILE_NOTE nested_inclusive=true diagnostic_callbacks_included=true notification_stamps_not_cost=true");
+    }
+
+    // The full held series, not just the synchronous Enter callbacks. Compare
+    // the actual overlay's bound amounts, including unrounded margin decimals.
+    // These are observations only; no row values or binding state are altered.
+    internal sealed class NotifySeries:IDisposable
+    {
+        private readonly record struct Amounts(string MaterialCost,string MaterialSell,string WorkCost,string WorkSell,
+            string TotalCost,string TotalSell,string MaterialMargin,string WorkMargin,bool MaterialNegative,bool WorkNegative,
+            decimal MaterialLegacy,decimal WorkLegacy)
+        {
+            internal static Amounts From(EstimateView.SummaryRow row)
+            {
+                var value=row.ShownMoney.Value;
+                return new(value.MCostText,value.MSellText,value.WCostText,value.WSellText,row.PreviewTotalCostText,
+                    row.PreviewTotalSellText,value.MatMarginText,value.WorkMarginText,value.MatMarginNeg,value.WorkMarginNeg,
+                    value.MatLegacyMargin,value.WorkLegacyMargin);
+            }
+        }
+        private readonly Dictionary<EstimateView.SummaryRow,Amounts> observations=new(ReferenceEqualityComparer.Instance);
+        private readonly PropertyChangedEventHandler handler;
+        private bool retired;
+        internal int Changed{get;private set;}
+        internal int Redundant{get;private set;}
+        internal NotifySeries(IEnumerable<EstimateView.SummaryRow> rows)
+        {
+            handler=Observe;
+            foreach(var row in rows){observations.Add(row,Amounts.From(row));row.PropertyChanged+=handler;}
+        }
+        private void Observe(object? sender,PropertyChangedEventArgs args)
+        {
+            if(retired || args.PropertyName!=nameof(EstimateView.SummaryRow.ShownMoney) ||
+                sender is not EstimateView.SummaryRow row || !observations.TryGetValue(row,out var previous))return;
+            var next=Amounts.From(row);
+            if(next==previous)Redundant++;else Changed++;
+            observations[row]=next;
+        }
+        internal void Finish()
+        {
+            if(retired)return;
+            retired=true;
+            foreach(var r in observations.Keys)r.PropertyChanged-=handler;
+        }
+        internal bool Report(string side,int edits,int expectedRows)
+        {
+            bool pass=retired&&observations.Count==expectedRows&&Changed==edits*expectedRows &&
+                (side=="profile-before"?Redundant>0:Redundant==0);
+            Console.WriteLine($"SMR062_NOTIFY side={side} owners={observations.Count} changed={Changed} exact_equal={Redundant} includes_raw_margin=true entire_held_series=true pass={pass}");
+            return pass;
+        }
+        public void Dispose()=>Finish();
     }
 
     internal sealed class CommitObservation:IDisposable
