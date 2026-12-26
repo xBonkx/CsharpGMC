@@ -269,11 +269,13 @@ public partial class EstimateView
             prior.Original is not {EstimateCells:true,SummaryLink:null} displayed ||
             displayed.Identity!=first.Identity || displayed.FixtureNonce!=nonce || first.FixtureNonce!=nonce ||
             displayed.Identity.ContractId!=contract || sparse.Document.ContractId!=contract || sparse.Document.Locked ||
-            sparse.Document.MoneyFromStages || sparse.Document.SmrMode is not ("sum" or "pos" or "percent")) return null;
+            sparse.Document.MoneyFromStages || sparse.Document.SmrMode is not ("sum" or "pos" or "percent" or "systems") ||
+            (sparse.Document.SmrMode=="systems")!=SqlFinancialGraphCommand.FinancialRootHasSystemTerms(displayed.Graph))return null;
         var writes=sparse.Writes.Where(w=>w.Adapter is SqlFinancialGraphCommand).Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
         if(writes.Length!=0 && !ReferenceEquals(writes[0].Item1.Original.Graph,first.Graph))return null;
         var effects=writes.Length==0?new FinancialRootEffects(new(),new(),new(),new()):CaptureFinancialRootEffects(writes,session,token);
-        if(effects is null)return null;
+        if(effects is null || sparse.Document.SmrMode=="systems" && (effects.Values.Keys.Any(t=>t.Field is not ("price" or "qty")) ||
+            sparse.Writes.Any(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})))return null;
         try
         {
             // Complete native plan/fact operands for ALL changed roots, never
@@ -550,6 +552,7 @@ public partial class EstimateView
             var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,
                 identityReady:(row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
             if(projected is null || !EstimateReader.SameFinancialReuseTerms(document,projected) ||
+                document.SmrMode=="systems" && projected.Totals.Smr!=document.Totals.Smr ||
                 nativeRows.Count!=ids.Length) return null;
             // The native row reader also decoded the exact quantity and raw
             // formula map. Advance the complete identity original only after

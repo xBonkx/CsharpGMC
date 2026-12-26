@@ -173,6 +173,16 @@ internal sealed partial class SqlFinancialGraphCommand
     // Same native Snapshot as the single batched operand reader. Reuse the
     // existing batched retained-procurement independent-root guard (including
     // no stages/children/acts/shipments/movements, NULL fact and ordinary area).
+    internal static bool FinancialRootHasSystemTerms(SqlLinkedFinancialGraph.Snapshot graph) =>
+        graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,graph.OwnerId,"smr_mode"),out var mode) && mode.MatchesNative("systems");
+
+    // Same transaction as the receipt and addressed row proofs. Section-based
+    // SMR needs the complete native section membership and exact amount bits,
+    // not equal rounded totals, but no second financial graph/position scan.
+    private static bool CurrentFinancialRootTerms(SqlConnection conn,SqlTransaction tx,SqlLinkedFinancialGraph.Snapshot graph,CancellationToken token) =>
+        FinancialRootHasSystemTerms(graph)?SqlLinkedFinancialGraph.LiteralSystemTermsCurrent(conn,tx,graph,token):
+            SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,graph,token);
+
     internal static SqlFinancialGraphOriginal? ReadOwnFinancialRootSeries(SqlConnection conn,SqlTransaction tx,
         SqlFinancialGraphOriginal displayed,IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands,Guid session,SqlWriteFeedCursor floor,
@@ -190,7 +200,7 @@ internal sealed partial class SqlFinancialGraphCommand
         try
         {
             return AfterOwnFinancialRootSeriesCore(displayed,writes,currentOperands,session,floor,page,currentCursor,
-                ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,displayed.Graph,token),
+                ()=>CurrentFinancialRootTerms(conn,tx,displayed.Graph,token),
                 roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,currentOperands,roots,token),verifiedWindow);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
@@ -226,7 +236,7 @@ internal sealed partial class SqlFinancialGraphCommand
             return AfterOwnFinancialRootMixedSeries(displayed,series,window,currentOperands,originals,session,floor,page,cursor,
                 ids=>SqlPlainPositionRead.ReadSchema32Notes(conn,tx,ids.Select(id=>(displayed.Identity.ContractId,id)).ToArray(),
                     token:token,field:window.Any(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})?"cost_note":"note",estimateScalarOnly:true).ToDictionary(n=>n.PositionId),
-                ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,displayed.Graph,token),
+                ()=>CurrentFinancialRootTerms(conn,tx,displayed.Graph,token),
                 roots=>RequireCurrentFinancialRootRanges(conn,tx,displayed,currentOperands,roots,token),proofBasis,noteOperands);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException){return null;}

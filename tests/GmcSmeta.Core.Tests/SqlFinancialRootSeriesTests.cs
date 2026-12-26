@@ -50,6 +50,53 @@ public sealed class SqlFinancialRootSeriesTests
         return (new(Guid.NewGuid().ToString("N"),identity,new(10,cells)){EstimateCells=true},operands);
     }
 
+    [Theory]
+    [InlineData("price",false)]
+    [InlineData("qty",false)]
+    [InlineData("price",true)]
+    [InlineData("qty",true)]
+    public void SystemSmrRootReadsOneTermsPacketAndOnlyItsOwnRoot(string field,bool staleSibling)
+    {
+        var (plain,operands)=Basis();var epoch=plain.Identity.ProtocolEpoch;
+        var cells=plain.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);
+        void Put(SqlWriteEntity e,long id,string f,object? v)=>cells[new(e,id,f)]=V(v);
+        Put(SqlWriteEntity.Contract,10,"smr_mode","systems");Put(SqlWriteEntity.Contract,10,"material_tag_id",null);
+        Put(SqlWriteEntity.System,22,"smr_amount",100d);
+        Put(SqlWriteEntity.System,23,"name","other");Put(SqlWriteEntity.System,23,"contract_id",10L);
+        Put(SqlWriteEntity.System,23,"stage_sys_src",null);Put(SqlWriteEntity.System,23,"smr_amount",50d);
+        var basis=plain with {Graph=new(10,cells)};var session=Guid.NewGuid();
+        Assert.False(SqlFinancialGraphCommand.FinancialRootHasSystemTerms(plain.Graph));
+        Assert.True(SqlFinancialGraphCommand.FinancialRootHasSystemTerms(basis.Graph));
+        operands[3]=operands[3] with {Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var command=series.Prepare(basis,3,field,"17",Guid.NewGuid(),session);
+        var receipt=Receipt(command);
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,11,1,7);
+        var ev=SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(receipt,epoch),receipt.OperationId,
+            session,epoch,receipt.RequestFingerprint,11);
+        var current=new Dictionary<long,SqlMaterialMarkupOriginal>{{3,Operand(epoch,3,sale:field=="price"?17:12,
+            formulas:(string?)command.ExpectedGraph.Cells[P(3,"formulas")].Value) with {Quantity=V(field=="qty"?17d:8d)}}};
+        int packets=0,rootChecks=0;
+        var result=SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,[(command,receipt)],current,session,
+            floor,new(end,[ev]),end,()=>
+            {
+                packets++;
+                using var r=ScriptedReader.Of(
+                    (["id","smr_mode","material_tag_id"],[[10L,"systems",null]]),
+                    (["id","key","rules"],[]),
+                    (["id","name","contract_id","stage_sys_src","smr_amount"],
+                        [[22L,"system",10L,null,100d],[23L,"other",10L,null,staleSibling?Math.BitIncrement(50d):50d]]));
+                return SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(r,basis.Graph,default,
+                    includeSystems:SqlFinancialGraphCommand.FinancialRootHasSystemTerms(basis.Graph));
+            },roots=>{rootChecks++;return roots.SequenceEqual(new[]{(3L,(long?)503L)});});
+        Assert.Equal(1,packets);Assert.Equal(staleSibling?0:1,rootChecks);
+        if(staleSibling){Assert.Null(result);return;}
+        Assert.NotNull(result);Assert.Same(command.ExpectedGraph,result.Graph);
+        Assert.Equal(V(50d),result.Graph.Cells[new(SqlWriteEntity.System,23,"smr_amount")]);
+        var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,inverse.ExpectedGraph));
+    }
+
     private static SqlWriteReceipt Receipt(SqlFinancialGraphCommand c)=>new(c.Intent,
         c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
     private static SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand c)=>new(SqlWriteExecutionState.ConfirmedApplied,Receipt(c));
