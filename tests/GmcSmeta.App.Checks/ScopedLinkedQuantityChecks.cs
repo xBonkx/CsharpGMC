@@ -34,24 +34,24 @@ internal static class ScopedLinkedQuantityChecks
         static void Need(bool b,string detail){if(!b)throw new InvalidOperationException("LINKED_QTY_HELD "+detail);}
         static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
         var heading=new EstimateRow(RowKind.System,0,0,0,false,"","System","",0,0,40,null,false,""){SystemId=8};
-        EstimateRow Root(int id,int sort)=>new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),"Material "+id,"m",2,10,20,null,false,"")
-            {SystemId=8,Formulas="{}"}.CaptureNativeSaleInputs(Totals.NativeClientValues.Read(2d,10d,null));
-        var a=Root(31,1);var b=Root(42,2);
-        var doc=new EstimateDocument(12,"KP","KP","","","",0m,true,false,"",1,2,[heading,a,b],[a,b],
-            new(12,"kp","",0,40,0,40,40,0,2)){MoneyFromStages=true,RoundRows=true,SmrMode="sum",Statistics=new(40,0,0)};
+        EstimateRow Root(int id,int sort,decimal qty=2m)=>new EstimateRow(RowKind.Position,1,sort,id,false,sort.ToString(),"Material "+id,"m",qty,10,qty*10,null,false,"")
+            {SystemId=8,Formulas="{}"}.CaptureNativeSaleInputs(Totals.NativeClientValues.Read((double)qty,10d,null));
+        var a=Root(31,1);var b=Root(42,2);var third=Root(53,3,0);
+        var doc=new EstimateDocument(12,"KP","KP","","","",0m,true,false,"",1,3,[heading,a,b,third],[a,b,third],
+            new(12,"kp","",0,40,0,40,40,0,3)){MoneyFromStages=true,RoundRows=true,SmrMode="sum",Statistics=new(40,0,0)};
         Step($"construct fixture scenario={unknown?.ToString()??"success"}");
-        using var h=new ScopedEnterHarness(doc,new DocRow(12,14,"kp","KP","KP","","","",false,40,0,40,2){CompanyId=8});
+        using var h=new ScopedEnterHarness(doc,new DocRow(12,14,"kp","KP","KP","","","",false,40,0,40,3){CompanyId=8});
         Step("fixture ready");
         try
         {
         var owner=new SqlSectionIdentity(12,14,h.Cursor.ProtocolEpoch,"","kp",8,null,null,"",null,null,null,false,true);
-        var roots=new[]{a,b};
+        var roots=new[]{a,b,third};
         var tree=new SqlEstimateIdentityOriginal(h.Nonce,owner,roots.Select(r=>new SqlEstimateIdentityOriginal.Row(r.Id,8,null,null,false,
-            V(r.Name),V(r.Unit),V(19L),V(2d),V(null),V(null),V("{}")))){EstimateCells=true};
+            V(r.Name),V(r.Unit),V(19L),V((double)r.Qty),V(null),V(null),V("{}")))){EstimateCells=true};
         var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
-        void C(long id,string field,object value)=>cells[new(SqlWriteEntity.Contract,id,field)]=V(value);
-        C(12,"smr_mode","sum");C(40,"stage_of",12L);C(40,"object_id",14L);C(40,"kind","kp");C(40,"locked",true);C(40,"stage_rest",false);C(40,"stage_sum",17d);
-        foreach(var r in roots){cells[new(SqlWriteEntity.Position,r.Id,"qty")]=V(2d);cells[new(SqlWriteEntity.Position,r.Id,"price")]=V(10d);}
+        void Contract(long id,string field,object value)=>cells[new(SqlWriteEntity.Contract,id,field)]=V(value);
+        Contract(12,"smr_mode","sum");Contract(40,"stage_of",12L);Contract(40,"object_id",14L);Contract(40,"kind","kp");Contract(40,"locked",true);Contract(40,"stage_rest",false);Contract(40,"stage_sum",17d);
+        foreach(var r in roots){cells[new(SqlWriteEntity.Position,r.Id,"qty")]=V((double)r.Qty);cells[new(SqlWriteEntity.Position,r.Id,"price")]=V(10d);}
         var financial=new SqlFinancialGraphOriginal(h.Nonce,owner,new(12,cells)){EstimateCells=true};
         // Reflection deliberately keeps this synthetic snapshot out of production admission.
         var make=typeof(SqlEstimateIdentityCommand.LinkedQuantitySeries).GetConstructors(Flags).Single();
@@ -64,6 +64,7 @@ internal static class ScopedLinkedQuantityChecks
         var grid=(DataGrid)h.Page.FindName("EstimateGrid");
         var column=grid.Columns.Single(c=>c.SortMemberPath=="qty");
         var A=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==31);var B=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==42);
+        var C=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==53);
         h.Window.Activate();
         TextBox Edit(EditableEstimateRow row)=>ScopedEnterHarness.Begin(grid,row,column)??throw new InvalidOperationException("Missing linked quantity WPF editor "+row.Id);
         Step("editor A");
@@ -108,11 +109,35 @@ internal static class ScopedLinkedQuantityChecks
         h.AckLinkedQuantity(19);WaitBounded(()=>h.Submitted.Length==2 || h.Get("_serverConflict") is true,"second ordered queue ticket");
         Need(h.Submitted.Length==2,"second ticket refused");
         Step("ACK B");
-        h.AckLinkedQuantity(19);_=h.HoldConfirmedReadback();
-        Step("confirmed reader held");
+        h.AckLinkedQuantity(19);ScopedEnterHarness.AwaitSettledReceiptFence(h.Page);
+        Step("confirmed receipt fence (no supersession lease)");
         var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
         Need(history.Count==2 && history.Select(x=>x.Command.Intent.OperationId).SequenceEqual(h.Submitted.Select(x=>x.Intent.OperationId)) &&
             h.Submitted.Select(x=>x.Intent.OperationId).Distinct().Count()==2,"distinct own receipts not recorded in order");
+        // This is the actual production capture passed to ReadOwnedEstimateSnapshotAsync.
+        // HoldConfirmedReadback tests a DIFFERENT feature: a supersedable read lease.
+        // Linked quantities intentionally must wait for the full targeted terminal ACK.
+        object? Capture()=>typeof(EstimateView).GetMethod("CaptureCellReadback",Flags)!.Invoke(h.Page,null);
+        bool OwnFrozenRead()
+        {
+            var captured=Capture();
+            return captured is not null &&
+                ReferenceEquals(captured.GetType().GetProperty("Document",Flags)!.GetValue(captured),doc) &&
+                ReferenceEquals(captured.GetType().GetProperty("Cells",Flags)!.GetValue(captured),h.Get("_scopedCells")) &&
+                captured.GetType().GetProperty("Journal",Flags)!.GetValue(captured) is null &&
+                captured.GetType().GetProperty("Writes",Flags)!.GetValue(captured) is (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[] writes &&
+                writes.Length==2 && writes.Select((w,i)=>ReferenceEquals(w.Adapter,history[i].Command.Adapter)&&
+                    ReferenceEquals(w.Receipt,history[i].Result.Receipt)).All(exact=>exact) &&
+                h.Get("_scopedCellReadbacks") is System.Collections.IDictionary {Count:2};
+        }
+        Need(OwnFrozenRead(),"the production reader did not capture both native receipts in exact FIFO order");
+        Need(series.CanReserve(tree,financial,doc,h.Cursor,third) && series.TryLiteral(tree,financial,doc,h.Cursor,third,"1",out _),
+            "third root is not an independent candidate");
+        Need(h.Get("_inputReadback") is null && h.Get("_saveAwaitingReadback") is true &&
+            ScopedEnterHarness.Begin(grid,C,column) is null && h.Submitted.Length==2 && OwnFrozenRead() &&
+            h.Get("_inputReadback") is null && h.Get("_saveAwaitingReadback") is true,
+            "a further input superseded the terminal reader without authorization");
+        Step("two exact frozen own receipts; third root safely gated during final readback");
         foreach(var (cmd,result) in history)
         {
             var writer=(SqlEstimateIdentityCommand)cmd.Adapter;var receipt=result.Receipt!;
@@ -122,7 +147,7 @@ internal static class ScopedLinkedQuantityChecks
             Need(inverse.IsLinkedIndependentQuantity && inverse.Intent.Changes.All(c=>receipt.Changes.Any(d=>c.Target==d.Target&&c.Expected.Equals(d.After)&&c.Desired.Equals(d.Before))) &&
                 inverse.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Contract,40,"stage_sum")&&e.Expected.Equals(V(17d))),"own inverse lost fixed-stage witness");
         }
-        Console.WriteLine("LINKED_QTY_HELD_OFFLINE independent=2 receipts=2 own_inverses=2 parent_materials=80 fixed_stage_sum=17 SQL=controlled");
+        Console.WriteLine("LINKED_QTY_HELD_OFFLINE independent=2 receipts=2 own_inverses=2 parent_materials=80 fixed_stage_sum=17 SQL=controlled exact_receipt_fence=true supersede=false");
         Console.Out.Flush();
         }
         catch(Exception ex)

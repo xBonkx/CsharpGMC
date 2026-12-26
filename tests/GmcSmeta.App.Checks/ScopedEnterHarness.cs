@@ -204,7 +204,9 @@ internal sealed class ScopedEnterHarness : IDisposable
         return read;
     }
 
-    internal static (CancellationTokenSource Read,Task Reload) HoldConfirmedReadback(EstimateView page)
+    // Reach the exact frozen receipt boundary before queued Background refresh.
+    // Not all valid terminal readers authorize a new editor to supersede them.
+    internal static void AwaitSettledReceiptFence(EstimateView page)
     {
         object? Get(string name)=>typeof(EstimateView).GetField(name,Private)!.GetValue(page);
         var stop=System.Diagnostics.Stopwatch.StartNew();
@@ -221,6 +223,12 @@ internal sealed class ScopedEnterHarness : IDisposable
             Get("_refreshing") is true || Get("_reloadCancellation") is not null)
             throw new Exception("Own confirmed readback could not be held before publication");
         ((EstimateRefreshScheduler)Get("_reloadTimer")!).Stop();
+    }
+
+    internal static (CancellationTokenSource Read,Task Reload) HoldConfirmedReadback(EstimateView page)
+    {
+        AwaitSettledReceiptFence(page);
+        object? Get(string name)=>typeof(EstimateView).GetField(name,Private)!.GetValue(page);
         bool atSnapshot=false;
         Task Pause(CancellationToken token)
         {
