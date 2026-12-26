@@ -261,8 +261,8 @@ internal static class SummaryPriceExchangeChecks
             tripleBook.Worksheet(1).Cell("F3").Value=23d;
             tripleBook.Worksheet(2).Cell("F3").Value=17d;
             tripleBook.Worksheet(3).Cell("F3").Value=19d;
-            var changes=SummaryPriceExchangeWorkbook.MixedChangesAll(tripleBook,triple);
-            Require(changes.Sale.Count==1 && changes.Plan.Count==1 && changes.Transport.Count==1,
+            var tripleChanges=SummaryPriceExchangeWorkbook.MixedChangesAll(tripleBook,triple);
+            Require(tripleChanges.Sale.Count==1 && tripleChanges.Plan.Count==1 && tripleChanges.Transport.Count==1,
                 "One change on each sheet must survive the shared parser.");
             try{SummaryPriceExchangeWorkbook.MixedChanges(tripleBook,triple);throw new Exception("Two-sheet route dropped transport.");}
             catch(InvalidDataException){}
