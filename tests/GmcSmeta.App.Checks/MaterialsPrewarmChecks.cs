@@ -53,6 +53,8 @@ internal static class MaterialsPrewarmChecks
             Settle(page);
             window.UpdateLayout();
 
+            LinkedKpMoneyOpeningChecks.Run(page);
+
             var type = typeof(EstimateView);
             var panel = (Border)page.FindName("MaterialsPanel");
             var frame = (FrameworkElement)page.FindName("EstimateTablePanel");

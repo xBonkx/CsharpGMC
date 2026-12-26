@@ -438,7 +438,8 @@ public partial class EstimateView : UserControl
         TransferRatesButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;
         SetSmrControls(est);
 
-        PublishEstimateMoney(est);
+        var firstMoney = initialOwnerCurrent ? OpeningMoneyForPublication(request, visit, est, focusCursor) : null;
+        PublishEstimateMoney(est, prepared: firstMoney);
 
         // Undo snapshot was captured with the estimate on the background thread
         // and applied by ReloadDocumentAsync, after checking the SQL revision.
@@ -503,16 +504,15 @@ public partial class EstimateView : UserControl
             sourceCheck.Details.Length>0?sourceCheck.Details:null);
     }
 
-    private void PublishEstimateMoney(EstimateDocument est, bool preserveEditor = false,bool preserveLayout=false,bool provisional=false)
+    private void PublishEstimateMoney(EstimateDocument est, bool preserveEditor = false,bool preserveLayout=false,bool provisional=false,
+        EstimateMoneyLabels? prepared=null)
     {
         using var totalsTiming = StartupTrace.Measure("estimate_ui_header_totals");
         using var inputTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_header_final_labels");
-        var labels=FormatEstimateMoneyLabels(est,provisional);
+        var labels=prepared ?? FormatEstimateMoneyLabels(est,provisional);
         bool keepLayout=preserveLayout && SmrCard.Visibility==(est.VatTop?Visibility.Collapsed:Visibility.Visible) &&
             TransportCard.Visibility==Visibility.Visible &&
             PnrCard.Visibility==(est.SmrMode=="pos"||est.Totals.Pnr!=0m?Visibility.Visible:Visibility.Collapsed);
-        MaterialsText.Text = labels.Materials;
-        MaterialsCaption.Text = est.VatTop ? "Строки сметы (без НДС)" : "Материалы";
         SmrCard.Visibility = est.VatTop ? Visibility.Collapsed : Visibility.Visible;
         if(!keepLayout)LayoutTotalsCards();
         if (est.VatTop)
@@ -539,12 +539,10 @@ public partial class EstimateView : UserControl
 
         SourceCheckChip.Visibility=labels.SourceCheckVisible?Visibility.Visible:Visibility.Collapsed;
         SourceCheckChip.ToolTip=labels.SourceCheckToolTip;
-        TotalCaption.Text=labels.Caption;
-        DiscountTotalText.Visibility=labels.HasDiscount?Visibility.Visible:Visibility.Collapsed;
-        DiscountTotalText.Text=labels.Discount;
-        TotalText.Text=labels.Total;
-        VatText.Text=labels.Vat;
-        TotalsSummary.Text=labels.Compact;
+        // The authoritative frame now owns these passive labels even when a
+        // previously mounted opening was superseded rather than reused.
+        if (_initialEstimateOpening is { } opening) opening.MoneyReplaced = true;
+        SetEstimateMoneyDisplay(est, labels);
     }
 
     private void ToggleSection_Click(object sender, RoutedEventArgs e)
@@ -1506,7 +1504,8 @@ public partial class EstimateView : UserControl
         internal IReadOnlyList<EditableEstimateRow>? Visible;
         internal EditableEstimateRow? DeferredSearchPosition;
         internal object? Source;
-        internal bool Retain, Closing, ViewChanged;
+        internal EstimateMoneyLabels? Money;
+        internal bool Retain, Closing, ViewChanged, MoneyReplaced;
 
         internal bool MatchesProjection(EstimateRowViewIndex.InitialProjection plan)
         {
@@ -1529,7 +1528,7 @@ public partial class EstimateView : UserControl
 
     internal async Task ShowInitialEstimateViewportAsync(long request, EstimateDocument document, SqlWriteFeedCursor? cursor,
         EditableEstimateRow[] rows, Func<bool> current, Func<bool> visitCurrent,
-        Func<Task<IReadOnlyList<EditableEstimateRow>>> complete, Func<bool>? retainedCurrent = null, int? measuredPrefix = null)
+        Func<Task<IReadOnlyList<EditableEstimateRow>>> complete, Func<bool>? retainedCurrent = null, int? measuredPrefix = null, DocRow? moneyOwner = null)
     {
         if (rows.Length == 0 || !current() || EstimateGrid.ItemsSource is not null || _initialEstimateOpening is not null) return;
         var opening = _initialEstimateOpening = new KpOpening(request, _scopedEstimateVisit, document, cursor, retainedCurrent ?? current);
@@ -1542,6 +1541,16 @@ public partial class EstimateView : UserControl
             // The real table allows navigation, not edits/sort/commands on an incomplete image.
             async Task<IReadOnlyList<EditableEstimateRow>> Complete()
             {
+                // This is the checked read-only DTO, not edit/receipt admission.
+                // Until native publication, clearly mark these amounts as loading.
+                if (moneyOwner is { Kind: "kp" } && (moneyOwner.IsStage || document.MoneyFromStages) &&
+                    MatchesDocumentIdentity(moneyOwner) && document.ContractId == moneyOwner.Id &&
+                    document.Totals.Id == moneyOwner.Id && document.Totals.Kind == moneyOwner.Kind &&
+                    cursor is { IsPartial:false } && Owns() && ColdEstimateOpeningCurrent(opening))
+                {
+                    opening.Money = FormatEstimateMoneyLabels(document,provisional:false);
+                    SetEstimateMoneyDisplay(document, opening.Money, opening);
+                }
                 // With wrapping, the minimum row height is only an upper bound on the number of
                 // rows. Trim the unpainted tail of the first batch using the real containers.
                 if (double.IsNaN(EstimateGrid.RowHeight) && EstimateGrid.IsLoaded &&
@@ -2112,7 +2121,7 @@ public partial class EstimateView : UserControl
                             }
                             if (measured > 0 && ViewportOwnerCurrent() && EstimateScrollViewer()?.VerticalOffset == 0)
                                 await ShowInitialEstimateViewportAsync(request, initial, cursor, viewport, () => ViewportOwnerCurrent(),
-                                    VisitCurrent, CompleteRows, () => ViewportOwnerCurrent(allowSearch: true), measuredPrefix: measured);
+                                    VisitCurrent, CompleteRows, () => ViewportOwnerCurrent(allowSearch: true), measuredPrefix: measured, moneyOwner:metadata);
                         }
                     }
                     (initialRows, initialProjection) = await preparation;

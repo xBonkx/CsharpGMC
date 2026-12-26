@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -41,6 +42,39 @@ public partial class EstimateView
         };
         opening.Undo.Push(Detach);
         CompositionTarget.Rendering+=render;
+    }
+
+    internal EstimateMoneyLabels? OpeningMoneyForPublication(long request,long visit,EstimateDocument document,SqlWriteFeedCursor? cursor) =>
+        _initialEstimateOpening is { Closing:false, MoneyReplaced:false } opening &&
+        opening.Request == request && opening.Visit == visit && visit == _scopedEstimateVisit &&
+        ReferenceEquals(opening.Document,document) && ReferenceEquals(opening.Cursor,cursor) &&
+        ReferenceEquals(opening.Source,EstimateGrid.ItemsSource) ? opening.Money : null;
+
+    // Passive labels only. The loading image does not touch an editor, change
+    // a stage allocation or reclassify the source-document check.
+    private void SetEstimateMoneyDisplay(EstimateDocument document, EstimateMoneyLabels labels, KpOpening? opening=null)
+    {
+        void Set(DependencyObject target, DependencyProperty property, object value)
+        {
+            if (opening is not null && !ColdEstimateOpeningCurrent(opening)) return;
+            var old = target.GetValue(property);
+            if (Equals(old,value)) return;
+            if (opening is not null) opening.Undo.Push(() =>
+            {
+                if (ReferenceEquals(_initialEstimateOpening,opening) && !opening.MoneyReplaced &&
+                    Equals(target.GetValue(property),value)) target.SetCurrentValue(property,old);
+            });
+            target.SetCurrentValue(property,value);
+        }
+        const string loading = " (загрузка)";
+        Set(MaterialsCaption, TextBlock.TextProperty, document.VatTop ? "Строки сметы (без НДС)" : "Материалы");
+        Set(MaterialsText, TextBlock.TextProperty, labels.Materials);
+        Set(TotalCaption, TextBlock.TextProperty, opening is null ? labels.Caption : labels.Caption + loading);
+        Set(TotalText, TextBlock.TextProperty, labels.Total);
+        Set(VatText, TextBlock.TextProperty, labels.Vat);
+        Set(DiscountTotalText, UIElement.VisibilityProperty, labels.HasDiscount ? Visibility.Visible : Visibility.Collapsed);
+        Set(DiscountTotalText, TextBlock.TextProperty, labels.Discount);
+        Set(TotalsSummary, TextBlock.TextProperty, opening is null ? labels.Compact : labels.Compact + loading);
     }
 
     private void ConfigureOpeningColumns(EstimateDocument document, EditableEstimateRow[] rows, KpOpening opening)
