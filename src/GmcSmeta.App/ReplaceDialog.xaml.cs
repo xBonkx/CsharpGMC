@@ -67,7 +67,7 @@ public partial class ReplaceDialog : Window
             "none" => ModeNone, _ => ModePurch,
         }).IsChecked = true;
         if (!_new.Any(n => n.HasPrice)) ModeNone.IsChecked = true;
-        MarkupBox.Text = LastMarkup.ToString("0.##", CultureInfo.CurrentCulture);
+        MarkupBox.Text = Money.EditorText(LastMarkup);
         ExcludedText.Text = _excluded.Count > 0
             ? $"Вне сметы: {_excluded.Count}. Эти строки показаны внизу. См. КС-2 или «Закупки»."
             : "";

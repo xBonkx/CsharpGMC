@@ -2,6 +2,20 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class ReplaceMarkupValidationSourceTests
 {
+    [Theory]
+    [InlineData("1.2345")]
+    [InlineData("0.50001")]
+    [InlineData("9.99999")]
+    [InlineData("1.44")]
+    public void RememberedExactMarkupSurvivesReopeningWithoutDisplayRounding(string stored)
+    {
+        var value = decimal.Parse(stored, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(value, NumberText.Parse(Money.EditorText(value)));
+        var source = AppResourceSource.ReadSource("ReplaceDialog.xaml.cs");
+        Assert.Contains("MarkupBox.Text = Money.EditorText(LastMarkup);", source);
+        Assert.Contains("if (markup is decimal remembered) LastMarkup = remembered;", source);
+        Assert.DoesNotContain("MarkupBox.Text = LastMarkup.ToString(", source);
+    }
     [Fact]
     public void OneActiveMarkupValidationDrivesPreviewAcceptAndWriterChoices()
     {

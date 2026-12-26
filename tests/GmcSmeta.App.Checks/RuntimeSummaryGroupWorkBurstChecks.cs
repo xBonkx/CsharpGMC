@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -20,6 +21,8 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
     private const int Document=30072;
     private const string Database="GmcSmetaPilot_Test_Dot_GroupWorkUiB_20261227",Deployment="56fe2900eed14095a35bb117462c4dc4";
     private static readonly Guid DatabaseGuid=Guid.Parse("38b6dd2a-15ce-4d2e-938e-f085d1987fb0"),Epoch=Guid.Parse("843f048c-c6a4-4af7-a358-2055016b9567");
+    private const string TabsDatabase="GmcSmetaPilot_Test_Dot_GroupWorkTabs_20261227",TabsDeployment="73ec6b016ac04eff9253a69bd92f7aa8";
+    private static readonly Guid TabsDatabaseGuid=Guid.Parse("097e0756-7dab-40be-8989-25e8f1ae3593"),TabsEpoch=Guid.Parse("74991f0f-38c8-4bdc-b9a2-184990752c02");
     private const BindingFlags Members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     private sealed record Group(long System,long[] Ids,string Field,double Desired,double? Original)
     {internal string Column=>Field=="work_cost"?"w_ucost":"w_usell";}
@@ -52,14 +55,16 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
     {
+        bool tabs=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_TABS")=="1";
+        var epoch=tabs?TabsEpoch:Epoch;
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_WORK_BURST")=="1"&&
             Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1"&&document==Document&&
-            new SqlConnectionStringBuilder(connection).InitialCatalog==Database&&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==DatabaseGuid&&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")==Deployment&&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var generation)&&generation==Epoch&&
+            new SqlConnectionStringBuilder(connection).InitialCatalog==(tabs?TabsDatabase:Database)&&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid)&&guid==(tabs?TabsDatabaseGuid:DatabaseGuid)&&
+            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")== (tabs?TabsDeployment:Deployment)&&
+            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_COST_EPOCH"),out var generation)&&generation==epoch&&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only exact untouched private WPF fixture");
         object? S(string name)=>Member(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress&&!page.HasUnsettledCacheWrites&&!page.NestedCacheAsyncInProgress;
@@ -73,6 +78,35 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             S("_scopedCursor") is SqlWriteFeedCursor current&&S("_scopedSummaryCursor") is SqlWriteFeedCursor summary&&
             current.IsSameCompletedCheckpoint(summary)&&S("_costSummaryData") is CostSummaryData;
         Need(Idle()&&!Unsafe()&&History("_scopedUndo").Length==0&&History("_scopedRedo").Length==0&&ledger.Count==0,"fresh real owner/history required");
+        // Warm both real sibling tabs for the exact same native owner before
+        // entering the group. work_cost/work_sell are not contract work_price,
+        // so neither Materials money nor the KP contract amount should change.
+        var kpGrid=(DataGrid)page.FindName("EstimateGrid");
+        string[] KpPaint()=>kpGrid.Items.OfType<EditableEstimateRow>().Select(r=>$"{r.Id}|{r.Source.SystemId}|{r.PreviewQtyText}|{r.PreviewPriceText}|{r.DisplayAmountText}|{r.PreviewPurchaseText}")
+            .Concat(new[]{"MaterialsText","TotalText","VatText"}.Select(n=>((TextBlock)page.FindName(n)).Text)).ToArray();
+        DataGrid? matGrid=null;FrameworkElement? matPanel=null;
+        string[] MatPaint()=>matGrid!.Items.OfType<EstimateView.MaterialsRow>()
+            .Select(r=>$"{r.SystemId}|{r.PositionId}|{string.Join(',',r.MemberIds)}|{r.QtyText}|{r.PriceText}|{r.PendingCostText}|{r.PendingAmountText}|{r.PendingPurchaseAmount}|{r.PendingMarginText}")
+            .Concat(new[]{"MatTileRevValue","MatTileCostValue","MatTileMarginValue"}.Select(n=>((TextBlock)matPanel!.FindName(n)).Text)).ToArray();
+        string[]? kpInitial=null,matInitial=null;
+        ContractTotals? contractInitial=null;
+        if(tabs)
+        {
+            Need(Equals(S("_visibleEstimateMode"),"estimate")&&((RadioButton)page.FindName("EstimateModeTab")).IsChecked==true&&
+                kpGrid.IsVisible&&S("_estimate") is EstimateDocument,"exact initial KP view missing");
+            kpGrid.UpdateLayout();Need(GridViewportOffsets.VisibleItems(kpGrid).Any(),"actual initial KP rows missing");
+            kpInitial=KpPaint();contractInitial=((EstimateDocument)S("_estimate")!).Totals;
+            ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
+            Program.PumpUntil(()=>Unsafe()||Idle()&&S("_materialsData") is CostMaterialsData&&
+                S("_scopedMaterialsCursor") is SqlWriteFeedCursor material&&S("_scopedCursor") is SqlWriteFeedCursor parent&&material.IsSameCompletedCheckpoint(parent),
+                "exact native warm Materials baseline");
+            matPanel=(FrameworkElement)((Border)page.FindName("MaterialsPanel")).Child;
+            matGrid=(DataGrid)matPanel.FindName("MaterialsGrid");matGrid.UpdateLayout();
+            Need(!Unsafe()&&matGrid.IsVisible&&GridViewportOffsets.VisibleItems(matGrid).Any()&&
+                ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked==true,"actual initial Materials rows missing");
+            matInitial=MatPaint();
+            Console.WriteLine($"GROUP_UI_TAB_BASELINE kp_rows={kpGrid.Items.Count} materials_rows={matGrid.Items.Count} same_contract_amounts=true");
+        }
         ((RadioButton)page.FindName("SummaryModeTab")).IsChecked=true;
         Program.PumpUntil(()=>Unsafe()||SummaryCurrent(),"current native Summary opening");
         Need(SummaryCurrent()&&Equals(S("_summaryMode"),"kp")&&Equals(S("_summarySort"),"kp")&&S("_summaryMissingOn") is false,"ordinary unfiltered KP Summary unavailable "+State());
@@ -87,7 +121,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
         Need(!Column("w_ucost").IsReadOnly&&!Column("w_usell").IsReadOnly&&Groups.All(g=>Header(g).MemberIds.SequenceEqual(g.Ids))&&
             Ids.All(id=>Row(id) is {Kind:"pos",IsFact:false,IsWork:false,HasKids:false,IsTransport:false,SupplierGroupKey:null,MemberIds:[var physical]}&&id==physical),"exact complete native group UI membership missing");
         var before=Read();
-        Need(before.Journal==0&&before.Cursor.ProtocolEpoch==Epoch&&S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor)&&
+        Need(before.Journal==0&&before.Cursor.ProtocolEpoch==epoch&&S("_scopedCursor") is SqlWriteFeedCursor floor&&floor.IsSameCompletedCheckpoint(before.Cursor)&&
             !before.Graph.HasOtherContract&&before.Graph.HasCompleteNativeSnapshot&&doc is {Locked:false,MoneyFromStages:false,SmrMode:"pos"}&&doc.ContractId==Document&&
             warm.Rows.Count==47&&Groups.All(g=>g.Ids.All(id=>before.Work[(id,g.Field)].MatchesNative(g.Original))),"exact pristine baseline differs; no replay");
         var original=before.Graph;
@@ -190,7 +224,97 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
         }
         SqlWritePreparedCommand[] Held()=>((System.Collections.IEnumerable?)Member(S("_scopedCellBurst"),"Accepted"))?.Cast<object>()
             .Select(a=>(SqlWritePreparedCommand)Member(a,"Command")!).ToArray()??[];
+        bool tabOk=!tabs;
         var held=Array.Empty<SqlWritePreparedCommand>();
+        bool HeldUnchanged(object? burst,SqlWritePreparedCommand[] commands,int pendingRecovery) =>
+            !Unsafe()&&ReferenceEquals(S("_scopedCellBurst"),burst)&&ReferenceEquals(grid.ItemsSource,source)&&
+            Held().SequenceEqual(commands)&&History("_scopedUndo").Length==0&&ledger.Count==pendingRecovery&&
+            S("_scopedWritePending") is true&&S("_saveAwaitingReadback") is false;
+        string TabState(RadioButton target)
+        {
+            var accepted=S("CurrentAcceptedCellTab");var navigable=S("NavigableCellTab");
+            bool pending=typeof(EstimateView).GetMethod("HasPendingTabWrite",Members)!.Invoke(page,[target]) is true;
+            bool? origin=(Member(accepted,"SummaryOriginReturn") as Func<bool>)?.Invoke();
+            var view=(System.ComponentModel.IEditableCollectionView)grid.Items;
+            return $"mode={S("_visibleEstimateMode")} checked={target.IsChecked} pending_tab={pending} accepted={accepted is not null} navigable={navigable is not null} origin_current={origin} editor={GridEditInteraction.EditingCellContent(grid) is not null} row_edit={view.IsEditingItem} source_same={ReferenceEquals(source,grid.ItemsSource)} {State()}";
+        }
+        bool Tab(string radio,string mode,FrameworkElement shown,DataGrid targetGrid,Func<bool> expected,
+            object? burst,SqlWritePreparedCommand[] commands,int pendingRecovery)
+        {
+            var target=(RadioButton)page.FindName(radio);
+            var args=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+                {RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent,Source=target};
+            var initial=TabState(target);var watch=Stopwatch.StartNew();
+            target.RaiseEvent(args);
+            var previewMs=watch.Elapsed.TotalMilliseconds;
+            if(!args.Handled)target.IsChecked=true;
+            var checkedMs=watch.Elapsed.TotalMilliseconds;
+            bool displayed=!args.Handled&&target.IsChecked==true&&Equals(S("_visibleEstimateMode"),mode)&&shown.IsVisible;
+            bool ready=false;
+            if(displayed)
+            {
+                targetGrid.UpdateLayout();
+                Program.PumpUntil(()=>Unsafe()||!HeldUnchanged(burst,commands,pendingRecovery)||
+                    (ready=targetGrid.IsVisible&&GridViewportOffsets.VisibleItems(targetGrid).Any()&&expected())||
+                    watch.ElapsedMilliseconds>1000,"first exact visible held-group tab "+mode);
+            }
+            bool ok=displayed&&ready&&HeldUnchanged(burst,commands,pendingRecovery)&&
+                GridEditInteraction.EditingCellContent(grid) is null&&!((System.ComponentModel.IEditableCollectionView)grid.Items).IsEditingItem;
+            Console.WriteLine($"GROUP_UI_TAB target={mode} preview_ms={previewMs:F2} checked_ms={checkedMs:F2} exact_frame_ms={watch.Elapsed.TotalMilliseconds:F2} preview_refused={args.Handled} visible={displayed} frame={ready} accepted_unchanged={HeldUnchanged(burst,commands,pendingRecovery)} pass={ok} before=[{initial}] after=[{TabState(target)}]");
+            return ok;
+        }
+        bool NavigateHeld()
+        {
+            var burst=S("_scopedCellBurst");var pendingRecovery=ledger.Count;
+            Need(pendingRecovery==0&&HeldUnchanged(burst,held,pendingRecovery)&&
+                Member(Member(burst,"SummaryGroupLane"),"Reservations") is System.Collections.ICollection {Count:3},
+                "exact held group owner/recovery before tab test");
+            // A fourth disjoint visible group is typed but never submitted.
+            // Find it by the same live read-only owner gate, then use the real
+            // cell click/first-key route; no private BeginEdit or writer.
+            var availability=typeof(EstimateView).GetMethod("SummaryGroupWorkAvailable",Members)!;
+            var draft=grid.Items.OfType<EstimateView.SummaryRow>().FirstOrDefault(r=>r.IsSystemHeader&&
+                !r.MemberIds.Any(Ids.Contains)&&availability.Invoke(page,[r,"w_ucost"]) is true);
+            bool draftOpened=false;
+            if(draft is not null)
+            {
+                var column=Column("w_ucost");grid.ScrollIntoView(draft,column);grid.UpdateLayout();
+                if(ScopedEnterHarness.VisibleCell(grid,draft,column) is {} cell)
+                {
+                    GridEditingChecks.Click(cell,1);
+                    var typed=GridEditingChecks.TypeAtCell(cell,"777");
+                    draftOpened=typed.Handled&&GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)) is
+                        {IsKeyboardFocusWithin:true,IsReadOnly:false,Text:"777"};
+                }
+            }
+            Console.WriteLine($"GROUP_UI_TAB_DRAFT system={draft?.SystemId} opened={draftOpened} accepted_unchanged={HeldUnchanged(burst,held,pendingRecovery)}");
+            Need(HeldUnchanged(burst,held,pendingRecovery),"unsubmitted draft changed accepted group ownership");
+            var mat=(FrameworkElement)matPanel!;
+            bool matOk=Tab("MaterialsModeTab","materials",mat,matGrid!,()=>MatPaint().SequenceEqual(matInitial!),burst,held,pendingRecovery);
+            if(!matOk&&GridEditInteraction.EditingCellContent(grid) is {} editor)
+            {
+                // Refused preview remains in old tab. Use ordinary Escape,
+                // never commit the draft or force navigation; preserve A/B/C.
+                Need(HeldUnchanged(burst,held,pendingRecovery),"refused tab changed accepted groups");
+                editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(editor),Environment.TickCount,Key.Escape)
+                    {RoutedEvent=Keyboard.KeyDownEvent});
+            }
+            bool summarize()=>ReferenceEquals(grid.ItemsSource,source)&&ExactPaint(3,report:false);
+            bool backMat=Equals(S("_visibleEstimateMode"),"summary")?summarize():
+                Tab("SummaryModeTab","summary",panel,grid,summarize,burst,held,pendingRecovery);
+            bool kpOk=false,backKp=false;
+            if(backMat&&GridEditInteraction.EditingCellContent(grid) is null&&HeldUnchanged(burst,held,pendingRecovery))
+            {
+                kpOk=Tab("EstimateModeTab","estimate",kpGrid,kpGrid,()=>KpPaint().SequenceEqual(kpInitial!)&&
+                    S("_estimate") is EstimateDocument parent&&parent.Totals==contractInitial,burst,held,pendingRecovery);
+                backKp=Equals(S("_visibleEstimateMode"),"summary")?summarize():
+                    Tab("SummaryModeTab","summary",panel,grid,summarize,burst,held,pendingRecovery);
+            }
+            Need(Equals(S("_visibleEstimateMode"),"summary")&&GridEditInteraction.EditingCellContent(grid) is null&&
+                HeldUnchanged(burst,held,pendingRecovery)&&summarize(),"held tab path did not restore exact Summary owner; no replay");
+            Console.WriteLine($"GROUP_UI_TAB_ROUNDTRIP draft_discarded={draftOpened&&matOk} materials={matOk} back_materials={backMat} estimate={kpOk} back_estimate={backKp} exact_accepted=true");
+            return draftOpened&&matOk&&backMat&&kpOk&&backKp;
+        }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -216,6 +340,11 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
                     "three exact disjoint native group intents not held before A ACK "+State());
                 Need(ExactPaint(3,report:true),"dependent full frame missing while native SQL A is held");
                 Console.WriteLine("GROUP_UI_PREACK actual_wait=true accepted=3 full_members=12 journal=0 exact_leaves_groups_footer_six_tiles=true overlap_refused=true");
+                if(tabs)
+                {
+                    tabOk=NavigateHeld();
+                    Need(Read().Journal==0&&Convert.ToInt32(inspect.ExecuteScalar())>0,"group ACK arrived before real tab roundtrip");
+                }
             }
             finally{tx.Rollback();}
         }
@@ -247,7 +376,9 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
             Need(ExactPublished(i),"mounted partial own group restoration differs "+State());
             Console.WriteLine($"GROUP_UI_UNDO slot={i+1} preserved_prefix={i} native_exact=true mounted_exact=true");
         }
-        Console.WriteLine("PASS REAL_GROUP_WORK_BURST three independent actual WPF group entries before SQL ACK, all 6 real ordered group receipts and 24 raw physical changes, complete native graph + mounted original restored by own toolbar Undo; tab switch not exercised");
+        Need(tabOk,"held group tab/draft scenario failed, native A/B/C safely restored");
+        Console.WriteLine("PASS REAL_GROUP_WORK_BURST three independent actual WPF group entries before SQL ACK, all 6 real ordered group receipts and 24 raw physical changes, complete native graph + mounted original restored by own toolbar Undo; "+
+            (tabs?"actual Materials/KP roundtrip and draft cancellation before ACK":"tab switch not exercised"));
         return 0;
 
         void VerifyReceipt((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,int index,bool inverse)
@@ -275,7 +406,7 @@ internal static class RuntimeSummaryGroupWorkBurstChecks
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);Need(cursor.ProtocolEpoch==Epoch&&!cursor.IsPartial,"native epoch changed");
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);Need(cursor.ProtocolEpoch==epoch&&!cursor.IsPartial,"native epoch changed");
             var graph=SqlLinkedFinancialGraph.Read(conn,tx,Document);
             using var sql=new SqlCommand("""
                 SELECT c.* FROM dbo.contracts c WHERE c.id=@doc AND c.kind=N'kp' AND c.locked=0 AND c.company_id IS NULL

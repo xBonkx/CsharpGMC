@@ -14,11 +14,12 @@ namespace GmcSmeta.App.Checks;
 // No private admission calls and no forced enable flags; not an OS mouse test.
 internal static class RuntimeOpeningOverlapChecks
 {
-    internal static int Run(MainWindow window,string connection,DocRow first,DocRow second)
+    internal static (TreeView Tree,ContentControl Host,TreeViewItem[] Nodes) ResolveRealTreeTargets(
+        MainWindow window,IReadOnlyList<DocRow> documents)
     {
-        if(first.Id==second.Id || first.Kind!="kp" || second.Kind!="kp" ||
-            first.IsStage || first.StageRest || second.IsStage || second.StageRest)
-            throw new InvalidOperationException("Two distinct ordinary KPs required.");
+        if(documents.Count<2||documents.Select(d=>d.Id).Distinct().Count()!=documents.Count||
+            documents.Any(d=>d.Kind!="kp"||d.IsStage||d.StageRest))
+            throw new InvalidOperationException("Distinct ordinary KPs required.");
         const BindingFlags privateFields=BindingFlags.Instance|BindingFlags.NonPublic;
         var tree=(TreeView)window.FindName("NavigationTree");
         var host=(ContentControl)window.FindName("PageHost");
@@ -32,14 +33,24 @@ internal static class RuntimeOpeningOverlapChecks
                 parent=ItemsControl.ItemsControlFromItemContainer(parent) as TreeViewItem)
                 parent.IsExpanded=true;
         }
-        foreach(var doc in new[]{first,second})
+        foreach(var doc in documents)
         {
             if(!objectNodes.TryGetValue(doc.ObjectId,out var owner))
                 throw new InvalidOperationException("Target object is not in the real KP tree.");
             Expand(owner);
         }
-        Program.PumpUntil(()=>documentNodes.ContainsKey(first.Id)&&documentNodes.ContainsKey(second.Id),"two real tree nodes");
-        var firstNode=documentNodes[first.Id];var secondNode=documentNodes[second.Id];
+        Program.PumpUntil(()=>documents.All(d=>documentNodes.ContainsKey(d.Id)),"real tree target nodes");
+        return (tree,host,documents.Select(d=>documentNodes[d.Id]).ToArray());
+    }
+
+    internal static int Run(MainWindow window,string connection,DocRow first,DocRow second)
+    {
+        if(first.Id==second.Id || first.Kind!="kp" || second.Kind!="kp" ||
+            first.IsStage || first.StageRest || second.IsStage || second.StageRest)
+            throw new InvalidOperationException("Two distinct ordinary KPs required.");
+        var (tree,host,nodes)=ResolveRealTreeTargets(window,[first,second]);
+        var firstNode=nodes[0];var secondNode=nodes[1];
+        const BindingFlags privateFields=BindingFlags.Instance|BindingFlags.NonPublic;
         if(Environment.GetEnvironmentVariable("GMC_INPUT_COST_OPENING_READONLY")=="1")
             return RuntimeCostOpeningReadOnlyChecks.Run(host,firstNode,connection,first);
         var release=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

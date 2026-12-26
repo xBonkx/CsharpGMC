@@ -53,7 +53,37 @@ internal static class ContractExportExtensionChecks
                 File.ReadAllBytes(goodPdf).SequenceEqual(existingPdf)&&File.ReadAllBytes(noExtension).SequenceEqual(new byte[]{1,2,3})&&
                 Directory.EnumerateFiles(root).Count()==3&&!Directory.EnumerateFiles(root,".gmc-export-*").Any(),
                 "Wrong extension rendered output, changed a destination, or leaked a staged/unchecked sibling.");
-            Console.WriteLine("PASS shared contract export: valid uppercase XLSX/PDF reopened at 250.00; mismatched XLSX→PDF/PDF→XLSX/no extension rejected before renderer or stage, existing bytes unchanged");
+            var single=fixture("default","Учебный объект",1);
+            string vorPath=Path.Combine(root,"VOR.xlsx"),allPath=Path.Combine(root,"all.xlsx");
+            using(var prepared=Stage(vorPath,".xlsx",stream=>
+            {
+                using var book=KsVorForms.Create(single,1);
+                book.SaveAs(stream);
+            })) prepared.Publish();
+            using(var book=new XLWorkbook(vorPath))
+            {
+                var sheet=book.Worksheet(1);
+                var item=sheet.Column(2).CellsUsed().Single(c=>c.GetString()=="Изделие 1");
+                Require(sheet.Cell(item.Address.RowNumber,4).GetDouble()==2d,"Existing VOR quantity changed.");
+            }
+            using(var prepared=Stage(allPath,".xlsx",stream=>
+            {
+                using var book=KsCustomerForms.CreateAll([single,fixture("default","Учебный объект",2)]);
+                book.RecalculateAllFormulas();
+                book.SaveAs(stream,new SaveOptions {EvaluateFormulasBeforeSaving=true});
+            })) prepared.Publish();
+            using(var book=new XLWorkbook(allPath))
+            {
+                Require(book.Worksheets.Count==4&&book.Worksheets.Select(w=>w.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()==4,
+                    "Existing all-act workbook lost a pair.");
+                foreach(var (index,amount) in new[]{(2,250m),(4,450m)})
+                {
+                    var cell=book.Worksheet(index).Cell("G29");
+                    Require(cell.HasFormula&&cell.CachedValue.IsNumber&&Program.CentsEqual(cell.CachedValue.GetNumber(),amount),
+                        "Existing all-act summary amount changed.");
+                }
+            }
+            Console.WriteLine("PASS shared contract export: valid uppercase XLSX/PDF reopened at 250.00; mismatched XLSX→PDF/PDF→XLSX/no extension rejected before renderer or stage, existing bytes unchanged; VOR quantity 2 and all-act pairs 250.00/450.00 reopened");
         }
         finally
         {

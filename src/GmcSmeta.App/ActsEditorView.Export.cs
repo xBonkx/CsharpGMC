@@ -107,15 +107,12 @@ public partial class ActsEditorView
         var target = CaptureReadCommand(sender);
         var act = Current;
         if (_exportInProgress || target is null || act is null) return;
-        var dlg = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Сохранить КС-2 и КС-3",
-            FileName = SafeName($"КС-2, КС-3 №{act.Number} от {act.Date:dd.MM.yyyy} {_title}"),
-            Filter = "Excel (*.xlsx)|*.xlsx|PDF (*.pdf)|*.pdf",
-        };
-        if (dlg.ShowDialog() != true) return;
-        var isPdf = dlg.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
-        await ExportActFileAsync(target, dlg.FileName, "КС-2 и КС-3", SqlServerKsPrintData.EditorExport.Customer,
+        var destination = ContractDocumentSave.Destination(Window.GetWindow(this), "Сохранить КС-2 и КС-3",
+            "Excel (*.xlsx)|*.xlsx|PDF (*.pdf)|*.pdf", ".xlsx",
+            SafeName($"КС-2, КС-3 №{act.Number} от {act.Date:dd.MM.yyyy} {_title}"));
+        if (destination is null) return;
+        var isPdf = string.Equals(Path.GetExtension(destination), ".pdf", StringComparison.OrdinalIgnoreCase);
+        await ExportActFileAsync(target, destination, isPdf ? ".pdf" : ".xlsx", "КС-2 и КС-3", SqlServerKsPrintData.EditorExport.Customer,
             (token, proof) => target.ScopedNonce is { } nonce
                 ? SqlServerKsPrintData.ReadOwnedActAsync(target.ConnectionString,nonce,target.ScopedCursor!,
                     target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:false,token:token,requiredEditorDisplay: proof)
@@ -132,14 +129,10 @@ public partial class ActsEditorView
         var target = CaptureReadCommand(sender);
         var act = Current;
         if (_exportInProgress || target is null || act is null) return;
-        var dlg = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Ведомость объёмов работ",
-            FileName = SafeName($"ВОР №{act.Number} от {act.Date:dd.MM.yyyy} {_title}"),
-            Filter = "Excel (*.xlsx)|*.xlsx",
-        };
-        if (dlg.ShowDialog() != true) return;
-        await ExportActFileAsync(target, dlg.FileName, "ВОР", SqlServerKsPrintData.EditorExport.Vor,
+        var destination = ContractDocumentSave.Destination(Window.GetWindow(this), "Ведомость объёмов работ",
+            "Excel (*.xlsx)|*.xlsx", ".xlsx", SafeName($"ВОР №{act.Number} от {act.Date:dd.MM.yyyy} {_title}"));
+        if (destination is null) return;
+        await ExportActFileAsync(target, destination, ".xlsx", "ВОР", SqlServerKsPrintData.EditorExport.Vor,
             (token, proof) => target.ScopedNonce is { } nonce
                 ? SqlServerKsPrintData.ReadOwnedActAsync(target.ConnectionString,nonce,target.ScopedCursor!,
                     target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:true,token:token,requiredEditorDisplay: proof)
@@ -153,14 +146,10 @@ public partial class ActsEditorView
     {
         var target = CaptureReadCommand(sender);
         if (_exportInProgress || target is null) return;
-        var dlg = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Все акты в Excel",
-            FileName = SafeName($"КС-2, КС-3 все акты {_title} {DateTime.Today:dd.MM.yyyy}"),
-            Filter = "Excel (*.xlsx)|*.xlsx",
-        };
-        if (dlg.ShowDialog() != true) return;
-        await ExportActFileAsync(target, dlg.FileName, "всех актов", SqlServerKsPrintData.EditorExport.All,
+        var destination = ContractDocumentSave.Destination(Window.GetWindow(this), "Все акты в Excel",
+            "Excel (*.xlsx)|*.xlsx", ".xlsx", SafeName($"КС-2, КС-3 все акты {_title} {DateTime.Today:dd.MM.yyyy}"));
+        if (destination is null) return;
+        await ExportActFileAsync(target, destination, ".xlsx", "всех актов", SqlServerKsPrintData.EditorExport.All,
             (token, proof) => target.ScopedNonce is { } nonce
                 ? SqlServerKsPrintData.ReadOwnedAllAsync(target.ConnectionString,nonce,target.ScopedCursor!,
                     target.ContractId,target.ActId,target.ActNumber!,target.ActDate,token,requiredEditorDisplay: proof)
@@ -181,7 +170,7 @@ public partial class ActsEditorView
     // The snapshot and output are independent of the live UI. Recheck the
     // editor context after each await and publish only a complete staged file.
     private async Task ExportActFileAsync<T>(ActCommandTarget target, string destination,
-        string label, SqlServerKsPrintData.EditorExport route,
+        string extension, string label, SqlServerKsPrintData.EditorExport route,
         Func<CancellationToken, SqlServerKsPrintData.EditorExportReadCheck?, Task<T>> read,
         Func<T, Stream, CancellationToken, (long BuildMs, long SaveMs)> render, bool checkRequisites = false)
     {
@@ -224,6 +213,7 @@ public partial class ActsEditorView
         try
         {
             RequireExportContext();
+            ContractDocumentSave.RequireDestinationExtension(destination, extension);
             SetStatus("Подготовка " + label + "…");
             timings.Start();
             RequireExportContext();

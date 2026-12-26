@@ -155,6 +155,20 @@ internal static class RuntimeInputBurstChecks
                 RuntimeChildStageRenameChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
                     Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
             }
+            bool naturalOpening=RuntimeNaturalOpeningSupersessionChecks.RunRequested;
+            if(!naturalOpening && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RuntimeNaturalOpeningSupersessionChecks.Flag)))
+                throw new InvalidOperationException("Natural opening supersession requires its explicit run selector");
+            if(naturalOpening)
+            {
+                var openingSelectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID",RuntimeNaturalOpeningSupersessionChecks.Flag};
+                if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+                    name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!openingSelectors.Contains(name)&&
+                    !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
+                    throw new InvalidOperationException("Natural opening supersession requires a clean set of GMC_INPUT selectors");
+                RuntimeNaturalOpeningSupersessionChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
+                    Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
+            }
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")));
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
@@ -175,7 +189,7 @@ internal static class RuntimeInputBurstChecks
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
-            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename ||
+            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage || computedRest || kpPhase || linkedRestCopy || cacheEviction || kpHeaderCostTabs || childStageRename || naturalOpening ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after" ||
                 RuntimeLargeSummaryWorkInputChecks.SlotPairSide is ("before" or "after"))
             {
@@ -189,6 +203,7 @@ internal static class RuntimeInputBurstChecks
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
             if(cacheEviction)return RuntimeScopedCacheEvictionChecks.Run(window,cs,lease.Nonce,document);
+            if(naturalOpening)return RuntimeNaturalOpeningSupersessionChecks.Run(window,cs,lease.Nonce,document);
             if(!leafStage && Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_OVERLAP")=="1")
             {
                 var destination=int.Parse(Env("GMC_INPUT_SECOND_DOCUMENT"));
