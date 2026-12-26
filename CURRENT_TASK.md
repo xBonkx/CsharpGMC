@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 04:22 - Wave 19: КС-3 exact visible date17/17+48 Core, КС-2 PDF/XLSX exact qty+33 Core; Release0/572 prod+36/−13 Core81/81. Two actual WPF clients B durable before A ACK, peer combined fail traced Snapshot vs ReadCommitted exact wrong branch, no inverses. Header scoped readiness harness red journal0, group scope fixture red43/47, first legal WPF27/27 stale oracle46/47 pending. [Детали](docs/NIGHT_GMC_20261227.md#wave-19--кс-3-дата-кс-2-точность-pdf-два-реальных-клиента-диагностика).
+
+
 - 27.12 04:08 - Wave 18: grouped SMR work_cost/work_sell actual mounted leaves/group/footer/all six before ACK exact and rejection restore; Enter14,52/13,50ms, independent B/C still blocked. Cache A→B→A exact refs/cursor/selection, hit+1 full+0/native+0 journal0. Subject24/24 WPF+46 Core, Trash14/14+25, issuance PDF/XLSX+23, group13. Core107/107, prod+120/−37 Release0/572. Two-client test strict oracle red before B, journal0; fresh next. [Детали](docs/NIGHT_GMC_20261227.md#wave-18--смр-видимые-строки-возврат-кэша-предмет-договора-корзина).
 
 

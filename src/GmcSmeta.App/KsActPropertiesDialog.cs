@@ -259,19 +259,27 @@ internal static class KsActPropertiesDialog
         GroupChoice? result = null;
         ok.Click += (_, _) =>
         {
-            var key = number.Text.Trim();
-            if (key.Length == 0 || key.Length > 40 || key == "Без номера" ||
-                KsWorkspaceProjection.GroupKey(key) != key || used.Contains(key) ||
-                date.SelectedDate is not DateTime selectedDate || selectedDate.Date < actDate.Date)
+            var choice = TryReadNewGroup(number.Text, date, used, actDate);
+            if (choice is null)
             {
                 MessageBox.Show(dialog, "Укажите свободный номер КС-3 без точки и дату не раньше КС-2.",
                     "Новая КС-3", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            result = new GroupChoice(key, selectedDate.Date, true);
+            result = choice;
             dialog.DialogResult = true;
         };
         dialog.Loaded += (_, _) => { number.Focus(); number.SelectAll(); };
         return dialog.ShowDialog() == true ? result : null;
+    }
+
+    internal static GroupChoice? TryReadNewGroup(string text, DatePicker date, IReadOnlySet<string> used, DateTime actDate)
+    {
+        var key = text.Trim();
+        if (key.Length == 0 || key.Length > 40 || key == "Без номера" ||
+            KsWorkspaceProjection.GroupKey(key) != key || used.Contains(key) ||
+            !KsCreateActDialog.TryParseVisibleDate(date, out var selectedDate) || selectedDate.Date < actDate.Date)
+            return null;
+        return new GroupChoice(key, selectedDate.Date, true);
     }
 }

@@ -7,6 +7,7 @@ using PdfSharp.Drawing;
 using PdfSharp.Pdf;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -68,7 +69,7 @@ public static class KsPdfForms
     }
 
     private static string Amount(decimal money) => money.ToString(MoneyFormat,Ru);
-    private static string Qty(decimal quantity) => quantity.ToString("#,##0.####",Ru);
+    private static string Qty(decimal quantity) => KsQuantityDisplay.Display(quantity);
     private static string Customer(SqlServerKsRequisites.Values r) =>
         string.IsNullOrWhiteSpace(r.CustomerFull)?r.CustomerOrganization:r.CustomerFull;
     private static string Site(SqlServerKsRequisites.Values r) =>
@@ -130,14 +131,14 @@ public static class KsPdfForms
                     (++index).ToString(Invariant()),line.PositionNumber,line.Name,
                     line.WorkCode,line.Unit,Qty(line.Quantity),Amount(line.Price),
                     Amount(decimal.Round(line.Quantity*line.Price,2,MidpointRounding.AwayFromZero))
-                },height,false);
+                },height,false,quantityColumn:5);
                 if(perPosition&&line.WorkPrice!=0m)
                 {
                     var workHeight=pdf.RowHeight("Монтаж: "+line.Name,283);
                     if(pdf.Y>pdf.Bottom-workHeight-5)StartPage(true);
                     pdf.Grid(KsColumns,new[]{(++index).ToString(Invariant()),"","Монтаж: "+line.Name,"",
                         line.Unit,Qty(line.Quantity),Amount(line.WorkPrice),
-                        Amount(decimal.Round(line.Quantity*line.WorkPrice,2,MidpointRounding.AwayFromZero))},workHeight,false);
+                        Amount(decimal.Round(line.Quantity*line.WorkPrice,2,MidpointRounding.AwayFromZero))},workHeight,false,quantityColumn:5);
                 }
             }
             void SectionAmount(string caption,decimal amount)
@@ -346,7 +347,7 @@ public static class KsPdfForms
             return lines.Count==0?new List<string>{""}:lines;
         }
 
-        public void Grid(IReadOnlyList<double> columns,IReadOnlyList<string> values,double height,bool header)
+        public void Grid(IReadOnlyList<double> columns,IReadOnlyList<string> values,double height,bool header,int quantityColumn=-1)
         {
             double x=Margin;
             for(int col=0;col<columns.Count;col++)
@@ -354,11 +355,25 @@ public static class KsPdfForms
                 _graphics!.DrawRectangle(new XPen(XColors.Black,0.55),
                     x,Y,columns[col],height);
                 var font=header?_bold:_normal;
-                var lines=Wrap(values[col],columns[col]-7,font);
-                for(int i=0;i<lines.Count && i*11+7<height;i++)
+                if(col==quantityColumn && values[col].Length>0)
                 {
-                    _graphics.DrawString(lines[i],font,XBrushes.Black,
-                        new XRect(x+3,Y+3+i*11,columns[col]-6,11),XStringFormats.TopLeft);
+                    // Exact accepted quantity is one numeric cell. Fit it on
+                    // one baseline rather than dropping wrapped trailing digits.
+                    var available=columns[col]-7;
+                    var measured=_graphics.MeasureString(values[col],font).Width;
+                    var fitted=measured>available
+                        ?new XFont("Arial",font.Size*available/measured*0.99,font.Style):font;
+                    _graphics.DrawString(values[col],fitted,XBrushes.Black,
+                        new XRect(x+3,Y+3,columns[col]-6,11),XStringFormats.TopLeft);
+                }
+                else
+                {
+                    var lines=Wrap(values[col],columns[col]-7,font);
+                    for(int i=0;i<lines.Count && i*11+7<height;i++)
+                    {
+                        _graphics.DrawString(lines[i],font,XBrushes.Black,
+                            new XRect(x+3,Y+3+i*11,columns[col]-6,11),XStringFormats.TopLeft);
+                    }
                 }
                 x+=columns[col];
             }
