@@ -70,6 +70,39 @@ try {
     Invoke-S01Cleanup -InstallRoot $testRoot
     if(Test-Path -LiteralPath $two){throw 'Closed pinned version not cleaned on next launch'}
     Write-Output 'PASS: active version retained until closed, then removed'
+
+    # Run the real wrapper in a disposable PowerShell process. Its Start-Process
+    # is replaced only in the synthetic child, with an explicit argument check.
+    # The dummy apphost cannot open SQL or start the application even on failure.
+    $launcher=Join-Path $testRoot 'Launch-S01Application.ps1'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Launch-S01Application.ps1') -Destination $launcher
+    Copy-Item -LiteralPath $shared -Destination (Join-Path $testRoot 'S01UpdatePaths.ps1')
+    Write-S01AtomicJson (Join-Path $testRoot 'runtime-launch.json') ([pscustomobject]@{
+        ConnectionString='synthetic connection; no SQL';Deployment=('d'*32);Epoch=('e'*32);ContractVersion=2})
+    $runner=Join-Path $testRoot 'synthetic-launch.ps1'
+    $runnerSource=@"
+param([string]`$Launcher,[int]`$ChildExit)
+`$ErrorActionPreference='Stop'
+function Start-Process([string]`$FilePath,[string]`$WorkingDirectory,[string]`$WindowStyle,[string[]]`$ArgumentList,[switch]`$PassThru) {
+    if([IO.Path]::GetFileName(`$FilePath) -cne 'GmcSmeta.App.exe' -or !`$PassThru -or
+       `$ArgumentList.Count -ne 3 -or `$ArgumentList[0] -cne '--s01-runtime-guid' -or
+       `$ArgumentList[1] -cne ('d'*32) -or `$ArgumentList[2] -cne ('e'*32)) {
+        throw 'Unexpected synthetic runtime launch.'
+    }
+    `$result=[pscustomobject]@{Id=`$PID;HasExited=`$true;ExitCode=`$ChildExit}
+    `$result | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {} -PassThru
+}
+& `$Launcher
+exit `$LASTEXITCODE
+"@
+    [IO.File]::WriteAllText($runner,$runnerSource)
+    foreach($code in @(37,0)) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner -Launcher $launcher -ChildExit $code
+        if($LASTEXITCODE -ne $code){throw 'Wrapper did not propagate synthetic application exit code'}
+        $reported=Read-S01Json (Join-Path $testRoot 'state\application-exit.json')
+        if($reported.ExitCode -ne $code){throw 'Wrapper exit evidence differs from the application exit code'}
+    }
+    Write-Output 'PASS: S-01 wrapper propagates both refused and successful application exit codes'
 } finally {
     $resolved=[IO.Path]::GetFullPath($testRoot)
     $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

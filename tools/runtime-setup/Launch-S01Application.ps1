@@ -107,6 +107,9 @@ try {
     $app.WaitForExit()
     [pscustomobject]@{Pid=$app.Id;ExitCode=$app.ExitCode} | ConvertTo-Json |
         Out-File -LiteralPath (Join-Path $base 'state\application-exit.json') -Encoding utf8
+    # A refused runtime or failed application must not look like a successful
+    # launch just because the wrapper persisted its exit evidence.
+    exit $app.ExitCode
 } catch {
     $_.Exception.GetType().FullName | Out-File -LiteralPath (Join-Path $base 'state\launch-error.txt') -Encoding utf8
     exit 1

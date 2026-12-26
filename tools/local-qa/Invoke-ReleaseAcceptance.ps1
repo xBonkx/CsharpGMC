@@ -6,13 +6,9 @@ $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Set-Location $root
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'outputs') | Out-Null
 
-# No inherited office connections are permitted in release acceptance.
-foreach ($key in @('GMC_SMETA_SQL_CONNECTION','GMC_CONTRACT_EXPORT_SQL_PILOT',
-    'GMC_PILOT_E2E_ADMIN','GMC_PILOT_E2E_EXPECTED_SERVER','GMC_PILOT_E2E_ALLOW_EXTERNAL',
-    'GMC_F61_ADMIN','GMC_F61_CONNECTION','GMC_EXPORT_SAMPLE_DIR',
-    'GMC_PROCUREMENT_EXPORT_SAMPLE_DIR')) {
-    [Environment]::SetEnvironmentVariable($key,$null,'Process')
-}
+# Reject inherited SQL targets AND selective/opt-in flags before any child.
+# Only this process is changed; owned LocalDB settings are assigned below.
+& (Join-Path $PSScriptRoot 'Clear-ReleaseAcceptanceEnvironment.ps1')
 function Run-Dotnet([string[]]$Arguments) {
     & dotnet @Arguments
     if ($LASTEXITCODE -ne 0) { throw "dotnet $($Arguments -join ' ') failed: $LASTEXITCODE" }
