@@ -154,10 +154,51 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("BindOpeningRows(grid, rows, Live, opening.Undo,", opening);
         Assert.Contains("OpeningGridRows.RowHeightBound(grid)", opening);
         Assert.Contains("GridViewportOffsets.FindViewport(view.TotalsScroll)", opening);
+        // The pending SQL offer can paint immutable figures, but must never
+        // install an editable original or mark those figures as confirmed.
+        int confirmation = opening.IndexOf("private bool TryConfirmTotalsOpening(", StringComparison.Ordinal);
+        int inputs = opening.IndexOf("public sealed partial class TotalsRow", StringComparison.Ordinal);
+        Assert.True(confirmation >= 0 && inputs > confirmation);
+        var offer = opening[..confirmation];
+        Assert.Contains("rows.Any(row => row.CostEditable || row.SellEditable)) return await read;", offer);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, opening.Source)", offer);
+        Assert.Contains("ReferenceEquals(view, TotalsView)", offer);
+        Assert.Contains("opening.FiguresCurrent = () => SameSource() && TileImage() == painted;", offer);
+        Assert.Contains("opening.Complete = await paint;", offer);
+        Assert.DoesNotContain("_totalsShownData =", offer);
+        Assert.DoesNotContain("ApplyOpeningInputs(", offer);
+        // Neither the offer nor the confirmation publishes writer evidence.
         Assert.DoesNotContain("_scopedTotalsGridOriginal =", opening);
         Assert.DoesNotContain("_totalsRevision =", opening);
         Assert.DoesNotContain("_totalsPublishedCursor =", opening);
-        Assert.DoesNotContain("_totalsShownData =", opening);
+        Assert.DoesNotContain("_totalsPublishedRead =", opening);
+
+        // Only the native publication, behind its owner/visit fence and after
+        // installing the authoritative original, can grant input permissions.
+        int publication = load.IndexOf("private void PublishScopedTotals(", StringComparison.Ordinal);
+        int install = load.IndexOf("_scopedTotalsGridOriginal = original = financial.Original;", publication, StringComparison.Ordinal);
+        int confirm = load.IndexOf("TryConfirmTotalsOpening(financial, PublicationCurrent)", install, StringComparison.Ordinal);
+        int finish = load.IndexOf("if (!PublicationCurrent()) return;", confirm, StringComparison.Ordinal);
+        int published = load.IndexOf("_totalsPublishedCursor = financial.Cursor;", confirm, StringComparison.Ordinal);
+        Assert.True(publication >= 0 && install > publication && confirm > install && finish > confirm && published > finish);
+        Assert.Contains("_totalsFeedVisit == visit && _totalsLoadVersion == load", load[publication..install]);
+        Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", load[publication..install]);
+        Assert.Contains("if (!PublicationCurrent()) return;", load[publication..install]);
+        Assert.Contains("if (!PublicationCurrent()) return;", load[finish..published]);
+
+        var confirmed = opening[confirmation..inputs];
+        int apply = confirmed.IndexOf("source[i].ApplyOpeningInputs(", StringComparison.Ordinal);
+        int shown = confirmed.IndexOf("_totalsShownData = opening.Data;", StringComparison.Ordinal);
+        Assert.True(apply >= 0 && shown > apply);
+        var proof = confirmed[..apply];
+        Assert.Contains("Complete: true, Source: { } source, PaintedRows: { } rows", proof);
+        Assert.Contains("opening.Version != _totalsLoadVersion || read.HistoryLost", proof);
+        Assert.Contains("!ReferenceEquals(read.Cursor, opening.Cursor) || !ReferenceEquals(read.Totals, opening.Data)", proof);
+        Assert.Contains("_totalsPendingDisplay is not null || _totalsProjection.IsPending", proof);
+        Assert.Contains("!owner() || !figures() || !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance)", proof);
+        Assert.Contains("if (!Current() || !ReferenceEquals(source[i], rows[i])) return false;", proof);
+        Assert.Contains("TotalsArticleInputs(line)", proof);
+        Assert.Contains("if (!Current() || !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance)) return false;", confirmed[apply..shown]);
     }
 
     [Fact]
