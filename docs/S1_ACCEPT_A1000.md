@@ -3352,3 +3352,57 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 
 - [ ] Связанные КП/парные ДС/особые приложения: архивирование и восстановление внутри объекта с законными родительскими связями, подписями, КС-3 и сохранностью чужих/подписанных данных. Подтверждённые группы этапов из корзины восстанавливаются с точным отображением старых/новых ID и Rest; окончательное удаление старых обычных снимков и непрерывной цепочки независимо удалённых этапов не меняет живые данные. Защищённые, неподтверждённые, разорванные или чужие цепочки — отказ без записи.
 - Переиспользованы `SqlKpArchiveCommand` / `SqlObjectArchiveCommand`, `SqlServerTrashRestore` / `InsertRemappedSnapshot`, `SqlStageRestoreCommand` / `SqlTrashForgetCommand`: общие native receipts, родительские scopes, исходные immutable delete journal/audit и точная проверка отсутствия старых ID, один атомарный переход без повторного COMMIT. Изолированные SQL PASS: signed main/act/attachment/KS3/парные ДС и соседняя папка (baseline-43966566b721); историческая связь КП, отказ устаревшего родителя, архив/restore всей группы, locked remainder и rollback (baseline-5ae0fc6139f0); два порядка group restore, signed ledger refusal, второй INSERT rollback, batch Forget/непрерывная цепочка с gap/stale refusal и rollback второго DELETE (baseline-07fc6a7af66f). Отдельно живая приёмка в интерфейсе двумя клиентами; [R41](S1_R41.md), [R42](S1_R42.md).
+
+<a id="s01-accept-a1772"></a>
+
+## A1772 · прежний №05, 05.1–05.3 · Договорные суммы · CODE DONE
+
+- [ ] Неполная группа Материалов/Сводной: количество→цена и цена→количество от подтверждённого полного договора, включая невидимые строки; этап, поздний checkpoint и подписанные части. Сохранить скидки, СМР, НДС, Undo и отсутствие чужой отмены. Готовый `PreviewMaterialsContract`/`PreviewContract`, `SqlLinkedFinancialGraph.ClientMoney` и нативный `StageSystemMoneyPolicy` переиспользованы без новой логики. `PartialGroupContractMoneyTests`,`LinkedStageClientMoneyTests` 23/23, расширенная общая выборка PASS; WPF публикация суммы и отказ старого владельца PASS. Живая двухклиентская проверка обоих порядков, позднего ответа и подписанного этапа отдельно.
+
+<a id="s01-accept-a1773"></a>
+
+## A1773 · 04.8 · Общий native rowversion · CODE DONE
+
+- [ ] 13 ранее неверных чтений `timestamp` используют прежнюю общую проекцию точного 8-byte→16-hex для aliases g/a, включая реквизиты/акт/этап; побайтный CAS, OUTPUT, подписи и квитанции без изменения. Реальный SQL на новой изолированной временной таблице PASS (8 bytes, 16 hex, исходная версия принята, изменилась после UPDATE, старая отвергнута, peer сохранён); `SummaryAgreementRowVersionTests` и проверки нативных owner/receipt PASS. Отдельный native AGREEMENT_SUBJECT PASS (baseline-c751765d956d). CONTRACT_HEADER профиль остановился на прежнем note fixture до проверки заголовка (baseline-1ba623f9def4, SqlException), не считать его PASS; отдельная приёмка заголовка/КС/этапов остаётся.
+
+<a id="s01-accept-a1774"></a>
+
+## A1774 · прежний 06.1 · round_rows · CODE DONE
+
+- [ ] Общая `Totals.PositionContribution`/ClientBasis не смешивает предметные правила актов и КП. Шесть состояний false/absence/NULL/malformed/wrong type/duplicate × четыре режима СМР; цена→количество→обратные шаги дают точные итог и неизменённого соседа; неизвестное raw правило не присваивает доказательство explicit:false и сохраняет historic Effective. `MixedRowRoundingEvidencePreservesContractAndInverse` и related tests PASS. Живой SQL Undo/переход трёх представлений отдельно.
+
+<a id="s01-accept-a1775"></a>
+
+## A1775 · прежний 06.4.2 · системный КП · CODE DONE
+
+- [ ] Независимый собственный root в КП организации с СМР `systems` после цены/количества/обычного примечания не требует повторного полного финансового графа, когда `LiteralSystemTermsCurrent` в том же Snapshot доказывает состав и фактические суммы систем. Собственная FIFO и sparse decoder остаются прежними. Один пакет условий и один root (0 при отказе); точное изменение соседнего поля даже на 1 ULP вызывает fallback; собственный inverse. `SqlFinancialRootSeriesTests.SystemSmrRootReadsOneTermsPacketAndOnlyItsOwnRoot` и родственные тесты PASS. Связанные закупки, структурные операции и полный денежный агрегат отдельно; живой WPF/SQL отдельно.
+
+<a id="s01-accept-a1776"></a>
+
+## A1776 · 01.5 · ручные ширины, узкий сценарий · CODE READY
+
+- [ ] При ручной ширине КП повторная реализация строк при scroll не ставит пустой auto-kэш на FitEstimateColumns; существующие scheduler/observer, resize/reset/автоподбор первого экрана сохранены. Реальный WPF grid 2500 строк, дальние прокрутки, ручная ширина 147 DIP и проверка resize PASS; p95/max и физический темп 30 разнотипных вводов отдельно. В целом 01.5 открыта.
+
+<a id="s01-accept-a1777"></a>
+
+## A1777 · 04.1 · Materials single acknowledgement · CODE READY
+
+- [ ] После подтверждённого изменения факта/поставщика существующий canonical `MaterialsProjection.PreviewRowId` + `IndexedCandidatesOrAll` используют тот же индекс: 2501→1 кандидата при точном ID; duplicate — оба с прежним отказом, missing — ноль, unindexed — прежний консервативный полный обход. SQL/receipt/Undo/checkpoint не меняются. Три `MaterialsProcurementAckIndexTests` PASS. Остальные варианты 04.1 остаются.
+
+<a id="s01-accept-a1778"></a>
+
+## A1778 · 04.3 · Сводная work field · CODE READY
+
+- [ ] Для существующего own-only work_cost/work_sell readback — точные receipt roots и native components, отдельные contract/tag terms, нативные quantity/price и прочие неизменённые операнды (отказ на 1 ULP при равном отображении), соседние строки ссылочно те же. `OrdinarySummaryWorkFifoDeltaTests` PASS, лишняя логика не добавлена. SMR transfer/path role/NULL/purchase-presence требуют своих нативных доказательств, 04.3 открыта.
+
+<a id="s01-accept-a1779"></a>
+
+## A1779 · прежний 06.2 · общий снимок тегов · CODE READY
+
+- [ ] КП→Материалы: один общий SQL-пакет вместо повторного SELECT контрактов/tags внутри набора, наборов результата 6→5, правила и native id/key/rules каждого owner/stage из одного JOIN. MAIN/ДС, stage перед носителем, shared/different/null/empty/large tag rules, бюджет, неоднозначность и закупка parity independent graph в `SqlMaterialsSnapshotReadTests` PASS. Права и manifest unchanged. Повторные запросы Сводной/поставщиков и живая скорость на 2500–10000 отдельно.
+
+<a id="s01-accept-a1780"></a>
+
+## A1780 · 02.6 / 01.3 · тёплый переход Материалы→КП · CODE READY
+
+- [ ] Количество независимой строки A в Материалах → цена другой независимой B в тёплой КП до первого SQL ACK. Один существующий FIFO, точный owner/cursor и actual observed visit, перенос только уже допущенного отображения при старом token retirement, не выдача новой SQL-authority. WPF с удержанным writer: A=30, B=24, footer94 уже до ACK, accepted2/submitted1, затем подтверждённая своя запись B и отдельная квитанция. Три случая success/unknown first/unknown second PASS, сохранение trusted state и отсутствие повторного неизвестного COMMIT. Прочие разные поля/вкладки и реальный SQL/WPF p95 отдельно.
