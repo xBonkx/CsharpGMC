@@ -164,6 +164,24 @@ public sealed class SqlFinancialRootSeriesTests
                 ()=>true,ids=>ids.SequenceEqual(new[]{(3L,(long?)503L),(5L,505L)}),proofBasis:basis,noteOperands:missingNote?null:nativeNote??noteOperands);
         var terminal=Read(page);Assert.NotNull(terminal);Assert.Same(next.ExpectedGraph,terminal.Original.Graph);
         Assert.Equal(3,terminal.Operations.Count);Assert.Equal(V("changed"),terminal.Notes[4].OriginalNote);
+        // Equal detached native images are permitted, but a peer change even
+        // outside the addressed roots invalidates the borrowed chain basis.
+        var stale=displayed with {Graph=displayed.Graph.ProjectCell(new(P(4,"price"),V(12d),V(13d)))};
+        var fork=series.Prepare(basis,5,"price","18",Guid.NewGuid(),session); // valid own receipt, wrong predecessor
+        var forkedWindow=window.Select(w=>ReferenceEquals(w.Adapter,next)?
+            ((ISqlWriteAdapter)fork,Receipt(fork)):w).ToArray();
+        void RefusedBeforeNativeRead(SqlFinancialGraphOriginal opening,
+            IReadOnlyList<(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)> attempted)
+        {
+            int reads=0;
+            Assert.Null(SqlFinancialGraphCommand.AfterOwnFinancialRootMixedSeries(opening,series,attempted,changed,notes,session,
+                floor,page,end,ids=>{reads++;return new Dictionary<long,SqlNoteWriteBaseline>{{4,Native(4,"changed")}};},
+                ()=>{reads++;return true;},ids=>{reads++;return true;},proofBasis:basis,noteOperands:noteOperands));
+            Assert.Equal(0,reads);
+        }
+        RefusedBeforeNativeRead(stale,window);RefusedBeforeNativeRead(displayed,forkedWindow);
+        var undoTail=next.CreateInverse(session,Confirm(next),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(first.ExpectedGraph,undoTail.ExpectedGraph));
         Assert.Equal(V(Raw),terminal.Original.Graph.Cells[P(4,"formulas")]);Assert.Equal(V("old"),original.OriginalNote);
         Assert.Null(Read(new(end,events.Reverse())));Assert.Null(Read(new(end,events,silentJournalEntries:true)));
         Assert.Null(Read(page,Native(4,"peer")));Assert.Null(Read(page,Native(4,"changed",72)));
