@@ -275,23 +275,7 @@ public static partial class SqlServerTrash
         }
 
         internal static void RequirePairAvailable(SqlConnection conn, SqlTransaction tx, bool locked, CancellationToken token)
-        {
-            if (!SqlWriteProtocolAdmission.IsFixture32Kind(FixtureKind) ||
-                !SqlWriteProtocolAdmission.IsFixture32Kind(SqlEmptyDopTrashRestoreCommand.FixtureKind) ||
-                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
-                throw new SqlWriteDependencyException("Перенос и восстановление ДС должны быть допущены вместе.");
-            var hint = locked ? " WITH(HOLDLOCK)" : "";
-            using var cmd = new SqlCommand($"""
-                SELECT COUNT_BIG(DISTINCT kind COLLATE Latin1_General_100_BIN2) FROM dbo.gmc_write_adapters{hint}
-                WHERE protocol_version=2 AND enabled=1 AND
-                  ((kind COLLATE Latin1_General_100_BIN2=@move AND DATALENGTH(kind)=DATALENGTH(@move)) OR
-                   (kind COLLATE Latin1_General_100_BIN2=@restore AND DATALENGTH(kind)=DATALENGTH(@restore)));
-                """, conn, tx);
-            cmd.Parameters.Add("@move", SqlDbType.NVarChar, 64).Value = FixtureKind;
-            cmd.Parameters.Add("@restore", SqlDbType.NVarChar, 64).Value = SqlEmptyDopTrashRestoreCommand.FixtureKind;
-            if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd, token)) != 2)
-                throw new SqlWriteDependencyException("На этом подключении нельзя безопасно перенести и восстановить ДС.");
-        }
+            => RequireLifecyclePair(conn, tx, locked, FixtureKind, SqlEmptyDopTrashRestoreCommand.FixtureKind, token);
 
         internal static Task<Basis> CaptureAsync(string cs, string nonce, SqlWriteFeedCursor displayed, DocRow selected,
             Guid operation, Guid session, CancellationToken token = default)

@@ -30,6 +30,17 @@ public static class TrashRestoreSafety
 
     public static void ValidateSnapshot(JsonElement root, string kind, bool allowStage = false,
         bool allowStageAgreement = false)
+        => ValidateSnapshotCore(root, kind, allowStage, allowStageAgreement, emptyRestSource: null);
+
+    internal const string EmptyRestMarker = "s1_empty_rest_v1";
+
+    // An ordinary/legacy call never opts into this shape. A marker alone is
+    // not authority: the caller supplies the source witness of its own delete.
+    internal static void ValidateEmptyRestSnapshot(JsonElement root, string source) =>
+        ValidateSnapshotCore(root, "contract", allowStage: true, allowStageAgreement: true, emptyRestSource: source);
+
+    private static void ValidateSnapshotCore(JsonElement root, string kind, bool allowStage, bool allowStageAgreement,
+        string? emptyRestSource)
     {
         if (root.ValueKind != JsonValueKind.Object || kind is not ("object" or "contract"))
             throw new InvalidDataException("Недопустимый снимок корзины.");
@@ -57,6 +68,7 @@ public static class TrashRestoreSafety
                 _ = SqlServerTrash.SavedFolderMode.Decode(root);
                 continue;
             }
+            if (emptyRestSource is not null && field.Name == EmptyRestMarker) continue;
             if (allowed.Contains(field.Name) || ProtectedSections.Contains(field.Name, StringComparer.Ordinal))
                 continue;
             // Reject even empty unknown groups: a schema change requires a reviewed
@@ -73,6 +85,20 @@ public static class TrashRestoreSafety
             throw new InvalidDataException("Количество корневых записей не совпадает.");
 
         var linkedStage = allowStage && kind == "contract" && HasReference(contracts[0], "stage_of");
+        if (emptyRestSource is not null)
+        {
+            var stage = contracts[0];
+            string[] empty = ["systems", "positions", "procurement", "movements", "acts", "act_lines", "shipment_lines",
+                "smr_costs", "attachments", "spec_revisions", "contract_links", "price_links"];
+            if (!linkedStage || emptyRestSource.Length != 64 || !emptyRestSource.All(char.IsAsciiHexDigit) ||
+                !TryText(root, EmptyRestMarker, out var saved) || saved != emptyRestSource || seen.Count != empty.Length + 2 ||
+                empty.Any(k => !root.TryGetProperty(k, out var a) || a.ValueKind != JsonValueKind.Array || a.GetArrayLength() != 0) ||
+                stage.GetProperty("stage_rest").ValueKind != JsonValueKind.True || stage.GetProperty("locked").ValueKind != JsonValueKind.True ||
+                stage.GetProperty("stage_sum").ValueKind != JsonValueKind.Null ||
+                !TryText(stage, "locked_by", out var lockOwner) || lockOwner != SqlServerStages.RestAutomaticLockOwner ||
+                !stage.GetProperty("locked_at").TryGetDateTime(out _))
+                throw new InvalidDataException("Снимок не подтверждает пустой штатно заблокированный остаток.");
+        }
         var objectIds = Ids(objects);
         var legalCards = Rows(root, "agreements");
         _ = Ids(legalCards);
@@ -94,9 +120,9 @@ public static class TrashRestoreSafety
 
         foreach (var contract in contracts)
         {
-            if (!IsFalse(contract, "locked") ||
+            if ((emptyRestSource is null && !IsFalse(contract, "locked")) ||
                 !TryText(contract, "kind", out var type) || type != "kp" ||
-                (!linkedStage && HasReference(contract, "stage_of")) || !IsFalseOrMissing(contract, "stage_rest"))
+                (!linkedStage && HasReference(contract, "stage_of")) || (emptyRestSource is null && !IsFalseOrMissing(contract, "stage_rest")))
                 throw new InvalidOperationException("Только незакрытые КП допускаются к восстановлению.");
             if (kind == "object")
             {

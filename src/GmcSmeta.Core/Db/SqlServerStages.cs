@@ -1086,16 +1086,32 @@ public static partial class SqlServerStages
     }
 
     internal static long DeleteStageCore(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        SqlServerTrash.StageDeletionProof? proof = null, Guid? operation = null, Action? afterRefresh = null)
+        SqlServerTrash.StageDeletionProof? proof = null, Guid? operation = null, Action? afterRefresh = null, Action<long>? recordEmptyRest = null)
     {
-        RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete);
+        if (proof?.EmptyRestSource is not null)
+        {
+            SqlServerTrash.RequireLifecyclePair(conn, tx, true, SqlStageDeleteCommand.FixtureKind, SqlStageRestoreCommand.FixtureKind, default);
+            if (tx.IsolationLevel != IsolationLevel.ReadCommitted || operation is not Guid || recordEmptyRest is null ||
+                afterRefresh is not null || proof.Systems != 0 || proof.Positions != 0)
+                throw new SqlWriteDependencyException("Изменился подтверждённый пустой остаток.");
+        }
+        else
+            RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete);
         RequireStageLifecycleSafety(conn, tx, stageId, proof is not null ? fullId : null, checkDependents: true);
         var info = DescribeContract(conn, tx, stageId);
         var trashId = proof is null ? SqlServerTrash.KeepContract(conn, tx, stageId, allowStage: true) :
             SqlServerTrash.KeepStageContract(conn, tx, stageId, proof);
         LogDelete(conn, tx, stageId, $"{info.ObjectName}: {info.Title}" +
             (operation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : ""));
-        DeleteStageRows(conn, tx, stageId, proof);
+        if (proof?.EmptyRestSource is { } expected)
+        {
+            // The trash INSERT and audit can fire triggers. Never cascade or
+            // discard even one new row or an edited header after those writes.
+            if (ReadEmptyRestProof(conn, tx, fullId, stageId, true, default).SourceDigest != expected ||
+                SqlServerTrash.CaptureEmptyRestDeletionProof(conn, tx, stageId, expected) != proof)
+                throw new SqlWriteDependencyException("Остаток изменён после записи корзины.");
+        }
+        else DeleteStageRows(conn, tx, stageId, proof);
         using (var delete = new SqlCommand("DELETE FROM dbo.contracts WHERE id=@id AND stage_of=@full", conn, tx))
         {
             delete.Parameters.Add("@id", SqlDbType.BigInt).Value = stageId;
@@ -1103,7 +1119,8 @@ public static partial class SqlServerStages
             if (SqlDmlCount.Execute(delete) != 1)
                 throw new DBConcurrencyException("Этап изменил принадлежность.");
         }
-        RefreshStageGroup(conn, tx, fullId, verifyMoney: proof is not null, afterRefresh: afterRefresh);
+        if (proof?.EmptyRestSource is not null) recordEmptyRest!(trashId);
+        else RefreshStageGroup(conn, tx, fullId, verifyMoney: proof is not null, afterRefresh: afterRefresh);
         return trashId;
     }
 

@@ -81,7 +81,54 @@ public static partial class SqlServerTrash
             string? confirmedDiscard) =>
         KeepContractCore(conn, tx, contractId, false, expectedObjectId, confirmedDiscard, null, captureSourceLinks: true);
 
-    internal sealed record StageDeletionProof(string Digest, int Systems, int Positions);
+    internal static void RequireLifecyclePair(SqlConnection conn, SqlTransaction tx, bool locked,
+        string moveKind, string restoreKind, CancellationToken token)
+    {
+        if (!SqlWriteProtocolAdmission.IsFixture32Kind(moveKind) ||
+            !SqlWriteProtocolAdmission.IsFixture32Kind(restoreKind) ||
+            !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
+            throw new SqlWriteDependencyException("Перенос и восстановление документа должны быть допущены вместе.");
+        var hint = locked ? " WITH(HOLDLOCK)" : "";
+        using var cmd = new SqlCommand($"""
+            SELECT COUNT_BIG(DISTINCT kind COLLATE Latin1_General_100_BIN2) FROM dbo.gmc_write_adapters{hint}
+            WHERE protocol_version=2 AND enabled=1 AND
+              ((kind COLLATE Latin1_General_100_BIN2=@move AND DATALENGTH(kind)=DATALENGTH(@move)) OR
+               (kind COLLATE Latin1_General_100_BIN2=@restore AND DATALENGTH(kind)=DATALENGTH(@restore)));
+            """, conn, tx);
+        cmd.Parameters.Add("@move", SqlDbType.NVarChar, 64).Value = moveKind;
+        cmd.Parameters.Add("@restore", SqlDbType.NVarChar, 64).Value = restoreKind;
+        if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd, token)) != 2)
+            throw new SqlWriteDependencyException("На этом подключении нельзя безопасно перенести и восстановить документ.");
+    }
+
+    internal sealed record StageDeletionProof(string Digest, int Systems, int Positions)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? EmptyRestSource { get; init; }
+    }
+
+    internal static StageDeletionProof CaptureEmptyRestDeletionProof(SqlConnection conn, SqlTransaction tx, long restId, string source) =>
+        StageProof(BuildContractDump(conn, tx, restId, allowStage: true, expectedObjectId: null,
+            allowStageAgreement: true, emptyRestSource: source)) with { EmptyRestSource = source };
+
+    internal static void RequireRetiredRestExternalLinksAbsent(SqlConnection conn, SqlTransaction tx, long oldId) =>
+        _ = RequireNoExternalDependencies(conn, tx, JsonSerializer.SerializeToElement(new { contracts = new[] { new { id = oldId } } }));
+
+    // Compare every persisted native value (including the original lock
+    // timestamp). Only the root ID may change under trash remapping.
+    internal static void RequireRestoredEmptyRestHeader(SqlConnection conn, SqlTransaction tx,
+        long restoredId, long oldId, StageDeletionProof expected)
+    {
+        if (restoredId == oldId || expected.EmptyRestSource is null)
+            throw new InvalidDataException("Нет исходного снимка пустого остатка.");
+        var dump = BuildContractDump(conn, tx, restoredId, true, null,
+            allowStageAgreement: true, emptyRestSource: expected.EmptyRestSource);
+        var row = ((List<Dictionary<string, object?>>)dump["contracts"]!).Single();
+        if (RequiredId(row, "id") != restoredId) throw new InvalidDataException("Неверный ID остатка.");
+        row["id"] = oldId;
+        if (StageProof(dump).Digest != expected.Digest)
+            throw new SqlWriteDependencyException("Восстановленная запись остатка отличается от удалённой.");
+    }
 
     internal static StageDeletionProof CaptureStageDeletionProof(SqlConnection conn, SqlTransaction tx, long stageId) =>
         StageProof(BuildContractDump(conn, tx, stageId, allowStage: true, expectedObjectId: null,
@@ -115,7 +162,7 @@ public static partial class SqlServerTrash
         Dictionary<string, object?> dump;
         if (confirmedDiscard is null)
             dump = BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId,
-                allowStageAgreement: stageProof is not null);
+                allowStageAgreement: stageProof is not null, emptyRestSource: stageProof?.EmptyRestSource);
         else
         {
             if (allowStage || expectedObjectId is null)
@@ -148,14 +195,16 @@ public static partial class SqlServerTrash
 
     private static Dictionary<string, object?> BuildContractDump(SqlConnection conn, SqlTransaction tx,
         long contractId, bool allowStage, long? expectedObjectId, bool checkExternal = true,
-        bool allowStageAgreement = false)
+        bool allowStageAgreement = false, string? emptyRestSource = null)
     {
         if (!allowStage) SqlServerWorkspace.RequireDeletionScope(conn, tx, contractId, wholeObject: false,
             expectedObjectId: expectedObjectId);
         var dump = DumpContracts(conn, tx, new List<long> { contractId });
+        if (emptyRestSource is not null) dump.Add(TrashRestoreSafety.EmptyRestMarker, emptyRestSource);
         // Do not allow irreversible loss that the current restore cannot recover.
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
-        TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage, allowStageAgreement);
+        if (emptyRestSource is not null) TrashRestoreSafety.ValidateEmptyRestSnapshot(snapshot, emptyRestSource);
+        else TrashRestoreSafety.ValidateSnapshot(snapshot, "contract", allowStage, allowStageAgreement);
         ValidateCurrentKpSourceLinks(conn, tx, snapshot, restoring: false);
         if (checkExternal) RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;

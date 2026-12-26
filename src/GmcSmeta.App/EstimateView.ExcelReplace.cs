@@ -133,7 +133,9 @@ public partial class EstimateView
             ReferenceEquals(summaryData,_costSummaryData) && ReferenceEquals(_scopedIdentityCursor,cursor) :
             _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible;
         bool Ready()=>Surface() && (summary ? ScopedSummaryInputReady(snapshot) : ScopedExcelReplacementContextReady(snapshot));
-        var caption=command.IsPositionRemoval?"удаления позиции":"замены Excel";
+        var caption=command.IsPositionRemoval
+            ? command.Intent.Changes.Count==1?"удаления позиции":$"удаления позиций ({command.Intent.Changes.Count})"
+            : "замены Excel";
         if(!Ready())throw new SqlWriteDependencyException("Вернитесь в исходную смету и дождитесь сверки "+caption+".");
         var owner=Window.GetWindow(this);var visit=_scopedEstimateVisit;var session=_scopedSession;
         var nonce=_scopedReadNonce;var connection=_sqlConnectionString;var steps=undo?_scopedUndo:_scopedRedo;

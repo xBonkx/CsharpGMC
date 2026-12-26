@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -163,19 +164,20 @@ public static partial class SqlServerDatabase
         return receipt;
     }
 
-    // The scoped caller has already pinned the exact native root and all incoming ranges.
-    internal static void DeleteScopedPositionRoot(SqlConnection conn,SqlTransaction tx,long contract,long system,long id)
+    // ReadResize has already pinned the complete, independent roots under
+    // this section. Stage exactly those IDs: never add neighbouring children.
+    internal static void DeleteScopedPositionRoots(SqlConnection conn,SqlTransaction tx,long contract,long system,long[] ids)
     {
         using (var table=new SqlCommand("CREATE TABLE #delete_positions (id bigint PRIMARY KEY, system_id bigint NOT NULL, parent_id bigint NULL);",conn,tx))
             table.ExecuteNonQuery();
-        using (var row=new SqlCommand("INSERT #delete_positions(id,system_id,parent_id) VALUES(@id,@sys,NULL);",conn,tx))
+        using (var rows=new SqlCommand("INSERT #delete_positions(id,system_id,parent_id) SELECT id,@sys,NULL FROM OPENJSON(@ids) WITH(id bigint '$');",conn,tx))
         {
-            row.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
-            row.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
-            row.ExecuteNonQuery();
+            rows.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
+            rows.Parameters.Add("@ids",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(ids);
+            if(SqlDmlCount.Execute(rows)!=ids.Length)throw new SqlWriteDependencyException("Изменился состав выделенных позиций.");
         }
         if(!DeleteStagedPositionRows(conn,tx,contract))
-            throw new SqlWriteDependencyException("Изменился состав удаляемой позиции.");
+            throw new SqlWriteDependencyException("Изменился состав удаляемых позиций.");
     }
 
     // One checked cascade and legacy order compaction for both protocols.

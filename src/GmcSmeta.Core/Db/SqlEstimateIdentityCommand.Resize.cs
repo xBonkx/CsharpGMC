@@ -22,7 +22,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         original=owner; resize=plan; previous=prior; excelReplacementSections=sections; excelReplacementTerms=terms;
         field=plan.Removal is null?"excel_resize":"position_deletion"; selected=plan.Source.Ids; selectedIds=selected.ToHashSet(); summaryParents=[];
         before=after=new Dictionary<long,SqlEstimateIdentityOriginal.Row>();
-        var target=plan.Removal is {} removal ? Target(removal.Id,field) : new SqlWriteTarget(SqlWriteEntity.System,plan.Systems[0],field);
+        IEnumerable<SqlWriteTarget> targets=plan.Removal is {} removal ? removal.Ids.Select(id=>Target(id,field)) :
+            [new(SqlWriteEntity.System,plan.Systems[0],field)];
         var desired=plan.Restore?.Digest??(plan.Removal is not null?"absent":Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new {plan.Input,plan.Systems,plan.Source.Ids,plan.Catalog}))));
         var dependencies=owner.Owner.Dependencies().ToList();
@@ -30,7 +31,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlWriteValue.From(terms.Digest)));
         if(prior is {} request)
             dependencies.Add(new(new(SqlWriteEntity.System,plan.Systems[0],"resize_history"),SqlWriteValue.From(request.RequestFingerprint)));
-        Intent=new(operation,session,Kind,[new(target,SqlWriteValue.From(plan.Source.Digest),SqlWriteValue.From(desired))],
+        Intent=new(operation,session,Kind,targets.Select(target=>new SqlWriteChange(target,SqlWriteValue.From(plan.Source.Digest),SqlWriteValue.From(desired))),
             dependencies,Guid.NewGuid(),owner.Owner.ProtocolEpoch);
     }
 
@@ -275,7 +276,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(plan.Removal is null)
             SqlServerDatabase.DeleteReplaced(conn,tx,contract,source.Ids);
         else if(source.Ids.Length!=0)
-            SqlServerDatabase.DeleteScopedPositionRoot(conn,tx,contract,plan.Systems[0],plan.Removal.Id);
+            SqlServerDatabase.DeleteScopedPositionRoots(conn,tx,contract,plan.Systems[0],source.Ids);
         long[] made;
         if(plan.Removal is not null && source.Ids.Length!=0)
             made=[]; // deletion, also on Redo; never manufacture a replacement ID
@@ -286,7 +287,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 SqlServerUndo.InsertRows(conn,tx,ResizeTables[i],restore.Tables[i]);
             foreach(var system in plan.Systems)
             {
-                // In the single-root inverse the restored row already carries
+                // In a removal inverse each restored row already carries
                 // its native order. Only undo actual order changes on surviving peers.
                 var peers=restore.Sections.Where(pair=>pair.Value==system && (plan.Removal is null ||
                     source.Orders.TryGetValue(pair.Key,out var current) && current!=restore.Orders[pair.Key]))

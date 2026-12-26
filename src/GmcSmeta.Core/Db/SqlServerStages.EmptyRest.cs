@@ -7,7 +7,6 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerStages
 {
     // Diagnostic only. Neither passing nor retaining this Snapshot grants write authority.
-    // The future lifecycle writer needs its own locked recheck, exact trash receipt and inverse.
     public static (int Sources, int Allocations, string SourceDigest) InspectEmptyRest(
         string connection, string nonce, long fullId, long restId, CancellationToken token = default)
     {
@@ -16,34 +15,63 @@ public static partial class SqlServerStages
         return SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-            var family = SqlStageCreationCommand.Read(conn, tx, fullId, false, ct, validateCreation: false);
-            if (family.Epoch != cursor.ProtocolEpoch || !family.Members.Any(s => s.Id == restId && s.Rest) ||
-                family.Members.Any(s => s.HasTarget || s.Rest != s.Locked))
-                throw new SqlWriteDependencyException("Состав этапов изменён, подписан или заблокирован.");
-            var money = SqlStageTargetCommand.ReadNative(conn, tx, fullId, restId, ct, protectWholeGroup: true);
-            var rest = money.Stages.Single(s => s.Id == restId);
-            if (money.HasProtectedDocuments || !rest.Smr.MatchesNative(0d) || !rest.Transport.MatchesNative(0d) ||
-                !rest.Pnr.MatchesNative(0d))
-                throw new SqlWriteDependencyException("Есть связанные документы или ненулевые/неизвестные суммы остатка.");
-            SqlStageRestoreCommand.RequireNoStageLedger(conn, tx, family, restId, ct);
-            RequireEmptyRestHeader(conn, tx, fullId, restId, ct);
-            var empty = new EmptyRestQuantities();
-            var distribution = ReadExistingRestGraph(conn, tx, fullId, restId, [], ct, empty);
-            var source = SqlActSignatureCommand.Digest(new
-            {
-                family.Epoch, family.FullId, family.ObjectId, family.AgreementId, family.HeaderDigest,
-                Members = family.Members.Where(s => !s.Rest), Money = money.Stages.Where(s => !s.Rest),
-                money.Mode, money.Smr, money.Transport, money.ParentPercent, money.ParentPnr, distribution
-            });
-            return (empty.Sources, empty.Allocations, source);
+            var proof = ReadEmptyRestProof(conn, tx, fullId, restId, present: true, ct);
+            if (proof.Family.Epoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола этапов.");
+            return (proof.Sources, proof.Allocations, proof.SourceDigest);
         }, token);
     }
 
-    private static void RequireEmptyRestHeader(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
-        CancellationToken token)
+    internal sealed record EmptyRestProof(SqlStageCreationCommand.Original Family,
+        SqlStageTargetCommand.NativeMoney Money, int Sources, int Allocations, string SourceDigest);
+
+    // present=false is not a wildcard: the old physical key must have retired,
+    // the whole family must have NO remainder and the same exact source rows
+    // must still be fully allocated. A newly generated key is checked separately.
+    internal static EmptyRestProof ReadEmptyRestProof(SqlConnection conn, SqlTransaction tx, long fullId,
+        long restId, bool present, CancellationToken token)
     {
-        using var cmd = new SqlCommand("""
-            SELECT s.locked_by,s.locked_at FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of
+        if (fullId <= 0 || restId <= 0 || fullId == restId)
+            throw new SqlWriteDependencyException("Не подтверждены ID полного КП и остатка.");
+        var family = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false);
+        if (!family.Members.Where(s => s.Rest).Select(s => s.Id)
+                .SequenceEqual(present ? new[] {restId} : Array.Empty<long>()) ||
+            family.Members.Any(s => s.HasTarget || s.Rest != s.Locked))
+            throw new SqlWriteDependencyException("Состав этапов изменён, подписан или заблокирован.");
+        var money = SqlStageTargetCommand.ReadNative(conn, tx, fullId, restId, token, expectStage: present,
+            protectWholeGroup: true);
+        if (money.HasProtectedDocuments || money.Stages.Any(rest => rest.Id == restId &&
+            (!rest.Smr.MatchesNative(0d) || !rest.Transport.MatchesNative(0d) || !rest.Pnr.MatchesNative(0d))))
+            throw new SqlWriteDependencyException("Есть связанные документы или ненулевые/неизвестные суммы остатка.");
+        SqlStageRestoreCommand.RequireNoStageLedger(conn, tx, family, restId, token);
+        RequireEmptyRestHeader(conn, tx, fullId, restId, token, present);
+        var tags = SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, [fullId], token,
+            exactNativeText: true, protectNativeKeys: tx.IsolationLevel == IsolationLevel.ReadCommitted);
+        money = money with { MaterialTags = tags };
+        var empty = new EmptyRestQuantities();
+        var distribution = ReadExistingRestGraph(conn, tx, fullId, restId, [], token, empty);
+        var source = SqlActSignatureCommand.Digest(new
+        {
+            family.Epoch, family.FullId, family.ObjectId, family.AgreementId, family.HeaderDigest,
+            Members = family.Members.Where(s => !s.Rest), Money = money.Stages.Where(s => !s.Rest),
+            money.Mode, money.Smr, money.Transport, money.ParentPercent, money.ParentPnr, distribution, tags
+        });
+        return new(family, money, empty.Sources, empty.Allocations, source);
+    }
+
+    internal static void RequireRetiredRestKey(SqlConnection conn, SqlTransaction tx, long fullId,
+        long oldId, long restoredId, CancellationToken token) =>
+        RequireEmptyRestHeader(conn, tx, fullId, oldId, token, present: false, restoredId: restoredId);
+
+    private static void RequireEmptyRestHeader(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
+        CancellationToken token, bool present, long? restoredId = null)
+    {
+        var hold = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH(HOLDLOCK,FORCESEEK)" : "";
+        var rootHold = hold.Length == 0 ? "" : " WITH(UPDLOCK,HOLDLOCK,FORCESEEK)";
+        var ranges = " AND " + SqlServerWorkspace.SqlEmptyKpTrashCommand.SafeIncomingSchemaPredicate +
+            SqlServerWorkspace.SqlEmptyKpTrashCommand.NoIncomingRanges(hold, "@stage");
+        using var cmd = new SqlCommand((present ? $$"""
+            SELECT s.locked_by,s.locked_at FROM dbo.contracts s{{rootHold}} JOIN dbo.contracts f{{hold}} ON f.id=s.stage_of
             WHERE s.id=@stage AND s.stage_of=@full AND s.stage_rest=1 AND s.locked=1 AND s.stage_sum IS NULL
               AND f.stage_sum IS NULL AND (f.stage_no IS NULL OR f.stage_no=0)
               AND s.discount_percent=0 AND s.declared_material IS NULL AND s.declared_total IS NULL
@@ -52,15 +80,21 @@ public static partial class SqlServerStages
               AND (s.reserve_cost IS NULL OR s.reserve_cost=0)
               AND DATALENGTH(s.note)=0 AND DATALENGTH(s.transport_note)=0 AND DATALENGTH(s.ks_site_part)=0
               AND DATALENGTH(s.source_file)=0 AND DATALENGTH(s.source_sheet)=0 AND DATALENGTH(s.annex_number)=0
-              AND
-            """ + " " + SqlServerWorkspace.SqlEmptyKpTrashCommand.SafeIncomingSchemaPredicate +
-            SqlServerWorkspace.SqlEmptyKpTrashCommand.NoIncomingRanges("", "@stage"), conn, tx);
+            """ : $$"""
+            SELECT 1 FROM dbo.contracts f{{hold}} WHERE f.id=@full AND f.stage_sum IS NULL AND (f.stage_no IS NULL OR f.stage_no=0)
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts other{{hold}} WHERE other.stage_of=@full AND other.stage_rest=1
+                AND (@restored IS NULL OR other.id<>@restored))
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts retired{{hold}} WHERE retired.id=@stage)
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta m{{hold}} WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),@stage)
+                AND m.[value] IS NOT NULL)
+            """) + ranges, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = restId;
+        if (!present) cmd.Parameters.Add("@restored", SqlDbType.BigInt).Value = (object?)restoredId ?? DBNull.Value;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        if (!reader.Read() || reader.IsDBNull(0) || reader.GetString(0) != RestAutomaticLockOwner ||
-            reader.GetValue(1) is not DateTime || reader.Read() || reader.NextResult())
+        if (!reader.Read() || (present && (reader.IsDBNull(0) || reader.GetString(0) != RestAutomaticLockOwner ||
+            reader.GetValue(1) is not DateTime)) || reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Не подтверждён пустой остаток: проверьте его разделы, связи, расходы, примечания и штатную блокировку.");
     }
 

@@ -334,22 +334,30 @@ public static partial class SqlServerTrash
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
         long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action<long,long,long>? recordStage = null) =>
+        Action<long,long,long>? recordStage = null, string? emptyRestSource = null) =>
         RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
-            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage);
+            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage, emptyRestSource);
 
     private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         string kind, string title, string objectName, long rowCount, JsonElement root,
         long? intoObjectId, Guid? scopedStageOperation, Action<long, long, long>? recordStandalone = null,
-        Action<long,long,long>? recordStage = null)
+        Action<long,long,long>? recordStage = null, string? emptyRestSource = null)
     {
         var scoped = scopedStageOperation is not null;
         var remapped=InsertRemappedSnapshot(conn,tx,kind,objectName,rowCount,root,intoObjectId,scoped,
-            recordStandalone is not null,recordStage is not null);
+            recordStandalone is not null,recordStage is not null,emptyRestSource);
         var (restoredId,stageParent,decoded,columns)=
             (remapped.RootId,remapped.StageParent,remapped.Decoded,remapped.Columns);
         long auditId = 0;
-        if (stageParent is long restoredParent)
+        if (emptyRestSource is not null)
+        {
+            // No ordinary-stage distribution index, no sync/rebuild of a
+            // computed rest: restore the proven empty native header exactly.
+            if (stageParent is null || recordStage is null || !scoped)
+                throw new SqlWriteDependencyException("Остаток требует отдельного восстановления.");
+            CompleteRestore();
+        }
+        else if (stageParent is long restoredParent)
         {
             var restoredStageId = restoredId;
             if (scoped)
@@ -402,7 +410,7 @@ public static partial class SqlServerTrash
 
     private static RemappedSnapshot InsertRemappedSnapshot(SqlConnection conn,SqlTransaction tx,string kind,
         string objectName,long rowCount,JsonElement root,long? intoObjectId,bool scoped,
-        bool standaloneReceipt,bool stageReceipt)
+        bool standaloneReceipt,bool stageReceipt,string? emptyRestSource = null)
     {
         if (kind is not ("object" or "contract"))
             throw new InvalidOperationException($"Неизвестный тип записи корзины: {kind}");
@@ -414,7 +422,13 @@ public static partial class SqlServerTrash
         // P1 #67: no partial restoration that silently drops protected history or FK.
         // Runs before INSERT under either the legacy SERIALIZABLE transaction
         // or the admitted scoped lifecycle transaction.
-        TrashRestoreSafety.ValidateSnapshot(root, kind, allowStage: true, allowStageAgreement: scoped);
+        if (emptyRestSource is not null)
+        {
+            if (!scoped || !stageReceipt || standaloneReceipt || kind != "contract" || rowCount != 0)
+                throw new SqlWriteDependencyException("Неверный режим восстановления пустого остатка.");
+            TrashRestoreSafety.ValidateEmptyRestSnapshot(root, emptyRestSource);
+        }
+        else TrashRestoreSafety.ValidateSnapshot(root, kind, allowStage: true, allowStageAgreement: scoped);
         ValidateCurrentKpSourceLinks(conn, tx, root, restoring: true);
         var verifiedReferences = RequireNoExternalDependencies(conn, tx, root);
         // Only transaction-local, exact keys. The directory preflight retains

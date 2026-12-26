@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -53,7 +52,6 @@ public sealed record Ks3GroupVm(KsWorkspaceProjection.Ks3Group Info, IReadOnlyLi
 /// </summary>
 public partial class AllContractActsWindow : UserControl, IDisposable
 {
-    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
     private readonly string _connectionString;
     private readonly int _contractId;
     private readonly string _title;

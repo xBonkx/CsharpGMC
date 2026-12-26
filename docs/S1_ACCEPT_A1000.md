@@ -3778,3 +3778,16 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1840 — 02.4 — Групповая СМР Сводной: один обход проекции — CODE READY (узкий набор)
 
 - [ ] После принятия группового ввода RefreshSummaryMoneyDrafts получает затронутые подписи уже из BuildSummaryProjection; второй полный обход отформатированных позиций удалён. Проверить системы/поставщика/объединённые и свёрнутые группы, ИТОГО, фильтр, активный редактор и rollback; визуальные сроки отдельно.
+
+
+<a id="s01-accept-a1841"></a>
+
+## A1841 — 02.3/04.6 — Первое открытие Материалов без повторного ordinary-sale header — CODE READY (узкий набор)
+
+- [ ] Обычный КП и точный полный native граф того же owner/nonce, retained checkpoint, epoch и adapter set: pos/percent/systems используют существующий CanOmitOrdinarySaleOpening как Сводная/Итоги, один packed SELECT/result set отсутствует, общий сетевой пакет остаётся. sum, linked/stage/other owner, forced refresh/diagnostic/supplier retry сохраняют прежний запрос. Живой marker materials_ordinary_sale_opening_known_non_sum_skipped, сверка суммы и открытия на Windows/SQL отдельно.
+
+<a id="s01-accept-a1842"></a>
+
+## A1842 — 06.3 — Пакет независимых корней одного раздела — CODE READY (узкий набор)
+
+- [ ] Несмежные физические root одного ordinary section/owner, без детей, m², входящих ссылок, актов/этапов/движений; максимум одна native закупка на root. Exact вектор ID/порядок, preimage, общая транзакция/receipt и own Undo/Redo; восстанавливаются прежние ID/закупка/nullable значения/order. Native proc trigger допускается лишь при exact GuardDdl и manifest, чужой trigger/FK/занятый PK блокируют. Смена выделения до admission отменяет команду. Проверить strict SQL guard, несмежный пакет, чужое изменение порядка и неизвестный COMMIT; межраздельное и связанное не включены.

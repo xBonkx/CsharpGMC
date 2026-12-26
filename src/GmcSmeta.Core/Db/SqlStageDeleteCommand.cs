@@ -35,6 +35,10 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         var money = context.Financial.Money;
         refreshParent = money.Stages.Any(s => !s.Rest && s.Target.Value is not null);
         expectedParent = (context.ParentSmrAfter, context.ParentTransportAfter);
+        if (original.Proof.EmptyRestSource is { } source && (context.RestDigest != source ||
+            !money.Stages.Any(s => s.Id == h.StageId && s.Rest && s.Locked) || refreshParent ||
+            original.Proof.Positions != 0 || original.Proof.Systems != 0))
+            throw new SqlWriteDependencyException("Не подтверждён снимок пустого остатка.");
         var changes = new List<SqlWriteChange>
         {
             new(Target(h.StageId, "stage_exists"), SqlWriteValue.From(true), SqlWriteValue.From(false)),
@@ -97,6 +101,61 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         return new(finance, group, restDigest, expected.Smr, expected.Transport, expectedParts);
     }
 
+    private static Context EmptyRestContext(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
+        CancellationToken token)
+    {
+        var proof = SqlServerStages.ReadEmptyRestProof(conn, tx, fullId, restId, present: true, token);
+        var h = SqlStageRenameCommand.ReadEmptyRestIdentity(conn, tx, fullId, restId, token);
+        if (proof.Family.Epoch != h.Epoch || proof.Family.ObjectId != h.ObjectId || proof.Family.AgreementId != h.AgreementId)
+            throw new SqlWriteDependencyException("Изменился владелец остатка.");
+        // This lifecycle operation never recalculates parent articles. Native
+        // parent/peer money and source allocation are retained in the proof.
+        var finance = new SqlStageTargetCommand.Original(h, proof.Money, 0, 0, proof.SourceDigest, [], null, null);
+        return new(finance, proof.Family, proof.SourceDigest, 0, 0, []);
+    }
+
+    // Distinct entry point: ordinary delete cannot infer rest authority from an ID.
+    internal static Task<Original> CaptureOwnedEmptyRestAsync(string cs, string nonce, long fullId, long restId,
+        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            SqlServerTrash.RequireLifecyclePair(conn, tx, false, FixtureKind, SqlStageRestoreCommand.FixtureKind, ct);
+            var context = EmptyRestContext(conn, tx, fullId, restId, ct);
+            if (context.Group.Epoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Не подтверждён журнал восстановления остатка.");
+            return new Original(context, SqlServerTrash.CaptureEmptyRestDeletionProof(conn, tx, restId, context.RestDigest!));
+        }, token);
+
+    internal long ReadOwnEmptyRestTrashId(SqlConnection conn, SqlTransaction tx, Guid owner,
+        SqlWriteExecutionResult result, CancellationToken token)
+    {
+        var receipt = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        if (original.Proof.EmptyRestSource is null)
+            throw new InvalidOperationException("Не удаление пустого остатка.");
+        return ReadEmptyRestTrashId(conn, tx, token, receipt.GeneratedIdentity);
+    }
+
+    private long ReadEmptyRestTrashId(SqlConnection conn, SqlTransaction tx, CancellationToken token, byte[]? emitted = null)
+    {
+        var saved = SqlWriteGeneratedIds.Read(conn, tx, Intent, 1, token);
+        if (saved is null || emitted is not null && !saved.AsSpan().SequenceEqual(emitted))
+            throw new SqlWriteDependencyException("Изменился исходный ID корзины остатка.");
+        return SqlWriteGeneratedIds.Decode(saved, Intent, FixtureNonce, 1).Single();
+    }
+
+    internal string RequireOwnEmptyRestTrash(SqlConnection conn, SqlTransaction tx, Guid owner,
+        SqlWriteExecutionResult result, long trashId, CancellationToken token)
+    {
+        if (ReadOwnEmptyRestTrashId(conn, tx, owner, result, token) != trashId)
+            throw new SqlWriteDependencyException("Квитанция относится к другой записи корзины.");
+        var source = original.Proof.EmptyRestSource!;
+        _ = ReadDeletionProof(conn, tx, token, expectedTrashId: trashId);
+        return source;
+    }
+
+    internal void RequireRestoredEmptyRestHeader(SqlConnection conn, SqlTransaction tx, long restoredId) =>
+        SqlServerTrash.RequireRestoredEmptyRestHeader(conn, tx, restoredId, original.Context.Financial.Identity.StageId, original.Proof);
+
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
         CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
@@ -114,8 +173,16 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         var h = original.Context.Financial.Identity;
-        var digest = ReadDeletionProof(conn, tx, token);
-        var after = SqlStageTargetCommand.ReadNative(conn, tx, h, token, expectStage: false);
+        var source = original.Proof.EmptyRestSource;
+        var absent = source is null ? null : SqlServerStages.ReadEmptyRestProof(conn, tx, h.FullId, h.StageId, false, token);
+        if (absent is not null)
+        {
+            if (absent.SourceDigest != source)
+                throw new SqlWriteDependencyException("После удаления изменились исходные данные остатка.");
+            SqlServerTrash.RequireRetiredRestExternalLinksAbsent(conn, tx, h.StageId);
+        }
+        var digest = ReadDeletionProof(conn, tx, token, source is null ? null : ReadEmptyRestTrashId(conn, tx, token));
+        var after = absent?.Money ?? SqlStageTargetCommand.ReadNative(conn, tx, h, token, expectStage: false);
         if (refreshParent)
             SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, token);
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Field switch
@@ -208,25 +275,39 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var h = original.Context.Financial.Identity;
         SqlServerTrash.RequireActiveStageAgreement(conn, tx, h.ObjectId, h.AgreementId);
-        var current = ReadContext(conn, tx, h.FullId, h.StageId);
+        var source = original.Proof.EmptyRestSource;
+        if (source is not null && !recordTerminal)
+            throw new InvalidOperationException("Удаление остатка требует терминальной квитанции.");
+        var current = source is null ? ReadContext(conn, tx, h.FullId, h.StageId) :
+            EmptyRestContext(conn, tx, h.FullId, h.StageId, default);
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original.Context))
             throw new SqlWriteDependencyException("Состав этапов или остатка изменился после подтверждения.");
         // The provisional receipt is valid only if all the final native
         // proofs agree after the journal INSERT inside this transaction.
-        var recorded = false;
-        Action? record = recordTerminal ? () =>
+        SqlWriteReceipt? recorded = null;
+        void Record(long? trashId)
         {
-            if (recorded) throw new InvalidOperationException("Stage deletion receipt already recorded.");
-            SqlWriteReceiptStore.Record(conn, tx, intent, new SqlWriteReceipt(intent, intent.Changes.Select(c =>
-                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
-            recorded = true;
-        } : null;
+            if (recorded is not null) throw new InvalidOperationException("Stage deletion receipt already recorded.");
+            recorded = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+            { GeneratedIdentity = trashId is long id ? SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [id]) : null };
+            SqlWriteReceiptStore.Record(conn, tx, intent, recorded);
+        }
         var trash = SqlServerStages.DeleteStageCore(conn, tx, h.FullId, h.StageId, original.Proof, intent.OperationId,
-            afterRefresh: record);
-        if (recordTerminal && !recorded)
+            afterRefresh: recordTerminal && source is null ? () => Record(null) : null,
+            recordEmptyRest: source is not null ? id => Record(id) : null);
+        if (recordTerminal && recorded is null)
             throw new InvalidOperationException("Stage deletion receipt was not recorded before terminal proof.");
+        if (source is not null && ReadEmptyRestTrashId(conn, tx, default, recorded!.GeneratedIdentity) != trash)
+            throw new SqlWriteDependencyException("Не подтверждён ID корзины остатка.");
         if (trash <= 0) throw new InvalidDataException("Копия этапа в корзине не подтверждена.");
-        var after = SqlStageTargetCommand.ReadNative(conn, tx, h.FullId, h.StageId, default,
+        var absent = source is null ? null : SqlServerStages.ReadEmptyRestProof(conn, tx, h.FullId, h.StageId, false, default);
+        if (absent is not null)
+        {
+            if (absent.SourceDigest != source)
+                throw new SqlWriteDependencyException("Удаление изменило исходное распределение остатка.");
+            SqlServerTrash.RequireRetiredRestExternalLinksAbsent(conn, tx, h.StageId);
+        }
+        var after = absent?.Money ?? SqlStageTargetCommand.ReadNative(conn, tx, h.FullId, h.StageId, default,
             expectStage: false, expectedOwner: h, captureMaterialTags: true, captureLifecycleTags: true);
         var before = current.Financial.Money;
         var remaining = before.Stages.Where(s => s.Id != h.StageId).ToArray();
@@ -257,6 +338,6 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
                 "stage_membership" => SqlWriteValue.From(Membership(after.Stages)),
                 "smr_mode" => after.Mode, "smr_amount" => after.Smr, "transport_amount" => after.Transport,
                 _ => throw new InvalidDataException("Unexpected stage deletion receipt target.")
-            })));
+            }))) { GeneratedIdentity = recorded?.GeneratedIdentity };
     }
 }

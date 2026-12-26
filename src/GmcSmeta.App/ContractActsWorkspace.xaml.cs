@@ -70,7 +70,6 @@ public sealed class KsActValueConverter : IValueConverter
 /// </summary>
 public partial class ContractActsWorkspace : UserControl
 {
-    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
     private readonly KsActValueConverter _qtyConverter = new();
     private readonly EstimateUiSettings _uiSettings = EstimateUiSettings.Load();
     private string _connectionString = "";

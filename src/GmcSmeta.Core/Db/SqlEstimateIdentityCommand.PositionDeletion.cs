@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -6,44 +7,54 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    // One ordinary root, optionally with its own single procurement. The
-    // historic row ID is NOT a generated ID and is never substituted on Undo.
-    private sealed record PositionRemoval(long Id,long? Procurement);
+    // Stable top-to-bottom order for the receipt; the native preimage owns each
+    // procurement's actual parent and its original PK (a separate ID namespace).
+    private sealed record PositionRemoval(long[] Ids,long[] ProcurementIds);
     internal bool IsPositionRemoval => resize?.Removal is not null;
 
-    internal static bool SupportsPositionRemoval(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,long id) =>
+    internal static bool SupportsPositionRemoval(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
+        IReadOnlyList<long> ids) =>
+        ids.Count is >0 and <=EstimateDragPlan.MaxPositions && ids.Distinct().Count()==ids.Count &&
         identity.Owner is { Schema32Fixture:true,Kind:"kp",Form:"",Locked:false,StageOf:null,AgreementId:null,
             BaseContractId:null,AnnexNumber:"" } && identity.EstimateCells &&
         financial.HistoricalSale is null && financial.EstimateCells && identity.Owner==financial.Identity &&
         identity.Nonce==financial.FixtureNonce && financial.Graph.OwnerId==identity.Owner.ContractId &&
-        identity.Rows.TryGetValue(id,out var row) && row is { Parent:null,SourceOwner:null,StageSource:null,Outside:false } &&
-        !identity.HasChildren(id) && !SqlEstimateIdentityOriginal.Summary(row);
+        identity.Rows.TryGetValue(ids[0],out var first) && ids.All(id=>id>0 && identity.Rows.TryGetValue(id,out var row) &&
+            row.System==first.System && row is { Parent:null,SourceOwner:null,StageSource:null,Outside:false } &&
+            !identity.HasChildren(id) && row.Extra.Value is (null or string) && OrdinarySummaryGroupMetadata(row.Extra.Value as string)) &&
+        (financial.Graph is {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} || !DependentReplacement(financial.Graph));
 
     internal static Task<SqlWritePreparedCommand> PreparePositionRemovalAsync(string connection,SqlEstimateIdentityOriginal owner,
-        SqlFinancialGraphOriginal financial,EstimateDocument document,EstimateRow displayed,SqlWriteFeedCursor shown,Guid session) =>
+        SqlFinancialGraphOriginal financial,EstimateDocument document,EstimateRow[] displayed,SqlWriteFeedCursor shown,Guid session) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,owner.Nonce,(conn,tx,ct)=>
         {
-            var id=(long)displayed.Id;
+            var ids=displayed.OrderBy(row=>row.SortKey).Select(row=>(long)row.Id).ToArray();
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || checkpoint.Cursor.Version!=shown.Version ||
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || owner.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
-                !SupportsPositionRemoval(owner,financial,id) || DependentReplacement(financial.Graph) ||
-                document.ContractId!=owner.Owner.ContractId || document.Locked ||
+                !SupportsPositionRemoval(owner,financial,ids) || document.ContractId!=owner.Owner.ContractId || document.Locked ||
                 document.MoneyFromStages || document.NativePositionOrders is not {} orders || orders.Count!=document.Positions ||
-                displayed.SortKey<0 || displayed.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[displayed.SortKey],displayed) ||
-                displayed.IsSystem || displayed.IsSub || displayed.IsAreaSummary || displayed.OutOfKp ||
-                owner.Rows[id].System!=displayed.SystemId) throw RemovalChanged();
-            var system=owner.Rows[id].System;
-            var source=ReadResize(conn,tx,owner,[system],[id],[],ct);
+                displayed.Any(row=>row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row) ||
+                    row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
+                    owner.Rows[row.Id].System!=row.SystemId)) throw RemovalChanged();
+            var system=owner.Rows[ids[0]].System;
+            var source=ReadResize(conn,tx,owner,[system],ids,[],ct);
             var peers=orders.Where(e=>e.Value.SystemId==system).ToArray();
             if(peers.Length!=source.Orders.Count || peers.Any(e=>!source.Orders.TryGetValue(e.Key,out var order) ||
                 e.Value.Order!=order || e.Value.ParentId!=source.Parents[e.Key] ||
                 source.Parents[e.Key] is long parent && (!source.Parents.TryGetValue(parent,out var grandParent) || grandParent.HasValue)) ||
-                source.Tables[1].Count>1 || source.Tables[2].Count!=0 || source.Tables[3].Count!=0) throw RemovalChanged();
-            var native=source.Tables[0].Single();
-            if(!MatchesResizeDisplayed(owner.Rows[id],native) || new[]{"price","purchase_price"}.Any(f=>
-                !financial.Graph.Cells.TryGetValue(Target(id,f),out var value) || !value.MatchesNative(native[f]))) throw RemovalChanged();
-            var removal=new PositionRemoval(id,source.Tables[1].Count==0?null:Number(source.Tables[1][0]));
+                source.Tables[1].Select(q=>Number(q,"position_id")).Distinct().Count()!=source.Tables[1].Count ||
+                source.Tables[2].Count!=0 || source.Tables[3].Count!=0) throw RemovalChanged();
+            foreach(var native in source.Tables[0])
+            {
+                var id=Number(native);
+                if(!MatchesResizeDisplayed(owner.Rows[id],native) || !financial.Graph.Cells.TryGetValue(Target(id,"price"),out var sale) ||
+                    !sale.MatchesNative(native["price"]) || !financial.Graph.Cells.TryGetValue(Target(id,"purchase_price"),out var purchase) ||
+                    !purchase.MatchesNative(native["purchase_price"])) throw RemovalChanged();
+            }
+            var procurementIds=source.Tables[1].Select(q=>Number(q)).ToArray();
+            if(procurementIds.Any(id=>id<=0) || procurementIds.Distinct().Count()!=procurementIds.Length)throw RemovalChanged();
+            var removal=new PositionRemoval(ids,procurementIds);
             RequirePositionRemovalBoundary(conn,tx,owner.Owner,removal,false,ct);
             var cmd=new SqlEstimateIdentityCommand(owner,new ResizePlan([system],source,[],null,[],removal),
                 Guid.NewGuid(),session,null,null);
@@ -67,36 +78,53 @@ internal sealed partial class SqlEstimateIdentityCommand
                 OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links l{hold} WHERE l.document_id=@contract)
                 OR OBJECTPROPERTY(OBJECT_ID(N'dbo.positions'),N'TableHasIdentity')<>1
                 OR EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.positions') AND is_computed=1)
-                OR (@q IS NOT NULL AND (
+                OR (@hasProcurement=1 AND (
                     OBJECTPROPERTY(OBJECT_ID(N'dbo.procurement'),N'TableHasIdentity')<>1
                     OR EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.procurement') AND is_computed=1)
                     OR EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.procurement'))
-                    OR EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id=OBJECT_ID(N'dbo.procurement') AND is_disabled=0)
-                    OR (@absent=1 AND EXISTS(SELECT 1 FROM dbo.procurement q{hold} WHERE q.id=@q))));
+                    OR (@absent=1 AND EXISTS(SELECT 1 FROM OPENJSON(@historic) WITH(id bigint '$') k
+                        JOIN dbo.procurement q{hold} ON q.id=k.id))));
+            SELECT tr.parent_id,CASE WHEN tr.type=N'TR' AND tr.parent_class=1 AND tr.is_instead_of_trigger=0
+                    AND tr.is_not_for_replication=0 AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),tr.parent_id)
+                    AND m.trigger_object_id=tr.object_id
+                    AND m.definition_hash=HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id)))
+                THEN OBJECT_DEFINITION(tr.object_id) END
+            FROM sys.triggers tr LEFT JOIN dbo.gmc_write_guard_manifest m ON m.table_object_id=tr.parent_id
+            WHERE @hasProcurement=1 AND tr.parent_id=OBJECT_ID(N'dbo.procurement') AND tr.is_disabled=0;
             """,conn,tx);
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=owner.ContractId;
-        cmd.Parameters.Add("@q",SqlDbType.BigInt).Value=(object?)removal.Procurement??DBNull.Value;
+        var procurement=removal.ProcurementIds.Length!=0;
+        cmd.Parameters.Add("@hasProcurement",SqlDbType.Bit).Value=procurement;
+        cmd.Parameters.Add("@historic",SqlDbType.NVarChar,-1).Value=absent?JsonSerializer.Serialize(removal.ProcurementIds):"[]";
         cmd.Parameters.Add("@absent",SqlDbType.Bit).Value=absent;
         using var cancel=SqlReadCancellation.Register(cmd,ct);
-        if(SqlReadCancellation.Scalar(cmd,ct) is not null)throw RemovalChanged();
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+        if(reader.Read() || !reader.NextResult())throw RemovalChanged();
+        // Both normal installers use GuardDdl. Neither a matching name nor a
+        // locally altered manifest is proof that a trigger only checks admission.
+        if(procurement && (!reader.Read() || reader.IsDBNull(1) ||
+            reader.GetString(1).Replace("\r\n","\n",StringComparison.Ordinal)!=
+                SqlWriteProtocolSchema.GuardDdl("procurement",reader.GetInt32(0)).Replace("\r\n","\n",StringComparison.Ordinal)))
+            throw RemovalChanged();
+        if(reader.Read() || reader.NextResult())throw RemovalChanged();
     }
 
     private byte[] ResizeArtifact(ResizeState state)
     {
         if(resize!.Removal is not {} removal)return EncodeResizeProof(Intent,Nonce,state.Ids,state.Digest);
-        // Bind the non-empty historic ID token to its actual (possibly empty) state.
-        return EncodeResizeProof(Intent,Nonce,[removal.Id],state.Digest)
+        // Bind the non-empty historic ID vector to its actual (possibly empty) state.
+        return EncodeResizeProof(Intent,Nonce,removal.Ids,state.Digest)
             .Append(PositionRemovalState(state,removal)).ToArray();
     }
 
     private static byte PositionRemovalState(ResizeState state,PositionRemoval removal) =>
-        state.Ids.Length==0?(byte)0:state.Ids is [var id] && id==removal.Id?(byte)1:throw RemovalChanged();
+        state.Ids.Length==0?(byte)0:state.Ids.SequenceEqual(removal.Ids)?(byte)1:throw RemovalChanged();
 
     private void RequirePositionRemovalArtifact(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity request,
         ResizeState state,PositionRemoval removal,CancellationToken ct)
     {
-        var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,SqlWriteGeneratedIds.PayloadBytes(1)+33,ct);
+        var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,SqlWriteGeneratedIds.PayloadBytes(removal.Ids.Length)+33,ct);
         if(bytes is null || bytes[^1]!=PositionRemovalState(state,removal))throw RemovalChanged();
-        VerifyResizeProof(bytes[..^1],request,Nonce,[removal.Id],state.Digest);
+        VerifyResizeProof(bytes[..^1],request,Nonce,removal.Ids,state.Digest);
     }
 }

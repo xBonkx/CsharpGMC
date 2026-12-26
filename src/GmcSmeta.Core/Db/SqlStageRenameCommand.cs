@@ -59,6 +59,14 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
         CancellationToken token = default, bool protectLifecycleKeys = false)
+        => ReadIdentity(conn, tx, fullId, stageId, token, protectLifecycleKeys, emptyRest: false);
+
+    internal static Original ReadEmptyRestIdentity(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
+        CancellationToken token) => ReadIdentity(conn, tx, fullId, restId, token,
+            tx.IsolationLevel == IsolationLevel.ReadCommitted, emptyRest: true);
+
+    private static Original ReadIdentity(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
+        CancellationToken token, bool protectLifecycleKeys, bool emptyRest)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, fullId, token);
         if (stageId <= 0 || fullId == stageId) throw new ArgumentOutOfRangeException(nameof(stageId));
@@ -77,8 +85,8 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
             CROSS JOIN dbo.gmc_write_protocol pm
             WHERE s.id=@stage AND f.id=@full AND pm.id=1 AND pm.protocol_version=2
               AND f.kind=N'kp' AND s.kind=N'kp' AND f.stage_of IS NULL
-              AND f.stage_rest=0 AND s.stage_rest=0 AND s.stage_sum IS NULL
-              AND f.locked=0 AND s.locked=0 AND o.archived=0
+              AND f.stage_rest=0 AND {{(emptyRest ? "s.stage_rest=1 AND s.locked=1" : "s.stage_rest=0 AND s.locked=0")}} AND s.stage_sum IS NULL
+              AND f.locked=0 AND o.archived=0
               AND f.base_contract_id IS NULL AND s.base_contract_id IS NULL
               AND (f.agreement_id=s.agreement_id OR (f.agreement_id IS NULL AND s.agreement_id IS NULL))
               AND (f.company_id=s.company_id OR (f.company_id IS NULL AND s.company_id IS NULL))

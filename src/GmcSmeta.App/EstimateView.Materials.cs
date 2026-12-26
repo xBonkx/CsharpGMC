@@ -1413,6 +1413,12 @@ public partial class EstimateView
                 if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
                 var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
                 var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,contract,stageGroupHint.MoneyFromStages);
+                // Only a clean first visit (including its passive prewarm) may
+                // borrow the estimate's negative proof. The displayed mode is
+                // just a cheap hint; the SQL worker checks the native mode and floor.
+                var openingSource = ordinaryHint && displayed.SmrMode is ("pos" or "percent" or "systems") &&
+                    !force && supplierRetry is null && supplierPublication is null && materialsBasis is null && observed is null
+                    ? CaptureWarmSummarySource(displayed, owner) : null;
                 var pricePreviewReadback = CaptureMaterialsSalePreviewReadback();
                 var identityReadback = CaptureCostTabIdentityReadback(materials: true);
                 bool ScopedLoadInvalid() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
@@ -1442,8 +1448,11 @@ public partial class EstimateView
                         if(reused.CellsRootBudgetExceeded)StartupTrace.Mark("materials_clean_prewarm_budget_reused");
                         return reused;
                     }
+                    var omitSale = openingSource is not null && ReferenceEquals(openingSource.Cursor, owner) &&
+                        SqlServerCostSummary.CanOmitOrdinarySaleOpening(openingSource, nonce, contract, checkpoint);
+                    if (omitSale) StartupTrace.Mark("materials_ordinary_sale_opening_known_non_sum_skipped");
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
-                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null,ordinaryHint);
+                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null, ordinaryHint && !omitSale);
                 }, token);
                 if(prewarm && materialsBasis is null && observed is null && _materialsData is null &&
                     _materialsBuilt.Count==0 && MaterialsGrid?.ItemsSource is null && _scopedFeedKinds is {} openingKinds)
