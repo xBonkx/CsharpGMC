@@ -109,9 +109,15 @@ public partial class EstimateView
                     settings.DataSource,settings.InitialCatalog,numbers?.Numbers,suppliers));
                 if(linkedSale is null) Offer(offers.Sale);
                 Offer(offers.Plan);
-                if (offers.Mixed is { } mixed && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
+                OfferMixed(offers.Mixed??SqlSummaryPriceExchange.CaptureLegalMixed(linkedSale,offers.Plan)??SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSale,data));
+            }
+            else OfferMixed(SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSale,data));
+
+            void OfferMixed(SqlSummaryPriceExchange.MixedSource? mixed)
+            {
+                if(mixed is not null && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
                     SummaryRoundTripUi.AddPriceExchange(menu,()=>_ = Exchange(mixed.Plan,false,mixed),
-                        ()=>_ = Exchange(mixed.Plan,true,mixed),mixed:true);
+                        ()=>_ = Exchange(mixed.Plan,true,mixed),mixed:true,documentKind:document.Kind,changeLimit:mixed.ChangeLimit);
             }
 
             async Task Exchange(SqlSummaryPriceExchange.Source source,bool import,SqlSummaryPriceExchange.MixedSource? mixed=null)
@@ -129,6 +135,13 @@ public partial class EstimateView
                     verified.IsCompletedContinuationOf(_scopedCursor));
                 async Task RequireFresh(CancellationToken token)
                 {
+                    if(mixed?.Sale.LinkedSale is not null)
+                    {
+                        verified=await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
+                            (conn,tx,ct)=>{SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,mixed,ct);return true;},
+                            valid=>valid,token,alwaysRead:true);
+                        return;
+                    }
                     if (source.Transport is { } transport)
                     {
                         verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,

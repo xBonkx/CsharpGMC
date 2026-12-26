@@ -27,7 +27,7 @@ public sealed partial class SqlMixedCellWriteCommand
         // never the user's selection order nor the order of SQL OUTPUT IDs.
         // Multiple supplier/financial parts are permitted only on distinct roots.
         var staged=source.Take(MaxCells+2).OrderBy(p=>p.PartKind).ThenBy(p=>p.PositionIds.Count==0?0:p.PositionIds.Min()).ToArray();
-        if(staged.Length is <2 or >MaxCells+1 ||
+        if(staged.Length is <1 or >MaxCells+1 || staged.Length==1 && staged[0].PartKind!=SqlSummaryWorkbookPartKind.Financial ||
             staged.Count(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity)>1 ||
             staged.Count(p=>p.PartKind==SqlSummaryWorkbookPartKind.Transport)>1 ||
             staged.Any(p=>p.Nonce!=nonce || p.Intent.OperationId!=operation || p.Intent.ClientSessionId!=session ||

@@ -131,8 +131,91 @@ public partial class EstimateView
                 foreach(var e in file.Edits)
                     change.Add(new(e,e.PositionId is long id?actual[id].Name:"Транспорт",e.Old,SummaryRoundTripPlan.Status.Apply));
                 var preview=new SummaryRoundTripPlan.Preview(file.Document,stamp,change);
+                var rowEdits=file.Edits.Where(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price").ToArray();
+                var supplierEdits=file.Edits.Where(e=>e.Field=="supplier").ToArray();
+                var workEdits=file.Edits.Where(e=>e.Field is "work_cost" or "work_sell").ToArray();
+                var transportEdits=file.Edits.Where(e=>e.Field is "transport_cost" or "transport_amount").ToArray();
+                var domains=new[]{rowEdits.Length,supplierEdits.Length,workEdits.Length,transportEdits.Length}.Count(n=>n>0);
+                var stagedProfile=(domains>1 || supplierEdits.Select(e=>e.New).Distinct().Count()>1 || workEdits.Length>0) &&
+                    rowEdits.Length+supplierEdits.Length+workEdits.Length+transportEdits.Length==file.Edits.Count &&
+                    SummarySupplierSelectionDocument && !estimate.MoneyFromStages && kinds.Contains(SqlMixedCellWriteCommand.FixtureKind) &&
+                    (rowEdits.Length==0 || RowsReady()) && (supplierEdits.Length==0 || SupplierReady()) &&
+                    (transportEdits.Length==0 || TransportReady()) && (workEdits.Length==0 || numbers is not null);
                 SqlWritePreparedCommand prepared;
-                if(file.Edits.Any(e=>e.Field=="supplier") && file.Edits.Any(e=>e.Field!="supplier") && MixedExistingReady())
+                if(stagedProfile)
+                {
+                    // Freeze all parts from this exact Snapshot and prepare
+                    // one outer operation. Do not submit a child from here.
+                    prepared=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,t)=>
+                    {
+                        var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,t,displayed:capture.Cursor);
+                        if(!cp.MatchesDisplayFloor(capture.Cursor,kinds) || !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,t))throw Changed();
+                        var operation=Guid.NewGuid();var group=Guid.NewGuid();
+                        var parts=new List<SqlSummaryWorkbookPart>();
+                        SqlSummaryWorkbookPart? rowPart=null;
+                        if(rowEdits.Length!=0)
+                        {
+                            var updates=SummaryReplacementInputs(file with {Edits=rowEdits},estimate,identity!,graph!.Original);
+                            var sections=updates.Select(r=>identity!.Rows[r.Input.PositionId].System).Distinct().Skip(1).Any()
+                                ?SqlSectionOrderOriginal.FromDisplayed(identity!.Owner,estimate):null;
+                            var command=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity!,graph!.Original,
+                                updates,capture.Cursor,cp,session,operation,sections,t);
+                            parts.Add(rowPart=command.AsWorkbookPart());
+                        }
+                        SqlSummaryWorkbookSupplierLink? link=null;
+                        if(supplierEdits.Length!=0)
+                        {
+                            var assignment=SqlServerSummaryExcel.PrepareWorkbookSupplierParts(conn,tx,nonce,contract,session,operation,group,
+                                capture.Cursor,kinds,data,suppliers!,supplierEdits,t);
+                            foreach(var selected in assignment)
+                            {
+                                if(rowPart is not null && selected.Part.PositionIds.Intersect(rowPart.PositionIds).Any())
+                                {
+                                    if(link is not null || rowPart is not ISqlSummaryWorkbookLinkedIdentityPart transition ||
+                                        selected.LoneAbsence is not {} absence || rowPart.PositionIds.Count!=1 ||
+                                        !rowPart.PositionIds.Contains(absence.PositionId))throw new SqlWriteDependencyException("Недоступен совместный исходный снимок номенклатуры и закупки.");
+                                    link=transition.CreateSupplierLink(absence,selected.Catalog);
+                                }
+                                parts.Add(selected.Part);
+                            }
+                        }
+                        var displayedRows=data.Rows.ToDictionary(r=>r.Id);
+                        foreach(var work in workEdits.GroupBy(e=>e.Field))
+                        {
+                            if(!kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))throw Changed();
+                            var field=work.Key=="work_cost"?SqlPositionNumericField.WorkCost:SqlPositionNumericField.WorkSell;
+                            var originals=new List<SqlScopedNumericCell>();
+                            var inputs=new Dictionary<long,string>();
+                            foreach(var e in work)
+                            {
+                                if(e.PositionId is not long id || !numbers!.Numbers.TryGetValue((id,e.Field),out var n) ||
+                                    !displayedRows.TryGetValue(id,out var row) || row is not {Kids:false,Fact:false,ProcurementIdentityKnown:true,
+                                        NativeCostValues:not null,NativeProcurementId:null} ||
+                                    row.SystemId!=e.SystemId || row.Name!=e.OriginalName || row.Unit!=e.OriginalUnit ||
+                                    !n.Identity.Name.MatchesNative(row.Name) || !n.Identity.Unit.MatchesNative(row.Unit) ||
+                                    n.Identity.SystemId!=row.SystemId || n.Identity.ObjectId!=obj || n.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
+                                    !row.MatchesNativeNumber(e.Field,n.Value) ||
+                                    (n.Value.Value is double raw?Convert.ToDecimal(raw):(decimal?)null)!=(decimal?)e.Old ||
+                                    e.QuantityBasis is decimal qty && qty!=row.Qty)throw Changed();
+                                originals.Add(n);inputs.Add(id,e.New is decimal amt?SqlSummaryPriceExchange.PriceText(amt):"");
+                            }
+                            parts.Add(SqlServerSummaryExcel.PrepareWorkbookWorkPart(nonce,contract,operation,session,group,field,originals,inputs));
+                        }
+                        if(transportEdits.Length!=0)
+                        {
+                            var proof=SqlSummaryPriceExchange.ReadTransportProof(conn,tx,articles!,t);
+                            var source=SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce,proof.Group)
+                                ??throw Changed();
+                            var values=transportEdits.ToDictionary(e=>(long)(e.Field=="transport_cost"?SqlTotalsArticle.TransportCost:SqlTotalsArticle.TransportAmount),
+                                e=>e.New is decimal v?SqlSummaryPriceExchange.PriceText(v):"");
+                            parts.Add(SqlSummaryPriceExchange.PrepareTransportWorkbookPart(source,values,nonce,operation,session,group));
+                        }
+                        var outer=SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,parts,link);
+                        if(!outer.RequiredKinds.All(kinds.Contains))throw Changed();
+                        return SqlWriteExecutor.Prepare(outer.Intent,outer);
+                    },ct);
+                }
+                else if(file.Edits.Any(e=>e.Field=="supplier") && file.Edits.Any(e=>e.Field!="supplier") && MixedExistingReady())
                 {
                     prepared=await SqlServerSummaryExcel.PrepareMixedExistingAsync(connection,nonce,contract,session,capture.Cursor,
                         kinds,data,suppliers!,numbers!.Numbers,file.Edits,ct);
@@ -145,20 +228,22 @@ public partial class EstimateView
                         if(!cp.MatchesDisplayFloor(capture.Cursor,kinds))throw Changed();
                         var sales=Values("price");var plans=Values("purchase_price");var op=Guid.NewGuid();
                         SqlFinancialGraphCommand? command=null;
-                        if(plans.Count==0 && linkBasis is not null && FinancialBasisCurrentAt(linkBasis) &&
+                        SqlSummaryPriceExchange.Source? linkedSource=null;
+                        if(linkBasis is not null && FinancialBasisCurrentAt(linkBasis) &&
                             SqlSummaryPriceExchange.SupportsLinkedSaleWorkbook(linkBasis.Original,data))
                         {
                             var proof=SqlFinancialGraphCommand.ReadLinkedSaleBasis(conn,tx,linkBasis.Original,t,
                                 companyFamilyRoots:SqlSummaryPriceExchange.CompanyFamilySaleRoots(linkBasis.Original,data));
-                            var source=SqlSummaryPriceExchange.CaptureLinkedSale(proof,data,cursor,settings.DataSource,settings.InitialCatalog);
-                            if(source is not null && Matches(source,"price"))
-                                command=SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(source,sales,op,session);
+                            linkedSource=SqlSummaryPriceExchange.CaptureLinkedSale(proof,data,cursor,settings.DataSource,settings.InitialCatalog);
+                            if(plans.Count==0 && linkedSource is not null && Matches(linkedSource,"price"))
+                                command=SqlFinancialGraphCommand.CreateLinkedSummarySaleExchange(linkedSource,sales,op,session);
                         }
                         if(command is null && priceBasis is not null && FinancialBasisCurrentAt(priceBasis) && !doc.IsStage && !estimate.MoneyFromStages)
                         {
                             var offers=SqlSummaryPriceExchange.CapturePriceOffers(priceBasis.Original,data,cursor,
                                 settings.DataSource,settings.InitialCatalog,numbers?.Numbers,suppliers);
-                            if(offers.Mixed is {} mixed && Matches(mixed.Sale,"price") && Matches(mixed.Plan,"purchase_price"))
+                            if((offers.Mixed??SqlSummaryPriceExchange.CaptureLegalMixed(linkedSource,offers.Plan)??SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSource,data)) is {} mixed &&
+                                Matches(mixed.Sale,"price") && Matches(mixed.Plan,"purchase_price"))
                             {
                                 SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,mixed,t);
                                 command=SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixed,sales,plans,op,session);
@@ -176,6 +261,12 @@ public partial class EstimateView
                                 SqlFinancialGraphCommand.RequireExchangeGraph(command,sale);
                             }
                         }
+                        if(command is null && SqlSummaryPriceExchange.CaptureLinkedMixed(linkedSource,data) is {} linkedMixed &&
+                            Matches(linkedMixed.Sale,"price") && Matches(linkedMixed.Plan,"purchase_price"))
+                        {
+                            SqlFinancialGraphCommand.RequireMixedExchangeSources(conn,tx,linkedMixed,t);
+                            command=SqlFinancialGraphCommand.CreateSummaryMixedExchange(linkedMixed,sales,plans,op,session);
+                        }
                         if(command is null)throw new SqlWriteDependencyException("Цены и связи строк не подтверждены единым исходным снимком.");
                         return SqlWriteExecutor.Prepare(command.Intent,command);
 
@@ -187,7 +278,8 @@ public partial class EstimateView
                         {
                             var rows=source.Rows.ToDictionary(r=>r.Id);
                             return file.Edits.Where(e=>e.Field==f).All(e=>e.PositionId is long id && rows.TryGetValue(id,out var r) &&
-                                r.System==e.SystemId && r.Name==e.OriginalName && r.Unit==e.OriginalUnit && r.Price==(decimal?)e.Old);
+                                r.System==e.SystemId && r.Name==e.OriginalName && r.Unit==e.OriginalUnit &&
+                                (f=="price"?r.Price??0m:r.Price)==(decimal?)e.Old);
                         }
                     },ct);
                 }
