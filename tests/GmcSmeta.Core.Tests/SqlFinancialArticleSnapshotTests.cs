@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -11,6 +12,58 @@ public sealed class SqlFinancialArticleSnapshotTests
         var next = new SqlWriteFeedCursor(cursor.ProtocolEpoch, 11, cursor.TrackingStartVersion, cursor.JournalTableObjectId);
         return new(next, [new SqlWriteNotification(Guid.NewGuid(), Guid.NewGuid(), cursor.ProtocolEpoch,
             new string('A', 64), 11, targets)]);
+    }
+
+    [Theory]
+    [InlineData("sum",true)]
+    [InlineData("percent",false)]
+    [InlineData("pos",false)]
+    [InlineData("systems",true)]
+    public void ColdArticleOpeningProvesFreshRootSetAndNativeOperandsTogether(string mode,bool vatTop)
+    {
+        var f=OwnTotalsBothClientReadbackTests.Publish(vatTop,mode,1);
+        var native=f.Write(SqlTotalsArticle.PnrAmount,20m);
+        var nonce=native.Command.FixtureNonce!;
+        var doc=native.Document!;
+        decimal V(SqlTotalsArticle a)=>Money.FromDouble((double)f.Before[(int)a].Value!);
+        var terms=new TotalsContract(doc.Id,"kp",doc.Form,doc.VatRate,mode,V(SqlTotalsArticle.SmrAmount),
+            V(SqlTotalsArticle.SmrPercent),doc.Transport,doc.Pnr,doc.DiscountPercent);
+        Totals.ClientRow Client(long id,double q,double p,double w)=>new(id,5,Money.FromDouble(q),Money.FromDouble(p),Money.FromDouble(w))
+            {Native=Totals.NativeClientValues.Read(q,p,w)};
+        var client=Assert.IsType<Totals.ClientBasis>(Totals.ClientBasis.TryCreate(terms,vatTop,vatTop,23.385m,2,
+            [Client(42,3d,25.225d,1.53d),Client(43,2.5d,15.125d,2.337d)],doc));
+        CostSummaryRow Row(long id,double q,double p)=>new CostSummaryRow(id,5,"M","pc",Money.FromDouble(q),"",
+            0m,Money.Amount(Money.FromDouble(q),Money.FromDouble(p)),0m,0m,true,false,true,true,
+            null,Money.FromDouble(p),null,null,false,null,false,false){ProcurementIdentityKnown=true}.CaptureNativeSaleInputs(q,p);
+        var extras=new List<(string,decimal,decimal,string)>{("materials",12.005m,0m,"mat"),("works",4.337m,0m,"works")};
+        var notes=new List<string>();
+        CostArticleProjection.Append(extras,notes,V(SqlTotalsArticle.PnrCost),doc.Pnr,V(SqlTotalsArticle.TransportCost),doc.Transport,
+            V(SqlTotalsArticle.ConsumablesCost),V(SqlTotalsArticle.OtherCost),V(SqlTotalsArticle.ReserveCost));
+        SqlFinancialArticleSnapshot? Open(IReadOnlyList<CostSummaryRow> rows,bool headerOnly)
+        {
+            var summary=new CostSummaryData([(5L,"Section",false)],rows,extras,notes,doc.Smr)
+                {DocumentTotals=doc,RoundClientRows=vatTop};
+            var amounts=CostSummaryAmounts.PrepareSnapshot(summary);
+            var opening=new SqlServerCostTotals.SummaryOpening(nonce,summary,new TagRules(),null);
+            var owned=new SqlServerCostTotals.OwnedTotals(f.Grid,native.Before,native.Published,native.Kinds,false)
+                {Document=doc,Opening=opening};
+            return SqlFinancialArticleSnapshot.FromOpening(owned,amounts,client,nonce,default,headerOnly);
+        }
+        var a=Row(42,3d,25.225d);var b=Row(43,2.5d,15.125d);
+        var drift=Row(42,3d,Math.BitIncrement(25.225d));
+        Assert.Equal(a.UPrice,drift.UPrice);
+        Assert.NotEqual(a.NativeSaleValues,drift.NativeSaleValues);
+        foreach(var headerOnly in new[]{true,false})
+        {
+            var exact=Assert.IsType<SqlFinancialArticleSnapshot>(Open([a,b],headerOnly));
+            Assert.True(exact.View.FinancialRows!.SetEquals([42L,43L]));
+            Assert.Same(doc,exact.Summary.DocumentTotals);
+            Assert.Same(a,exact.Summary.Rows[0]);
+            Assert.Null(Open([a,a],headerOnly));
+            Assert.Null(Open([a],headerOnly));
+            Assert.Null(Open([a,Row(44,2.5d,15.125d)],headerOnly));
+            Assert.Null(Open([drift,b],headerOnly));
+        }
     }
 
     [Fact]

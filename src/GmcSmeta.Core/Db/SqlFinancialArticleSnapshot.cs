@@ -236,8 +236,13 @@ public sealed class SqlFinancialArticleSnapshot
             if (!ReferenceEquals(row,opening.Data.Rows[i]) || !row.ProcurementIdentityKnown ||
                 row.NativeProcurementId is { } key && (key <= 0 || !procurements.TryAdd(key,row.Id))) return null;
         }
+        // This is a new View of precisely these opening rows. MatchesDisplayed
+        // checks the complete distinct ID set and the native/display operands;
+        // proving the same IDs a second time against the freshly built set adds
+        // a full root pass. Refreshes of an independently retained View still
+        // require their own membership check.
+        if (!basis.MatchesDisplayed(summary.Rows)) return null;
         var view = SqlNoteFeedView.ForFinancialRows(original.ContractId,summary.Rows.Select(r=>r.Id),procurements,true);
-        if (!basis.MatchesRoots(view.FinancialRows!) || !basis.MatchesDisplayed(summary.Rows)) return null;
         return new(original,view,read.Cursor,amounts,read.Totals,basis,nonce,headerOnly?null:opening);
     }
 
