@@ -22,7 +22,7 @@ public sealed class SummaryLegalMixedPriceExchangeTests
             P("system_id",2L);P("name","Материал "+i);P("unit","шт");P("qty",2d);
             P("parent_id",null);P("stage_src",null);P("out_of_kp",false);P("price",12.5d);
             P("purchase_price",i==10?1.25d:null);
-            P("formulas",i==10?" { \"qty\": \"=2\", \"purchase_price\": \"=1+0.25\" } ":null);
+            P("formulas",i==10?" { \"qty\": \"=1+1\", \"purchase_price\": \"=1+0.25\" } ":null);
             return new CostSummaryRow(i,2,"Материал "+i,"шт",2m,"",i==10?2.5m:0m,25m,
                 0m,0m,true,false,false,false,i==10?1.25m:null,12.5m,null,null,false,null,false,false)
                 {ProcurementIdentityKnown=true,NativeProcurementId=i==11?91L:null,Plan=i==10?1.25m:null};
