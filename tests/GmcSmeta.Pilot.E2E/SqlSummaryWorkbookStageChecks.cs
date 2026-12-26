@@ -541,6 +541,13 @@ internal static class SqlSummaryWorkbookStageChecks
         pass("s1_staged_workbook_grouped_link_last_root_terminal_rollback");
         var operation=Guid.NewGuid();
         var forward=CaptureGrouped(cs,nonce,seed,operation,session,group,reverse:true);
+        var fresh=CaptureGrouped(cs,nonce,seed,operation,session,group,reverse:true);
+        var firstChild=forward.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity).Intent;
+        var freshChild=fresh.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity).Intent;
+        Check(firstChild.AtomicGroupId.HasValue && freshChild.AtomicGroupId.HasValue &&
+            firstChild.AtomicGroupId!=freshChild.AtomicGroupId && firstChild.RequestFingerprint!=freshChild.RequestFingerprint &&
+            forward.Outer.Intent.RequestFingerprint!=fresh.Outer.Intent.RequestFingerprint,
+            "Grouped workbook lost the distinct identity of an independently prepared native child.");
         var stale=CaptureGrouped(cs,nonce,seed,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),reverse:false);
         var journalBefore=JournalCount(cs,nonce);
         var saved=Confirm(cs,nonce,seed,forward.Outer,session,SqlWriteExecutor.Execute(cs,forward.Outer.Intent,forward.Outer));
