@@ -43,7 +43,16 @@ public sealed class EmptyKpEntryTests
         var page = App("MainWindow.ObjectCards.cs");
         Assert.Contains("CanOfferEmptyKp(o, mode)", page);
         var write = App("MainWindow.EmptyKp.cs");
-        Assert.Contains("allowCopy: false, allowExcelImport: false", write);
+        Assert.Contains("allowCopy: false, allowExcelImport: CanStartExcel()", write);
+        Assert.Contains("bool CanStartExcel() => basis.CanImportExcel && CanOpenExcelImport && !_shellTrashBusy && _excelCreatePending is null", write);
+        var modal = write.IndexOf("dialog.ShowDialog() != true", StringComparison.Ordinal);
+        var recheck = write.IndexOf("if (!Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))", modal, StringComparison.Ordinal);
+        var excel = write.IndexOf("if (dialog.ImportExcelRequested)", StringComparison.Ordinal);
+        var empty = write.IndexOf("var command = new SqlEmptyKpCreateCommand", StringComparison.Ordinal);
+        Assert.True(modal >= 0 && recheck > modal && excel > recheck && empty > excel);
+        Assert.Contains("if (!CanStartExcel())", write[excel..empty]);
+        Assert.Contains("await ImportExcelForObjectAsync(obj.Id, () => _excelCreatePending is null && Current());", write[excel..empty]);
+        Assert.Contains("return; // File/preview cancellation must not fall through", write[excel..empty]);
         Assert.Contains("dialog.KindCombo.IsEnabled = false", write);
         Assert.Contains("_shellTrashOrder.Reserve()", write);
         var settle = write.Split("private async Task ResolveEmptyKpAsync(")[1];

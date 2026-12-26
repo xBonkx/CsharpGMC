@@ -96,7 +96,7 @@ public sealed class DocumentMenuMutationSourceTests
         Assert.Contains("BeginTransaction(IsolationLevel.Serializable)", wrapper);
         Assert.Contains("LockHeaderRevision(conn, tx, expectedRevision", wrapper);
         Assert.Contains("CheckRevision(conn, tx, expectedRevision)", wrapper);
-        Assert.Contains("if (!ApplyContractProperties(conn, tx, id, value, original)) return false;", wrapper);
+        Assert.Contains("if (!ApplyContractProperties(conn, tx, id, value, original, out _)) return false;", wrapper);
         Assert.Contains("BumpRevision(conn, tx);", wrapper);
         Assert.Contains("tx.Commit();", wrapper);
         Assert.DoesNotContain("UPDATE dbo.contracts", wrapper);
@@ -160,8 +160,16 @@ public sealed class DocumentMenuMutationSourceTests
         Assert.Contains("var before = SqlServerUndo.Snapshot(conn, tx, data.Target.Id)", sql);
         Assert.Contains("var after = SqlServerUndo.Snapshot(conn, tx, data.Target.Id)", sql);
         Assert.Contains("return new Receipt(count, rows.Count, workTotal, updated, before, after)", sql);
-        var main = Source("GmcSmeta.App", "MainWindow.SqlServer.cs");
-        Assert.Contains("ContractSqlWriteLock.For(captured.Connection, doc.Id)", main);
-        Assert.Contains("Undo?.RecordChange(doc.Id, receipt.Before, receipt.After)", main);
+        var header = Source("GmcSmeta.App", "EstimateView.Header.cs");
+        Assert.Contains("revision, () => CanChangeHeader(snapshot, revision, false)", header);
+        Assert.Contains("writer => ApplyRateTransferAsync(snapshot, revision, writer)", header);
+        var main = Source("GmcSmeta.App", "EstimateView.RateTransfer.cs");
+        var gate = main.IndexOf("await _writeLock.WaitWithoutBaselineAsync()", StringComparison.Ordinal);
+        var owner = main.IndexOf("revision != _serverRevision || revision != _publishedEstimateRevision", StringComparison.Ordinal);
+        var apply = main.IndexOf("var receipt = await Task.Run(writer)", StringComparison.Ordinal);
+        var undo = main.IndexOf("MainWindow.Undo?.RecordChange(_contractId, receipt.Before, receipt.After)", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && owner > gate && apply > owner && undo > apply);
+        Assert.Contains("!main.IsCurrentEstimatePage(_contractId, _objectId, this)", main[owner..apply]);
+        Assert.Contains("!main.CanEditEstimateHeader(_contractId, _objectId)", main[owner..apply]);
     }
 }

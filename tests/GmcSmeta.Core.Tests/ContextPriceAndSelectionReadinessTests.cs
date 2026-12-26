@@ -31,8 +31,8 @@ public sealed class ContextPriceAndSelectionReadinessTests
     {
         var code = Source("GmcSmeta.App", "EstimateView.Cells.cs");
         var start = code.IndexOf("private async Task SavePriceLikeAsync", StringComparison.Ordinal);
-        var end = code.IndexOf("private static TextBox? FindTextBox", start, StringComparison.Ordinal);
-        var command = code[start..end];
+        Assert.True(start >= 0);
+        var command = code[start..];
         Assert.Contains("if (!CanStartPriceLike()", command);
         Assert.Contains("var revision = _serverRevision;", command);
         Assert.Contains("AttachSaveCloseGuard();", command);

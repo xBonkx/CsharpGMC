@@ -48,7 +48,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity)", "source.FormulaEvidence.Equals(basis.FormulaEvidence)",
             "ScopedCellBurstCurrent(burst, \"summary\")", "CostRowPriceInputReady(burst,source)",
             "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
-            "IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "composed = PrepareSummaryBurstPrice(edit, prepared)", "return EnqueueScopedBurstInput");
+            "IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "composed=PrepareSummaryBurstPrice(edit,prepared)", "return EnqueueScopedBurstInput");
         Assert.Contains("number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency", gate);
         AssertOrdered(gate, "return EnqueueScopedBurstInput", "BeginSummaryBurstPrice(burst, edit, prepared, composed)",
             "burst.SummaryPrices = first", "ReferenceEquals(token, _summarySalePreviewOwner)", "token.Cells.Add(complete)");
@@ -69,7 +69,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
     public void MaterialsBurstKeepsTargetPlannerNativeWitnessAndRowOwner()
     {
         var file = Source("EstimateView.Materials.cs");
-        AssertOrdered(file, "inline && (MaterialNoteAfterDiscount", "_scopedCellBurst is { CostTabOwner: not null }", "MaterialsBurstScalarReady(row, field)",
+        AssertOrdered(file, "inline && (MaterialNoteAfterDiscount", "_scopedCellBurst is {} active && (active.CostTabOwner is not null", "MaterialsBurstScalarReady(row, field)",
             "bool Eligible(long id)", "private bool MaterialsBurstScalarReady", "NativeProcurementId: null",
             "SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity)", "cell.FormulaEvidence.Equals(reference.FormulaEvidence)",
             """ScopedCellBurstCurrent(burst, "materials")""", "CostRowPriceInputReady(burst, cell)",
@@ -90,7 +90,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "bool PendingOrConfirmedPrice(", "item.Completion.IsCompleted", "ack.RequiresScopedReconciliation(");
         var summary = Source("EstimateView.CostSummary.Aggregates.cs");
         AssertOrdered(summary, "PrepareSummaryBurstPrice(", "ReferenceEquals(draft.Inputs, command.Intent.Changes)",
-            "ComposeSummaryPriceInputs(data, id, commands.Select", "ReferenceEquals(baseline, _summaryAggregateBaseline)",
+            "ComposeSummaryPriceInputs(SummaryDisplayLookup(data), id, commands.Select", "ReferenceEquals(baseline, _summaryAggregateBaseline)",
             "CostPricePaintCurrent(burst,", "commands.All(HasDraft)", "preparedPaint is null ?", ": preparedPaint())",
             "uncertain with { Complete = false }", "UpdateSummaryCombinedPrice(owner, baseline.AmountSnapshot.Data)");
         var materials = Source("EstimateView.Materials.PricePreview.cs");
@@ -573,7 +573,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce",
             "burst.Connection == _sqlConnectionString",
             "Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0)",
-            "? (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null)",
+            "? CrossTabNoteEditor(burst,row,row.Id,field,\"estimate\") is not null || SameGroupQuantityEditorReady(burst,row,field) || (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null || WarmEstimateTarget(burst,row,field) is not null)",
             "!row.IsGroup && IsScopedBurstField(field)",
             "!burst.Pending.Contains((row.Id, field))");
         var accept = scopedCells[scopedCells.IndexOf("private bool AcceptScopedCellBurst(", StringComparison.Ordinal)..

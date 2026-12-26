@@ -356,7 +356,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: true)", dispatch);
         Assert.DoesNotContain("if (unknown || execution is null)", dispatch);
         var retire = dispatch.IndexOf("await queue.SealScopedAndDrainAsync()", StringComparison.Ordinal);
-        var journal = dispatch.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", StringComparison.Ordinal);
+        var journal = dispatch.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, prepared)", StringComparison.Ordinal);
         Assert.True(retire >= 0 && journal > retire);
         Assert.Contains("if (unknown)", dispatch[retire..journal]);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution)", scoped);
@@ -520,7 +520,15 @@ public sealed class EstimateDocumentActionsSourceTests
             header.IndexOf("private async void LockToggle_Click", StringComparison.Ordinal)];
         Assert.Contains("var revision = _publishedEstimateRevision;", compare);
         Assert.Contains("main.CompareCurrentDocument(doc, revision, OwnerCurrent);", compare);
-        Assert.Contains("main.OpenEstimateObjectTool(this, _doc, _publishedEstimateRevision, orders: true)", header);
+        // Object-level orders are no longer an estimate-header mutation.
+        Assert.DoesNotContain("OpenEstimateObjectTool(", header);
+        var orders = Source("MainWindow.Passports.cs");
+        var route = orders[orders.IndexOf("private void ObjectOrders_Click", StringComparison.Ordinal)
+            ..orders.IndexOf("private void OpenObjectTool", StringComparison.Ordinal)];
+        Assert.Contains("OpenScopedOrders(selected, () => ReferenceEquals(PageHost.Content, ObjectPage)", route);
+        Assert.Contains("_displayedObjectId == selected.Id && Equals(_selectedObject, selected)", route);
+        Assert.Contains("OpenObjectTool(", route);
+        Assert.Contains("new OrdersWindow(connection, obj.Id)", route);
         var main = Source("MainWindow.xaml.cs");
         Assert.Contains("expectedRevision: revision", main);
         Assert.Contains("captured.Revision != expectedRevision", Source("MainWindow.Deletion.cs"));

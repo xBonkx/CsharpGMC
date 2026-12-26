@@ -78,7 +78,7 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("hit is null && (EstimateGrid.Items.Count > 0 || _rows.Count > 0", menu);
         Assert.Contains("emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0", menu);
         Assert.Contains("canWrite && (ordinaryAnchor || emptyDocument)", menu);
-        Assert.Contains("canWrite && ordinaryAnchor && targetCell.IsValid", menu);
+        Assert.Contains("CanWrite() && ordinaryAnchor && targetCell.IsValid", menu);
     }
 
     [Fact]
@@ -183,7 +183,7 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("Превратить в раздел можно только верхние позиции одной системы.", toSections);
 
         var copySystem = LocalFunction(menu, "string CopySystemDisabledReason()");
-        Assert.Contains("Копирование доступно в обычном КП для корневой системы без подразделов и м².", copySystem);
+        Assert.Contains("Выберите систему или подраздел в обычном КП и дождитесь сохранения. Из этапа можно скопировать систему в другое обычное КП.", copySystem);
         Assert.Contains("Выберите одну систему или её позицию.", copySystem);
 
         string[] userText =
@@ -253,7 +253,7 @@ public sealed class EstimateContextSelectionSourceTests
         var numeric = Source("EstimateView.Work.cs");
         Assert.Contains("!EstimateGrid.CurrentCell.Equals(anchor)", numeric);
         Assert.Contains("!CommandWriteCurrent(snapshot, revision) || !TargetsCurrent()", numeric);
-        Assert.Contains("_sqlConnectionString, _contractId, field, edits, revision", numeric);
+        Assert.Contains("connection, contractId, field, edits, revision, baseline", numeric);
     }
 
     [Fact]

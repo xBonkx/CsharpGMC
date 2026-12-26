@@ -63,7 +63,14 @@ public sealed class EstimateKeyboardRouteSourceTests
         var prepare = route.IndexOf("SqlSectionRenameCommand.CreateOwnedSchema32(context.Nonce", verify, StringComparison.Ordinal);
         Assert.True(capture > rename && commit > capture && prompt > commit && verify > prompt && prepare > verify);
         var picker = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
-        Assert.True(picker >= 0 && route.IndexOf("!ScopedSectionContextCurrent(context, reorder: true)", picker, StringComparison.Ordinal) > picker);
+        Assert.True(picker >= 0);
+        Assert.Contains("bool Current() => ReferenceEquals(source,row.Source) && ScopedSectionContextCurrent(context,reorder:true);", route[..picker]);
+        var admission=route.IndexOf("bool Admission() => Current()",picker,StringComparison.Ordinal);
+        var prepareOrder=route.IndexOf("await Task.Run(()=>EstimateMovePreview.TryPlanSectionPlacement",picker,StringComparison.Ordinal);
+        var dispatch=route.IndexOf("ownerBeforeAdmission:Admission",picker,StringComparison.Ordinal);
+        Assert.True(admission>picker && prepareOrder>admission && dispatch>prepareOrder);
+        Assert.Contains("!Current()",route[picker..admission]);
+        Assert.Contains("&& Admission()",route[prepareOrder..dispatch]);
         Assert.Contains("!rename.MatchesReadbackScope(current)", route);
         Assert.Contains("!sections.MatchesReadbackScope(current)", route);
         var menu = Source("EstimateView.TemporaryView.cs");

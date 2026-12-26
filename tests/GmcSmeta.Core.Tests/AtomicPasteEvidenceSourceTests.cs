@@ -26,7 +26,7 @@ public sealed class AtomicPasteEvidenceSourceTests
         // The atomic SQL producer must receive exactly the owner/range approved by the UI.
         var paste = File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.App/EstimateView.Work.cs"));
         var start = paste.IndexOf("private async void PasteNumbers", StringComparison.Ordinal);
-        var end = paste.IndexOf("private async void SmrMode_Click", start, StringComparison.Ordinal);
+        var end = paste.IndexOf("private async void FillWork_Click", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         paste = paste[start..end];
         Assert.Contains("var contractId = _contractId;", paste);
@@ -42,6 +42,10 @@ public sealed class AtomicPasteEvidenceSourceTests
         var guard = paste.IndexOf("scopedNonce != _scopedReadNonce || !OwnerCurrent()", StringComparison.Ordinal);
         var scopedDispatch = paste.IndexOf("PrepareScopedNumeric(field, inputs, scopedOriginals!, scopedNonce!, session)", StringComparison.Ordinal);
         Assert.True(confirm >= 0 && confirm < guard && guard < scopedDispatch);
+        var range = paste.IndexOf("bool RangeCurrent() => OwnerCurrent() && TargetsCurrent()", scopedDispatch, StringComparison.Ordinal);
+        var check = paste.IndexOf("if (!RangeCurrent())", StringComparison.Ordinal);
+        var submit = paste.IndexOf("ownerBeforeAdmission: RangeCurrent", StringComparison.Ordinal);
+        Assert.True(range > scopedDispatch && check > range && submit > check);
         var gate = paste.IndexOf("await _writeLock.WaitWithoutBaselineAsync()", StringComparison.Ordinal);
         var legacyGuard = paste.IndexOf("!OwnerCurrent() || !CommandWriteCurrent(snapshot, revision) || !TargetsCurrent()", StringComparison.Ordinal);
         var legacyDispatch = paste.IndexOf("SqlServerDatabase.SaveNumericPasteAtomic", StringComparison.Ordinal);

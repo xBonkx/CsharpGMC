@@ -47,7 +47,7 @@ public sealed class ContextNavigationAndClearSourceTests
         Assert.Contains("Keyboard.FocusedElement is not TreeViewItem { IsSelected: true, IsEnabled: true, IsVisible: true } item", shared);
         Assert.Contains("ReferenceEquals(tree.SelectedItem, item) || ReferenceEquals(tree.SelectedItem, item.Header)", shared);
         Assert.Contains("return ReferenceEquals(owner, tree) ? item : null;", shared);
-        Assert.Contains("menu.PlacementTarget = keyboard ? target! : NavigationTree;", main);
+        Assert.Contains("ContextMenuTarget.OpenRowMenu(keyboard ? target! : NavigationTree, e, menu);", main);
     }
 
     [Theory]
