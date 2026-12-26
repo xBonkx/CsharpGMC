@@ -101,7 +101,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var charges=(scope?.Acts??[]).Where(a=>!a.Signed && (a.SmrBySystem || a.SectionAmountsJson.Length!=0))
             .ToDictionary(a=>a.Id,_=>(Smr:absent,Transport:absent));
         if(directTransport is not null && (company is not null || estimateReplacement ||
-            !SqlTotalsArticleCommand.SupportsDirectLegalMixedTransport(directTransport,original)))throw InvalidSaleExchange();
+            !SqlTotalsArticleCommand.SupportsLegalMixedTransport(directTransport,original)))throw InvalidSaleExchange();
         // Existing legal SQL masks only these two exact owner header fields;
         // amount is already masked by the complete graph. The separate
         // typed native transport proof accounts for every value.

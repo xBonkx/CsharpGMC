@@ -47,6 +47,7 @@ internal sealed partial class SqlFinancialGraphCommand
             {
                 var current=SqlTotalsArticleCommand.CaptureLegalMixedTransportHeader(conn,tx,before.Articles,token);
                 if(!SqlTotalsArticleCommand.SameLegalMixedTransportHeader(before,current))throw InvalidMixed();
+                _=SqlSummaryPriceExchange.ReadMixedParentTransport(conn,tx,source.Transport!,current,basis,token);
                 mask=current.Articles;
             }
             var fresh=SqlSummaryPriceExchange.ReadLinkedSaleSource(conn,tx,source.Sale,token,mask);
@@ -124,9 +125,9 @@ internal sealed partial class SqlFinancialGraphCommand
             return modified.Length==0?first:modified[0];
         }).ToArray();
         var direct=Combine(sale.Direct.Concat(plan.Direct));
-        var transportPart=source.TransportBefore is {} before?
-            new DirectMixedTransport(SqlSummaryPriceExchange.LegalMixedTransportCommand(source,transport,operation,session),before):null;
-        var witnesses=Combine(sale.Witnesses.Concat(plan.Witnesses).Concat(transportPart is null?Array.Empty<SqlWriteChange>():transportPart.Command.Intent.Changes));
+        // The parent proportional source also needs the after-sale material
+        // basis before any native share DML can be admitted.
+        DirectMixedTransport? transportPart=null;
         // The independent legal book has no stages. The linked-leaf book
         // uses the exact same sale graph projection and stage refresh as the
         // protected sale-only writer. Purchase plans do not propagate prices.
@@ -135,7 +136,24 @@ internal sealed partial class SqlFinancialGraphCommand
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,System.Globalization.CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
         var refresh=source.Plan.LinkedLeafPlan && linkedIds.Count!=0;
         var expected=SqlLinkedFinancialGraph.ProjectPlanned(basis.Graph,direct,true,refresh,linkedIds);
-        if(transportPart is not null)expected=expected.ProjectCell(transportPart.Amount);
+        if(source.TransportBefore is {} before)
+        {
+            var transportCommand=SqlSummaryPriceExchange.LegalMixedTransportCommand(source,transport,operation,session);
+            if(source.Transport?.TransportGroup?.Parent is {} parent)
+            {
+                var headerAfter=transportCommand.ProjectLegalMixedTransport(before).Articles;
+                var projected=SqlStageTargetCommand.ProjectMixedParentTransport(parent,basis.Graph,expected,headerAfter);
+                transportPart=new(transportCommand,before,parent,projected.Expected,projected.Shares);
+                expected=SqlLinkedFinancialGraph.ProjectPlanned(expected,transportPart.GraphChanges.ToArray(),true,false);
+            }
+            else
+            {
+                transportPart=new(transportCommand,before);
+                expected=expected.ProjectCell(transportPart.Amount);
+            }
+        }
+        var witnesses=Combine(sale.Witnesses.Concat(plan.Witnesses).Concat(transportPart is null?
+            Array.Empty<SqlWriteChange>():transportPart.Command.Intent.Changes.Concat(transportPart.Shares)));
         var linked=source.Sale.LinkedSale!;
         var legalProof=new LinkedSalePostimage(linked,ProjectLinkedSaleLegal(linked,expected));
         var command=new SqlFinancialGraphCommand(basis,expected,operation,session,(conn,tx,money)=>

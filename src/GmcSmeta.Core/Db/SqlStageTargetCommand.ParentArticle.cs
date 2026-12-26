@@ -92,7 +92,7 @@ internal sealed partial class SqlStageTargetCommand
         return new(articles, money, tags, materials, ParentSelectionDigest(articles, money, article, tags, materials));
     }
 
-    private static string ParentSelectionDigest(SqlTotalsArticleOriginal articles, NativeMoney money,
+    internal static string ParentSelectionDigest(SqlTotalsArticleOriginal articles, NativeMoney money,
         SqlTotalsArticle article, IReadOnlyList<TagWitness> tags, IReadOnlyList<ParentArticleMaterial> materials) =>
         SqlActSignatureCommand.Digest(new
         {
@@ -180,6 +180,77 @@ internal sealed partial class SqlStageTargetCommand
         };
     }
 
+    internal static IEnumerable<SqlWriteScopeRequest> ParentArticleScopeRequests(ParentArticleOriginal original,
+        SqlTotalsArticleCommand part)
+    {
+        var fullId=original.Articles.ContractId;
+        var requests = part.PrepareScope(part.Intent).Requests.ToList();
+        foreach (var id in original.Money.Stages.Select(s => s.Id).Append(fullId))
+            requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
+        requests.Add(new(new(SqlWriteEntity.Contract, fullId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        requests.Add(new(new(SqlWriteEntity.Contract, fullId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
+        if (original.Articles.LegalOwner!.AgreementId is long agreement)
+            requests.Add(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
+        requests.AddRange(MaterialTagScopes(original.Tags));
+        return requests;
+    }
+
+    internal static bool SameMixedParentTransport(ParentArticleOriginal expected,ParentArticleOriginal actual)=>
+        SameParentSelection(expected,actual,SqlTotalsArticle.TransportAmount) && SameParentNative(expected.Money,actual.Money);
+
+    internal static bool MatchesMixedParentGraph(ParentArticleOriginal parent,SqlLinkedFinancialGraph.Snapshot graph)
+    {
+        var id=parent.Articles.ContractId;
+        if(graph.OwnerId!=id || !parent.Articles.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount) ||
+            parent.Money.Stages.Count==0 || parent.Money.Stages.Any(s=>!s.Rest && s.Target.Value is not null))return false;
+        bool EqualsCell(long contract,string field,SqlWriteValue value)=>graph.Cells.TryGetValue(
+            new(SqlWriteEntity.Contract,contract,field),out var actual) && actual.Equals(value);
+        bool Native(long contract,string field,object? value)=>EqualsCell(contract,field,SqlWriteValue.From(value));
+        if(!EqualsCell(id,"smr_mode",parent.Money.Mode) || !EqualsCell(id,"smr_amount",parent.Money.Smr) ||
+            !EqualsCell(id,"transport_amount",parent.Money.Transport) || !EqualsCell(id,"pnr_amount",parent.Money.ParentPnr) ||
+            !EqualsCell(id,"smr_percent",parent.Money.ParentPercent))return false;
+        var stages=graph.Cells.Where(c=>c.Key is {Entity:SqlWriteEntity.Contract,Field:"stage_of"} && c.Value.MatchesNative(id))
+            .Select(c=>c.Key.Id).Order().ToArray();
+        if(!stages.SequenceEqual(parent.Money.Stages.Select(s=>s.Id).Order()))return false;
+        foreach(var stage in parent.Money.Stages)
+            if(!Native(stage.Id,"stage_rest",stage.Rest) || !Native(stage.Id,"locked",stage.Locked) ||
+                !Native(stage.Id,"form",stage.Form) || !EqualsCell(stage.Id,"stage_sum",stage.Target) ||
+                !EqualsCell(stage.Id,"smr_mode",stage.Mode) || !EqualsCell(stage.Id,"smr_percent",stage.Percent) ||
+                !EqualsCell(stage.Id,"smr_amount",stage.Smr) || !EqualsCell(stage.Id,"transport_amount",stage.Transport) ||
+                !EqualsCell(stage.Id,"pnr_amount",stage.Pnr))return false;
+        var expectedIds=parent.Money.Stages.Where(s=>EligibleParentShare(s,SqlTotalsArticle.TransportAmount))
+            .Select(s=>s.Id).Append(id).Order().ToArray();
+        if(!parent.Materials.Select(m=>m.Id).SequenceEqual(expectedIds))return false;
+        var basis=SqlLinkedFinancialGraph.ProjectExactMaterialBasis(graph,expectedIds);
+        return parent.Materials.All(m=>basis[m.Id]==(m.Amount,m.Evidence));
+    }
+
+    internal sealed record MixedParentTransportProjection(ParentArticleOriginal Expected,SqlWriteChange[] Shares);
+
+    internal static MixedParentTransportProjection ProjectMixedParentTransport(ParentArticleOriginal before,
+        SqlLinkedFinancialGraph.Snapshot graph,SqlLinkedFinancialGraph.Snapshot projected,SqlTotalsArticleOriginal headerAfter)
+    {
+        const SqlTotalsArticle article=SqlTotalsArticle.TransportAmount;
+        if(!MatchesMixedParentGraph(before,graph) || !before.Articles.SameIdentity(headerAfter) ||
+            !headerAfter.CanUseParentMoneyArticle(article))throw new SqlWriteDependencyException("Изменился исходный состав долей транспорта.");
+        var ids=before.Materials.Select(m=>m.Id).ToArray();
+        var material=SqlLinkedFinancialGraph.ProjectExactMaterialBasis(projected,ids);
+        var full=before.Articles.ContractId;var after=headerAfter.Value(article);
+        var sourceChanged=!before.Articles.Value(article).Equals(after);
+        var members=before.Money.Stages.Where(s=>EligibleParentShare(s,article)).ToArray();
+        var shares=members.Select(s=>new SqlWriteChange(Target(s.Id,"transport_amount"),s.Transport,
+            sourceChanged?ProjectParentShare(after,material[full].Amount,material[s.Id].Amount):s.Transport)).ToArray();
+        var all=shares.Prepend(new SqlWriteChange(headerAfter.Target(article),before.Articles.Value(article),after)).ToArray();
+        var money=ProjectParentNative(before.Money,full,article,all);
+        var materials=Array.AsReadOnly(ids.Select(id=>new ParentArticleMaterial(id,material[id].Amount,material[id].Evidence)).ToArray());
+        var expected=new ParentArticleOriginal(headerAfter,money,before.Tags,materials,
+            ParentSelectionDigest(headerAfter,money,article,before.Tags,materials));
+        return new(expected,shares);
+    }
+
+    internal static void WriteMixedParentTransportShares(SqlConnection conn,SqlTransaction tx,long full,
+        IReadOnlyList<SqlWriteChange> shares)=>WriteDependentShares(conn,tx,full,SqlTotalsArticle.TransportAmount,shares);
+
     // One concrete group operation behind the already admitted stage adapter.
     // It owns just the chosen parent scalar and its dependent native shares.
     private sealed class ParentArticlePlan
@@ -242,17 +313,9 @@ internal sealed partial class SqlStageTargetCommand
             Intent = new(operation, session, FixtureKind, changes,
                 part.Intent.Expectations.Append(new(Target(fullId, "stage_parent_article_snapshot"), SqlWriteValue.From(original.Digest))),
                 group, original.Articles.ProtocolEpoch);
-            var requests = part.PrepareScope(part.Intent).Requests.ToList();
-            foreach (var id in original.Money.Stages.Select(s => s.Id).Append(fullId))
-                requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
-            requests.Add(new(new(SqlWriteEntity.Contract, fullId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
-            requests.Add(new(new(SqlWriteEntity.Contract, fullId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
-            if (original.Articles.LegalOwner!.AgreementId is long agreement)
-                requests.Add(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
-            requests.AddRange(MaterialTagScopes(original.Tags));
-            Scope = new(requests.Concat(Intent.Expectations.Select(e =>
-                    SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
-                .Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+            Scope = new(ParentArticleScopeRequests(original,part).Concat(Intent.Expectations.Select(e=>
+                SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared))).Concat(Intent.Changes.Select(c=>
+                SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
             if (Scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests)
                 throw new SqlWriteDependencyException("Состав денежных изменений превышает допустимую область блокировок.");
         }

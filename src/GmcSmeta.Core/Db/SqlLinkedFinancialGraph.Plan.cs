@@ -38,45 +38,7 @@ internal static partial class SqlLinkedFinancialGraph
         var ids=stages.Prepend(full).ToArray();
         var systems=Rows(SqlWriteEntity.System,"contract_id").ToLookup(s=>V(SqlWriteEntity.System,s,"contract_id"));
         var positions=Rows(SqlWriteEntity.Position,"system_id");
-        // Adapter for the existing streaming material calculator. Preserve the
-        // native text/float values and ordering; never recalculate its rules.
-        using var tagTable=new DataTable();
-        tagTable.Columns.Add("id",typeof(long));
-        tagTable.Columns.Add("form",typeof(byte[]));
-        tagTable.Columns.Add("tag",typeof(long));
-        tagTable.Columns.Add("key",typeof(byte[]));
-        tagTable.Columns.Add("rules",typeof(byte[]));
-        tagTable.Columns.Add("oversize",typeof(int));
-        object Raw(object? value)
-        {
-            if(value is not string text) return DBNull.Value;
-            var bytes=new byte[text.Length*2];
-            for(var i=0;i<text.Length;i++) System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(i*2,2),text[i]);
-            return bytes;
-        }
-        foreach(var id in ids.Order())
-        {
-            var form=V(SqlWriteEntity.Contract,id,"form");
-            var tag=V(SqlWriteEntity.Contract,id,"material_tag_id") as long?;
-            var rules=tag is long t ? V(SqlWriteEntity.Tag,t,"rules") as string : null;
-            tagTable.Rows.Add(id,Raw(form),tag is null?DBNull.Value:tag.Value,tag is long key?Raw(V(SqlWriteEntity.Tag,key,"key")):DBNull.Value,
-                Raw(rules),rules?.Length>16000?1:0);
-        }
-        using var materialTable=new DataTable();
-        materialTable.Columns.Add("owner",typeof(long)); materialTable.Columns.Add("position",typeof(long));
-        materialTable.Columns.Add("system",typeof(long)); materialTable.Columns.Add("qty",typeof(double)); materialTable.Columns.Add("price",typeof(double));
-        // Preserve the material reader's exact (owner, position-id) order. The
-        // groups retain the original ascending ids, without rescanning all owners' rows.
-        var byOwner=positions.Select(p=>(Id:p,System:Convert.ToInt64(V(SqlWriteEntity.Position,p,"system_id"))))
-            .ToLookup(p=>V(SqlWriteEntity.System,p.System,"contract_id"));
-        foreach(var id in ids.Order())
-            foreach(var (p,sy) in byOwner[id])
-            {
-                if(V(SqlWriteEntity.Position,p,"parent_id") is not null || !IsFalse(SqlWriteEntity.Position,p,"out_of_kp")) continue;
-                materialTable.Rows.Add(id,p,sy,V(SqlWriteEntity.Position,p,"qty")??DBNull.Value,V(SqlWriteEntity.Position,p,"price")??DBNull.Value);
-            }
-        using var reader=new DataTableReader([tagTable,materialTable]);
-        var material=SqlServerStages.ReadPlannedMaterialBasis(reader,ids);
+        var material=ReadGraphMaterialBasis(cells,positions,ids,SqlServerStages.ReadPlannedMaterialBasis);
         decimal Amount(string field)=>V(SqlWriteEntity.Contract,full,field) is double d?Money.FromDouble(d):0m;
         var mode=V(SqlWriteEntity.Contract,full,"smr_mode") as string;
         decimal NativeDecimal(object? value)=>value is null?0m:decimal.Parse(((double)value).ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,CultureInfo.InvariantCulture);
@@ -118,4 +80,61 @@ internal static partial class SqlLinkedFinancialGraph
             };
         }).ToArray();
     }
+
+    // The parent transport composition needs the complete native operands
+    // and their existing evidence, not merely the rounded planned totals.
+    internal static Dictionary<long,(decimal Amount,string Evidence)> ProjectExactMaterialBasis(Snapshot projected,long[] ids)
+    {
+        var positions=projected.Cells.Keys.Where(k=>k is {Entity:SqlWriteEntity.Position,Field:"system_id"})
+            .Select(k=>k.Id).Order().ToArray();
+        return ReadGraphMaterialBasis(projected.Cells,positions,ids,(reader,documents)=>
+            SqlServerStages.ReadExactMaterialBasis(reader,documents,calculate:true));
+    }
+
+    private static T ReadGraphMaterialBasis<T>(IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> cells,
+        long[] positions,long[] ids,Func<System.Data.Common.DbDataReader,long[],T> read)
+    {
+        object? V(SqlWriteEntity e,long id,string f)=>cells[new(e,id,f)].Value;
+        bool IsFalse(SqlWriteEntity e,long id,string f)=>Equals(V(e,id,f),false);
+        // Adapter for the existing streaming material calculator. Preserve the
+        // native text/float values and ordering; never recalculate its rules.
+        using var tagTable=new DataTable();
+        tagTable.Columns.Add("id",typeof(long));
+        tagTable.Columns.Add("form",typeof(byte[]));
+        tagTable.Columns.Add("tag",typeof(long));
+        tagTable.Columns.Add("key",typeof(byte[]));
+        tagTable.Columns.Add("rules",typeof(byte[]));
+        tagTable.Columns.Add("oversize",typeof(int));
+        object Raw(object? value)
+        {
+            if(value is not string text) return DBNull.Value;
+            var bytes=new byte[text.Length*2];
+            for(var i=0;i<text.Length;i++) System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(i*2,2),text[i]);
+            return bytes;
+        }
+        foreach(var id in ids.Order())
+        {
+            var form=V(SqlWriteEntity.Contract,id,"form");
+            var tag=V(SqlWriteEntity.Contract,id,"material_tag_id") as long?;
+            var rules=tag is long t ? V(SqlWriteEntity.Tag,t,"rules") as string : null;
+            tagTable.Rows.Add(id,Raw(form),tag is null?DBNull.Value:tag.Value,tag is long key?Raw(V(SqlWriteEntity.Tag,key,"key")):DBNull.Value,
+                Raw(rules),rules?.Length>16000?1:0);
+        }
+        using var materialTable=new DataTable();
+        materialTable.Columns.Add("owner",typeof(long)); materialTable.Columns.Add("position",typeof(long));
+        materialTable.Columns.Add("system",typeof(long)); materialTable.Columns.Add("qty",typeof(double)); materialTable.Columns.Add("price",typeof(double));
+        // Preserve the material reader's exact (owner, position-id) order. The
+        // groups retain the original ascending ids, without rescanning all owners' rows.
+        var byOwner=positions.Select(p=>(Id:p,System:Convert.ToInt64(V(SqlWriteEntity.Position,p,"system_id"))))
+            .ToLookup(p=>V(SqlWriteEntity.System,p.System,"contract_id"));
+        foreach(var id in ids.Order())
+            foreach(var (p,sy) in byOwner[id])
+            {
+                if(V(SqlWriteEntity.Position,p,"parent_id") is not null || !IsFalse(SqlWriteEntity.Position,p,"out_of_kp")) continue;
+                materialTable.Rows.Add(id,p,sy,V(SqlWriteEntity.Position,p,"qty")??DBNull.Value,V(SqlWriteEntity.Position,p,"price")??DBNull.Value);
+            }
+        using var reader=new DataTableReader([tagTable,materialTable]);
+        return read(reader,ids);
+    }
+
 }

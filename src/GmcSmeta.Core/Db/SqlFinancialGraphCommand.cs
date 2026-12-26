@@ -334,7 +334,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         this.numberedMainPrice=numberedMainPrice;
         this.original=original;this.expected=expected;this.forward=forward;this.group=group;this.inverse=inverse;this.externalGuard=externalGuard;this.extraDependencies=(extraDependencies??[]).Where(e=>linkedSale is null ||
             e.Target.Field!="linked_sale_legal").Where(e=>mixedTransport is null ||
-                e.Target.Field is not ("legal_mixed_transport_header" or "legal_mixed_transport_intent")).Concat(linkedSale is null?[]:
+                e.Target.Field is not ("legal_mixed_transport_header" or "legal_mixed_transport_intent" or "stage_parent_article_snapshot")).Concat(linkedSale is null?[]:
                 new[]{new SqlWriteExpectation(new(SqlWriteEntity.Contract,original.Identity.ContractId,"linked_sale_legal"),
                     SqlWriteValue.From(linkedSale.Digest))}).Concat(mixedTransport?.Dependencies(original.Identity.ContractId)??[]).ToArray();
         this.estimateRootQuantity=estimateRootQuantity;
@@ -378,7 +378,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             .Concat(original.Identity.IdentityScopes(false))
             .Concat(linkedSale?.Before.LegalOwner.AgreementId is long legalAgreement ?
                 new[]{new SqlWriteScopeRequest(new(SqlWriteEntity.Agreement,legalAgreement,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)} : [])
-            .Concat(mixedTransport is null?Array.Empty<SqlWriteScopeRequest>():mixedTransport.Command.PrepareScope(mixedTransport.Command.Intent).Requests)
+            .Concat(mixedTransport?.ScopeRequests??[])
             .Concat(group?.SummarySupplierScopes()??[]),estimateColorSelection:false,financialSelection:true);
     }
 
@@ -789,13 +789,21 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             // The existing transport writer has already restored its amount
             // and audited all three fields. Never restore that graph cell twice.
             if(mixedTransport is not null)
-                SqlLinkedFinancialGraph.Restore(conn,tx,expected,original.Graph.ProjectCell(mixedTransport.Amount),estimateRootQuantity);
+            {
+                mixedTransport.ApplyShares(conn,tx);
+                var afterTransport=SqlLinkedFinancialGraph.ProjectPlanned(original.Graph,mixedTransport.GraphChanges.ToArray(),true,false);
+                SqlLinkedFinancialGraph.Restore(conn,tx,expected,afterTransport,estimateRootQuantity);
+            }
             else if(historical is null && addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null) SqlLinkedFinancialGraph.Restore(conn,tx,expected,original.Graph,estimateRootQuantity);
             else SqlLinkedFinancialGraph.RestoreChanges(conn,tx,expected,original.Graph,estimateRootQuantity);
             SqlServerDatabase.WriteFinancialRestoreAudit(conn,tx,original.Identity.ContractId,original.Identity.ObjectId,
-                SqlLinkedFinancialGraph.Changes(original.Graph,expected).Where(c=>mixedTransport is null || c.Target!=mixedTransport.Amount.Target).ToArray());
+                SqlLinkedFinancialGraph.Changes(original.Graph,expected).Where(c=>mixedTransport is null || !mixedTransport.GraphChanges.Any(g=>g.Target==c.Target)).ToArray());
         }
-        else forward!(conn,tx,money);
+        else
+        {
+            forward!(conn,tx,money);
+            mixedTransport?.ApplyShares(conn,tx);
+        }
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         externalGuard?.Invoke(conn,tx);

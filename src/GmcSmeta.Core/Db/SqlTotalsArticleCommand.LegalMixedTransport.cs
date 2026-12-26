@@ -13,6 +13,20 @@ public sealed partial class SqlTotalsArticleCommand
         basis.Graph.Cells.TryGetValue(source.Target(SqlTotalsArticle.TransportAmount),out var sale) &&
         sale.Equals(source.Value(SqlTotalsArticle.TransportAmount));
 
+    // Before the first approved target a legal MAIN/DS parent owns the
+    // proportional source. Allocated physical stages use a different model.
+    internal static bool SupportsParentLegalMixedTransport(SqlTotalsArticleOriginal source,SqlFinancialGraphOriginal basis)=>
+        source.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount) && source.TransportNote is not null &&
+        source.LegalOwner==basis.Identity && basis.Identity is {Kind:"main" or "dop",StageOf:null,Locked:false,AgreementId:>0} &&
+        source.ContractId==basis.Identity.ContractId && source.ObjectId==basis.Identity.ObjectId &&
+        source.ProtocolEpoch==basis.Identity.ProtocolEpoch && source.Form.MatchesNative(basis.Identity.Form) &&
+        basis.Graph.HasOtherContract && basis.Graph.OwnerId==source.ContractId &&
+        basis.Graph.Cells.TryGetValue(source.Target(SqlTotalsArticle.TransportAmount),out var sale) &&
+        sale.Equals(source.Value(SqlTotalsArticle.TransportAmount));
+
+    internal static bool SupportsLegalMixedTransport(SqlTotalsArticleOriginal source,SqlFinancialGraphOriginal basis)=>
+        SupportsDirectLegalMixedTransport(source,basis) || SupportsParentLegalMixedTransport(source,basis);
+
     internal static void RequireLegalMixedTransportKind(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
         // The financial constituent is admitted by the outer executor. The
@@ -52,8 +66,10 @@ public sealed partial class SqlTotalsArticleCommand
     // The existing ApplyCore participates in the financial transaction. Its
     // real native receipt is checked against the one outer intent.
     internal bool OwnsLegalMixedTransport(SqlFinancialGraphOriginal basis,StageTransportPostimage before)=>
-        RequiresLegalTransportJournalProof && FixtureNonce==basis.FixtureNonce && Predecessor is null &&
-        SupportsDirectLegalMixedTransport(original,basis) && SameLegalMixedHeader(before.Articles,original) &&
+        FixtureNonce==basis.FixtureNonce && Predecessor is null &&
+        (RequiresLegalTransportJournalProof && SupportsDirectLegalMixedTransport(original,basis) ||
+            parentArticlePart && SupportsParentLegalMixedTransport(original,basis)) &&
+        SameLegalMixedHeader(before.Articles,original) &&
         !Intent.Expectations.Any(e=>e.Target==original.TransportSupplierBasisTarget);
 
     internal StageTransportPostimage ProjectLegalMixedTransport(StageTransportPostimage before)=>
@@ -70,10 +86,10 @@ public sealed partial class SqlTotalsArticleCommand
         return receipt;
     }
 
-    internal void RequireLegalMixedTransportCurrent(SqlConnection conn,SqlTransaction tx,StageTransportPostimage expected)
+    internal SqlTotalsArticleOriginal RequireLegalMixedTransportCurrent(SqlConnection conn,SqlTransaction tx,StageTransportPostimage expected)
     {
         RequireLegalMixedTransportKind(conn,tx);
-        RequireTransportPostimage(conn,tx,expected);
+        return RequireTransportPostimage(conn,tx,expected);
     }
 
     internal bool MatchesLegalMixedTransportReadback(SqlConnection conn,SqlTransaction tx,StageTransportPostimage expected,

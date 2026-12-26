@@ -467,7 +467,7 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             catch (SqlWriteDependencyException) { return false; }
         return ReadSummaryPlanClearFacts(conn, tx, summaryPlanClear, token, snapshot: true) &&
-            (mixedTransport is null || mixedTransport.Command.MatchesLegalMixedTransportReadback(conn,tx,mixedTransport.After,token));
+            (mixedTransport is null || mixedTransport.MatchesReadback(conn,tx,token));
     }
 
     internal bool MatchesSummaryPlanClearProjection(CostSummaryData data)
