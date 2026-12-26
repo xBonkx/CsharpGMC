@@ -13,13 +13,26 @@ internal static class NavigationSearchRestoreChecks
 
     internal static void Run()
     {
-        // Real compiled shell/controls and dispatcher; no Show/SQL initialization,
-        // so this check never activates a window or opens a working document.
-        var window = new MainWindow();
+        // Use the real mounted controls, but never initialize the SQL workspace.
+        // MainWindow's constructor captures the connection for its early read.
+        var connection = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");
+        MainWindow window;
+        try
+        {
+            Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", null);
+            window = new MainWindow();
+        }
+        finally { Environment.SetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION", connection); }
         var timer = (GridSearchDebounce)Field("_navigationSearchTimer").GetValue(window)!;
         try
         {
             ((RadioButton)window.FindName("KpMode")).IsChecked = true;
+            window.ShowActivated = false;
+            window.ShowInTaskbar = false;
+            window.WindowState = WindowState.Normal;
+            ((FrameworkElement)window.FindName("RootLayout")).IsEnabled = true;
+            window.Show();
+            Program.PumpUntil(() => window.IsLoaded && window.IsVisible, "mount offline navigation shell");
             var objects = (List<ObjectRow>)Field("_objects").GetValue(window)!;
             objects.AddRange(new[]
             {
@@ -54,6 +67,14 @@ internal static class NavigationSearchRestoreChecks
             search.Text = "Beta";
             Program.PumpUntil(() => !timer.IsEnabled, "second navigation query");
             Require(beta.Visibility == Visibility.Visible && alpha.Visibility == Visibility.Collapsed, "Query replacement");
+            Require(search is { IsLoaded: true, IsVisible: true, IsEnabled: true, IsReadOnly: false } &&
+                clear is { IsLoaded: true, IsVisible: true, IsEnabled: true }, "Positive clear requires the live search and button");
+            search.IsEnabled = false;
+            clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Require(search.Text == "Beta" && alpha.Visibility == Visibility.Collapsed &&
+                Field("_searchExpansionSnapshot").GetValue(window) is not null,
+                "A late clear must not change a disabled search or its captured expansion");
+            search.ClearValue(UIElement.IsEnabledProperty);
             clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             AssertRestored();
             search.Text = "no-such-object";
@@ -66,10 +87,10 @@ internal static class NavigationSearchRestoreChecks
             search.Clear();
             AssertRestored();
 
-            void AssertRestored() => Require(!timer.IsEnabled && !year.IsExpanded && !alpha.IsExpanded && beta.IsExpanded &&
+            void AssertRestored() => Require(search.Text.Length == 0 && !timer.IsEnabled && !year.IsExpanded && !alpha.IsExpanded && beta.IsExpanded &&
                 year.Visibility == Visibility.Visible && alpha.Visibility == Visibility.Visible && beta.Visibility == Visibility.Visible &&
                 Field("_searchExpansionSnapshot").GetValue(window) is null, "Clear must immediately restore original expansion/visibility and discard snapshot");
-            Console.WriteLine("PERF-039: real WPF TextChanged/debounce/lazy-document match/query replacement/clear-button/no-match/repeated expansion restoration PASS (no SQL, no window activation).");
+            Console.WriteLine("PERF-039: real WPF TextChanged/debounce/lazy-document match/query replacement/clear-button/no-match/repeated expansion restoration PASS (mounted offline shell, no SQL).");
         }
         finally
         {
