@@ -44,7 +44,8 @@ public sealed class SqlMaterialSupplierCreateCommandTests
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateByName", ui);
         var writer = Source("GmcSmeta.Core/Db", "SqlMaterialSupplierCreateCommand.cs");
         Assert.Contains("prior?.Supplier ?? selected", writer);
-        Assert.Contains("SqlServerSuppliers.ReuseOrCreateScoped(conn, tx", writer);
+        Assert.Contains("PrepareSupplierChoice(conn, tx, workbook, known)", writer);
+        Assert.Contains("SqlServerSuppliers.ReuseOrCreateScoped(conn, tx", Source("GmcSmeta.Core/Db", "SqlMaterialSupplierCreateCommand.Workbook.cs"));
         Assert.Contains("ReadProtectedProof(conn, tx, new(intent), default) != proof", writer);
     }
 

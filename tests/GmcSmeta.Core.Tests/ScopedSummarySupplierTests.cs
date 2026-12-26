@@ -40,7 +40,7 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("SubmitScopedSummarySupplierAsync(originalEdit, text)", grid);
 
         var route = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
-        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == \"sup\")", grid);
+        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == \"sup\" && edit.SupplierOriginal.IsProcurementAbsent)", grid);
         Assert.Contains("SubmitScopedSummarySupplierAsync(edit, value, Current)", grid);
         Assert.Contains("bool Current() => selectionCurrent?.Invoke() != false", route);
         Assert.Contains("ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false", route);
@@ -70,7 +70,7 @@ public sealed class ScopedSummarySupplierTests
     public void SupplierPromptShowsLoadedPositionNameForOneRowAndKeepsCountForSelection()
     {
         var grid = Source("GmcSmeta.App/EstimateView.CostSummary.cs");
-        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == \"sup\")", grid);
+        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == \"sup\" && edit.SupplierOriginal.IsProcurementAbsent)", grid);
         Assert.Contains("var positionName = rows.Select(row => row.Name).Distinct(StringComparer.Ordinal)", grid);
         Assert.Contains(".ToArray() is [var name] ? name : null;", grid);
         Assert.Contains("PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString, positionName)", grid);
@@ -96,10 +96,12 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("ScopedSummaryInlineAdmissionCurrent(edit)", route);
         Assert.Contains("creationAdmitted", route);
         var writer = Source("GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
-        var apply = writer[writer.IndexOf("private SqlWriteReceipt ApplyReassignment", StringComparison.Ordinal)..
+        var apply = writer[writer.IndexOf("private SupplierPrepared PrepareReassignment", StringComparison.Ordinal)..
             writer.IndexOf("private SqlServerSuppliers.Identity?[] AssignedToAll", StringComparison.Ordinal)];
         var audit = apply.IndexOf("SqlServerCostSummary.LogSupplierAssignment(", StringComparison.Ordinal);
-        var journal = apply.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        var journal = apply.IndexOf("return SupplierTerminal(", StringComparison.Ordinal);
+        var sharedJournal = writer.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        Assert.True(sharedJournal > 0 && writer.IndexOf("staged.VerifyTerminal(", StringComparison.Ordinal) > sharedJournal);
         Assert.True(audit > 0 && journal > audit);
         Assert.Contains("RequireSummaryLeaf(conn, tx, default)", apply[..audit]);
         Assert.Contains("RequireSummaryLeaf(conn, tx, default)", apply[journal..]);

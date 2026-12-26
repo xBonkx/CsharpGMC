@@ -28,7 +28,7 @@ public static class SqlServerSuppliers
 
     // Match legacy Trim + native collation semantics; only the scoped path
     // needs the exact stored name and an OUTPUT target legal with triggers.
-    internal static Identity ReuseOrCreateScoped(SqlConnection conn, SqlTransaction tx, string name)
+    internal static Identity? FindScoped(SqlConnection conn, SqlTransaction tx, string name)
     {
         using var command = new SqlCommand("""
             IF NOT EXISTS(SELECT 1 FROM sys.indexes i
@@ -55,8 +55,19 @@ public static class SqlServerSuppliers
             if (reader.NextResult())
                 throw new InvalidDataException("Неожиданный результат поиска поставщика.");
         }
-        command.CommandText = "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY); " +
-            InsertSql("inserted.id INTO @created") + "; SELECT id FROM @created;";
+        return null;
+    }
+
+    internal static Identity ReuseOrCreateScoped(SqlConnection conn, SqlTransaction tx, string name,
+        bool matchOriginal = false, Identity? expected = null)
+    {
+        var current = FindScoped(conn, tx, name);
+        if (matchOriginal && current != expected)
+            throw new SqlWriteDependencyException("Supplier directory key changed after workbook preflight.");
+        if (current is {} existing) return existing;
+        using var command = new SqlCommand("DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY); " +
+            InsertSql("inserted.id INTO @created") + "; SELECT id FROM @created;", conn, tx);
+        command.Parameters.Add("@name", SqlDbType.NVarChar, NameLimit).Value = name;
         using var created = command.ExecuteReader();
         if (!created.Read()) throw new InvalidDataException("Нет ID созданного поставщика.");
         var id = created.GetInt64(0);

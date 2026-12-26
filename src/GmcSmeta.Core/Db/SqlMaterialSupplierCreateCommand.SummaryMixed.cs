@@ -103,38 +103,55 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         RequireSummaryLeaf(conn,tx,token);
     }
 
-    private SqlWriteReceipt ApplySummaryMixed(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    private SupplierPrepared PrepareSummaryMixed(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool workbook, CreatedProof[]? prior)
     {
-        materialGroup?.RequireCurrent(conn, tx);
-        var prior = previous is { } history ? ReadBatchProof(conn, tx, history, default) : null;
         var known = prior?[0].Supplier ?? selected;
         var old = rows.Select(OldSupplier).ToArray();
-        RequireSummaryLeaf(conn, tx, default);
-        if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
-            throw new SqlWriteDependencyException("Позиции или наличие закупок изменились.");
-        var from = delete ? AssignedToAll(prior![0].Supplier) : old;
-        if (!MatchesReassignment(conn, tx, from))
-            throw new SqlWriteDependencyException("Принадлежность закупки или поставщик изменились.");
+        var from = delete ? AssignedToAll(prior?[0].Supplier ?? throw new InvalidDataException("Missing supplier history.")) : old;
+        void RequireOriginalState()
+        {
+            materialGroup?.RequireCurrent(conn, tx);
+            if (workbook) RequireDirectory(conn, tx, old, known);
+            RequireSummaryLeaf(conn, tx, default);
+            if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
+                throw new SqlWriteDependencyException("Позиции или наличие закупок изменились.");
+            if (!MatchesReassignment(conn, tx, from))
+                throw new SqlWriteDependencyException("Принадлежность закупки или поставщик изменились.");
+        }
+        RequireOriginalState();
         var untouched = ReadReassignmentNative(conn, tx);
-        var supplier = known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
-        RequireDirectory(conn, tx, old, supplier);
-        var to = delete ? old : AssignedToAll(supplier);
-        var changed = Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i]).ToArray();
-        if (changed.Length > 0) WriteReassignedBatch(conn, tx, from, to, changed.Length);
-        var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
+        var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, known);
+        return new SupplierPrepared(this, conn, tx, () =>
+        {
+            // Own preceding effects can fire SQL triggers even under held locks.
+            if (workbook) RequireOriginalState();
+            var supplier = resolveSupplier();
+            RequireDirectory(conn, tx, old, supplier);
+            var to = delete ? old : AssignedToAll(supplier);
+            var changed = Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i]).ToArray();
+            if (changed.Length > 0) WriteReassignedBatch(conn, tx, from, to, changed.Length);
+            // Deleting an originally created row is safe only while its full
+            // untouched native postimage remains true, even after triggers
+            // from this command's reassignment of other existing rows.
+            if (delete && changed.Length != 0 && !ReadNativeBatch(conn, tx, prior, default, supplier))
+                throw new SqlWriteDependencyException("Created procurement changed during supplier reassignment.");
+            var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
 
-        foreach (var part in changed.Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : summaryFirstName!))
-            .Concat(createTargets.Select(row => (row.PositionId, delete ? "" : summaryFirstName!)))
-            .Chunk(SqlProcurementFieldCommand.MaxPositions))
-            SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx, part);
-        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
-        { GeneratedIdentity = EncodeBatchProof(proofs) };
-        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-        if (!untouched.SequenceEqual(ReadReassignmentNative(conn, tx)) ||
-            !MatchesSummaryMixedResult(conn, tx, proofs, default) ||
-            !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
-            throw new SqlWriteDependencyException("После журнала изменились строки закупок или подтверждение назначения.");
-        return receipt;
+            foreach (var part in changed.Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : summaryFirstName!))
+                .Concat(createTargets.Select(row => (row.PositionId, delete ? "" : summaryFirstName!)))
+                .Chunk(SqlProcurementFieldCommand.MaxPositions))
+                SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx, part);
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+            { GeneratedIdentity = EncodeBatchProof(proofs) };
+            return SupplierTerminal(conn, tx, receipt, () =>
+            {
+                if (!untouched.SequenceEqual(ReadReassignmentNative(conn, tx)) ||
+                    !MatchesSummaryMixedResult(conn, tx, proofs, default) ||
+                    !workbook && !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
+                    throw new SqlWriteDependencyException("После журнала изменились строки закупок или подтверждение назначения.");
+            });
+        });
     }
 
     private bool MatchesSummaryMixedResult(SqlConnection conn, SqlTransaction tx, CreatedProof[] proofs, CancellationToken token) =>

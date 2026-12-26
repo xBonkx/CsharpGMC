@@ -120,10 +120,13 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Contains("summaryFirst: summaryBatchCatalogIds is not null", writer);
         Assert.Contains("createTargets.Select(row => row.PositionId).Chunk(SqlProcurementFieldCommand.MaxPositions)", writer);
         Assert.Contains("SqlServerCostSummary.LogSupplierAssignments(conn, tx, part", writer);
-        var batch = writer.Split("private SqlWriteReceipt ApplyCreateBatch(")[1].Split("private void BindCreateBatch(")[0];
+        var batch = writer.Split("private SupplierPrepared PrepareCreateBatch(")[1].Split("private void BindCreateBatch(")[0];
         Assert.Contains("ReadNativeBatch(conn, tx, delete ? prior : null", batch);
-        Assert.True(batch.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal) <
-            batch.IndexOf("ReadNativeBatch(conn, tx, delete ? null : proofs", StringComparison.Ordinal));
+        var terminal = batch.IndexOf("return SupplierTerminal(", StringComparison.Ordinal);
+        Assert.True(terminal >= 0 && terminal < batch.IndexOf("ReadNativeBatch(conn, tx, delete ? null : proofs", StringComparison.Ordinal));
+        Assert.DoesNotContain("SqlWriteReceiptStore.Record(", batch);
+        var record = writer.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        Assert.True(record >= 0 && writer.IndexOf("staged.VerifyTerminal(", StringComparison.Ordinal) > record);
     }
 
     [Theory]
@@ -482,11 +485,15 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Contains("!target.SelectedOriginal.MatchesAbsence", route);
         Assert.Contains("!target.SelectedOriginal.Matches(row, cursor.ProtocolEpoch", route);
         var core = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.SummaryMixed.cs");
-        var apply = core[core.IndexOf("private SqlWriteReceipt ApplySummaryMixed", StringComparison.Ordinal)..];
+        var apply = core[core.IndexOf("private SupplierPrepared PrepareSummaryMixed", StringComparison.Ordinal)..];
         Assert.Contains("ReadNativeBatch(conn, tx, delete ? prior : null", apply);
         Assert.Contains("WriteReassignedBatch(conn, tx, from, to, changed.Length)", apply);
         Assert.Contains("WriteCreatedBatch(conn, tx, supplier, prior)", apply);
-        Assert.Single(apply.Split("SqlWriteReceiptStore.Record(").Skip(1));
+        Assert.DoesNotContain("SqlWriteReceiptStore.Record(", apply);
+        var coreWriter = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
+        Assert.Single(coreWriter.Split("SqlWriteReceiptStore.Record(").Skip(1));
+        Assert.Contains("if (IsSummaryMixed) return PrepareSummaryMixed(", coreWriter);
+        Assert.Contains("return SupplierTerminal(", apply);
         Assert.Contains("!MatchesSummaryMixedResult(conn, tx, proofs, default)", apply);
         Assert.DoesNotContain("ExecuteAsync", apply);
     }
@@ -1128,7 +1135,7 @@ public sealed class ScopedSummarySupplierSelectionTests
     private static long[] LeafIds(SqlProcurementFieldCommand command) => command.Intent.Expectations
         .Where(e => e.Target.Field == "summary_supplier_leaf").Select(e => e.Target.Id).Order().ToArray();
 
-    private static SqlProcurementFieldOriginal Original(Guid epoch, long pos, long? supplier, string source,
+    internal static SqlProcurementFieldOriginal Original(Guid epoch, long pos, long? supplier, string source,
         long? parent = null, bool locked = false, string form = "kp", string? name = null)
     {
         using var readerData = new DataTable();

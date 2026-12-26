@@ -29,16 +29,22 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.Contains("MaterialSupplierUpdateSql(csv,", legacy);
         Assert.Contains("LogMaterialSupplierAssignment(conn, tx, contractId, supplierName, changed)", legacy);
         var writer = File.ReadAllText(Path.Combine(db, "SqlMaterialSupplierCreateCommand.cs"));
-        var route = writer[writer.IndexOf("private SqlWriteReceipt ApplyReassignment", StringComparison.Ordinal)..
+        var route = writer[writer.IndexOf("private SupplierPrepared PrepareReassignment", StringComparison.Ordinal)..
             writer.IndexOf("private static SqlServerSuppliers.Identity? OldSupplier", StringComparison.Ordinal)];
-        Assert.Contains("SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!)", route);
+        var shared = File.ReadAllText(Path.Combine(db, "SqlMaterialSupplierCreateCommand.Workbook.cs"));
+        Assert.Contains("SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!)", shared);
+        Assert.Contains("PrepareSupplierChoice(conn, tx, workbook, prior?.Supplier)", route);
         Assert.Contains("ReassignmentSql(rows.Length)", route);
         Assert.Contains("var from = delete ? AssignedToAll(prior!.Supplier) : old", route);
         Assert.Contains("to = delete ? old : AssignedToAll(supplier)", route);
-        Assert.Contains("prior?.Supplier ??", route);
+        Assert.Contains("if (known is {} exact) return () => exact", shared);
         Assert.DoesNotContain("DELETE dbo", route, StringComparison.OrdinalIgnoreCase);
-        var journal = route.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
-        Assert.True(journal > 0);
+        var journal = route.IndexOf("return SupplierTerminal(", StringComparison.Ordinal);
+        Assert.True(journal > route.IndexOf("LogMaterialSupplierAssignment(", StringComparison.Ordinal));
+        var wrapper = writer.Split("internal SqlWriteReceipt ApplyAndRecord(")[1].Split("private SupplierPrepared PrepareSupplier(")[0];
+        var record = wrapper.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var effect = wrapper.IndexOf("prepared.Take(", StringComparison.Ordinal);
+        Assert.True(effect >= 0 && record > effect && wrapper.IndexOf("staged.VerifyTerminal(", StringComparison.Ordinal) > record);
         Assert.Contains("RequireDirectory(conn, tx, old, supplier)", route[journal..]);
         Assert.Contains("native.SequenceEqual(ReadReassignmentNative(conn, tx))", route[journal..]);
         Assert.Contains("!MatchesReassignment(conn, tx, to)", route[journal..]);
@@ -56,14 +62,15 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.Contains("material_procurement_id", writer);
         Assert.Contains("SqlProcurementFieldCommand.MaxPositions", writer);
         Assert.Contains("Intent.Changes.ToDictionary(", writer);
-        var body = writer[writer.IndexOf("private SqlWriteReceipt ApplyReassignment", StringComparison.Ordinal)..
+        var body = writer[writer.IndexOf("private SupplierPrepared PrepareReassignment", StringComparison.Ordinal)..
             writer.IndexOf("private static SqlServerSuppliers.Identity? OldSupplier", StringComparison.Ordinal)];
-        Assert.Single(body.Split("SqlWriteReceiptStore.Record").Skip(1));
+        Assert.DoesNotContain("SqlWriteReceiptStore.Record", body);
+        Assert.Single(writer.Split("SqlWriteReceiptStore.Record").Skip(1));
         Assert.Contains("intent.Changes.Select(", body);
         Assert.Contains("BindPairs(cmd)", body);
         Assert.Contains("from.Zip(to).Count(pair => pair.First != pair.Second)", body);
         Assert.Contains("LogMaterialSupplierMixedUndo(conn, tx, row.ContractId, changed)", body);
-        Assert.Contains("return current.Count == rows.Length", writer);
+        Assert.Contains("current.Count == rows.Length && rows.Zip(current, expected).All", writer);
         Assert.Contains("pair.First.SameOwnership(pair.Second)", writer);
     }
 

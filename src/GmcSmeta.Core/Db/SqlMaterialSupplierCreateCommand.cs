@@ -481,55 +481,88 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (tx.IsolationLevel != IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Expected scoped writer transaction.");
         if (procurementAssignment) return ApplyProcurementAssignment(conn, tx, intent);
-        if (IsSummaryMixed) return ApplySummaryMixed(conn, tx, intent);
-        if (reassignment is { } row) return ApplyReassignment(conn, tx, intent, row);
-        if (createTargets.Length > 1) return ApplyCreateBatch(conn, tx, intent);
-        var prior = previous is { } history ? ReadProtectedProof(conn, tx, history, default) : null;
+        var prepared = PrepareSupplier(conn, tx, intent, workbook: false, priorArtifact: null);
+        var staged = prepared.Take(this, conn, tx);
+        var receipt = staged.Receipt;
+        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        staged.VerifyTerminal(conn, tx);
+        return receipt;
+    }
+
+    private SupplierPrepared PrepareSupplier(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool workbook, byte[]? priorArtifact)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Expected scoped writer transaction.");
+        // A standalone operation has a protected child journal to read. A
+        // workbook child never does: its exact bytes came from the verified
+        // outer journal. Neither mode may silently fall back to the other.
+        if (workbook ? previous.HasValue != (priorArtifact is not null) : priorArtifact is not null)
+            throw new InvalidDataException("Supplier history was not supplied by its owning journal.");
+        CreatedProof[]? priorProofs = previous is { } history
+            ? workbook ? DecodeWorkbookArtifact(priorArtifact!, history)
+              : UsesBatchProof ? ReadBatchProof(conn, tx, history, default) : [ReadProtectedProof(conn, tx, history, default)]
+            : null;
+        if (IsSummaryMixed) return PrepareSummaryMixed(conn, tx, intent, workbook, priorProofs);
+        if (reassignment is { } row) return PrepareReassignment(conn, tx, intent, row, workbook, priorProofs?.Single());
+        if (createTargets.Length > 1) return PrepareCreateBatch(conn, tx, intent, workbook, priorProofs);
+        var prior = priorProofs?.Single();
         if (delete && prior is null)
             throw new InvalidDataException("Отсутствует квитанция созданной закупки.");
         var known = prior?.Supplier ?? selected;
-        if (!ReadNative(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
-            throw new SqlWriteDependencyException("Позиция, поставщик или закупка изменились.");
-        var supplier = CheckFirstSpelling(known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!));
-        using var write = new SqlCommand(delete
-            ? ExactOwnProcurementDeleteSql
-            : "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); " +
-              SqlServerCostOperations.MaterialSupplierInsertSql("@position",
-                  "OUTPUT inserted.id,inserted.updated_at,inserted.updated_by INTO @created ") +
-              " SELECT id,updated_at,updated_by FROM @created;", conn, tx);
-        BindIdentity(write, supplier);
-        write.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value =
-            summaryFirstName is not null ? ChangeLog.CurrentUser : Environment.UserName;
-        write.Parameters.Add("@procurement", SqlDbType.BigInt).Value = (object?)prior?.Id ?? DBNull.Value;
-        CreatedProof proof;
-        if (delete)
+        void RequireOriginalState()
         {
-            write.ExecuteNonQuery();
-            proof = prior!;
+            if (!ReadNative(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
+                throw new SqlWriteDependencyException("Позиция, поставщик или закупка изменились.");
         }
-        else
+        RequireOriginalState();
+        var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, known);
+        return new SupplierPrepared(this, conn, tx, () =>
         {
-            using var reader = write.ExecuteReader();
-            if (reader.FieldCount != 3 || reader.GetName(0) != "id" || reader.GetName(1) != "updated_at" ||
-                reader.GetName(2) != "updated_by" || reader.GetFieldType(0) != typeof(long) ||
-                !reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
-                throw new InvalidDataException("Нет точного ID и отметки изменения закупки.");
-            proof = new(reader.GetInt64(0), reader.GetDateTime(1), reader.GetString(2), supplier);
-            if (proof.Id <= 0 || reader.Read() || reader.NextResult())
-                throw new InvalidDataException("Нет единственного ID изменённой закупки.");
-        }
-        if (summaryFirstName is not null)
-            SqlServerCostSummary.LogSupplierAssignment(conn, tx, original.PositionId, delete ? "" : summaryFirstName);
-        else
-            SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, delete);
-        var change = intent.Changes.Single();
-        var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
-        { GeneratedIdentity = EncodeProof(intent, proof) };
-        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-        if (!ReadNative(conn, tx, delete ? null : proof, default, proof.Supplier) ||
-            ReadProtectedProof(conn, tx, new(intent), default) != proof)
-            throw new SqlWriteDependencyException("После журнала строка закупки или её точное подтверждение изменились.");
-        return receipt;
+            // Own preceding effects can fire SQL triggers even under held locks.
+            if (workbook) RequireOriginalState();
+            var supplier = CheckFirstSpelling(resolveSupplier());
+            using var write = new SqlCommand(delete
+                ? ExactOwnProcurementDeleteSql
+                : "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); " +
+                  SqlServerCostOperations.MaterialSupplierInsertSql("@position",
+                      "OUTPUT inserted.id,inserted.updated_at,inserted.updated_by INTO @created ") +
+                  " SELECT id,updated_at,updated_by FROM @created;", conn, tx);
+            BindIdentity(write, supplier);
+            write.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value =
+                summaryFirstName is not null ? ChangeLog.CurrentUser : Environment.UserName;
+            write.Parameters.Add("@procurement", SqlDbType.BigInt).Value = (object?)prior?.Id ?? DBNull.Value;
+            CreatedProof proof;
+            if (delete)
+            {
+                write.ExecuteNonQuery();
+                proof = prior!;
+            }
+            else
+            {
+                using var reader = write.ExecuteReader();
+                if (reader.FieldCount != 3 || reader.GetName(0) != "id" || reader.GetName(1) != "updated_at" ||
+                    reader.GetName(2) != "updated_by" || reader.GetFieldType(0) != typeof(long) ||
+                    !reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
+                    throw new InvalidDataException("Нет точного ID и отметки изменения закупки.");
+                proof = new(reader.GetInt64(0), reader.GetDateTime(1), reader.GetString(2), supplier);
+                if (proof.Id <= 0 || reader.Read() || reader.NextResult())
+                    throw new InvalidDataException("Нет единственного ID изменённой закупки.");
+            }
+            if (summaryFirstName is not null)
+                SqlServerCostSummary.LogSupplierAssignment(conn, tx, original.PositionId, delete ? "" : summaryFirstName);
+            else
+                SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, delete);
+            var change = intent.Changes.Single();
+            var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
+            { GeneratedIdentity = EncodeProof(intent, proof) };
+            return SupplierTerminal(conn, tx, receipt, () =>
+            {
+                if (!ReadNative(conn, tx, delete ? null : proof, default, proof.Supplier) ||
+                    !workbook && ReadProtectedProof(conn, tx, new(intent), default) != proof)
+                    throw new SqlWriteDependencyException("После журнала строка закупки или её точное подтверждение изменились.");
+            });
+        });
     }
 
     internal const string ExactOwnProcurementDeleteSql = """
@@ -537,31 +570,41 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         IF @@ROWCOUNT<>1 THROW 51006,'Exact own procurement row required',1;
         """;
 
-    private SqlWriteReceipt ApplyCreateBatch(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    private SupplierPrepared PrepareCreateBatch(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool workbook, CreatedProof[]? prior)
     {
-        materialGroup?.RequireCurrent(conn, tx);
-        var prior = previous is { } history ? ReadBatchProof(conn, tx, history, default) : null;
         var known = prior?[0].Supplier ?? selected;
-        if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
-            throw new SqlWriteDependencyException("Изменились позиция, поставщик или назначение закупок.");
-        // Undo/Redo must keep the original physical directory ID, never resolve the typed name again.
-        var supplier = CheckFirstSpelling(known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!));
-        var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
-        if (summaryFirstName is not null)
-            foreach (var part in createTargets.Select(row => row.PositionId).Chunk(SqlProcurementFieldCommand.MaxPositions))
-                SqlServerCostSummary.LogSupplierAssignments(conn, tx, part, delete ? "" : summaryFirstName);
-        else if (delete)
-            SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, true);
-        else
-            SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, original.ContractId, supplier.Name, proofs.Length);
-        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
-        { GeneratedIdentity = EncodeBatchProof(proofs) };
-        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-        materialGroup?.RequireCurrent(conn, tx);
-        if (!ReadNativeBatch(conn, tx, delete ? null : proofs, default, supplier) ||
-            !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
-            throw new SqlWriteDependencyException("После журнала изменились закупки или подтверждение назначения.");
-        return receipt;
+        void RequireOriginalState()
+        {
+            materialGroup?.RequireCurrent(conn, tx);
+            if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
+                throw new SqlWriteDependencyException("Изменились позиция, поставщик или назначение закупок.");
+        }
+        RequireOriginalState();
+        var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, known);
+        return new SupplierPrepared(this, conn, tx, () =>
+        {
+            // Own preceding effects can fire SQL triggers even under held locks.
+            if (workbook) RequireOriginalState();
+            var supplier = CheckFirstSpelling(resolveSupplier());
+            var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
+            if (summaryFirstName is not null)
+                foreach (var part in createTargets.Select(row => row.PositionId).Chunk(SqlProcurementFieldCommand.MaxPositions))
+                    SqlServerCostSummary.LogSupplierAssignments(conn, tx, part, delete ? "" : summaryFirstName);
+            else if (delete)
+                SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, true);
+            else
+                SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, original.ContractId, supplier.Name, proofs.Length);
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+            { GeneratedIdentity = EncodeBatchProof(proofs) };
+            return SupplierTerminal(conn, tx, receipt, () =>
+            {
+                materialGroup?.RequireCurrent(conn, tx);
+                if (!ReadNativeBatch(conn, tx, delete ? null : proofs, default, supplier) ||
+                    !workbook && !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
+                    throw new SqlWriteDependencyException("После журнала изменились закупки или подтверждение назначения.");
+            });
+        });
     }
 
     private CreatedProof[] WriteCreatedBatch(SqlConnection conn, SqlTransaction tx,
@@ -658,53 +701,64 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         SqlWriteGeneratedIds.RequestIdentity identity, CancellationToken token) =>
         DecodeBatchProof(ReadProofPayload(conn, tx, identity, token, BatchProofBytes), identity);
 
-    private SqlWriteReceipt ApplyReassignment(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
-        SqlProcurementFieldOriginal row)
+    private SupplierPrepared PrepareReassignment(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        SqlProcurementFieldOriginal row, bool workbook, CreatedProof? prior)
     {
-        var prior = previous is { } history ? ReadProtectedProof(conn, tx, history, default) : null;
         if (prior is not null && prior.Id != row.ProcurementId)
             throw new SqlWriteDependencyException("Квитанция относится к другой закупке.");
         var old = rows.Select(OldSupplier).ToArray();
-        var native = ReadReassignmentNative(conn, tx);
         var from = delete ? AssignedToAll(prior!.Supplier) : old;
-        RequireSummaryLeaf(conn, tx, default);
-        materialGroup?.RequireCurrent(conn, tx);
-        if (!MatchesReassignment(conn, tx, from))
-            throw new SqlWriteDependencyException("Назначение или принадлежность закупки изменились.");
-        var supplier = prior?.Supplier ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
-        var to = delete ? old : AssignedToAll(supplier);
-        RequireDirectory(conn, tx, old, supplier);
-        var changed = from.Zip(to).Count(pair => pair.First != pair.Second);
-        if (changed != 0)
+        void RequireOriginalState()
         {
-            WriteReassignedBatch(conn, tx, from, to, changed);
-            if (summaryLeaves && rows.Length == 1)
-                SqlServerCostSummary.LogSupplierAssignment(conn, tx, row.PositionId, delete ? old[0]?.Name ?? "" : requestedName!);
-            else if (summaryLeaves)
-                foreach (var part in Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i])
-                    .Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : requestedName!))
-                    .Chunk(SqlProcurementFieldCommand.MaxPositions))
-                    SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx, part);
-            else if (delete && old.Distinct().Count() > 1)
-                SqlServerCostOperations.LogMaterialSupplierMixedUndo(conn, tx, row.ContractId, changed);
-            else
-                SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, row.ContractId,
-                    delete ? old[0]?.Name ?? "" : requestedName!, changed);
+            RequireSummaryLeaf(conn, tx, default);
+            materialGroup?.RequireCurrent(conn, tx);
+            if (workbook) RequireDirectory(conn, tx, old, prior?.Supplier);
+            if (!MatchesReassignment(conn, tx, from))
+                throw new SqlWriteDependencyException("Назначение или принадлежность закупки изменились.");
         }
+        RequireOriginalState();
+        var native = ReadReassignmentNative(conn, tx);
+        var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, prior?.Supplier);
+        return new SupplierPrepared(this, conn, tx, () =>
+        {
+            // Own preceding effects can fire SQL triggers even under held locks.
+            if (workbook) RequireOriginalState();
+            var supplier = resolveSupplier();
+            var to = delete ? old : AssignedToAll(supplier);
+            RequireDirectory(conn, tx, old, supplier);
+            var changed = from.Zip(to).Count(pair => pair.First != pair.Second);
+            if (changed != 0)
+            {
+                WriteReassignedBatch(conn, tx, from, to, changed);
+                if (summaryLeaves && rows.Length == 1)
+                    SqlServerCostSummary.LogSupplierAssignment(conn, tx, row.PositionId, delete ? old[0]?.Name ?? "" : requestedName!);
+                else if (summaryLeaves)
+                    foreach (var part in Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i])
+                        .Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : requestedName!))
+                        .Chunk(SqlProcurementFieldCommand.MaxPositions))
+                        SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx, part);
+                else if (delete && old.Distinct().Count() > 1)
+                    SqlServerCostOperations.LogMaterialSupplierMixedUndo(conn, tx, row.ContractId, changed);
+                else
+                    SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, row.ContractId,
+                        delete ? old[0]?.Name ?? "" : requestedName!, changed);
+            }
 
-        // Reuse the protected receipt envelope. This path does not own the
-        // physical procurement row, so no touch timestamp is used for Undo.
-        var proof = new CreatedProof(row.ProcurementId, default, "", supplier);
-        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
-            { GeneratedIdentity = EncodeProof(intent, proof) };
-        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-        RequireSummaryLeaf(conn, tx, default);
-        materialGroup?.RequireCurrent(conn, tx);
-        RequireDirectory(conn, tx, old, supplier);
-        if (!native.SequenceEqual(ReadReassignmentNative(conn, tx)) ||
-            !MatchesReassignment(conn, tx, to) || ReadProtectedProof(conn, tx, new(intent), default) != proof)
-            throw new SqlWriteDependencyException("После журнала назначение поставщика изменилось.");
-        return receipt;
+            // Reuse the protected receipt envelope. This path does not own the
+            // physical procurement row, so no touch timestamp is used for Undo.
+            var proof = new CreatedProof(row.ProcurementId, default, "", supplier);
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+                { GeneratedIdentity = EncodeProof(intent, proof) };
+            return SupplierTerminal(conn, tx, receipt, () =>
+            {
+                RequireSummaryLeaf(conn, tx, default);
+                materialGroup?.RequireCurrent(conn, tx);
+                RequireDirectory(conn, tx, old, supplier);
+                if (!native.SequenceEqual(ReadReassignmentNative(conn, tx)) ||
+                    !MatchesReassignment(conn, tx, to) || !workbook && ReadProtectedProof(conn, tx, new(intent), default) != proof)
+                    throw new SqlWriteDependencyException("После журнала назначение поставщика изменилось.");
+            });
+        });
     }
 
     private void WriteReassignedBatch(SqlConnection conn, SqlTransaction tx,
@@ -803,10 +857,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     private static void RequireDirectory(SqlConnection conn, SqlTransaction tx,
-        SqlServerSuppliers.Identity?[] old, SqlServerSuppliers.Identity assigned)
+        SqlServerSuppliers.Identity?[] old, SqlServerSuppliers.Identity? assigned)
     {
         var lockHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH(HOLDLOCK)" : "";
         var choices = old.Append(assigned).OfType<SqlServerSuppliers.Identity>().Distinct().OrderBy(s => s.Id).ToArray();
+        if (choices.Length == 0) return;
         using var cmd = new SqlCommand("SELECT id,name FROM dbo.suppliers" + lockHint +
             " WHERE id IN (" + string.Join(",", Enumerable.Range(0, choices.Length).Select(i => $"@supplier{i}")) +
             ") ORDER BY id;", conn, tx);
@@ -1015,7 +1070,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     private IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
         SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token,byte[]? expectedFirstProof,SqlWriteReceipt? ownedReceipt,
-        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,out CreationReadback? creation)
+        out IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? summaryNative,out CreationReadback? creation,
+        byte[]? workbookProof = null)
     {
         summaryNative=null;creation=null;
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
@@ -1023,7 +1079,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             !(IsKnownFirstSummaryRoot || IsKnownFirstMaterialRoot)) return null;
         if (IsSummaryMixed)
         {
-            var mixedPayload=ReadProofPayload(conn,tx,new(Intent),token,BatchProofBytes);
+            var mixedPayload=workbookProof ?? ReadProofPayload(conn,tx,new(Intent),token,BatchProofBytes);
             var mixed=DecodeBatchProof(mixedPayload,new(Intent));
             if(!MatchesSummaryMixedResult(conn,tx,mixed,token,out var current))return null;
             if(ownedReceipt is not null)creation=ConfirmedCreation(ownedReceipt,mixedPayload,current);
@@ -1031,7 +1087,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         }
         if (createTargets.Length > 1)
         {
-            var batchPayload=ReadProofPayload(conn,tx,new(Intent),token,BatchProofBytes);
+            var batchPayload=workbookProof ?? ReadProofPayload(conn,tx,new(Intent),token,BatchProofBytes);
             var proofs=DecodeBatchProof(batchPayload,new(Intent));
             materialGroup?.RequireCurrent(conn, tx);
             if(!ReadNativeBatch(conn, tx, delete ? null : proofs, token, proofs[0].Supplier))return null;
@@ -1039,7 +1095,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
         }
         var request = new SqlWriteGeneratedIds.RequestIdentity(Intent);
-        var payload = ReadProofPayload(conn, tx, request, token, ProofBytes);
+        var payload = workbookProof ?? ReadProofPayload(conn, tx, request, token, ProofBytes);
         if (expectedFirstProof is not null && !expectedFirstProof.AsSpan().SequenceEqual(payload)) return null;
         var proof = DecodeProof(payload, request);
         if (reassignment is { } row)
