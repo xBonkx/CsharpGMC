@@ -179,21 +179,56 @@ internal sealed class SqlEstimateIdentityOriginal
         reader.FieldCount==20 && reader.GetName(18)=="stage_src" && reader.GetName(19)=="identity_catalog_item_id" &&
         reader.IsDBNull(18) ? ReadRow(reader,budget,DisplayOrdinals) : null;
 
-    private static bool IndependentDisplayOwner(EstimateDocument document,DocRow? owner) =>
+    private static bool RootDisplayOwner(EstimateDocument document,DocRow? owner) =>
         owner is { Kind:"kp", Locked:false, IsStage:false, StageRest:false, IsKpArchived:false,
             CompanyId:null or >0, BaseContractId:null } &&
-        owner.Id==document.ContractId && !document.Locked && !document.MoneyFromStages;
+        owner.Id==document.ContractId && !document.Locked;
 
     // Company-backed KP has the same native position layout. Its identity must
     // still prove the exact customer ID, not its visible company name or the
     // absence of an agreement. This only reuses reading, never writer admission.
     internal static bool MatchesDisplayOwner(EstimateDocument document,DocRow owner,SqlSectionIdentity identity,SqlWriteFeedCursor cursor) =>
-        IndependentDisplayOwner(document,owner) &&
+        !document.MoneyFromStages && MatchesRootIdentity(document,owner,identity,cursor);
+
+    private static bool MatchesRootIdentity(EstimateDocument document,DocRow owner,SqlSectionIdentity identity,SqlWriteFeedCursor cursor) =>
+        RootDisplayOwner(document,owner) &&
         identity is { Schema32Fixture:true, Kind:"kp", Locked:false, StageOf:null,
             BaseContractId:null, AgreementId:null, AnnexNumber:"" } &&
         identity.ContractId==document.ContractId && identity.ObjectId==owner.ObjectId &&
         identity.CompanyId==owner.CompanyId && identity.Form==document.Form &&
         !cursor.IsPartial && cursor.ProtocolEpoch!=Guid.Empty && identity.ProtocolEpoch==cursor.ProtocolEpoch;
+
+    // A fixed stage amount belongs to money calculation, not to the scalar identity
+    // of an unsourced position in the full parent. The query that authorized the
+    // owner stays mandatory. Never use this opening-only proof for a sparse read.
+    internal static bool MatchesFixedParentOpening(EstimateDocument document,DocRow owner,SqlSectionIdentity identity,
+        SqlWriteFeedCursor cursor,IReadOnlyList<Row> rows,CancellationToken token)
+    {
+        if (!document.MoneyFromStages || !MatchesRootIdentity(document,owner,identity,cursor) ||
+            document.NativeSectionSources is not {} sections || sections.Count!=document.Systems ||
+            document.NativePositionOrders is not {} positions || rows.Count!=document.Positions ||
+            positions.Count!=rows.Count) return false;
+        foreach (var source in sections.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            if (source is not null) return false;
+        }
+        // Native opening order is (nullable p.order, p.id). Strict monotonicity
+        // excludes repeated/missing IDs without duplicating the position dictionary.
+        int? lastOrder=null; long lastId=0;
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.Id is <=0 or >int.MaxValue || row.StageSource is not null || row.SourceOwner is not null ||
+                !positions.TryGetValue((int)row.Id,out var p) || p.StageSource is not null ||
+                p.SystemId!=row.System || !sections.ContainsKey(p.SystemId) || p.ParentId!=row.Parent ||
+                p.Outside!=row.Outside) return false;
+            var order=Nullable.Compare(lastOrder,p.Order);
+            if (lastId!=0 && (order>0 || order==0 && lastId>=row.Id)) return false;
+            lastOrder=p.Order; lastId=row.Id;
+        }
+        return true;
+    }
 
     internal sealed class DisplayRead(SqlTransaction tx,long contract,string nonce,SqlWriteFeedCursor cursor)
     {
@@ -228,7 +263,7 @@ internal sealed class SqlEstimateIdentityOriginal
 
         internal void Seal(EstimateDocument document,DocRow? owner)
         {
-            if (rows is null || !IndependentDisplayOwner(document,owner) ||
+            if (rows is null || !RootDisplayOwner(document,owner) ||
                 document.ContractId!=contract || rows.Count!=document.Positions)
             { rows=null; return; }
             image=document; metadata=owner;
@@ -241,8 +276,10 @@ internal sealed class SqlEstimateIdentityOriginal
             if (rows is null || !ReferenceEquals(image,document) || !ReferenceEquals(metadata,owner) ||
                 !ReferenceEquals(tx,transaction) || !ReferenceEquals(tx.Connection,conn) ||
                 tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(cursor,current) ||
-                identity.ContractId!=contract || !MatchesDisplayOwner(document,owner,identity,cursor))
+                identity.ContractId!=contract || !MatchesDisplayOwner(document,owner,identity,cursor) &&
+                    !MatchesFixedParentOpening(document,owner,identity,cursor,rows,token))
                 return null;
+            if (document.MoneyFromStages) StartupTrace.Mark("estimate_fixed_parent_identity_shared");
             // Keep the original Capture order (native id), including hidden rows.
             return new(nonce,identity,rows.OrderBy(r=>r.Id)) { EstimateCells=true };
         }

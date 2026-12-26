@@ -315,7 +315,7 @@ public static partial class EstimateReader
             head.Locked || head.MoneyFromStages || head.VatRate != 0m || head.DiscountPercent != 0m ||
             rules.ExplicitRoundRows(head.Form) is not false) saleRead = null;
         var positions = new List<PositionRow>();
-        bool collectIdentity=readIdentity && head.Kind=="kp" && !head.Locked && !head.MoneyFromStages;
+        bool collectIdentity=readIdentity && head.Kind=="kp" && !head.Locked;
         while (await r.ReadAsync(token).ConfigureAwait(false))
         {
             if (collectIdentity) identityRead!.Observe(r);

@@ -241,6 +241,37 @@ public sealed class SqlEstimateIdentityTests
     }
 
     [Fact]
+    public void FixedStageParentCanReuseOnlyItsCompleteUnsourcedOpeningRowsNotSparseIdentity()
+    {
+        var native=Owner() with {Form="kp"};var cursor=new SqlWriteFeedCursor(native.ProtocolEpoch,7,1,1);
+        var owner=new DocRow(12,14,"kp","","","","","",false,0m,0m,0m,2);
+        Row[] rows=[R(40,quantity:2.67500049d),R(41,parent:40,quantity:0.00000017d)];
+        var total=new ContractTotals(12,"kp","kp",0m,0m,0m,0m,0m,2);
+        var document=new EstimateDocument(12,"","","","","kp",0m,false,false,"",1,2,[],[],total)
+        {
+            MoneyFromStages=true,NativeSectionSources=new Dictionary<int,long?>{{11,null}},
+            NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>
+                {{40,(11,null,1,null,false)},{41,(11,40,2,null,false)}}
+        };
+        bool Match(EstimateDocument doc,DocRow meta,SqlSectionIdentity identity,Row[] values) =>
+            SqlEstimateIdentityOriginal.MatchesFixedParentOpening(doc,meta,identity,cursor,values,default);
+        Assert.True(Match(document,owner,native,rows));
+        Assert.False(SqlEstimateIdentityOriginal.MatchesDisplayOwner(document,owner,native,cursor));
+        Assert.False(Match(document with {NativePositionOrders=null},owner,native,rows));
+        Assert.False(Match(document with {NativeSectionSources=new Dictionary<int,long?>{{11,23L}}},owner,native,rows));
+        Assert.False(Match(document,owner,native,[rows[0]]));
+        Assert.False(Match(document,owner,native,[rows[0],rows[0]]));
+        Assert.False(Match(document,owner,native,[rows[1],rows[0]]));
+        Assert.False(Match(document,owner,native,[rows[0],rows[1] with {Parent=null}]));
+        Assert.False(Match(document,owner,native,[rows[0],rows[1] with {StageSource=6L}]));
+        Assert.False(Match(document,owner,native,[rows[0],rows[1] with {SourceOwner=9L}]));
+        Assert.False(Match(document,owner with {StageOf=3},native,rows));
+        Assert.False(Match(document,owner with {Locked=true},native,rows));
+        Assert.False(Match(document,owner,native with {CompanyId=6L},rows));
+        Assert.False(Match(document,owner,native with {ProtocolEpoch=Guid.NewGuid()},rows));
+    }
+
+    [Fact]
     public void OpeningConsumesTheNativeIdentityFromTheSameSnapshotWithoutWideningItsAdmission()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -251,6 +282,7 @@ public sealed class SqlEstimateIdentityTests
         Assert.Contains("identityRead?.Begin(conn,transaction,contractId)==true",display);
         Assert.Contains("SqlEstimateIdentityOriginal.DisplayIdentitySuffix",display);
         Assert.Contains("if (collectIdentity) identityRead!.Observe(r);",display);
+        Assert.Contains("bool collectIdentity=readIdentity && head.Kind==\"kp\" && !head.Locked;",display);
         Assert.Contains("if (collectIdentity) identityRead!.Seal(document,metadata);",display);
         var capture=Source("GmcSmeta.Core","Db/SqlEstimateIdentityOriginal.cs");
         Assert.Contains("reader.IsDBNull(18) ? ReadRow(reader,budget,DisplayOrdinals) : null",capture);
