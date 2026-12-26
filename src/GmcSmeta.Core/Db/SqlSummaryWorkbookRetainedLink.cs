@@ -26,7 +26,7 @@ internal interface ISqlSummaryWorkbookRetainedIdentityPart
     SqlSummaryWorkbookPart.Prepared ValidateRetainedPreimage(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact,
         SqlSummaryWorkbookRetainedLink link,bool reversing,SqlSummaryWorkbookRetainedNative preimage);
     SqlSummaryWorkbookRetainedStaged ApplyRetained(SqlConnection conn,SqlTransaction tx,SqlSummaryWorkbookPart.Prepared prepared,
-        SqlSummaryWorkbookRetainedLink link,bool reversing);
+        SqlSummaryWorkbookRetainedLink link,bool reversing,SqlSummaryWorkbookRetainedNative current);
     IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadRetainedReceiptValues(SqlConnection conn,SqlTransaction tx,SqlWriteReceipt childReceipt,
         SqlSummaryWorkbookRetainedLink link,bool reversing,SqlSummaryWorkbookRetainedNative terminal,CancellationToken token);
 }

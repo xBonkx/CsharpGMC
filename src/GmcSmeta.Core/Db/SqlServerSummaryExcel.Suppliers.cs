@@ -132,22 +132,32 @@ public static partial class SqlServerSummaryExcel
     internal static IReadOnlyList<WorkbookSupplierPart> PrepareWorkbookSupplierParts(Microsoft.Data.SqlClient.SqlConnection conn,
         Microsoft.Data.SqlClient.SqlTransaction tx,string nonce,long contract,Guid session,Guid operation,Guid group,SqlWriteFeedCursor floor,
         IReadOnlySet<string> kinds,CostSummaryData displayed,IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> source,
-        IReadOnlyList<SummaryRoundTrip.Edit> edits,CancellationToken ct)
+        IReadOnlyList<SummaryRoundTrip.Edit> edits,CancellationToken ct,SqlSummaryWorkbookRetainedLink? retainedLink=null)
     {
         if(edits.Count==0)return [];
         var (missing,native,directory,fact)=ReadWorkbookSupplierBase(conn,tx,contract,floor,kinds,displayed,source,edits,ct);
         if(fact is not null)throw Invalid(); // generated/factual and legal forms require their separately reviewed scope
         var absences=ReadWorkbookSupplierAbsences(conn,tx,contract,floor,source,missing,ct);
         var result=new List<WorkbookSupplierPart>();
-        var groups=edits.GroupBy(e=>(string)e.New!,StringComparer.Ordinal).ToArray();
-        if(groups.Select(g=>g.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=groups.Length)throw Invalid();
+        var groups=edits.GroupBy(e=>(Name:(string)e.New!,Retained:retainedLink is {} r && e.PositionId==r.Before.PositionId)).ToArray();
+        var names=groups.Select(g=>g.Key.Name).Distinct(StringComparer.Ordinal).ToArray();
+        if(names.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=names.Length)throw Invalid();
         foreach(var selected in groups)
         {
             var ids=selected.Select(e=>e.PositionId!.Value).ToHashSet();
             var old=native.Where(n=>ids.Contains(n.PositionId)).ToArray();
             var first=absences.Where(n=>ids.Contains(n.PositionId)).ToArray();
-            var (known,choice)=ResolveWorkbookSupplier(directory,selected.Key);
-            var command=BuildWorkbookSupplierCommand(conn,tx,nonce,operation,session,group,kinds,source,selected.Key,known,choice,old,first,null,ct);
+            var (known,choice)=ResolveWorkbookSupplier(directory,selected.Key.Name);
+            ISqlWriteAdapter command;
+            if(selected.Key.Retained)
+            {
+                if(retainedLink is not {} retained || old.Length!=1 || first.Length!=0 || selected.Key.Name.Length==0 ||
+                    old[0].ProcurementId!=retained.Before.ProcurementId || !kinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind))
+                    throw Invalid();
+                command=SqlMaterialSupplierCreateCommand.ReassignSummaryForWorkbook(nonce,old[0],retained.Before,choice,
+                    selected.Key.Name,operation,session);
+            }
+            else command=BuildWorkbookSupplierCommand(conn,tx,nonce,operation,session,group,kinds,source,selected.Key.Name,known,choice,old,first,null,ct);
             var part=command switch
             {
                 SqlMaterialSupplierCreateCommand create=>create.AsWorkbookPart(),

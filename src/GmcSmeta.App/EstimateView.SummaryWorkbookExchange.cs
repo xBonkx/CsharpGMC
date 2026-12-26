@@ -136,7 +136,10 @@ public partial class EstimateView
                 var workEdits=file.Edits.Where(e=>e.Field is "work_cost" or "work_sell").ToArray();
                 var transportEdits=file.Edits.Where(e=>e.Field is "transport_cost" or "transport_amount").ToArray();
                 var domains=new[]{rowEdits.Length,supplierEdits.Length,workEdits.Length,transportEdits.Length}.Count(n=>n>0);
-                var stagedProfile=(domains>1 || supplierEdits.Select(e=>e.New).Distinct().Count()>1 || workEdits.Length>0) &&
+                var retainedCandidate=rowEdits.Select(e=>e.PositionId).Distinct().Count()==1 &&
+                    rowEdits.Any(e=>e.Field is "name" or "unit") &&
+                    data.Rows.Any(r=>r.Id==rowEdits[0].PositionId && r.NativeProcurementId is >0);
+                var stagedProfile=(domains>1 || supplierEdits.Select(e=>e.New).Distinct().Count()>1 || workEdits.Length>0 || retainedCandidate) &&
                     rowEdits.Length+supplierEdits.Length+workEdits.Length+transportEdits.Length==file.Edits.Count &&
                     SummarySupplierSelectionDocument && !estimate.MoneyFromStages && kinds.Contains(SqlMixedCellWriteCommand.FixtureKind) &&
                     (rowEdits.Length==0 || RowsReady()) && (supplierEdits.Length==0 || SupplierReady()) &&
@@ -158,19 +161,51 @@ public partial class EstimateView
                             var updates=SummaryReplacementInputs(file with {Edits=rowEdits},estimate,identity!,graph!.Original);
                             var sections=updates.Select(r=>identity!.Rows[r.Input.PositionId].System).Distinct().Skip(1).Any()
                                 ?SqlSectionOrderOriginal.FromDisplayed(identity!.Owner,estimate):null;
-                            var command=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity!,graph!.Original,
-                                updates,capture.Cursor,cp,session,operation,sections,t);
-                            parts.Add(rowPart=command.AsWorkbookPart());
+                            if(retainedCandidate && updates.Count==1)
+                            {
+                                var id=updates[0].Input.PositionId;
+                                var before=identity!.Rows[id];
+                                var displayed=data.Rows.Single(r=>r.Id==id);
+                                var retained=SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,id,t)
+                                    ??throw Changed();
+                                var old=SqlProcurementFieldOriginal.ReadCurrent(conn,tx,[((long)contract,id)],SqlProcurementField.Supplier,
+                                    schema32Fixture:true,materialSupplier:true).Single();
+                                if(displayed.NativeProcurementId!=retained.ProcurementId || old.ProcurementId!=retained.ProcurementId ||
+                                    retained.Supplier?.Name!=old.SupplierName || retained.Supplier?.Id!=(long?)old.Value.Value ||
+                                    (retained.Supplier?.Name??"")!=displayed.Supplier ||
+                                    old.Identity.SystemId!=before.System || !old.Identity.Name.Equals(before.Name) ||
+                                    !old.Identity.Unit.Equals(before.Unit) || !old.Identity.CatalogId.Equals(before.Catalog) ||
+                                    old.DocumentLocked || old.Identity.ObjectId!=obj)throw Changed();
+                                var descriptor=new SqlMaterialSupplierAbsence(contract,id,cursor.ProtocolEpoch,before.System,obj,null,
+                                    (string?)before.Name.Value??"",(string?)before.Unit.Value??"",old.DocumentLocked,old.DocumentLockedBy,old.DocumentLockedAt)
+                                    {OrdinaryRootForm=(string?)old.Identity.Form.Value};
+                                var command=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity,graph!.Original,
+                                    updates,capture.Cursor,cp,session,operation,sections,t,retained);
+                                rowPart=command.AsRetainedWorkbookPart(descriptor,(long?)before.Catalog.Value,retained);
+                            }
+                            else
+                            {
+                                var command=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,identity!,graph!.Original,
+                                    updates,capture.Cursor,cp,session,operation,sections,t);
+                                rowPart=command.AsWorkbookPart();
+                            }
+                            parts.Add(rowPart);
                         }
                         SqlSummaryWorkbookSupplierLink? link=null;
                         if(supplierEdits.Length!=0)
                         {
+                            var retainedLink=(rowPart as ISqlSummaryWorkbookRetainedIdentityPart)?.RetainedLink;
                             var assignment=SqlServerSummaryExcel.PrepareWorkbookSupplierParts(conn,tx,nonce,contract,session,operation,group,
-                                capture.Cursor,kinds,data,suppliers!,supplierEdits,t);
+                                capture.Cursor,kinds,data,suppliers!,supplierEdits,t,retainedLink);
                             foreach(var selected in assignment)
                             {
                                 if(rowPart is not null && selected.Part.PositionIds.Intersect(rowPart.PositionIds).Any())
                                 {
+                                    if(retainedLink is not null && selected.Part is ISqlSummaryWorkbookRetainedSupplierPart)
+                                    {
+                                        parts.Add(selected.Part);
+                                        continue;
+                                    }
                                     if(link is not null || rowPart is not ISqlSummaryWorkbookLinkedIdentityPart transition ||
                                         selected.LoneAbsence is not {} absence || rowPart.PositionIds.Count!=1 ||
                                         !rowPart.PositionIds.Contains(absence.PositionId))throw new SqlWriteDependencyException("Недоступен совместный исходный снимок номенклатуры и закупки.");
