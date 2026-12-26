@@ -178,7 +178,7 @@ internal static class ShipmentDesignChecks
         // Draft with a recipient and two lines: first two steps done, export is current.
         var draft = new SqlServerShipments.ShipmentInfo(101, "12", new DateTime(2026, 12, 9),
             "Иванов", "Петров", Fixed: false, Lines: 2, Note: "");
-        update.Invoke(pane, new object?[] { draft });
+        update.Invoke(pane, new object?[] { draft, null });
         fixture.Flush();
         Require(bar.Visibility == Visibility.Visible, "SHIP-VIS-02: the step bar must show for a shipment.");
         Require(steps[0].Tag as string == "done" && steps[1].Tag as string == "done" &&
@@ -201,7 +201,7 @@ internal static class ShipmentDesignChecks
 
         // A successful export (not cancel/error) advances to issue.
         exported.Add(draft.Id);
-        update.Invoke(pane, new object?[] { draft });
+        update.Invoke(pane, new object?[] { draft, null });
         fixture.Flush();
         Require(steps[2].Tag as string == "done" && steps[3].Tag as string == "now",
             "SHIP-VIS-02: a successful export must complete the export step.");
@@ -212,7 +212,7 @@ internal static class ShipmentDesignChecks
 
         // The authoritative fixed statement completes every step.
         var issued = draft with { Fixed = true };
-        update.Invoke(pane, new object?[] { issued });
+        update.Invoke(pane, new object?[] { issued, null });
         fixture.Flush();
         Require(steps.All(s => s.Tag as string == "done"),
             "SHIP-VIS-02: a fixed statement must mark all four steps done.");
@@ -221,7 +221,7 @@ internal static class ShipmentDesignChecks
         if (writeEvidence) Render(pane, Path.Combine(output, "ship-vis-02-fixed.png"));
 
         // Empty screen: no shipment selected.
-        update.Invoke(pane, new object?[] { null });
+        update.Invoke(pane, new object?[] { null, null });
         fixture.Flush();
         Require(bar.Visibility == Visibility.Collapsed,
             "SHIP-VIS-02: the step bar must collapse on an empty screen.");
