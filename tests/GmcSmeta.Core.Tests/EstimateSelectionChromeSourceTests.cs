@@ -23,13 +23,13 @@ public sealed class EstimateSelectionChromeSourceTests
         Assert.Null(grid.Attribute("VerticalGridLinesBrush"));
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var shared = XDocument.Load(Path.Combine(app, "Theme", "BaseControlStyles.xaml"));
-        var summary = XDocument.Load(Path.Combine(app, "CostSummaryPane.xaml"));
-        var summaryGrid = summary.Descendants(p + "DataGrid")
-            .Single(e => (string?)e.Attribute(x + "Name") == "SummaryGrid");
+        var materials = XDocument.Load(Path.Combine(app, "EstimateMaterialsPanel.xaml"));
+        var materialsGrid = materials.Descendants(p + "DataGrid")
+            .Single(e => (string?)e.Attribute(x + "Name") == "MaterialsGrid");
         var gridStyle = shared.Descendants(p + "Style")
             .Single(e => (string?)e.Attribute("TargetType") == "DataGrid" && e.Attribute(x + "Key") is null);
         foreach (var brush in new[] { "HorizontalGridLinesBrush", "VerticalGridLinesBrush" })
-            Assert.Equal((string?)summaryGrid.Attribute(brush), (string?)gridStyle.Elements(p + "Setter")
+            Assert.Equal((string?)materialsGrid.Attribute(brush), (string?)gridStyle.Elements(p + "Setter")
                 .Single(e => (string?)e.Attribute("Property") == brush).Attribute("Value"));
         var style = doc.Descendants(p + "Style")
             .Single(e => (string?)e.Attribute(x + "Key") == "EstimateCell");

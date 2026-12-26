@@ -25,7 +25,9 @@ public sealed class DesignClosureSourceTests
         var windows = Directory.EnumerateFiles(app, "*.xaml", SearchOption.TopDirectoryOnly)
             .Select(path => (path, root: XDocument.Load(path).Root!))
             .Where(item => item.root.Name == W + "Window").ToArray();
-        Assert.True(windows.Length >= 28);
+        // Retired standalone Cost Summary and stage/report windows are now
+        // embedded. Every remaining Window is still covered by this inventory.
+        Assert.True(windows.Length >= 24);
         foreach (var (path, root) in windows)
         {
             if (Path.GetFileName(path) == "MainWindow.xaml")
@@ -166,12 +168,43 @@ public sealed class DesignClosureSourceTests
         Assert.True(hiddenInXaml.Length == 0,
             "Visibility=\"Hidden\" reserves space; use Collapsed unless the reservation is intentional:" +
             Environment.NewLine + string.Join(Environment.NewLine, hiddenInXaml));
-        var hiddenInCode = Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly)
-            .Where(path => Regex.IsMatch(File.ReadAllText(path), @"Visibility\.Hidden\b"))
-            .Select(Path.GetFileName).ToArray();
-        Assert.True(hiddenInCode.Length == 0,
+        var permitted = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            // Reserve the first viewport during owner-pinned staged publication.
+            ["ActsEditorView.Viewport.cs"] = [
+                "if (wasVisible && child.Visibility == Visibility.Hidden) child.SetCurrentValue(VisibilityProperty, Visibility.Visible);",
+                "if (wasVisible) child.SetCurrentValue(VisibilityProperty, Visibility.Hidden);"],
+            ["EstimateView.CostSummary.cs"] = ["previewView.SummaryOpeningTiles.Visibility = Visibility.Hidden;"],
+            // Hidden is measured by normal WPF layout, unlike Collapsed.
+            ["EstimateView.Materials.Prewarm.cs"] = ["panel.Visibility = Visibility.Hidden;"],
+            // Pending/rejected reports hide stale content and retain the opening frame.
+            ["KsGroupReportWindow.xaml.cs"] = [
+                "if (IsScopedReadOnly) SetInitialProjectionVisibility(Visibility.Hidden);",
+                "if (staged && SetInitialProjectionVisibility(Visibility.Hidden, OwnsStaging))",
+                "SetInitialProjectionVisibility(Visibility.Hidden);"],
+            // Hide cards without unmeasuring the WrapPanel, preserving its original page.
+            ["MainWindow.CardPositionSearch.cs"] = [
+                "ObjectCardsScroll.Visibility = Visibility.Hidden;",
+                "ObjectCardsScroll.Visibility = Visibility.Hidden;"]
+        };
+        var hiddenInCode = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(app, "*.cs", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(path);
+            var expected = permitted.GetValueOrDefault(name) ?? [];
+            var actual = File.ReadAllLines(path).Select(line => line.Trim())
+                .Where(line => Regex.IsMatch(line, @"Visibility\.Hidden\b")).ToArray();
+            if (!actual.SequenceEqual(expected))
+                hiddenInCode.Add(name + ": " + string.Join("; ", actual));
+        }
+        Assert.True(hiddenInCode.Count == 0,
             "Visibility.Hidden reserves space; use Collapsed unless the reservation is intentional:" +
             Environment.NewLine + string.Join(Environment.NewLine, hiddenInCode));
+        Assert.Contains("lease.Undo.Push(() => previewView.SummaryOpeningTiles.Visibility = visibility)",
+            File.ReadAllText(Path.Combine(app, "EstimateView.CostSummary.cs")));
+        Assert.Contains("opening.Undo.Push", File.ReadAllText(Path.Combine(app, "ActsEditorView.Viewport.cs")));
+        Assert.Contains("SetInitialProjectionVisibility(Visibility.Visible", File.ReadAllText(Path.Combine(app, "KsGroupReportWindow.xaml.cs")));
+        Assert.Contains("ObjectCardsScroll.Visibility = Visibility.Visible;", File.ReadAllText(Path.Combine(app, "MainWindow.CardPositionSearch.cs")));
     }
 
     [Fact]
