@@ -36,6 +36,7 @@ public sealed class GrandSmetaKs2ReaderTests
         var xml = Estimate();
         var preview = GrandSmetaKs2Reader.ReadFile(Fixture(ext), xml);
         Assert.Equal("Проверка 42", preview.Sheet);
+        Assert.True(preview.HasXmlBasis);
         Assert.Equal(46, preview.Rows.Count);
         Assert.All(preview.Rows, row =>
         {
@@ -53,6 +54,66 @@ public sealed class GrandSmetaKs2ReaderTests
         Assert.Equal(new decimal?[] { .39m, 39m, .04m, 4m }, changed.Select(r => r.MatchedPosition!.QuantityResult));
         Assert.Equal(33.88m, changed[0].ActualQuantity.DecimalValue * changed[0].MatchedPosition!.UnitCoefficient);
         Assert.Null(changed[0].BaseCoefficients.DecimalValue);
+    }
+
+    [Theory]
+    [InlineData("xlsx")]
+    [InlineData("xls")]
+    public void ReadFile_WithoutXmlPreservesExactActRowsButRequiresManualMapping(string ext)
+    {
+        var preview = GrandSmetaKs2Reader.ReadFile(Fixture(ext));
+        Assert.False(preview.HasXmlBasis);
+        Assert.Equal(46,preview.Rows.Count);
+        Assert.All(preview.Rows,row =>
+        {
+            Assert.Null(row.MatchedPosition);
+            Assert.Single(row.ReviewReasons);
+            Assert.Contains("ручное сопоставление Code, Caption, Units",row.ReviewReasons[0]);
+            Assert.Equal("TEST-"+row.EstimateNumber,row.Code);
+            Assert.Equal("Позиция "+row.EstimateNumber,row.Caption);
+            Assert.Equal(row.EstimateNumber is "114" or "118" ? "100 м²" : "м²",row.Unit);
+            Assert.Equal("1\u00a0234.50",row.BaseUnitPrice.Raw);
+        });
+        var last = preview.Rows.TakeLast(4).ToArray();
+        Assert.Equal(new[]{"114","115","118","119"},last.Select(row=>row.EstimateNumber));
+        Assert.Equal(new decimal?[]{.3388m,33.88m,.0278m,2.78m},last.Select(row=>row.ActualQuantity.DecimalValue));
+        Assert.Equal(9,preview.NonPositionRows.Count);
+        Assert.Equal("Итого по акту",preview.NonPositionRows[^1].Cells[3]);
+        Assert.Equal("29578",preview.NonPositionRows[^1].Cells[14]);
+    }
+
+    [Fact]
+    public void ReadFile_WithoutXmlNeverDiscardsAmbiguousPartialNumberedRow()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gmc-grand-unmatched-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            File.Copy(Fixture("xlsx"),path);
+            using(var zip=ZipFile.Open(path,ZipArchiveMode.Update))
+            {
+                var old=zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                XDocument sheet;
+                using(var input=old.Open()) sheet=XDocument.Load(input);
+                XNamespace ns=sheet.Root!.Name.Namespace;
+                var value=sheet.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")=="E10").Element(ns+"v")!;
+                value.Value="999";
+                old.Delete();
+                using var output=zip.CreateEntry("xl/worksheets/sheet1.xml").Open();
+                sheet.Save(output);
+            }
+            var preview=GrandSmetaKs2Reader.ReadFile(path);
+            Assert.False(preview.HasXmlBasis);
+            Assert.Equal(47,preview.Rows.Count);
+            var ambiguous=preview.Rows[0];
+            Assert.Equal(10,ambiguous.SheetRow);
+            Assert.Equal("2",ambiguous.EstimateNumber);
+            Assert.Equal("3",ambiguous.Code);
+            Assert.Equal("4",ambiguous.Caption);
+            Assert.Null(ambiguous.MatchedPosition);
+            Assert.Contains(ambiguous.ReviewReasons,x=>x.Contains("ручное сопоставление"));
+            Assert.Contains(ambiguous.ReviewReasons,x=>x.Contains("(B)"));
+        }
+        finally { File.Delete(path); }
     }
 
     [Theory]
@@ -160,6 +221,17 @@ public sealed class GrandSmetaKs2ReaderTests
             Assert.Null(preview.Rows[2].ActualQuantity.DecimalValue);
             Assert.Null(preview.Rows[2].MatchedPosition);
             Assert.NotNull(preview.Rows[3].MatchedPosition);
+            var unmatched = GrandSmetaKs2Reader.ReadFile(path);
+            Assert.False(unmatched.HasXmlBasis);
+            Assert.Equal(46,unmatched.Rows.Count);
+            Assert.All(unmatched.Rows,row=>Assert.Null(row.MatchedPosition));
+            foreach(var duplicate in unmatched.Rows.Take(2))
+            {
+                Assert.Contains(duplicate.ReviewReasons,x=>x.Contains("(A)"));
+                Assert.Contains(duplicate.ReviewReasons,x=>x.Contains("(B)"));
+            }
+            Assert.Null(unmatched.Rows[2].ActualQuantity.DecimalValue);
+            Assert.Contains(unmatched.Rows[2].ReviewReasons,x=>x.Contains("(H)"));
         }
         finally { File.Delete(path); }
     }

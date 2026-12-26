@@ -33,6 +33,15 @@ public sealed class AgreementCreationSourceTests
         Assert.True(configure >= 0 && empty > configure && explicitCards > empty && sync > explicitCards);
         Assert.DoesNotContain("cards.Count == 1", legal);
         Assert.Contains("LegalAgreementCombo.SelectedValue is not long", dialog);
+        var cardMarkup = File.ReadAllText(Path.Combine(app, "AgreementCardView.xaml"));
+        var dialogMarkup = File.ReadAllText(Path.Combine(app, "ContractDialog.xaml"));
+        var excel = File.ReadAllText(Path.Combine(app, "ExcelImportPreviewWindow.cs"));
+        var search = File.ReadAllText(Path.Combine(app, "MainWindow.CardPositionSearch.cs"));
+        Assert.Contains("""x:Name="LegalSelector" DisplayMemberPath="SelectionCaption" SelectedValuePath="Id" """.TrimEnd(), cardMarkup);
+        Assert.Contains("""x:Name="LegalAgreementCombo" TabIndex="0" DisplayMemberPath="SelectionCaption" SelectedValuePath="Id" """.TrimEnd(), dialogMarkup);
+        Assert.Contains("DisplayMemberPath = nameof(ExcelImportLegalTarget.SelectionCaption)", excel);
+        Assert.Contains("AgreementId = r.Kind == \"main\" ? (_legalAgreement.SelectedItem as ExcelImportLegalTarget)?.Id : null", excel);
+        Assert.Contains("WorkspaceSearchPolicy.AgreementSelectionTitle(g.Key,", search);
     }
 
     [Fact]

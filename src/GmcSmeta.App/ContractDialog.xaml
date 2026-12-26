@@ -18,7 +18,7 @@
             <TextBlock x:Name="ObjectText" Style="{StaticResource UiSecondaryText}" Margin="{StaticResource LayoutFormLabelFieldGap}"/>
             <StackPanel x:Name="LegalAgreementPanel" Visibility="Collapsed" Margin="0,8,0,0">
                 <TextBlock Text="Юридический договор" TextWrapping="Wrap"/>
-                <ComboBox x:Name="LegalAgreementCombo" TabIndex="0" DisplayMemberPath="Caption" SelectedValuePath="Id" MinHeight="32"/>
+                <ComboBox x:Name="LegalAgreementCombo" TabIndex="0" DisplayMemberPath="SelectionCaption" SelectedValuePath="Id" MinHeight="32"/>
                 <TextBlock Text="Номер приложения (если есть)" Margin="0,6,0,0"/><TextBox x:Name="LegalAnnexNumberBox" TabIndex="1" MaxLength="200" MinHeight="{StaticResource LayoutFieldMinHeight}"/>
             </StackPanel>
             <Button x:Name="AgreementDefaultsButton" TabIndex="2" Content="Подставить реквизиты договора" Visibility="Collapsed"

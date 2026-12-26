@@ -37,7 +37,16 @@ public sealed class AgreementCardTests
     {
         var first = new SqlServerAgreements.Values(1, 12, "7", "27.11.2026", 2,
             "", "", "", "", "", "", Print());
-        Assert.Equal(first.Caption, (first with { Id = 2 }).Caption);
+        var second = first with { Id = 2 };
+        Assert.Equal(first.Caption, second.Caption); // Preserve ordinary printable/legacy captions.
+        Assert.NotEqual(first.SelectionCaption, second.SelectionCaption);
+        Assert.EndsWith(" · ID 1", first.SelectionCaption);
+        Assert.EndsWith(" · ID 2", second.SelectionCaption);
+        Assert.Equal(WorkspaceSearchPolicy.AgreementSelectionTitle(first.Id, first.Number, first.Date), first.SelectionCaption);
+        var excel = new ExcelImportLegalTarget(first.Id, first.ObjectId, first.Number, first.Date, first.CompanyId, false);
+        Assert.Equal(first.SelectionCaption, excel.SelectionCaption);
+        Assert.Equal(excel.Caption, (excel with { Id = 2 }).Caption);
+        Assert.NotEqual(excel.SelectionCaption, (excel with { Id = 2 }).SelectionCaption);
     }
 
     [Fact]

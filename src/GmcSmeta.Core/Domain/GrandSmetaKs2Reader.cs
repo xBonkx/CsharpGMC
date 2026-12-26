@@ -7,11 +7,19 @@ namespace GmcSmeta.Core.Domain;
 public static class GrandSmetaKs2Reader
 {
     private const int Columns = 15; // A:O only. Print helper columns to the right are not additional positions.
+    /// <summary>Inspect a workbook without XML; every position remains unresolved for explicit manual mapping.</summary>
+    public static GrandSmetaKs2Preview ReadFile(string path, CancellationToken ct = default) => ReadCore(path, null, ct);
+
     public static GrandSmetaKs2Preview ReadFile(string path, GrandSmetaXmlEstimate estimate, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(estimate);
+        return ReadCore(path, estimate, ct);
+    }
+
+    private static GrandSmetaKs2Preview ReadCore(string path, GrandSmetaXmlEstimate? estimate, CancellationToken ct)
+    {
         using var book = GrandSmetaExcelWorkbook.Open(path, ct);
-        var xml = estimate.Chapters.SelectMany(c => c.Positions).ToLookup(p => p.Number, StringComparer.Ordinal);
+        var xml = estimate?.Chapters.SelectMany(c => c.Positions).ToLookup(p => p.Number, StringComparer.Ordinal);
         GrandSmetaKs2Preview? preview = null;
         int scannedRows = 0, sheets = 0;
         do
@@ -53,7 +61,9 @@ public static class GrandSmetaKs2Reader
                 var a = cells[0]; var b = cells[1]; var c3 = cells[2]; var d4 = cells[3];
                 // Numbered column legend, not the first act row. Some groups are merged.
                 if (row == lastHeaderRow + 1 && a == "1" && b == "2" && c3 == "3" && d4 == "4" &&
-                    IsPositive(cells[6]) && IsPositive(cells[7]) && !xml[b].Any(p => p.Code == c3 && p.Caption == d4)) continue;
+                    IsPositive(cells[6]) && IsPositive(cells[7]) &&
+                    (xml is null ? cells.Select((cell, i) => cell == (i + 1).ToString(CultureInfo.InvariantCulture)).All(matches => matches)
+                        : !xml[b].Any(p => p.Code == c3 && p.Caption == d4))) continue;
                 // Keep source evidence for review, separately from matched positions.
                 // A section, printed total or footer must never be treated as another position or summed automatically.
                 bool detail = d4.Length != 0 && cells[6].Length != 0 && cells[7].Length != 0;
@@ -75,14 +85,14 @@ public static class GrandSmetaKs2Reader
             {
                 var s = r.Cells;
                 var actNumber = s[0].Trim(); var sourceNumber = s[1].Trim();
-                var matches = xml[sourceNumber];
                 var issues = new List<string>();
                 if (!IsPositive(actNumber)) issues.Add("Не указан корректный номер строки акта (A).");
                 if (!IsPositive(sourceNumber)) issues.Add("Не указан корректный номер позиции сметы (B).");
                 if (repeatedAct.Contains(actNumber)) issues.Add("Повтор номера строки акта (A).");
                 if (repeatedXml.Contains(sourceNumber)) issues.Add("Повтор номера сметной позиции в акте (B).");
-                var position = matches.Take(2).ToArray();
-                if (position.Length == 0) issues.Add("Номер B отсутствует в XML.");
+                var position = xml is null ? Array.Empty<GrandSmetaXmlPosition>() : xml[sourceNumber].Take(2).ToArray();
+                if (xml is null) issues.Add("XML-основание не предоставлено: требуется ручное сопоставление Code, Caption, Units.");
+                else if (position.Length == 0) issues.Add("Номер B отсутствует в XML.");
                 else if (position.Length != 1) issues.Add("Номер B неоднозначен в XML.");
                 else
                 {
@@ -96,7 +106,11 @@ public static class GrandSmetaKs2Reader
                     numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6], numbers[7],
                     issues.Count == 0 ? position[0] : null, issues.AsReadOnly());
             }).ToArray();
-            preview = new(book.Name, Array.AsReadOnly(positions)) { NonPositionRows = nonPositions.AsReadOnly() };
+            preview = new(book.Name, Array.AsReadOnly(positions))
+            {
+                HasXmlBasis = xml is not null,
+                NonPositionRows = nonPositions.AsReadOnly()
+            };
         } while (book.NextResult());
         return preview ?? throw new InvalidDataException("Не найден видимый лист КС-2 формы 0322005.");
     }
@@ -114,6 +128,7 @@ public static class GrandSmetaKs2Reader
 
 public sealed record GrandSmetaKs2Preview(string Sheet, IReadOnlyList<GrandSmetaKs2Row> Rows)
 {
+    public bool HasXmlBasis { get; init; }
     /// <summary>Unclassified visible-table source evidence, not financial totals or additional position rows.</summary>
     public IReadOnlyList<GrandSmetaKs2EvidenceRow> NonPositionRows { get; init; } = Array.Empty<GrandSmetaKs2EvidenceRow>();
 }

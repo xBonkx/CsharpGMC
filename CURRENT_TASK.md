@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 06:18 - Wave 27: filtered SMR baseline actual native Save+Undo exact, preACK leaves stale and next editor refused (open); actual native order displayed preACK+Undo exact, 232ms residual UI ItemsSource reset. Legal choices distinct ID, current People import mapping14/14, GRAND no-XML read only. RateTransfer optional kind not installed, no writes. Core127/127 Release0/572 prod+78/-17. [Details](docs/NIGHT_GMC_20261227.md#wave-27---filtered-smr-baseline-native-reorder-exact-review-and-legal-choices).
+
+
 - 27.12 06:01 - Wave 26: two real group SMR clients fully PASS, Enter28.5/27.0ms, B durable before A, both peers visible, 4 own receipts/full native restore. Number menu doc24 protected incoming vs doc39 actual change+Undo exact. KS2/NewKS3 date and GRAND raw evidence, Core78/78 Release0/572 prod+33/-10. Company grouped unsupported native route; dirty legal Back WIP modal blocked. [Details](docs/NIGHT_GMC_20261227.md#wave-26---two-real-group-smr-clients-and-guarded-number-change).
 
 

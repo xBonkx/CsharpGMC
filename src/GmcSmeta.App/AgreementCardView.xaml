@@ -18,7 +18,7 @@
      <StackPanel>
       <StackPanel x:Name="LegalSelectorPanel" Visibility="Collapsed" Margin="0,0,0,12">
        <TextBlock Text="Юридический договор"/>
-       <ComboBox x:Name="LegalSelector" DisplayMemberPath="Caption" SelectedValuePath="Id" SelectionChanged="LegalSelector_Changed" MinHeight="{StaticResource LayoutFieldMinHeight}"/>
+       <ComboBox x:Name="LegalSelector" DisplayMemberPath="SelectionCaption" SelectedValuePath="Id" SelectionChanged="LegalSelector_Changed" MinHeight="{StaticResource LayoutFieldMinHeight}"/>
        <Button x:Name="NewLegalButton" Content="Создать ещё один договор на этом объекте" ContentTemplate="{StaticResource IconLabelPlus}" Click="NewLegal_Click" Style="{StaticResource PythonToolbarButton}" HorizontalAlignment="Left" Margin="0,6,0,0"/>
       </StackPanel>
       <TextBlock Text="Данные договора" TextWrapping="Wrap" FontSize="{StaticResource UiValueSize}" FontWeight="SemiBold"/>

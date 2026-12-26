@@ -23,6 +23,14 @@ public sealed class PeopleImportPreviewWindow : Window
     {
         Foreground = System.Windows.Media.Brushes.DimGray, TextWrapping = TextWrapping.Wrap
     };
+    private readonly TextBlock _mappingStatus = new()
+    {
+        Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed
+    };
+    private readonly Button _import;
+    private sealed record ColumnMapping(int? Fio, int? Post, int? Birth, int? Model, int? Plate);
+    // The initial preview was read by the caller with automatic recognition.
+    private ColumnMapping? _reviewedMapping = new(null, null, null, null, null);
     public PeopleImportPreview Preview { get; private set; }
 
     private static DataGrid NewGrid()
@@ -91,18 +99,24 @@ public sealed class PeopleImportPreviewWindow : Window
         head.Children.Add(mapping);
         _summary.Margin = LayoutSpacing.Get("LayoutFormFooterGap");
         head.Children.Add(_summary);
+        head.Children.Add(_mappingStatus);
         DockPanel.SetDock(head, Dock.Top);
         root.Children.Add(head);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right, Margin = LayoutSpacing.Get("LayoutReviewFooterGap") };
-        var import = new Button { Content = "Импортировать", TabIndex = 7,
+        _import = new Button { Content = "Импортировать", TabIndex = 7, IsEnabled = false,
             Padding = LayoutSpacing.Get("LayoutLargeActionPadding"), FontWeight = FontWeights.SemiBold,
             Background = new System.Windows.Media.SolidColorBrush(
                 System.Windows.Media.Color.FromRgb(249, 115, 22)),
             Foreground = System.Windows.Media.Brushes.White };
-        import.Click += (_, _) =>
+        _import.Click += (_, _) =>
         {
+            if (!PreviewMatchesMapping())
+            {
+                RefreshImportAvailability();
+                return;
+            }
             if (Preview.People.Count + Preview.Cars.Count == 0)
             {
                 MessageBox.Show(this, "В выбранных колонках не обнаружено данных.");
@@ -113,9 +127,9 @@ public sealed class PeopleImportPreviewWindow : Window
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 8, Padding = LayoutSpacing.Get("LayoutLargeActionPadding"),
             Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         cancel.Click += (_, _) => DialogResult = false;
-        WorkspaceWindowUi.StyleButton(import, primary: true, icon: "IconLabelUpload");
+        WorkspaceWindowUi.StyleButton(_import, primary: true, icon: "IconLabelUpload");
         WorkspaceWindowUi.StyleButton(cancel);
-        footer.Children.Add(import);
+        footer.Children.Add(_import);
         footer.Children.Add(cancel);
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(footer);
@@ -131,7 +145,10 @@ public sealed class PeopleImportPreviewWindow : Window
         _model.TabIndex = 3;
         _plate.TabIndex = 4;
         Loaded += (_, _) => { _fio.Focus(); _fio.SelectAll(); };
+        foreach (var field in new[] { _fio, _post, _birth, _model, _plate })
+            field.TextChanged += (_, _) => RefreshImportAvailability();
         ShowRows();
+        RefreshImportAvailability();
     }
 
     private static FrameworkElement Labeled(string caption, TextBox box)
@@ -153,15 +170,37 @@ public sealed class PeopleImportPreviewWindow : Window
         throw new ArgumentException("Номер колонки должен быть целым числом от 1 до 30.");
     }
 
+    private ColumnMapping ReadMapping() => new(Column(_fio), Column(_post), Column(_birth), Column(_model), Column(_plate));
+
+    private bool PreviewMatchesMapping()
+    {
+        try { return _reviewedMapping is not null && ReadMapping() == _reviewedMapping; }
+        catch (ArgumentException) { return false; }
+    }
+
+    private void RefreshImportAvailability()
+    {
+        var current = PreviewMatchesMapping();
+        _import.IsEnabled = current && Preview.People.Count + Preview.Cars.Count > 0;
+        _mappingStatus.Text = current ? "" : "Предпросмотр не соответствует указанным колонкам. Перечитайте Excel перед импортом.";
+        _mappingStatus.Visibility = current ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void ReloadMapping()
     {
+        // A failed reread must not leave the previous preview eligible for import.
+        _reviewedMapping = null;
+        RefreshImportAvailability();
         try
         {
             if (!File.Exists(_file)) throw new FileNotFoundException("Исходный Excel-файл не найден.");
-            var next = PeopleDocuments.ReadImport(_file, Column(_fio), Column(_post),
-                Column(_birth), Column(_model), Column(_plate));
+            var mapping = ReadMapping();
+            var next = PeopleDocuments.ReadImport(_file, mapping.Fio, mapping.Post,
+                mapping.Birth, mapping.Model, mapping.Plate);
             Preview = next;
             ShowRows();
+            _reviewedMapping = mapping;
+            RefreshImportAvailability();
         }
         catch (Exception ex)
         {

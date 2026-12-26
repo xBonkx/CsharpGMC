@@ -36,8 +36,8 @@ public partial class MainWindow
             .Select(g =>
             {
                 var legal = g.First().Document.LegalIdentity!;
-                return new SearchAgreement(g.Key, WorkspaceSearchPolicy.AgreementSearchTitle(g.Key,
-                    legal.Number, legal.Date, "") + $" · ID {g.Key}", g.ToArray());
+                return new SearchAgreement(g.Key, WorkspaceSearchPolicy.AgreementSelectionTitle(g.Key,
+                    legal.Number, legal.Date), g.ToArray());
             }).ToArray();
         if (groups.Length == 0) return; // No explicit active card: never fall back to an object/name search.
         CardSearchAgreement.ItemsSource = groups;

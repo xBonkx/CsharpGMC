@@ -19,6 +19,11 @@ public static class WorkspaceSearchPolicy
         (string.IsNullOrWhiteSpace(date) ? "" : " от " + date) +
         (string.IsNullOrWhiteSpace(subject) ? "" : " — " + subject);
 
+    // A selector must distinguish independent legal cards that happen to
+    // have the same number/date. Keep ordinary captions and printed titles unchanged.
+    public static string AgreementSelectionTitle(long id, string number, string date) =>
+        AgreementSearchTitle(id, number, date, "") + (id > 0 ? $" · ID {id}" : "");
+
     public static string DocumentTitle(string kind, bool legalEnabled, string annex,
         string number, string date, string name)
     {

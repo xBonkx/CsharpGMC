@@ -15,6 +15,7 @@ public static class SqlServerAgreements
     {
         public string Caption => string.IsNullOrWhiteSpace(Number) ? "Новый договор / реквизиты не заполнены" :
             "№ " + Number + (Date.Length == 0 ? "" : " от " + Date);
+        public string SelectionCaption => WorkspaceSearchPolicy.AgreementSelectionTitle(Id, Number, Date);
     }
     public sealed record Company(long Id, string Name, string FullName, string Position, string Signer);
 

@@ -56,7 +56,7 @@ internal sealed class ExcelImportPreviewWindow : Window
     private readonly SqlExcelCreateCommand.Basis? _ownedBasis;
     private readonly IReadOnlyList<CompanyInfo> _companies;
     private readonly IReadOnlyList<ExcelImportLegalTarget>? _legalTargets;
-    private readonly ComboBox _legalAgreement = new() { MinWidth = 210, MinHeight = 32, DisplayMemberPath = nameof(ExcelImportLegalTarget.Caption) };
+    private readonly ComboBox _legalAgreement = new() { MinWidth = 210, MinHeight = 32, DisplayMemberPath = nameof(ExcelImportLegalTarget.SelectionCaption) };
     private readonly TextBlock _legalLabel = new() { Text = "Договор приложений:", VerticalAlignment = VerticalAlignment.Center, Margin = LayoutSpacing.Get("LayoutPreviewInlineCaptionGap") };
     private readonly ComboBox _annexCompany = new() { MinWidth = 210, MinHeight = 32, DisplayMemberPath = nameof(CompanyInfo.Name) };
     private readonly Button _agreementDefaults = new() { Content = "Реквизиты договора", MinHeight = 32 };
