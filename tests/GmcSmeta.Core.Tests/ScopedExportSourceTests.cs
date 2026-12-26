@@ -54,7 +54,7 @@ public sealed class ScopedExportSourceTests
     public void ExportUsesScopedHeaderAndCapturedProfile()
     {
         var source = Source("MainWindow.ContractExport.cs");
-        Assert.Contains("Workspace.ReadDocumentMetadata(conn, contractId, token, transaction)", source);
+        Assert.Contains("Workspace.ReadDocumentMetadata(conn, contractId, token)", source);
         Assert.DoesNotContain("Workspace.Documents(conn)", source);
         Assert.DoesNotContain("SqlServerWorkspace.ReadContract(conn, contractId)", source);
         Assert.DoesNotContain("TagRules.Load(conn)", source);
@@ -65,7 +65,10 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", source);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, token, displayed)", source);
         Assert.Contains("ReadKpPrintProjection(conn, expected.Id, tx, token)", source);
-        Assert.Contains("EstimateReader.LoadSqlAsync(conn, contractId, token, transaction, includeDiscount: true)", source);
+        Assert.Contains("EstimateReader.ReadSqlDocumentAsync(conn, contractId, token, transaction,", source);
+        Assert.Contains("includeDiscount: true, captureNativeSectionOrders: false, withMetadata: true", source);
+        Assert.Contains("header = RequireHeader(read.Metadata);", source);
+        Assert.Contains("estimate = read.Document;", source);
         Assert.Contains("SqlServerKpRequisites.Read(conn, contractId, transaction, token)", source);
         Assert.Contains("CaptureDocumentFileRoute(connectionString)", source);
         Assert.Contains("route.Cursor", source);
@@ -365,9 +368,10 @@ public sealed class ScopedExportSourceTests
         var stage = source.IndexOf("await Task.Run(() => ExportFilePublication.Stage", StringComparison.Ordinal);
         var verify = source.IndexOf("SqlKpExportProjection.VerifyAsync(connection, nonce, cursor, kinds", StringComparison.Ordinal);
         var anchoredInputs = source.IndexOf("SameWorkbookInputs", StringComparison.Ordinal);
-        var publish = source.IndexOf("prepared.Publish();", StringComparison.Ordinal);
-        Assert.True(stage >= 0 && verify > stage && anchoredInputs > verify && publish > anchoredInputs);
-        Assert.Contains("verified ?? cursor", source);
+        var publish = source.IndexOf("prepared.PublishIfProvenAsync(ViewCurrent,", StringComparison.Ordinal);
+        Assert.True(stage >= 0 && publish > stage && verify > publish && anchoredInputs > verify);
+        Assert.Contains("proof => OwnedVisitCurrent(verified = proof)", source);
+        Assert.Contains("proof ?? cursor", source);
         Assert.Contains("ReferenceEquals(owner, Window.GetWindow(this))", source);
         Assert.Contains("ReferenceEquals(totals, _totals)", source);
     }
@@ -379,14 +383,14 @@ public sealed class ScopedExportSourceTests
         var stage = source.IndexOf("await Task.Run(() => ExportFilePublication.Stage", StringComparison.Ordinal);
         var probe = source.IndexOf("SqlKpExportProjection.VerifyAsync(connection, nonce, cursor, kinds", StringComparison.Ordinal);
         var proof = source.IndexOf("SqlKsProgressExportProjection.SameWorkbookInputs", StringComparison.Ordinal);
-        var recheck = source.IndexOf("if (!IsCurrent()) return;", probe < 0 ? 0 : probe, StringComparison.Ordinal);
-        var publish = source.IndexOf("await Task.Run(prepared.Publish)", StringComparison.Ordinal);
-        Assert.True(stage >= 0 && probe > stage && proof > probe && recheck > proof && publish > recheck);
-        Assert.Contains("SqlKsProgressExportProjection.Read(conn, tx, contract, ct)", source);
+        var recheck = source.IndexOf("proof => OwnedVisitCurrent(verified = proof)", StringComparison.Ordinal);
+        var publish = source.IndexOf("prepared.PublishIfProvenAsync(ViewCurrent,", StringComparison.Ordinal);
+        Assert.True(stage >= 0 && publish > stage && probe > publish && proof > probe && recheck > proof);
+        Assert.Contains("SqlKsProgressExportProjection.Read(conn, tx, contract, readToken)", source);
         Assert.Contains("connection == _connectionString && contract == _contractId", source);
-        Assert.Contains("nonce is not null", source[stage..probe]);
-        Assert.Matches(@"if \(nonce is null\)\s*await Task\.Run\(prepared\.Publish\);\s*else\s*prepared\.Publish\(\);", source[recheck..]);
-        Assert.Contains("CoversProgressFloor(verified ?? cursor, live.Cursor, recheck: verified is null)", source);
+        Assert.Contains("if (nonce is null)", source[stage..probe]);
+        Assert.Matches(@"if \(nonce is null\)\s*await Task\.Run\(prepared\.Publish\);\s*else if \(!await prepared\.PublishIfProvenAsync", source[stage..probe]);
+        Assert.Contains("CoversProgressFloor(proof ?? cursor, live.Cursor, recheck: proof is null)", source);
         Assert.DoesNotContain("SqlServerDatabase.Revision", source);
         Assert.DoesNotContain("CaptureOwnedProjectionCheckpoint", source);
     }

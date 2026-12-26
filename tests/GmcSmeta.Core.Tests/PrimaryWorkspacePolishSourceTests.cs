@@ -8,11 +8,12 @@ public sealed class PrimaryWorkspacePolishSourceTests
     [InlineData("ActsEditorView.xaml", "x:Name=\"ActCaption\" TextWrapping=\"NoWrap\" TextTrimming=\"CharacterEllipsis\"")]
     [InlineData("ContractActsWorkspace.xaml", "Text=\"Всего с учётом вне сметы\" TextWrapping=\"Wrap\"")]
     [InlineData("ContractDialog.xaml", "ContentTemplate=\"{StaticResource IconLabelExcel}\" Click=\"ImportExcel_Click\"")]
-    [InlineData("CostSummaryPane.xaml", "Content=\"Экспорт СМР Excel\" ContentTemplate=\"{StaticResource IconLabelDownload}\"")]
+    [InlineData("EstimateSummaryPanel.xaml", "Content=\"Excel\" ContentTemplate=\"{StaticResource IconLabelDownload}\" Click=\"SummaryExcelMenu_Click\"")]
     [InlineData("EstimateMaterialsPanel.xaml", "Data=\"{StaticResource GlyphAlert}\" Stroke=\"#B5761E\"")]
     [InlineData("PeopleWindow.xaml", "Content=\"Удалить…\" ContentTemplate=\"{StaticResource IconLabelTrash}\" Click=\"PersonDelete_Click\"")]
     [InlineData("ShipmentsPane.xaml", "MaxWidth=\"320\" TextWrapping=\"Wrap\" VerticalAlignment=\"Center\"")]
-    [InlineData("StagesDialog.xaml", "MinRowHeight=\"{StaticResource LayoutDocumentRowMinHeight}\" CanUserResizeRows=\"False\"")]
+    [InlineData("EstimateView.xaml", "CanUserAddRows=\"False\" CanUserDeleteRows=\"False\" CanUserResizeRows=\"False\"")]
+    [InlineData("Theme/BaseControlStyles.xaml", "<Setter Property=\"MinRowHeight\" Value=\"{StaticResource LayoutDocumentRowMinHeight}\"/>")]
     public void VisualChangesArePresentAndXamlIsWellFormed(string file, string expected)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

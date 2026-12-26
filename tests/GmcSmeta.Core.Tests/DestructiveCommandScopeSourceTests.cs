@@ -37,13 +37,19 @@ public sealed class DestructiveCommandScopeSourceTests
         // Note is not part of ActInfo. A trigger can change it without changing
         // rounded overview totals or the native line witness.
         Assert.Contains("a.rows_exact,a.gross_adjustment_cents,a.note", source);
-        var deletion = source[source.IndexOf("var peerActRows=before.Acts", StringComparison.Ordinal)..].ReplaceLineEndings("\n");
-        const string witness = "ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId,\n                expectedPeerActs:peerActs)";
-        var before = deletion.IndexOf(witness, StringComparison.Ordinal);
+        var deletion = source[source.IndexOf("var h=deletion!.Header;", StringComparison.Ordinal)..];
+        var before = deletion.IndexOf("RequireDeletionOriginal(deletion,current);", StringComparison.Ordinal);
         var write = deletion.IndexOf("SqlServerActs.ApplyDelete", StringComparison.Ordinal);
-        var after = deletion.LastIndexOf(witness, StringComparison.Ordinal);
+        var record = deletion.IndexOf("SqlWriteReceiptStore.Record", StringComparison.Ordinal);
+        var after = deletion.IndexOf("RequireDeletionStorage(conn,tx,deletion,holdLock:false);", StringComparison.Ordinal);
         var receipt = deletion.IndexOf("return new(intent,applied);", StringComparison.Ordinal);
-        Assert.True(before >= 0 && before < write && write < after && after < receipt);
+        Assert.True(before >= 0 && before < write && write < record && record < after && after < receipt);
+        Assert.Contains("displayed.LegalNativeGraph!=current.LegalNativeGraph", source);
+        Assert.Contains("(original.LegalNativeGraph! with { SelectedHeader=null })!=", source);
+        Assert.Contains("SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,legal,h.ActId)", source);
+        var charge = Source("GmcSmeta.Core/Db/SqlActChargeCommand.cs");
+        Assert.Contains("completeLifecycle:true,preserveSelectedHeader:signature", charge);
+        Assert.Contains("agreementId:agreement,expectedPeerActs:acts,boundByCapturedCount:boundOrdinaryLinkedPnr", charge);
     }
 
     [Fact]
@@ -122,16 +128,21 @@ public sealed class DestructiveCommandScopeSourceTests
     [Fact]
     public void StageQuantityAndDeleteCannotAdoptRevisionAfterConfirmation()
     {
-        var ui = Source("GmcSmeta.App/StagesDialog.xaml.cs");
-        var start = ui.IndexOf("private async void StagesGrid_CellEditEnding", StringComparison.Ordinal);
-        var confirm = ui.IndexOf("Больше остатка", start, StringComparison.Ordinal);
-        var captured = ui.IndexOf("var revision = ServerRevision();", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && captured > start && confirm > captured);
-        Assert.Contains("!ReferenceEquals(table, _table)", ui);
-        Assert.Contains("!StageCommandCurrent(stage, revision)", ui);
-        Assert.Contains("SqlServerStages.DeleteStage(_connectionString, stageId, revision, _fullId, StageBaselineAt(revision))", ui);
+        var ui = Source("GmcSmeta.App/EstimateView.InlineStages.cs");
+        var captured = ui.IndexOf("var inputDocument = _estimate;", StringComparison.Ordinal);
+        var confirm = ui.IndexOf("StageAllocationPresentation.NeedsOverrunConfirmation(", captured, StringComparison.Ordinal);
+        var recheck = ui.IndexOf("!ReferenceEquals(snapshot, _inlineStagesData) || inputNonce != _scopedReadNonce", confirm, StringComparison.Ordinal);
+        var submit = ui.IndexOf("return AcceptStageCell(snapshot, row, index, source, change, input, graph);", recheck, StringComparison.Ordinal);
+        Assert.True(captured >= 0 && confirm > captured && recheck > confirm && submit > recheck);
+        Assert.Contains("!ReferenceEquals(source, current)", ui[recheck..submit]);
         var inline = Source("GmcSmeta.App/EstimateView.InlineStages.Commands.cs");
-        Assert.Contains("SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId, snapshot.WriteBaseline)", inline);
+        var revision = inline.IndexOf("var revision = snapshot.Revision;", StringComparison.Ordinal);
+        var delete = inline.IndexOf("case \"delete\":", StringComparison.Ordinal);
+        var deleteConfirm = inline.IndexOf("if (!ConfirmStageCommand(", delete, StringComparison.Ordinal);
+        var writer = inline.IndexOf("SqlServerStages.DeleteStage(_sqlConnectionString, id, revision, _contractId, snapshot.WriteBaseline)", StringComparison.Ordinal);
+        Assert.True(revision >= 0 && delete > revision && deleteConfirm > delete && writer > deleteConfirm);
+        Assert.Contains("!CanRunInlineStageCommand(snapshot)", inline);
+        Assert.Contains("!InlineStageWriteContextCurrent(snapshot)", inline);
         var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
         Assert.Equal(2, sql.Split("expectedFullId is long expected && expected != fullId)").Length - 1);
         Assert.Contains("SqlServerTrash.KeepContract(conn, tx, stageId, allowStage: true)", sql);

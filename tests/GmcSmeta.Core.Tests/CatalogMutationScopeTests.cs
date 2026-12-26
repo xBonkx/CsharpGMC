@@ -38,7 +38,7 @@ public sealed class CatalogMutationScopeTests
         Assert.Contains("_writablePilot && _catalogRouteCurrent() && !string.IsNullOrWhiteSpace(_revision)", ui);
         var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs"));
         Assert.Equal(2, sql.Split("RequireUsageCount(conn, tx, itemId, expectedUses);").Length - 1);
-        Assert.Equal(2, sql.Split("DeleteRoot(conn, tx, itemId);").Length - 1);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(sql, @"DeleteRoot\(conn,\s*tx,\s*itemId\);").Count);
         Assert.Contains("COUNT_BIG(*) FROM dbo.positions WITH (UPDLOCK,HOLDLOCK)", sql);
         Assert.Contains("SqlDmlCount.Execute(prices,", sql);
         Assert.Contains("Catalog price history was not redirected.", sql);

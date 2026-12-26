@@ -155,7 +155,11 @@ public sealed class SearchAndExcelPreviewCancellationTests
         Assert.Contains("await _reportGate.WaitAsync(token)", import);
         Assert.Contains("!ReferenceEquals(_table.SelectedItem, row)", import);
         Assert.Contains("_reportCancellation?.Cancel();", import);
-        var stage = Source("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("if (_distributionCancellation is not null) return;", stage);
+        var stage = Source("GmcSmeta.App/EstimateView.InlineStages.cs");
+        Assert.Contains("_inlineStagesReadCancellation?.Cancel();", stage);
+        Assert.Contains("!token.IsCancellationRequested && version == _inlineStagesVersion", stage);
+        var bind = stage.IndexOf("published = _inlineStagesData = data;", StringComparison.Ordinal);
+        var owner = stage.LastIndexOf("if (!ReadOwnerCurrent()) return false;", bind, StringComparison.Ordinal);
+        Assert.True(owner >= 0 && bind > owner);
     }
 }
