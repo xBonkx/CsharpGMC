@@ -31,7 +31,8 @@ public sealed class ObjectCardTransitionSourceTests
         var paged = success.IndexOf("PresentObjectCardItems(", StringComparison.Ordinal);
         var published = success.IndexOf("ShowPage(ObjectPage)", StringComparison.Ordinal);
         Assert.True(prepared >= 0 && paged > prepared && published > paged);
-        Assert.Contains("documents.Cards, SqlWritesEnabled && !o.Archived", success);
+        Assert.Contains("documents.Cards, emptyDopParent is not null || CanOfferEmptyKp(o, mode) ||", success);
+        Assert.Contains("SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive", success);
         Assert.Contains("_objectCardTransitionPending = false", main);
         Assert.Contains("PageHost.IsEnabled = true", main);
         Assert.Contains("await _objectCardReadGate.WaitAsync(token)", cards);

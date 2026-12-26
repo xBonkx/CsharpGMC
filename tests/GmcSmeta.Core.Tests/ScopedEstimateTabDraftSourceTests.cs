@@ -680,8 +680,15 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("OpenedSale = field==\"cost_note\" ? scopedRow.LinkedSaleSource : null",mat);
         Assert.Contains("!ReferenceEquals(linked,opened)",mat);
         var write=mat.Split("private bool SubmitDiscountMaterialNote(")[1].Split("private bool TrySubmitScopedMaterialsCell(")[0];
-        Assert.True(write.IndexOf("offer.Queue.EnqueueScoped(note,ticket)",StringComparison.Ordinal) <
-            write.IndexOf("entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note)",StringComparison.Ordinal));
+        Assert.Contains("return EnqueueStandaloneMaterialTail(offer,editor,input,note,(entry,completion)=>", write);
+        Assert.Contains("entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note)", write);
+        var enqueue = write.Split("private bool EnqueueStandaloneMaterialTail(")[1];
+        var reserve = enqueue.IndexOf("var ticket=_scopedOrder.Reserve();", StringComparison.Ordinal);
+        var admit = enqueue.IndexOf("offer.Queue.EnqueueScoped(note,ticket)", StringComparison.Ordinal);
+        var accepted = enqueue.IndexOf("tail.Accepted.Add(entry)", StringComparison.Ordinal);
+        var paint = enqueue.IndexOf("paint(entry,completion)", StringComparison.Ordinal);
+        Assert.True(reserve >= 0 && admit > reserve && accepted > admit && paint > accepted);
+        Assert.Contains("unknownCommit:true", enqueue);
         Assert.Contains("CollectScopedCellReceiptsAsync(tail,offer.Queue)",write);
         var dispatch=Read("EstimateView.ScopedDiscount.cs");
         Assert.True(dispatch.IndexOf("RecordScopedFinancialHistory(prepared, confirmed, historyDirection",StringComparison.Ordinal) <

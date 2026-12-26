@@ -119,7 +119,8 @@ public sealed class NavigationMutationFenceSourceTests
         Assert.Contains("target.Connection, obj.Id, dialog.Year, target.Revision", code);
         // 32324fdf: удаление карточки переехало в MainWindow.Deletion.cs с pre-confirmation ревизией.
         var deletion = Source("MainWindow.Deletion.cs");
-        Assert.Contains("SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds)", deletion);
+        Assert.Contains("SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds, preview.ReviewedSnapshot)", deletion);
+        Assert.Contains("!Current() || !DeletionDocumentsSettled(preview.DocumentIds)", deletion);
         Assert.Contains("WorkspaceDeletionDialog.Confirm(this, \"Удаление папки\", question)", deletion);
         var prompt = Source("WorkspaceDeletionDialog.cs");
         Assert.Contains("IsCancel = true, IsDefault = true", prompt);
@@ -147,7 +148,12 @@ public sealed class NavigationMutationFenceSourceTests
         Assert.Contains("!doc.Locked && !doc.IsStage && !doc.StageRest", code);
         Assert.DoesNotContain("ContextMenuIcons.Create(\"Скопировать расценки…\", \"Copy\", editable)", code);
         var editor = Source("EstimateView.DocumentActions.cs");
-        Assert.Contains("Add(\"Скопировать расценки\", TransferRates_Click, \"Download\", () => Write(false), kp);", editor);
+        Assert.Contains("TransferRates_Click, \"Download\"", editor);
+        Assert.Contains("() => _scopedReadNonce is null ? Write(false) : Current() && CanOpenScopedRateTransfer(), kp", editor);
+        var scoped = Source("EstimateView.ScopedRateTransfer.cs");
+        Assert.Contains("_estimate is { Locked: false, MoneyFromStages: false } snapshot && ScopedEstimateReady(snapshot)", scoped);
+        Assert.Contains("CanTransferDocument && SqlServerRateTransfer.IsOwnedOrdinaryRateKp(_doc)", scoped);
+        Assert.Contains("_scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true", scoped);
         Assert.Contains("CanChangeHeader(snapshot, revision, allowLocked)", editor);
     }
 }

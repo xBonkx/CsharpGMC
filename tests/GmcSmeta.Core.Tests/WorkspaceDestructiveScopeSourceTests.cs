@@ -56,7 +56,8 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         var save = write.IndexOf("SqlServerTrash.KeepObject(conn, tx, objectId, reviewedSnapshot)", StringComparison.Ordinal);
         Assert.True(ids >= 0 && compare > ids && save > compare);
         Assert.Contains("SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, documentId)", write[compare..save]);
-        Assert.Contains("SqlServerTrash.KeepContractWithPayload(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard)", write);
+        Assert.Contains("SqlServerTrash.KeepContractWithPayload(conn, tx, contractId,", write);
+        Assert.Contains("expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"objects\", objectId)", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", write);
     }

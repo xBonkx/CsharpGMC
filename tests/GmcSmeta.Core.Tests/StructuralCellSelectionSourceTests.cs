@@ -66,7 +66,10 @@ public sealed class StructuralCellSelectionSourceTests
         var buy = File.ReadAllText(Path.Combine(app, "ProcurementPane.xaml.cs"));
         Assert.Contains("_hadSelection == GridSelectionScope.HasSelection(_owner.BuyGrid)", buy);
         Assert.Contains("(!_hadSelection || _selection.Length > 0)", buy);
-        Assert.Contains("GridSelectionScope.ContainsCell(BuyGrid, BuyGrid.CurrentCell)", buy);
+        Assert.Contains("ContextMenuTarget.KeyboardCell(BuyGrid).Equals(target)", buy);
+        Assert.Contains("GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray()", buy);
+        Assert.Contains("!selection.Any(row => ReferenceEquals(row, anchor))", buy);
+        Assert.Contains("!CurrentBuyingSelection(selection)", buy);
         var shipment = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs"));
         Assert.Contains("GridSelectionScope.HasSelection(LinesGrid) && !CurrentShipmentSelection(selected)", shipment);
         Assert.Contains("!GridSelectionScope.HasSelection(LinesGrid) && CurrentShipmentFilterEntries", shipment);

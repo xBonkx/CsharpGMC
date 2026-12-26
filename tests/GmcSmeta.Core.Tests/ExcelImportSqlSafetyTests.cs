@@ -284,7 +284,11 @@ public sealed class ExcelImportSqlSafetyTests
         var menu = Read("EstimateView.DocumentActions.cs");
         Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
         Assert.Contains("() => ScopedExcelAppendUnavailableReason(snapshot), kp, scopedOnly: true", menu);
-        Assert.Contains("if (ExcelMenuCurrent()) ImportFile_Click(s, args);", menu);
+        Assert.Contains("ImportFile_Click, \"Upload\", nav => CanRequestScopedExcelAppend(snapshot, nav)", menu);
+        Assert.Contains("ActionOriginCurrent() && scopedReady(actionMode != \"estimate\")", menu);
+        Assert.Contains("if (!SourceReady()) return;", menu);
+        Assert.Contains("!EstimateTablePanel.IsVisible || !CanTransferDocument || !scopedReady(false)", menu);
+        Assert.Contains("handler(s, args);", menu);
         Assert.Contains("Очистите поиск и фильтры", route);
         Assert.Equal(2, entry.Split("ImportStructuredExcelFile(dialog.FileName, revision, baseline, RouteIdentityCurrent)").Length - 1);
         Assert.Contains("mode == MessageBoxResult.Cancel || !RouteIdentityCurrent()", entry);

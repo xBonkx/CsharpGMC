@@ -110,7 +110,9 @@ public sealed class WorkspaceRefreshSourceTests
         var export = Source("ContractActsWorkspace.Export.cs");
         var workbook = Source("KsProgressWorkbook.cs");
         Assert.Contains("_summaryExportCancellation?.Cancel();", workspace);
-        Assert.Contains("if (_summaryExportCancellation is not null || _summaryCancellation is not null ||", export);
+        Assert.Contains("if (_summaryExportCancellation is not null || !IsVisible || SummaryPage.Visibility != Visibility.Visible) return;", export);
+        Assert.Contains("if (_summaryCancellation is not null)", export);
+        Assert.Contains("!CanExportOwnedProgress(_ownedProgressCursor)", export);
         Assert.Contains("var acts = SqlKsProgressExportProjection.InWorkbookOrder(_summaryActs);", export);
         Assert.Contains("ContractDocumentSave.Destination(owner,", export);
         Assert.Contains("if (path is null || !IsCurrent()) return;", export);
@@ -129,7 +131,9 @@ public sealed class WorkspaceRefreshSourceTests
         Assert.Contains("cell.CachedValue", verification);
         Assert.Contains("seen.Count != summary.Positions.Count", verification);
         Assert.Contains("decimal.Round(expected, decimals, MidpointRounding.AwayFromZero)", verification);
-        Assert.Contains("await Task.Run(prepared.Dispose)", export);
+        Assert.Contains("await using var prepared = await Task.Run(() => ExportFilePublication.Stage", export);
+        Assert.Contains("prepared.PublishIfProvenAsync(ViewCurrent,", export);
+        Assert.Contains("proof => OwnedVisitCurrent(verified = proof), token)) return;", export);
         Assert.Contains("token.ThrowIfCancellationRequested();", workbook);
         Assert.DoesNotContain("SummaryGrid", workbook);
         Assert.DoesNotContain("SqlServerDatabase.Open", workbook);
