@@ -507,13 +507,20 @@ internal static partial class SqlSummaryPriceExchange
     }
 
     internal static SqlTotalsArticleCommand TransportCommand(Source s,IReadOnlyDictionary<long,string> changes,
-        string nonce,Guid session)
+        string nonce,Guid session,Guid? operation=null,Guid? group=null)
     {
         var (original,cost,sale)=TransportAmounts(s,changes);
-        var cmd=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,original,Guid.NewGuid(),session,cost,sale??0m,"",[],Guid.NewGuid(),
+        var cmd=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,original,operation??Guid.NewGuid(),session,cost,sale??0m,"",[],group??Guid.NewGuid(),
             preserveCalculationNote:!changes.ContainsKey((long)SqlTotalsArticle.TransportCost));
         RequireTransportChanges(cmd.Intent,original,cost,sale);
         return cmd;
+    }
+
+    internal static SqlSummaryWorkbookPart PrepareTransportWorkbookPart(Source source,IReadOnlyDictionary<long,string> changes,
+        string nonce,Guid operation,Guid session,Guid group)
+    {
+        if(source.TransportGroup is not null) throw new SqlWriteDependencyException("Stage transport requires its own existing group command.");
+        return TransportCommand(source,changes,nonce,session,operation,group).AsWorkbookTransportPart();
     }
 
     internal static SqlWritePreparedCommand PrepareTransportCommand(Source s,IReadOnlyDictionary<long,string> changes,
