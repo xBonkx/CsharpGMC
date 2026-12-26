@@ -1273,7 +1273,11 @@ public static partial class SqlServerWorkspace
     /// (services.delete_object). Связи без каскада (metal_entries, price_history) очищаются.
     /// </summary>
     public static void DeleteObject(string connectionString, long objectId, string expectedRevision,
-        IReadOnlyList<long>? expectedDocuments = null)
+        IReadOnlyList<long>? expectedDocuments = null) =>
+        DeleteObject(connectionString, objectId, expectedRevision, expectedDocuments, null);
+
+    internal static void DeleteObject(string connectionString, long objectId, string expectedRevision,
+        IReadOnlyList<long>? expectedDocuments, string? reviewedEmpty)
     {
         RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -1285,7 +1289,7 @@ public static partial class SqlServerWorkspace
             throw new DBConcurrencyException("Состав документов изменился после подтверждения.");
         foreach (var documentId in ReadDeletionDocumentIds(conn, tx, objectId))
             SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, documentId);
-        SqlServerTrash.KeepObject(conn, tx, objectId);
+        SqlServerTrash.KeepObject(conn, tx, objectId, reviewedEmpty);
         // Журнал до удаления: после DELETE владелец уже не определяется.
         Log(conn, tx, "object", objectId, "delete", info.Name, null, objectId);
 

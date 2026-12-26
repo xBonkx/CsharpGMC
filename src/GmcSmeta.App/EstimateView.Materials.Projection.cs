@@ -107,6 +107,7 @@ public partial class EstimateView
         private SupplierSelection? _original,_last;
         internal bool Ready=>_frame is not null && owns() && ReferenceEquals(source,view._materialsData) &&
             ReferenceEquals(view.MaterialsGrid?.ItemsSource,(System.Collections.IEnumerable?)_mounted??initial);
+        internal SupplierNotePrefix? Note;
         internal Frame? Active=>Ready && view._visibleEstimateMode=="materials" ? _frame:null;
         internal Frame Prepare(CostMaterialsData image,MaterialsProjectionOptions options,CancellationToken token)
         {
@@ -153,7 +154,7 @@ public partial class EstimateView
             {
                 var f=view.CaptureMaterialsFilter();
                 return Tree(frame.Index.FilterCurrent(f.Query,f.NoCost,f.NoPrice,f.SystemId,view._materialsSearchDisclosure.SearchCollapsed));
-            });
+            },r=>Note?.Painted is {Source:{} original} own && !r.IsGroup && ReferenceEquals(original,r.Source) ? own.PendingNoteText:null);
             var next=Tree(rows);
             bool Current()=>owns() && ReferenceEquals(frame,_frame) && ReferenceEquals(source,view._materialsData) &&
                 (ReferenceEquals(hold,grid.ItemsSource) || ReferenceEquals(next,grid.ItemsSource));
@@ -165,6 +166,27 @@ public partial class EstimateView
         {
             withdrawSource();
             if(_frame is not {} frame)return;
+            if(Note is {Refused:true,Tail.Accepted:[var unsent]})
+            {
+                // Even an isolated rollback cannot dispatch this FIFO entry. Retain its exact
+                // raw input immediately, without waiting for the supplier's journal/fence.
+                view._cellRecovery.RecordFailure(unsent.Recovery,false,"Пометка не отправлена: смена поставщика не подтверждена.");
+                NotifyPendingCellOutcome(unsent.PricePreview,PendingCellOutcome.Rejected);
+            }
+            if(view.MaterialsGrid is {} editing && ReferenceEquals(editing.ItemsSource,_mounted) && HasGridEdit(editing))
+            {
+                view._withdrawSupplierRows=this;
+                if(view._scopedMaterialsEditor is {SupplierNote:{} note} editor && ReferenceEquals(note.Prefix,Note) &&
+                    (note.Prefix.Refused || !note.Owner()) && ReferenceEquals(editing.CurrentCell.Item,note.Visual) &&
+                    GridEditInteraction.EditingCellContent(editing) is {} content && GridEditInteraction.FindTextEditor(content) is {} input)
+                {
+                    view.RecoverSupplierNote(editor,input.Text);
+                    editing.CancelEdit(System.Windows.Controls.DataGridEditingUnit.Cell);
+                    GridEditInteraction.FinishIdleRowEdit(editing);
+                }
+                if(HasGridEdit(editing))return; // preserve the same one-time editor on an own ACK
+            }
+            if(ReferenceEquals(view._withdrawSupplierRows,this))view._withdrawSupplierRows=null;
             _frame=null;
             if(ReferenceEquals(source,view._materialsData))CarryFolds(frame.Rows,view._materialsBuilt);
             var grid=view.MaterialsGrid;

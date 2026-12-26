@@ -419,7 +419,8 @@ public partial class EstimateView
         // Procurement presence does not change, so the existing ordinary sale
         // publication remains valid, re-bound to the same precise new cursor.
         snapshot=snapshot with {OrdinarySales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,cursor,token)};
-        return new(source,terminal,Summary:snapshot,SummaryProjection:PrepareSummaryProjection(projected,summary.Options,token,cache));
+        return new(source,terminal,Summary:snapshot,SummaryProjection:PrepareSummaryProjection(projected,summary.Options,token,cache,
+            confirmedSupplierSource:old.Data));
     }
     private static AddressedCostReadback? PrepareConfirmedSummarySupplierRead(SqlConnection conn,SqlTransaction tx,string nonce,
         AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,
@@ -523,7 +524,7 @@ public partial class EstimateView
         // Same native plan/qty/work-sell/transfer/terms. No new writer role.
         var snapshot=old with {Data=projected,Numbers=nativeNumbers,Suppliers=suppliers,Financial=financial,NumberedPlan=numbered,
             OrdinarySales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,terminal.Cursor,token)};
-        var prepared=PrepareSummaryProjection(projected,summary.Options,token,cache);
+        var prepared=PrepareSummaryProjection(projected,summary.Options,token,cache,confirmedSupplierSource:old.Data);
         return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);
     }
 

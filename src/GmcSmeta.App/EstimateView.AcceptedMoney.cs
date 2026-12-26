@@ -258,6 +258,7 @@ public partial class EstimateView
         var kinds=_scopedFeedKinds; var conn=_sqlConnectionString; var session=_scopedSession;
         var summaryRows=SummaryGrid.ItemsSource; var filter=_summaryTransportFilterVersion;
         var rev=_serverRevision;
+        SupplierNotePrefix? noteOffer=null;
         bool Same(SqlWriteFeedCursor? c)=>c?.IsSameCompletedCheckpoint(owner)==true;
         bool Basis()=>!_detached && IsLoaded && IsVisible && IsEnabled && !_serverConflict && _scopedUnresolved is null &&
             _saveError is null && OrdinaryEstimateMoneyOwner && nonce==_scopedReadNonce && conn==_sqlConnectionString &&
@@ -265,7 +266,9 @@ public partial class EstimateView
             Same(_scopedFeedCursor??owner) && rev==_serverRevision && rev==_publishedEstimateRevision &&
             rev==_materialsRevision && rev==_summaryRevision && !_materialsBusy && !_materialsLoading && !_refreshing &&
             !_summaryBusy && !_summaryLoading && _materialsPendingOrder is null && _materialsSupplierPublication is null &&
-            _materialsSalePreviews.Count==0 && ReferenceEquals(data,_materialsData) &&
+            (_materialsSalePreviews.Count==0 || _materialsSalePreviews.Count==1 && noteOffer?.Painted is {} tail &&
+                noteOffer.NotePaint is {Financial:false,Uncertain:false} ownedNote && ReferenceEquals(ownedNote,_materialsSalePreviews.GetValueOrDefault((tail,null)))) &&
+            ReferenceEquals(data,_materialsData) &&
             ReferenceEquals(basis,_scopedMaterialsSupplier) && ReferenceEquals(basis.Cursor,_scopedMaterialsCursor) &&
             ReferenceEquals(basis.Cursor,_materialsFeedBasis) && Same(basis.Cursor) && Same(matSeen) && ReferenceEquals(matSeen,_materialsFeedObserved) &&
             ReferenceEquals(proof.Summary,_costSummaryData) && ReferenceEquals(baseline,_summaryAggregateBaseline) &&
@@ -350,7 +353,12 @@ public partial class EstimateView
                 },token);
                 if(ready is not null && Owns() && ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(initial,MaterialsGrid?.ItemsSource) &&
                     options.OrderVersion==_materialsOrderVersion && options.Mode==_materialsMode && options.Sort==_materialsSort)
+                {
                     display.Install(ready);
+                    if (proof.Originals is [{Value.Value:long oldId} before] && choice is {Id:>0} next && oldId>0 &&
+                        next.Id!=oldId && tab.Burst.Accepted is [var first] && _scopedQueue is {Blocked:false} queue)
+                        display.Note=noteOffer=new(tab,first,queue,before);
+                }
             }
             catch(OperationCanceledException) when(token.IsCancellationRequested){}
             catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}

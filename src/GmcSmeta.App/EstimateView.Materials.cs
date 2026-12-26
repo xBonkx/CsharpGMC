@@ -181,6 +181,7 @@ public partial class EstimateView
         internal string RecoveryLabel { get; init; } = "";
         internal string? RecoveredDraft { get; set; }
         internal DiscountNoteOffer? DiscountNote { get; init; }
+        internal SupplierNoteInput? SupplierNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
         internal (ScopedFinancialBasis Financial,ScopedMaterialsMarkupBasis Snapshot,SqlMaterialMarkupOriginal Original,
@@ -736,14 +737,19 @@ public partial class EstimateView
     }
 
     // The edit uses the actual Materials original, never the projected money as an editor basis.
-    private sealed record DiscountNoteOffer(AcceptedCellTab Tab, ScopedCellInput Prefix, ContractCellSaveQueue Queue,
-        AcceptedMoneyImage Image, Func<bool> Owner)
+    private abstract record StandaloneMaterialTail(AcceptedCellTab Tab, ScopedCellInput Prefix, ContractCellSaveQueue Queue)
     {
         internal ScopedCellBurst? Tail;
+    }
+    private sealed record DiscountNoteOffer(AcceptedCellTab Tab, ScopedCellInput Prefix, ContractCellSaveQueue Queue,
+        AcceptedMoneyImage Image, Func<bool> Owner) : StandaloneMaterialTail(Tab,Prefix,Queue)
+    {
         internal CancellationTokenSource? Painted;
         internal MaterialMoneyBatch? Sales;
     }
-    private DiscountNoteOffer? _discountNoteOffer, _submittedDiscountNote;
+    private DiscountNoteOffer? _discountNoteOffer;
+    private StandaloneMaterialTail? _submittedMaterialTail;
+    private DiscountNoteOffer? _submittedDiscountNote => _submittedMaterialTail as DiscountNoteOffer;
 
     private DiscountNoteOffer? MaterialNoteAfterDiscount(MaterialsRow row,string field,DiscountNoteOffer? editing=null)
     {
@@ -807,22 +813,7 @@ public partial class EstimateView
         }
         else if (!cells.AdditionalText.TryGetValue((id,"cost_note"),out var original) ||
             !offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original,editor.Row.Source,editor.OpenedSale)) return false;
-        var lead=offer.Tab.Burst;
-        var tail=new ScopedCellBurst(lead.Document,lead.Cursor,lead.Nonce,lead.Connection,null);
-        var recovery=_cellRecovery.Begin([id],editor.Field,input,editor.Row.Name);
-        var ticket=_scopedOrder.Reserve();
-        Task<ContractCellSaveQueue.Receipt> completion;
-        try { completion=offer.Queue.EnqueueScoped(note,ticket); }
-        catch(Exception ex)
-        {
-            ticket.DiscardIfUnused();
-            if (!ticket.HasQueueAdmission) throw;
-            completion=Task.FromResult(ContractCellSaveQueue.Receipt.Reject(ex.Message,unknownCommit:true) with {ScopedIntent=note.Intent});
-        }
-        var entry=new ScopedCellInput(id,editor.Field,note,recovery,completion);
-        tail.Accepted.Add(entry);
-        offer.Tail=tail; _submittedDiscountNote=offer;
-        try
+        return EnqueueStandaloneMaterialTail(offer,editor,input,note,(entry,completion)=>
         {
             if (frame?.PreparedMoneyBatch is {} factBatch && offer.Sales is {} sales)
             {
@@ -833,7 +824,34 @@ public partial class EstimateView
                 if (combined is not null) CaptureAdmittedDiscountFact(offer,entry,editor.Row,factBatch,combined);
             }
             else entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note);
+        });
+    }
+
+    private bool EnqueueStandaloneMaterialTail(StandaloneMaterialTail offer,ScopedMaterialsEditor editor,string input,
+        SqlWritePreparedCommand note,Action<ScopedCellInput,Task<ContractCellSaveQueue.Receipt>> paint)
+    {
+        var id=editor.Ids[0];
+        var lead=offer.Tab.Burst;
+        var tail=new ScopedCellBurst(lead.Document,lead.Cursor,lead.Nonce,lead.Connection,null);
+        var recovery=_cellRecovery.Begin([id],editor.Field,input,editor.Row.Name);
+        var ticket=_scopedOrder.Reserve();
+        Task<ContractCellSaveQueue.Receipt> completion;
+        try
+        {
+            completion=offer is SupplierNotePrefix
+                ? offer.Queue.EnqueueMaterialNoteAfterSupplier(note,ticket,offer.Prefix.Command,offer.Prefix.Completion)
+                : offer.Queue.EnqueueScoped(note,ticket);
         }
+        catch(Exception ex)
+        {
+            ticket.DiscardIfUnused();
+            if (!ticket.HasQueueAdmission) throw;
+            completion=Task.FromResult(ContractCellSaveQueue.Receipt.Reject(ex.Message,unknownCommit:true) with {ScopedIntent=note.Intent});
+        }
+        var entry=new ScopedCellInput(id,editor.Field,note,recovery,completion);
+        tail.Accepted.Add(entry);
+        offer.Tail=tail; _submittedMaterialTail=offer;
+        try { paint(entry,completion); }
         catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         // Already confirmed prefix: its history is installed. Otherwise its existing owner
         // hands off on settlement, in FIFO order, including rejection/unknown COMMIT.
@@ -843,8 +861,8 @@ public partial class EstimateView
 
     private bool CollectDiscountNoteAfter(SqlWritePreparedCommand graph)
     {
-        if (_submittedDiscountNote is not {Tail:{} tail} offer || !ReferenceEquals(offer.Prefix.Command,graph)) return false;
-        _submittedDiscountNote=null;
+        if (_submittedMaterialTail is not {Tail:{} tail} offer || !ReferenceEquals(offer.Prefix.Command,graph)) return false;
+        _submittedMaterialTail=null;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         tail.Running=true; _scopedWritePending=true;
@@ -2499,6 +2517,12 @@ public partial class EstimateView
         { e.Cancel=true; return; }
         if (_scopedReadNonce is { } nonce)
         {
+            if (e.Row.Item is SupplierDisplayRow loan)
+            {
+                _scopedMaterialsEditor=OpenSupplierNote(loan,e.Column);
+                e.Cancel=_scopedMaterialsEditor is null;
+                return;
+            }
             if (_inputReadback is not null && _scopedCellBurst?.FinancialRootBasis is not null)
             {
                 // The same exact physical root is required before canceling an
@@ -2655,11 +2679,23 @@ public partial class EstimateView
         var scoped = _scopedMaterialsEditor;
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            if (scoped?.SupplierNote is {} offeredNote && ReferenceEquals(offeredNote.Visual,e.Row.Item) &&
+                ReferenceEquals(scoped.Column,e.Column) && (_cancelingEditorTabSource is not null || !offeredNote.Owner()) &&
+                GridEditInteraction.FindTextEditor(e.EditingElement) is {} draft)
+                RecoverSupplierNote(scoped,draft.Text);
             if (scoped is { IsComplexGroup: true } && e.Row.Item is MaterialsRow retired &&
                 GridEditInteraction.FindTextEditor(e.EditingElement) is { } retained)
                 PreserveRetiredMaterialsGroupDraft(scoped, retired, e.Column, retained.Text);
             _addressedMaterialsPurchase = null;
             _scopedMaterialsEditor = null;
+            return;
+        }
+        if (scoped?.SupplierNote is {} offered)
+        {
+            if (!ReferenceEquals(offered.Visual,e.Row.Item) || !ReferenceEquals(scoped.Column,e.Column) ||
+                GridEditInteraction.FindTextEditor(e.EditingElement) is not {} noteBox) { e.Cancel=true;return; }
+            e.Cancel=!SubmitSupplierNote(scoped,offered,noteBox.Text);
+            if(!e.Cancel)_scopedMaterialsEditor=null;
             return;
         }
         if (_addressedMaterialsPurchase is {} purchase && EndCostPurchase(purchase,e) is bool submitted)

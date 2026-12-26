@@ -13,7 +13,8 @@ public partial class EstimateView
 
     private sealed record ScopedAreaPublication(EstimateDocument Displayed, SqlWriteFeedCursor Cursor, string Nonce,
         SqlAreaBySystemCommand.Original? Original, Guid? CanUndo, Guid? CanRedo, SqlWriteExecutionResult? PendingResult,
-        string? ScopeRefusal = null, Guid? CanExpand = null, SqlAreaBySystemCommand.ReopenedSource? Reopened = null);
+        string? ScopeRefusal = null, Guid? CanExpand = null, SqlAreaBySystemCommand.ReopenedSource? Reopened = null,
+        string? CollapseRefusal = null);
 
     private ScopedAreaPublication? _scopedPublishedArea;
 
@@ -63,7 +64,9 @@ public partial class EstimateView
         catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
 
         SqlAreaBySystemCommand.Original? original = null;
+        string? collapseRefusal = null;
         try { original = SqlAreaBySystemCommand.Original.ForDisplay(conn,tx,inspection,token); }
+        catch (SqlWriteDependencyException ex) { collapseRefusal = ex.Message; }
         catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { /* ineligible for a first collapse */ }
 
         SqlWriteExecutionResult? pendingResult = null;
@@ -123,7 +126,7 @@ public partial class EstimateView
             catch (Exception ex) when (AreaExpectedOwnerRefusal(ex) || ex is EndOfStreamException)
             { /* no exact source or authenticated owner: do not offer a write */ }
         }
-        return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult,CanExpand:canExpand,Reopened:reopened);
+        return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult,CanExpand:canExpand,Reopened:reopened,CollapseRefusal:collapseRefusal);
     }
 
     private static bool AreaExpectedOwnerRefusal(Exception ex) =>
@@ -159,7 +162,7 @@ public partial class EstimateView
         }
     }
 
-    private bool ScopedAreaOwnerCurrent(ScopedAreaPublication area, EstimateDocument snapshot) =>
+    private bool ScopedAreaOwnerCurrent(ScopedAreaPublication area, EstimateDocument snapshot, bool forMenuNavigation = false) =>
         ReferenceEquals(area, _scopedPublishedArea) && ReferenceEquals(area.Displayed, snapshot) &&
         ReferenceEquals(snapshot, _estimate) && ReferenceEquals(area.Cursor, _scopedCursor) &&
         area.Nonce == _scopedReadNonce && snapshot.ContractId == _contractId && !snapshot.Locked &&
@@ -167,7 +170,7 @@ public partial class EstimateView
         _saveError is null && !_saveAwaitingReadback && !_refreshing && _reloadCancellation is null &&
         _publishedEstimateRevision == _serverRevision && EstimateWriteStateCurrent() &&
         _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
-        !_inlineStagesOn && _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
+        !_inlineStagesOn && EstimateActionSurface(forMenuNavigation) &&
         DocumentHeaderLayout.IsVisible && !HasActiveEstimateEdit() && !HasNestedCacheActivity && !HasCellRecovery &&
         _scopedFeedCursor?.IsCompletedContinuationOf(area.Cursor) == true &&
         _scopedFeedKinds?.Contains(SqlAreaBySystemCommand.FixtureKind) == true &&
@@ -185,36 +188,39 @@ public partial class EstimateView
     }
 
     private string ScopedAreaUnavailableReason(EstimateDocument snapshot, bool undo, bool rectangularOnly = false,
-        bool whole = false)
+        bool whole = false, bool forMenuNavigation = false)
     {
+        if (snapshot.Locked) return "Смета подписана или заблокирована: менять группы м² нельзя.";
+        if (_inlineStagesOn) return "Выключите режим этапов для изменения групп м².";
         if (_scopedFeedKinds?.Contains(SqlAreaBySystemCommand.FixtureKind) != true)
             return "Для сворачивания м² нет допуска в текущем подключении S-01.";
-        if (_scopedPublishedArea is { ScopeRefusal: { } reason } area && ScopedAreaOwnerCurrent(area, snapshot))
-            return reason;
-        if (!undo && TryGetScopedArea(snapshot, rectangularOnly: false, whole: false, out _, out var basis))
+        if (_scopedPublishedArea is { } area && ScopedAreaOwnerCurrent(area, snapshot, forMenuNavigation) &&
+            (area.ScopeRefusal ?? (undo ? null : area.CollapseRefusal)) is { } reason) return reason;
+        if (!undo && TryGetScopedArea(snapshot, rectangularOnly: false, whole: false, out _, out var basis, forMenuNavigation))
         {
             if (whole && basis.WholeVariant is null)
                 return $"Для сворачивания на всё КП не подтверждено безопасное создание или использование корневого раздела «{Area.AllSystems}».";
             if (rectangularOnly && (whole ? basis.WholeRectangularVariant : basis.RectangularVariant) is null)
                 return "В этом КП нет строк для сворачивания в режиме «только прямоугольные».";
         }
+        if (undo && ReferenceEquals(snapshot, _scopedPublishedArea?.Displayed) && !snapshot.Rows.Any(row => row.IsAreaSummary)) return "В этом КП нет свёрнутых групп м².";
         return undo
             ? "Не удалось подтвердить исходные строки и раздел м². Для разворота нужен снимок свёртки из журнала и неизменённый состав КП."
             : "Нужно обычное неподписанное КП без формул, связей и готовых групп м². Если данные менялись, нажмите F5.";
     }
 
-    private bool CanStartScopedArea(EstimateDocument snapshot, bool rectangularOnly = false, bool whole = false) =>
-        TryGetScopedArea(snapshot, rectangularOnly, whole, out _, out _);
+    private bool CanStartScopedArea(EstimateDocument snapshot, bool rectangularOnly = false, bool whole = false, bool forMenuNavigation = false) =>
+        TryGetScopedArea(snapshot, rectangularOnly, whole, out _, out _, forMenuNavigation);
 
     private bool TryGetScopedArea(EstimateDocument snapshot, bool rectangularOnly, bool whole,
-        out ScopedAreaPublication area, out SqlAreaBySystemCommand.Original original)
+        out ScopedAreaPublication area, out SqlAreaBySystemCommand.Original original, bool forMenuNavigation = false)
     {
         area = null!;
         original = null!;
         if (_scopedPublishedArea is not { Original: { } basis } publication ||
             (whole ? (rectangularOnly ? basis.WholeRectangularVariant : basis.WholeVariant)
                 : (rectangularOnly ? basis.RectangularVariant : basis)) is not { } selected ||
-            selected.Identity.ObjectId != _objectId || !ScopedAreaOwnerCurrent(publication, snapshot) ||
+            selected.Identity.ObjectId != _objectId || !ScopedAreaOwnerCurrent(publication, snapshot, forMenuNavigation) ||
             !ScopedEstimateReady(snapshot) || !CanTransferDocument) return false;
         area = publication;
         original = selected;
@@ -222,11 +228,11 @@ public partial class EstimateView
     }
 
     private bool OwnAreaHistoryStepCurrent(bool undo,
-        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step, bool forMenuNavigation = false)
     {
         var history = undo ? _scopedUndo : _scopedRedo;
         return _estimate is { } snapshot && _scopedPublishedArea is { } area &&
-            ScopedAreaOwnerCurrent(area, snapshot) && history.Count != 0 &&
+            ScopedAreaOwnerCurrent(area, snapshot, forMenuNavigation) && history.Count != 0 &&
             ReferenceEquals(history[^1].Command, step.Command) && ReferenceEquals(history[^1].Result, step.Result) &&
             (undo ? area.CanUndo : area.CanRedo) == step.Command.Intent.OperationId &&
             SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result);
@@ -236,36 +242,36 @@ public partial class EstimateView
         _scopedUndo.Count!=0 && ReferenceEquals(_scopedUndo[^1].Command,step.Command) &&
         ReferenceEquals(_scopedUndo[^1].Result,step.Result);
 
-    private bool OwnAreaExpansionStepCurrent((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step) =>
+    private bool OwnAreaExpansionStepCurrent((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step, bool forMenuNavigation = false) =>
         _estimate is { } snapshot && _scopedPublishedArea is { } area &&
-        ScopedAreaOwnerCurrent(area,snapshot) && area.CanExpand==step.Command.Intent.OperationId &&
+        ScopedAreaOwnerCurrent(area,snapshot,forMenuNavigation) && area.CanExpand==step.Command.Intent.OperationId &&
         TryGetLatestOwnAreaHistory(out var latest) && ReferenceEquals(latest.Command,step.Command) &&
         ReferenceEquals(latest.Result,step.Result);
 
-    private bool CanExpandOwnScopedArea(EstimateDocument snapshot,long? summaryId=null) =>
-        TryGetOwnAreaExpansion(snapshot,summaryId,out _) || TryGetReopenedAreaExpansion(snapshot,summaryId) is not null;
+    private bool CanExpandOwnScopedArea(EstimateDocument snapshot,long? summaryId=null, bool forMenuNavigation = false) =>
+        TryGetOwnAreaExpansion(snapshot,summaryId,out _,forMenuNavigation) || TryGetReopenedAreaExpansion(snapshot,summaryId,forMenuNavigation) is not null;
 
-    private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId)
+    private SqlAreaBySystemCommand.ReopenedSource? TryGetReopenedAreaExpansion(EstimateDocument snapshot,long? summaryId, bool forMenuNavigation = false)
     {
         if (_scopedPublishedArea is not { Reopened: { } source } area || !ScopedEstimateReady(snapshot) ||
-            !ScopedAreaOwnerCurrent(area,snapshot) || !source.CanExpand(_scopedSession,summaryId)) return null;
+            !ScopedAreaOwnerCurrent(area,snapshot,forMenuNavigation) || !source.CanExpand(_scopedSession,summaryId)) return null;
         if (area.CanExpand is null) return source;
         // Do not bypass an actual retained inverse. Only a selected sibling
         // outside the latest selected-group Redo may use this separate exact
         // durable source. Full menu/own Ctrl+Z keep their existing meaning.
         if (summaryId is not long selected || !TryGetLatestOwnAreaHistory(out var step) ||
-            !OwnAreaExpansionStepCurrent(step) || step.Command.Adapter is not SqlAreaBySystemCommand { IsPartialOwnRecollapse:true } own) return null;
+            !OwnAreaExpansionStepCurrent(step,forMenuNavigation) || step.Command.Adapter is not SqlAreaBySystemCommand { IsPartialOwnRecollapse:true } own) return null;
         try { return own.HasOwnSummary(step.Result,_scopedSession,selected) ? null : source; }
         catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
     }
 
     private bool TryGetOwnAreaExpansion(EstimateDocument snapshot,long? summaryId,
-        out (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
+        out (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous, bool forMenuNavigation = false)
     {
         previous=default;
         if(!ScopedEstimateReady(snapshot) || !TryGetLatestOwnAreaHistory(out previous) ||
-            !OwnAreaExpansionStepCurrent(previous) ||
-            TopOwnAreaHistoryStep(previous) && !ScopedHistoryReady(undo:true)) return false;
+            !OwnAreaExpansionStepCurrent(previous,forMenuNavigation) ||
+            TopOwnAreaHistoryStep(previous) && !ScopedHistoryReady(undo:true, areaMenuNavigation:forMenuNavigation)) return false;
         var command=(SqlAreaBySystemCommand)previous.Command.Adapter;
         try
         {

@@ -10,15 +10,16 @@ public partial class EstimateView
 
     private bool CanStartScopedFillWork(EstimateDocument snapshot) => ScopedFillWorkUnavailableReason(snapshot) is null;
 
-    private string? ScopedFillWorkUnavailableReason(EstimateDocument snapshot)
+    private string? ScopedFillWorkUnavailableReason(EstimateDocument snapshot, bool forMenuNavigation = false)
     {
         if (snapshot.Locked)
             return "В подписанной или заблокированной смете цены работ не меняются.";
         if (_doc is not { Kind: "kp" or "main", IsStage: false, StageRest: false, IsKpArchived: false })
             return "Заполнение цен доступно в обычном КП или основном приложении, не в этапе или допсоглашении.";
-        if (_scopedFillWorkPreparing || !ScopedEstimateReady(snapshot) || _inlineStagesOn ||
-            _visibleEstimateMode != "estimate" || HasActiveEstimateEdit())
-            return "Откройте смету и завершите редактирование, сохранение или обновление.";
+        if (_inlineStagesOn) return "Выключите режим этапов, чтобы заполнить цены работ.";
+        if (_scopedFillWorkPreparing || !ScopedEstimateReady(snapshot) ||
+            !EstimateActionSurface(forMenuNavigation) || HasActiveEstimateEdit())
+            return "Завершите ввод и дождитесь сохранения или обновления сметы.";
         if (_scopedFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) != true)
             return "На этом подключении не разрешена операция записи цен в режиме S-01.";
         if (!FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) ||

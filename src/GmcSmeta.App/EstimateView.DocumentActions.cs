@@ -32,6 +32,13 @@ public partial class EstimateView
             "На этом подключении S-01 копирование КП не разрешено.";
     }
 
+    // A sibling surface can prove availability for navigation only. Submission
+    // and Undo callers use the default estimate-only predicates.
+    private bool EstimateActionSurface(bool forMenuNavigation) =>
+        _visibleEstimateMode == "estimate" ? EstimateTablePanel.IsVisible :
+        forMenuNavigation && _isKp && DocumentHeaderLayout.IsVisible &&
+        ScopedContractHeaderPanel() is { IsVisible: true } && CanTransferDocument;
+
     private void MoreActions_Click(object sender, RoutedEventArgs e)
     {
         if (_documentActionsMenu is { IsOpen: true } open)
@@ -96,6 +103,42 @@ public partial class EstimateView
                 handler(s, args);
             };
             menu.Items.Add(item);
+        }
+
+        var actionCursor = _scopedCursor;
+        var actionConnection = _sqlConnectionString;
+        var actionPanel = ScopedContractHeaderPanel();
+        var actionMode = _visibleEstimateMode;
+        var costVisits = (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit);
+        bool ActionDocumentCurrent() => Current() && nonce == _scopedReadNonce &&
+            actionConnection == _sqlConnectionString && ReferenceEquals(actionCursor, _scopedCursor);
+        bool ActionOriginCurrent() => ActionDocumentCurrent() && visit == _scopedEstimateVisit && actionMode == _visibleEstimateMode &&
+            ReferenceEquals(actionPanel, ScopedContractHeaderPanel()) &&
+            costVisits == (_materialsFeedVisit, _summaryFeedVisit, _totalsFeedVisit);
+
+        void AddEstimateAction(string caption, RoutedEventHandler handler, string glyph, Func<bool, bool> scopedReady,
+            Func<string> reason, bool visible = true, bool scopedOnly = false, bool applicable = true)
+        {
+            if (nonce is null && scopedOnly) return;
+            bool SourceReady() => applicable && (nonce is null ? Write(false) :
+                ActionOriginCurrent() && scopedReady(actionMode != "estimate"));
+            Add(caption, (s, args) =>
+            {
+                if (!SourceReady()) return;
+                if (nonce is not null && actionMode != "estimate")
+                {
+                    // Same Checked path as the user's click. A tab switch may start
+                    // a refresh or be refused; never replay this action on a new image.
+                    EstimateModeTab.IsChecked = true;
+                    if (!ActionDocumentCurrent() || _visibleEstimateMode != "estimate" ||
+                        !EstimateTablePanel.IsVisible || !CanTransferDocument || !scopedReady(false))
+                    {
+                        if (Current()) SetStatus("Состояние сметы изменилось. Ничего не записано. Откройте «Действия» снова.", true);
+                        return;
+                    }
+                }
+                handler(s, args);
+            }, glyph, SourceReady, visible, disabledReason: nonce is null ? null : reason);
         }
 
         Group("Документ");
@@ -179,20 +222,13 @@ public partial class EstimateView
             () => ordinary && DiscountOwnerCurrent() &&
                 (discountNonce is null ? CanChangeHeader(snapshot, revision, false)
                     : ScopedDiscountReady(snapshot) || ScopedPriceDiscountReady(snapshot)));
-        Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && (_scopedReadNonce is null
-            ? Write(false) : Current() && CanStartScopedFillWork(snapshot)),
-            disabledReason: _scopedReadNonce is null ? null : () =>
-                ScopedFillWorkUnavailableReason(snapshot) ?? "Документ или выбор изменились. Откройте меню снова.");
+        AddEstimateAction("Цены работ из справочника (где пусто)", FillWork_Click, "Book",
+            nav => ScopedFillWorkUnavailableReason(snapshot, nav) is null,
+            () => ScopedFillWorkUnavailableReason(snapshot, actionMode != "estimate") ?? "Откройте меню снова.", applicable: ordinary);
         Group("Изменения проекта (спецификация)");
-        // In scoped mode the legacy add toolbar stays disabled.
-        var excelNonce = _scopedReadNonce;
-        var excelVisit = _scopedEstimateVisit;
-        bool ExcelMenuCurrent() => Current() && excelNonce == _scopedReadNonce && excelVisit == _scopedEstimateVisit;
-        Add(_scopedExcelAppendOriginal is null ? "Проверить и загрузить строки из Excel…" : "Загрузить строки из файла Excel…", (s, args) =>
-            {
-                if (ExcelMenuCurrent()) ImportFile_Click(s, args);
-            }, "Upload", () => ExcelMenuCurrent() && CanRequestScopedExcelAppend(snapshot),
-            kp && excelNonce is not null, disabledReason: () => ScopedExcelAppendUnavailableReason(snapshot));
+        AddEstimateAction(_scopedExcelAppendOriginal is null ? "Проверить и загрузить строки из Excel…" : "Загрузить строки из файла Excel…",
+            ImportFile_Click, "Upload", nav => CanRequestScopedExcelAppend(snapshot, nav),
+            () => ScopedExcelAppendUnavailableReason(snapshot), kp, scopedOnly: true);
         var specificationNonce = _scopedReadNonce;
         var specificationVisit = _scopedEstimateVisit;
         bool SpecificationMenuCurrent() => Current() && specificationNonce == _scopedReadNonce &&
@@ -203,21 +239,17 @@ public partial class EstimateView
             }, "Upload", () => SpecificationMenuCurrent() && CanOpenSpecificationUpdate(), kp,
             disabledReason: SpecificationUpdateUnavailableReason);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
-        Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot), kp,
-            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false));
-        Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot, whole: true), kp,
-            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false, whole: true));
-        Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot, rectangularOnly: true), kp,
-            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false, rectangularOnly: true));
-        Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot, rectangularOnly: true, whole: true), kp,
-            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false, rectangularOnly: true, whole: true));
-        Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanExpandOwnScopedArea(snapshot), kp,
-            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: true));
+        void AddCollapse(string caption, RoutedEventHandler handler, bool rectangularOnly = false, bool whole = false) =>
+            AddEstimateAction(caption, handler, "Layers",
+                nav => CanStartScopedArea(snapshot, rectangularOnly, whole, nav),
+                () => ScopedAreaUnavailableReason(snapshot, false, rectangularOnly, whole, actionMode != "estimate"), kp);
+        AddCollapse("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click);
+        AddCollapse("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, whole: true);
+        AddCollapse("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, rectangularOnly: true);
+        AddCollapse("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, rectangularOnly: true, whole: true);
+        AddEstimateAction("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo",
+            nav => CanExpandOwnScopedArea(snapshot, forMenuNavigation: nav),
+            () => ScopedAreaUnavailableReason(snapshot, undo: true, forMenuNavigation: actionMode != "estimate"), kp);
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);
@@ -229,11 +261,14 @@ public partial class EstimateView
         if (_scopedReadNonce is not null && SqlRuntimeAdmission.Active && MainWindow.IsEmptyKpTrashCandidate(document))
         {
             var transfer = ContextMenuIcons.Create("Перенести пустое КП в корзину…", "Trash", false, danger: true);
-            transfer.ToolTip = MainWindow.EmptyKpTrashUnavailable;
+            var hasContents = snapshot.Positions != 0 || snapshot.Systems != 0;
+            transfer.ToolTip = hasContents ? "В этом КП есть позиции или разделы. В корзину можно перенести только пустое КП." :
+                MainWindow.EmptyKpTrashUnavailable;
             ToolTipService.SetShowOnDisabled(transfer, true);
             menu.Items.Add(transfer);
-            menu.Opened += async (_, _) => await main.EnableProbedEmptyKpTrashAsync(transfer, document,
-                () => menu.IsOpen && ReferenceEquals(_documentActionsMenu, menu) && Current());
+            if (!hasContents)
+                menu.Opened += async (_, _) => await main.EnableProbedEmptyKpTrashAsync(transfer, document,
+                    () => menu.IsOpen && ReferenceEquals(_documentActionsMenu, menu) && Current());
             transfer.Click += (_, _) =>
             {
                 if (!transfer.IsEnabled || !Current() || !CanTransferDocument) return;

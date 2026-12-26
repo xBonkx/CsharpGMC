@@ -144,8 +144,10 @@ public partial class EstimateView
         });
     }
 
+    private SupplierMaterialDisplay? _withdrawSupplierRows;
     private void FlushMaterialsCellFilter()
     {
+        if(!HasGridEdit(MaterialsGrid))_withdrawSupplierRows?.Withdraw();
         if (_materialsFilterDeferred && !HasGridEdit(MaterialsGrid))
         {
             _materialsFilterDeferred = false;

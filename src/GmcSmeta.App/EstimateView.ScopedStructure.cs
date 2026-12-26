@@ -32,11 +32,11 @@ public partial class EstimateView
     }
 
     private bool ScopedStructureContextReady(EstimateDocument snapshot, bool allowInlineOrder = false,
-        SqlSectionIdentity? operationIdentity=null) =>
+        SqlSectionIdentity? operationIdentity=null, bool forMenuNavigation = false) =>
         (operationIdentity??_scopedStructureIdentity) is { } original && original.ContractId == _contractId &&
         original.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
         !snapshot.Locked && ScopedEstimateReady(snapshot) && EstimateWriteStateCurrent() &&
-        _visibleEstimateMode == "estimate" && !HasActiveEstimateEdit() &&
+        EstimateActionSurface(forMenuNavigation) && !HasActiveEstimateEdit() &&
         (!_inlineStagesOn || allowInlineOrder && ScopedInlinePositionOrderReady);
 
     // Reordering preserves parent/source identity and allocations. The same

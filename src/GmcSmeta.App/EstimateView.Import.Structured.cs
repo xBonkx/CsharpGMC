@@ -14,12 +14,12 @@ public partial class EstimateView
 
     // This is a read-only request to prove capability, not write admission.
     // Unknown Excel eligibility must not delay an unrelated document opening.
-    private bool CanRequestScopedExcelAppend(EstimateDocument snapshot) =>
+    private bool CanRequestScopedExcelAppend(EstimateDocument snapshot, bool forMenuNavigation = false) =>
         _excelAppendProbeCancellation is null && _scopedReadNonce is not null &&
         _scopedCursor is { IsPartial:false } cursor &&
         _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind)==true &&
         _scopedStructureIdentity is {Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Locked:false} identity &&
-        identity.ProtocolEpoch==cursor.ProtocolEpoch && ScopedStructureContextReady(snapshot) && ScopedOrderViewReady;
+        identity.ProtocolEpoch==cursor.ProtocolEpoch && ScopedStructureContextReady(snapshot, forMenuNavigation: forMenuNavigation) && ScopedOrderViewReady;
 
     private bool CanStartScopedExcelAppend(EstimateDocument snapshot) =>
         CanRequestScopedExcelAppend(snapshot) && _scopedExcelAppendOriginal is {} original &&
@@ -66,10 +66,10 @@ public partial class EstimateView
         if (_scopedCursor is not { IsPartial: false } ||
             _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) != true)
             return "Для этого сеанса добавление Excel не допущено. Обновите КП; если не поможет, проверьте настройки S-01.";
-        if (_scopedExcelAppendOriginal is null)
-            return "Импорт доступен для независимого черновика КП без связанных документов, актов, закупок и движений.";
         if (!ScopedOrderViewReady)
             return "Очистите поиск и фильтры, отключите группировку и верните порядок документа. Затем откройте «Действия» снова.";
+        if (_scopedStructureIdentity is not { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Locked: false })
+            return "Для добавления Excel нужен подтверждённый самостоятельный черновик КП.";
         return "Завершите редактирование и дождитесь сверки КП, затем повторите импорт.";
     }
 

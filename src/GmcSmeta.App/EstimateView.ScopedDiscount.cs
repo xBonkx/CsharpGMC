@@ -1506,7 +1506,7 @@ public partial class EstimateView
         finally { if (_estimate is { } current) SetSmrControls(current); }
     }
 
-    private bool ScopedHistoryReady(bool undo)
+    private bool ScopedHistoryReady(bool undo, bool areaMenuNavigation = false)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedCursor is not { IsPartial: false } cursor ||
@@ -1532,7 +1532,7 @@ public partial class EstimateView
             (!OrdinaryEstimateMoneyOwner || _inlineStagesOn || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
              bulk.Field == SqlPositionNumericField.WorkPrice && estimate.SmrMode != "pos")) return false;
         if (adapter is SqlSystemCopyCommand { OtherContract: not null } other && !ScopedCopyHistoryTargetCurrent(other)) return false;
-        if (adapter is SqlAreaBySystemCommand && !OwnAreaHistoryStepCurrent(undo, steps[^1])) return false;
+        if (adapter is SqlAreaBySystemCommand && !OwnAreaHistoryStepCurrent(undo, steps[^1], areaMenuNavigation)) return false;
         if (adapter is SqlContractDiscountCommand discount &&
             (!ScopedDiscountReady(estimate) || _scopedDiscountOriginal is not { } basis ||
                 !discount.CanReverseStandalone(_scopedSession, steps[^1].Result, basis))) return false;

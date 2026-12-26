@@ -690,40 +690,44 @@ public static partial class SqlServerTrash
         Verify("positions", DumpRows(conn, tx, "positions",
             systems.Select(row => RequiredId(row, "id")).ToArray(), "system_id"));
 
-        void Verify(string table, List<Dictionary<string, object?>> actual)
+        void Verify(string table, List<Dictionary<string, object?>> actual) =>
+            VerifyRestoredTable(table, actual, decoded[table], columns[table]);
+    }
+
+    private static void VerifyRestoredTable(string table, List<Dictionary<string, object?>> actual,
+        IReadOnlyList<Dictionary<string, object?>> expectedRows, IReadOnlyList<ColumnMeta> columns)
+    {
+        var expected = expectedRows.ToDictionary(row => RequiredId(row, "id"));
+        if (actual.Count != expected.Count)
+            throw new InvalidDataException("Не подтверждён состав восстановленного этапа.");
+        var types = columns.ToDictionary(column => column.Name, column => column.DataType,
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var row in actual)
         {
-            var expected = decoded[table].ToDictionary(row => RequiredId(row, "id"));
-            if (actual.Count != expected.Count)
-                throw new InvalidDataException("Не подтверждён состав восстановленного этапа.");
-            var types = columns[table].ToDictionary(column => column.Name, column => column.DataType,
-                StringComparer.OrdinalIgnoreCase);
-            foreach (var row in actual)
+            if (!expected.Remove(RequiredId(row, "id"), out var wanted) || row.Count != wanted.Count)
+                throw new InvalidDataException("Не подтверждена принадлежность восстановленной строки.");
+            foreach (var field in wanted)
             {
-                if (!expected.Remove(RequiredId(row, "id"), out var wanted) || row.Count != wanted.Count)
-                    throw new InvalidDataException("Не подтверждена принадлежность восстановленной строки.");
-                foreach (var field in wanted)
+                if (!row.TryGetValue(field.Key, out var saved))
+                    throw new InvalidDataException("Нет восстановленного поля: " + field.Key);
+                var value = field.Value;
+                if (value is not null && saved is not null && types[field.Key] is "float" or "real")
                 {
-                    if (!row.TryGetValue(field.Key, out var saved))
-                        throw new InvalidDataException("Нет восстановленного поля: " + field.Key);
-                    var value = field.Value;
-                    if (value is not null && saved is not null && types[field.Key] is "float" or "real")
-                    {
-                        // SQL real uses a native single; the JSON decoder
-                        // represents it as double until binding the parameter.
-                        var same = types[field.Key] == "real"
-                            ? SqlWriteValue.From(Convert.ToSingle(saved, CultureInfo.InvariantCulture))
-                                .Equals(SqlWriteValue.From(Convert.ToSingle(value, CultureInfo.InvariantCulture)))
-                            : SqlWriteValue.From(Convert.ToDouble(saved, CultureInfo.InvariantCulture))
-                                .Equals(SqlWriteValue.From(Convert.ToDouble(value, CultureInfo.InvariantCulture)));
-                        if (same) continue;
-                    }
-                    else if (value is not null && saved is not null && types[field.Key] is "bigint" or "int" or "smallint" or "tinyint")
-                    {
-                        if (Convert.ToInt64(saved, CultureInfo.InvariantCulture) == Convert.ToInt64(value, CultureInfo.InvariantCulture)) continue;
-                    }
-                    else if (Equals(saved, value)) continue;
-                    throw new InvalidDataException("Не подтверждено восстановленное поле: " + table + "." + field.Key);
+                    // SQL real uses a native single; the JSON decoder
+                    // represents it as double until binding the parameter.
+                    var same = types[field.Key] == "real"
+                        ? SqlWriteValue.From(Convert.ToSingle(saved, CultureInfo.InvariantCulture))
+                            .Equals(SqlWriteValue.From(Convert.ToSingle(value, CultureInfo.InvariantCulture)))
+                        : SqlWriteValue.From(Convert.ToDouble(saved, CultureInfo.InvariantCulture))
+                            .Equals(SqlWriteValue.From(Convert.ToDouble(value, CultureInfo.InvariantCulture)));
+                    if (same) continue;
                 }
+                else if (value is not null && saved is not null && types[field.Key] is "bigint" or "int" or "smallint" or "tinyint")
+                {
+                    if (Convert.ToInt64(saved, CultureInfo.InvariantCulture) == Convert.ToInt64(value, CultureInfo.InvariantCulture)) continue;
+                }
+                else if (Equals(saved, value)) continue;
+                throw new InvalidDataException("Не подтверждено восстановленное поле: " + table + "." + field.Key);
             }
         }
     }

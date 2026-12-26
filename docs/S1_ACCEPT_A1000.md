@@ -3851,3 +3851,34 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1851 — 04.2 — Адресная перерисовка групп Материалов после смены поставщика — CODE READY (узкий набор)
 
 - [ ] Existing ordinary supplier transition, режимы sup/sup_same, exact published before/after membership и native IDs/immutable row instance/order. Переиспользуются неизменённые ветви; затронутые old/new groups, totals/index/filter/disclosure — по общему MaterialsProjection. Active editor/rollbacks/own Undo и SQL guards прежние; mismatch вызывает полный штатный пересчёт. Живая приёмка, fact/company/linked/legal отдельно.
+
+
+<a id="s01-accept-a1852"></a>
+
+## A1852 — Действия КП из Сводной/другой вкладки — CODE READY (живая проверка отдельно)
+
+- [ ] Владелец 26.12: на Сводной серые штатные команды «Цены работ из справочника», Excel append, четыре варианта свёртки м² и разворот. Один общий предкомандный навигационный маршрут: открывает Смету того же КП, затем повторяет exact owner/document/cursor/редактор/готовность и вызывает тот же штатный writer. Нет записи из фоновой вкладки/снятия signed/peer/receipt guard. Copy КП независим от вкладки, требует поддерживаемого документа, отсутствия pending и installed fixture32_kp_copy + generated IDs. Пустая корзина — 0 позиций и разделов, no links, обе lifecycle команды и receipt; заведомо непустой КП не делает лишний probe. Excel fixture32_excel_append, work fixture32_position_numeric, м² fixture32_area_by_system + exact group/generated proof; неподходящие сценарии остаются серыми. На Windows проверить каждый из девяти пунктов со Сметы и Сводной, actual installed adapters/ошибки, смену owner во время перехода и отсутствие ложной активной кнопки.
+
+<a id="s01-accept-a1853"></a>
+
+## A1853 — 02.5 — Независимая пометка после supplier ACK — CODE READY (узкий набор)
+
+- [ ] Одиночный existing supplier A→B из Сводной, тёплые Материалы в режиме/сортировке КП. Пометка другой физической native строки видна до ACK первой команды; своя запись/receipt/Undo и exact old SQL NULL/raw. FIFO ждёт подтверждённый own direct ACK predecessor перед SQL, не ждёт в UI, Contract.Membership lock не ослабляется. При отказе/unknown сохранить raw один раз без replay; другие borrowed cells/group rows остаются read-only. Проверить UI следующего ввода и 2 клиента, остальные поля/режимы отдельно.
+
+<a id="s01-accept-a1854"></a>
+
+## A1854 — 04.4/05.1 — Точечные supplier группы Сводной — CODE READY (узкий набор)
+
+- [ ] Ordinary existing supplier change в режиме «по поставщикам»: заново old/new branch, fact — его branch, остальные detached templates после сверки ordered native row identity/sort/labels. Общий CostViewGroups.BySupplier, неизменные суммы/разворачивание selection и active editor, no SQL/Undo changes, ≤10000 без raw labels, иначе штатная полная проекция. Живой замер и peer/rollback отдельно.
+
+<a id="s01-accept-a1855"></a>
+
+## A1855 — 06.2 — Полный native proof пустой папки — CODE READY (часть)
+
+- [ ] Existing prepare→оба подтверждения→KeepObject несёт точный full empty header/mode/composition digest; смена отменяет перенос. S‑01 standalone object restore после terminal/F5 сверяет все native header поля кроме generated ID, exact mode и отсутствие docs/agreements/access/issue/metal. Новый forward object→trash kind/admission/UI не подключён, не считать папку CODE DONE. Live на изолированной копии отдельно.
+
+<a id="s01-accept-a1856"></a>
+
+## A1856 — 06.3 — Обычная комплектующая с ручной площадью — CODE READY (узкий набор)
+
+- [ ] Ordinary direct child при manual area на себе/root/sibling: exact native nullable FLOAT, retained witness, физические IDs, order/parent и procurement preserved, own Undo/Redo. Реальная свёртка м² и формульный граф не затронуты; глубокие деревья старый Del явно отклонял. Windows/изолированный SQL отдельно.

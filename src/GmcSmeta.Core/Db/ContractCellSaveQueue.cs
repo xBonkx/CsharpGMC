@@ -120,6 +120,27 @@ public sealed class ContractCellSaveQueue
                 ? () => article.DirectArticleAcknowledgement() is not null : null);
     }
 
+    // Unlike ordinary independent edits, this displayed successor must stop even on
+    // an isolated predecessor rollback. Check the original ticket, not a later journal result.
+    internal Task<Receipt> EnqueueMaterialNoteAfterSupplier(SqlWritePreparedCommand note, OrderedWriteGate.Ticket reservation,
+        SqlWritePreparedCommand prior, Task<Receipt> predecessor)
+    {
+        if (_scoped is null || !_scoped.Owns(prior.Intent) || prior.Adapter is not SqlProcurementFieldCommand {IsOwnedSummarySupplier:true} supplier ||
+            !ReferenceEquals(prior.Intent,supplier.Intent) || note.FixtureNonce!=prior.FixtureNonce ||
+            note.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} next || !ReferenceEquals(note.Intent,next.Intent) ||
+            note.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"cost_note"} target}] ||
+            prior.Intent.Changes is not [{Target:{Entity:SqlWriteEntity.Procurement,Field:"source"} companion},
+                {Target:{Entity:SqlWriteEntity.Procurement,Field:"supplier_id"} value,Expected.Value:long oldId,Desired.Value:long newId}] ||
+            companion.Id!=value.Id || oldId<=0 || newId<=0 || oldId==newId ||
+            supplier.PositionIds.Contains(target.Id))
+        {
+            DiscardUnusedReservation(reservation);
+            throw new InvalidOperationException("Требуется смена поставщика другой позиции.");
+        }
+        return EnqueueCore(null,reservation,note,()=>predecessor.IsCompletedSuccessfully &&
+            predecessor.Result is {Saved:true} ack && !ack.RequiresScopedReconciliation(prior.Intent.ClientSessionId,prior.Intent));
+    }
+
     internal Task<Receipt> EnqueueAfterOwnEstimateNumber(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation,
         SqlPurchasePriceKeyCommand prior, Task<Receipt> predecessor, SqlScopedNumericCell? otherFieldOriginal = null)
     {

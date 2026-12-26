@@ -69,6 +69,8 @@ public partial class EstimateView
         // Document and retail order can open from exact native system ranges before indexing.
         // Text and missing-price filters still require the index.
         internal bool PrepareHeaderRefs { get; init; }
+        internal bool CaptureSupplierGroups { get; init; }
+        internal IReadOnlyDictionary<string,SummaryKpGroupProjection>? PreviousSupplierGroups { get; init; }
         internal CostSummarySearchIndex Index => SearchIndex ?? throw new InvalidOperationException("Не подготовлен индекс поиска.");
     }
     internal sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
@@ -81,7 +83,13 @@ public partial class EstimateView
         // Physical native rows, separate from Shown (all filter matches, including folded sections).
         internal int? FoldedVisible { get; init; }
         internal SummaryKpMembership? KpMembership { get; init; }
+        internal SummarySupplierBranches? SupplierBranches { get; init; }
     }
+
+    // Private templates in displayed sort order, with their native members in document order.
+    // Supplier branches use only whole-group Matches/AppendRows, not the positional KP index.
+    internal sealed record SummarySupplierBranches(CostSummaryData Data,string Sort,
+        IReadOnlyDictionary<string,SummaryKpGroupProjection> Groups);
 
     // One exact accepted predicate/snapshot, backed by the existing detached
     // group members and amounts (no second matching-row array). Disclosure
@@ -208,6 +216,7 @@ public partial class EstimateView
             CachedKpMembership = _summaryPublishedKpMembership,
             PreviousAmounts = _summaryPublishedAmounts,
             RawSales=CaptureSummaryRawProjection(data),
+            CaptureSupplierGroups=_scopedReadNonce is not null,
         };
     }
 
@@ -215,10 +224,12 @@ public partial class EstimateView
     // All worker routes capture the same immutable cache bundle on Dispatcher.
     private sealed record SummaryPreparationCache(SummaryIndices? Indices,
         CostSummaryAmounts.Snapshot? Amounts,
-        IReadOnlyDictionary<long, SummaryKpGroupProjection>? Groups, SummaryKpMembership? Membership);
+        IReadOnlyDictionary<long, SummaryKpGroupProjection>? Groups, SummaryKpMembership? Membership,
+        bool CaptureSupplierGroups=false, SummarySupplierBranches? SupplierBranches=null);
 
     private SummaryPreparationCache CaptureSummaryPreparationCache() =>
-        new(CaptureSummaryIndices(), _summaryPublishedAmounts, _summaryPublishedKpGroups, _summaryPublishedKpMembership);
+        new(CaptureSummaryIndices(), _summaryPublishedAmounts, _summaryPublishedKpGroups, _summaryPublishedKpMembership,
+            _scopedReadNonce is not null, _summaryAggregateBaseline?.SupplierBranches);
 
     private static bool CanOfferSummaryPrefix(SummaryProjectionOptions options) =>
         options.Mode is "kp" or "sup" or "same";
@@ -237,7 +248,7 @@ public partial class EstimateView
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
         Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false, SummaryRawProjection? rawSales=null,
-        bool prepareHeaderRefs=false, Action<SummaryRow>? aggregateReady = null)
+        bool prepareHeaderRefs=false, Action<SummaryRow>? aggregateReady = null, CostSummaryData? confirmedSupplierSource=null)
     {
         var requested = options;
         var checkedPicker = openingPicker;
@@ -253,6 +264,9 @@ public partial class EstimateView
                 CheckedOpeningPicker = checkedPicker,
                 RawSales=rawSales,
                 PrepareHeaderRefs=prepareHeaderRefs || openingPicker,
+                CaptureSupplierGroups=cache?.CaptureSupplierGroups==true && aggregateReady is null,
+                PreviousSupplierGroups=cache?.SupplierBranches is {} previous && previous.Sort==options.Sort &&
+                    ReferenceEquals(previous.Data,confirmedSupplierSource) ? previous.Groups : null,
             };
         SummaryProjection? opening = null;
         var early = firstRows is not null && CanOfferSummaryPrefix(options) &&
@@ -277,7 +291,7 @@ public partial class EstimateView
     {
         var data = original.Input.Data;
         var cache = new SummaryPreparationCache(new(data, original.Input.Index, original.Input.Labels, original.Missing),
-            original.Result.AmountSnapshot, original.Result.KpGroups, original.Result.KpMembership);
+            original.Result.AmountSnapshot, original.Result.KpGroups, original.Result.KpMembership, original.Input.CaptureSupplierGroups);
         while (ownsView())
         {
             var options = CaptureSummaryProjectionOptions();
@@ -415,7 +429,8 @@ public partial class EstimateView
         // A template's native rows alone no longer prove its display cents.
         // Keep the existing cached group path only for the exact same raw
         // publication, or for two entirely canonical frames.
-        var cacheTemplates = input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
+        var withinGroupBudget = data.Rows.Count <= 10000;
+        var cacheTemplates = input.Mode == "kp" && input.Sort == "kp" && withinGroupBudget;
         var cachedGroups=(input.CachedKpMembership?.SameRawSales(raw) ?? raw is null)?input.CachedKpGroups:null;
         var retained = cacheTemplates && ReferenceEquals(raw,input.RawSales) && firstRows is null && input.CachedKpMembership?.Matches(input) == true
             ? input.CachedKpMembership : null;
@@ -449,6 +464,8 @@ public partial class EstimateView
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
+        var supplierGroups = input.CaptureSupplierGroups && input.Mode=="sup" && input.RawSales is null &&
+            withinGroupBudget ? new Dictionary<string,SummaryKpGroupProjection>(StringComparer.Ordinal):null;
         var headerBuilder=input.PrepareHeaderRefs && cacheTemplates && plain ? new AddressedSummaryHeaderBuilder():null;
         // Detached ordinary KP projections retain their existing safe order;
         // alternate modes require the exact native owner. Group and sort the
@@ -589,31 +606,54 @@ public partial class EstimateView
         else
         {
             // группы: по системам или по поставщикам; свёрнутая группа тоже редактируется
-            var groups = SummaryProjectionGroups.InViewOrder<SummaryRec>(rows, data.Systems, input.Labels,
-                input.Mode == "sup", DisplayRec, token);
-            foreach (var (title, sysId, supplierKey, items) in groups)
+            var groups = SummaryProjectionGroups.InViewOrder(rows, data.Systems, input.Labels,
+                input.Mode == "sup", static row => row, token);
+            foreach (var (title, sysId, supplierKey, members) in groups)
             {
                 token.ThrowIfCancellationRequested();
-                var sorted = SortRecs(items, input.Sort);
-                var groupAmounts = AccumulateSummaryGroup(sorted);
                 var collapsed = supplierKey is not null ? input.CollapsedSuppliers.Contains(supplierKey) :
                     sysId != 0 && input.CollapsedSystems.Contains(sysId);
-                var header = SummaryRowFromGroup(sysId, supplierKey, title, sorted, groupAmounts, collapsed);
-                built.Add(header);
-                aggregateReady?.Invoke(header);
-                CollectFirstRow(header);
-                // Сворачивание скрывает только детали, не исключает систему из итогов.
+                SummaryGroupAccumulator groupAmounts;
+                // The verified predecessor is only a candidate. Match actual ordered native
+                // references (not a supplier name, total or ID set). A moved row invalidates
+                // both its old and new branch; a fact change invalidates its own branch.
+                if (supplierGroups is not null && supplierKey is not null &&
+                    input.PreviousSupplierGroups?.GetValueOrDefault(supplierKey) is {} prior &&
+                    prior.Matches(members,title,collapsed,markKinds,token))
+                {
+                    var start=built.Count;
+                    prior.AppendRows(built,collapsed,ref stripe,token,prefix is null?null:CollectFirstRow);
+                    aggregateReady?.Invoke(built[start]);
+                    supplierGroups.Add(supplierKey,prior);
+                    groupAmounts=prior.Amounts;
+                }
+                else
+                {
+                    var nativeMembers=supplierGroups is not null ? members.ToArray() : null;
+                    var sorted=SortRecs((nativeMembers ?? members).Select(DisplayRec),input.Sort);
+                    groupAmounts=AccumulateSummaryGroup(sorted);
+                    var templates=nativeMembers is not null ? new List<SummaryRow>(collapsed?1:sorted.Count+1):null;
+                    void Add(SummaryRow template)
+                    {
+                        templates?.Add(template);
+                        var live=SummaryKpGroupProjection.LiveRow(template,collapsed && template.IsSystemHeader,
+                            ref stripe,keepTemplate:templates is not null);
+                        built.Add(live);
+                        if(live.IsSystemHeader)aggregateReady?.Invoke(live);
+                        if(prefix is not null)CollectFirstRow(live);
+                    }
+                    Add(SummaryRowFromGroup(sysId,supplierKey,title,sorted,groupAmounts,collapsed));
+                    if(!collapsed)foreach(var r in sorted)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Add(SummaryRowFromRec(r,markKinds,odd:false,indented:true));
+                    }
+                    if(templates is not null)
+                        supplierGroups!.Add(supplierKey!,new(nativeMembers!,title,markKinds,groupAmounts,templates));
+                }
+                // Сворачивание скрывает только детали, не исключает группу из итогов.
                 totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;
                 totWCost += groupAmounts.WorkCost; totWSell += groupAmounts.WorkSell;
-                if (collapsed)
-                    continue;
-                foreach (var r in sorted)
-                {
-                    token.ThrowIfCancellationRequested();
-                    var row = SummaryRowFromRec(r, markKinds, stripe++ % 2 == 1, indented: true);
-                    built.Add(row);
-                    if (prefix is not null) CollectFirstRow(row);
-                }
             }
         }
 
@@ -695,6 +735,7 @@ public partial class EstimateView
         aggregateReady?.Invoke(built[^1]);
         return new(built, totMCost, totMSell, totWCost, totWSell, filtered, shown, amountSnapshot, groupsResult)
         {
+            SupplierBranches=supplierGroups is null?null:new(data,input.Sort,supplierGroups),
             HeaderRefs = !filtered && groupsResult is not null ? headerBuilder?.Finish(groupsResult,built.Count):null,
             IndexedAmounts = !filtered && input.Mode=="kp" && input.Sort=="kp" ?
                 CostSummaryAmounts.TryPrepareIndexedSnapshot(amountSnapshot,token):null,

@@ -45,13 +45,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         if(retainedRoots.Count==0 && !ids.Any(identity.HasChildren))return new(chosen,[]);
         // A surviving family has its own exact financial witness. Do not
-        // admit partial/linked graphs or m²/formula-based family operands.
+        // admit partial/linked graphs or collapsed/formula-based family operands.
         if(retainedRoots.Count!=0 && (financial.Graph is not {HasCompleteNativeSnapshot:true,HasLinkedWarmTerms:false} ||
             DependentReplacement(financial.Graph) || financial.SummaryLink is not null))return null;
         var physical=new HashSet<long>(chosen);
         var retained=new HashSet<long>(retainedRoots);
+        // On an ordinary physical row, manual area is a per-unit display
+        // operand, not the quantity of its parent. Ordinary excludes both
+        // the summary and its collapsed originals (m2_sys/m2_order).
         static bool LiteralFamily(SqlEstimateIdentityOriginal.Row row) => Ordinary(row) &&
-            row.Manual.Value is null && row.Formulas.Value is (null or "" or "{}");
+            (row.Manual.Value is null || row.Manual.Value is double area && area>=0d && area<=(double)NumberText.MaxNumber) &&
+            row.Formulas.Value is (null or "" or "{}");
         if(retainedRoots.Any(id=>!LiteralFamily(identity.Rows[id])))return null;
         foreach(var row in identity.Rows.Values)
             if(row.Parent is long parent && (chosen.Contains(parent) || retainedRoots.Contains(parent)))
@@ -83,12 +87,29 @@ internal sealed partial class SqlEstimateIdentityCommand
                 selected.Any(row=>row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row)))
                 throw RemovalChanged();
             var members=selection.Physical;
-            var physical=members.Count==selected.Length?selected:document.PositionsInOrder.Where(row=>members.Contains(row.Id)).ToArray();
+            bool MatchesShown(EstimateRow row) => row.SortKey>=0 && row.SortKey<document.Rows.Count &&
+                ReferenceEquals(document.Rows[row.SortKey],row) && !row.IsSystem && !row.IsAreaSummary && !row.OutOfKp &&
+                row.IsSub==row.ParentPositionId.HasValue && owner.Rows.TryGetValue(row.Id,out var native) &&
+                native.Parent==row.ParentPositionId && native.System==row.SystemId && native.Manual.MatchesNative(row.AreaManual);
+            var physical=selected;
+            if(members.Count!=selected.Length || selection.Retained.Length!=0)
+            {
+                var retained=selection.Retained.ToDictionary(id=>id,_=>false);
+                var ordered=new List<EstimateRow>(members.Count);
+                foreach(var row in document.PositionsInOrder)
+                {
+                    if(members.Contains(row.Id))ordered.Add(row);
+                    else if(retained.TryGetValue(row.Id,out var seen))
+                    {
+                        if(seen || !MatchesShown(row))throw RemovalChanged();
+                        retained[row.Id]=true;
+                    }
+                }
+                if(retained.ContainsValue(false))throw RemovalChanged();
+                physical=ordered.ToArray();
+            }
             var ids=physical.Select(row=>(long)row.Id).ToArray();
-            if(ids.Length!=members.Count || !members.SetEquals(ids) || physical.Any(row=>
-                row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(document.Rows[row.SortKey],row) ||
-                row.IsSystem || row.IsAreaSummary || row.OutOfKp || row.IsSub!=row.ParentPositionId.HasValue ||
-                owner.Rows[row.Id].Parent!=row.ParentPositionId || owner.Rows[row.Id].System!=row.SystemId))throw RemovalChanged();
+            if(ids.Length!=members.Count || !members.SetEquals(ids) || physical.Any(row=>!MatchesShown(row)))throw RemovalChanged();
             var systems=ids.Select(id=>owner.Rows[id].System).Distinct().ToArray();
             var touched=systems.ToHashSet();
             var source=ReadResize(conn,tx,owner,systems,ids,[],ct,retainedIds:selection.Retained);

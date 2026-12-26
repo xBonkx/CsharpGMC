@@ -568,20 +568,23 @@ public partial class EstimateView
 
     // This temporary ItemsSource has NO MaterialsRow items. Even a re-entrant command
     // cannot mistake its visual identities or uncommitted group membership for SQL evidence.
-    internal sealed class SupplierDisplayRow(MaterialsRow row) : System.Dynamic.DynamicObject
+    internal sealed class SupplierDisplayRow(MaterialsRow row, Func<MaterialsRow,string?>? pendingNote=null) : System.Dynamic.DynamicObject
     {
         internal MaterialsRow Display { get; } = row;
         private static readonly Dictionary<string, System.Reflection.PropertyInfo> Fields =
             typeof(MaterialsRow).GetProperties().ToDictionary(p => p.Name, StringComparer.Ordinal);
         public override bool TryGetMember(System.Dynamic.GetMemberBinder binder, out object? result)
         {
+            if (binder.Name==nameof(MaterialsRow.PendingNoteText) && pendingNote?.Invoke(Display) is {} note)
+            { result=note;return true; }
             if (Fields.TryGetValue(binder.Name, out var property)) { result = property.GetValue(Display); return true; }
             result = null; return false;
         }
     }
 
-    private sealed class SupplierDisplayTree(IEnumerable<MaterialsRow> rows, Func<bool> sameVisit, Func<System.Collections.IEnumerable> refilter)
-        : List<SupplierDisplayRow>(rows.Select(r => new SupplierDisplayRow(r)))
+    private sealed class SupplierDisplayTree(IEnumerable<MaterialsRow> rows, Func<bool> sameVisit, Func<System.Collections.IEnumerable> refilter,
+        Func<MaterialsRow,string?>? pendingNote=null)
+        : List<SupplierDisplayRow>(rows.Select(r => new SupplierDisplayRow(r,pendingNote)))
     {
         internal Func<bool> SameVisit { get; } = sameVisit;
         internal Func<System.Collections.IEnumerable> Refilter { get; } = refilter;

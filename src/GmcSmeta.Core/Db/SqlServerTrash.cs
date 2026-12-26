@@ -23,18 +23,24 @@ public static partial class SqlServerTrash
     public const int Days = 30;
 
     /// <summary>Полная копия объекта перед удалением (trash.keep_object). Возвращает id записи корзины.</summary>
-    public static long KeepObject(SqlConnection conn, SqlTransaction tx, long objectId)
+    public static long KeepObject(SqlConnection conn, SqlTransaction tx, long objectId) =>
+        KeepObject(conn, tx, objectId, null);
+
+    internal static long KeepObject(SqlConnection conn, SqlTransaction tx, long objectId, string? reviewedEmpty)
     {
         var name = ScalarText(conn, tx,
             "SELECT name FROM dbo.objects WHERE id=@id", objectId) ?? "";
-        var dump = BuildObjectDump(conn, tx, objectId);
+        var dump = BuildObjectDump(conn, tx, objectId, out var currentEmpty);
+        if (reviewedEmpty is not null && reviewedEmpty != currentEmpty)
+            throw new DBConcurrencyException("Пустая папка изменилась после подтверждения. Удаление отменено.");
         return Store(conn, tx, "object", name, name, dump).Id;
     }
 
-    internal static IReadOnlyList<string> ValidateObjectDeletion(SqlConnection conn, SqlTransaction tx, long objectId) =>
-        DescribeValidatedRows(BuildObjectDump(conn, tx, objectId));
+    internal static IReadOnlyList<string> ValidateObjectDeletion(SqlConnection conn, SqlTransaction tx, long objectId,
+        out string? reviewedEmpty) => DescribeValidatedRows(BuildObjectDump(conn, tx, objectId, out reviewedEmpty));
 
-    private static Dictionary<string, object?> BuildObjectDump(SqlConnection conn, SqlTransaction tx, long objectId)
+    private static Dictionary<string, object?> BuildObjectDump(SqlConnection conn, SqlTransaction tx, long objectId,
+        out string? reviewedEmpty)
     {
         SqlServerWorkspace.RequireDeletionScope(conn, tx, objectId, wholeObject: true);
         var contractIds = IdList(conn, tx,
@@ -67,6 +73,14 @@ public static partial class SqlServerTrash
         // lossless, independently restorable open snapshot may enter the trash.
         var snapshot = JsonSerializer.SerializeToElement(dump, JsonOptions);
         TrashRestoreSafety.ValidateSnapshot(snapshot, "object");
+        reviewedEmpty = null;
+        if (EmptyFolderRestoreProof.FromSnapshot(conn, tx, snapshot) is { } empty)
+        {
+            // Validate the JSON against the actual row (including SQL NULL,
+            // dates and UTF-16 text) before it becomes the copy in the trash.
+            empty.RequireSourceHeader((List<Dictionary<string, object?>>)dump["objects"]!);
+            reviewedEmpty = SqlActSignatureCommand.Digest(snapshot);
+        }
         RequireNoExternalDependencies(conn, tx, snapshot);
         return dump;
     }
