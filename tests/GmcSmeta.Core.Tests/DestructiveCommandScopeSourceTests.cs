@@ -106,7 +106,14 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.Contains("? after.Storage!.OptionalDeductions : after.Storage!.Order",lifecycle);
         Assert.Contains("if(!actual.Equals(item.Desired))",lifecycle);
         Assert.Contains("p.Shared || p.RetainOnDelete",lifecycle);
-        Assert.Contains("peerLines!=ReadNativeDeletionLines",lifecycle);
+        Assert.Contains("current.LegalNativeGraph!=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,after,id)",lifecycle);
+        Assert.Contains("(original.LegalNativeGraph! with { SelectedHeader=null })!=",lifecycle);
+        Assert.Contains("SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,legal,h.ActId)",lifecycle);
+        Assert.True(lifecycle.IndexOf("RequireDeletionStorage(conn,tx,deletion,holdLock:false)",write,StringComparison.Ordinal)>write);
+        var peers=Source("GmcSmeta.Core/Db/SqlActChargeCommand.cs");
+        Assert.Contains("string OwnLines,string PeerLinesAndHeaders",peers);
+        Assert.Contains("scope.Documents.Single(d=>d.Id==scope.SelectedDocumentId)",peers);
+        Assert.Contains("doc.BaseContractId,excludedAct,SqlActChargeField.Pnr,true,token,true,\"\",completeLifecycle:true",peers);
         var extra=Source("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("ProtectedDeletionQueries(keys)",extra);
         Assert.Contains("ReadProtectedDeletion(r,positions.ToDictionary",extra);
