@@ -47,6 +47,9 @@ public static partial class ExcelImportParser
             header.Price is null && header.Total is null && header.Work is null);
         var hasScheduleHeader = scheduleHeader is not null;
         var u = scheduleHeader?.Unit ?? Array.IndexOf(hits, hits.Max());
+        // A declared note follows the shared header mapping, including an
+        // explicitly empty cell. Keep the legacy offset only without a mapping.
+        var noteColumn = scheduleHeader?.Note is int declaredNote && declaredNote >= 0 ? declaredNote : u + 3;
         if (u < 2 || (!hasScheduleHeader && hits[u] < 3)) return null;
         var block = new ExcelImportBlock { Sheet = sheet, Title = "Объёмы из Ревита",
             VolumesOnly = true, FirstRow = 0 };
@@ -86,7 +89,7 @@ public static partial class ExcelImportParser
                 var full = mark.Length > 0 && !name.Contains(mark, StringComparison.OrdinalIgnoreCase)
                     ? name + " " + mark : name;
                 var maker = u == 5 ? Text(Cell(row, 4)).Trim('«', '»', '"', '\'') : "";
-                var note = Text(Cell(row, u + 3));
+                var note = Text(Cell(row, noteColumn));
                 if (quantity < 0)
                     block.Warnings.Add($"Стр. {i + 1}: отрицательное количество {quantity} — проверьте.");
                 if (unit.Length == 0)

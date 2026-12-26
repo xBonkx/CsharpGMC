@@ -18,13 +18,13 @@ namespace GmcSmeta.App.Checks;
 internal static partial class RuntimePhysicalInputChecks
 {
     private const string TraceFlag="GMC_INPUT_LINKED_FIRST_TRACE";
-    private const string TraceDatabase="GmcSmetaPilot_TxMeasure_20261224ReplayPristine";
-    private static readonly Guid TraceDatabaseGuid=new("29cbc52f-e74a-46fd-8704-476e6d9ccbff");
-    private static readonly Guid TraceEpoch=new("be6462d2-cab6-4985-9e0a-c822fba9c487");
-    private const string TraceDeployment="6b395ce9865d474e9ce9aaf2d402a3e6";
+    private const string TraceDatabase="GmcSmetaPilot_Test_Dot_LinkedFirstA1810Night_20261227";
+    private static readonly Guid TraceDatabaseGuid=new("eb20de19-7792-4520-aa7a-4250232962bf");
+    private static readonly Guid TraceEpoch=new("3ff28e93-6d5f-42c1-aacc-e9facf2cd958");
+    private const string TraceDeployment="1e61363b5ad946f1b4062ffcafafe478";
     // One stable evidence location across builds and profiles. A different trace subdirectory,
     // a different desired value or a crash cannot re-arm a consumed root.
-    private const string Evidence=@"D:\GMC-S01-Dot-Cache-20261226\linked-first-qty-evidence";
+    private const string Evidence=@"C:\Users\user\GMC_S01_Dot_20261225\smr062-night\linked-first-a1810-stage";
     internal static bool LinkedTraceRequested=>Environment.GetEnvironmentVariables().Keys.Cast<string>()
         .Any(n=>n.StartsWith(TraceFlag,StringComparison.OrdinalIgnoreCase)) ||
         Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR")?.StartsWith(Evidence+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)==true;
@@ -72,6 +72,10 @@ internal static partial class RuntimePhysicalInputChecks
         }
         var root=Id("_ROOT");var copy=Id("_COPY");var before=Qty("_BEFORE");var after=Qty("_AFTER");
         TraceNeed(root!=copy&&after!=before&&Math.Abs(after-before)<=2,"distinct_small_edit");
+        // Reviewed from the restored checksum-verified linked seed.
+        // Exactly one fresh root/copy/native operand; earlier timed-out roots
+        // remain prohibited, and this one has its own persistent consume file.
+        TraceNeed(root==4488&&copy==7848&&before==1m&&after==2m,"reviewed_fresh_operand");
         var dir=Environment.GetEnvironmentVariable("GMC_SMETA_STARTUP_TRACE_DIR");
         TraceNeed(StartupTrace.Enabled&&dir is not null&&Path.IsPathFullyQualified(dir)&&
             string.Equals(Path.GetDirectoryName(Path.GetFullPath(dir)),Evidence,StringComparison.OrdinalIgnoreCase)&&
@@ -94,6 +98,7 @@ internal static partial class RuntimePhysicalInputChecks
             JOIN dbo.positions c ON c.stage_src=p.id JOIN dbo.systems cs ON cs.id=c.system_id
             JOIN dbo.contracts st ON st.id=cs.contract_id
             WHERE s.contract_id=13 AND p.id=@root AND p.parent_id IS NULL AND p.stage_src IS NULL
+              AND st.locked=0 AND c.parent_id IS NULL AND ISNULL(c.out_of_kp,0)=0
               AND ISNULL(p.out_of_kp,0)=0
               AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id);
             SELECT TOP (2) operation_id,request_hash,receipt_version,outcome,

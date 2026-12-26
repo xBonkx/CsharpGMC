@@ -28,6 +28,13 @@ internal static class Program
 #else
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
+        if (args is ["--attachment-picker-admission-check"])
+        {
+            var app = CreateApplication();
+            try { AttachmentPickerAdmissionChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--agreement-pdf-cancel-check"])
         {
             var app = CreateApplication();

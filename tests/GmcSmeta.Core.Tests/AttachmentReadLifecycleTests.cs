@@ -51,7 +51,11 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    var confirmed = SqlServerAttachments.Read", source.Replace("\r\n", "\n"));
         Assert.Contains("if (_scopedNonce is null) await RequireLegacyAdmissionAsync();\n                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder)", source.Replace("\r\n", "\n"));
-        Assert.Contains("_scopedBasis?.Cursor ?? _scopedLaunchCursor, () => LegacyAdmissionCurrent", source);
+        Assert.Contains("floor, () => LegacyAdmissionCurrent", source);
+        Assert.Contains("if (!CanOpenExisting(out var floor)) return;", source);
+        Assert.Contains("_commands.Add((existing, () => CanOpenExisting(out _)));", source);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor)", source);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedBasis?.Cursor)", source);
         Assert.Contains("legacyAdmission: validTarget", source);
         Assert.Contains("if (!CanWrite || !ReferenceEquals(original, _scopedBasis)", source);
         var submit = source.IndexOf("private async Task SubmitScopedAsync", StringComparison.Ordinal);

@@ -21,10 +21,19 @@ internal static class RuntimeInlineGroupedStageChecks
 {
     internal static bool SetupRequested=>Environment.GetEnvironmentVariable("GMC_INPUT_INLINE_GROUP_STAGE_SETUP")=="1";
     internal static bool RunRequested=>Environment.GetEnvironmentVariable("GMC_INPUT_INLINE_GROUP_STAGE_ONLY")=="1";
-    private const string Database="GmcSmetaPilot_Test_Dot_InlineGroupStage_20261227A",
-        Deployment="25b4bdc1b187476a950d362be2627277";
-    private static readonly Guid DatabaseGuid=Guid.Parse("2fd240ca-23a0-44d8-a424-b3c6d40641fa"),
-        Epoch=Guid.Parse("ee4e6331-41a9-4c73-8cdb-66ceb1cd39c6");
+    private sealed record Fixture(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,string Manifest,bool TraceRequired);
+    private static readonly Fixture FixtureA=new("GmcSmetaPilot_Test_Dot_InlineGroupStage_20261227A",
+        Guid.Parse("2fd240ca-23a0-44d8-a424-b3c6d40641fa"),"25b4bdc1b187476a950d362be2627277",
+        Guid.Parse("ee4e6331-41a9-4c73-8cdb-66ceb1cd39c6"),"inlineGroupStageA-created.json",false);
+    private static readonly Fixture FixtureB=new("GmcSmetaPilot_Test_Dot_InlineGroupStage_20261227B",
+        Guid.Parse("22bddd3a-b057-4829-8d44-de6d17e288c5"),"510e04614ff84dfabfdb16062fc9a4f4",
+        Guid.Parse("a72aaccd-9066-4d4e-aa44-f4d3fedea94d"),"inlineGroupStageB-created.json",true);
+    private static Fixture? _fixture;
+    private static Fixture CurrentFixture=>_fixture??throw new InvalidOperationException("Exact inline stage fixture not selected");
+    private static string Database=>CurrentFixture.Database;
+    private static Guid DatabaseGuid=>CurrentFixture.DatabaseGuid;
+    private static string Deployment=>CurrentFixture.Deployment;
+    private static Guid Epoch=>CurrentFixture.Epoch;
     private const int Parent=27,Obj=2;
     private static readonly long[] Sources=[12362,14059];
     private static readonly long[] Systems=[1231,1341];
@@ -36,8 +45,8 @@ internal static class RuntimeInlineGroupedStageChecks
     private static void Need(bool condition,string why){if(!condition)throw new InvalidOperationException("INLINE_GROUP_STAGE: "+why);}
     private static string N2(decimal n)=>n.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));
     private static SqlWriteTarget P(long id,string field)=>new(SqlWriteEntity.Position,id,field);
-    private static readonly string ManifestPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "GMC_S01_Dot_20261225","inlineGroupStageA-created.json");
+    private static string ManifestPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "GMC_S01_Dot_20261225",CurrentFixture.Manifest);
     private sealed record Manifest(string Database,Guid DatabaseGuid,string Deployment,Guid Epoch,int Document,
         long[] Group,long Stage,long OtherStage,Guid StageOperation,Guid OtherStageOperation,
         Guid AllocationOperation,Guid OtherAllocationOperation,long[] Copies,long[] OtherCopies,long Journal);
@@ -46,9 +55,14 @@ internal static class RuntimeInlineGroupedStageChecks
     // Called before the runtime opens even its ordinary startup connection.
     internal static void RequireTarget(string catalog,Guid databaseGuid,string deployment,Guid epoch,int document)
     {
+        var selected=new[]{FixtureA,FixtureB}.SingleOrDefault(f=>f.Database==catalog&&f.DatabaseGuid==databaseGuid&&
+            f.Deployment==deployment&&f.Epoch==epoch)
+            ??throw new InvalidOperationException("Exact reviewed inline stage fixture identity required");
         Need(SetupRequested!=RunRequested && Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
-            catalog==Database&&databaseGuid==DatabaseGuid&&deployment==Deployment&&epoch==Epoch&&document==Parent &&
-            (SetupRequested?!File.Exists(ManifestPath):File.Exists(ManifestPath)), "exact fresh isolated setup/run identity required");
+            document==Parent&&(_fixture is null||ReferenceEquals(_fixture,selected))&&
+            (!RunRequested||!selected.TraceRequired||StartupTrace.Enabled), "exact fresh isolated setup/run identity and requested trace required");
+        _fixture=selected;
+        Need(SetupRequested?!File.Exists(ManifestPath):File.Exists(ManifestPath),"wrong setup/run manifest; do not replay");
     }
     private static void Guard(string connection,string nonce,int document,bool setup)
     {
@@ -340,11 +354,20 @@ internal static class RuntimeInlineGroupedStageChecks
             stageCursor.IsCompletedContinuationOf(baseline.Distribution.Cursor)&&
             baseline.Distribution.Cursor.IsCompletedContinuationOf(stageCursor),"exact displayed stage/parent checkpoint differs");
         double firstEnter=0;var nextClock=Stopwatch.StartNew();
+        var observations=new List<string>();
+        static double Ms(long start)=>Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         void Gesture(int member,decimal quantity)
         {
             var row=Row(Sources[member]);var column=Column();var loc=Stopwatch.StartNew();
+            long findStart=Stopwatch.GetTimestamp();
             var cell=ScopedEnterHarness.VisibleCell(grid,row,column);bool visible=cell is not null;
-            if(cell is null){grid.ScrollIntoView(row,column);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,row,column);}
+            double initialFind=Ms(findStart),scrollMs=0,layoutMs=0,finalFind=0;
+            if(cell is null)
+            {
+                long start=Stopwatch.GetTimestamp();grid.ScrollIntoView(row,column);scrollMs=Ms(start);
+                start=Stopwatch.GetTimestamp();grid.UpdateLayout();layoutMs=Ms(start);
+                start=Stopwatch.GetTimestamp();cell=ScopedEnterHarness.VisibleCell(grid,row,column);finalFind=Ms(start);
+            }
             double locateMs=loc.Elapsed.TotalMilliseconds;
             Need(cell is not null,"stage target cell not realized");
             string text=quantity.ToString(CultureInfo.InvariantCulture);
@@ -358,14 +381,24 @@ internal static class RuntimeInlineGroupedStageChecks
             if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,text[1..]));
             Need(NumberText.Parse(editor!.Text)==quantity,"actual editor value differs");
             double keyMs=key.Elapsed.TotalMilliseconds;
-            var enter=Stopwatch.StartNew();ScopedEnterHarness.Enter(grid);double enterMs=enter.Elapsed.TotalMilliseconds;
+            var phases=new List<(string Name,double Ms)>(4);
+            var enter=Stopwatch.StartNew();
+            ScopedEnterHarness.Enter(grid,(name,ms)=>phases.Add((name,ms)));
+            double enterMs=enter.Elapsed.TotalMilliseconds;
             if(member==0){firstEnter=enterMs;nextClock=enter;}
+            long observerStart=Stopwatch.GetTimestamp();
             Advance(Sources[member],quantity);
             Need(Pending()&&ReferenceEquals(owner,F("_inlineStagesData"))&&!Failed()&&
                 Get(F("_stageEditSession"),"Accepted") is int accepted && accepted==member+1,
                 "accepted editor did not retain exact stage owner/accepted count");
             Frame(true);
-            Console.WriteLine($"INLINE_STAGE_HELD root={Sources[member]} visible={visible} locate_ms={locateMs:F2} key_ms={keyMs:F2} enter_ms={enterMs:F2} A_enter_to_editor_ms={nextMs:F2} immediate_group=true immediate_cards=true");
+            double observerMs=Ms(observerStart);
+            // The assertions really run between inputs; retain their cost
+            // separately from the routed Enter/scroll measurements. No log I/O
+            // from this harness until both one-shot inputs were attempted.
+            observations.Add($"INLINE_STAGE_HELD root={Sources[member]} visible={visible} locate_ms={locateMs:F2} initial_find_ms={initialFind:F2} scroll_ms={scrollMs:F2} layout_ms={layoutMs:F2} final_find_ms={finalFind:F2} key_ms={keyMs:F2} enter_ms={enterMs:F2} prior_enter_to_editor_ms={(member==0?"n/a":nextMs.ToString("F2",CultureInfo.InvariantCulture))} observer_ms={observerMs:F2} trace={StartupTrace.Enabled} immediate_group=true immediate_cards=true");
+            foreach(var part in phases)
+                observations.Add($"INLINE_STAGE_ENTER_PHASE root={Sources[member]} phase={part.Name} elapsed_ms={part.Ms:F3}");
         }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
@@ -378,6 +411,7 @@ internal static class RuntimeInlineGroupedStageChecks
             try
             {
                 Gesture(0,2m);Gesture(1,3m);
+                foreach(var observation in observations)Console.WriteLine(observation);
                 Need(Pending()&&Journal(cs,nonce)==baseline.Journal&&History().Length==0,
                     "both local edits must precede SQL acknowledgment");
                 Console.WriteLine($"INLINE_STAGE_HELD_PAIR first_enter_ms={firstEnter:F2} queued=2 committed=0 group_members={manifest.Group.Length}");

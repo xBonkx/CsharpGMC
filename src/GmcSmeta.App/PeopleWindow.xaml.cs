@@ -726,9 +726,14 @@ public partial class PeopleView : UserControl
             if ((root.TryGetProperty("Intro", out var intro) || root.TryGetProperty("intro", out intro)) &&
                 intro.ValueKind == JsonValueKind.String)
                 IntroBox.Text = intro.GetString() ?? IntroBox.Text;
-            if (root.TryGetProperty("CompanyId", out var company) &&
-                company.ValueKind == JsonValueKind.Number && company.TryGetInt64(out var companyId))
-                CompanyBox.SelectedItem = _companies.FirstOrDefault(x => x.Id == companyId);
+            if (root.TryGetProperty("CompanyId", out var company))
+            {
+                // A saved explicit null means no company, not an omitted legacy field.
+                if (company.ValueKind == JsonValueKind.Null)
+                    CompanyBox.SelectedItem = null;
+                else if (company.ValueKind == JsonValueKind.Number && company.TryGetInt64(out var companyId))
+                    CompanyBox.SelectedItem = _companies.FirstOrDefault(x => x.Id == companyId);
+            }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {

@@ -566,6 +566,9 @@ public partial class EstimateView
     /// </summary>
     private bool SaveInlineStageCell(EditableEstimateRow row, DataGridColumn column, string input)
     {
+        using var operation = StartupTrace.BeginOperation();
+        using var trace = StartupTrace.MeasureElapsed("stage_inline_save_cell");
+        using var admitTrace = StartupTrace.MeasureElapsed("stage_inline_admit_prepare");
         if (!CanEditInlineStage(row, column, out var index) ||
             _inlineStagesData is not { } snapshot ||
             !TryGetInlineStageDisplayRow(row.Id, out var source))
@@ -645,6 +648,7 @@ public partial class EstimateView
             return false;
         }
 
+        admitTrace?.Dispose();
         return AcceptStageCell(snapshot, row, index, source, change, input, graph);
     }
 
@@ -721,6 +725,7 @@ public partial class EstimateView
             // during any accepted edit may have been hidden; recompute it.
             if (cached.Accepted == session.Accepted - 1 && cached.Projection.TryAdvance(index, change))
             {
+                using var trace = StartupTrace.MeasureElapsed("stage_inline_group_delta");
                 _inlineStageGroupDisplays[group] = cached with { Session = session, Accepted = session.Accepted };
                 group.PublishStagePresentation(_inlineStagesVersion,
                     cached.Projection.Labels(index, group.StageDisplay), cached.Projection.Overrun);
@@ -729,7 +734,8 @@ public partial class EstimateView
         }
         // Unknown mount/version or decimal range: preserve the old full
         // ordered calculation on the current accepted overlay.
-        PublishInlineStageRow(group);
+        using (StartupTrace.MeasureElapsed("stage_inline_group_full"))
+            PublishInlineStageRow(group);
     }
 
     /// <summary>

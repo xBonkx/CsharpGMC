@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -40,6 +41,7 @@ public partial class EstimateView
 
     private HashSet<long> SelectedStageSourceSet()
     {
+        using var trace = StartupTrace.MeasureElapsed("stage_inline_selection_sources");
         var ids = new HashSet<long>();
         if (_inlineStagesData is not { } data || EstimateGrid is null)
             return ids;
@@ -86,6 +88,7 @@ public partial class EstimateView
 
     private void RefreshInlineStagesSelectionButtons()
     {
+        using var trace = StartupTrace.MeasureElapsed("stage_inline_selection_buttons");
         RefreshInlineStageCommandButtons();
         if (InlineStagesSelectionButtons is null || InlineStagesSelectionInfo is null)
             return;

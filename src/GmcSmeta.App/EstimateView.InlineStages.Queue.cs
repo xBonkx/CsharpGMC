@@ -81,6 +81,7 @@ public partial class EstimateView
     // Retain only references to this touched graph, not another full snapshot.
     private IReadOnlyList<EstimateRow>? FreezeStageSourceGraph(EditableEstimateRow selected)
     {
+        using var trace = StartupTrace.MeasureElapsed("stage_inline_source_graph");
         if (_estimate is not { } estimate) return null;
         var index = selected.Source.SortKey;
         if (index < 0 || index >= estimate.Rows.Count) return null;
@@ -102,11 +103,13 @@ public partial class EstimateView
         int index, SqlServerStages.StageTableRow before, StageQuantityPreview.Change change, string input,
         IReadOnlyList<EstimateRow>? graph)
     {
+        using var trace = StartupTrace.MeasureElapsed("stage_inline_accept_cell");
         if (_scopedReadNonce is not null && graph is null)
         {
             SetStatus("Исходная позиция изменилась. Обновите распределение.", true);
             return false;
         }
+        using var enqueueTrace = StartupTrace.MeasureElapsed("stage_inline_queue_prepare");
         var session = _stageEditSession ?? new StageEditSession(snapshot, _scopedReadNonce, _estimate);
         var stage = snapshot.Stages[index];
         // Freeze original input and predecessor quantity/rest. Do not derive
@@ -129,8 +132,10 @@ public partial class EstimateView
         _stageReadbackRequired = true;
         session.Waiting.Enqueue(edit);
         session.Accepted++;
+        enqueueTrace?.Dispose();
         try
         {
+            using var rowTrace = StartupTrace.MeasureElapsed("stage_inline_publish_row");
             var next = change.Row;
             var old = change.PreviousQuantity;
             var quantity = next.PerStage[index];
@@ -146,17 +151,21 @@ public partial class EstimateView
             row.PublishStagePresentation(_inlineStagesVersion,
                 StageAllocationPresentation.CellLabels(next.PerStage, next.Rest, index,
                     row.HasStagePresentation(_inlineStagesVersion) ? row.StageDisplay : null), next.Rest < -eps);
+            rowTrace?.Dispose();
             // No grid reset during cell commit. Explicit filters and the final
             // readback use projected membership; grouped rows are updated in place.
-            if (_temporaryGroupMode != EstimateViewProjection.DocumentOrder)
-                foreach (var group in EstimateGrid.Items.OfType<EditableEstimateRow>()
-                    .Where(r => r.IsGroup && r.GroupMemberIds.Contains((long)row.Id)))
-                    PublishAcceptedStageGroup(group, session, index, change);
-            PublishStageEditCards(session, index);
+            using (StartupTrace.MeasureElapsed("stage_inline_publish_groups"))
+                if (_temporaryGroupMode != EstimateViewProjection.DocumentOrder)
+                    foreach (var group in EstimateGrid.Items.OfType<EditableEstimateRow>()
+                        .Where(r => r.IsGroup && r.GroupMemberIds.Contains((long)row.Id)))
+                        PublishAcceptedStageGroup(group, session, index, change);
+            using (StartupTrace.MeasureElapsed("stage_inline_publish_cards"))
+                PublishStageEditCards(session, index);
             if (start)
             {
                 RefreshInlineStagesSelectionButtons();
-                UpdateUndoButtons();
+                using (StartupTrace.MeasureElapsed("stage_inline_undo_buttons"))
+                    UpdateUndoButtons();
             }
             SetStatus($"Этапы · принято правок: {session.Accepted} · сохранение…", false);
         }

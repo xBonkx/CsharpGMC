@@ -146,13 +146,13 @@ public sealed class AttachmentWindow : Window
             var existing = new Button { Content = "Из прикреплённых…", Padding = LayoutSpacing.Get("LayoutCompactAttachmentPadding"), Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
             existing.Click += async (_, _) =>
             {
-                if (_ownerRevoked || _loading || _pendingWrite is not null ||
-                    (_scopedNonce is not null && _openedObjectId is null)) return;
+                if (!CanOpenExisting(out var floor)) return;
                 new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId,
-                    _scopedBasis?.Cursor ?? _scopedLaunchCursor, () => LegacyAdmissionCurrent)
+                    floor, () => LegacyAdmissionCurrent)
                     { Owner = this }.ShowDialog();
                 await ReloadAsync(allowClose: true);
             };
+            _commands.Add((existing, () => CanOpenExisting(out _)));
             footer.Children.Add(existing);
         }
         else footer.Children.Add(del);
@@ -229,6 +229,31 @@ public sealed class AttachmentWindow : Window
             _readCancellation?.Cancel();
             _openCancellation?.Cancel();
         };
+    }
+
+    // Reading the full attachment list is independent of permission to
+    // change it. Paint and dispatch use the same admitted owner/floor.
+    private bool CanOpenExisting(out SqlWriteFeedCursor? floor)
+    {
+        floor = null;
+        if (_closed || _ownerRevoked || _loading || _pendingWrite is not null) return false;
+        if (_scopedNonce is null) return true;
+        if (_openedObjectId is not > 0 ||
+            _scopedBasis is { } basis && (basis.ObjectId != _openedObjectId || basis.ContractId != _contractId))
+            return false;
+        try
+        {
+            // A failed refresh can clear the basis, not the last accepted
+            // observation. Never reopen the child on an older generation.
+            floor = SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor);
+            floor = SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedBasis?.Cursor);
+            return floor is not null;
+        }
+        catch (SqlWriteDependencyException)
+        {
+            floor = null;
+            return false;
+        }
     }
 
     private void UpdateCommands()
