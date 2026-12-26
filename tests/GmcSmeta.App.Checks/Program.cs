@@ -921,6 +921,14 @@ internal static class Program
                 finally { ksApp.Shutdown(); }
                 return 0;
             }
+            // The no-argument invocation is the historical explicit SQL smoke
+            // route. An unmatched switch (including a recognized mode with the
+            // wrong arity) must never reach it or accidentally run offline checks.
+            if (args.Length != 0)
+            {
+                Console.Error.WriteLine("Unknown check mode or invalid argument count. No checks were run.");
+                return 2;
+            }
             var app = CreateApplication();
             RunOfflineChecks();
             var cs = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION");

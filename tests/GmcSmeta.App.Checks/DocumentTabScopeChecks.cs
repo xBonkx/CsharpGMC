@@ -45,7 +45,11 @@ internal static class DocumentTabScopeChecks
             {
                 var copy = new XElement(origin);
                 foreach (var element in copy.DescendantsAndSelf())
-                    foreach (var attribute in element.Attributes().Where(a => a.Name.LocalName is "Checked" or "Unchecked" or "Click" or "ToolTip").ToArray()) attribute.Remove();
+                    // Preserve actual controls, scoped radio grouping and styles. Only
+                    // remove the known owner-bound handlers: this detached fixture
+                    // has no EstimateView code-behind (including the new input guard).
+                    foreach (var attribute in element.Attributes().Where(a => a.Name.LocalName is
+                        "Checked" or "Unchecked" or "Click" or "PreviewMouseLeftButtonDown" or "PreviewGotKeyboardFocus" or "ToolTip").ToArray()) attribute.Remove();
                 copy.AddFirst(new XElement(ui + "StackPanel.Resources", new XElement(ui + "ResourceDictionary",
                     new XElement(ui + "ResourceDictionary.MergedDictionaries", new XElement(ui + "ResourceDictionary",
                         new XAttribute("Source", $"pack://application:,,,/{assembly};component/EstimateViewResources.xaml"))))));
