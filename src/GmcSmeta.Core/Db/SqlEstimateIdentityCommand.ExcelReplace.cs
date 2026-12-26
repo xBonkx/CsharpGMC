@@ -585,6 +585,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         internal override SqlSummaryWorkbookPartKind PartKind=>SqlSummaryWorkbookPartKind.Identity;
         internal override SqlWriteIntent Intent=>command.Intent;
+        internal override ISqlWriteAdapter NativeAdapter=>command;
         internal override string Nonce=>command.Nonce;
         internal override long ContractId=>command.original.Owner.ContractId;
         internal override IReadOnlyCollection<long> PositionIds {get;}=Array.AsReadOnly(command.selected
