@@ -14,5 +14,5 @@
     <Compile Include="../Shared/F61NetworkTarget.cs" Link="F61NetworkTarget.cs" />
   </ItemGroup>
   <!-- All offline checks compile in both configurations; Program still only
-       admits --s01-owned-tab-check in the strict diagnostic package. -->
+       admits the s01-owned-tab-check mode in the strict diagnostic package. -->
 </Project>
