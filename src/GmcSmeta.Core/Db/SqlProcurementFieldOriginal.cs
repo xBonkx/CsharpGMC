@@ -63,7 +63,7 @@ public sealed class SqlProcurementFieldOriginal
         DocumentLocked == other.DocumentLocked && DocumentLockedBy == other.DocumentLockedBy &&
         DocumentLockedAt == other.DocumentLockedAt;
 
-    // Only the existing single supplier/source receipt carries MaterialCompanyId.
+    // Existing typed material supplier/source originals carry MaterialCompanyId.
     // In particular, a fact or a generated supplier row cannot borrow its authority.
     internal bool IsStandaloneCompanySupplier(SqlSectionIdentity owner) =>
         materialSupplier && Field==SqlProcurementField.Supplier && MaterialCompanyId is >0 &&
