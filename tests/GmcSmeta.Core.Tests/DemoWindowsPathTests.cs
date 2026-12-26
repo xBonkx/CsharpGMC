@@ -140,6 +140,25 @@ public sealed class DemoWindowsPathTests
     }
 
     [Fact]
+    public void NewEstimateExcelCreateUsesSharedDemoPickerOnlyAfterRecoveryGate()
+    {
+        var source = AppResourceSource.ReadSource("MainWindow.ExcelImport.cs");
+        var factory = source.IndexOf("internal static Microsoft.Win32.OpenFileDialog CreateExcelCreatePicker()", StringComparison.Ordinal);
+        var policy = source.IndexOf("DemoFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog", factory, StringComparison.Ordinal);
+        var import = source.IndexOf("private async Task ImportExcelForObjectAsync(", policy, StringComparison.Ordinal);
+        var recovery = source.IndexOf("return; // A recovery request never re-opens or resubmits the workbook.", import, StringComparison.Ordinal);
+        var picker = source.IndexOf("var fileDialog = CreateExcelCreatePicker();", recovery, StringComparison.Ordinal);
+        var showDialog = source.IndexOf("if (fileDialog.ShowDialog(this) != true || !ContextCurrent()) return;", picker, StringComparison.Ordinal);
+        var explicitChoice = source.IndexOf("var fileName = fileDialog.FileName;", showDialog, StringComparison.Ordinal);
+        var read = source.IndexOf("ExcelWorkbookReader.ReadWithFingerprint(fileName, cancel.Token)", explicitChoice, StringComparison.Ordinal);
+        Assert.True(factory >= 0 && policy > factory && import > policy && recovery > import && picker > recovery &&
+            showDialog > picker && explicitChoice > showDialog && read > explicitChoice);
+        Assert.Contains("Книги Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls", source[factory..import]);
+        Assert.Contains("CheckFileExists = true", source[factory..import]);
+        Assert.Equal(1, source.Split("new Microsoft.Win32.OpenFileDialog", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
     public void StrictWindowsRootBoundaryDoesNotAcceptCaseVariant()
     {
         if (!OperatingSystem.IsWindows()) return;

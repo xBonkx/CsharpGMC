@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 03:27 - Wave 15: linked copied readback 2 proof packets, 10/10 actual durable receipts and full79 255 restore; mixed foreign rejects before SQL; App not yet. WPF PDF19/19+45 Core, DEMO Excel picker3/3+73, internal KP actual XLSX NULL/zero parity +4, Core52 linked, Release0/569 prod+203/−27. Phase native full PASS/old oracle pending; grouped SMR A Enter14,13ms but B/C denied, frame test not proved, WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-15--copied-readback-смр-групповой-диагностический-проход-pdf-excel).
+
+
 - 27.12 03:13 - Wave 14: native linked B147,259ms while A held, both independent writes + both own Undo, 4/4 durable receipts, raw 79 255 cells restored, stale/wrong-session rejected; App caller not enabled. Legal13/13+45 Core, KS2 section 2→1/17 Core, DEMO folder12/12+46 Core, Compare actual XLSX+21 Core. Release0/569, Core179/179, prod+195/−54. Phase prewarm exact blocker at32,528ms, WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-14--нативная-независимость-и-undo-меню-карточка-экспорт).
 
 

@@ -155,6 +155,8 @@ public sealed class SqlLinkedIndependentQuantityTests
         var proof=(Series)constructor.Invoke([original,financial,doc,floor,4L,10d,rows.ToDictionary(r=>(long)r.Id)]);
         typeof(Series).GetProperty("restCopies",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(proof,witnesses.ToFrozenDictionary(p=>p.Root));
         Assert.False(witnesses[0].IsNativeFor(financial,floor,10));
+        Assert.False(witnesses[0].SameOwnHistory(witnesses[0]));
+        Assert.Null(witnesses[0].AdvanceVerified(financial,floor,null));
         var a=proof.Prepare(original,financial,doc,floor,rows[0],"4",Guid.NewGuid(),session);
         var b=proof.Prepare(original,financial,doc,floor,rows[1],"5",Guid.NewGuid(),Guid.NewGuid());
         var stale=proof.Prepare(original,financial,doc,floor,rows[0],"6",Guid.NewGuid(),Guid.NewGuid());

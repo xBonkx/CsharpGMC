@@ -40,6 +40,36 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal bool IsNativeFor(SqlFinancialGraphOriginal original,SqlWriteFeedCursor cursor,long root)=>
             indexes is not null && IsFor(original,cursor,root);
 
+        // For own history, a retained root may have its new quantity. Every
+        // other exact native dependency, including the copy quantity and both
+        // raw maps, must match the captured command. Never use text equality.
+        internal bool SameOwnHistory(LinkedRestCopyWitness captured) =>
+            indexes is not null&&captured.indexes is not null&&indexes.SameAs(captured.indexes)&&
+            Root==captured.Root&&Copy==captured.Copy&&RestStage==captured.RestStage&&FixedStage==captured.FixedStage&&
+            basis.Identity==captured.basis.Identity&&basis.FixtureNonce==captured.basis.FixtureNonce&&floor.IsCompletedContinuationOf(captured.floor)&&
+            NativeValues.Count==captured.NativeValues.Count&&NativeValues.All(p=>p.Key==Target(P,Root,"qty")||
+                captured.NativeValues.TryGetValue(p.Key,out var value)&&value.Equals(p.Value));
+
+        // Called only after the common own-only window, exact combined native
+        // terminal pair/terms, and every durable receipt have been verified.
+        // Rebind existing small raw evidence, never mint a fresh decoder seal.
+        internal LinkedRestCopyWitness? AdvanceVerified(SqlFinancialGraphOriginal terminal,SqlWriteFeedCursor next,SqlWriteAppliedChange? delta)
+        {
+            if(indexes is null||terminal.Identity!=basis.Identity||terminal.FixtureNonce!=basis.FixtureNonce||
+                !next.IsCompletedContinuationOf(floor)||delta is not null&&(delta.Target!=Target(P,Root,"qty")||
+                    !NativeValues[delta.Target].Equals(delta.Before)))return null;
+            var candidate=CurrentCandidate(delta?.After);
+            foreach(var pair in candidate.Values)
+            {
+                // The already verified native area/map cells are intentionally
+                // absent from the financial graph. All graph-native fields
+                // must still agree exactly, even for an untouched copy.
+                if(pair.Key.Entity==P&&pair.Key.Field is "area_manual" or "extra_json")continue;
+                if(!terminal.Graph.Cells.TryGetValue(pair.Key,out var value)||!value.Equals(pair.Value))return null;
+            }
+            return new(terminal,next,candidate,candidate.Values,indexes);
+        }
+
         internal bool MatchesIdentity(SqlEstimateIdentityOriginal.Row row) => row.Id==Root&&
             new (string Field,SqlWriteValue Native)[]{("system_id",SqlWriteValue.From(row.System)),("parent_id",SqlWriteValue.From(row.Parent)),
                 ("stage_src",SqlWriteValue.From(row.StageSource)),("out_of_kp",SqlWriteValue.From(row.Outside)),("name",row.Name),
@@ -253,6 +283,39 @@ internal sealed partial class SqlEstimateIdentityCommand
             using var cancel=SqlReadCancellation.Register(cmd,token);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
             return LinkedIndexes.DecodeCurrentResult(reader,token) is {} current&&indexes.SameAs(current)&&reader.NextResult()&&
+                Decode(basis,floor,candidates,reader,token,indexes) is { } matches&&matches.Length==candidates.Length;
+        }
+
+        // For the exact own-only copied terminal window, use the complete
+        // existing linked terms and the GLOBAL affected-pair reader in one
+        // Snapshot packet. No second full graph or selected root-only query.
+        internal static bool ConfirmTerminal(SqlConnection conn,SqlTransaction tx,SqlLinkedFinancialGraph.Snapshot terminal,
+            IReadOnlyList<(LinkedRestCopyWitness Proof,SqlWriteAppliedChange Delta)> changes,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(changes.Count is <1 or >SqlLinkedFinancialGraph.MaxLinkedTerminalPositions/2||changes[0].Proof.indexes is not {} indexes||
+                changes.SelectMany(p=>new[]{p.Proof.Root,p.Proof.Copy}).Distinct().Count()!=2*changes.Count)return false;
+            var basis=changes[0].Proof.basis;var floor=changes[0].Proof.floor;
+            if(basis.Graph.OwnerId!=terminal.OwnerId||changes.Any(p=>!ReferenceEquals(p.Proof.basis,basis)||!ReferenceEquals(p.Proof.floor,floor)||
+                p.Proof.indexes is not {} current||!indexes.SameAs(current)||p.Proof.FixedStage!=changes[0].Proof.FixedStage||
+                p.Delta.Target!=Target(P,p.Proof.Root,"qty")||!p.Proof.NativeValues[p.Delta.Target].Equals(p.Delta.Before)||
+                !terminal.Cells.TryGetValue(p.Delta.Target,out var value)||!value.Equals(p.Delta.After)))return false;
+            var candidates=changes.Select(p=>p.Proof.CurrentCandidate(p.Delta.After)).ToArray();
+            // Tie each exact raw selected root/copy to the projected terminal,
+            // including every linked member and fixed-stage term.
+            foreach(var candidate in candidates)
+                foreach(var pair in candidate.Values)
+                {
+                    if(pair.Key.Entity==P&&pair.Key.Field is "area_manual" or "extra_json")continue;
+                    if(!terminal.Cells.TryGetValue(pair.Key,out var value)||!value.Equals(pair.Value))return false;
+                }
+            using var cmd=NativeCommand(conn,tx,candidates,null);
+            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=terminal.OwnerId;
+            cmd.CommandText=SqlLinkedFinancialGraph.WarmLinkedTermsSql+"\n"+cmd.CommandText;
+            using var cancel=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            return SqlLinkedFinancialGraph.DecodeWarmLinkedTermsCurrent(reader,terminal,token,positionTail:true)&&
+                LinkedIndexes.DecodeCurrentResult(reader,token) is {} currentIndexes&&indexes.SameAs(currentIndexes)&&reader.NextResult()&&
                 Decode(basis,floor,candidates,reader,token,indexes) is { } matches&&matches.Length==candidates.Length;
         }
 

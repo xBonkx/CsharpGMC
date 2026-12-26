@@ -62,6 +62,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(writes.Any(w=>w.Command.linkedQuantity is not null) &&
             (writes[0].Command.linkedQuantity is not {} linked || writes.Any(w=>!ReferenceEquals(w.Command.linkedQuantity,linked)) ||
                 !linked.ConfirmNativeRoots(conn,tx,writes.Select(w=>w.Command.selected[0]).ToArray(),token)))return null;
+        return ReadCompanyQuantityArtifacts(conn,tx,displayed,native,currentOwner,writes,session,token);
+    }
+
+    // Private common artifact phase. A copied-root caller must first prove
+    // its same-Snapshot global pair/terms; the no-copy caller still requires
+    // ConfirmNativeRoots. Never expose a generic ignore-references switch.
+    private static IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)>?
+        ReadCompanyQuantityArtifacts(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal displayed,
+        SqlEstimateIdentityOriginal native,SqlSectionIdentity currentOwner,
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session,CancellationToken token)
+    {
         var proofs=ReadSingleRowProofBatch(conn,tx,writes,readIncomingLinks:false,token);
         return VerifyCompanyQuantityProofs(displayed,native,currentOwner,writes,session,proofs);
     }

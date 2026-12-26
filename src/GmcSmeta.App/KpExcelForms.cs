@@ -185,8 +185,10 @@ public static class KpExcelForms
                     {
                         sheet.Cell(row, 5).Value = (double)source.PurchasePrice.Value;
                         sheet.Cell(row, 6).FormulaA1 = "E" + row + "*D" + row;
+                        // As in the internal PDF, an unknown purchase is not
+                        // a zero purchase: only an established rate has margin.
+                        sheet.Cell(row, 9).FormulaA1 = "H" + row + "-F" + row;
                     }
-                    sheet.Cell(row, 9).FormulaA1 = "H" + row + "-F" + row;
                 }
             }
             SetRow(sheet, row, lastCol, Math.Min(94.5, Math.Max(19, Math.Ceiling(source.Name.Length / 50d) * 15.75)));
@@ -214,7 +216,7 @@ public static class KpExcelForms
         }
 
         var companion = internalPrices
-            ? new Dictionary<int, string> { [6] = MaterialTotal(6), [9] = MaterialTotal(9) }
+            ? new Dictionary<int, string> { [6] = MaterialTotal(6) }
             : null;
         var materialFormula = MaterialTotal(total);
         // As in Totals.CalculateOne, percentage SMR starts from the material subtotal in kopecks.
@@ -222,6 +224,10 @@ public static class KpExcelForms
             !doc.MoneyFromStages && doc.RoundRows == false && doc.SmrMode == "percent")
             materialFormula = "ROUND(" + materialFormula + ",2)";
         var materialRow = Total("ИТОГО ЗА МАТЕРИАЛ:", materialFormula, otherFormulas: companion);
+        // Keep the historical internal subtotal rule used by the PDF:
+        // full retail minus known purchases, not the sum of known-row margins.
+        // Reuse the material and purchase subtotals already prepared on this row.
+        if (internalPrices) sheet.Cell(materialRow, 9).FormulaA1 = "H" + materialRow + "-F" + materialRow;
         var components = new List<int> { materialRow };
         if (doc.Totals.Transport != 0m)
             components.Add(Total("ТРАНСПОРТНЫЕ РАСХОДЫ:", amount: doc.Totals.Transport));

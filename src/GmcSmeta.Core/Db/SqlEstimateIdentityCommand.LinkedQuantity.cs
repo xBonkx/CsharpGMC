@@ -26,6 +26,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal bool FromOwnReadback {get;private init;}
         private readonly FrozenDictionary<long,EstimateRow> roots;
         private FrozenDictionary<long,LinkedRestCopyWitness>? restCopies {get;init;}
+        private FrozenSet<string>? restKinds {get;init;}
         internal bool HasRestCopies=>restCopies is not null;
 
         private LinkedQuantitySeries(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
@@ -60,7 +61,7 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         internal static LinkedQuantitySeries? Capture(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token) =>
-            CaptureCore(conn,tx,identity,financial,document,floor,token,null);
+            CaptureCore(conn,tx,identity,financial,document,floor,token,null,null);
 
         // Explicit typed native command route only. No App caller and no
         // opportunistic enlargement of the existing no-copy Capture.
@@ -68,15 +69,15 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
             IReadOnlyList<LinkedRestCopyWitness> proofs,CancellationToken token)
         {
-            if(!financial.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx)||
+            if(!financial.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx)||!checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)||
                 proofs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands||proofs.Select(p=>p.Root).Distinct().Count()!=proofs.Count||
                 proofs.Any(p=>!p.IsNativeFor(financial,checkpoint.Cursor,p.Root)))return null;
-            return CaptureCore(conn,tx,identity,financial,document,checkpoint.Cursor,token,proofs.ToFrozenDictionary(p=>p.Root));
+            return CaptureCore(conn,tx,identity,financial,document,checkpoint.Cursor,token,proofs.ToFrozenDictionary(p=>p.Root),checkpoint.EnabledKinds.ToFrozenSet(StringComparer.Ordinal));
         }
 
         private static LinkedQuantitySeries? CaptureCore(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token,
-            FrozenDictionary<long,LinkedRestCopyWitness>? restCopies)
+            FrozenDictionary<long,LinkedRestCopyWitness>? restCopies,FrozenSet<string>? restKinds)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             var owner=identity.Owner;
@@ -126,7 +127,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException) { }
             }
             return roots.Count!=0&&(restCopies is null||roots.Count==restCopies.Count)
-                ?new(identity,financial,document,floor,stage,sum,roots){restCopies=restCopies}:null;
+                ?new(identity,financial,document,floor,stage,sum,roots){restCopies=restCopies,restKinds=restKinds}:null;
         }
 
         private static bool MatchesAmount(SqlWriteValue native,decimal shown) => shown>=0 && (native.Value switch
@@ -192,25 +193,98 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlWriteFeedCursor cursor,SqlEstimateIdentityCommand command,SqlWriteReceipt receipt,Guid session,bool single,out SqlWriteAppliedChange? change)
         {
             change=null;
-            // Sparse App publication for mutable-copy commands is a separate
-            // receipt/readback task; do not loan the old no-copy proof.
-            if(HasRestCopies || command.IsLinkedRestCopyQuantity || command.linkedQuantity is not {} captured || !ReferenceEquals(identity,shown) || !ReferenceEquals(financial,basis) ||
+            if(HasRestCopies!=command.IsLinkedRestCopyQuantity || command.linkedQuantity is not {} captured || !ReferenceEquals(identity,shown) || !ReferenceEquals(financial,basis) ||
                 !ReferenceEquals(document,displayed) || !ReferenceEquals(floor,cursor) || command.selected is not [var id] ||
                 !roots.ContainsKey(id) || captured.fixedStage!=fixedStage || captured.fixedSum!=fixedSum ||
                 captured.identity.Owner!=identity.Owner || captured.identity.Nonce!=identity.Nonce ||
                 (command.previous is null ? !MatchesForwardCommand(command,shown,id) : !single) ||
                 command.OwnLiteralCompanyQuantity(receipt,session,shown) is not {} delta ||
                 !financial.Graph.Cells.TryGetValue(delta.Target,out var old) || !old.Equals(delta.Before))return false;
+            if(restCopies is not null&&(!restCopies.TryGetValue(id,out var current)||captured.restCopies is not {} previousCopies||
+                !previousCopies.TryGetValue(id,out var previousCopy)||!current.IsNativeFor(basis,cursor,id)||!current.SameOwnHistory(previousCopy)))return false;
             change=delta;
             return true;
+        }
+
+        // Exact same-Snapshot own window and immutable projection, not a
+        // fresh read seal or a second queue. Only the dedicated Confirm
+        // method can publish the copied native evidence and retained series.
+        internal RestReadback? ProjectRestCopyReadback(SqlTransaction tx,SqlEstimateIdentityOriginal shown,
+            SqlFinancialGraphOriginal basis,EstimateDocument displayed,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+            (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session) =>
+            RestReadback.Project(this,tx,shown,basis,displayed,checkpoint,writes,session);
+
+        internal sealed record RestPublication(SqlFinancialGraphOriginal Original,LinkedQuantitySeries Series,
+            IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)> Confirmations);
+
+        internal sealed class RestReadback
+        {
+            private readonly LinkedQuantitySeries source;
+            private readonly SqlTransaction transaction;
+            private readonly SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint;
+            private readonly (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes;
+            private readonly Guid session;
+            private int consumed;
+            private readonly FrozenDictionary<long,SqlWriteAppliedChange> changes;
+            internal IReadOnlyDictionary<long,SqlWriteAppliedChange> Changes=>changes;
+            private readonly SqlFinancialGraphOriginal terminal;
+            internal SqlLinkedFinancialGraph.Snapshot Graph=>terminal.Graph;
+            private RestReadback(LinkedQuantitySeries source,SqlTransaction tx,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+                (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session,
+                Dictionary<long,SqlWriteAppliedChange> changes,SqlLinkedFinancialGraph.Snapshot graph)
+            {
+                this.source=source;transaction=tx;this.checkpoint=checkpoint;this.writes=writes.ToArray();this.session=session;
+                this.changes=changes.ToFrozenDictionary();terminal=source.financial with {Graph=graph};
+            }
+
+            internal static RestReadback? Project(LinkedQuantitySeries source,SqlTransaction tx,SqlEstimateIdentityOriginal shown,
+                SqlFinancialGraphOriginal basis,EstimateDocument displayed,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+                (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session)
+            {
+                if(source.restCopies is null||source.restKinds is null||!checkpoint.IsLinkedReadIn(tx)||
+                    checkpoint.MinimumValidVersion>source.floor.Version||!checkpoint.EnabledKinds.SetEquals(source.restKinds)||
+                    !ReferenceEquals(source.identity,shown)||!ReferenceEquals(source.financial,basis)||!ReferenceEquals(source.document,displayed)||
+                    checkpoint.Window is not {} page||!ReferenceEquals(page.Cursor,checkpoint.Cursor)||
+                    !checkpoint.Cursor.IsCompletedContinuationOf(source.floor)||writes.Length is <1 or >SqlLinkedFinancialGraph.MaxLinkedTerminalPositions/2||
+                    !SingleRowProofBatchShape(writes)||writes.Any(w=>!w.Command.IsLinkedRestCopyQuantity)||
+                    !page.ProvesCellWrites(source.floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true))return null;
+                var deltas=new Dictionary<long,SqlWriteAppliedChange>();
+                var graph=basis.Graph;
+                foreach(var (cmd,receipt) in writes)
+                {
+                    if(!source.CanVerifyReceipt(shown,basis,displayed,source.floor,cmd,receipt,session,writes.Length==1,out var effect)||
+                        effect is null||!deltas.TryAdd(effect.Target.Id,effect))return null;
+                    graph=graph.ProjectCell(new(effect.Target,effect.Before,effect.After));
+                }
+                return new(source,tx,checkpoint,writes,session,deltas,graph);
+            }
+
+            // The caller supplies the actual existing sparse native row/DTO
+            // reader in this same Snapshot. No detached postimage, stale
+            // receipt, missing artifact or foreign window may retain a series.
+            internal RestPublication? Confirm(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal native,
+                EstimateDocument published,SqlSectionIdentity currentOwner,CancellationToken token)
+            {
+                if(!ReferenceEquals(tx,transaction)||!checkpoint.IsLinkedReadIn(tx)||!ReferenceEquals(conn,tx.Connection)||
+                    currentOwner!=source.identity.Owner||native.Owner!=currentOwner||Interlocked.Exchange(ref consumed,1)!=0)return null;
+                var pairs=changes.Values.Select(delta=>(source.restCopies![delta.Target.Id],delta)).ToArray();
+                if(!LinkedRestCopyWitness.ConfirmTerminal(conn,tx,terminal.Graph,pairs,token))return null;
+                if(ReadCompanyQuantityArtifacts(conn,tx,source.identity,native,currentOwner,writes,session,token) is not {} verified)return null;
+                var retained=source.RetainCore(native,terminal,published,checkpoint.Cursor,changes,token,verifiedRestCopies:true);
+                return retained is null?null:new(terminal,retained,verified);
+            }
         }
 
         // All writes, including a single own inverse, already passed persisted receipts,
         // native postimages, exact FIFO/checkpoint and the current linked ranges.
         internal LinkedQuantitySeries? Retain(SqlEstimateIdentityOriginal native,SqlFinancialGraphOriginal terminal,
-            EstimateDocument published,SqlWriteFeedCursor next,IReadOnlyDictionary<long,SqlWriteAppliedChange> changes,CancellationToken token)
+            EstimateDocument published,SqlWriteFeedCursor next,IReadOnlyDictionary<long,SqlWriteAppliedChange> changes,CancellationToken token) =>
+            RetainCore(native,terminal,published,next,changes,token,false);
+
+        private LinkedQuantitySeries? RetainCore(SqlEstimateIdentityOriginal native,SqlFinancialGraphOriginal terminal,
+            EstimateDocument published,SqlWriteFeedCursor next,IReadOnlyDictionary<long,SqlWriteAppliedChange> changes,CancellationToken token,bool verifiedRestCopies)
         {
-            if(HasRestCopies || native.Owner!=identity.Owner || native.Nonce!=identity.Nonce || terminal.Identity!=financial.Identity ||
+            if(HasRestCopies!=verifiedRestCopies || native.Owner!=identity.Owner || native.Nonce!=identity.Nonce || terminal.Identity!=financial.Identity ||
                 terminal.FixtureNonce!=financial.FixtureNonce || published.ContractId!=document.ContractId || published.Locked ||
                 !published.MoneyFromStages || published.SmrMode!="sum" || !next.IsCompletedContinuationOf(floor) ||
                 !changes.Keys.All(roots.ContainsKey))return null;
@@ -233,7 +307,20 @@ internal sealed partial class SqlEstimateIdentityCommand
                 else if(!ReferenceEquals(r,old))continue;
                 if(!kept.TryAdd(r.Id,r))return null;
             }
-            return changes.Keys.All(kept.ContainsKey)?new LinkedQuantitySeries(native,terminal,published,next,fixedStage,fixedSum,kept){FromOwnReadback=true}:null;
+            if(!changes.Keys.All(kept.ContainsKey))return null;
+            FrozenDictionary<long,LinkedRestCopyWitness>? retainedCopies=null;
+            if(restCopies is not null)
+            {
+                var retained=new Dictionary<long,LinkedRestCopyWitness>();
+                foreach(var id in kept.Keys)
+                {
+                    if(!restCopies.TryGetValue(id,out var captured)||captured.AdvanceVerified(terminal,next,changes.GetValueOrDefault(id)) is not {} witness)return null;
+                    retained.Add(id,witness);
+                }
+                retainedCopies=retained.ToFrozenDictionary();
+            }
+            return new LinkedQuantitySeries(native,terminal,published,next,fixedStage,fixedSum,kept)
+                {FromOwnReadback=true,restCopies=retainedCopies,restKinds=restKinds};
         }
 
         internal IEnumerable<SqlWriteExpectation> Dependencies(long id)

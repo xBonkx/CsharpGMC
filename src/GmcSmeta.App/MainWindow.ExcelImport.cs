@@ -35,6 +35,14 @@ public partial class MainWindow
         await ImportExcelForObjectAsync(CommandObject() is { Archived: false } obj ? obj.Id : null);
     }
 
+    internal static Microsoft.Win32.OpenFileDialog CreateExcelCreatePicker() =>
+        DemoFileDialogPolicy.Apply(new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Импорт КП и смет из Excel",
+            Filter = "Книги Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
+            CheckFileExists = true
+        });
+
     private async Task ImportExcelForObjectAsync(int? preferredObjectId, Func<bool>? sourceCurrent = null)
     {
         if (_sqlConnectionString is null || _serverConn is null || _excelCreateBusy) return;
@@ -63,12 +71,7 @@ public partial class MainWindow
             ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content) &&
             visit == _estimateOpenGeneration && modeAtStart == CurrentMode &&
             (preferred is null || _objects.Any(obj => Equals(obj, preferred)));
-        var fileDialog = new Microsoft.Win32.OpenFileDialog
-        {
-            Title = "Импорт КП и смет из Excel",
-            Filter = "Книги Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
-            CheckFileExists = true
-        };
+        var fileDialog = CreateExcelCreatePicker();
         if (fileDialog.ShowDialog(this) != true || !ContextCurrent()) return;
 
         var fileName = fileDialog.FileName;

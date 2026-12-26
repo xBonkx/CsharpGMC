@@ -38,7 +38,7 @@ public sealed class AgreementPdfHistorySourceTests
         var ui = ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
         Assert.Contains("AgreementPdfVersionDialog.Choose",ui);
         Assert.Contains("VerifySelected(_connection",ui);
-        Assert.Contains("selected is null || !CardSnapshotCurrent(visit, snapshot)",ui);
+        Assert.Contains("selected is null || !Current()",ui);
         Assert.Contains("SqlServerAgreementFiles.PublishOwnedSchema32",ui);
         Assert.Contains("SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async",ui);
         Assert.Contains("reservation = _pdfOrder.Reserve();",ui);
@@ -84,8 +84,11 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("snapshot is { LegalEnabled: true, RequiresLegalSelection: false, SelectedLegal: not null }",ui);
         Assert.Contains("(_scopedNonce is null || snapshot.ScopedPdfHistory is not null)",ui);
         Assert.Contains("HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0",ui);
+        Assert.Contains("(_scopedNonce is null || LegalSelectionCurrent(snapshot));",ui);
         Assert.Contains("AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);",ui);
         Assert.Contains("OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);",ui);
+        Assert.True(ui.IndexOf("LegalSelector.SelectedValue = snapshot.SelectedLegal?.Id;",StringComparison.Ordinal) <
+            ui.IndexOf("OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);",StringComparison.Ordinal));
         Assert.Contains("if (!HasLegalPdfContext(snapshot)) return;",ui);
         Assert.Contains("!CanOpenLegalPdf(snapshot)) return;",ui);
     }
@@ -317,8 +320,12 @@ public sealed class AgreementPdfHistorySourceTests
             submit.IndexOf("SqlWriteExecutor.Prepare",StringComparison.Ordinal));
         var open=ui[ui.IndexOf("private async void LegalPdf_Open",StringComparison.Ordinal)..
             ui.IndexOf("private void LegalCompany_Changed",StringComparison.Ordinal)];
-        Assert.Contains("if (CardSnapshotCurrent(visit, snapshot))\n                System.Diagnostics.Process.Start",open.Replace("\r\n","\n"));
-        Assert.Contains("Fields.IsEnabled = true;\n                    if (CardSnapshotCurrent(visit, snapshot))\n                        SaveButton.IsEnabled = CanSaveCard(snapshot);",open.Replace("\r\n","\n"));
+        Assert.Contains("bool Current() => CardSnapshotCurrent(visit, snapshot) && CanOpenLegalPdf(snapshot);",open);
+        Assert.True(open.IndexOf("if (selected is null || !Current()) return;",StringComparison.Ordinal) <
+            open.IndexOf("await SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async",StringComparison.Ordinal));
+        Assert.Contains("if (Current())\n                System.Diagnostics.Process.Start",open.Replace("\r\n","\n"));
+        Assert.Contains("Fields.IsEnabled = true;\n                    if (Current())\n                        SaveButton.IsEnabled = CanSaveCard(snapshot);",open.Replace("\r\n","\n"));
+        Assert.Contains("if (!Current() && CardSnapshotCurrent(visit, snapshot))\n                        Fields.IsEnabled = SaveButton.IsEnabled = false;",open.Replace("\r\n","\n"));
         Assert.DoesNotContain("SaveButton.IsEnabled = _scopedNonce is null",open);
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         Assert.Contains("!snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||",host);

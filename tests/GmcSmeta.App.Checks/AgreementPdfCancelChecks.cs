@@ -38,6 +38,14 @@ internal static class AgreementPdfCancelChecks
     {
         var epoch = Guid.NewGuid();
         var cursor = new SqlWriteFeedCursor(epoch, 10, 2, 1);
+        SqlWriteFeedCursor? liveFloor = kind switch
+        {
+            "availability-revoked-floor" => null,
+            "availability-partial-floor" => new(epoch, 10, 2, 1, 12, 11, Guid.NewGuid()),
+            "chooser-valid-continuation" => new(epoch, 9, 2, 1),
+            _ => cursor
+        };
+        bool revokedChooser = kind.StartsWith("chooser-", StringComparison.Ordinal) && kind != "chooser-valid-continuation";
         var print = new SqlServerKsRequisites.Values(13, "Synthetic", "", "", "", "", "", "", "", "", "", "", "", "");
         var legal = new SqlServerAgreements.Values(17, 13, "01", "", null, "original subject", "", "original address", "", "", "", print);
         var basis = new SqlOwnedAgreementSubjectCommand.Original(epoch, 13, 17, 19, "01", legal.Subject);
@@ -63,10 +71,10 @@ internal static class AgreementPdfCancelChecks
         var snapshot = new SqlServerWorkspace.AgreementCardSnapshot(new ObjectProperties("Synthetic"), print, null, "", [], "displayed")
         {
             LegalEnabled = true, SelectedLegal = selectedOwner ? legal : null, RequiresLegalSelection = !selectedOwner,
-            LegalCards = [legal], SignedLegalFiles = files,
+            LegalCards = kind == "chooser-selection-changed" ? [legal, legal with { Id = 18 }] : [legal], SignedLegalFiles = files,
             ScopedPdfHistory = history ? new(new(17,13,@"C:\synthetic-pdf-owner",cursor),files) : null,
             ScopedCursor = legacy ? null : cursor,
-            OwnedSubjectBasis = kind == "subject" || kind == "stale" ? basis : null,
+            OwnedSubjectBasis = kind == "subject" || kind == "stale" || kind.StartsWith("chooser-", StringComparison.Ordinal) ? basis : null,
             OwnedAddressBasis = kind == "address" ? basis with { Subject = legal.CustomerAddress, Address = true, RowVersion = "0102030405060708" } : null,
             OwnedCompany = kind == "company" ? new(epoch, 13, 17, "0102030405060708", "synthetic", new(null, "", "", "")) : null
         };
@@ -74,7 +82,7 @@ internal static class AgreementPdfCancelChecks
             [typeof(string), typeof(int), typeof(long?), typeof(string), typeof(SqlWriteFeedCursor),
              typeof(Func<bool>), typeof(Func<SqlWriteFeedCursor?>)], null)!;
         var page = (AgreementCardView)constructor.Invoke([Connection, 13, (long?)17, legacy ? null : Nonce,
-            legacy ? null : cursor, (Func<bool>)(() => admitted), (Func<SqlWriteFeedCursor?>)(() => cursor)]);
+            legacy ? null : cursor, (Func<bool>)(() => admitted), (Func<SqlWriteFeedCursor?>)(() => liveFloor)]);
         var loadOnce = typeof(AgreementCardView).GetMethod("LoadOnce", Members)!;
         page.Loaded -= (RoutedEventHandler)loadOnce.CreateDelegate(typeof(RoutedEventHandler), page);
         var host = new Window { Content = page, Width = 1000, Height = 750, ShowInTaskbar = false, ShowActivated = false };
@@ -102,7 +110,10 @@ internal static class AgreementPdfCancelChecks
             var add = (Button)page.FindName("AddLegalPdfButton");
             if (availability)
             {
-                var expectAdd = kind is "availability-legacy-first" or "availability-scoped-first" or "availability-readonly-one";
+                // This check changes only Open admission; do not broaden or
+                // simulate the independent guarded Add writer.
+                var expectAdd = kind is "availability-legacy-first" or "availability-scoped-first" or "availability-readonly-one"
+                    or "availability-revoked-floor" or "availability-partial-floor";
                 var expectOpen = kind == "availability-readonly-one";
                 Need(open.IsEnabled == expectOpen && add.IsEnabled == expectAdd &&
                     Equals(open.ReadLocalValue(UIElement.IsEnabledProperty),expectOpen) &&
@@ -130,13 +141,27 @@ internal static class AgreementPdfCancelChecks
                 {
                     Need(dialog.Title == "Подписанные PDF договора", "unexpected modal dialog");
                     Need(!fields.IsEnabled && !save.IsEnabled, "card was writable during modal chooser");
-                    Need(Descendants<ListBox>(dialog).Single().SelectedIndex == -1, "unexpected selected PDF");
+                    var list = Descendants<ListBox>(dialog).Single();
+                    Need(list.SelectedIndex == -1, "unexpected selected PDF");
                     if (kind == "stale") SnapshotField.SetValue(page, snapshot with { });
                     if (kind == "revoked") admitted = false;
-                    var cancel = Descendants<Button>(dialog).Single(b => b.IsCancel);
+                    var action = Descendants<Button>(dialog).Single(b => b.IsCancel != revokedChooser);
+                    if (revokedChooser)
+                    {
+                        list.SelectedIndex = 0;
+                        Need(action.IsEnabled, "actual Open choice is not available");
+                        switch (kind)
+                        {
+                            case "chooser-revoked-floor": liveFloor = null; break;
+                            case "chooser-epoch-changed": liveFloor = new(Guid.NewGuid(), 10, 2, 1); break;
+                            case "chooser-partial-floor": liveFloor = new(epoch, 10, 2, 1, 12, 11, Guid.NewGuid()); break;
+                            case "chooser-selection-changed": ((ComboBox)page.FindName("LegalSelector")).SelectedValue = 18L; break;
+                        }
+                    }
                     cancelled = true;
-                    // Invoke WPF's actual Button.OnClick (which also honors IsCancel).
-                    typeof(Button).GetMethod("OnClick", Members)!.Invoke(cancel, null);
+                    // Invoke WPF's actual Cancel or selected Open button. A
+                    // revoked owner must refuse before file verification/SQL.
+                    typeof(Button).GetMethod("OnClick", Members)!.Invoke(action, null);
                 }
                 catch (Exception ex) { failure = ex; dialog.Close(); }
             };
@@ -145,9 +170,10 @@ internal static class AgreementPdfCancelChecks
             finally { timer.Stop(); }
             if (failure is not null) throw failure;
             Need(cancelled, "actual version chooser was not cancelled: " + kind);
-            var expected = editable && kind != "stale" && kind != "revoked";
+            var current = kind != "stale" && kind != "revoked" && !revokedChooser;
+            var expected = editable && current;
             Need(save.IsEnabled == expected, "save admission was not restored correctly: " + kind);
-            Need(fields.IsEnabled == (kind != "stale" && kind != "revoked"), "invalid card restored: " + kind);
+            Need(fields.IsEnabled == current, "invalid card restored: " + kind);
             Need(subject.Text == beforeSubject && address.Text == beforeAddress && status.Text == "unchanged",
                 "cancel modified current display or attempted file verification: " + kind);
             Need(!(bool)typeof(AgreementCardView).GetField("_saving", Members)!.GetValue(page)!, "operation not released: " + kind);
@@ -170,5 +196,12 @@ internal static class AgreementPdfCancelChecks
             Console.WriteLine("PASS PDF action availability: "+kind);
         }
         Console.WriteLine("PDF_ACTION_RESULT 5/5 availability cases; no SQL, file selection or shell launch");
+        foreach (var kind in new[] {"availability-revoked-floor","availability-partial-floor","chooser-valid-continuation",
+            "chooser-revoked-floor","chooser-epoch-changed","chooser-partial-floor","chooser-selection-changed"})
+        {
+            Check(kind);
+            Console.WriteLine("PASS PDF Open owner: "+kind);
+        }
+        Console.WriteLine("PDF_OPEN_OWNER_RESULT 7/7 initial and modal owner cases; exact selected Open refused before SQL/file verification");
     }
 }

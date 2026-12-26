@@ -29,7 +29,8 @@ public partial class AgreementCardView
         (_scopedNonce is null || snapshot.ScopedPdfHistory is not null);
 
     private bool CanOpenLegalPdf(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
-        HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0;
+        HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0 &&
+        (_scopedNonce is null || LegalSelectionCurrent(snapshot));
 
     private void InitializeLegal(SqlServerWorkspace.AgreementCardSnapshot snapshot)
     {
@@ -39,10 +40,10 @@ public partial class AgreementCardView
             LegalSelectorPanel.Visibility = LegalDetailsPanel.Visibility = LegalCompanySelector.Visibility = snapshot.LegalEnabled ? Visibility.Visible : Visibility.Collapsed;
             CompanyBox.Visibility = snapshot.LegalEnabled ? Visibility.Collapsed : Visibility.Visible;
             AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);
-            OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);
             AgreementNumberBox.IsReadOnly = AgreementDateBox.IsReadOnly = !snapshot.LegalEnabled;
             LegalSelector.ItemsSource = snapshot.LegalCards;
             LegalSelector.SelectedValue = snapshot.SelectedLegal?.Id;
+            OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);
             LegalCompanySelector.ItemsSource = snapshot.LegalCompanies;
             var legal = snapshot.SelectedLegal;
             if (snapshot.LegalEnabled)
@@ -363,32 +364,37 @@ public partial class AgreementCardView
         var visit = _cardVisit;
         if (!CardVisitCurrent(visit) || _saving || _loadingCard || _pendingPdf is not null || _snapshot is not { SelectedLegal: { } legal } snapshot ||
             !CanOpenLegalPdf(snapshot)) return;
+        // A loaded modal does not prove its scoped shell still owns this legal
+        // selection. Recheck the same accepted floor before reads and shell launch.
+        bool Current() => CardSnapshotCurrent(visit, snapshot) && CanOpenLegalPdf(snapshot);
         _saving = true;
         try
         {
             Fields.IsEnabled = SaveButton.IsEnabled = false;
-            if (!CardSnapshotCurrent(visit, snapshot)) return;
+            if (!Current()) return;
             var selected = snapshot.SignedLegalFiles.Count == 1 ? snapshot.SignedLegalFiles[0]
                 : AgreementPdfVersionDialog.Choose(Window.GetWindow(this), snapshot.SignedLegalFiles);
-            if (selected is null || !CardSnapshotCurrent(visit, snapshot)) return;
+            if (selected is null || !Current()) return;
             var path = _scopedNonce is { } nonce
                 ? await SqlServerAgreementFiles.VerifySelectedOwnedSchema32Async(_connection, nonce,
                     snapshot.ScopedPdfHistory ?? throw new InvalidOperationException("Нет исходной истории PDF."), selected)
                 : await Task.Run(() => SqlServerAgreementFiles.VerifySelected(_connection,
                     _objectId, legal.Id, selected, snapshot.Revision));
-            if (CardSnapshotCurrent(visit, snapshot))
+            if (Current())
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
         }
-        catch (Exception error) { if (CardSnapshotCurrent(visit, snapshot)) StatusText.Text = error.Message; }
+        catch (Exception error) { if (Current()) StatusText.Text = error.Message; }
         finally
         {
             try
             {
-                if (CardSnapshotCurrent(visit, snapshot))
+                if (Current())
                 {
                     Fields.IsEnabled = true;
-                    if (CardSnapshotCurrent(visit, snapshot))
+                    if (Current())
                         SaveButton.IsEnabled = CanSaveCard(snapshot);
+                    if (!Current() && CardSnapshotCurrent(visit, snapshot))
+                        Fields.IsEnabled = SaveButton.IsEnabled = false;
                 }
             }
             finally { _saving = false; }
