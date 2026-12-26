@@ -14,16 +14,16 @@ public sealed class StagesDialogLifecycleTests
     [Fact]
     public void InitialAndPostWriteReadbacksUseWorkerAndPublishOnlyConfirmedRevision()
     {
-        var code = Source("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("Loaded += InitialLoadAsync;", code);
-        Assert.Contains("var data = await Task.Run", code);
-        Assert.Contains("revision != await SqlServerDatabase.RevisionAsync(conn, token)", code);
-        Assert.Contains("if (_closed) return;", code);
-        Assert.Contains("Table: BuildTable(stages, rows, token)", code);
-        Assert.Contains("PublishSnapshot(data.Stages, data.Remaining, data.Table, data.Revision)", code);
-        Assert.Contains("if (_quantityWriteBusy) e.Cancel = true;", code);
-        Assert.Contains("await ReloadAsync();", code);
-        Assert.DoesNotContain("private void Reload()", code);
+        // The separate stages window was removed; the same distribution now owns
+        // the embedded EstimateView and must fence every asynchronous publication.
+        var code = Source("GmcSmeta.App/EstimateView.InlineStages.cs");
+        Assert.Contains("await Task.Run(async () =>", code);
+        Assert.Contains("revisionBefore != await SqlServerDatabase.RevisionAsync(conn, token)", code);
+        Assert.Contains("if (!ReadOwnerCurrent()) return false;", code);
+        Assert.Contains("published = _inlineStagesData = data", code);
+        Assert.Contains("bool Current() => ReadOwnerCurrent() && data.Revision == _serverRevision", code);
+        Assert.Contains("version == _inlineStagesVersion", code);
+        Assert.Contains("ReferenceEquals(estimate, _estimate) && nonce == _scopedReadNonce", code);
         var inline = Source("GmcSmeta.App/EstimateView.InlineStages.cs");
         Assert.DoesNotContain("new StagesDialog(", inline);
         var commands = Source("GmcSmeta.App/EstimateView.InlineStages.Commands.cs");
@@ -168,15 +168,19 @@ public sealed class StagesDialogLifecycleTests
     [Fact]
     public void SearchUsesLocalViewAndRetainsExactValues()
     {
-        var code = Source("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("GridSearchDebounce.Create(ApplyStageSearch,", code);
-        Assert.Contains("() => GridEditInteraction.HasPendingEdit(StagesGrid)", code);
-        Assert.Contains("_searchTimer.Restart();", code);
-        Assert.Contains("_table.DefaultView.RowFilter = expression;", code);
-        Assert.Contains("GridEditInteraction.HasPendingEdit(StagesGrid)", code);
-        Assert.Contains("record[\"__QtyExact\"] = row.Qty;", code);
-        Assert.Contains("record[exactColumns[i]] = quantity;", code);
-        Assert.Contains("record[\"__RestExact\"] = row.Rest;", code);
+        var code = Source("GmcSmeta.App/EstimateView.InlineStages.cs");
+        var filter = code[code.IndexOf("private List<EditableEstimateRow> ApplyInlineStagesFilter", StringComparison.Ordinal)..];
+        Assert.Contains("StageFilterAncestors.Mark", filter);
+        Assert.Contains("source.Rest, source.PerStage, _inlineStagesFilter", filter);
+        Assert.Contains("row.GroupMemberIds.Any(Matches)", filter);
+        Assert.Contains("FillInlineStageCells(rows[i]);", filter);
+        Assert.DoesNotContain("SqlServerDatabase.Open", filter);
+        var queue = Source("GmcSmeta.App/EstimateView.InlineStages.Queue.cs");
+        Assert.Contains("session.Rows.TryGetValue(id, out row!)", queue);
+        Assert.Contains("data.Rows.TryGetValue(id, out row!)", queue);
+        Assert.Contains("StageAllocationPresentation.CellLabels(source.PerStage, source.Rest)", code);
+        Assert.Contains("values[i] += found.PerStage[i]", code);
+        Assert.Contains("remaining += found.Rest", code);
     }
 
     [Fact]
@@ -206,7 +210,8 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot", sql);
         Assert.Contains("if (reuseRules) snapshotRules = rules;", sql);
         Assert.Contains("knownSnapshotRules: snapshotRules", sql);
-        Assert.Contains("knownSnapshotRules is null ? \"SELECT [key], rules FROM tags;\" : \"\"", sql);
+        Assert.Contains("knownSnapshotRules is null ? OwnedTagsSql : \"\"", sql);
+        Assert.Contains("OwnedTagsSql = \"SELECT [key], rules FROM tags;\"", sql);
         Assert.Contains("if (knownSnapshotRules is null) Next();", sql);
         var finance = Source("GmcSmeta.Core/Domain/Finance.cs");
         Assert.Contains("transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot", finance);
@@ -221,9 +226,9 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("SqlServerStages.ReadStageMoney(conn, id)", inline);
         Assert.Contains("SqlServerStages.ReadStageSystems(conn, id)", inline);
         Assert.DoesNotContain("ReadStageMoney(_sqlConnectionString", inline);
-        var dialog = Source("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("SqlServerStages.ReadStageMoney(snapshotConnection, stageId)", dialog);
-        Assert.Contains("SqlServerStages.ReadStageSystems(snapshotConnection, stageId)", dialog);
+        Assert.Contains("var head = SqlServerStages.CheckStageReadRevision(conn, _contractId,", inline);
+        Assert.Contains("if (SqlServerDatabase.Revision(conn) != head)", inline);
+        Assert.Contains("!CanRunInlineStageCommand(snapshot)", inline);
         var sql = Source("GmcSmeta.Core/Db/SqlServerStages.Money.cs");
         Assert.Contains("return ReadStageMoney(conn, stageId);", sql);
         Assert.Contains("return ReadStageSystems(conn, stageId);", sql);
@@ -277,7 +282,7 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("ReadStageDistributionCore(conn, fullId, null, token)", sql);
         Assert.Contains("ReadStagesOf(conn, fullId, true, transaction, token)", sql);
         Assert.Contains("ReadStageTableRows(conn, fullId, selected, transaction, token,", sql);
-        Assert.Contains("ReadStageHeaders(r, snapshotHeaders, token);", sql);
+        Assert.Contains("ReadStageHeaders(r, snapshotHeaders, token, scoped: true);", sql);
         Assert.Contains("SqlReadCancellation.Register(cmd, token)", sql);
         Assert.Contains("SqlReadCancellation.ExecuteReader(cmd, token)", sql);
         Assert.Contains("SqlReadCancellation.Register(read, token)", sql);
@@ -287,11 +292,9 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("SqlServerDatabase.OpenAsync(_sqlConnectionString, token)", inline);
         Assert.Contains("SqlServerStages.FullOfAsync(conn, _contractId, token)", inline);
         Assert.Contains("ReadStageDistribution(conn, full, token)", inline);
-        var dialog = Source("GmcSmeta.App/StagesDialog.xaml.cs");
-        Assert.Contains("ReadStageDistribution(conn, _fullId, token)", dialog);
-        Assert.Contains("_distributionCancellation?.Cancel();", dialog);
-        Assert.Contains("record[displayColumns[i]]", dialog);
-        Assert.Contains("record[exactColumns[i]]", dialog);
-        Assert.Contains("if (_closed || token.IsCancellationRequested) return;", dialog);
+        Assert.Contains("_inlineStagesReadCancellation?.Cancel();", inline);
+        Assert.Contains("!token.IsCancellationRequested && version == _inlineStagesVersion", inline);
+        Assert.Contains("token.ThrowIfCancellationRequested();", inline);
+        Assert.Contains("if (!ReadOwnerCurrent()) return false;", inline);
     }
 }

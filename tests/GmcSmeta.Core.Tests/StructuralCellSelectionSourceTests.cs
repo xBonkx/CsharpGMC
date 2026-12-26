@@ -19,7 +19,6 @@ public sealed class StructuralCellSelectionSourceTests
     [InlineData("ProcurementPane.xaml", "BuyGrid")]
     [InlineData("ShipmentsPane.xaml", "LinesGrid")]
     [InlineData("ActsEditorView.xaml", "ActGrid")]
-    [InlineData("StagesDialog.xaml", "StagesGrid")]
     [InlineData("StageSystemsMoneyDialog.xaml", "SystemsGrid")]
     [InlineData("StageLinksDialog.xaml", "LinksGrid")]
     public void StructuralGridSupportsNativeRangesAndKeepsRowDeleteDisabled(string file, string name)
@@ -42,14 +41,26 @@ public sealed class StructuralCellSelectionSourceTests
         {
             ("ProcurementPane", "BuyGrid"),
             ("ShipmentsPane", "LinesGrid"),
-            ("ActsEditorView", "ActGrid"),
-            ("StagesDialog", "StagesGrid")
+            ("ActsEditorView", "ActGrid")
         })
         {
             foreach (var file in Directory.EnumerateFiles(app, prefix + "*.cs", SearchOption.TopDirectoryOnly))
             {
                 var source = File.ReadAllText(file);
-                Assert.DoesNotContain(grid + ".SelectedItem", source);
+                if (Path.GetFileName(file) == "ActsEditorView.ScopedWrites.cs")
+                {
+                    // The already admitted native extra deletion may preview its
+                    // own exact row. This is display-only, not a command target.
+                    var start = source.IndexOf("private Action? ShowPayableRemoval", StringComparison.Ordinal);
+                    var end = source.IndexOf("private async Task RunScopedActWriteCoreAsync", start, StringComparison.Ordinal);
+                    Assert.True(start >= 0 && end > start);
+                    var preview = source[start..end];
+                    Assert.Contains("ActGrid.SelectedItem is not KsRowVm selected || selected.PositionId!=change.Removed", preview);
+                    Assert.Contains("!ReferenceEquals(ActGrid.ItemsSource,rows)", preview);
+                    Assert.Contains("index<0 || selected.SystemId!=change.System", preview);
+                    Assert.DoesNotContain(grid + ".SelectedItem", source[..start] + source[end..]);
+                }
+                else Assert.DoesNotContain(grid + ".SelectedItem", source);
             }
         }
         var buy = File.ReadAllText(Path.Combine(app, "ProcurementPane.xaml.cs"));
@@ -72,8 +83,16 @@ public sealed class StructuralCellSelectionSourceTests
         Assert.Contains("isCurrent: CurrentView", reload);
         Assert.Contains("if (restored is not null && CurrentView()) ActGrid.ScrollIntoView(restored);", reload);
         Assert.Contains("ContextMenuTarget.SelectCellRow<KsRowVm>", acts);
-        var stages = File.ReadAllText(Path.Combine(app, "StagesDialog.xaml.cs"));
-        Assert.Contains("ContextMenuTarget.SelectCellRow<DataRowView>", stages);
-        Assert.Contains("ReferenceEquals(_table, table)", stages);
+        // Stages now project onto the host EstimateGrid (FullRow, not Cell).
+        var stageGrid = XDocument.Load(Path.Combine(app, "EstimateView.xaml")).Descendants(W + "DataGrid")
+            .Single(e => (string?)e.Attribute(X + "Name") == "EstimateGrid");
+        Assert.Equal("FullRow", (string?)stageGrid.Attribute("SelectionUnit"));
+        Assert.Equal("Extended", (string?)stageGrid.Attribute("SelectionMode"));
+        Assert.Equal("False", (string?)stageGrid.Attribute("CanUserDeleteRows"));
+        Assert.Equal("False", (string?)stageGrid.Attribute("CanUserAddRows"));
+        Assert.Equal("True", (string?)stageGrid.Attribute("EnableRowVirtualization"));
+        var stages = File.ReadAllText(Path.Combine(app, "EstimateView.InlineStages.cs"));
+        Assert.Contains("ReferenceEquals(snapshot, _inlineStagesData)", stages);
+        Assert.Contains("if (!Allowed()) return;", stages);
     }
 }

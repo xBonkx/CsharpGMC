@@ -14,12 +14,17 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
     [Fact]
     public void StageRowsMenuGuardsAllActionsAgainstChangedSelection()
     {
-        var code = Read("GmcSmeta.App", "StagesDialog.xaml.cs");
-        Assert.Contains("ReferenceEquals(_table, table)", code);
-        Assert.Contains("ReferenceEquals(captured.Row, row.Row)", code);
-        Assert.Contains("if (CanExecute()) click(sender, args);", code);
-        Assert.Contains("!stage.Locked && stage.StageSum is null)) return;", code);
-        Assert.Contains("!ReferenceEquals(rest, _restDocument)", code);
+        var code = Read("GmcSmeta.App", "EstimateView.InlineStages.cs");
+        Assert.Contains("ReferenceEquals(snapshot, _inlineStagesData)", code);
+        Assert.Contains("!stage.Rest && !stage.Locked && stage.StageSum is null", code);
+        Assert.Contains("snapshot.Stages.Any(item => ReferenceEquals(item, stage))", code);
+        Assert.Contains("ReferenceEquals(snapshot.Rest, stage)", code);
+        Assert.Contains("if (!Allowed()) return;", code);
+        Assert.Contains("CanDeleteScopedInlineStage(snapshot, stage)", code);
+        var commands = Read("GmcSmeta.App", "EstimateView.InlineStages.Commands.cs");
+        Assert.Contains("if (!CanRunInlineStageCommand(snapshot)) return;", commands);
+        Assert.Contains("stage is null || stage.Rest || stage.Locked || stage.StageSum is not null", commands);
+        Assert.Contains("stage.Id, action, snapshot", code);
     }
 
     [Fact]
@@ -34,7 +39,7 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         var code = Read("GmcSmeta.App", "MainWindow.SqlServer.cs");
         var start = code.IndexOf("internal async void NavigateToStageEstimate", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var end = code.IndexOf("private void TransferRates", start, StringComparison.Ordinal);
+        var end = code.IndexOf("private void EditSqlServerContractProperties", start, StringComparison.Ordinal);
         Assert.True(end > start);
         var method = code[start..end];
         Assert.Contains("var loaded = await Task.Run", method);
@@ -78,13 +83,24 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
     }
 
     [Fact]
-    public void LegacyStageDialogChecksServerRevisionBeforePublishingOpenRequest()
+    public void LegacyInlineStageChecksServerRevisionBeforePublishingOpenRequest()
     {
-        var code = Read("GmcSmeta.App", "StagesDialog.xaml.cs");
-        Assert.Contains("private async void OpenStage", code);
-        Assert.Contains("if (OpenStageRequested is null)", code);
-        Assert.Contains("actualRevision != revision", code);
-        Assert.Contains("!ReferenceEquals(stage, _restDocument)", code);
+        var code = Read("GmcSmeta.App", "MainWindow.SqlServer.cs");
+        var start = code.IndexOf("internal async void NavigateToStageEstimate", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = code.IndexOf("private void EditSqlServerContractProperties", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var route = code[start..end];
+        var legacy = route[route.IndexOf("var loaded = await Task.Run", StringComparison.Ordinal)..];
+        var revisionCheck = "SqlServerDatabase.Revision(conn) != expectedRevision";
+        var first = legacy.IndexOf(revisionCheck, StringComparison.Ordinal);
+        var read = legacy.IndexOf("Workspace.ReadConsistentNavigation(conn)", StringComparison.Ordinal);
+        var last = legacy.LastIndexOf(revisionCheck, StringComparison.Ordinal);
+        Assert.True(first >= 0 && read > first && last > read);
+        Assert.Contains("if (!Current()) return;", legacy);
+        Assert.Contains("d.StageOf == fullId", legacy);
+        Assert.Contains("d.StageRest == isRest", legacy);
+        Assert.Contains("OpenEstimate(stageId);", legacy);
     }
 
     [Fact]
@@ -121,7 +137,7 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         Assert.Contains("var sameQuantity = _scopedReadNonce is not null", ui);
         Assert.Contains("? change.PreviousQuantity == change.Row.PerStage[index]", ui);
         Assert.Contains("if (sameQuantity && previousFormula == (formula ?? \"\")) return true;", ui);
-        Assert.Contains("parentSystem, sourceQty, qty, commitmentChecked, exactNativeQuantity);", mutation);
+        Assert.Contains("parentSystem, sourceQty, qty, commitmentChecked, exactNativeQuantity, onCreatedComponent);", mutation);
         Assert.Contains("if (MatchesNativeStageChildQuantity(current.Quantity, value) && current.Formulas == formulas) continue;", code);
         Assert.Contains("RequireStageUncommitted(conn, tx, stageParentId);", code);
         var copyStart = code.IndexOf("private static long CopyStageRow", StringComparison.Ordinal);
@@ -208,9 +224,10 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
     public void KsCopyAndMoveCheckOriginalMenuSnapshotWithoutDisablingSignedCopy()
     {
         var code = Read("GmcSmeta.App", "ActsEditorView.xaml.cs");
-        Assert.Contains("bool CanExecute() => CanRead() && !_signed && !_contractLocked;", code);
+        Assert.Contains("bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;", code);
         Assert.Contains("if (!CanRead()) return;", code);
-        Assert.Contains("EditExtraDialog(hit.PositionId, CanExecute)", code);
+        Assert.Contains("bool CanExtra() => CanRead() && CanOpenExtraEdit(hit)", code);
+        Assert.Contains("EditExtraDialog(hit.PositionId, CanExtra)", code);
         var extra = Read("GmcSmeta.App", "ActsEditorView.ExtraMenu.cs");
         Assert.Contains("!menuCurrent() || !CanMoveExtra(row, actId, revision)", extra);
         Assert.Contains("!GridEditInteraction.TryCommitEditor(ActGrid)", extra);
