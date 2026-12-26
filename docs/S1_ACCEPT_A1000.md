@@ -3448,3 +3448,32 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1787 · 05.3.2 / 01.2 · Один linked addressed purchase root · CODE READY
 
 - [ ] Собственная закупочная цена обычного корня связанного КП после полной точной квитанции, native root и linked terms публикует уже подготовленный `single.expected` вместо повторного `ProjectCell`, 2→1 построения одинакового графа. Обе независимые owner SQL проверки, физические запреты, подписи, суммы, inverse/mixed fallback сохранены. `SqlAddressedPurchaseReadbackTests` 2500 roots, отказ terminal mismatch без публикации и own Undo A после независимого B сохраняют B, PASS. Удалять один из двух owner SELECT нельзя без отдельного нативного доказательства обеих выборок; SQL reduction и живая скорость не заявляются.
+<a id="s01-accept-a1788"></a>
+
+## A1788 — 02.5 / 01.3 — КП price A → Материалы qty B — CODE READY
+
+- [ ] Существующая общая очередь, тёплый exact owner/visit и двусторонняя native dependency proof. Различные физические строки: до ACK цена A=24, количество/сумма B=30, закупка B=9, итог=94; stale/conflict/third blocked, отдельные квитанции/Undo, отказ при unknown первой/второй записи без повторения. WPF `--scoped-enter-kp-sale-material-qty-check` 3/3 PASS. Остальные пары и живой SQL отдельно.
+
+<a id="s01-accept-a1789"></a>
+
+## A1789 — 02.4 / 05.2.1 — стабильный фильтр и сортировка Сводной — CODE READY
+
+- [ ] Прямой переход между точными метками `PublishSummaryAggregateLabels`; удалено промежуточное Clear/Add/Notify при неизменном составе. При реальной смене формы и отказе старый осторожный сброс, повторная проверка активного редактора. WPF `--summary-row-sequence-check`: accepted=2, affected_events=4, repeated=0, stale=0, restore_events=2, collection_changes=0. Живой SQL и другие виды правок отдельно.
+
+<a id="s01-accept-a1790"></a>
+
+## A1790 — 04.4 — групповой факт при неизменном составе — CODE READY
+
+- [ ] Общий с work-ACK `SummaryAckBasis` использует точный opening и индекс: выбор трёх из 2500 без трёх полных обходов и повторного полного сложения; изменяются только суммы выбранных roots. Смена native membership/поставщика и rollback защищены. `ConfirmedGroupFactSharesOpeningFoldAndPatchesOnlyReceiptRootsIncludingUndo` PASS (2→3→Undo, +6). SQL-вызовы не менялись.
+
+<a id="s01-accept-a1791"></a>
+
+## A1791 — 04.6 — смешанная ставка СМР и неизменённые этапы — CODE READY
+
+- [ ] Повторный `Totals.CalculateOne` только для изменённых владельцев после полного native diff, один КП + N неизменённых этапов: N+1→1 расчётов. Четыре режима sum/pos/percent/systems, сравнение с полным графом, точные квитанции/Undo и отказ при смене членства. `LinkedStageClientMoneyTests` PASS. SQL/права/связи не изменены.
+
+<a id="s01-accept-a1792"></a>
+
+## A1792 — 05.1 — отсутствие связей в полном native снимке — CODE READY
+
+- [ ] При полном авторитетном native snapshot с отрицательным `HasLinkedWarmTerms` прежние два обхода graph.Cells заменены адресной native проверкой архива. Повторно используются доказательство декодера и точные owner/checkpoint; для projected/linked/shared-read/ручного снимка полностью сохранён прежний обход и отдельные native роли/terms/procurement. Адресные unit-теории PASS; положительный provider-тест на закреплённой тестовой WorkCompanyPeer SKIP: база отсутствует, TLS проверен. Не считать живой SQL-проверкой; закреплённый сценарий остаётся в приёмке, общий 05.1 открыт.
