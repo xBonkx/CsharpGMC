@@ -71,7 +71,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             link.Before.PositionId!=old.PositionId || link.Before.ProcurementId!=rows[0].ProcurementId ||
             old.ParentId is not null || old.Locked || old.OrdinaryRootForm is not ("" or "kp") ||
             link.BeforeCatalogId is <=0 || link.AfterCatalogId is <0 ||
-            old.Name==link.AfterName && old.Unit==link.AfterUnit || string.IsNullOrEmpty(link.AfterName) || link.AfterUnit is null ||
+            !MatchesLinkedIdentityPlan(old,link.BeforeCatalogId,link.AfterName,link.AfterUnit,link.AfterCatalogId,link.PreserveIdentity) ||
+            string.IsNullOrEmpty(link.AfterName) || link.AfterUnit is null ||
             GmcSmeta.Core.Domain.EstimateStatistics.IsWorkName(old.Name) || GmcSmeta.Core.Domain.EstimateStatistics.IsWorkName(link.AfterName) ||
             before.Id!=old.PositionId || before.System!=old.SystemId || before.Parent is not null || before.StageSource is not null ||
             before.SourceOwner is not null || before.Outside==true ||

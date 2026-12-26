@@ -111,6 +111,15 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     private static bool CatalogMatches(long? plan,long? actual) =>
         plan==0 ? actual is >0 : actual==plan && actual is not <=0;
 
+    // Only the grouped identity writer can admit the PreserveIdentity flag
+    // after proving an actual numeric effect. Keep its exact unchanged native
+    // name/unit/catalog (including NULL), never a generated-catalog sentinel.
+    private static bool MatchesLinkedIdentityPlan(SqlMaterialSupplierAbsence before,long? beforeCatalog,
+        string name,string unit,long? afterCatalog,bool preserveIdentity) =>
+        preserveIdentity
+            ? before.Name==name && before.Unit==unit && beforeCatalog==afterCatalog
+            : before.Name!=name || before.Unit!=unit;
+
     private static SqlMaterialSupplierAbsence Renamed(SqlSummaryWorkbookSupplierLink link) =>
         link.Before with {Name=link.AfterName,Unit=link.AfterUnit};
 
@@ -118,7 +127,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     {
         if(!SingleWorkbookLink || delete!=removing || link.Before.ParentId is not null || link.Before.Locked ||
             link.BeforeCatalogId is <=0 || link.AfterCatalogId is <0 ||
-            link.Before.Name==link.AfterName && link.Before.Unit==link.AfterUnit ||
+            !MatchesLinkedIdentityPlan(link.Before,link.BeforeCatalogId,link.AfterName,link.AfterUnit,link.AfterCatalogId,link.PreserveIdentity) ||
             string.IsNullOrEmpty(link.AfterName) || link.AfterUnit is null ||
             EstimateStatistics.IsWorkName(link.AfterName) || EstimateStatistics.IsWorkName(link.Before.Name))
             return false;
