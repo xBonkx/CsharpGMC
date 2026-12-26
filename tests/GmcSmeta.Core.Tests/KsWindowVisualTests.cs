@@ -95,7 +95,8 @@ public sealed class KsWindowVisualTests
         Assert.Contains("else if (_actSearchPending) _actSearchDebounce?.Schedule(SearchBox.Text);", source);
         var typing = source.Split("private void Search_Changed(")[1].Split("private void ListToggle_Changed(")[0];
         Assert.Contains("SearchHint.Visibility =", typing);
-        Assert.Contains("_actSearchDebounce?.Schedule(SearchBox.Text);", typing);
+        Assert.Contains("GridSearchQuery.EquivalentQueries(previous, query)", typing);
+        Assert.Contains("_actSearchDebounce?.Schedule(query);", typing);
         Assert.DoesNotContain("FilterRows(", typing);
         Assert.Contains("if (ActSearchActive() && !ActSearchBlocked()) FilterRows(ActSearchActive);", source);
         var menu = source.Split("private void ActGrid_ContextMenuOpening(")[1];

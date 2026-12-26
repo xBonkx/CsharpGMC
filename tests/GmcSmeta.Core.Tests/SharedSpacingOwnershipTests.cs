@@ -59,7 +59,6 @@ public sealed class SharedSpacingOwnershipTests
 
         var cases = new[]
         {
-            ("CostSummaryPane.xaml", "LayoutCostPaneMargin", "CostSummaryWindow.xaml"),
             ("ProcurementPane.xaml", "LayoutProcurementPaneMargin", "ProcurementWindow.xaml"),
             ("ShipmentsPane.xaml", "LayoutShipmentsPaneMargin", "ShipmentsWindow.xaml"),
         };
@@ -103,30 +102,33 @@ public sealed class SharedSpacingOwnershipTests
     [Fact]
     public void CostTabsSharePageEdgesAndHeaderTemplate()
     {
-        var doc = Load("CostSummaryPane.xaml");
-        var tabs = Named(doc, "CostTabs");
-        Assert.Equal("{StaticResource PythonTabbedPane}", (string?)tabs.Attribute("Style"));
-        Assert.Equal("0", (string?)tabs.Attribute("Padding"));
-        Assert.Equal(4, tabs.Elements(W + "TabItem").Count());
-        foreach (var item in tabs.Elements(W + "TabItem"))
-            Assert.Equal("{StaticResource LayoutCostTabBodyMargin}", (string?)Assert.Single(item.Elements(W + "Grid")).Attribute("Margin"));
-        var metric = Assert.Single(Load("Theme/LayoutMetrics.xaml").Descendants().Where(e =>
-            (string?)e.Attribute(X + "Key") == "LayoutCostTabBodyMargin"));
-        Assert.Equal("0,8,0,6", metric.Value);
-        Assert.DoesNotContain(doc.Descendants(W + "ComboBox"), e => (string?)e.Attribute("Margin") == "6,0,6,0");
+        var view = Load("EstimateView.xaml");
+        Assert.Equal("{StaticResource LayoutEmbeddedPageMargin}", (string?)Named(view, "MaterialsPanel").Attribute("Margin"));
+        Assert.Equal("{StaticResource LayoutSummaryPageMargin}", (string?)Named(view, "SummaryPanel").Attribute("Margin"));
+        foreach (var panel in new[] { "EstimateMaterialsPanel.xaml", "EstimateSummaryPanel.xaml" })
+        {
+            var root = Load(panel).Root!;
+            Assert.Null(root.Attribute("Margin"));
+            Assert.Null(root.Attribute("Padding"));
+        }
+        Assert.Null(Named(view, "TotalsPanel").Attribute("Margin"));
+        Assert.Equal("{StaticResource LayoutEmbeddedPageMargin}",
+            (string?)Named(Load("EstimateTotalsPanel.xaml"), "TotalsScroll").Attribute("Margin"));
     }
 
     [Fact]
     public void CostToolbarsUseSingleTrailingMargins()
     {
-        var doc = Load("CostSummaryPane.xaml");
+        var materials = Load("EstimateMaterialsPanel.xaml");
+        var summary = Load("EstimateSummaryPanel.xaml");
         var metrics = Load("Theme/LayoutMetrics.xaml");
         var resources = metrics.Descendants()
             .Where(e => e.Name.LocalName == "Thickness" && e.Attribute(X + "Key") is not null)
             .ToDictionary(e => (string)e.Attribute(X + "Key")!, e => e.Value);
-        var toolbars = doc.Descendants(W + "WrapPanel")
-            .Where(panel => panel.Parent?.Name == W + "Grid")
-            .ToArray();
+        var toolbars = new[] {
+            Assert.Single(materials.Root!.Elements(W + "WrapPanel")),
+            Named(summary, "SummaryActions"), Named(summary, "SummaryFilters")
+        };
         Assert.NotEmpty(toolbars);
         foreach (var panel in toolbars)
         {

@@ -106,7 +106,12 @@ public sealed class ProcurementFilterVisualSourceTests
         var reject = authoritative.IndexOf("throw new InvalidOperationException", StringComparison.Ordinal);
         var publish = authoritative.IndexOf("PublishBuyFilterPlan(", StringComparison.Ordinal);
         Assert.True(guard >= 0 && reject > guard && publish > reject);
-        Assert.Contains("GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;\n            PublishBuyFilterPlan(plan, filter);", filtering);
+        var worker = filtering[filtering.IndexOf("private async void RequestBuyFilter()", StringComparison.Ordinal)..];
+        var workerGate = worker.IndexOf("GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;", StringComparison.Ordinal);
+        var draftGate = worker.IndexOf("!plan.Any(entry => entry.PositionId == draftRow.PositionId)", workerGate, StringComparison.Ordinal);
+        var workerPublish = worker.IndexOf("PublishBuyFilterPlan(plan, filter);", workerGate, StringComparison.Ordinal);
+        Assert.True(workerGate >= 0 && draftGate > workerGate && workerPublish > draftGate);
+        Assert.Contains("return;", worker[draftGate..workerPublish]);
     }
 
     [Fact]

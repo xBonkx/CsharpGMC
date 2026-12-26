@@ -103,12 +103,14 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
-    public void TextCellsRejectOnlyTheNativeSingleMouseEditWithoutReplacingSelection()
+    public void TextCellsRejectNativeSingleClickAndModifiedSelectionWithoutReplacingSelection()
     {
         var shared = Source("GridEditInteraction.cs");
         Assert.Contains("RegisterClassHandler(typeof(DataGridCell), CommandManager.PreviewCanExecuteEvent", shared);
         Assert.Contains("e.Command != DataGrid.BeginEditCommand", shared);
-        Assert.Contains("ChangedButton: MouseButton.Left, ClickCount: 1", shared);
+        Assert.Contains("{ ChangedButton: MouseButton.Left } mouse", shared);
+        Assert.Contains("mouse.ClickCount != 1 && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0", shared);
+        Assert.Contains("e.ChangedButton != MouseButton.Left || e.ClickCount != 2 || Keyboard.Modifiers != ModifierKeys.None", shared);
         Assert.Contains("cell.Column is DataGridCheckBoxColumn or DataGridComboBoxColumn", shared);
         var panel = Source("EstimateSummaryPanel.xaml.cs");
         Assert.DoesNotContain("ClickCount", panel);

@@ -72,7 +72,7 @@ public sealed class SharedGridRowSequenceSourceTests
         var source = AppResourceSource.ReadSource("EstimateGridRowUpdates.cs");
         Assert.Contains("version.Value == generation && ReferenceEquals(grid.ItemsSource, source)", source);
         Assert.Contains("attempted = true;", source);
-        var replace = source.Split("foreach (var i in changed)", StringSplitOptions.None)[1];
+        var replace = source[source.LastIndexOf("foreach (var i in changed)", StringComparison.Ordinal)..];
         Assert.Contains("if (!canRestore()) return false;", replace[..replace.IndexOf("existing[i] = next[i]", StringComparison.Ordinal)]);
         var remove = source.Split("for (var i = remove.Count - 1; i >= 0; i--)", StringSplitOptions.None)[1];
         Assert.Contains("if (!canRestore()) return false;", remove[..remove.IndexOf("existing.RemoveAt", StringComparison.Ordinal)]);

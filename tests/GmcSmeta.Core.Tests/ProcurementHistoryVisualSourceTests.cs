@@ -55,7 +55,7 @@ public sealed class ProcurementHistoryVisualSourceTests
         var scopedEstimate = host.IndexOf("await ScopedUndoRedoAsync(undo);", click, StringComparison.Ordinal);
         Assert.Contains("if (OwnsProcurementHistoryToolbar)", host[click..scopedEstimate]);
         Assert.Contains("_contractProcurementPane?.UseOwnHistoryToolbar(undo);", host[click..scopedEstimate]);
-        Assert.Contains("UpdateUndoButtons();\n            return;", host[click..scopedEstimate]);
+        Assert.Matches(@"UpdateUndoButtons\(\);\s*return;", host[click..scopedEstimate]);
 
         var buy = App("ProcurementPane.ScopedCells.cs");
         Assert.Contains("CanScopedBuyHistory(undo);", buy);

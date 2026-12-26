@@ -18,7 +18,7 @@ public sealed class ReferenceVisualParityTests
         Assert.Contains("FindResource(\"GlyphSearch\")",source);
         Assert.Contains("\"IconOnlyX\"",source);
         Assert.Contains("Source=input",source);
-        Assert.Contains("input.Clear();input.Focus();",source);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(input)",source);
         Assert.Contains("VectorGlyph.Create",source);
         Assert.Contains("IsHitTestVisible = false",Source("VectorGlyph.cs"));
         Assert.Contains("ReferenceWindowUi.Search(_input",Source("WorkspaceQueryWindows.cs"));
@@ -33,7 +33,8 @@ public sealed class ReferenceVisualParityTests
         Assert.Contains("ReferenceWindowUi.HistorySplitter()",source);
         Assert.Contains("historyPanel.Children.Add(_history)",source);
         Assert.Contains("generation != _request",source);
-        Assert.Contains("Selected?.Id == id",source);
+        Assert.Contains("ReferenceEquals(Selected,entry)",source);
+        Assert.Contains("pageGeneration == _request && request.IsCurrent",source);
         Assert.Contains("TableColumnMenu.SetKey(_history, \"catalog-price-history\")",source);
         Assert.Contains("GridResizeBehavior.PreviousAndNext",Source("ReferenceWindowUi.cs"));
     }
@@ -54,7 +55,7 @@ public sealed class ReferenceVisualParityTests
     {
         var source=Source("WorkspaceReferenceWindows.cs");
         Assert.Contains("ReferenceWindowUi.LogoPreview(_logoView)",source);
-        Assert.Contains("_logo = null; _logoView.Source = null; _dirty = true;",source);
+        Assert.Contains("_logo=null; _logoView.Source=null; _dirty=true; UpdateContactActions();",source);
         Assert.Contains("IconLabelUpload",source);
         Assert.Contains("IconLabelX",source);
         Assert.Contains("TextWrapping=TextWrapping.Wrap",source);

@@ -22,9 +22,12 @@ public sealed class EstimateTotalsVisualSourceTests
         var code = Source("EstimateView.CostTotals.cs");
         Assert.Contains("TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);", code);
         Assert.Contains("TotalsShowCurrent(d, view, preserveRows, publicationCurrent)", code);
-        const string guard = "if (publicationCurrent?.Invoke() == false) return;";
-        Assert.Contains(guard + "\n                source[i].ApplyPresentation(rows[i]);", code);
-        Assert.Contains(guard + "\n            view.TotalsGrid.ItemsSource =", code);
+        Assert.Contains("if (publicationCurrent?.Invoke() == false || !ReferenceEquals(grid.ItemsSource, source)) return;", code);
+        Assert.Contains("source[i].ApplyPresentation(rows[i]);", code);
+        Assert.Contains("if (publicationCurrent?.Invoke() == false) return;", code);
+        Assert.Contains("grid.ItemsSource = replacement;", code);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, publishedSource)", code);
+        Assert.Contains("RenderTotalsTiles(d, view, costSum, sellSum, Current)", code);
         foreach (var target in new[] { "TotalsTileCostValue.Text", "TotalsTileSellCaption.Text",
             "TotalsTileSellValue.Text", "TotalsTileMarginValue.Text", "TotalsTileMarginValue.Foreground" })
             Assert.Contains("if (publicationCurrent?.Invoke() == false) return false;\n        view." + target + " =", code);

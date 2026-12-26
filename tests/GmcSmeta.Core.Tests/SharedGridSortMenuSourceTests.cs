@@ -103,7 +103,8 @@ public sealed class SharedGridSortMenuSourceTests
         var fence = restore.IndexOf("new CellRestoreFence(grid, isCurrent)", StringComparison.Ordinal);
         var anchorFirst = restore.IndexOf("if (currentFirst) RestoreAnchor();", StringComparison.Ordinal);
         var afterAnchor = restore.IndexOf("if (!fence.IsCurrent) return false;", Math.Max(0, anchorFirst), StringComparison.Ordinal);
-        var selected = restore.IndexOf("grid.SelectedCells.Add(cell);", StringComparison.Ordinal);
+        var selected = restore.IndexOf("grid.SelectedCells.Add(live);", StringComparison.Ordinal);
+        Assert.Contains("var live = new DataGridCellInfo(cell.Item, cell.Column);", restore);
         var anchorLast = restore.IndexOf("if (!currentFirst) RestoreAnchor();", StringComparison.Ordinal);
         Assert.True(fence >= 0 && fence < anchorFirst && anchorFirst < afterAnchor &&
             afterAnchor < selected && selected < anchorLast);

@@ -22,7 +22,6 @@ public sealed class DocumentColumnFitSourceTests
     [InlineData("ShipmentsPane.xaml", 6)]
     [InlineData("EstimateMaterialsPanel.xaml", 10)]
     [InlineData("EstimateTotalsPanel.xaml", 4)]
-    [InlineData("Ks3ReportWindow.xaml", 1)]
     [InlineData("KsGroupReportWindow.xaml", 9)]
     [InlineData("CompareDialog.xaml", 6)]
     [InlineData("StageSystemsMoneyDialog.xaml", 1)]
@@ -45,7 +44,33 @@ public sealed class DocumentColumnFitSourceTests
             Assert.NotNull(grid.Attribute(L + "TableColumnMenu.Key"));
             var width = (string?)column.Attribute("Width");
             Assert.NotNull(width);
-            var expected = "{Binding " + path;
+            // The common fitter measures confirmed cell values, not speculative
+            // overlays while an edit is pending. Only explicitly audited aliases
+            // of the same column can be used as the displayed binding.
+            var alias = (file, path) switch
+            {
+                ("ActsEditorView.xaml", "Now") => ("DisplayNow", "KsRowVm.cs", "_quantityPreview?.Text ?? Now"),
+                ("ActsEditorView.xaml", "Amount") => ("DisplayAmount", "KsRowVm.cs", "_previewAmount ?? Amount : Amount"),
+                ("EstimateTotalsPanel.xaml", "CostText") => ("CostDisplay", "EstimateView.CostTotals.Queue.cs", "(_pendingFigures ?? this).CostText"),
+                ("EstimateTotalsPanel.xaml", "SellText") => ("SellDisplay", "EstimateView.CostTotals.Queue.cs", "(_pendingFigures ?? this).SellText"),
+                ("EstimateMaterialsPanel.xaml", "Unit") => ("PreviewIdentityUnit", "EstimateView.CostTabIdentity.Preview.cs", "slot.Text ?? Unit : Unit"),
+                ("EstimateMaterialsPanel.xaml", "QtyText") => ("PreviewQtyText", "EstimateView.CostTabIdentity.Preview.cs", "_linkedMoney?.QtyText ?? QtyText"),
+                ("EstimateMaterialsPanel.xaml", "PriceText") => ("PendingSaleText", "EstimateView.Materials.PricePreview.cs", "VisibleMoney?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText)"),
+                ("EstimateMaterialsPanel.xaml", "AmountText") => ("PendingAmountText", "EstimateView.Materials.PricePreview.cs", "MatMoney(ordinary.Amount) : AmountText"),
+                ("EstimateMaterialsPanel.xaml", "CostText") => ("PendingCostText", "EstimateView.Materials.PricePreview.cs", "VisibleMoney?.CostText ?? Display(MaterialDisplayCell.Cost, CostText)"),
+                ("EstimateMaterialsPanel.xaml", "CostSumText") => ("PendingPurchaseAmount", "EstimateView.Materials.PricePreview.cs", "VisibleMoney?.CostSumText ?? CostSumText"),
+                ("EstimateMaterialsPanel.xaml", "MarkupText") => ("PendingMarkupText", "EstimateView.Materials.PricePreview.cs", "VisibleMoney?.MarkupText ?? Display(MaterialDisplayCell.Markup, MarkupText)"),
+                ("EstimateMaterialsPanel.xaml", "MarginText") => ("PendingMarginText", "EstimateView.Materials.PricePreview.cs", "VisibleMoney?.MarginText ?? MarginText"),
+                ("EstimateMaterialsPanel.xaml", "FactText") => ("PendingFactText", "EstimateView.Materials.PricePreview.cs", "VisibleMoney?.FactText ?? Display(MaterialDisplayCell.Fact, FactText)"),
+                _ => (path, "", "")
+            };
+            if (alias.Item2.Length > 0)
+            {
+                var preview = File.ReadAllText(Path.Combine(App(), alias.Item2));
+                Assert.Contains("public string " + alias.Item1 + " =>", preview);
+                Assert.Contains(alias.Item3, preview);
+            }
+            var expected = "{Binding " + alias.Item1;
             bool IsBinding(string? value) => value == expected + "}" ||
                 value?.StartsWith(expected + ",", StringComparison.Ordinal) == true;
             if (column.Name == W + "DataGridTextColumn")

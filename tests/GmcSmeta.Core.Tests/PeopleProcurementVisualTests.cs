@@ -33,7 +33,7 @@ public sealed class PeopleProcurementVisualTests
         Assert.Contains("TextChanged=\"Search_Changed\"", source);
         Assert.Contains("Click=\"ClearPeopleSearch_Click\"", source);
         Assert.Contains("CurrentCellChanged=\"CheckCell_Changed\"", source);
-        Assert.Contains("SearchBox.Clear();", Source("PeopleSearchUi.cs"));
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(SearchBox);", Source("PeopleSearchUi.cs"));
     }
 
     [Fact]

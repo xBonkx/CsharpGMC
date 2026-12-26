@@ -47,9 +47,11 @@ Assert.True(rowHeight is null || (rowHeight.Value?.Contains("Binding") ?? false)
         Assert.Contains("view.MaterialsSearch.TextChanged += MaterialsSearch_TextChanged", Source("EstimateView.MaterialsPanel.cs"));
         Assert.Contains("local:GridSearchChrome.Enabled=\"True\"", Source("EstimateSummaryPanel.xaml"));
         Assert.Contains("TextChanged=\"SummarySearch_TextChanged\"", Source("EstimateSummaryPanel.xaml"));
-        var source = Source("MainWorkspaceSearchUi.cs");
         Assert.Contains("GridSearchDebounce.ClearAndFocus(search);", Source("GridSearchChrome.cs"));
-        Assert.Contains("MaterialSearch.Clear();", source);
+        var clear = Source("GridSearchDebounce.cs");
+        Assert.Contains("search.Clear();", clear);
+        Assert.Contains("search.Focus();", clear);
+        Assert.Contains("ReferenceEquals(focusedAfter, focusedBefore)", clear);
     }
 
     [Fact]

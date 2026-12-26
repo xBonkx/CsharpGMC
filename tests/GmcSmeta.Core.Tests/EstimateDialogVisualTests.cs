@@ -51,7 +51,7 @@ public sealed class EstimateDialogVisualTests
         Assert.Contains("TextChanged=\"Search_Changed\"", rate);
         Assert.Contains("InlineStagesFilter.SelectedIndex = 0;", Source("EstimateView.InlineStages.cs"));
         Assert.Contains("Click=\"ClearRateSearch_Click\"", rate);
-        Assert.Contains("SourceSearch.Clear();", Source("EstimateDialogSearchUi.cs"));
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(SourceSearch);", Source("EstimateDialogSearchUi.cs"));
         Assert.Contains("ApplyFilter();", Source("EstimateView.InlineStages.cs"));
     }
 

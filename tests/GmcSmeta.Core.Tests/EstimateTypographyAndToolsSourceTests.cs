@@ -100,15 +100,18 @@ public sealed class EstimateTypographyAndToolsSourceTests
         var code = Source("EstimateView.xaml.cs");
         var toolbar = code.Split("var scopedExcel =", StringSplitOptions.None)[1]
             .Split("AddRowButton.IsEnabled", StringSplitOptions.None)[0];
-        Assert.Contains("excel.Identity == _scopedStructureIdentity", toolbar);
-        Assert.Contains("SqlExcelAppendCommand.FixtureKind", toolbar);
+        Assert.Contains("CanRequestScopedExcelAppend(excelDocument)", toolbar);
+        var capability = Source("EstimateView.Import.Structured.cs");
+        Assert.Contains("_scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind)==true", capability);
+        Assert.Contains("identity.ProtocolEpoch==cursor.ProtocolEpoch", capability);
+        Assert.Contains("original.Identity==_scopedStructureIdentity", capability);
         Assert.DoesNotContain("scopedRow", toolbar);
         Assert.DoesNotContain("scopedSystem", toolbar);
         var menu = code.Split("private void AddOptions_Click", StringSplitOptions.None)[1]
             .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0];
         Assert.Contains("nonce == _scopedReadNonce", menu);
         Assert.Contains("""Add("Загрузить строки из файла Excel…", ImportFile_Click""", menu);
-        Assert.Contains("scopedGuard: () => CanStartScopedExcelAppend(snapshot)", menu);
+        Assert.Contains("scopedGuard: () => CanRequestScopedExcelAppend(snapshot)", menu);
     }
 
     [Fact]
