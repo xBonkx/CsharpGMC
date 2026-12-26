@@ -63,7 +63,7 @@ internal static class RuntimeNativeDelChecks
                 // Reviewed on this exact clone: a single ordinary root with a
                 // procurement row and a retained neighboring root/control.
                 scope=new(6,0,Read("ROOT"),Read("CONTROL"),Read("SYSTEM"),Read("PROCUREMENT"));
-                Need(scope is {Target:3211, Peer:3212, System:307, Procurement:1005} or {Target:3213, Peer:3214, System:307, Procurement:1007} or {Target:3215, Peer:3216, System:307, Procurement:1009},"reviewed_root_fixture");
+                Need(scope is {Target:3211, Peer:3212, System:307, Procurement:1005} or {Target:3213, Peer:3214, System:307, Procurement:1007} or {Target:3215, Peer:3216, System:307, Procurement:1009} or {Target:3217, Peer:3218, System:307, Procurement:1011},"reviewed_root_fixture");
                 break;
             case "child":
                 // Separate explicit mode; not asserted as an available fixture.
@@ -397,7 +397,17 @@ internal static class RuntimeNativeDelChecks
         void Inverse(bool undo,int count)
         {
             string history=undo?"_scopedRedo":"_scopedUndo";
-            CostTabToolbarChecks.Click((Button)page.FindName(undo?"UndoButton":"RedoButton"));
+            var button=(Button)page.FindName(undo?"UndoButton":"RedoButton");
+            var status=(TextBlock)window.FindName("StatusText");
+            void ReportInverse(string phase)
+            {
+                bool ready=(bool)typeof(EstimateView).GetMethod("ScopedHistoryReady",Private)!.Invoke(page,new object[]{undo,false})!;
+                Console.WriteLine($"NATIVE_DEL_INVERSE phase={phase} undo={undo} button_enabled={button.IsEnabled} history_ready={ready} undo_steps={History("_scopedUndo").Length} redo_steps={History("_scopedRedo").Length} prewarm_scheduled={Field("_materialsPrewarmScheduled")} status={status.Text}");
+                ReportPreflight(phase);
+            }
+            ReportInverse("before_inverse_click");
+            CostTabToolbarChecks.Click(button);
+            ReportInverse("after_inverse_click");
             Program.PumpUntil(()=>Unsafe() || Idle()&&History(history).Length==1,"native Del own "+(undo?"Undo":"Redo"));
             Terminal(!undo,count,history);
             Need(History(undo?"_scopedUndo":"_scopedRedo").Length==0,"opposite_history_empty");
@@ -461,7 +471,7 @@ internal static class RuntimeNativeDelChecks
                 !rows.Values.Any(row=>row["parent_id"] is not null&&Number(row,"parent_id")==scope.Peer),"reviewed_two_child_family");
         else
             Need(rows[scope.Target]["parent_id"] is null&&rows[scope.Peer]["parent_id"] is null &&
-                before.Procurement.TryGetValue(scope.Target switch {3211=>1006L,3213=>1008L,3215=>1010L,_=>throw new InvalidOperationException("NATIVE_DEL unreviewed root control")},out var control)&&Number(control,"position_id")==scope.Peer,"reviewed_root_control_procurement");
+                before.Procurement.TryGetValue(scope.Target switch {3211=>1006L,3213=>1008L,3215=>1010L,3217=>1012L,_=>throw new InvalidOperationException("NATIVE_DEL unreviewed root control")},out var control)&&Number(control,"position_id")==scope.Peer,"reviewed_root_control_procurement");
         var targetPurchases=before.Procurement.Values.Where(q=>Number(q,"position_id")==scope.Target).ToArray();
         Need(scope.Procurement==0?targetPurchases.Length==0:
             targetPurchases.Length==1&&before.Procurement.TryGetValue(scope.Procurement,out var purchase)&&Number(purchase,"position_id")==scope.Target,
