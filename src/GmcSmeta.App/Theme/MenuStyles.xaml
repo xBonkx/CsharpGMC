@@ -158,17 +158,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- Separators inside plain StackPanels (Действия popup uses buttons, but Window menus may too). -->
-        <Style x:Key="MenuSeparator" TargetType="Separator">
-            <Setter Property="OverridesDefaultStyle" Value="True"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Separator">
-                        <Rectangle Height="1" Fill="#E4E8EF" Margin="8,5"/>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
         <Style TargetType="ToolTip">
             <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}"/>
             <Setter Property="FontSize" Value="{StaticResource UiBodySize}"/>

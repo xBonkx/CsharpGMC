@@ -79,25 +79,24 @@ public partial class ContractActsWorkspace
         var token = cancellation.Token;
         var originalContent = SummaryExportButton.Content;
         SummaryExportButton.IsEnabled = false;
-        ExportFilePublication.PreparedExport? prepared = null;
         SqlWriteFeedCursor? verified = null;
-        bool OwnedVisitCurrent()
+        bool OwnedVisitCurrent(SqlWriteFeedCursor? proof)
         {
             var live = readOwner?.Invoke();
             return ReferenceEquals(readOwner, _readProgressExportOwner) && boundOwner is not null && live is not null &&
                 ReferenceEquals(owner, Window.GetWindow(this)) && owner is { IsLoaded: true } &&
                 ReferenceEquals(boundOwner.Document, live.Document) && live.Title == title && title == _title &&
                 ReferenceEquals(totals, _totals) && live.Cursor.IsCompletedContinuationOf(boundOwner.Cursor) &&
-                CanExportOwnedProgress(verified ?? cursor, recheck: verified is null) &&
-                CoversProgressFloor(verified ?? cursor, live.Cursor, recheck: verified is null);
+                CanExportOwnedProgress(proof ?? cursor, recheck: proof is null) &&
+                CoversProgressFloor(proof ?? cursor, live.Cursor, recheck: proof is null);
         }
-        bool IsCurrent() => !token.IsCancellationRequested && version == _summaryVersion &&
+        bool ViewCurrent() => !token.IsCancellationRequested && version == _summaryVersion &&
             IsLoaded && IsVisible && SummaryPage.Visibility == Visibility.Visible &&
             ReferenceEquals(summary, _summary) && nonce == _ownedKs2Nonce &&
             connection == _connectionString && contract == _contractId &&
             ReferenceEquals(kinds, _ownedProgressKinds) &&
-            ReferenceEquals(cursor, _ownedProgressCursor) &&
-            (nonce is null || OwnedVisitCurrent());
+            ReferenceEquals(cursor, _ownedProgressCursor);
+        bool IsCurrent() => ViewCurrent() && (nonce is null || OwnedVisitCurrent(verified));
         try
         {
             if (nonce is not null && !IsCurrent()) return;
@@ -109,7 +108,7 @@ public partial class ContractActsWorkspace
             var destination = Path.GetFullPath(path);
             SummaryExportButton.Content = "Формирование Excel…";
             var timer = Stopwatch.StartNew();
-            prepared = await Task.Run(() => ExportFilePublication.Stage(destination, stream =>
+            await using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, stream =>
             {
                 using var book = KsProgressWorkbook.Create(summary, totals, acts, title, date, token);
                 token.ThrowIfCancellationRequested();
@@ -119,26 +118,16 @@ public partial class ContractActsWorkspace
             var renderMs = timer.ElapsedMilliseconds;
             if (!IsCurrent()) return;
 
-            if (nonce is not null)
-            {
-                // The normal case still uses only the bounded retained feed.
-                // When a change needs proof, compare the actual projection in
-                // that final Snapshot, not a cursor from another view or mode.
-                verified = await SqlKpExportProjection.VerifyAsync(connection, nonce, cursor, kinds,
-                    (conn, tx, ct) => SqlKsProgressExportProjection.Read(conn, tx, contract, ct),
-                    fresh => SqlKsProgressExportProjection.SameWorkbookInputs(boundOwner!.Document,
-                        totals, summary, acts, fresh, token), token);
-                if (!IsCurrent()) return;
-            }
-
-            // Commit point: after this check publication is allowed to finish.
-            // Navigation cannot start another export until this one exits.
             timer.Restart();
             if (nonce is null)
                 await Task.Run(prepared.Publish);
-            else
-                prepared.Publish();
-            Trace.WriteLine($"KS progress export: render+stage={renderMs}ms; publish={timer.ElapsedMilliseconds}ms");
+            else if (!await prepared.PublishIfProvenAsync(ViewCurrent,
+                ct => SqlKpExportProjection.VerifyAsync(connection, nonce, cursor, kinds,
+                    (conn, tx, readToken) => SqlKsProgressExportProjection.Read(conn, tx, contract, readToken),
+                    fresh => SqlKsProgressExportProjection.SameWorkbookInputs(boundOwner!.Document,
+                        totals, summary, acts, fresh, ct), ct),
+                proof => OwnedVisitCurrent(verified = proof), token)) return;
+            Trace.WriteLine($"KS progress export: render+stage={renderMs}ms; verify+publish={timer.ElapsedMilliseconds}ms");
             if (!IsCurrent()) return;
             try { Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true }); }
             catch { /* The saved workbook is valid without a viewer. */ }
@@ -152,7 +141,6 @@ public partial class ContractActsWorkspace
         }
         finally
         {
-            if (prepared is not null) await Task.Run(prepared.Dispose);
             _summaryExportCancellation = null;
             SummaryExportButton.Content = originalContent;
             SummaryExportButton.IsEnabled = true;

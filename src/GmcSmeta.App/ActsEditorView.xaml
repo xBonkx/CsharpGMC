@@ -73,21 +73,6 @@
         <Style x:Key="KsNameCell" TargetType="DataGridCell" BasedOn="{StaticResource CompactCostCell}">
             <Setter Property="ToolTip" Value="{Binding NameToolTip, Converter={StaticResource NonBlankToolTip}}"/>
         </Style>
-        <DataTemplate x:Key="KsTileTemplate">
-            <Border Style="{StaticResource PythonTile}" MinWidth="150" Margin="0,0,10,0">
-                <StackPanel>
-                    <TextBlock Style="{StaticResource PythonTileLabel}" Text="{Binding Caption}"
-                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Caption, Converter={StaticResource NonBlankToolTip}}"/>
-                    <TextBlock x:Name="ValueText" Style="{StaticResource PythonTileValue}" Text="{Binding Value}"
-                               Margin="0,2,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-            </Border>
-            <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding Accent}" Value="True">
-                    <Setter TargetName="ValueText" Property="Foreground" Value="White"/>
-                </DataTrigger>
-            </DataTemplate.Triggers>
-        </DataTemplate>
     </UserControl.Resources>
 
     <Grid>

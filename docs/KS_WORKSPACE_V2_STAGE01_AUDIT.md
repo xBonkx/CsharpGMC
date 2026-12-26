@@ -97,7 +97,7 @@
 Документированные прежние прогоны, не новые результаты:
 - [KS_EXCEL_FORM_PARITY_20261130.md](KS_EXCEL_FORM_PARITY_20261130.md): Release 0 ошибок/73 предупреждения; Core 4076 PASS; KS Golden 38 PASS/0 FAIL/1 SKIP (внешний Python oracle не задан), три проверки реквизитов; полный COM/визуальный прогон Р4 КС-3 не завершён.
 - [KS_ZB2_EXPORT_20261130.md](KS_ZB2_EXPORT_20261130.md): после финальной правки Release и 5 адресных PASS, Excel COM 8/8 книг без диалога. COM PrintArea не даёт надёжной проверки, печать не принята этим тестом. Более ранние полные прогоны на промежуточных изменениях не выдавать за финальные.
-- [KS3_TREE_EDIT_20261130.md](KS3_TREE_EDIT_20261130.md), [KS3_INITIAL_COSTS_20261130.md](KS3_INITIAL_COSTS_20261130.md): доменные тесты добавлены, живой WPF drag/drop, SQL Pilot roundtrip и экспорт корректировки не подтверждены этими отчётами.
+- [KS3_TREE_EDIT_20261130.md](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/KS3_TREE_EDIT_20261130.md), [KS3_INITIAL_COSTS_20261130.md](KS3_INITIAL_COSTS_20261130.md): доменные тесты добавлены, живой WPF drag/drop, SQL Pilot roundtrip и экспорт корректировки не подтверждены этими отчётами.
 - [KS_FORMS_GOLDEN_ACCEPTANCE.md](KS_FORMS_GOLDEN_ACCEPTANCE.md): исторический golden ledger. Пути команд в старом тексте с csharp/ больше не соответствуют корню текущего дерева.
 
 ### Команды новой baseline (Windows, корень текущего репозитория)

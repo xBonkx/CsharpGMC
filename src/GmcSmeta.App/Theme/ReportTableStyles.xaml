@@ -208,13 +208,6 @@
         <Style x:Key="CompactCostMoneyEditor" TargetType="TextBox" BasedOn="{StaticResource CompactCostEditor}">
             <Setter Property="TextAlignment" Value="Right"/>
         </Style>
-        <Style x:Key="ShipmentQuantityCell" TargetType="DataGridCell" BasedOn="{StaticResource CompactCostCell}">
-            <Style.Triggers>
-                <Trigger Property="IsReadOnly" Value="False"><Setter Property="Background" Value="#FFF7E6"/></Trigger>
-                <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{StaticResource GridSelectionBrush}"/><Setter Property="Foreground" Value="{StaticResource GridSelectionTextBrush}"/></Trigger>
-                <Trigger Property="IsEditing" Value="True"><Setter Property="Background" Value="White"/></Trigger>
-            </Style.Triggers>
-        </Style>
         <Style x:Key="ShipmentQuantityHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource CompactCostHeader}">
             <Setter Property="Background" Value="#EFF6FF"/>
             <Setter Property="Foreground" Value="#1D4ED8"/>

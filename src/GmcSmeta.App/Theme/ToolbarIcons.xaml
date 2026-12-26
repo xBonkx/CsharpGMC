@@ -89,26 +89,6 @@
             <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
         </StackPanel>
     </DataTemplate>
-    <DataTemplate x:Key="IconLabelClip">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
-                <Canvas Width="24" Height="24">
-                    <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphClip}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
-                </Canvas>
-            </Viewbox>
-            <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
-        </StackPanel>
-    </DataTemplate>
-    <DataTemplate x:Key="IconLabelWrench">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">
-                <Canvas Width="24" Height="24">
-                    <Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphWrench}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ContentControl}}}"/>
-                </Canvas>
-            </Viewbox>
-            <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
-        </StackPanel>
-    </DataTemplate>
     <DataTemplate x:Key="IconLabelTruck">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Viewbox Style="{StaticResource SvgGlyphViewbox}" Width="18" Height="18" Margin="0,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False" Stretch="Uniform">

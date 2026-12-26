@@ -344,7 +344,6 @@ public sealed class ProcurementRequestDialog : Window
         _ownedSave = cancellation;
         var token = cancellation.Token;
         var owner = Owner;
-        ExportFilePublication.PreparedExport? staged = null;
         Control[] inputs = [_supplier, _number, _due, _note, _onlyNew, _merge, _withPrices, _mark, _grid, _make];
         var enabled = inputs.Select(control => control.IsEnabled).ToArray();
         bool IsCurrent() => !token.IsCancellationRequested && ReferenceEquals(cancellation, _ownedSave) &&
@@ -374,22 +373,18 @@ public sealed class ProcurementRequestDialog : Window
             var path = ContractDocumentSave.Destination(this, "Сохранить в Excel", "Excel (*.xlsx)|*.xlsx",
                 ".xlsx", XlsxExport.SanitizeFileName(filename));
             if (path is null || !IsCurrent()) return;
-            staged = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
+            await using var staged = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
             {
                 token.ThrowIfCancellationRequested();
                 using var workbook = render();
                 if (workbook.Worksheets.Count == 0) throw new InvalidOperationException("В книге нет листов.");
                 workbook.SaveAs(stream);
             }), token);
-            if (!IsCurrent()) return;
-            var verified = await ProcurementRequestPlanner.VerifyOwnedSupplierWorkbookAsync(
-                owned.Connection, owned.Nonce, owned.Report, options, token);
-            if (!IsCurrent() || !verified.IsCompletedContinuationOf(owned.ReadFloor())) return;
-            // No Dispatcher yield between file replacement and handing the
-            // already prepared optional mark back to its original owner.
-            staged.Publish();
-            CompleteSave(marked, prepared);
-            staged = null; // Publish already released the temporary file.
+            if (!await staged.PublishIfProvenAsync(IsCurrent,
+                ct => ProcurementRequestPlanner.VerifyOwnedSupplierWorkbookAsync(
+                    owned.Connection, owned.Nonce, owned.Report, options, ct),
+                verified => verified.IsCompletedContinuationOf(owned.ReadFloor()), token,
+                onPublished: () => CompleteSave(marked, prepared))) return;
             _ = Task.Run(() =>
             {
                 try { using var viewer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
@@ -404,9 +399,6 @@ public sealed class ProcurementRequestDialog : Window
         }
         finally
         {
-            // A refused or cancelled export may still own a file on a slow share.
-            // Staging and publication are done at this point; only the temp is touched.
-            if (staged is not null) await Task.Run(staged.Dispose);
             _ownedSave = null;
             if (IsLoaded && IsVisible)
             {

@@ -44,6 +44,7 @@ public partial class EstimateView
             return;
         }
         var snapshot = _estimate;
+        var visit = _scopedEstimateVisit;
         var owner = _scopedSession;
         var connection = _sqlConnectionString;
         var window = Window.GetWindow(this);
@@ -59,7 +60,7 @@ public partial class EstimateView
         // Submit updates UI state before it takes its FIFO ticket. Check
         // the frozen context there without reapplying the idle-writer gate
         // (by then this submission is already counted as a pending write).
-        bool OwnerBeforeAdmission() => SameOwner() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+        bool OwnerBeforeAdmission() => SameOwner() && visit == _scopedEstimateVisit && !_detached && IsLoaded && IsVisible && IsEnabled &&
             ReferenceEquals(window, Window.GetWindow(this)) && !_serverConflict &&
             ReferenceEquals(original, _scopedSystemCreateOriginal) && original.Identity == _scopedStructureIdentity &&
             _publishedEstimateRevision == _serverRevision && _visibleEstimateMode == "estimate" &&
@@ -89,6 +90,7 @@ public partial class EstimateView
             finally { _scopedSystemCreatePrompt = false; }
             if (!Current()) throw new SqlWriteDependencyException("Смета или выделение изменились.");
             var command = new SqlSectionCreateCommand(nonce, original, Guid.NewGuid(), owner, submittedName, anchor, subsection);
+            EditableEstimateRow? displayedDraft = null;
             var display = ScopedInsertDisplay(OwnerBeforeAdmission, visible =>
             {
                 var parent = checked((int?)command.CreatedParentId);
@@ -104,11 +106,21 @@ public partial class EstimateView
                 var draft = new EditableEstimateRow(new EstimateRow(RowKind.System,parent.HasValue ? 1 : 0,0,local,
                     false,"",submittedName.Trim(),"",0,0,0,null,false,"") { SystemId = local, ParentSystemId = parent })
                     { IsPendingInsert = true, DisplayNum = "…" };
+                displayedDraft = draft;
                 return (index, draft);
             });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                 action, SqlSectionCreateCommand.CreationField, submittedName, ownerBeforeAdmission: OwnerBeforeAdmission,
-                displayAccepted: display.Begin, cellOutcome: display.Settle);
+                displayAccepted: () =>
+                {
+                    display.Begin();
+                    if (OwnerBeforeAdmission()) CaptureScopedInsertFocus(command.Intent.OperationId, visit, displayedDraft);
+                }, cellOutcome: outcome =>
+                {
+                    if (outcome != PendingCellOutcome.Confirmed && _scopedInsertFocus?.Operation == command.Intent.OperationId)
+                        _scopedInsertFocus = null;
+                    display.Settle(outcome);
+                });
         }
         catch (Exception ex)
         {
@@ -122,15 +134,24 @@ public partial class EstimateView
         }
     }
 
+    // The worker has checked the generated ID, native order/tree and name. The proof
+    // belongs only to those exact readback objects, not to an equal-looking later document.
+    private sealed record CreatedSystemRead(EstimateDocument Document, SqlWriteReceipt Receipt, long Id)
+    {
+        internal bool Matches(EstimateDocument? document, SqlWriteReceipt receipt, Guid operation) =>
+            ReferenceEquals(document, Document) && ReferenceEquals(receipt, Receipt) && Receipt.OperationId == operation;
+    }
+
     private void PrepareScopedCreatedSystemSelection(EstimateLoad loaded, bool continuous)
     {
         if (!continuous || _serverConflict || loaded.CreatedSystem is not { } proof ||
             proof.Id is <= 0 or > int.MaxValue ||
             _scopedConfirmedReadback is not { Command.Adapter: SqlSectionCreateCommand command } pending ||
-            pending.Receipt.OperationId != proof.Operation || pending.Command.Intent.ClientSessionId != _scopedSession ||
+            !proof.Matches(loaded.Estimate, pending.Receipt, pending.Command.Intent.OperationId) ||
+            pending.Command.Intent.ClientSessionId != _scopedSession ||
             command.FixtureNonce != _scopedReadNonce || loaded.ScopedCursor?.ProtocolEpoch != command.Intent.ProtocolEpoch ||
-            loaded.Estimate?.ContractId != _contractId ||
-            !command.MatchesCreatedProjection(loaded.Estimate, proof.Id))
+            loaded.Estimate?.ContractId != _contractId || !pending.HistoryOwnerCurrent ||
+            !TakeScopedInsertFocus(pending.Command.Intent.OperationId))
             return;
         _focusSystemAfterReload = (int)proof.Id;
         _focusAfterReload = null;

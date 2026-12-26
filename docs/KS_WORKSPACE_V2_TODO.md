@@ -152,7 +152,7 @@
 
 ## Исходные материалы
 
-- [Независимые номера и переносы КС-3](KS3_TREE_EDIT_20261130.md)
+- [Независимые номера и переносы КС-3](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/KS3_TREE_EDIT_20261130.md)
 - [Начальные стоимости](KS3_INITIAL_COSTS_20261130.md)
 - [Экспорт КС](KS_EXPORT_PARITY.md), [Golden КС](KS_FORMS_GOLDEN_ACCEPTANCE.md)
 - Аудит исходников main от 30.11.2026: 8e0133004aa4addcad6fa98902b43144e9d7e41a; отдельные маршруты обнаружены в ContractActsWorkspace.xaml.cs, AllContractActsWindow.xaml.cs и ActsEditorView.Export.cs, два меню «Ещё» — в ActsEditorView.xaml.

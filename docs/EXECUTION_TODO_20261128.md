@@ -34,12 +34,12 @@
 
 | Тип | Всего | UNVERIFIED | PARTIAL | CODE READY | DONE | NOT STARTED | BLOCKED | IN PROGRESS |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| CODE TODO (C, функциональные) | 108 | 3 | 22 | 70 | 6 | 4 | 2 | 1 |
+| CODE TODO (C, функциональные) | 108 | 3 | 23 | 70 | 6 | 3 | 2 | 1 |
 | CODE TODO (D, дизайн) | 7 | 1 | 0 | 6 | 0 | 0 | 0 | 0 |
 | TEST TODO (T) | 7 | 1 | 3 | 0 | 2 | 1 | 0 | 0 |
 | ACCEPTANCE TODO (A) | 55 | 48 | 2 | 0 | 1 | 1 | 3 | 0 |
-| BACKLOG (B) | 18 | 0 | 4 | 0 | 0 | 14 | 0 | 0 |
-| **Всего** | 195 | 53 | 31 | 76 | 9 | 20 | 5 | 1 |
+| BACKLOG (B) | 18 | 0 | 5 | 0 | 0 | 13 | 0 | 0 |
+| **Всего** | 195 | 53 | 33 | 76 | 9 | 18 | 5 | 1 |
 
 Из 195 рабочих строк: 9 DONE, 76 CODE READY, 110 в остальных статусах. Остаток до DONE — 186; это не количество глобальных TODO и не количество обязательных правок кода. CODE READY требует приёмки родителя, BACKLOG выделен отдельно. GRID-UNIFY-01 и S‑01 живут в профильных списках, не прибавлять к этим строкам.
 
@@ -105,7 +105,7 @@
 | PERF-063.01 | P1 | C | Мгновенное перемещение позиций | 01.12: прямое повторное требование владельца — отображать новый порядок до ожидания write gate/Undo baseline/SQL, одиночно и пакетом, в том числе допустимый перенос между системами и подсистемами; проверить комплектующие, серии быстрых переносов и перестановку систем. Немедленно показать новый порядок с сохранением ID, иерархии, выделения и прокрутки; persist атомарно через общий gate, rollback/readback при ошибке; не ломать сортировку, этапы, формулы и нумерацию. Пакетный перенос по запросу владельца: при перемещении первой/опорной из нескольких выделенных обычных позиций (Alt+↑/↓, кнопки, drag) перемещать все выделенные одной группой в исходном порядке документа, включая комплектующие без дублирования; несмежное выделение собирать в единый блок у целевого якоря. Проверять границы систем/подсистем, запрет смешанных/виртуальных строк и режимов сортировки, одну SQL-транзакцию с expected revision, единое Undo, сохранять множественное выделение и viewport. Сценарии: 2/10/100 строк, несмежный выбор, верх/низ, разные системы, отказ/конфликт/unknown COMMIT, два клиента. | PARTIAL | 30.11 r2: мгновенная проекция внутри системы до SQL/Undo baseline, выбор/viewport, rollback/unknown COMMIT (2048e5f/7d261a0/2e643ad); [подробности](PERFORMANCE_TODO_20261124.md#perf-063). 01.12 r11: FIFO-серии стрелок, drag и ПКМ/Ctrl+M продолжаются во время собственного финального чтения; generation/cancel/queue fence, общий gate/revision chain/Undo/readback. Сборка и живая приёмка открыты. Повторный запрос 01.12 зафиксирован в профильных критериях. |
 | PERF-064.01 | P1 | C | Оптимистичная массовая вставка | Показать валидированный пакет сразу, без поштучной перерисовки; временные ID и одна атомарная транзакция, общий механизм отказа/сверки; сохранить формулы, иерархию и итоги, не дублировать PERF-016/053.04. | PARTIAL | 01.12 r5: зависимое удаление новых строк, receipt/gate/readback, общие деньги, подтверждение Del/ПКМ; [детали](PERFORMANCE_TODO_20261124.md#perf-064). Остаток: перенос/смешанные операции/множественный выбор/сложные режимы/приёмка. Тесты добавлены, не запущены. |
 | PERF-065.01 | P1 | C | Оптимистичный ввод объёмов этапов | Ввод следующей ячейки до SQL receipt, локальный остаток/перебор/формулы, ordered gate и FIFO, восстановление, точная сверка распределения. | PARTIAL | 01.12 r1: основная сетка InlineStages, предварительная стоимость по ценам КП, полные итоги ожидают SQL; [детали](PERFORMANCE_TODO_20261124.md#perf-065). Остаток: полные суммы, массовые/смешанные команды, readback и живая приёмка. Тесты добавлены, не запущены. |
-| PERF-068.01 | P1 | C | Оптимистичное добавление разделов и подразделов | Мгновенная локальная проекция, временные ID, зависимые позиции/подразделы через общий FIFO и receipt mapping; rollback/unknown COMMIT, ревизии, Undo/export/close guards, точечная сверка без полного reload. См. [PERF-068](PERFORMANCE_TODO_20261124.md#perf-068). | NOT STARTED | 07.12.2026: новая задача владельца; реализация и приёмка не начаты. |
+| PERF-068.01 | P1 | C | Оптимистичное добавление разделов и подразделов | Мгновенная локальная проекция, временные ID, зависимые позиции/подразделы через общий FIFO и receipt mapping; rollback/unknown COMMIT, ревизии, Undo/export/close guards, точечная сверка без полного reload. См. [PERF-068](PERFORMANCE_TODO_20261124.md#perf-068). | PARTIAL | 26.12: локальный заголовок уже оптимистичен, поздний ACK сохраняет новое выделение; оставшиеся зависимости/Undo/readback в критерии. |
 
 ## Контекстные меню
 
@@ -245,7 +245,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 | DEMO-05.01 | P1 | C | Изоляция всех файловых путей | APPDATA/LOCALAPPDATA, журналы, письма, настройки; нет записи в office profile. | PARTIAL | 29.11: [protected data export roots](DEMO_MODE_TODO_20261128.md#demo-0501-protected-export-roots-0150); new files in original AppData/other DEMO rejected before render, 3 regression methods authored; MainWindow/shared workspace paths and Windows acceptance remain |
 | DEMO-05.02 | P1 | C | Два ярлыка и установка | Скрипт и инструкция, build/smoke перед публикацией ярлыков, отдельные профили. | CODE READY | [DEMO проход](DEMO_MODE_TODO_20261128.md): код/тесты, Windows не запускался |
 | DEMO-06.01 | P1 | C | Инвентарь исторических файловых реализаций | Список потребителей, зависимостей, тестов и упоминаний; отличить архив от активного кода. | CODE READY | 29.11: [PR #68 merged 3d7cad7](https://github.com/xBonkx/CsharpGMC/pull/68), [classified inventory](DEMO_0601_LEGACY_INVENTORY_20261129.md); 9 stale test calls fixed, 3/3 isolated inventory tests PASS; full-clone scan/build acceptance pending |
-| DEMO-06.02 | P1 | C | Замена потребителей | Активные маршруты только SQL Server; не удалять необходимый путь до замены. | CODE READY | 29.11: [runtime SQL-only boundary](DEMO_0602_RUNTIME_SQL_ONLY_20261129.md), [PR #59 merged](https://github.com/xBonkx/CsharpGMC/pull/59), 4a43392f — file-path API removed, runtime restore/build/publish guard and three regressions; actual build/acceptance pending |
+| DEMO-06.02 | P1 | C | Замена потребителей | Активные маршруты только SQL Server; не удалять необходимый путь до замены. | CODE READY | 29.11: [runtime SQL-only boundary](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/DEMO_0602_RUNTIME_SQL_ONLY_20261129.md), [PR #59 merged](https://github.com/xBonkx/CsharpGMC/pull/59), 4a43392f — file-path API removed, runtime restore/build/publish guard and three regressions; actual build/acceptance pending |
 | DEMO-06.03 | P1 | C | Удаление остатка SQLite | Удалить ставшие неиспользуемыми реализации/зависимости/тесты/упоминания согласно владельцу; исторические источники не переписывать скрытно, явно решить их судьбу. | PARTIAL | 29.11: [generic reader fixture migration](DEMO_MODE_TODO_20261128.md#demo-0603-generic-reader-0141); moved one historical test to owned SQL Pilot with exact 3 × 100 = 300 assertion; not run; other historical fixtures/provider and full scan remain |
 | DEMO-06.04 | P1 | T | Сборка и тесты после удаления | Проверить зависимости и функциональные тесты; SQL Server остаётся единственным backend. | UNVERIFIED | — |
 | DEMO-07.01 | P1 | T | Обе сборки и smoke | Windows .NET/Python/Qt/WPF, EXE, штатные тесты и два ярлыка. | PARTIAL | [T_TEST_PASS_20261128](T_TEST_PASS_20261128.md): .NET ✓, EXE smoke exit 0, ярлыки ✓; python-тестов в срезе нет |
@@ -295,7 +295,7 @@ CTX-049.01 закрыт DONE 28.11.2026 и удалён по правилу вл
 | UNIFY-01.05 | P2 | B | Перетаскивание | Общие цель, маркер и guard, бизнес-ограничения отдельно. | NOT STARTED | [План](UNIFICATION_TODO_20261207.md) |
 | UNIFY-01.06 | P2 | B | Меню, столбцы, настройки, диалоги | Общие компоненты, без дублей CTX/GRID. | NOT STARTED | [План](UNIFICATION_TODO_20261207.md) |
 | UNIFY-01.07 | P2 | B | Фоновое сохранение | Общий жизненный цикл, с сохранением контракта S‑01. | PARTIAL | [GRID-UNIFY-01.11](GRID_UNIFY_TODO_20261213.md) |
-| UNIFY-01.08 | P2 | B | Экспорт | Общая безопасная публикация, шаблоны отдельно. | NOT STARTED | [План](UNIFICATION_TODO_20261207.md) |
+| UNIFY-01.08 | P2 | B | Экспорт | Общая безопасная публикация, шаблоны отдельно. | PARTIAL | [Общий publish и остаток](UNIFICATION_TODO_20261207.md) |
 | UNIFY-01.09 | P2 | B | Цветовые пометки | Проверка общих палитры, сортировки, групп и сохранения. | NOT STARTED | [План](UNIFICATION_TODO_20261207.md) |
 
 ## Отложенные контрагенты

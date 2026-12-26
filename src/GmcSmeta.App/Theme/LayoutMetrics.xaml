@@ -62,9 +62,7 @@
         <Setter Property="Width" Value="17"/>
         <Setter Property="Height" Value="17"/>
     </Style>
-    <sys:Double x:Key="LayoutToolbarGlyphSize">18</sys:Double>
     <sys:Double x:Key="LayoutBrandGlyphSize">28</sys:Double>
-    <sys:Double x:Key="LayoutMenuGlyphSize">20</sys:Double>
     <sys:Double x:Key="LayoutHeaderActionMinHeight">34</sys:Double>
     <Thickness x:Key="LayoutHeaderActionGap">0,0,6,0</Thickness>
     <Thickness x:Key="LayoutHeaderChipGap">6,0,0,0</Thickness>
@@ -145,8 +143,6 @@
     <Thickness x:Key="LayoutCompactToolbarItemGap">0,0,6,4</Thickness>
     <Thickness x:Key="LayoutCompactFieldPadding">7,5</Thickness>
     <Thickness x:Key="LayoutEditCaptionGap">0,10,0,4</Thickness>
-    <Thickness x:Key="LayoutHelpDocumentPadding">16,10</Thickness>
-    <Thickness x:Key="LayoutHelpParagraphGap">0,0,0,8</Thickness>
     <Thickness x:Key="LayoutWorkspaceDialogMargin">20,16,20,16</Thickness>
     <Thickness x:Key="LayoutActionLeadingGap">6,0,0,0</Thickness>
     <Thickness x:Key="LayoutPreviewInlineCaptionGap">12,0,8,0</Thickness>

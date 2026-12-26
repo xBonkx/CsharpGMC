@@ -50,7 +50,7 @@
 
 Удалены ставшие лишними initial-only lifecycle eligibility/owner helpers, отдельный narrow linked signature witness, дублирующие peer SELECT создания/удаления и частный tagged-main properties proof. Прежние narrow helpers количества остаются, поскольку используются его действующим маршрутом; защита не удаляется ради сокращения строк.
 
-Физическая stage КП сохраняет установленную старым UI read-only границу, описанную в `S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md`; отдельной штатной writable КС этого physical owner нет. Обычные юридические main/dop с дочерним этапом допускаются без нового stage writer. Старые правила DNS/VAT-top discount, подписанной истории и реальной юридической принадлежности не сняты.
+Физическая stage КП сохраняет установленную старым UI read-only границу, описанную в [S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md); отдельной штатной writable КС этого physical owner нет. Обычные юридические main/dop с дочерним этапом допускаются без нового stage writer. Старые правила DNS/VAT-top discount, подписанной истории и реальной юридической принадлежности не сняты.
 
 ## Проверки и остаток приёмки
 

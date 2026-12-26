@@ -6,17 +6,12 @@
     </ResourceDictionary.MergedDictionaries>
         <!-- Direct visual tokens from Python 0.66.4 ui/theme.py, QSS v3. -->
         <SolidColorBrush x:Key="Accent" Color="#2563EB"/>
-        <SolidColorBrush x:Key="AccentHover" Color="#1D4ED8"/>
-        <SolidColorBrush x:Key="AccentSoft" Color="#E8F0FE"/>
         <SolidColorBrush x:Key="AccentText" Color="#1E40AF"/>
         <SolidColorBrush x:Key="PageSurface" Color="#F4F6FA"/>
-        <SolidColorBrush x:Key="CardSurface" Color="#FFFFFF"/>
         <SolidColorBrush x:Key="Muted" Color="#64748B"/>
         <SolidColorBrush x:Key="Line" Color="#E4E8EF"/>
         <SolidColorBrush x:Key="LineStrong" Color="#D0D7E2"/>
         <SolidColorBrush x:Key="TableHeaderSurface" Color="#F7F9FC"/>
-        <SolidColorBrush x:Key="TableSystemSurface" Color="#F1F4F9"/>
-        <SolidColorBrush x:Key="TableSubSystemSurface" Color="#E8F5FC"/>
         <!-- QScrollBar (theme.py): тонкая 11px полоса с прозрачным фоном и скруглённым
              бегунком #D0D7E2 (hover #94A3B8), без стрелок. Глобально, как qss в Python. -->
         <Style TargetType="ScrollBar">

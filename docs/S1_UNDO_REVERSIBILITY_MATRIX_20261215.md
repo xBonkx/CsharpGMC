@@ -1,6 +1,6 @@
 # S-01 — матрица обратимости и локальной истории R51.03
 
-15.12.2026 · исходный срез [1431d732](https://github.com/xBonkx/CsharpGMC/commit/1431d732e550b5622009e173fe3a98ac1b866c5e). Это конечная классификация существующих маршрутов и требований к ещё не подключённым маршрутам, **не** утверждение, что все операции уже перенесены. Основа: [R50.01/.02](S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md), [R50.03/.04](S1_PROCUREMENT_STRUCTURE_COVERAGE_20261213.md), [R50.05](S1_IMPORT_SERVICE_COVERAGE_20261215.md). R50.06/.07, R51.02/.04/.05 и реализация R57 остаются самостоятельными.
+15.12.2026 · исходный срез [1431d732](https://github.com/xBonkx/CsharpGMC/commit/1431d732e550b5622009e173fe3a98ac1b866c5e). Это конечная классификация существующих маршрутов и требований к ещё не подключённым маршрутам, **не** утверждение, что все операции уже перенесены. Основа: [R50.01/.02](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md), [R50.03/.04](S1_PROCUREMENT_STRUCTURE_COVERAGE_20261213.md), [R50.05](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/S1_IMPORT_SERVICE_COVERAGE_20261215.md). R50.06/.07, R51.02/.04/.05 и реализация R57 остаются самостоятельными.
 
 ## Общий контракт
 

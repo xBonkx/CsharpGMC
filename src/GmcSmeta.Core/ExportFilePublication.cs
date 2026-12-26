@@ -131,7 +131,7 @@ public static class ExportFilePublication
 
     // Single-owner, sequential use: Stage, then Publish or Dispose. After a
     // successful move Dispose cannot remove the published destination.
-    public sealed class PreparedExport : IDisposable
+    public sealed class PreparedExport : IDisposable, IAsyncDisposable
     {
         private string? _temporary;
         private readonly string _destination;
@@ -151,12 +151,13 @@ public static class ExportFilePublication
         // read; no await or worker hop is allowed after the final guards.
         internal async Task<bool> PublishIfProvenAsync<TProof>(Func<bool> isCurrent,
             Func<CancellationToken, Task<TProof>> prove, Func<TProof, bool> proofIsCurrent,
-            CancellationToken token = default, bool overwrite = true)
+            CancellationToken token = default, bool overwrite = true, Action? onPublished = null)
         {
             if (token.IsCancellationRequested || !isCurrent()) return false;
             var proof = await prove(token);
             if (token.IsCancellationRequested || !isCurrent() || !proofIsCurrent(proof)) return false;
             Publish(overwrite);
+            onPublished?.Invoke(); // Keep any owner handoff on the same Dispatcher turn as the rename.
             return true;
         }
 
@@ -174,6 +175,9 @@ public static class ExportFilePublication
             File.Move(temporary, _destination, overwrite: overwrite);
             _temporary = null;
         }
+
+        // A refused export can still own a temporary file on a slow share.
+        public ValueTask DisposeAsync() => _temporary is null ? default : new(Task.Run(Dispose));
 
         public void Dispose()
         {

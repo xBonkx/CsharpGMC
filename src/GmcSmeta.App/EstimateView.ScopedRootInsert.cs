@@ -16,7 +16,7 @@ public partial class EstimateView
         Window.GetWindow(this)?.IsActive == true && ScopedOrderViewReady && !_inlineStagesOn &&
         !HasActiveEstimateEdit() && !HasNestedCacheActivity && !EstimateSearch.IsKeyboardFocusWithin;
 
-    private void CaptureScopedInsertFocus(Guid operation, long visit)
+    private void CaptureScopedInsertFocus(Guid operation, long visit, EditableEstimateRow? displayedDraft = null)
     {
         var grid = EstimateGrid;
         var column = grid.CurrentCell.Column;
@@ -27,9 +27,18 @@ public partial class EstimateView
         bool SingleOrEmpty() => ReferenceEquals(grid.SelectedItem, grid.CurrentItem) &&
             (grid.SelectedItem is null ? grid.SelectedItems.Count == 0 : anchor.HasValue && grid.SelectedItems.Count == 1);
         bool Current() => visit == _scopedEstimateVisit && ReferenceEquals(window, Window.GetWindow(this)) &&
-            ScopedInsertEditorMayFocus && SingleOrEmpty() && Anchor() == anchor &&
-            ReferenceEquals(column, grid.CurrentCell.Column);
+            ScopedInsertEditorMayFocus && (SingleOrEmpty() && Anchor() == anchor &&
+            ReferenceEquals(column, grid.CurrentCell.Column) || displayedDraft is not null &&
+            grid.SelectedItems.Count == 1 && ReferenceEquals(grid.SelectedItem, displayedDraft) &&
+            ReferenceEquals(grid.CurrentItem, displayedDraft));
         _scopedInsertFocus = SingleOrEmpty() ? (operation, Current) : null;
+    }
+
+    private bool TakeScopedInsertFocus(Guid operation)
+    {
+        if (_scopedInsertFocus is not { } owner || owner.Operation != operation) return false;
+        _scopedInsertFocus = null;
+        return owner.Current();
     }
 
     private int? ScopedInsertedPositionFocus(EstimateLoad? loaded)
@@ -46,9 +55,7 @@ public partial class EstimateView
         // redo may focus only the confirmed ID for this request and visit.
         if (displayed.NativePositionOrders![(int)createdId].ParentId is null)
         {
-            if (_scopedInsertFocus is not { } owner || owner.Operation != pending.Command.Intent.OperationId) return null;
-            _scopedInsertFocus = null;
-            if (!pending.HistoryOwnerCurrent || !owner.Current()) return null;
+            if (!TakeScopedInsertFocus(pending.Command.Intent.OperationId) || !pending.HistoryOwnerCurrent) return null;
         }
         return (int)createdId;
     }

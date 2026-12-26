@@ -98,7 +98,7 @@ public partial class EstimateView
         SqlRootPositionInsertCommand.Original? FirstSectionOriginal = null,
         long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
-        SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
+        SqlSectionCreateCommand.Original? SystemCreateOriginal = null, CreatedSystemRead? CreatedSystem = null,
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
@@ -870,7 +870,7 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* revoked or superseded owner */ }
             }
-            (Guid Operation, long Id)? createdSystem = null;
+            CreatedSystemRead? createdSystem = null;
             if (pendingReadback is { Command.Adapter: SqlSectionCreateCommand createSystem } confirmedSystem &&
                 createSystem.FixtureNonce == nonce && createSystem.Intent.ProtocolEpoch == cursor.ProtocolEpoch)
             {
@@ -878,7 +878,7 @@ public partial class EstimateView
                 {
                     var id = createSystem.ReadConfirmedSystem(conn, tx, structureIdentity, confirmedSystem.Receipt, ct);
                     if (createSystem.MatchesCreatedProjection(document, id))
-                        createdSystem = (confirmedSystem.Receipt.OperationId, id);
+                        createdSystem = new(document, confirmedSystem.Receipt, id);
                 }
                 catch (Exception ex) when (ex is SqlWriteDependencyException or System.Data.DBConcurrencyException or System.IO.InvalidDataException)
                 { /* a confirmed write no longer owns the visible result */ }
@@ -2367,8 +2367,6 @@ public partial class EstimateView
                 return loaded.Cells?.MatchesEstimateTextReceipt(text, pending.Receipt) == true;
             if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
-            if (pending.Command.Adapter is SqlSectionCreateCommand)
-                return loaded.CreatedSystem?.Operation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is ContractHeaderCommand)
                 return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
@@ -2422,6 +2420,8 @@ public partial class EstimateView
         if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
             (pending.Command.Adapter is SqlSystemCopyCommand
                 ? loaded.SystemCopyReadbackOperation == pending.Receipt.OperationId
+                : pending.Command.Adapter is SqlSectionCreateCommand
+                ? loaded.CreatedSystem?.Matches(loaded.Estimate, pending.Receipt, pending.Command.Intent.OperationId) == true
                 : pending.Command.Adapter is SqlServerRateTransfer.OwnedCommand
                 ? loaded.RateTransferReadbackOperation == pending.Receipt.OperationId
                 : pending.Command.Adapter is SqlContractDiscountCommand discountCommand

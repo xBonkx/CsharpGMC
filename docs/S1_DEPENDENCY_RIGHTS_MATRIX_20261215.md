@@ -102,7 +102,7 @@ S — Shared, X — Exclusive. Имена ключей — `SqlWriteScopeRole`, 
 
 ## Остальные штатные семейства: необходимые зависимости и права для переноса
 
-Это требования к будущим или ещё узким маршрутам, не новые enabled kinds. Границы взяты из [КП/КС/этапы R50.01/.02](S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md), [закупки/структура R50.03/.04](S1_PROCUREMENT_STRUCTURE_COVERAGE_20261213.md), [импорты/служебные R50.05](S1_IMPORT_SERVICE_COVERAGE_20261215.md).
+Это требования к будущим или ещё узким маршрутам, не новые enabled kinds. Границы взяты из [КП/КС/этапы R50.01/.02](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md), [закупки/структура R50.03/.04](S1_PROCUREMENT_STRUCTURE_COVERAGE_20261213.md), [импорты/служебные R50.05](https://github.com/xBonkx/CsharpGMC/blob/5badfd7698800e3e84d62b94a0dd390656aa4622/docs/S1_IMPORT_SERVICE_COVERAGE_20261215.md).
 
 | Семейство | Транзитивные зависимости и необходимый scope | Бизнес-допуск и оставшийся R-ID |
 |---|---|---|
