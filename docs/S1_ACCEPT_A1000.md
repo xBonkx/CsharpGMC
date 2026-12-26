@@ -3406,3 +3406,45 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1780 · 02.6 / 01.3 · тёплый переход Материалы→КП · CODE READY
 
 - [ ] Количество независимой строки A в Материалах → цена другой независимой B в тёплой КП до первого SQL ACK. Один существующий FIFO, точный owner/cursor и actual observed visit, перенос только уже допущенного отображения при старом token retirement, не выдача новой SQL-authority. WPF с удержанным writer: A=30, B=24, footer94 уже до ACK, accepted2/submitted1, затем подтверждённая своя запись B и отдельная квитанция. Три случая success/unknown first/unknown second PASS, сохранение trusted state и отсутствие повторного неизвестного COMMIT. Прочие разные поля/вкладки и реальный SQL/WPF p95 отдельно.
+
+<a id="s01-accept-a1781"></a>
+
+## A1781 · 02.5 · Сводная ↔ Итоги · CODE DONE
+
+- [ ] Возврат в исходную и соседнюю вкладку во время подтверждения правки Сводной/Итогов в обоих направлениях: exact owner и принятая видимая сумма, обязательная сверка при своей квитанции, доверенное состояние при отказе/unknown; не передавать reader lease чужой вкладке и не повторять DML. `SetPendingFigures`/`SetPendingDisplay` меняют прежний token точно, WPF уведомляет только фактически изменённые показатели. Шесть реальных WPF held-writer сценариев success/reject/unknown в обоих направлениях PASS; лишних уведомлений 0, точные суммы/receipt/history. `--summary-totals-return-check`. Живой SQL и темп отдельно.
+
+<a id="s01-accept-a1782"></a>
+
+## A1782 · 04.5 · Несколько статей СМР и холодный снимок · CODE DONE
+
+- [ ] После последовательности независимых статей в четырёх режимах СМР без заранее готового RetainedHeader используют прежний единый terminal header и собственные ordered receipts; при отсутствии достаточной ClientBasis — штатная полная сверка. Новый cold `SqlFinancialArticleSnapshot.FromOpening` не повторяет N lookup достаточно доказанного точного набора immutable roots: `MatchesDisplayed` проверяет count/ID/native operands, независимо retained View требует своё соответствие. `CompanyTotalsClientReadbackTests.RepeatedAndMixedDirectArticlesUseOneTerminalHeaderAndOrderedReceipts` (7 операций и Undo), новый `ColdArticleOpeningProvesFreshRootSetAndNativeOperandsTogether` в 4 режимах включая duplicate/missing/foreign/raw drift PASS. Native SQL/WPF на большой БД отдельно.
+
+<a id="s01-accept-a1783"></a>
+
+## A1783 · 01.1/01.5 · Горячий ввод · CODE READY
+
+- [ ] Первый символ активирует общий WPF editor, перенаправленное событие и последующие символы уже принадлежат редактору. Не читать повторно Keyboard.Modifiers/CurrentCell у editor-owned composition; один снимок модификаторов при старте вместо четырёх, ноль дополнительных у следующего символа вместо двух. Общие native BeginEdit/IME/focus/paste/recovery guards unchanged. `--grid-edit-entry-check` реальное окно/шаблон/виртуализированные 2500 строк PASS, «72» без потерь и повторов. Время физического Enter/next p95/max отдельно, 01.5 не закрыта.
+
+<a id="s01-accept-a1784"></a>
+
+## A1784 · 02.3 · Первое окно КС без сортировки · CODE READY
+
+- [ ] Естественный порядок при повторном открытии КС с фильтром или сохранённым якорем: штатные VM/фильтр/выбор строк, первый реальный экран +4, финальное наполнение и cancellation при смене владельца. Убран второй полный WPF ListCollectionView, dictionary VM→ordinal и массив всех совпадений; исчезнувший/отфильтрованный якорь возвращает первую страницу. `--ks-opening-grid-check` реальный WPF 2601 строк PASS; 30/241 ordinal для первого окна/якоря вместо всех 2601, SQL/SMR без изменений. Другие режимы открытия остаются.
+
+<a id="s01-accept-a1785"></a>
+
+## A1785 · 05.1 · Пары СМР поставщиков в Сводной · CODE READY
+
+- [ ] После подтверждённого NULL↔факт или появления/удаления закупки вне неизменной supplier work cohort переиспользовать прежний `CanRetainSummarySupplierWorkPairs` только при полных совпадающих ordered IDs/fact suffix/native work_cost/work_sell/witness refs/owner и отсутствии пересечения с новой plain map. Повторный `ReadSummarySupplierWorkOpening→ReadCore` 1→0 SELECT; иначе прежний SQL. `ConfirmedSummaryRetainedFactTests`/`CostSummaryCommandScopeSourceTests` PASS. Native live measurement и иные повторные чтения 05.1 отдельно.
+
+<a id="s01-accept-a1786"></a>
+
+## A1786 · 04.2 · Групповая сверка Материалов · CODE READY
+
+- [ ] Два roots при смене поставщика: существующий ById после подтверждённого состава и exact receipt переиспользован для rebind native ordinary-sale facts; повторного обхода старых 2501 позиций нет (0 посещений дополнительно вместо 2501); карты неизменных фактов/наценок без копии. Проверки before/after membership, stale native peer procurement ID, own receipt и построение публикации сохранены. `MaterialSupplierTransitionAddressedAckTests` и остальные профильные проверки PASS. SQL и broader group/реальная приёмка отдельно.
+
+<a id="s01-accept-a1787"></a>
+
+## A1787 · 05.3.2 / 01.2 · Один linked addressed purchase root · CODE READY
+
+- [ ] Собственная закупочная цена обычного корня связанного КП после полной точной квитанции, native root и linked terms публикует уже подготовленный `single.expected` вместо повторного `ProjectCell`, 2→1 построения одинакового графа. Обе независимые owner SQL проверки, физические запреты, подписи, суммы, inverse/mixed fallback сохранены. `SqlAddressedPurchaseReadbackTests` 2500 roots, отказ terminal mismatch без публикации и own Undo A после независимого B сохраняют B, PASS. Удалять один из двух owner SELECT нельзя без отдельного нативного доказательства обеих выборок; SQL reduction и живая скорость не заявляются.
