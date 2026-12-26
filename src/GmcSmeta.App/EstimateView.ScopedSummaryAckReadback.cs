@@ -272,7 +272,8 @@ public partial class EstimateView
         // Existing selected financial-root mapper, one bounded packed command
         // for the entire accepted FIFO (incl. strict native procurement proof).
         var view=SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurement);
-        var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,view,ids,token,roundClientRows:old.Data.RoundClientRows);
+        var leaf=requireNoProcurement && direct is not null ? rows[direct.Target.Id] : null;
+        var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,view,ids,token,roundClientRows:old.Data.RoundClientRows,singleWorkLeaf:leaf);
         foreach(var row in observed)
         {
             if(!fields.TryGetValue(row.Id,out var mask) ||
@@ -299,6 +300,7 @@ public partial class EstimateView
         var sales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,terminal.Cursor,token);
         var snapshot=old with {Data=projected,Numbers=numbers with {Numbers=updatedNumbers},Financial=financial,
             NumberedPlan=numbered,Transfer=transfer,Articles=articles,OrdinarySales=sales};
+        if(leaf is not null)StartupTrace.Mark("summary_single_work_leaf_readback");
         var prepared=PrepareSummaryProjection(projected,summary.Options,token,cache);
         return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);
     }
