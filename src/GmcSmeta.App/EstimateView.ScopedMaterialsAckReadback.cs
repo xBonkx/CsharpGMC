@@ -18,7 +18,7 @@ public partial class EstimateView
                 (create.IsOwnedMaterialCreation || create.IsOwnedMaterialReassignment) && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner ||
             company is not null && (company is <=0 ||
                 own.Command.Adapter is not SqlProcurementFieldCommand {IsMaterialSupplier:true,IsOwnedSummarySupplier:false} supplierWriter ||
-                own.Command.Intent.Changes.Count!=2 && !(own.Command.Intent.Changes.Count==4 && supplierWriter.MaterialSupplierTransition is not null)) ||
+                own.Command.Intent.Changes.Count!=2 && supplierWriter.MaterialSupplierTransition is null) ||
             _visibleEstimateMode!="materials" || parent is null || parent.Original.Identity.CompanyId!=company || floor is null || !ReferenceEquals(parent.Cursor,floor) ||
             !ReferenceEquals(floor,_scopedCursor) || _scopedEstimateIdentity?.Owner!=parent.Original.Identity ||
             _scopedCells is not {} cells || _estimate is not {} document || _scopedMaterialsCursor is not {} cursor ||
@@ -94,7 +94,7 @@ public partial class EstimateView
             !before.EstimateCells || !after.EstimateCells || tab.EstimateCells || before.FixtureNonce!=nonce || after.FixtureNonce!=nonce || tab.FixtureNonce!=nonce ||
             tab.HistoricalSale is not null || tab.SummaryLink is not null || tab.AddressedPurchases is not null ||
             (companySupplier ? writer is not {IsMaterialSupplier:true} || confirmedRoots is null ||
-                confirmedRoots.Count==2 && transition is null ||
+                confirmedRoots.Count>1 && transition is null ||
                 tab.IndependentCompanyQuantities is not {} tabQuantities || before.IndependentCompanyQuantities is not {} priorQuantities ||
                 after.IndependentCompanyQuantities is not {} freshQuantities ||
                 !tabQuantities.SetEquals(priorQuantities) ||
@@ -199,7 +199,7 @@ public partial class EstimateView
             }
         }
         if(!actual.Keys.ToHashSet().SetEquals(ids))return null;
-        // One Snapshot packet for both selected supplier roots, preserving the stricter
+        // All selected supplier roots in the same Snapshot, preserving the stricter
         // no-movement/no-act/no-copy guard that the retained page requires.
         if(confirmedRoots is not null && !SqlFinancialGraphCommand.IndependentCompanyRowsCurrent(conn,tx,owner,
             ids.ToArray(),token,confirmedRoots))return null;

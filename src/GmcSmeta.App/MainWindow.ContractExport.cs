@@ -34,11 +34,23 @@ public partial class MainWindow
     private static KpSnapshot ReadKpPrintProjection(SqlConnection conn, int contractId,
         SqlTransaction? transaction, CancellationToken token)
     {
-        var header = Workspace.ReadDocumentMetadata(conn, contractId, token, transaction)
-            ?? throw new InvalidOperationException("Документ для экспорта не найден.");
-        var estimate = transaction is null ? EstimateReader.Load(conn, contractId) :
-            EstimateReader.LoadSqlAsync(conn, contractId, token, transaction, includeDiscount: true)
-                .GetAwaiter().GetResult();
+        static DocRow RequireHeader(DocRow? value) =>
+            value ?? throw new InvalidOperationException("Документ для экспорта не найден.");
+        DocRow header;
+        EstimateDocument estimate;
+        if (transaction is null)
+        {
+            header = RequireHeader(Workspace.ReadDocumentMetadata(conn, contractId, token));
+            estimate = EstimateReader.Load(conn, contractId);
+        }
+        else
+        {
+            // The owned estimate batch can return the same legal header in its last result set.
+            var read = EstimateReader.ReadSqlDocumentAsync(conn, contractId, token, transaction,
+                includeDiscount: true, captureNativeSectionOrders: false, withMetadata: true).GetAwaiter().GetResult();
+            header = RequireHeader(read.Metadata);
+            estimate = read.Document;
+        }
 
         // Python Position.cost_unit() prefers the factual procurement cost over
         // the KP's planned purchase_price. Never write either value during export.

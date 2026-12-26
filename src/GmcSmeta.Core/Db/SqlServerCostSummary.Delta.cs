@@ -221,12 +221,11 @@ public static partial class SqlServerCostSummary
         return ids;
     }
 
-    // A selected ordinary work receipt already has a native leaf preimage.
-    // Re-prove *every* physical child absent in the same Snapshot (even outside
-    // KP or unpriced); do not stream/join/order an empty component result set.
-    internal const string SingleWorkLeafSql=FinancialPositionsSelectSql +
-        " AND p.id=@position0 AND pr.id IS NULL AND NOT EXISTS " +
+    // Work and existing-procurement receipts already proved native leaf preimages.
+    // Re-prove every physical child absent in this Snapshot, even outside KP.
+    private const string ChildlessRootTail=" AND NOT EXISTS " +
         "(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)" + SummaryPositionsOrderSql + ";";
+    internal const string SingleWorkLeafSql=FinancialPositionsSelectSql + " AND p.id=@position0 AND pr.id IS NULL" + ChildlessRootTail;
 
     internal static bool IsSingleWorkLeaf(CostSummaryRow prior,long id) =>
         prior.Id==id && prior is {Work:false,Kids:false,Fact:false,ProcurementIdentityKnown:true,
@@ -236,18 +235,20 @@ public static partial class SqlServerCostSummary
     internal static IReadOnlyList<CostSummaryRow> ReadFinancialRootRows(SqlConnection conn, SqlTransaction tx,
         SqlNoteFeedView view, IEnumerable<long> positionIds, CancellationToken token,
         Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null,
-        Dictionary<long,SummarySupplierWitness>? supplierWitnesses=null,CostSummaryRow? singleWorkLeaf=null)
+        Dictionary<long,SummarySupplierWitness>? supplierWitnesses=null,CostSummaryRow? singleWorkLeaf=null,bool existingProcurementLeaves=false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var ids = ValidateCostRowSelection(view.ContractId, positionIds);
-        if (view.FinancialRows is null || ids.Any(id => !view.FinancialRows.Contains(id)))
+        if (view.FinancialRows is null || existingProcurementLeaves && view.FinancialRows.Count!=ids.Length ||
+            ids.Any(id => !view.FinancialRows.Contains(id)))
             throw new SqlWriteDependencyException("Financial root membership changed.");
         if (clientRows is not null && (!view.FinancialClientAmounts || view.FinancialProcurementsByRow is null || clientRows.Count != 0))
             throw new ArgumentException("Fresh client evidence requires exact client projection.", nameof(clientRows));
-        if(supplierWitnesses is not null && (supplierWitnesses.Count!=0 || clientRows is not null || saleProbe is not null ||
-            view.FinancialProcurementsByRow is not {} procurements || procurements.Count!=ids.Length ||
-            ids.Any(id=>!procurements.TryGetValue(id,out var key) || key<=0)))
-            throw new ArgumentException("Fresh supplier evidence requires exact positive selected procurement roots.",nameof(supplierWitnesses));
+        if((supplierWitnesses is not null || existingProcurementLeaves) &&
+            (supplierWitnesses is {Count:>0} || clientRows is not null || saleProbe is not null ||
+             view.FinancialProcurementsByRow is not {} procurements || procurements.Count!=ids.Length ||
+             ids.Any(id=>!procurements.TryGetValue(id,out var key) || key<=0)))
+            throw new ArgumentException("Exact positive selected procurement roots required.");
         if(saleProbe is not null)
         {
             if(view.FinancialProcurementsByRow is null || clientRows is not null)throw new ArgumentException("Exact selected native sale projection required.");
@@ -256,7 +257,7 @@ public static partial class SqlServerCostSummary
         if(singleWorkLeaf is not null && (ids.Length!=1 || !IsSingleWorkLeaf(singleWorkLeaf,ids[0]) ||
             view.FinancialProcurementsByRow is not {Count:0} || clientRows is not null || saleProbe is not null || supplierWitnesses is not null))
             throw new SqlWriteDependencyException("Ordinary native work leaf required.");
-        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows, roundClientRows,saleProbe,supplierWitnesses,singleWorkLeaf is not null) ??
+        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows, roundClientRows,saleProbe,supplierWitnesses,singleWorkLeaf is not null || existingProcurementLeaves) ??
             throw new SqlWriteDependencyException("Financial row or procurement identity changed.");
     }
 
@@ -267,7 +268,7 @@ public static partial class SqlServerCostSummary
         long contractId, long[] ids, CancellationToken token,
         IReadOnlyDictionary<long, long>? procurementsByRow = null,
         Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false,PlainProbeExclusions? saleProbe=null,
-        Dictionary<long,SummarySupplierWitness>? supplierWitnesses=null,bool singleWorkLeaf=false)
+        Dictionary<long,SummarySupplierWitness>? supplierWitnesses=null,bool leavesOnly=false)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -282,8 +283,11 @@ public static partial class SqlServerCostSummary
         var rootSql = supplierWitnesses is not null ? SupplierPositionsSelectSql : clientRows is not null ? SummaryPositionColumns + ", pr.id, p.work_price, pr.supplier_id" + SummaryPositionFromSql :
             procurementsByRow is null ? SummaryPositionsSelectSql : saleProbe is not null ?
                 SummaryPositionColumns+", pr.id, pr.supplier_id"+SummaryLiteralSaleNoAreaSql+SummaryPositionFromSql : FinancialPositionsSelectSql;
-        cmd.CommandText = singleWorkLeaf ? SingleWorkLeafSql : rootSql +
-            " AND p.id IN " + selection + SummaryPositionsOrderSql + ";" +
+        var selectedRootSql=rootSql+" AND p.id IN "+selection;
+        // Keep every procurement join visible to the original ID/duplicate checks.
+        // A newly attached child removes a selected root, invalidating the entire packet.
+        cmd.CommandText = leavesOnly ? (procurementsByRow!.Count==0 ? SingleWorkLeafSql : selectedRootSql+ChildlessRootTail) :
+            selectedRootSql + SummaryPositionsOrderSql + ";" +
             (procurementsByRow is null ? SummaryComponentsSelectSql : NativeSummaryComponentsSelectSql) +
             " AND p.parent_id IN " + selection + SummaryComponentsOrderSql + ";";
         var rows = new Dictionary<long, CostSummaryRow>(ids.Length);
@@ -327,10 +331,10 @@ public static partial class SqlServerCostSummary
                     { Native=Totals.NativeClientValues.Read(reader.GetValue(4),reader.GetValue(5),reader.GetValue(17)) })) return null;
             }
         }
-        if (rows.Count != ids.Length || (!singleWorkLeaf && !reader.NextResult())) return null;
+        if (rows.Count != ids.Length || (!leavesOnly && !reader.NextResult())) return null;
         var components = 0;
         var componentCosts = new SummaryComponentCosts(procurementsByRow is not null);
-        while (!singleWorkLeaf && reader.Read())
+        while (!leavesOnly && reader.Read())
         {
             token.ThrowIfCancellationRequested();
             if (++components > SummaryComponentCosts.MaxNativeComponents || reader.IsDBNull(0)) return null;

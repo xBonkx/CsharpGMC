@@ -278,21 +278,16 @@ public static class TableColumnMenu
     {
         private Entry[] _entries = Array.Empty<Entry>();
         private SummaryColumnFit? _summaryFit;
-        private LegacyCostColumnFit? _legacyCostFit;
         private DocumentColumnFit? _documentFit;
 
         private static bool IsKsNameFlexKey(string value) =>
             value is "ks-editor" or "contract-acts-summary" or "contract-acts-summary-compact" or "contract-acts-extra";
 
-        private static bool IsLegacyCostKey(string value) =>
-            value is "cost-materials" or "smr-work" or "smr-expenses" or "cost-summary" or "cost-totals";
-
         // A reused grid can retain subscriptions from a former profile.
         // Only the fitter owning its current key may measure or apply widths,
         // including inside an already queued dispatcher callback.
         private bool OwnsSummaryFit() => _initialized && key == "estimate-summary";
-        private bool OwnsLegacyFit() => _initialized && IsLegacyCostKey(key);
-        private bool OwnsDocumentFit() => _initialized && key != "estimate-summary" && !IsLegacyCostKey(key);
+        private bool OwnsDocumentFit() => _initialized && key != "estimate-summary";
 
         internal void InvalidateSummaryFit()
         {
@@ -302,14 +297,7 @@ public static class TableColumnMenu
         internal void RequestSummaryFit()
         {
             if (OwnsSummaryFit()) _summaryFit?.Request();
-            else if (OwnsLegacyFit()) _legacyCostFit?.Request();
             else if (OwnsDocumentFit()) _documentFit?.Request();
-        }
-
-        private double? LegacyCostPreferred(DataGridColumn column)
-        {
-            if (!IsLegacyCostKey(key)) return null;
-            return DocumentPreferred(column);
         }
 
         private double? DocumentPreferred(DataGridColumn column)
@@ -363,7 +351,6 @@ public static class TableColumnMenu
             _resizeStart = null;
             _documentFit?.ReleaseMinWidths();
             if (_summaryFit is not null) _summaryFit.Suspended = false;
-            if (_legacyCostFit is not null) _legacyCostFit.Suspended = false;
             if (_documentFit is not null) _documentFit.Suspended = false;
             _entries = Array.Empty<Entry>();
             key = newKey;
@@ -483,15 +470,7 @@ public static class TableColumnMenu
                 _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, OwnsSummaryFit);
                 RequestSummaryFit();
             }
-            if (IsLegacyCostKey(key))
-            {
-                _legacyCostFit ??= new LegacyCostColumnFit(grid, LegacyCostPreferred, OwnsLegacyFit);
-                _legacyCostFit.Invalidate();
-            }
-            // The common fitter also covers unannotated, simple scalar roles
-            // in dynamically built tables. Dedicated estimate-summary and
-            // legacy cost fitters retain sole ownership of their columns.
-            if (key != "estimate-summary" && !IsLegacyCostKey(key))
+            else
             {
                 _documentFit ??= new DocumentColumnFit(grid, DocumentPreferred, OwnsDocumentFit);
                 _documentFit.Invalidate();
@@ -510,7 +489,6 @@ public static class TableColumnMenu
             }
             if (!Ready() || _resizeStart is not null) return;
             ApplyProfile(Read(), restoreDefaults: true);
-            _legacyCostFit?.Invalidate();
             _documentFit?.Invalidate();
             RequestSummaryFit();
         }
@@ -657,7 +635,6 @@ public static class TableColumnMenu
                 // A width setter may synchronously replace the column profile.
                 if (!Current()) return;
                 Save(prefs => prefs.Widths.Clear());
-                _legacyCostFit?.Invalidate();
                 _documentFit?.Invalidate();
                 if (OwnsSummaryFit()) InvalidateSummaryFit();
                 else RequestSummaryFit();
@@ -730,7 +707,6 @@ public static class TableColumnMenu
             _resizeStart = _entries.Where(x => !x.Excluded).ToDictionary(x => x.Column, x => x.Column.Width);
             _documentFit?.ReleaseMinWidths();
             if (_summaryFit is not null) _summaryFit.Suspended = true;
-            if (_legacyCostFit is not null) _legacyCostFit.Suspended = true;
             if (_documentFit is not null) _documentFit.Suspended = true;
         }
 
@@ -747,7 +723,6 @@ public static class TableColumnMenu
             if (e.ClickCount != 2 || e.OriginalSource is not Thumb thumb || HeaderFrom(thumb, grid) is null || !Ready()) return;
             var before = _entries.Where(x => !x.Excluded).ToDictionary(x => x.Column, x => x.Column.Width);
             if (_summaryFit is not null) _summaryFit.Suspended = true;
-            if (_legacyCostFit is not null) _legacyCostFit.Suspended = true;
             if (_documentFit is not null) _documentFit.Suspended = true;
             CompleteResize(before);
         }
@@ -763,7 +738,6 @@ public static class TableColumnMenu
                 finally
                 {
                     if (_resizeStart is null && _summaryFit is not null) _summaryFit.Suspended = false;
-                    if (_resizeStart is null && _legacyCostFit is not null) _legacyCostFit.Suspended = false;
                     if (_resizeStart is null && _documentFit is not null) _documentFit.Suspended = false;
                     RequestSummaryFit();
                 }

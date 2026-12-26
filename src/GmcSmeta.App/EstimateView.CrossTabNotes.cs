@@ -360,7 +360,7 @@ public partial class EstimateView
         {
             if(mode=="estimate")return EstimateTablePanel.IsVisible && row is EditableEstimateRow estimate && estimate.Id==id &&
                 !estimate.IsVirtual && !estimate.IsGroup && !estimate.IsSystem && !estimate.IsSub && !estimate.IsAreaSummary && !estimate.OutOfKp &&
-                ReferenceEquals(RowViewIndex.MountedPosition(estimate.Id),estimate) && _rows.Contains(estimate) &&
+                ReferenceEquals(RowViewIndex.MountedPosition(estimate.Id),estimate) && ContainsCrossTabEstimateRow(estimate) &&
                 (note is null || estimate.Source.Note==((string?)note.OriginalNote.Value??""));
             if(mode=="materials")return MaterialsPanel.IsVisible && row is MaterialsRow material && material.PositionId==id &&
                 !material.IsGroup && !material.IsSub && !material.IsSystemHeader && !material.HasChildren && !material.HasFact &&
@@ -466,20 +466,28 @@ public partial class EstimateView
         return Current()?new(last.Command,source,plan,Current):null;
     }
 
+    // The published estimate normally retains the reader's row ordinals.
+    // Check the actual object in the current list, not just its ID or sort key.
+    private bool ContainsCrossTabEstimateRow(EditableEstimateRow row)
+    {
+        var index=row.SortKey;
+        return (uint)index<(uint)_rows.Count && ReferenceEquals(_rows[index],row) || _rows.Contains(row);
+    }
+
     private Action<PendingCellOutcome>? BeginCrossTabEstimateNote(ScopedCellBurst burst,EditableEstimateRow row,
         CrossNoteAdmission admission,SqlWritePreparedCommand prepared)
     {
         if(admission.Note is not {Field:"note"} note || prepared.Adapter is not SqlSchema32NoteCommand ||
             prepared.Intent.Changes is not [var change] || change.Target.Id!=row.Id || change.Target.Field!="note" ||
             !change.Expected.Equals(note.OriginalNote) || !ReferenceEquals(burst.Document,_estimate) ||
-            !ReferenceEquals(burst.Cursor,_scopedCursor) || !_rows.Contains(row))return null;
+            !ReferenceEquals(burst.Cursor,_scopedCursor) || !ContainsCrossTabEstimateRow(row))return null;
         var source=row.Source;var before=(string?)note.OriginalNote.Value??"";var text=(string?)change.Desired.Value??"";
         if(source.Note!=before)return null;
         row.Note=text;
         return outcome=>
         {
             if(outcome!=PendingCellOutcome.Confirmed && ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
-                ReferenceEquals(row.Source,source) && _rows.Contains(row) && string.Equals(row.Note,text,StringComparison.Ordinal))row.Note=before;
+                ReferenceEquals(row.Source,source) && ContainsCrossTabEstimateRow(row) && string.Equals(row.Note,text,StringComparison.Ordinal))row.Note=before;
         };
     }
 

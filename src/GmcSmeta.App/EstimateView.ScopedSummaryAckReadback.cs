@@ -386,7 +386,7 @@ public partial class EstimateView
         // mapper, instead of reading the same physical roots a second time.
         var currentSupplier=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>();
         var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurements),
-            ids,token,roundClientRows:old.Data.RoundClientRows,supplierWitnesses:currentSupplier);
+            ids,token,roundClientRows:old.Data.RoundClientRows,supplierWitnesses:currentSupplier,existingProcurementLeaves:true);
         var supplierBudget=new SqlFeedProjectionBudget();
         if(currentSupplier.Count!=ids.Count || observed.Any(r=>!facts.TryGetValue(r.Id,out var fact) ||
             !suppliers.TryGetValue(r.Id,out var expected) || !currentSupplier.TryGetValue(r.Id,out var current) ||
@@ -473,7 +473,7 @@ public partial class EstimateView
                 if(text is not null)budget.Charge(text.Length);
         }
         var observed=SqlServerCostSummary.ReadFinancialRootRows(conn,tx,SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurements),
-            ids,token,roundClientRows:old.Data.RoundClientRows);
+            ids,token,roundClientRows:old.Data.RoundClientRows,existingProcurementLeaves:true);
         // The supplier route already verified every native retained fact in
         // its receipt reader. The addressed row must prove the same exact
         // fact and all other operands again, in this very Snapshot.

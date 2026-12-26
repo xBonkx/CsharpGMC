@@ -298,6 +298,18 @@ internal sealed partial class SqlFinancialGraphCommand
             operands.TryGetValue(id,out var current) && SameFinancialRootOperands(before,current,allowAdditionalQuantity:true,allowAdditionalWork:true) &&
             AddressedFinancialRoot.MatchesGraph(proofBasis,current));
 
+    // A full native Snapshot includes unrelated roots. Select by the proved
+    // receipt addresses, never by scanning that whole map. A missing operand
+    // stays missing: the caller's exact-count and per-root checks must fail.
+    internal static Dictionary<long,SqlMaterialMarkupOriginal> SelectFinancialRootOperands(
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> all,IEnumerable<long> ids)
+    {
+        var selected=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        foreach(var id in ids)
+            if(all.TryGetValue(id,out var row))selected[id]=row;
+        return selected;
+    }
+
     internal static bool MatchesFinancialRootNotes(SqlFinancialGraphOriginal displayed,FinancialRootSeries series,
         IReadOnlyDictionary<long,(SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)> writes,
         IReadOnlyDictionary<long,SqlNoteWriteBaseline> observed) => writes.All(w=>observed.TryGetValue(w.Key,out var note) &&
@@ -423,12 +435,12 @@ internal sealed partial class SqlFinancialGraphCommand
                 !terminalNote.OriginalNote.Equals(write.Receipt.Changes[0].After))return null;
         }
         else if(notes.Count!=0 && (!MatchesFinancialRootNotes(displayed,series,notes,observedNotes!) ||
-            !MatchesFinancialRootNoteOperands(displayed,series,notes.Keys.ToArray(),operands.Where(p=>notes.ContainsKey(p.Key)).ToDictionary())))return null;
+            !MatchesFinancialRootNoteOperands(displayed,series,notes.Keys,SelectFinancialRootOperands(operands,notes.Keys))))return null;
         var graph=displayed.Graph;
         if(numbers.Count!=0)
         {
             if(!ExactFinancialRootChain(displayed,numbers,session,out var last) ||
-                !FinancialRootTerminalMatches(last,operands.Where(p=>numbers.Any(n=>n.Command.addressedFinancialRoot!.Position==p.Key)).ToDictionary()))return null;
+                !FinancialRootTerminalMatches(last,SelectFinancialRootOperands(operands,numbers.Select(n=>n.Command.addressedFinancialRoot!.Position))))return null;
             graph=last.ExpectedGraph;
         }
         foreach(var (receipt,after) in texts)

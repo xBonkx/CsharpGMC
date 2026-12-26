@@ -3620,3 +3620,36 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 - [ ] Existing `AssignSummaryMixed` + `SelectSummaryPreviewRows` / `DeferredSummaryText`: known exact supplier, все selected existing procurement ID + отсутствующие строки, исходный native fact NULL/0/точное FLOAT и owner/каталог проверены, новое procurement ID не выдумывается; суммы/количество/цены остаются прежними. Несовпадающий снимок или неизвестное каноническое имя не создаёт кадр. SQL writer/receipt/Undo unchanged.
 - [ ] 03.2: opt-in real WPF/SQL `GMC_INPUT_SUMMARY_GROUP_SAVE=1` in existing runtime-input runner (explicit disposable GUID/deployment/epoch), complete ordinary mixed group fixture required; real name edit, generated catalog receipt, native readback, own Undo and competing peer raw-draft/receipt test. Скомпилирован, не выполнен на Windows/SQL. 03.1 active grouped editor handoff и 03.2 actual positive/peer native run остаются открыты — не ослаблять проверку.
 - App.Checks cross-target Release 0 ошибок; Core.Tests 214/216 (2 прежних assertions на неизменённом `SqlPlainPositionRead.SummaryRootProofSql`, ожидают объединённое OR-условие); новые synthetic mixed cases 2/2. Рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1817"></a>
+
+## A1817 — 04.2 — Сверка групп существующих прямых поставщиков — CODE READY (узкий набор)
+
+- [ ] До 2500 точных company root/procurement пар, пакеты ≤128 в одном Snapshot с единым projection budget. Дубли, пропуски, чужой владелец, дети и посторонние правки не публикуются. Штатный MaterialSupplierTransition и квитанция сохранены; live группа и конкуренция отдельно.
+
+<a id="s01-accept-a1818"></a>
+
+## A1818 — 04.3/04.4 — Сводная: листовой факт / существующий поставщик — CODE READY (узкий набор)
+
+- [ ] В том же Snapshot вместо двух результатов один: анти-join любых физических детей, точный состав корней и procurement ID, штатные native qty/price/group witnesses и fallback при несовпадении. SQL round trip прежний; составные/новые закупки отдельно.
+
+<a id="s01-accept-a1819"></a>
+
+## A1819 — 05.3.1 — Адресный выбор из готового снимка КП — CODE READY (узкий набор)
+
+- [ ] Смешанные число + название/единица и число + примечание извлекают operands по ID собственных квитанций, без трёх повторных обходов всего словаря. Проверки owner, состав, количество, native values и missing ID сохранены; исходное чтение и SQL-подтверждение диапазонов остаются.
+
+<a id="s01-accept-a1820"></a>
+
+## A1820 — Дополнительно — Экспорт КП — CODE READY
+
+- [ ] В штатном S‑01 экспорт Excel/PDF получает точную шапку последним result set уже существующего EstimateReader batch, одно SQL-обращение меньше. Legacy вариант, финансовые расчёты, договор/подписи, курсор и post-render freshness guard неизменны. Проверить выходной файл и повторную сверку в native Windows.
+
+<a id="s01-accept-a1821"></a>
+
+## A1821 — 02.5 — Следующий ввод примечания КП и переключение вкладок — CODE READY (узкий набор)
+
+- [ ] Cross-tab note проверяет фактический объект по порядковому индексу с прежним fallback при нестандартном порядке; общий сброс активного редактора переиспользует mounted WPF-контейнер и проверяет его после callback, не трогает отправленный FIFO. Физические переходы и независимый ввод на двух клиентах отдельно.
+
+- Release product cross-target build: 0 ошибок; тесты не запускались по поручению владельца.

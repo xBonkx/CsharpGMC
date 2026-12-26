@@ -23,7 +23,7 @@ internal sealed partial class SqlFinancialGraphCommand
         bool workbookPlanFacts = false, bool companyFamilyWorkbook = false,bool summaryQuantity=false,bool summaryWork=false,
         bool confirmedSupplierRoots=false)
     {
-        if(confirmedSupplierRoots && (snapshotPositionsCount is not (1 or 2) || lockAbsence || knownChildrenCount!=0 ||
+        if(confirmedSupplierRoots && (snapshotPositionsCount==0 || lockAbsence || knownChildrenCount!=0 ||
             standaloneWorkbook || workbookPlanFacts || companyFamilyWorkbook))
             throw new ArgumentException("Retained supplier keys require an exact company Snapshot selection.");
         if((summaryQuantity || summaryWork) && !summaryOperands)throw new ArgumentException("Summary quantity/work needs its native operand packet.");
@@ -149,17 +149,19 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,
         IReadOnlySet<long>? priorQuantities)
     {
-        if(native is not {Count:1 or 2} || priorQuantities is null)return null;
+        if(native is not {Count:>0 and <=SqlProcurementFieldCommand.MaxOwnedPositions} || priorQuantities is null)return null;
         var keys=new Dictionary<long,long>(native.Count);
+        var procurements=new HashSet<long>();
         foreach(var (before,after) in native)
             if(!before.IsStandaloneCompanySupplier(owner) || !after.IsStandaloneCompanySupplier(owner) ||
                 !before.SameOwnership(after) || priorQuantities.Contains(before.PositionId) ||
-                keys.ContainsValue(before.ProcurementId) || !keys.TryAdd(before.PositionId,before.ProcurementId))return null;
+                before.PositionId<=0 || before.ProcurementId<=0 || !procurements.Add(before.ProcurementId) ||
+                !keys.TryAdd(before.PositionId,before.ProcurementId))return null;
         return keys;
     }
 
-    // Same native range proof as the point readback, once for the exact FIFO
-    // roots. No full-owner selection, no changes to writer locks or families.
+    // Keep every packet of one supplier transition in the same Snapshot. A
+    // borrowed procurement or repeated position across packets rejects the entire ACK.
     internal static bool IndependentCompanyRowsCurrent(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
         IReadOnlyList<long> positions,CancellationToken token=default,IReadOnlyDictionary<long,long>? confirmedSupplierRoots=null)
     {
@@ -167,8 +169,22 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         try
         {
-            using var cmd=CompanyQuantityCommand(conn,tx,owner,null,snapshotPositions:positions,confirmedSupplierRoots:confirmedSupplierRoots is not null);
-            return ReadExactIndependentCompanyRows(cmd,positions,token,confirmedSupplierRoots:confirmedSupplierRoots);
+            var budget=new SqlFeedProjectionBudget();
+            if(confirmedSupplierRoots is null || positions.Count<=SqlWriteQueueMode.MaxPendingCommands)
+                return Read(positions,confirmedSupplierRoots);
+            if(positions.Count>SqlProcurementFieldCommand.MaxOwnedPositions || confirmedSupplierRoots.Count!=positions.Count ||
+                !positions.ToHashSet().SetEquals(confirmedSupplierRoots.Keys) ||
+                confirmedSupplierRoots.Values.Distinct().Count()!=positions.Count)return false;
+            foreach(var batch in positions.Chunk(SqlWriteQueueMode.MaxPendingCommands))
+                if(!Read(batch,batch.ToDictionary(id=>id,id=>confirmedSupplierRoots[id])))return false;
+            return true;
+
+            bool Read(IReadOnlyList<long> ids,IReadOnlyDictionary<long,long>? roots)
+            {
+                token.ThrowIfCancellationRequested();
+                using var cmd=CompanyQuantityCommand(conn,tx,owner,null,snapshotPositions:ids,confirmedSupplierRoots:roots is not null);
+                return ReadExactIndependentCompanyRows(cmd,ids,token,budget,confirmedSupplierRoots:roots);
+            }
         }
         catch(SqlWriteDependencyException) { return false; }
     }
@@ -187,7 +203,7 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,SummaryPlanClearTarget>? planFacts=null,IReadOnlyDictionary<long,long>? confirmedSupplierRoots=null)
     {
         var remaining=positions.ToHashSet();
-        if(confirmedSupplierRoots is not null && (planFacts is not null || remaining.Count is not (1 or 2) ||
+        if(confirmedSupplierRoots is not null && (planFacts is not null || remaining.Count>SqlWriteQueueMode.MaxPendingCommands ||
             confirmedSupplierRoots.Count!=remaining.Count || confirmedSupplierRoots.Values.Distinct().Count()!=remaining.Count))return false;
         if (reader.FieldCount!=(confirmedSupplierRoots is not null?3:planFacts is null?2:8) || remaining.Count!=positions.Count || remaining.Count==0) return false;
         budget ??= new SqlFeedProjectionBudget();
@@ -196,7 +212,7 @@ internal sealed partial class SqlFinancialGraphCommand
             token.ThrowIfCancellationRequested();
             var id=SqlInteger.ReadInt64(reader,0);
             if(!remaining.Remove(id) || !IsOrdinaryQuantityRow(reader,budget)) return false;
-            if(confirmedSupplierRoots is not null && (!confirmedSupplierRoots.TryGetValue(id,out var procurement) ||
+            if(confirmedSupplierRoots is not null && (id<=0 || !confirmedSupplierRoots.TryGetValue(id,out var procurement) ||
                 procurement<=0 || reader.IsDBNull(2) || SqlInteger.ReadInt64(reader,2)!=procurement))return false;
             if (planFacts is not null)
             {

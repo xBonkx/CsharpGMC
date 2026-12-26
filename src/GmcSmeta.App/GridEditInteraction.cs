@@ -557,11 +557,20 @@ internal static class GridEditInteraction
             ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(grid.Items, items) &&
             ReferenceEquals(grid.CurrentCell.Item, item.Item) && ReferenceEquals(grid.CurrentCell.Column, item.Column) &&
             items?.IsAddingNew != true && (items?.IsEditingItem != true || ReferenceEquals(items.CurrentEditItem, row));
-        bool SameEditor() => SameContext() && ReferenceEquals(EditingCellContent(grid), editor);
         if (editor is null) return SameContext() && FinishIdleRowEdit(grid, SameContext);
+        // The live editor already identifies its containers. Recheck them after each
+        // callback without asking the grid to find a row by item on every check.
+        var cell = Ancestor<DataGridCell>(editor);
+        var mounted = cell is null ? null : Ancestor<DataGridRow>(cell);
+        bool SameEditor() => SameContext() && (mounted is null
+            ? ReferenceEquals(EditingCellContent(grid), editor)
+            : ReferenceEquals(EditingCellContent(grid, mounted, cell), editor));
         if (!SameEditor()) return false;
-        restoreLocal?.Invoke(editor);
-        if (!SameEditor()) return false;
+        if (restoreLocal is not null)
+        {
+            restoreLocal(editor);
+            if (!SameEditor()) return false;
+        }
         // Clear the unsent target before WPF moves keyboard focus. A TwoWay
         // LostFocus binding must not put the discarded string back into the row.
         FindTextEditor(editor)?.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();

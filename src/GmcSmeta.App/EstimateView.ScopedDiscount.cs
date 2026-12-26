@@ -1250,8 +1250,9 @@ public partial class EstimateView
                         displayedFinancial is {} held && held.Original.Identity==firstRoot.Identity && held.Original.FixtureNonce==firstRoot.FixtureNonce &&
                         SqlLinkedFinancialGraph.Same(held.Original.Graph,firstRoot.Graph) && cells is not null &&
                         SqlFinancialGraphCommand.CaptureFinancialRootNotes(firstRoot,noteSeries,fullRead.Writes,originalNotes,literalSession,out var numbers) is {} noteWrites &&
-                        (!noteWrites.Values.Any(w=>w.Command.IsSingleMaterialNote) || SqlFinancialGraphCommand.MatchesFinancialRootNoteOperands(firstRoot,noteSeries,
-                            noteWrites.Keys.ToArray(),fullRoot.FinancialRoots?.Operands.Where(p=>noteWrites.ContainsKey(p.Key)).ToDictionary(p=>p.Key,p=>p.Value))) &&
+                        (!noteWrites.Values.Any(w=>w.Command.IsSingleMaterialNote) || fullRoot.FinancialRoots is {} noteRoots &&
+                            SqlFinancialGraphCommand.MatchesFinancialRootNoteOperands(firstRoot,noteSeries,noteWrites.Keys,
+                                SqlFinancialGraphCommand.SelectFinancialRootOperands(noteRoots.Operands,noteWrites.Keys))) &&
                         SqlFinancialGraphCommand.MatchesFinancialRootNotes(firstRoot,noteSeries,noteWrites,noteWrites.Keys.Where(id=>
                             originalNotes[id].Field=="note"?cells.Notes.ContainsKey(id):cells.AdditionalText.ContainsKey((id,"cost_note")))
                             .ToDictionary(id=>id,id=>originalNotes[id].Field=="note"?cells.Notes[id]:cells.AdditionalText[(id,"cost_note")])))
