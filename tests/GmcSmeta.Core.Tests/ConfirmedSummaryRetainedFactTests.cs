@@ -152,6 +152,49 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Throws<SqlWriteDependencyException>(()=>Exact(fresh,row,actual,budget:exhausted));
     }
     [Fact]
+    public void ConfirmedGroupFactSharesOpeningFoldAndPatchesOnlyReceiptRootsIncludingUndo()
+    {
+        const int count=2500;
+        var ids=new HashSet<long>{1,1250,count};
+        var raw=Enumerable.Range(1,count).Select(i=>SqlServerCostSummary.MapNativeSummaryPosition(i,2,
+            ids.Contains(i)?"QA":"other","m",2d,10d,5d,3d,4d,2d,"A","","",true,10000L+i,true,10)).ToList();
+        var original=SqlServerCostSummary.FinalizePrivateSummaryRows(raw,default,
+            new SqlServerCostSummary.SummaryComponentCosts(captureNative:true),openingBounds:true)!
+            .Attach(new([(2L,"system",false)],raw,[],[],0m));
+        var opening=CostSummaryAmounts.PrepareSnapshot(original);
+        var seed=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryPrepareIndexedSnapshot(opening));
+        Assert.Same(opening.Amounts,seed.Amounts);
+        var rows=SqlServerCostSummary.SelectUniqueSummaryRows(seed.Data,ids,default)!;
+        Assert.Equal(ids.Count,rows.Count);
+        Assert.All(ids,id=>Assert.Same(original.Rows[(int)id-1],rows[id]));
+
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var writer=SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFactGroup(Guid.NewGuid().ToString("N"),
+            ids.Select(id=>FactOriginal(id,10000+id,epoch,2d)).ToArray(),Guid.NewGuid(),session,"3",("QA","m"),Guid.NewGuid());
+        var receipt=new SqlWriteReceipt(writer.Intent,writer.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var observed=receipt.Changes.Select(c=>Read(c.Target.Id-10000,c.Target.Id,10,"A",(double?)c.After.Value)).ToArray();
+        var fields=ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.FactCost);
+        var projected=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(seed.Data,fields,observed,out _));
+        Assert.Equal(ids.Select(id=>(int)id-1).Order(),GmcSmeta.Core.Domain.CostRowPreview.TryGetChangedIndices(seed.Data.Rows,projected.Rows)!.Order());
+        Assert.Null(CostSummaryAmounts.TryUpdateSnapshot(opening,projected)); // unrelated row buffer cannot attest this delta
+        var terminal=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(seed,projected));
+        Assert.True(terminal.Exact);
+        Assert.Equal(CostSummaryAmounts.Calculate(projected),terminal.Amounts);
+        Assert.Equal(6m,terminal.Amounts.MaterialCost-seed.Amounts.MaterialCost);
+        Assert.Same(original.Rows[1],projected.Rows[1]);
+
+        var inverse=writer.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var undoRows=inverse.Intent.Changes.Select(c=>Read(c.Target.Id-10000,c.Target.Id,10,"A",(double?)c.Desired.Value)).ToArray();
+        var restored=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(projected,fields,undoRows,out _));
+        Assert.Equal(opening.Amounts,CostSummaryAmounts.TryUpdateSnapshot(terminal,restored)!.Amounts);
+        var first=observed[0];
+        observed[0]=Read(first.Id,10000+first.Id,10,"A",3d,qty:Math.BitIncrement(2d));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(seed.Data,fields,observed,out _));
+        observed[0]=Read(first.Id,10000+first.Id,20,"A",3d);
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(seed.Data,fields,observed,out _));
+    }
+
+    [Fact]
     public void ActualMaterialsFactReceiptUsesSharedSummaryMapperAndRoleRebuildOnPresenceChange()
     {
         var app=AppResourceSource.AppDirectory();
@@ -164,6 +207,11 @@ public sealed class ConfirmedSummaryRetainedFactTests
             Assert.Contains(fragment,proof);
         Assert.DoesNotContain("SqlServerCostSummary.Summary(",proof);
         Assert.DoesNotContain("SqlProcurementFieldOriginal.ReadCurrent",proof);
+        Assert.Contains("var (baseline,cache)=SummaryAckBasis(summary,token)",proof);
+        Assert.Contains("SelectUniqueSummaryRows(baseline,ids,token)",proof);
+        Assert.DoesNotContain("TryGetUniqueById",proof);
+        Assert.Contains("TryPatchPlanningRows(baseline,ids.ToDictionary",proof);
+        Assert.Contains("PrepareSummaryProjection(projected,summary.Options,token,cache)",proof);
         var core=Path.Combine(Directory.GetParent(app)!.FullName,"GmcSmeta.Core","Db");
         var delta=File.ReadAllText(Path.Combine(core,"SqlServerCostSummary.Delta.cs"));
         Assert.Contains("supplierWitnesses is not null ? SupplierPositionsSelectSql",delta);

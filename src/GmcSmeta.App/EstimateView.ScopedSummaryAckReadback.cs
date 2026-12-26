@@ -187,6 +187,19 @@ public partial class EstimateView
         {return null;}
     }
 
+    // The global amount fold can seed an addressed work or invoice-fact ACK
+    // only from the actual mounted opening. These are the very same native
+    // row objects; never substitute an equal DTO, or a stale visit's cache.
+    private static (CostSummaryData Data,SummaryPreparationCache Cache) SummaryAckBasis(
+        AddressedSummarySeed summary,CancellationToken token)
+    {
+        var data=summary.Original.Data;var cache=summary.Cache;
+        if(cache.Amounts is {} opening && ReferenceEquals(opening.Data,data) &&
+            CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token) is {} seed)
+            return (seed.Data,ReferenceEquals(seed,opening)?cache:cache with {Amounts=seed});
+        return (data,cache);
+    }
+
     private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(SqlConnection conn,SqlTransaction tx,string nonce,
         AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,
         IReadOnlySet<string> kinds,IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? native,CancellationToken token,bool requireNoProcurement=false)
@@ -240,10 +253,7 @@ public partial class EstimateView
         // Reuse the privately indexed opening and its ONE amount fold if this
         // exact source is available. The final patch contains actual native
         // readback rows; no provisional indexed image becomes SQL authority.
-        var cache=summary.Cache;
-        var seed=cache.Amounts is {} opening && ReferenceEquals(opening.Data,old.Data)
-            ? CostSummaryAmounts.TryPrepareIndexedSnapshot(opening,token):null;
-        var baseline=seed?.Data??old.Data;
+        var (baseline,cache)=SummaryAckBasis(summary,token);
         var ids=fields.Keys.ToHashSet();
         if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} rows)return null;
         var procurement=new Dictionary<long,long>();
@@ -289,7 +299,7 @@ public partial class EstimateView
         var sales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,terminal.Cursor,token);
         var snapshot=old with {Data=projected,Numbers=numbers with {Numbers=updatedNumbers},Financial=financial,
             NumberedPlan=numbered,Transfer=transfer,Articles=articles,OrdinarySales=sales};
-        var prepared=PrepareSummaryProjection(projected,summary.Options,token,seed is null?cache:cache with {Amounts=seed});
+        var prepared=PrepareSummaryProjection(projected,summary.Options,token,cache);
         return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);
     }
 
@@ -346,6 +356,8 @@ public partial class EstimateView
         var ids=writer.PositionIds.ToHashSet();
         if(ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions || native.Count!=ids.Count || receipt.Changes.Count!=ids.Count ||
             receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement || c.Target.Field!="cost_price"))return null;
+        var (baseline,cache)=SummaryAckBasis(summary,token);
+        if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} rows)return null;
         var cursor=terminal.Cursor;var suppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(originalSuppliers);
         var procurements=new Dictionary<long,long>();var seen=new HashSet<long>();var changes=receipt.Changes.ToDictionary(c=>c.Target);
         var facts=new Dictionary<long,SqlProcurementFieldOriginal>();
@@ -359,8 +371,7 @@ public partial class EstimateView
                 after.Value.Value is double amount && (!double.IsFinite(amount) || amount<0) ||
                 !changes.TryGetValue(new(SqlWriteEntity.Procurement,before.ProcurementId,"cost_price"),out var change) ||
                 !before.Value.Equals(change.Before) || !after.Value.Equals(change.After) ||
-                !CostRowPreview.TryGetUniqueById(old.Data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row,token) ||
-                !SummaryProcurementRowMatches(row,witness))return null;
+                !SummaryProcurementRowMatches(rows[id],witness))return null;
             var next=witness with {NativeInvoiceFact=(double?)after.Value.Value};
             if(!next.MatchesFact(after,cursor.ProtocolEpoch,owner.ContractId,id))return null;
             presenceChanged|=witness.NativeInvoiceFact.HasValue!=next.NativeInvoiceFact.HasValue;
@@ -378,7 +389,7 @@ public partial class EstimateView
         if(currentSupplier.Count!=ids.Count || observed.Any(r=>!facts.TryGetValue(r.Id,out var fact) ||
             !suppliers.TryGetValue(r.Id,out var expected) || !currentSupplier.TryGetValue(r.Id,out var current) ||
             !SqlServerCostSummary.MatchesSelectedSummaryFactSupplier(expected,current,r,fact,owner,supplierBudget)))return null;
-        if(SqlServerCostSummary.TryPatchPlanningRows(old.Data,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.FactCost),
+        if(SqlServerCostSummary.TryPatchPlanningRows(baseline,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.FactCost),
             observed,out _,token) is not {} projected)return null;
         OwnedSummarySnapshot? snapshot;
         if(presenceChanged)
@@ -399,7 +410,7 @@ public partial class EstimateView
         // Procurement presence does not change, so the existing ordinary sale
         // publication remains valid, re-bound to the same precise new cursor.
         snapshot=snapshot with {OrdinarySales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,cursor,token)};
-        return new(source,terminal,Summary:snapshot,SummaryProjection:PrepareSummaryProjection(projected,summary.Options,token,summary.Cache));
+        return new(source,terminal,Summary:snapshot,SummaryProjection:PrepareSummaryProjection(projected,summary.Options,token,cache));
     }
     private static AddressedCostReadback? PrepareConfirmedSummarySupplierRead(SqlConnection conn,SqlTransaction tx,string nonce,
         AddressedCostRead source,ScopedFinancialBasis terminal,EstimateDocument document,SqlWriteFeedPage page,
