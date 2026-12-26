@@ -13,7 +13,8 @@ internal static class SqlObjectArchiveFamilyChecks
         SqlWriteValue[] ReadAnnex(SqlTransaction read)
         {
             using var cmd = new SqlCommand(
-                "SELECT locked_by,form,declared_total,locked FROM dbo.contracts WHERE id=@annex;", conn, read);
+                "SELECT locked_by,form,declared_total,locked FROM dbo.contracts WHERE id=@annex;",
+                read.Connection ?? throw new InvalidOperationException("Missing read transaction."), read);
             cmd.Parameters.Add("@annex", SqlDbType.BigInt).Value = annex;
             using var reader = cmd.ExecuteReader();
             if (!reader.Read()) throw new InvalidOperationException("Missing protected appendix.");
@@ -63,10 +64,17 @@ internal static class SqlObjectArchiveFamilyChecks
             { }
         }
         finally { tx.Rollback(); }
-        using var check = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-        SqlWriteClientAdmission.RequireOwnedFixture(conn, check, nonce);
+        // Rollback released the trial's exclusive operation lock. The
+        // journal lookup deliberately requires that lock even for absence.
+        // Observe through a fresh owned session and the same canonical
+        // operation/protocol prefix, without entering a writer or retrying DML.
+        using var readerConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(conn.ConnectionString, nonce);
+        using var check = readerConn.BeginTransaction(IsolationLevel.ReadCommitted);
+        SqlWriteClientAdmission.RequireOwnedFixture(readerConn, check, nonce);
+        SqlWriteScopeLocks.Acquire(readerConn, check, new SqlWriteScopePlan(
+            prepared.ExecutionScope.Requests.Take(SqlWriteScopeLocks.ReservedExecutorRequests)));
         if (!original.SequenceEqual(ReadAnnex(check)) ||
-            SqlWriteReceiptStore.Lookup(conn, check, command.Intent).State != SqlWriteJournalState.NotRecorded)
+            SqlWriteReceiptStore.Lookup(readerConn, check, command.Intent).State != SqlWriteJournalState.NotRecorded)
             throw new InvalidOperationException("Archive fault retained a changed appendix or terminal receipt.");
         check.Rollback();
     }
