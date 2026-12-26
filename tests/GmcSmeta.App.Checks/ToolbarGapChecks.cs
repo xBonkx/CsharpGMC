@@ -5,23 +5,18 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using GmcSmeta.App;
-using Microsoft.Data.SqlClient;
 
 /// <summary>
-/// SPACE-12 acceptance: adjacent toolbar items must not add two touching
-/// margins. The compiled CostSummaryPane is measured offline at a wide and a
-/// narrow width (the narrow width forces wrapping). Every pair of neighbouring
-/// visible toolbar items is checked: on one row the real gap must equal the
-/// single trailing/leading margin, and a wrapped pair must keep the shared
-/// 4-DIP wrap clearance. The Materials view/sort mode controls are checked
-/// explicitly because their old 6-DIP left margin doubled the gap.
+/// SPACE-12 acceptance on the compiled Materials and Summary toolbars. Measure
+/// all adjacent visible pairs and force wrapping in the current layout. The
+/// retired CostSummaryPane had a different tab/vertical-clearance policy;
+/// current Summary's 6-DIP group wrap is checked by SummaryToolbarChecks.
 /// </summary>
 internal static class ToolbarGapChecks
 {
     private const double WideWidth = 1000;
     private const double NarrowWidth = 640;
     private const double Height = 760;
-    private const double MinWrapGap = 4;
     private const double Tolerance = 0.6;
 
     internal static void Run(string? outputDirectory = null, bool writeEvidence = true)
@@ -30,128 +25,94 @@ internal static class ToolbarGapChecks
         if (writeEvidence) Directory.CreateDirectory(output);
 
         var report = new List<string> { "tab\twidth\tleft\tright\trow\tgap\texpected" };
-        var wideHost = CreateHost(out var widePane);
+        var resources = Application.Current.Resources.MergedDictionaries;
+        var assembly = typeof(EstimateView).Assembly.GetName().Name;
+        var dictionary = new ResourceDictionary
+        {
+            Source = new Uri($"pack://application:,,,/{assembly};component/EstimateViewResources.xaml")
+        };
+        resources.Add(dictionary);
         try
         {
-            Measure(wideHost, widePane, WideWidth, output, writeEvidence, "wide", report);
+            Measure(new EstimateMaterialsPanel(), "materials", WideWidth, output, writeEvidence, report);
+            Measure(new EstimateMaterialsPanel(), "materials", NarrowWidth, output, writeEvidence, report);
+            Measure(new EstimateSummaryPanel(), "summary", WideWidth, output, writeEvidence, report);
+            Measure(new EstimateSummaryPanel(), "summary", NarrowWidth, output, writeEvidence, report);
         }
-        finally { wideHost.Child = null; }
-
-        var narrowHost = CreateHost(out var narrowPane);
-        try
-        {
-            Measure(narrowHost, narrowPane, NarrowWidth, output, writeEvidence, "narrow", report);
-        }
-        finally { narrowHost.Child = null; }
-
+        finally { resources.Remove(dictionary); }
         if (writeEvidence)
             File.WriteAllLines(Path.Combine(output, "space12-toolbar-gaps.txt"), report);
-
-        Console.WriteLine("PASS SPACE-12 toolbar gaps: adjacent cost-toolbar items use one trailing margin, " +
-            "the Materials view/sort mode controls no longer add a second left margin, and wrapped rows keep 4 DIP clearance " +
-            "at 1000 and 640 DIP.");
+        Console.WriteLine("PASS SPACE-12: current Materials and Summary toolbar pairs use one touching margin, without row overlap at 1000 and 640 DIP (no SQL).");
         if (writeEvidence) Console.WriteLine("SPACE-12 evidence: " + output);
     }
 
-    private static Border CreateHost(out CostSummaryPane pane)
+    private static void Measure(Grid pane, string tab, double width, string output,
+        bool writeEvidence, List<string> report)
     {
-        var connection = new SqlConnectionStringBuilder
+        var host = new Border { Background = Brushes.White, Child = pane };
+        try
         {
-            DataSource = ".",
-            InitialCatalog = "GmcSmetaPilot_E2E_Space12",
-            IntegratedSecurity = true,
-            TrustServerCertificate = true,
-        }.ConnectionString;
-        pane = new CostSummaryPane(connection, 1, "SPACE-12");
-        return new Border { Background = Brushes.White, Child = pane };
-    }
-
-    private static void Measure(Border host, CostSummaryPane pane, double width, string output,
-        bool writeEvidence, string scope, List<string> report)
-    {
-        var tabs = Named<TabControl>(pane, "CostTabs");
-        var tabNames = new[] { "materials", "smr", "summary", "totals" };
-        for (var index = 0; index < tabs.Items.Count; index++)
-        {
-            tabs.SelectedIndex = index;
+            // Supply both states of the actual filter chrome; these actions are
+            // normally exposed by the owning view when filters are available.
+            foreach (var name in new[] { "MaterialsNoCostToggle", "MaterialsNoPriceToggle",
+                         "MaterialsResetViewButton", "SummaryResetViewButton" })
+                if (pane.FindName(name) is ButtonBase action) action.Visibility = Visibility.Visible;
             Layout(host, width);
-            var tab = (TabItem)tabs.Items[index];
-            var content = (FrameworkElement)tab.Content;
-            var panels = Descendants<WrapPanel>(content)
-                .Where(panel => panel.Visibility == Visibility.Visible)
-                .Where(panel => panel.Children.OfType<FrameworkElement>()
-                    .Count(child => child.Visibility == Visibility.Visible) >= 2)
-                .Where(panel => panel.Children.OfType<FrameworkElement>()
-                    .Any(child => child is ButtonBase or ComboBox or TextBox))
-                .ToArray();
-            Require(panels.Length > 0 || index == 3,
-                $"{scope}: tab {tab.Header} has no toolbar WrapPanel.");
+            var panels = tab == "materials"
+                ? new[] { pane.Children.OfType<WrapPanel>().Single() }
+                : new[] { Named<WrapPanel>(pane, "SummaryActions"), Named<WrapPanel>(pane, "SummaryFilters") };
+            int pairs = 0, wraps = 0;
             foreach (var panel in panels)
             {
                 var items = panel.Children.OfType<FrameworkElement>()
                     .Where(child => child.Visibility == Visibility.Visible).ToArray();
+                Require(items.Length >= 2, $"{tab}: toolbar lost visible controls.");
                 for (var i = 0; i + 1 < items.Length; i++)
-                    CheckPair(panel, items[i], items[i + 1], tabNames[index], width, scope, report);
+                {
+                    if (Math.Abs(LayoutInformation.GetLayoutSlot(items[i]).Top -
+                            LayoutInformation.GetLayoutSlot(items[i + 1]).Top) >= Tolerance) wraps++;
+                    CheckPair(panel, items[i], items[i + 1], tab, width, report);
+                    pairs++;
+                }
             }
-
-            CheckNamedTab(index, pane, tabNames[index], width, scope, report);
-            if (writeEvidence && (index < 2 || width == WideWidth))
+            Require(pairs > 0, $"{tab}: no live toolbar pair was measured.");
+            // Materials' full visible action inventory must exercise the wrap
+            // path at the narrow width, rather than passing only one-row checks.
+            if (tab == "materials" && width == NarrowWidth)
+                Require(wraps > 0, "Materials narrow toolbar did not wrap.");
+            // The former view/sort ComboBoxes were replaced by shared menus;
+            // assert the actual adjacent grouping/sorting controls explicitly.
+            var group = Named<Button>(pane, tab == "materials" ? "MaterialsGroupingButton" : "SummaryGroupButton");
+            var sort = Named<Button>(pane, tab == "materials" ? "MaterialsSortingButton" : "SummarySortButton");
+            Require(group.Margin.Left == 0 && sort.Margin.Left == 0,
+                $"{tab}: grouping/sorting controls add a second left margin.");
+            var groupPanel = (WrapPanel)VisualTreeHelper.GetParent(group);
+            Require(ReferenceEquals(VisualTreeHelper.GetParent(sort), groupPanel) &&
+                    groupPanel.Children.IndexOf(sort) == groupPanel.Children.IndexOf(group) + 1,
+                $"{tab}: grouping and sorting must remain adjacent in their toolbar.");
+            // The title's transfer and Excel actions are the real Summary action
+            // successors. Their StackPanel is separate from the filter bar.
+            if (tab == "summary")
             {
-                var name = $"space12-{tabNames[index]}-{(int)width}";
-                Render(host, Path.Combine(output, name + ".png"),
-                    dpiVariants: index == 0);
+                var transfer = Named<Button>(pane, "SummaryTransferSmrButton");
+                var excel = Named<Button>(pane, "SummaryExcelButton");
+                var title = (StackPanel)VisualTreeHelper.GetParent(transfer);
+                Require(ReferenceEquals(VisualTreeHelper.GetParent(excel), title), "Summary title actions separated.");
+                CheckPair(title, transfer, excel, tab, width, report);
             }
+            if (writeEvidence) Render(host, Path.Combine(output, $"space12-{tab}-{(int)width}.png"),
+                dpiVariants: tab == "materials" && width == WideWidth);
         }
+        finally { host.Child = null; }
     }
 
-    private static void CheckNamedTab(int index, CostSummaryPane pane, string tab, double width,
-        string scope, List<string> report)
-    {
-        if (index == 0)
-        {
-            var view = Named<ComboBox>(pane, "CostViewMode");
-            var sort = Named<ComboBox>(pane, "CostSortMode");
-            Require(view.Margin.Left == 0 && sort.Margin.Left == 0,
-                $"{scope}: Materials view/sort mode still carry a left margin " +
-                $"({view.Margin.Left}/{sort.Margin.Left}); the gap before them would double.");
-            Require(GapBefore(pane, view) <= 6 + Tolerance,
-                $"{scope}: gap before the Materials view mode is {GapBefore(pane, view):0.#} DIP instead of one 6-DIP gap.");
-            Require(GapBefore(pane, sort) <= 6 + Tolerance,
-                $"{scope}: gap before the Materials sort mode is {GapBefore(pane, sort):0.#} DIP instead of one 6-DIP gap.");
-            report.Add($"{tab}\t{width:0}\t-\tCostViewMode\tmargin-left\t0\t0");
-            report.Add($"{tab}\t{width:0}\t-\tCostSortMode\tmargin-left\t0\t0");
-        }
-        else if (index == 1)
-        {
-            var add = Named<Button>(pane, "ExpenseAddButton");
-            var delete = Named<Button>(pane, "ExpenseDeleteButton");
-            Require(add.Margin.Left == 0 && delete.Margin.Left == 0,
-                $"{scope}: SMR expense buttons still carry a left margin " +
-                $"({add.Margin.Left}/{delete.Margin.Left}); adjacent buttons would double the gap.");
-            Require(GapBetween(pane, add, delete) <= 6 + Tolerance,
-                $"{scope}: gap between the SMR expense buttons is {GapBetween(pane, add, delete):0.#} DIP instead of one 6-DIP gap.");
-            report.Add($"{tab}\t{width:0}\tExpenseAddButton\tExpenseDeleteButton\tmargin-left\t0\t0");
-        }
-        else if (index == 2)
-        {
-            var excel = Named<Button>(pane, "SummaryExcelButton");
-            var markup = Named<Button>(pane, "MarkupButton");
-            Require(excel.Margin.Left == 0 && markup.Margin.Left == 0,
-                $"{scope}: Summary action buttons still carry a left margin " +
-                $"({excel.Margin.Left}/{markup.Margin.Left}); the filter label and buttons would double the gap.");
-            Require(GapBetween(pane, excel, markup) <= 6 + Tolerance,
-                $"{scope}: gap between the Summary action buttons is {GapBetween(pane, excel, markup):0.#} DIP instead of one 6-DIP gap.");
-            report.Add($"{tab}\t{width:0}\tSummaryExcelButton\tMarkupButton\tmargin-left\t0\t0");
-        }
-    }
-
-    private static void CheckPair(WrapPanel panel, FrameworkElement left, FrameworkElement right,
-        string tab, double width, string scope, List<string> report)
+    private static void CheckPair(Panel panel, FrameworkElement left, FrameworkElement right,
+        string tab, double width, List<string> report)
     {
         var leftSlot = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(left);
         var rightSlot = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(right);
         var sameRow = Math.Abs(leftSlot.Top - rightSlot.Top) < Tolerance;
-        var name = $"{scope}: {tab} {Describe(left)} -> {Describe(right)}";
+        var name = $"{tab}/{width:0}: {Describe(left)} -> {Describe(right)}";
         if (sameRow)
         {
             var gap = Bounds(right, panel).Left - Bounds(left, panel).Right;
@@ -170,29 +131,10 @@ internal static class ToolbarGapChecks
             Require(!(left.Margin.Bottom > 0 && right.Margin.Top > 0),
                 $"{name}: both vertical margins are set ({left.Margin.Bottom}+{right.Margin.Top}); " +
                 "the wrap interval is doubled.");
-            Require(gap >= MinWrapGap - Tolerance,
-                $"{name}: wrapped rows are {gap:0.#} DIP apart; the shared wrap clearance is {MinWrapGap:0.#} DIP.");
+            Require(gap >= expected - Tolerance,
+                $"{name}: wrapped rows overlap or lose their declared clearance ({gap:0.#} versus {expected:0.#} DIP).");
             report.Add($"{tab}\t{width:0}\t{Describe(left)}\t{Describe(right)}\twrap\t{gap:0.##}\t{expected:0.##}");
         }
-    }
-
-    private static double GapBefore(FrameworkElement root, FrameworkElement target)
-    {
-        var panel = Ancestors<WrapPanel>(target).FirstOrDefault();
-        if (panel is null) return 0;
-        var items = panel.Children.OfType<FrameworkElement>()
-            .Where(child => child.Visibility == Visibility.Visible).ToArray();
-        var index = Array.IndexOf(items, target);
-        if (index <= 0) return 0;
-        var previous = items[index - 1];
-        return Bounds(target, panel).Left - Bounds(previous, panel).Right;
-    }
-
-    private static double GapBetween(FrameworkElement root, FrameworkElement left, FrameworkElement right)
-    {
-        var panel = Ancestors<WrapPanel>(left).FirstOrDefault();
-        if (panel is null) return 0;
-        return Bounds(right, panel).Left - Bounds(left, panel).Right;
     }
 
     private static void Layout(Border host, double width)
@@ -225,25 +167,6 @@ internal static class ToolbarGapChecks
 
     private static T Named<T>(FrameworkElement root, string name) where T : FrameworkElement =>
         root.FindName(name) as T ?? throw new InvalidOperationException(name + " was not found.");
-
-    private static IEnumerable<T> Ancestors<T>(DependencyObject root) where T : DependencyObject
-    {
-        for (DependencyObject? current = VisualTreeHelper.GetParent(root); current is not null;
-             current = VisualTreeHelper.GetParent(current))
-        {
-            if (current is T match) yield return match;
-        }
-    }
-
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
-    {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is T match) yield return match;
-            foreach (var nested in Descendants<T>(child)) yield return nested;
-        }
-    }
 
     private static void Render(FrameworkElement root, string path, bool dpiVariants)
     {

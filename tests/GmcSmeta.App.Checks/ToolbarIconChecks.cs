@@ -113,7 +113,9 @@ internal static class ToolbarIconChecks
         while (repository is not null && !File.Exists(System.IO.Path.Combine(repository.FullName, "GmcSmeta.slnx"))) repository = repository.Parent;
         Require(repository is not null, "Repository missing.");
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-        foreach (var file in new[] { "Ks3ReportWindow.xaml", "KsGroupReportWindow.xaml" })
+        // KS-3 now uses the shared group report surface; the removed standalone
+        // KS-3 Window has no export button to audit.
+        foreach (var file in new[] { "KsGroupReportWindow.xaml" })
         {
             var source = XDocument.Load(System.IO.Path.Combine(repository!.FullName, "src/GmcSmeta.App", file));
             var copies = source.Descendants(W + "Button").Where(b => ((string?)b.Attribute("ContentTemplate"))?.Contains("IconLabel") == true).ToArray();

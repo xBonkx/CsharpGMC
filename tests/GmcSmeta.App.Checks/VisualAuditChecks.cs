@@ -1072,8 +1072,8 @@ internal static class VisualAuditChecks
 
     // SPACE-03/04: one level owns the outer page inset. The shell's PageHost adds
     // no padding, ObjectPage owns the single 24/18/24/14 page margin, no inner
-    // container repeats a horizontal page inset, and the cost pane owns its own
-    // margin while its tab bodies keep the horizontal inset at zero.
+    // container repeats a horizontal page inset, and the current unified EstimateView owns its cost-tab insets
+    // once (including Summary's intentional composed inner margin).
     private static void RunPageInsetOwnershipChecks()
     {
         var window = new MainWindow();
@@ -1108,53 +1108,46 @@ internal static class VisualAuditChecks
         }
         finally { window.Close(); }
 
-        CheckCostPaneOwnsItsInset();
+        CheckEstimateCostTabsOwnInsets();
     }
 
-    private static void CheckCostPaneOwnsItsInset()
+    private static void CheckEstimateCostTabsOwnInsets()
     {
-        var connection = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder
-        {
-            DataSource = ".",
-            InitialCatalog = "GmcSmetaPilot_E2E_Space03",
-            IntegratedSecurity = true,
-            TrustServerCertificate = true,
-        }.ConnectionString;
-        var pane = new CostSummaryPane(connection, 1, "SPACE-03");
-        var host = new Border { Background = Brushes.White, Child = pane };
+        const string connection = "Data Source=.;Initial Catalog=GmcSmetaPilot_E2E_Space03;Integrated Security=true;TrustServerCertificate=true";
+        using var conn = new Microsoft.Data.SqlClient.SqlConnection(connection);
+        var doc = new GmcSmeta.Core.Domain.DocRow(1, 1, "kp", "KP", "SPACE-03", "", "", "", false, 0, 0, 0, 0);
+        var page = new EstimateView(conn, doc, connection);
+        var host = new Border { Background = Brushes.White, Child = page };
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         try
         {
-            Layout(host, 1000, 700);
-            var caption = (FrameworkElement)pane.FindName("CaptionText");
-            var paneBounds = Bounds(pane, host);
-            var captionBounds = Bounds(caption, host);
-            Require(Math.Abs(captionBounds.Left - paneBounds.Left - 24) <= 0.5,
-                FormattableString.Invariant(
-                    $"Cost pane left inset is {captionBounds.Left - paneBounds.Left:0.#} DIP instead of one 24-DIP LayoutCostPaneMargin."));
-            var tabs = (TabControl)pane.FindName("CostTabs");
-            for (var index = 0; index < tabs.Items.Count; index++)
+            // Mount the actual lazy panel through its owner. No document is
+            // loaded and the host is not shown: no query can be issued.
+            typeof(EstimateView).GetMethod("EnsureMaterialsView", flags)!.Invoke(page, null);
+            EstimateView.EnsureSummaryView((Border)page.FindName("SummaryPanel"), page);
+            typeof(EstimateView).GetMethod("EnsureTotalsView", flags)!.Invoke(page, null);
+            var embedded = new Thickness(24, 6, 24, 14);
+            var summary = new Thickness(36, 14, 44, 30);
+            foreach (var (mode, panelName, expected) in new[] {
+                ("materials", "MaterialsPanel", embedded), ("summary", "SummaryPanel", summary),
+                ("totals", "TotalsPanel", embedded) })
             {
-                tabs.SelectedIndex = index;
-                Layout(host, 1000, 700);
-                var body = (FrameworkElement)((TabItem)tabs.Items[index]).Content;
-                Require(Math.Abs(body.Margin.Left) <= 0.5 && Math.Abs(body.Margin.Right) <= 0.5,
-                    $"Cost tab body {index} carries a horizontal inset ({body.Margin}); the pane already owns it.");
-                // The pane border hosts the selected tab; it must sit exactly on the
-                // single pane inset, and nothing between it and the body may add a
-                // horizontal inset (a narrower centred body is not a page inset).
-                var presenter = (FrameworkElement)VisualTreeHelper.GetParent(body);
-                var chrome = (Border)VisualTreeHelper.GetParent(presenter);
-                var left = Bounds(chrome, host).Left - paneBounds.Left;
-                Require(Math.Abs(left - 24) <= 1.0,
-                    FormattableString.Invariant(
-                        $"Cost tab host {index} starts {left:0.#} DIP from the pane edge; the page inset must come from one owner."));
-                Require(chrome.Padding.Left == 0 && chrome.Padding.Right == 0 &&
-                        presenter.Margin.Left == 0 && presenter.Margin.Right == 0,
-                    $"Cost tab host {index} adds a second horizontal inset between the pane margin and the body.");
-                Console.WriteLine(FormattableString.Invariant(
-                    $"SPACE-04 cost tab {index}: pane margin 24, tab host {left:0.#} DIP from the pane edge, body horizontal margin 0."));
+                page.RetentionCostMode(mode);
+                Layout(host, 1000, 760);
+                var panel = (Border)page.FindName(panelName);
+                Require(panel.Visibility == Visibility.Visible && panel.Padding == new Thickness(0) &&
+                    panel.BorderThickness == new Thickness(0), $"{mode}: panel host adds a second inset or is hidden.");
+                var body = (FrameworkElement)panel.Child;
+                Require(body.Margin == new Thickness(0), $"{mode}: tab body adds a second inset: {body.Margin}.");
+                var insetOwner = mode == "totals" ? (FrameworkElement)body.FindName("TotalsScroll") : panel;
+                Require(insetOwner.Margin == expected && (mode != "totals" || panel.Margin == new Thickness(0)),
+                    $"{mode}: expected single page margin {expected}; owner {insetOwner.Margin}, host {panel.Margin}.");
+                var bodyBounds = Bounds(mode == "totals" ? insetOwner : body, page);
+                Require(Math.Abs(bodyBounds.Left - expected.Left) <= 1 &&
+                    Math.Abs(page.ActualWidth - bodyBounds.Right - expected.Right) <= 1,
+                    $"{mode}: actual horizontal inset is {bodyBounds.Left:0.#}/{page.ActualWidth - bodyBounds.Right:0.#}, expected {expected.Left}/{expected.Right}.");
+                Console.WriteLine($"SPACE-03/04 {mode}: actual embedded page has one {expected} inset.");
             }
-            Console.WriteLine("SPACE-03/04 cost pane: one 24-DIP pane margin, every tab body starts 24 DIP from the pane edge with horizontal body margin 0.");
         }
         finally { host.Child = null; }
     }

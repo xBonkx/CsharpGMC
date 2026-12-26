@@ -11,11 +11,14 @@ using Microsoft.Data.SqlClient;
 /// standalone compatibility window, and only the host owns the outer margin.
 ///
 /// The pane root Grid resolves its margin through a DynamicResource key
-/// (LayoutCostPaneMargin / LayoutProcurementPaneMargin / LayoutShipmentsPaneMargin).
-/// Embedded hosts get the shared LayoutMetrics value (24,6,24,14); the three
+/// (LayoutProcurementPaneMargin / LayoutShipmentsPaneMargin).
+/// Embedded hosts get the shared LayoutMetrics value (24,6,24,14); the two
 /// standalone windows override the same key locally to the dialog margin
 /// (22,18,22,16). Because the lookup is dynamic the override reaches the pane,
 /// and the pane itself never adds a second inset.
+///
+/// Materials, Summary and Totals no longer have a standalone compatibility
+/// window; the live embedded owners are measured by SPACE-03/04 in VisualAuditChecks.
 ///
 /// The compiled panes are constructed with a throwaway connection string and
 /// measured offline in a Border; no Loaded event fires, so no SQL is opened.
@@ -118,16 +121,13 @@ internal static class PaneModeMarginChecks
             File.WriteAllLines(Path.Combine(output, "space05-pane-margins.txt"), report);
 
         Console.WriteLine("PASS SPACE-05 pane mode: shared panes resolve the embedded margin {0} from LayoutMetrics, " +
-            "the standalone cost/procurement/shipments windows override the same key to {1}, and the pane root " +
+            "the standalone procurement/shipments windows override the same key to {1}, and the pane root " +
             "consumes it exactly once at 900x640 DIP.", EmbeddedMargin, StandaloneMargin);
         if (writeEvidence) Console.WriteLine("SPACE-05 evidence: " + output);
     }
 
     private static IEnumerable<PaneSpec> Specs(string connection) =>
     [
-        new("cost", "LayoutCostPaneMargin",
-            () => new CostSummaryPane(connection, 1, "SPACE-05", readOnly: true),
-            () => new CostSummaryWindow(connection, 1, "SPACE-05", readOnly: true)),
         new("procurement", "LayoutProcurementPaneMargin",
             () => new ProcurementPane(connection, 1, "SPACE-05"),
             () => new ProcurementWindow(connection, 1, "SPACE-05")),

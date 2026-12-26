@@ -13,8 +13,6 @@
   <ItemGroup>
     <Compile Include="../Shared/F61NetworkTarget.cs" Link="F61NetworkTarget.cs" />
   </ItemGroup>
-  <!-- Legacy UI and pilot suites are outside the strict S-01 entry points. -->
-  <ItemGroup Condition="'$(S01StrictTest)' == 'true'">
-    <Compile Remove="ToolbarGapChecks.cs;PaneModeMarginChecks.cs;VisualAuditChecks.cs;SummaryColumnFitChecks.cs;ViewportColumnFitChecks.cs;SummaryOpeningStabilityChecks.cs" />
-  </ItemGroup>
+  <!-- All offline checks compile in both configurations; Program still only
+       admits --s01-owned-tab-check in the strict diagnostic package. -->
 </Project>

@@ -121,32 +121,45 @@ internal static class SummaryColumnFitChecks
         Require(sliced is not null && sliced[money] == scrolled, "Queued and direct viewport widths must agree.");
         Require(PumpFit(SummaryColumnFit.ReadMinimumsInSlicesAsync(grid, 1, () => false)) is null,
             "Superseded fit must not publish old widths.");
-        // Compatibility cost tables use already formatted values, never SQL or
-        // live editor text, and keep the original preferred width as a floor.
-        var legacy = new DataGrid { FontSize = 13, AutoGenerateColumns = false };
-        var legacyMoney = new DataGridTextColumn { Header = "Закуп", Width = 88 };
-        var legacyQty = new DataGridTextColumn { Header = "Кол-во", Width = 66 };
-        legacy.Columns.Add(legacyMoney);
-        legacy.Columns.Add(legacyQty);
-        var legacyColumns = new (DataGridColumn Column, string Path, string Header, double Preferred)[]
-        {
-            (legacyMoney, "MCost", "Закуп", 88), (legacyQty, "Qty", "Кол-во", 66)
-        };
-        legacy.ItemsSource = new[] { new CostSummaryPreviewRow { MCost = "1,00", Qty = "1" } };
-        host.Layout(legacy);
-        var shortLegacy = LegacyCostColumnFit.ReadWidths(legacy, legacyColumns);
-        legacy.ItemsSource = new[] { new CostSummaryPreviewRow { MCost = "−123 456 789 012 345,67", Qty = "1" } };
-        host.Layout(legacy);
-        var wideLegacy = LegacyCostColumnFit.ReadWidths(legacy, legacyColumns);
-        Require(wideLegacy[0] > shortLegacy[0] && wideLegacy[1] == shortLegacy[1] &&
-            shortLegacy[0] >= 88 && shortLegacy[1] >= 66, "Large formatted cost must expand only its default column.");
-        Require(LegacyCostColumnFit.Value(new CostSummaryPreviewRow { IsWork = true, UPrice = "999" },
-            "SummaryUnitPrice") == "999", "Summary measurement must use the shared material retail value.");
-        Require(LegacyCostColumnFit.Value(new CostSummaryPane.CostTotalsPreviewRow { Margin = "−1 000,00" },
-            "Margin") == "−1 000,00", "Totals measurement must preserve formatted minus and separators.");
-        Require(LegacyCostColumnFit.Value(new CostSummaryPane.SmrExpensePreviewRow { Amount = "19 000,00" },
-            "Amount") == "19 000,00", "SMR expense amount must use its displayed value.");
-        var display = new GridDisplayWidthMeasure(legacy);
+        // The current Materials and Totals DTOs use the shared scalar fitter.
+        // Preserve the formerly legacy cost/quantity and signed amount
+        // assertions against the actual display fields, not deleted preview rows.
+        var formatGrid = new DataGrid { FontSize = 13, AutoGenerateColumns = false };
+        var materialMoney = new DataGridTextColumn { Header = "Cost", Width = 108 };
+        var materialQty = new DataGridTextColumn { Header = "Qty", Width = 64 };
+        formatGrid.Columns.Add(materialMoney);
+        formatGrid.Columns.Add(materialQty);
+        var culture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+        DocumentColumnFit.Input[] materialColumns =
+        [
+            new(materialMoney, nameof(EstimateView.MaterialsRow.CostText), "Cost", 108, null, culture, 0),
+            new(materialQty, nameof(EstimateView.MaterialsRow.QtyText), "Qty", 64, null, culture, 0)
+        ];
+        formatGrid.ItemsSource = new[] { new EstimateView.MaterialsRow { CostText = "1,00", QtyText = "1" } };
+        host.Layout(formatGrid);
+        var shortMaterial = DocumentColumnFit.ReadWidths(formatGrid, materialColumns);
+        const string signedCost = "−123 456 789 012 345,67";
+        formatGrid.ItemsSource = new[] { new EstimateView.MaterialsRow { CostText = signedCost, QtyText = "1" } };
+        host.Layout(formatGrid);
+        var wideMaterial = DocumentColumnFit.ReadWidths(formatGrid, materialColumns);
+        Require(wideMaterial[0] > shortMaterial[0] && wideMaterial[1] == shortMaterial[1] &&
+            shortMaterial[0] >= 108 && shortMaterial[1] >= 64, "Large formatted material cost must expand only its default column.");
+        // Retail value is the same bound field in Summary, including work rows.
+        var sale = new EstimateView.SummaryRow { IsWork = true, PriceUnitText = "999" };
+        Require(sale.PreviewSalePriceText == "999", "Summary measurement must retain the shared retail value.");
+        var totalsRow = new EstimateView.TotalsRow { Key = "smr", CostText = "19 000,00", Margin = (signedCost, "", true) };
+        formatGrid.ItemsSource = new[] { totalsRow };
+        host.Layout(formatGrid);
+        DocumentColumnFit.Input[] totalsColumns =
+            [new(materialMoney, nameof(EstimateView.TotalsRow.MarginText), "Margin", 80, null, culture, 0),
+             new(materialQty, nameof(EstimateView.TotalsRow.CostText), "SMR cost", 40, null, culture, 0)];
+        var totalsWidths = DocumentColumnFit.ReadWidths(formatGrid, totalsColumns);
+        var totalsMeasure = new GridDisplayWidthMeasure(formatGrid);
+        Require(totalsRow.MarginText == signedCost && totalsWidths[0] >= totalsMeasure.Cell(signedCost),
+            "Totals measurement must preserve formatted minus and separators.");
+        Require(totalsRow.CostDisplay == "19 000,00" && totalsWidths[1] >= totalsMeasure.Cell(totalsRow.CostDisplay),
+            "The current Totals SMR row must measure the displayed expense amount.");
+        var display = new GridDisplayWidthMeasure(formatGrid);
         Require(display.Cell("123.456", 22) == display.Cell("123.456") + 22,
             "Expandable row must reserve its actual 22-DIP affordance.");
         Require(display.Header("Наименование Длинноенеразрывноеслово") > display.Header("Ед."),
@@ -154,11 +167,11 @@ internal static class SummaryColumnFitChecks
         Require(display.Header("Сумма 123", 18) == display.Header("Сумма 123", 10) + 8,
             "Shared header cache must retain each caller's distinct inset.");
         Require(display.Header("", 10) == 0 && display.Header("Сумма 123", 10) ==
-            new GridDisplayWidthMeasure(legacy).Header("Сумма 123", 10),
+            new GridDisplayWidthMeasure(formatGrid).Header("Сумма 123", 10),
             "Cached and uncached header measurements must agree.");
         var smallFontWidth = display.Cell("−123 456 789,00");
-        legacy.FontSize = 22;
-        Require(new GridDisplayWidthMeasure(legacy).Cell("−123 456 789,00") > smallFontWidth,
+        formatGrid.FontSize = 22;
+        Require(new GridDisplayWidthMeasure(formatGrid).Cell("−123 456 789,00") > smallFontWidth,
             "Content-aware widths must grow with table font.");
 
         var ru = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
