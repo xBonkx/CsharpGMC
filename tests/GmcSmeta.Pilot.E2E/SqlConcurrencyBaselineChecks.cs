@@ -51,9 +51,10 @@ internal static class SqlConcurrencyBaselineChecks
         seed.ExecuteNonQuery();
     }
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false, bool scalarFive = false)
     {
-        if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
+        if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote) ||
+            scalarFive && (!schema32Writer || protocolProbe || schemaReview || observeSingleNote || observePairedNote || strictFixtureOnly || financialGraphOnly))
             return 1;
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_SqlConcur_" + nonce[..12];
@@ -68,6 +69,8 @@ internal static class SqlConcurrencyBaselineChecks
         SqlR66OwnedPairedNote.Evidence? pairedNote=null;
         var pairedWrites=new ConcurrentBag<SqlR66OwnedPairedNote.WriteResult>();
         var pairedFailures=new ConcurrentBag<SqlR66PairedController.Failure>();
+        var scalarAttempts=new ConcurrentBag<SqlR66EstimateScalarFive.Attempt>();
+        var scalarChecks=new List<string>();
         long? noteObservationRow=null;
         SqlR66NoteObservation.Series? noteObservation=null;
         var phase = "setup";
@@ -142,6 +145,13 @@ internal static class SqlConcurrencyBaselineChecks
                     protocolResults = SqlR11FinancialGraphChecks.Run(cs, nonce, seed, targets);
                 }
                 status = "PASS";
+                return 0;
+            }
+            if(scalarFive)
+            {
+                phase="r66_scalar_five_setup";
+                SqlR66EstimateScalarFive.Run(cs,nonce,seed,scalarAttempts.Add,scalarChecks.Add,value=>commandPhase.Value=value);
+                status="PASS";
                 return 0;
             }
             if(observePairedNote)
@@ -343,11 +353,15 @@ internal static class SqlConcurrencyBaselineChecks
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
-                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, ProtocolResults = protocolResults,
+                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, ScalarFive = scalarFive, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
-                RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote && !scalarFive ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote && !scalarFive ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote && !scalarFive ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
+                Scope = scalarFive ? "Native current scalar note, five synthetic sessions (3+2), exact receipt/Undo and same-cell conflict; not WPF, LAN or benchmark" : financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
+                ScalarFiveAttempts = scalarFive ? scalarAttempts.OrderBy(x=>x.RequestStart).ToArray() : null,
+                ScalarFiveChecks = scalarFive ? scalarChecks.ToArray() : null,
+                ScalarFiveUnfinishedProviderPhases = scalarFive ? unfinishedProviderPhases
+                    .Where(key=>key.StartsWith("r66_scalar_five/",StringComparison.Ordinal)).ToArray() : null,
                 PairedWriteResults = observePairedNote ? pairedWrites.OrderBy(x=>x.Sequence).ThenBy(x=>x.Client).ToArray() : null,
                 PairedFailures = observePairedNote ? pairedFailures.OrderBy(x=>x.Sequence).ThenBy(x=>x.Client).ToArray() : null,
                 PairedUnfinishedProviderPhases = observePairedNote ? unfinishedProviderPhases

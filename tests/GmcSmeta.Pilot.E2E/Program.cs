@@ -29,6 +29,8 @@ internal static class Program
         if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);
         if (args is ["--s01-strict-owned-read-check"]) return SqlStrictOwnedReadChecks.Run();
         if (args is ["--s01-strict-meta-rev-check"]) return SqlStrictMetaRevChecks.Run();
+        if (args is ["--sql-concurrency-schema32-scalar-five"])
+            return SqlConcurrencyBaselineChecks.Run(schema32Writer:true, scalarFive:true);
         if (args.Length==1 && args[0]=="--r66-pair-controller-self-check")
             return SqlR66PairedController.SelfCheck();
         if (args.Length==1 && args[0]=="--r66-observation-self-check")
