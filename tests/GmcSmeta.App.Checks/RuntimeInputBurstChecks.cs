@@ -106,6 +106,7 @@ internal static class RuntimeInputBurstChecks
             if(ordinaryRawSale)return RuntimeOrdinaryRawSaleChecks.Run(page,cs,lease.Nonce,document);
             if(largeOrdinary)return RuntimePhysicalInputChecks.RunLargeOrdinary(page,cs,lease.Nonce,document);
             if(acceptedPrewarm)return RuntimeMaterialsAcceptedPrewarmChecks.Run(page,cs,lease.Nonce,document);
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_SAVE")=="1") return RuntimeSummaryGroupSaveChecks.Run(page,cs,lease.Nonce,document);
             if(summaryWorkRead)return RuntimeSummaryPlanningReadChecks.Run(page,cs,lease.Nonce,document);
             if(summaryWorkBurst)return RuntimeSummaryWorkBurstChecks.Run(page,cs,lease.Nonce,document);
             if(warmPlanPair)return RuntimeWarmPlanPairChecks.Run(page,cs,lease.Nonce,document);

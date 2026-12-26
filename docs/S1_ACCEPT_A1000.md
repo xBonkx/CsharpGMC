@@ -3612,3 +3612,11 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1815 - 04.1 / 04.2 - Два существующих прямых company supplier roots - CODE READY
 
 - [ ] Общая подтверждённая Snapshot-сверка читает ровно два физических procurement ID одной range выборкой, проверяет их состав/владельца, при несовпадении использует прежний полный путь. Старый typed writer, receipt, own Undo и role guards сохранены; создание, >2, linked, legal отдельно. Адресные CompanyMaterialsSupplierAck/MaterialSupplierTransition/ScopedMaterialsInvoiceFactGroup PASS.
+
+<a id="s01-accept-a1816"></a>
+
+## A1816 · 03.1 · Общий предварительный кадр смешанной закупки — CODE READY (узкий набор)
+
+- [ ] Existing `AssignSummaryMixed` + `SelectSummaryPreviewRows` / `DeferredSummaryText`: known exact supplier, все selected existing procurement ID + отсутствующие строки, исходный native fact NULL/0/точное FLOAT и owner/каталог проверены, новое procurement ID не выдумывается; суммы/количество/цены остаются прежними. Несовпадающий снимок или неизвестное каноническое имя не создаёт кадр. SQL writer/receipt/Undo unchanged.
+- [ ] 03.2: opt-in real WPF/SQL `GMC_INPUT_SUMMARY_GROUP_SAVE=1` in existing runtime-input runner (explicit disposable GUID/deployment/epoch), complete ordinary mixed group fixture required; real name edit, generated catalog receipt, native readback, own Undo and competing peer raw-draft/receipt test. Скомпилирован, не выполнен на Windows/SQL. 03.1 active grouped editor handoff и 03.2 actual positive/peer native run остаются открыты — не ослаблять проверку.
+- App.Checks cross-target Release 0 ошибок; Core.Tests 214/216 (2 прежних assertions на неизменённом `SqlPlainPositionRead.SummaryRootProofSql`, ожидают объединённое OR-условие); новые synthetic mixed cases 2/2. Рабочая БД не открывалась.

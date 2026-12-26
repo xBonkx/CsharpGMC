@@ -609,6 +609,7 @@ public partial class EstimateView
                             throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
                         var exact = pendingBurst is not null ? known : string.Equals(known?.Name, input, StringComparison.Ordinal) ? known : null;
                         var chosenName=exact?.Name??input;
+                        if(mixedAssignment && exact is not null) resolvedName=exact.Name;
                         if (groupedSelection && exact is null && (known is not null || !allowNewName))
                             throw new SqlWriteDependencyException("Введите новое имя или точное имя существующего поставщика.");
                         var creationTargets = missing.Select(target => (absences[target.Id], target.SelectedOriginal.CatalogId)).ToArray();
@@ -700,7 +701,16 @@ public partial class EstimateView
                 return;
             }
             if (same && pending is null) pending = BeginSummaryDisplay(rows, "supplier", input, OwnerCurrent);
-            SummaryMoneyDraft? draft = labels is not null ? new(labels, true, true, Text: true) :
+            // Mixed creation previously painted only the group label, leaving
+            // the displayed physical rows and grouped/filter image unchanged
+            // until the SQL reply. Use the same detached projection worker;
+            // only the known canonical choice and the complete native before
+            // image can supply an exact pending frame.
+            SummaryMoneyDraft? draft = mixedAssignment && resolvedName is not null && capturedData is not null &&
+                prepared.Adapter is SqlMaterialSupplierCreateCommand {IsSummaryMixed:true} mixed
+                ? DeferredSummaryText(token=>mixed.PreviewMixedSummaryRows(capturedData,
+                    witnesses.ToDictionary(t=>t.Id,t=>t.SelectedOriginal),token)) :
+                labels is not null ? new(labels, true, true, Text: true) :
                 !groupedSelection && firstWitnesses is not null && capturedData is not null ? FirstSummarySupplierDraft(capturedData, prepared, firstWitnesses) :
                 resolvedName is not null && capturedData is not null
                     ? KnownSummarySupplierDraft(capturedData, prepared,

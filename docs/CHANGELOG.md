@@ -1,3 +1,7 @@
+## S-01 — 26.12 — только №03, точный смешанный кадр поставщика
+
+[A1816](S1_ACCEPT_A1000.md#s01-accept-a1816) · 24→24 открытых подпункта, 5→5 основных. Existing mixed procurement/fact preview uses current shared detached row projection; a real group save/Undo + peer raw-editor probe is compiled, not executed. Код +42/−1, тесты +158/−0, App.Checks 0 ошибок, Core 214/216 (2 старых SQL shape assertions in unchanged predicate). Live active editor proof remains; no working DB, release or version change.
+
 <a id="s01-queue-20261226-pass8"></a>
 
 ## S-01 - 26.12 - восьмой проход: адресные native чтения, связанный КС-2, диагностика

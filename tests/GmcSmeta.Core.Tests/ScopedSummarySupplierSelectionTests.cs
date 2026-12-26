@@ -185,6 +185,45 @@ public sealed class ScopedSummarySupplierSelectionTests
     [Theory]
     [InlineData(0d)]
     [InlineData(17.25d)]
+    public void MixedGroupSupplierPreviewKeepsExactExistingFactAndVacantRoot(double fact)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var existing=Original(epoch,2,13,"buy",name:"Труба");
+        var absent=new SqlMaterialSupplierAbsence(1,4,epoch,8,9,null,"Труба","м",false,null,null){OrdinaryRootForm="kp"};
+        var known=new SqlSupplierChoice(55,"Завод",epoch);
+        var witnesses=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>
+        {
+            [2]=new(22,13,"buy","Прежний",8,9,"Труба","м","kp",4){NativeInvoiceFact=fact},
+            [4]=new(0,null,"",null,8,9,"Труба","м","kp",4)
+        };
+        CostSummaryRow Read(long id,long? procurement,long? supplier,string name,double? invoice)=>
+            SqlServerCostSummary.FinalizeRow(SqlServerCostSummary.MapNativeSummaryPosition(id,8,"Труба","м",2d,10d,5d,
+                3d,4d,invoice,name,"","",true,procurement,true,supplier)).CaptureNativeComponents(NativeSummaryComponents.Empty);
+        var a=Read(2,22,13,"Прежний",fact);var b=Read(4,null,null,"",null);
+        var data=new CostSummaryData([], [a,b], [], [], 0m){Origin=new(1,"server","fixture","fixture",false)};
+        SqlMaterialSupplierCreateCommand Prepare(SqlSupplierChoice? choice)=>SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce,
+            [existing],[(absent,4L)],choice,known.Name,Guid.NewGuid(),session,
+            wideMaterials:true,sameGroups:[GmcSmeta.Core.Domain.MaterialsMerge.IdentityKey("Труба","м")],exactFacts:[new(2,22,fact)]);
+        var writer=Prepare(known);
+        var projected=Assert.IsAssignableFrom<IReadOnlyDictionary<long,CostSummaryRow>>(writer.PreviewMixedSummaryRows(data,witnesses));
+        Assert.Equal(2,projected.Count);
+        Assert.Equal(a with {Supplier=known.Name},projected[2]);
+        Assert.Equal(b with {Supplier=known.Name,ProcurementIdentityKnown=false},projected[4]);
+        Assert.Equal(22L,projected[2].NativeProcurementId);
+        Assert.Equal(a.FactPrice,projected[2].FactPrice);
+        Assert.Null(projected[4].NativeProcurementId);
+        Assert.True(witnesses[2].MatchesPublishedRow(a));
+        Assert.True(witnesses[4].MatchesPublishedRow(b));
+        Assert.Null(writer.PreviewMixedSummaryRows(data with {Rows=[Read(2,22,13,"Прежний",null),b]},witnesses));
+        Assert.Null(writer.PreviewMixedSummaryRows(data with {Rows=[a,Read(4,44,null,"",null)]},witnesses));
+        Assert.Null(writer.PreviewMixedSummaryRows(data,new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>{[2]=witnesses[2]}));
+        Assert.Null(Prepare(null).PreviewMixedSummaryRows(data,witnesses));
+    }
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(17.25d)]
     public void MixedCreationPinsExistingNativeInvoiceFactInOwnReceiptAndInverse(double fact)
     {
         const string nonce = "abcdef0123456789abcdef0123456789";

@@ -95,6 +95,37 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             summaryBatchCatalogIds: absent.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), materialGroup: group,summaryFacts:facts);
     }
 
+    // Display only: the native writer still owns selection, fact, membership,
+    // generated procurement IDs, receipt and inverse. An unknown directory
+    // spelling cannot supply a canonical grouped label before confirmation.
+    internal IReadOnlyDictionary<long,CostSummaryRow>? PreviewMixedSummaryRows(CostSummaryData data,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> witnesses,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!IsSummaryMixed || previous is not null || delete || selected is not {} choice ||
+            choice.Name!=summaryFirstName || data.Origin?.ContractId!=original.ContractId ||
+            witnesses.Count!=rows.Length+createTargets.Length || summaryBatchCatalogIds is null)return null;
+        var facts=summaryFacts?.ToDictionary(f=>f.PositionId);
+        foreach(var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!witnesses.TryGetValue(row.PositionId,out var w) ||
+                !w.Matches(row,original.ProtocolEpoch,original.ContractId,row.PositionId) ||
+                (facts is null?w.NativeInvoiceFact is not null:!facts.TryGetValue(row.PositionId,out var fact) ||
+                    fact.ProcurementId!=w.ProcurementId || !SqlWriteValue.From(w.NativeInvoiceFact).MatchesNative(fact.Value)))return null;
+        }
+        foreach(var target in createTargets)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!witnesses.TryGetValue(target.PositionId,out var w) || w is not
+                {ProcurementId:0,SupplierId:null,SupplierName:null,NativeInvoiceFact:null,Source.Length:0} ||
+                !summaryBatchCatalogIds.TryGetValue(target.PositionId,out var catalog) || w.CatalogId!=catalog ||
+                !w.MatchesAbsence(target,original.ProtocolEpoch,original.ContractId,target.PositionId))return null;
+        }
+        return SqlServerCostSummary.SelectSummaryPreviewRows(data,witnesses,(row,w)=>
+            w.MatchesPublishedRow(row) ? row with {Supplier=choice.Name,ProcurementIdentityKnown=!w.IsProcurementAbsent}:null,token);
+    }
+
     internal void RequireMixedSummaryFactSnapshot(SqlConnection conn,SqlTransaction tx,CancellationToken token)
     {
         if(summaryFacts is null) return;

@@ -65,8 +65,8 @@
 ### 03 · Команды Сводной
 
 - [ ] **№03.** Подключить смену вида позиции Сводной для закупок и комплектующих с проверкой состава группы и отменой.
-- [ ] 03.1 Создавать недостающие закупки при наличии факта или несохранённых правок. Сохранять существующие идентификаторы и значения. Конкретный остаток: existing fact + отсутствующая закупка + активный grouped draft не проходят совместно через Ready/PendingFirstSummarySupplierSelection; не добавлять автоматическое создание в name writer. Неполный кандидат active draft handoff не включён: требуется успешный controlled stock group receipt→readback→same editor+raw→own Undo, а не только cancel/peer.
-- [ ] 03.2 Сохранять активное редактирование сложных групп и точный ввод при конфликте. [A1802](S1_ACCEPT_A1000.md#s01-accept-a1802): exact raw при равной замене строки сохранён, ещё реальный mixed group save/Undo + peer.
+- [ ] 03.1 Создавать недостающие закупки при наличии факта или несохранённых правок. Сохранять существующие идентификаторы и значения. Конкретный остаток: existing fact + отсутствующая закупка + активный grouped draft не проходят совместно через Ready/PendingFirstSummarySupplierSelection; не добавлять автоматическое создание в name writer. Неполный кандидат active draft handoff не включён: требуется успешный controlled stock group receipt→readback→same editor+raw→own Undo, а не только cancel/peer. [A1816](S1_ACCEPT_A1000.md#s01-accept-a1816): точный общий предварительный кадр known mixed supplier (fact/absent), active editor handoff остаётся.
+- [ ] 03.2 Сохранять активное редактирование сложных групп и точный ввод при конфликте. [A1802](S1_ACCEPT_A1000.md#s01-accept-a1802): exact raw при равной замене строки сохранён, ещё реальный mixed group save/Undo + peer. Подготовлена адресная реальная проверка `GMC_INPUT_SUMMARY_GROUP_SAVE=1` на явно изолированном Windows/SQL; запуск ещё не выполнен.
 
 ### 04 · Сверка после сохранения
 
