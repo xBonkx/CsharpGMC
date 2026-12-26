@@ -15,8 +15,26 @@ internal static class SummaryTotalsReturnChecks
     private const BindingFlags Priv=BindingFlags.Instance|BindingFlags.NonPublic;
     internal static void Run()
     {
+        EqualFiguresReplaceOwner();
         foreach(bool sourceSummary in new[]{true,false})
             foreach(var outcome in new[]{"ack","reject","unknown"}) Scenario(sourceSummary,outcome);
+    }
+
+    private static void EqualFiguresReplaceOwner()
+    {
+        var row=new EstimateView.TotalsRow {SellText="1"};
+        var first=new EstimateView.TotalsRow {SellText="2"};
+        var next=new EstimateView.TotalsRow {SellText="2"};
+        var notify=new List<string?>();
+        row.PropertyChanged+=(_,e)=>notify.Add(e.PropertyName);
+        row.SetPendingFigures(first);
+        row.SetPendingFigures(next);
+        row.ClearPendingFigures(first);
+        if(row.SellDisplay!="2" || !notify.SequenceEqual(new[]{"SellDisplay"}))
+            throw new InvalidOperationException("Identical paint did not replace just the display owner");
+        row.ClearPendingFigures(next);
+        if(row.SellDisplay!="1" || !notify.SequenceEqual(new[]{"SellDisplay","SellDisplay"}))
+            throw new InvalidOperationException("The owning token did not restore the confirmed row");
     }
 
     private static void Scenario(bool sourceSummary,string outcome)
@@ -78,6 +96,27 @@ internal static class SummaryTotalsReturnChecks
         h.Window.Activate();h.Window.UpdateLayout();
         var row=summary.SummaryGrid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.Kind=="pos" && r.PositionId==1);
         var totalRow=totals.TotalsGrid.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key=="pnr");
+        // Compare WPF's actual binding invalidations against each displayed value.
+        // A sale change may repaint margin/total, but not a single unchanged cell.
+        var observed=new Dictionary<(EstimateView.TotalsRow Row,string Field),object?>();
+        var duplicate=new List<string>();
+        var transitions=0;
+        var properties=new[]{"CostDisplay","SellDisplay","MarginText","PctText","MarginNeg"}
+            .ToDictionary(name=>name,name=>typeof(EstimateView.TotalsRow).GetProperty(name)!);
+        foreach(var bound in totals.TotalsGrid.Items.OfType<EstimateView.TotalsRow>())
+        {
+            foreach(var (name,property) in properties)observed[(bound,name)]=property.GetValue(bound);
+            bound.PropertyChanged+=(_,e)=>
+            {
+                if(e.PropertyName is not {} name || !properties.TryGetValue(name,out var property))return;
+                var next=property.GetValue(bound);
+                if(Equals(observed[(bound,name)],next))duplicate.Add(bound.Key+"/"+name);
+                observed[(bound,name)]=next;
+                transitions++;
+            };
+        }
+        var materialLine=totals.TotalsGrid.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key=="mat");
+        var subtotal=totals.TotalsGrid.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.IsSubtotal);
         var grid=sourceSummary?summary.SummaryGrid:totals.TotalsGrid;
         var column=grid.Columns.Single(c=>c.SortMemberPath==(sourceSummary?"m_uprice":"sell"));
         var editor=ScopedEnterHarness.Begin(grid,sourceSummary?(object)row:totalRow,column)??throw new InvalidOperationException("Missing real source editor");
@@ -92,6 +131,8 @@ internal static class SummaryTotalsReturnChecks
         Check(first.Intent.Changes.Any(c=>c.Target.Field==(sourceSummary?"price":"pnr_amount") && c.Expected.MatchesNative(sourceSummary?10d:3d) && c.Desired.MatchesNative(sourceSummary?15d:13d)),"wrong native command");
         Switch(target);
         ScopedEnterHarness.Wait(()=>(sourceSummary?totals.TotalsTileSellValue.Text:summary.SummaryTileSellValue.Text)==Money.Format(93),"same accepted money on warm sibling while native writer held");
+        if(sourceSummary)Check(materialLine.SellDisplay==Money.Format(90) && subtotal.SellDisplay==Money.Format(93) &&
+            totalRow.SellDisplay==Money.Format(3),"wrong material, subtotal or unchanged PNR row on sibling");
         Switch(source);
         Check((sourceSummary?summary.SummaryTileSellValue.Text:totals.TotalsTileSellValue.Text)==Money.Format(93) && h.Submitted.Length==1,
             "return after completed preview lost source values or dispatched again");
@@ -108,8 +149,12 @@ internal static class SummaryTotalsReturnChecks
             Check(h.Submitted.Length==1 && ((System.Collections.IList)h.Get("_scopedUndo")!).Count==0 && h.Get("_serverConflict") is true,
                 "failure/reconciliation replayed write or invented Undo");
             Check(summary.SummaryTileSellValue.Text==Money.Format(83) && totals.TotalsTileSellValue.Text==Money.Format(83),"hidden/visible failed forecast still shown");
+            if(sourceSummary)Check(materialLine.SellDisplay==Money.Format(80) && subtotal.SellDisplay==Money.Format(83) &&
+                totalRow.SellDisplay==Money.Format(3),"lost native row/untouched article after source failure");
             if(!sourceSummary)Check(totalRow.SellDisplay==(outcome=="unknown"?Money.Format(13)+" ?":Money.Format(3)),"hidden scalar was not settled by its own token");
         }
-        Console.WriteLine($"PASS Summary/Totals held return {source}/{outcome}: native owner, warm views, no replay");
+        Check(transitions>0 && duplicate.Count==0,"unchanged Totals bindings invalidated: "+string.Join(",",duplicate));
+        Check(observed.All(pair=>Equals(pair.Value,properties[pair.Key.Field].GetValue(pair.Key.Row))),"a changed Totals binding was not notified");
+        Console.WriteLine($"PASS Summary/Totals held return {source}/{outcome}: native owner, warm views, no replay; changed={transitions}, redundant={duplicate.Count}");
     }
 }

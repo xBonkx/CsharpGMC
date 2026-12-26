@@ -645,12 +645,15 @@ public partial class EstimateView
 
         internal void SetPendingFigures(TotalsRow? figures)
         {
+            // Always replace the owner, even when two visits paint identical values:
+            // a late ClearPendingFigures from the first visit must not clear the second.
+            var before = (CostDisplay, SellDisplay, MarginText, PctText, MarginNeg);
             _pendingFigures = figures;
-            PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
-            PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
-            PropertyChanged?.Invoke(this, new(nameof(MarginText)));
-            PropertyChanged?.Invoke(this, new(nameof(PctText)));
-            PropertyChanged?.Invoke(this, new(nameof(MarginNeg)));
+            if (before.CostDisplay != CostDisplay) PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
+            if (before.SellDisplay != SellDisplay) PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
+            if (before.MarginText != MarginText) PropertyChanged?.Invoke(this, new(nameof(MarginText)));
+            if (before.PctText != PctText) PropertyChanged?.Invoke(this, new(nameof(PctText)));
+            if (before.MarginNeg != MarginNeg) PropertyChanged?.Invoke(this, new(nameof(MarginNeg)));
         }
 
         internal void ClearPendingFigures(TotalsRow expected)
@@ -661,12 +664,12 @@ public partial class EstimateView
 
         internal void SetPendingDisplay(string? column, string? display)
         {
-            var before = (_pendingCost, _pendingSell);
+            var before = (CostDisplay, SellDisplay);
             if (column is null) (_pendingCost, _pendingSell) = (null, null);
             else if (column == "cost") _pendingCost = display;
             else if (column == "sell") _pendingSell = display;
-            if (before._pendingCost != _pendingCost) PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
-            if (before._pendingSell != _pendingSell) PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
+            if (before.CostDisplay != CostDisplay) PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
+            if (before.SellDisplay != SellDisplay) PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
         }
 
         internal void ApplyPresentation(TotalsRow next)
