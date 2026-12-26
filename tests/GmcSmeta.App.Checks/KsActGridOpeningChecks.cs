@@ -215,19 +215,29 @@ internal static class KsActGridOpeningChecks
             var projection = ActsEditorView.PrepareOpeningActView(all, sheet, words, !outside, !outside, outside,
                 naturalAnchor is null ? [new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending)] : [],
                 CultureInfo.CurrentCulture, 50, naturalAnchor is long id ? new ActsEditorView.RowKey(false,id) : null);
-            var expected = naturalAnchor is null ? projection.Ordinals.Select(i => all[i]).ToArray() :
+            // Independently enumerate the full synthetic one-section fixture. The production
+            // opening projection deliberately contains only the bounded initial page.
+            var expected = all.Where(row => row.IsSection || (outside
                 // The search matches the parent section and reveals every eligible outside-act child.
-                all.Where(row => row.IsSection || !row.InAct && row.RestRaw > 0.000001m).ToArray();
-            var first = naturalAnchor is long anchor ? Math.Max(0, Array.FindIndex(expected, r => !r.IsSection && r.PositionId == anchor)) : 0;
-            if (naturalAnchor is not null && !projection.Ordinals.Select(i => all[i]).SequenceEqual(expected.Skip(first).Take(50)))
-                throw new Exception("KS: filtered natural opening did not retain only the exact anchored page.");
-            if (expected.Length <= 100 || !expected.Any(row => row.IsSection) ||
+                ? !row.InAct && row.RestRaw > 0.000001m
+                : row.InAct && row.MatchesSearch(words))).ToList();
+            if (naturalAnchor is null)
+            {
+                var sorted = new System.Windows.Data.ListCollectionView(expected)
+                    { Culture = CultureInfo.CurrentCulture };
+                sorted.SortDescriptions.Add(new SortDescription(nameof(KsRowVm.Name), ListSortDirection.Descending));
+                expected = sorted.Cast<KsRowVm>().ToList();
+            }
+            var first = naturalAnchor is long anchor ? Math.Max(0, expected.FindIndex(r => !r.IsSection && r.PositionId == anchor)) : 0;
+            if (!projection.Ordinals.Select(i => all[i]).SequenceEqual(expected.Skip(first).Take(50)))
+                throw new Exception("KS: filtered opening did not retain only the exact sorted/anchored page.");
+            if (expected.Count <= 100 || !expected.Any(row => row.IsSection) ||
                 expected.Any(row => !row.IsSection && (outside ? row.InAct || row.RestRaw<=0.000001m : !row.MatchesSearch(words))))
                 throw new Exception("КС: projected filter must include exact matching leaves and their ancestor section.");
             var paint = owner.OfferActGridAsync(11, sheet, null, all, () => true, () => true,
                 () => Task.FromResult<IReadOnlyList<KsRowVm>>(all), "revision-legacy", 10, projection, () => true);
             if (grid.ItemsSource is not ObservableCollection<KsRowVm> source || source.Count == 0 ||
-                source.Count >= expected.Length || !grid.Items.Cast<KsRowVm>().SequenceEqual(expected.Skip(first).Take(source.Count)) ||
+                source.Count >= expected.Count || !grid.Items.Cast<KsRowVm>().SequenceEqual(expected.Skip(first).Take(source.Count)) ||
                 naturalAnchor is not null && source.Count != GridViewportOffsets.VisibleItems(grid).Count() + 4 ||
                 !grid.IsReadOnly || grid.CanUserSortColumns)
                 throw new Exception("КС: first sorted and filtered frame differs from the exact complete view.");
