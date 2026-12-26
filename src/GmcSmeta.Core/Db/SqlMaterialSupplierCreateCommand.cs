@@ -921,7 +921,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                          COALESCE(DATALENGTH(note),0)+COALESCE(DATALENGTH(buy_name),0)) OVER () AS payload_bytes
                       FROM dbo.procurement pr{hint}
                      WHERE {selected}) AS q{directory}
-             """+(workbook?" ORDER BY q.id;":" WHERE q.payload_bytes<=@maxBytes ORDER BY q.id;");
+            """+(workbook?" ORDER BY q.id;":" WHERE q.payload_bytes<=@maxBytes ORDER BY q.id;");
     }
 
     private static void DecodeRetainedFields(System.Data.Common.DbDataReader reader,Span<object?> fields)
