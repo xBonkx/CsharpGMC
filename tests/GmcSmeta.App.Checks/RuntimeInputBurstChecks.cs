@@ -27,6 +27,18 @@ internal static class RuntimeInputBurstChecks
         {
             string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
             if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
+            bool strict=RuntimePhysicalInputChecks.StrictBurst;
+            if(strict)
+            {
+                // Fail before even opening SQL if a stale fixture selector could
+                // divert this opt-in to a different experiment or setup routine.
+                var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_PHYSICAL_MIXED",RuntimePhysicalInputChecks.StrictBurstFlag};
+                if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+                    name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!allowed.Contains(name)&&
+                    !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
+                    throw new InvalidOperationException("Strict physical burst requires a clean set of GMC_INPUT selectors");
+            }
             var cs=Env("GMC_SMETA_SQL_CONNECTION"); var builder=new SqlConnectionStringBuilder(cs);
             if(!builder.InitialCatalog.StartsWith("GmcSmetaPilot_TxMeasure_",StringComparison.Ordinal) &&
                !builder.InitialCatalog.StartsWith("GmcSmetaPilot_Test_",StringComparison.Ordinal)) throw new InvalidOperationException("Use a disposable local measurement database");
@@ -47,9 +59,9 @@ internal static class RuntimeInputBurstChecks
             if(largeOrdinary)RuntimePhysicalInputChecks.RequireLargeOrdinaryFixture(cs,document,deployment,epoch);
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
-            if(RuntimePercentHeaderSummaryWorkChecks.Enabled)
+            if(strict || RuntimePercentHeaderSummaryWorkChecks.Enabled)
             {
-                var profile=Path.Combine(Path.GetTempPath(),"gmc-percent-header-check-"+Guid.NewGuid().ToString("N"));
+                var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
             }
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
@@ -71,7 +83,7 @@ internal static class RuntimeInputBurstChecks
             bool summaryWorkRead=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_READ")=="1";
             bool summaryWorkBurst=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1";
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
-            bool physicalMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1" ||
+            bool physicalMixed=strict || Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1" ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1" ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");

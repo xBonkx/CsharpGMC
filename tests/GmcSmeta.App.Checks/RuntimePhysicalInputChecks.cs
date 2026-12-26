@@ -21,6 +21,8 @@ internal static partial class RuntimePhysicalInputChecks
 {
     private const int NumericQuota=30, TextQuota=6;
     private const double Budget=50;
+    internal const string StrictBurstFlag="GMC_INPUT_PHYSICAL_STRICT_01_5";
+    internal static bool StrictBurst=>Environment.GetEnvironmentVariable(StrictBurstFlag)=="1";
     private static readonly string[] NumericFields=["qty","price","purchase_price"];
     private static readonly string[] NativeFields=["name","unit","qty","price","purchase_price","formulas"];
     private sealed record Slot(int Index,string Field,long Id,bool Known)
@@ -35,7 +37,7 @@ internal static partial class RuntimePhysicalInputChecks
         internal bool FinancialLane,FinancialMoney,FinancialReceipt;
         internal Guid OperationId;
         internal object? NativeBefore;
-        internal int CommitEvents;
+        internal int CommitEvents,PreviousEnterIndex;
         internal double QueueMs,ScrollMs,ClickMs=double.NaN,FirstSymbolMs=double.NaN,InputMs=double.NaN,NextMs=double.NaN,EnterMs=double.NaN;
         internal DateTime? AttemptUtc,CommitUtc;
         // Allocated only for the explicit diagnostic run, not the normal budget run.
@@ -233,7 +235,8 @@ internal static partial class RuntimePhysicalInputChecks
         bool sameRoot=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_SAME_ROOT")=="1" || repeatField;
         bool financialRoots=financialSingle||financialMixed;
         if(sameRoot&&!financialMixed)throw new InvalidOperationException("Same-root check requires mixed financial mode");
-        bool mixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";
+        bool strict=StrictBurst;
+        bool mixed=strict||Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";
         bool ownHistory=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_HISTORY")=="1";
         bool nativeDiagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
         bool dispatcherDiagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1" || nativeDiagnostic;
@@ -287,6 +290,17 @@ internal static partial class RuntimePhysicalInputChecks
         }
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_PASSIVE_NAVIGATION")=="1")
             return RunPassiveNavigation(page,connection,nonce,document,State,Idle,Unsafe);
+        if(strict)
+        {
+            // CacheRowWeight is not a database position count. Prove the size on
+            // the already admitted disposable owner before sending any gesture.
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc",conn);
+            cmd.Parameters.AddWithValue("@doc",document);
+            long positions=Convert.ToInt64(cmd.ExecuteScalar(),CultureInfo.InvariantCulture);
+            Console.WriteLine($"PHYSICAL_STRICT_SCOPE document={document} positions={positions} minimum=2500 expected_tabs=Estimate|Materials|Summary route=routed_WPF native_SQL=true");
+            if(positions<2500)return 1;
+        }
         bool failed=false;
         foreach(var tab in financialSingle?new[]{"Estimate","Materials"}:new[]{"Estimate","Materials","Summary"})
         {
@@ -311,8 +325,10 @@ internal static partial class RuntimePhysicalInputChecks
             string? Field(DataGridColumn c)=>RuntimeInputBurstChecks.NativeField(tab,
                 string.IsNullOrWhiteSpace(c.SortMemberPath)?c.Header?.ToString()??"":c.SortMemberPath) ??
                 RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"");
-            var columns=grid.Columns.Where(c=>c.Visibility==Visibility.Visible && !c.IsReadOnly)
-                .Select(c=>(Column:c,Field:Field(c))).Where(c=>c.Field is not null)
+            var visibleColumns=grid.Columns.Where(c=>c.Visibility==Visibility.Visible && !c.IsReadOnly)
+                .Select(c=>(Column:c,Field:Field(c))).ToArray();
+            var hiddenColumns=grid.Columns.Where(c=>c.Visibility!=Visibility.Visible && !c.IsReadOnly).ToArray();
+            var columns=visibleColumns.Where(c=>c.Field is not null)
                 .GroupBy(c=>c.Field!).Where(g=>g.Count()==1).ToDictionary(g=>g.Key,g=>g.Single().Column);
             var roots=grid.Items.Cast<object>().Select(r=>(Id:PhysicalId(r),Row:r)).Where(r=>r.Id>0)
                 .GroupBy(r=>r.Id).Where(g=>g.Count()==1).Select(g=>g.Single()).ToArray();
@@ -338,6 +354,11 @@ internal static partial class RuntimePhysicalInputChecks
                 if(id>0&&!used.Add(id))throw new InvalidOperationException("Repeated physical input root");
                 slots.Add(new(slots.Count+1,field,id,exact));
             }
+            // The note routes already have real display and native SQL oracles.
+            // Add only these known fields to the strict mixed plan. Other visible
+            // columns are reported as uncovered, never guessed or auto-enabled.
+            var noteField=tab=="Estimate"?"note":tab=="Materials"?"cost_note":null;
+            bool includeNotes=strict && noteField is not null && columns.ContainsKey(noteField);
             if(sameRoot)
             {
                 // Three successive real editors on each of ten independent roots.
@@ -356,12 +377,14 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 Plan(financialSingle?(tab=="Estimate"?"price":"purchase_price"):NumericFields[i%NumericFields.Length]);
                 if(!financialRoots&&(i+1)%5==0)Plan((i/5)%2==0?"name":"unit");
+                if(includeNotes&&i%10==4)Plan(noteField!);
             }
-            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota)} financial_roots={financialRoots} same_root={sameRoot} repeat_field={repeatField} unique_roots={used.Count} "+
+            int extraText=includeNotes?3:0;
+            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota+extraText)} financial_roots={financialRoots} same_root={sameRoot} repeat_field={repeatField} unique_roots={used.Count} "+
                 $"actual_candidates={roots.Length} existing_null_fact_preferred={used.Count(preferred.Contains)} columns={string.Join('|',columns.Keys)}");
             // Native baseline/verification SQL is explicitly outside the timed UI
             // loop; existing NULL-fact procurement and formulas do not filter rows.
-            var before=ReadNative(connection,nonce,document,used);
+            var before=ReadNative(connection,nonce,document,used,includeNotes:includeNotes);
             var samples=new List<Sample>(slots.Count);
             var priorChanges=new Dictionary<long,List<SqlWriteChange>>();
             var previousReservations=new Dictionary<long,object>();
@@ -376,6 +399,7 @@ internal static partial class RuntimePhysicalInputChecks
             var financialBursts=new HashSet<object>(ReferenceEqualityComparer.Instance);
             var financialQueues=new HashSet<object>(ReferenceEqualityComparer.Instance);
             long previousEnter=0;
+            int previousEnterIndex=0;
             string stamp=DateTime.UtcNow.ToString("HHmmssfff",CultureInfo.InvariantCulture);
             using var dispatchPhases=dispatcherDiagnostic?new DispatcherWaitPhases(grid.Dispatcher,nativeDiagnostic):null;
             foreach(var slot in slots)
@@ -454,6 +478,7 @@ internal static partial class RuntimePhysicalInputChecks
                     sample.FirstSymbolMs=symbol.Elapsed.TotalMilliseconds;
                     sample.InputMs=input.Elapsed.TotalMilliseconds;
                     sample.NextMs=previousEnter==0?double.NaN:Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
+                    sample.PreviousEnterIndex=previousEnterIndex;
                     sample.Ready=firstEvent.Handled && Current() && cell.IsEditing &&
                         editor is {IsKeyboardFocusWithin:true,IsReadOnly:false} && editor.Text==first;
                     if(!sample.Ready)
@@ -528,6 +553,7 @@ internal static partial class RuntimePhysicalInputChecks
                         using var nativeObserver=nativeDiagnostic?new NativeEnterObservation(grid,sample):null;
                         using var enterObserver=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
                         sample.CommitAttempted=true;sample.CommitUtc=DateTime.UtcNow;previousEnter=Stopwatch.GetTimestamp();
+                        previousEnterIndex=slot.Index;
                         ScopedEnterHarness.Enter(grid,enterPhase);
                         sample.EnterMs=Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
                     }
@@ -589,11 +615,13 @@ internal static partial class RuntimePhysicalInputChecks
             {
                 Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=settle ms={settle.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");
                 if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
-                Result(tab,samples,false,financialRoots,financialQueues.Count);return 1;
+                Result(tab,samples,false,financialRoots,financialQueues.Count,extraText);
+                if(!financialRoots)StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,false);
+                return 1;
             }
             Console.WriteLine($"PHYSICAL_SETTLE {tab} ms={settle.Elapsed.TotalMilliseconds:F1} committed={samples.Count(s=>s.Committed)} unsafe={Unsafe()} utc={DateTime.UtcNow:O}");
             if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
-            var after=ReadNative(connection,nonce,document,samples.Where(s=>s.Committed).Select(s=>s.Slot.Id));
+            var after=ReadNative(connection,nonce,document,samples.Where(s=>s.Committed).Select(s=>s.Slot.Id),includeNotes:includeNotes);
             var lastInputs=samples.Where(s=>s.Committed).GroupBy(s=>(s.Slot.Id,s.Slot.Field)).ToDictionary(g=>g.Key,g=>g.Last());
             foreach(var sample in samples.Where(s=>s.Committed))
             {
@@ -605,10 +633,12 @@ internal static partial class RuntimePhysicalInputChecks
             if(financialRoots)
                 VerifyFinancialReceipts(tab,samples,financialBursts,financialQueues.Count,connection,nonce,before,after,
                     (Guid)(State("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
-            if(!Result(tab,samples,!Unsafe(),financialRoots,financialQueues.Count))failed=true;
+            if(!Result(tab,samples,!Unsafe(),financialRoots,financialQueues.Count,extraText))failed=true;
+            if(!financialRoots && !StrictResult(tab,slots,samples,visibleColumns,hiddenColumns,!Unsafe()) && strict)failed=true;
             if(ownHistory && !VerifyHistory(tab,page,connection,nonce,document,samples,before,after,State,Idle,Unsafe))failed=true;
             if(Unsafe())return 1; // no retry, no write after unknown/refused owner
         }
+        if(strict)Console.WriteLine($"PHYSICAL_STRICT_FINISH all_tabs_reported=true scoped_pass={(!failed)} full_acceptance=false");
         return failed?1:0;
     }
 
@@ -1388,7 +1418,40 @@ internal static partial class RuntimePhysicalInputChecks
             $"clicked={s.Clicked} click_clean={s.ClickClean} initially_visible={s.InitiallyVisible} visible_at_input={s.VisibleAtInput} "+
             $"attempted={s.Attempted} editor_ready={s.Ready} commit_attempted={s.CommitAttempted} commit_events={s.CommitEvents} committed={s.Committed} immediate={s.Immediate} "+
             $"queue_ms={s.QueueMs:F1} scroll_ms={s.ScrollMs:F1} click_ms={s.ClickMs:F1} first_symbol_ms={s.FirstSymbolMs:F1} input_ms={s.InputMs:F1} visible_response_ms={s.QueueMs+s.InputMs:F1} next_ms={s.NextMs:F1} enter_ms={s.EnterMs:F1} attempt_utc={s.AttemptUtc:O} commit_utc={s.CommitUtc:O} reason={s.Reason}");
-    private static bool Result(string tab,List<Sample> samples,bool settled,bool financialRoots=false,int queues=0)
+    // Distinct from the older visible/numeric-only score. Include cold
+    // Enter, text and scrolling. Keep invalid/nonadjacent next times out of
+    // the distribution, but make every missing sample fail completeness.
+    private static bool StrictResult(string tab,List<Slot> slots,List<Sample> samples,
+        (DataGridColumn Column,string? Field)[] visible,DataGridColumn[] hidden,bool settled)
+    {
+        bool Complete(Sample s)=>s.Attempted&&s.Ready&&s.Committed&&s.Immediate&&s.Verified;
+        var enter=samples.Where(s=>s.CommitAttempted&&double.IsFinite(s.EnterMs)).Select(s=>s.EnterMs).Order().ToArray();
+        var nextAttempts=samples.Where(s=>s.Slot.Index>1&&s.PreviousEnterIndex==s.Slot.Index-1&&double.IsFinite(s.NextMs)).ToArray();
+        var next=nextAttempts.Where(s=>s.Ready).ToArray();
+        var nextTimes=next.Select(s=>s.NextMs).Order().ToArray();
+        double P95(double[] a)=>a.Length==0?double.NaN:a[(int)Math.Ceiling(a.Length*.95)-1];
+        double Max(double[] a)=>a.Length==0?double.NaN:a[^1];
+        int planned=slots.Count,plannedNext=Math.Max(0,planned-1),complete=samples.Count(Complete);
+        bool latencyPass=settled&&planned>=NumericQuota&&samples.Count==planned&&complete==planned&&
+            enter.Length==planned&&next.Length==plannedNext&&Max(enter)<=Budget&&Max(nextTimes)<=Budget;
+        Console.WriteLine(FormattableString.Invariant(
+            $"PHYSICAL_STRICT_LATENCY {tab} pass={latencyPass} settled={settled} planned={planned} complete={complete} blocked={samples.Count(s=>!s.Ready)} not_attempted={samples.Count(s=>!s.Attempted)} not_committed={samples.Count(s=>!s.Committed)} not_immediate={samples.Count(s=>!s.Immediate)} not_verified={samples.Count(s=>!s.Verified)} enter_n={enter.Length}/{planned} missing_enter={planned-enter.Length} enter_p95_ms={P95(enter):F1} enter_max_ms={Max(enter):F1} next_n={next.Length}/{plannedNext} next_attempt_n={nextAttempts.Length} next_failed_attempt_n={nextAttempts.Length-next.Length} missing_next={plannedNext-next.Length} next_p95_ms={P95(nextTimes):F1} next_max_ms={Max(nextTimes):F1} text_next_n={next.Count(s=>!s.Slot.Numeric)} scroll_next_n={next.Count(s=>s.ScrollMs>0)} includes_text_scroll=true budget_ms={Budget:F0}"));
+
+        string Label(DataGridColumn c)=>string.IsNullOrWhiteSpace(c.SortMemberPath)?c.Header?.ToString()??"<unknown>":c.SortMemberPath;
+        string Join(IEnumerable<string> names)=>string.Join('|',names.DefaultIfEmpty("-"));
+        var plannedFields=slots.Select(s=>s.Field).ToHashSet(StringComparer.Ordinal);
+        var covered=samples.GroupBy(s=>s.Slot.Field)
+            .Where(g=>g.Count()==slots.Count(s=>s.Field==g.Key)&&g.All(Complete)).Select(g=>g.Key).ToHashSet(StringComparer.Ordinal);
+        var uncovered=visible.Where(c=>c.Field is null||visible.Count(other=>other.Field==c.Field)!=1||!covered.Contains(c.Field))
+            .Select(c=>Label(c.Column)+":"+(c.Field is null?"unmapped":
+                visible.Count(other=>other.Field==c.Field)!=1?"ambiguous":
+                !plannedFields.Contains(c.Field)?"unplanned":"incomplete")).ToArray();
+        bool visibleCoverage=visible.Length>0&&uncovered.Length==0;
+        Console.WriteLine($"PHYSICAL_STRICT_COVERAGE {tab} visible_complete={visibleCoverage} planned_fields={Join(plannedFields.Order())} verified_fields={Join(covered.Order())} uncovered_visible={Join(uncovered)} hidden_candidates_unverified={Join(hidden.Select(Label))} scope=visible_single_root_cells conditional_non_root_unverified=true");
+        return latencyPass&&visibleCoverage;
+    }
+
+    private static bool Result(string tab,List<Sample> samples,bool settled,bool financialRoots=false,int queues=0,int extraText=0)
     {
         int Tot(Func<Sample,bool> test)=>samples.Count(test);
         var numeric=samples.Where(s=>s.Slot.Numeric).ToArray();
@@ -1397,10 +1460,10 @@ internal static partial class RuntimePhysicalInputChecks
         var scroll=samples.Where(s=>s.ScrollMs>0).Select(s=>s.ScrollMs).Order().ToArray();
         double P95(double[] a)=>a.Length==0?double.NaN:a[(int)Math.Ceiling(a.Length*.95)-1];
         bool pass=settled && numeric.Length==NumericQuota && numeric.All(s=>s.Attempted&&s.Fast&&s.Immediate&&s.Verified) &&
-            samples.Count==NumericQuota+(financialRoots?0:TextQuota) &&
+            samples.Count==NumericQuota+(financialRoots?0:TextQuota+extraText) &&
             (financialRoots?queues==1&&numeric.All(s=>s.FinancialLane&&s.FinancialMoney&&s.FinancialReceipt):
                 samples.Where(s=>!s.Slot.Numeric).All(s=>s.Attempted&&s.Ready&&s.Committed&&s.Immediate&&s.Verified));
-        Console.WriteLine($"PHYSICAL_RESULT {tab} pass={pass} settled={settled} financial_roots={financialRoots} planned={NumericQuota+(financialRoots?0:TextQuota)} "+
+        Console.WriteLine($"PHYSICAL_RESULT {tab} pass={pass} settled={settled} financial_roots={financialRoots} planned={NumericQuota+(financialRoots?0:TextQuota+extraText)} "+
             $"financial_reserved={numeric.Count(s=>s.FinancialLane)} financial_money={numeric.Count(s=>s.FinancialMoney)} financial_receipts={numeric.Count(s=>s.FinancialReceipt)} queues={queues} "+
             $"attempted={Tot(s=>s.Attempted)} editor_ready={Tot(s=>s.Ready)} commit_attempted={Tot(s=>s.CommitAttempted)} "+
             $"committed={Tot(s=>s.Committed)} verified={Tot(s=>s.Verified)} "+
