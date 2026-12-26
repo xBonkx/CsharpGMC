@@ -159,7 +159,8 @@ public static class SqlServerWorkspaceNavigation
         else
         {
             if (legalEnabled)
-                await ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken).ConfigureAwait(false);
+                await ReadOne(AgreementSearchSql(words), 15,
+                    reader => AppendAgreementHitsAsync(reader, hits, cancellationToken)).ConfigureAwait(false);
             await ReadOne(contractSql, 15, ReadContracts).ConfigureAwait(false);
             await ReadOne(positionSql, 20, ReadPositions).ConfigureAwait(false);
         }
@@ -222,15 +223,6 @@ public static class SqlServerWorkspaceNavigation
         MatchSql(["a.number", "CONVERT(nvarchar(10),a.agreement_date,104)", "a.subject",
             "a.customer_full", "a.cust_org", "a.contractor_full", "o.name"], words) +
         " ORDER BY a.id DESC";
-
-    private static async Task ReadAgreementHitsAsync(SqlConnection conn, SqlTransaction? tx, string[] words,
-        List<SearchHit> hits, CancellationToken token)
-    {
-        using var cmd = new SqlCommand(AgreementSearchSql(words), conn, tx) { CommandTimeout = 15 };
-        AddWords(cmd, words);
-        using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
-        await AppendAgreementHitsAsync(reader, hits, token).ConfigureAwait(false);
-    }
 
     private static async Task AppendAgreementHitsAsync(SqlDataReader reader, List<SearchHit> hits,
         CancellationToken token)

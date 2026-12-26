@@ -212,8 +212,11 @@ internal sealed partial class SqlEstimateIdentityCommand
                 retained[5].AddRange(suppliers.Where(r=>retainedProcurement.Contains(Number(r))));
             }
         }
+        // A movement without a shipment on a surviving parent/sibling is not
+        // part of Del's cascade or inverse. Capture already kept it separate;
+        // its full native row must still match in the retained digest below.
         if(tables[0].Count!=ids.Length || retained[0].Count!=kept.Count ||
-            retained[2].Count!=0 || retained[3].Count!=0 ||
+            retained[3].Count!=0 ||
             retained[1].Select(row=>Number(row,"position_id")).Distinct().Count()!=retained[1].Count)throw ResizeConflict();
         // Normalize only the position order (already checked independently
         // against the complete section membership before/after compaction).

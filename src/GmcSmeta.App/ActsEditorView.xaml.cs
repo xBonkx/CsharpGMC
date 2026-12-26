@@ -85,6 +85,7 @@ public partial class ActsEditorView : UserControl
 
     private readonly GridSearchDebounce? _actSearchDebounce;
     private bool _actSearchPending;
+    private string _lastActSearchText = "";
 
     public ActsEditorView()
     {
@@ -804,8 +805,14 @@ public partial class ActsEditorView : UserControl
     {
         if (SearchHint is not null)
             SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var query = SearchBox.Text;
+        var previous = _lastActSearchText;
+        _lastActSearchText = query;
+        // Text alone didn't change the matches. Keep any already scheduled
+        // filter change; its callback reads the current text and toggles.
+        if (GridSearchQuery.EquivalentQueries(previous, query)) return;
         _actSearchPending = true;
-        _actSearchDebounce?.Schedule(SearchBox.Text);
+        _actSearchDebounce?.Schedule(query);
     }
 
     private void ListToggle_Changed(object sender, RoutedEventArgs e) =>

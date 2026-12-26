@@ -365,11 +365,15 @@ public partial class EstimateView
             var rowsReady = false;
             if (source is ObservableCollection<TotalsRow> rows && rows.Contains(transport.Row))
             {
-                var projected = BuildTotalsRows(preview, cost, sell);
+                // Include every earlier cell in this pending article series
+                // (two columns may share a row). A mixed root can change any line.
+                HashSet<TotalsRow>? touched = includesRoot ? null : [transport.Row];
+                if (touched is not null && pending.Batch is { } cells)
+                    foreach (var cell in cells) touched.Add(cell.Row);
+                var projected = BuildTotalsRows(preview, cost, sell, rows, touched);
                 if (rows.Select(r => r.Key).SequenceEqual(projected.Select(r => r.Key)))
                 {
-                    var changed = rows.Zip(projected).Where(pair => includesRoot || ReferenceEquals(pair.First, transport.Row) ||
-                        pending.Batch?.Any(item => ReferenceEquals(item.Row, pair.First)) == true || pair.First.IsSubtotal || pair.First.Kind is "vat" or "grand").ToArray();
+                    var changed = rows.Zip(projected).Where(pair => !ReferenceEquals(pair.First,pair.Second)).ToArray();
                     pending.ClearFigures = () =>
                     {
                         foreach (var (row, next) in changed) row.ClearPendingFigures(next);

@@ -627,12 +627,21 @@ public partial class EstimateView
         _totalsProjection.PublishNow(() => TotalsShowCurrent(d, view, preserveRows, publicationCurrent));
     }
 
-    private List<TotalsRow> BuildTotalsRows(CostTotalsData d, decimal costSum, decimal sellSum)
+    private List<TotalsRow> BuildTotalsRows(CostTotalsData d, decimal costSum, decimal sellSum,
+        IReadOnlyList<TotalsRow>? mounted = null, HashSet<TotalsRow>? touched = null)
     {
         var rows = new List<TotalsRow>();
 
         foreach (var line in d.Lines)
         {
+            // A direct header preview changes only its own article lines. Keep
+            // the other mounted rows by identity; totals below are always rebuilt.
+            if (touched is not null && mounted is not null && rows.Count < mounted.Count &&
+                mounted[rows.Count] is { Kind: "line" } held && held.Key == line.Key && !touched.Contains(held))
+            {
+                rows.Add(held);
+                continue;
+            }
             var nameTip = line.Key == "mat" && d.NoCost > 0
                 ? line.Name + $"   (закуп не указан у {d.NoCost} поз.)" : line.Name;
             var sellTip = line.Key == "smr"

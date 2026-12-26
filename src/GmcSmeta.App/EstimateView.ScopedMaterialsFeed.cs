@@ -52,9 +52,18 @@ public partial class EstimateView
             openingSales:financial && !checkpoint.HistoryLost?SqlOrdinarySaleOpening.Begin(tx,contract,nonce,cursor,ordinaryHint):null);
         var data = common.Data;
         SqlTotalsArticleOriginal? articles = null;
+        // The shared batch's other contracts are exactly the owner's direct stages.
+        // Even before one has a fixed amount, the independent article query cannot
+        // return a row. Still read the complete native stage owner in this Snapshot.
+        bool hasStage = common.Graph is { HasOtherContract: true } graphOwner && graphOwner.OwnerId == contract;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
-            includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages); }
+            includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages || hasStage); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
+        // The extra palette accepts only CompanyId > 0. Direct ordinary articles
+        // require SQL NULL; extended articles carry the actual company field.
+        // An absent article role is not a negative proof: keep the original lookup.
+        bool noPaletteCompany = articles is { Schema32Fixture: true } && articles.ContractId == contract &&
+            articles.ProtocolEpoch == cursor.ProtocolEpoch && articles.LegalOwner?.CompanyId is null;
         var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
             MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
         bool rootBudgetExceeded=false;
@@ -66,7 +75,7 @@ public partial class EstimateView
             MinimumValidVersion = checkpoint.MinimumValidVersion,
             PlanLeaf = planLeaf,
             CellsRootBudgetExceeded = cells is null && rootBudgetExceeded,
-            Palette = ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
+            Palette = noPaletteCompany ? null : ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)
         };
