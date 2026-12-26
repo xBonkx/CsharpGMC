@@ -17,7 +17,8 @@ public sealed class EstimateColumnFitScrollSourceTests
         var code = Source("EstimateView.ColumnLayout.cs");
         Assert.DoesNotContain("ObserveVisibleRows(", code);
         Assert.DoesNotContain("EstimateGrid.UnloadingRow", code);
-        Assert.Contains("EstimateGrid.LoadingRow += (_, _) => { if (_estimateMeasuredMinimums is null) RequestEstimateColumnFit(); };", code);
+        var loading = code.Split("EstimateGrid.LoadingRow +=")[1].Split("CollectionChangedEventManager")[0];
+        Assert.Contains("if (_uiSettings.ColumnWidths.Count == 0 && _estimateMeasuredMinimums is null) RequestEstimateColumnFit();", loading);
         var scroll = code.Split("private void EstimateGridViewportChanged")[1]
             .Split("private ScrollViewer? EstimateScrollViewer")[0];
         Assert.Contains("if (Math.Abs(e.ViewportWidthChange) > 0.1) RequestEstimateColumnFit();", scroll);

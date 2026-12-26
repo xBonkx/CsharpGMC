@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Threading;
 using GmcSmeta.App;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App.Checks;
 
@@ -84,7 +85,52 @@ internal static class ViewportColumnFitChecks
         // Existing format, converter, DataRowView, DPI and manual-width checks
         // now host real viewports too, rather than measuring detached models.
         SummaryColumnFitChecks.Run();
+        CheckEstimateManualScroll();
         Console.WriteLine($"PASS viewport-only widths: 2500 rows, {visible} visible, scroll/edit/hidden; no SQL");
+    }
+
+    // Production EstimateGrid with a real ScrollViewer and isolated settings.
+    // Count work, not wall-clock milliseconds: CI load must not decide pass/fail.
+    private static void CheckEstimateManualScroll()
+    {
+        var raw = Enumerable.Range(1, 2500).Select(i => new EstimateRow(RowKind.Position, 1, i - 1,
+            i, false, i.ToString(), $"P{i}", "pc", 2m, 10m, 20m, null, false, "") { SystemId = 1 }).ToArray();
+        var doc = new EstimateDocument(12, "KP", "", "", "", "kp", 0m, false, false, "", 1,
+            raw.Length, raw, raw, new(12, "kp", "", 0m, 50000m, 0m, 50000m, 50000m, 0m, raw.Length));
+        using var h = new ScopedEnterHarness(doc);
+        var grid = (DataGrid)h.Page.FindName("EstimateGrid");
+        var price = grid.Columns.Single(c => c.SortMemberPath == "price");
+        var prefs = (EstimateUiSettings)h.Get("_uiSettings")!;
+        prefs.ColumnWidths[price.Header.ToString()!] = 147;
+        // A rebind with saved widths starts without automatic measured minima.
+        var items = grid.Items.Cast<EditableEstimateRow>().ToArray();
+        grid.ItemsSource = items;
+        void Flush()
+        {
+            h.Window.UpdateLayout();
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            h.Window.UpdateLayout();
+        }
+        Flush();
+        Require(price.Width.IsAbsolute && Math.Abs(price.Width.Value - 147) < .1, "Manual profile not applied");
+        int fitted = 0, loaded = 0;
+        using var phases = GridEditInteraction.ObserveInputPhases(grid, (name, _) =>
+        {
+            if (name == "kp_viewport_fit_columns") fitted++;
+        });
+        grid.LoadingRow += (_, _) => loaded++;
+        foreach (var target in new[] { items[450], items[1300], items[2200] })
+        {
+            grid.ScrollIntoView(target);
+            Flush();
+            Require(GridViewportOffsets.VisibleItems(grid).Contains(target), "Scroll did not reach target row");
+        }
+        Require(loaded > 0 && fitted == 0 && Math.Abs(price.Width.Value - 147) < .1,
+            $"Manual-width scroll must recycle rows without a fit (row loads={loaded}, fits={fitted})");
+        h.Window.Width -= 100;
+        Flush();
+        Require(fitted > 0 && Math.Abs(price.Width.Value - 147) < .1,
+            "A real viewport resize must still refit using the saved manual width");
     }
 
     private static void Require(bool condition, string message)

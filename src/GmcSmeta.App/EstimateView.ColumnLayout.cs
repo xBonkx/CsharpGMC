@@ -40,7 +40,12 @@ public partial class EstimateView
     {
         // Keep the first measured frame through ordinary scrolling/recycling.
         // Width changes here would make WPF remeasure the rows it just realized.
-        EstimateGrid.LoadingRow += (_, _) => { if (_estimateMeasuredMinimums is null) RequestEstimateColumnFit(); };
+        EstimateGrid.LoadingRow += (_, _) =>
+        {
+            // Manual mode deliberately has no measured minima. Recycling a row
+            // changes no input to its width calculation (unlike a viewport resize).
+            if (_uiSettings.ColumnWidths.Count == 0 && _estimateMeasuredMinimums is null) RequestEstimateColumnFit();
+        };
         CollectionChangedEventManager.AddHandler(EstimateGrid.Items, (_, e) =>
         {
             // Opening viewport hydration only appends more rows to the same source.
