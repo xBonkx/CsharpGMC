@@ -161,8 +161,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var totals = Source("EstimateView.CostTotals.cs");
         Assert.Contains("TotalsSnapshotReady => _visibleEstimateMode == \"totals\"", totals);
         Assert.Contains("ActiveEstimateWriter() && CostTabCanQueue(\"totals\")", totals);
-        Assert.Contains("ScopedEstimateReady(estimate) && _scopedTotalsGridOriginal is not null", totals);
+        Assert.Contains("(ScopedEstimateReady(estimate) || TotalsArticleBurstOpen) && _scopedTotalsGridOriginal is not null", totals);
         Assert.Contains("TotalsGrid?.Items.Contains(row) != true", totals);
+        Assert.Contains("ReferenceEquals(_totalsFeedOwner, _scopedCursor)", totals);
     }
 
     [Fact]
@@ -230,7 +231,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "_saveAncestorCloseGuard?.Dispose();");
         var barrier = queue[queue.IndexOf("private bool HasScopedCloseBarrier", StringComparison.Ordinal)..];
         Assert.Contains("_scopedReadNonce is not null &&", barrier[..barrier.IndexOf(';')]);
-        Assert.Contains("(_scopedWritePending || ScopedQueuePending > 0 || _scopedUnresolved is not null ||", barrier[..barrier.IndexOf(';')]);
+        Assert.Contains("(_blankBurst is { Entries.Count: > 1 } || _scopedWritePending || ScopedQueuePending > 0 || _scopedUnresolved is not null ||", barrier[..barrier.IndexOf(';')]);
         Assert.Contains("_scopedConfirmedReadback is not null || _scopedCellReadbacks.Count != 0 ||", barrier[..barrier.IndexOf(';')]);
         Assert.Contains("_scopedStageReadbacks.Count != 0 || _saveAwaitingReadback || _stageReadbackRequired", barrier[..barrier.IndexOf(';')]);
         var closing = queue[queue.IndexOf("private void SaveHost_Closing(", StringComparison.Ordinal)..];
@@ -291,7 +292,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("WriteCellUnderLock(new ContractCellSaveQueue.Edit(", draft);
         Assert.Contains("RecordUnsentDraftEdits(batch.Buffered", draft);
         Assert.Contains("if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true } &&", cells);
-        Assert.Contains("_scopedReadNonce is null)\n            _publishedEstimateRevision",cells);
+        Assert.Contains("_scopedReadNonce is null)\n            _publishedEstimateRevision",cells.ReplaceLineEndings("\n"));
         Assert.Contains("pending.BufferedEdits.Enqueue(_cellRecovery.BeginDraft", single);
         Assert.Contains("ReconcileBulkInsert(est);", reload);
         foreach (var (name, count) in new[] {
@@ -635,7 +636,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("allowFollowupSteps: true", section);
         Assert.Contains("allowFollowupSteps: true", positions);
         Assert.Contains("!IsMovePickerPinned && DragSelectionCurrent(selection)", Source("EstimateView.Undo.cs"));
-        Assert.Contains("&& !IsMovePickerPinned &&", Source("EstimateView.DragDrop.cs"));
+        Assert.Contains("private bool CanDragEstimate => !IsMovePickerPinned &&", Source("EstimateView.DragDrop.cs"));
     }
 
     [Fact]
