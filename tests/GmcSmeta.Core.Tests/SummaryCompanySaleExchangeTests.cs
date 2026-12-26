@@ -189,7 +189,7 @@ public sealed class SummaryCompanySaleExchangeTests
         rows.RemoveAt(1); Assert.False(Proof());
 
         var db=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db");
-        var writer=File.ReadAllText(Path.Combine(db,"SqlFinancialGraphCommand.cs"));
+        var writer=File.ReadAllText(Path.Combine(db,"SqlFinancialGraphCommand.cs")).Replace("\r\n","\n",StringComparison.Ordinal);
         Assert.Contains("externalGuard:companySaleRows is not null ? (conn,tx) => RequireCompanySaleExchangeRows",writer);
         Assert.Contains("if (estimateRootQuantity is not null || catalogPurchase || independentWorkbookGuard) externalGuard?.Invoke(conn,tx);",writer);
         Assert.Contains("SqlWriteReceiptStore.Record(conn,tx,intent,receipt);\n        externalGuard?.Invoke(conn,tx);",writer);
