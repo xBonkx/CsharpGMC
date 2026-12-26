@@ -82,13 +82,13 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("x:Name=\"OpenLegalPdfButton\" IsEnabled=\"False\"",xaml);
         var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
         Assert.Contains("snapshot is { LegalEnabled: true, RequiresLegalSelection: false, SelectedLegal: not null }",ui);
-        Assert.Contains("(_scopedNonce is null || snapshot.ScopedPdfHistory is not null)",ui);
+        Assert.Contains("(_scopedNonce is null || snapshot.ScopedPdfHistory is not null && LegalSelectionCurrent(snapshot));",ui);
         Assert.Contains("HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0",ui);
-        Assert.Contains("(_scopedNonce is null || LegalSelectionCurrent(snapshot));",ui);
         Assert.Contains("AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);",ui);
         Assert.Contains("OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);",ui);
-        Assert.True(ui.IndexOf("LegalSelector.SelectedValue = snapshot.SelectedLegal?.Id;",StringComparison.Ordinal) <
-            ui.IndexOf("OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);",StringComparison.Ordinal));
+        var selector = ui.IndexOf("LegalSelector.SelectedValue = snapshot.SelectedLegal?.Id;",StringComparison.Ordinal);
+        Assert.True(selector < ui.IndexOf("AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);",StringComparison.Ordinal));
+        Assert.True(selector < ui.IndexOf("OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);",StringComparison.Ordinal));
         Assert.Contains("if (!HasLegalPdfContext(snapshot)) return;",ui);
         Assert.Contains("!CanOpenLegalPdf(snapshot)) return;",ui);
     }
@@ -299,8 +299,9 @@ public sealed class AgreementPdfHistorySourceTests
             "var visit = _cardVisit;",
             "dialog.ShowDialog(Window.GetWindow(this))",
             "if (!CardSnapshotCurrent(visit, snapshot)",
+            "!HasLegalPdfContext(snapshot)",
             "Fields.IsEnabled = SaveButton.IsEnabled = false;",
-            "if (!CardSnapshotCurrent(visit, snapshot)) return;",
+            "if (!CardSnapshotCurrent(visit, snapshot) || !HasLegalPdfContext(snapshot)) return;",
             "SubmitPdfAsync(command, visit, snapshot)",
             "SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result)",
             "if (!CardVisitCurrent(visit)) return;",
@@ -316,8 +317,11 @@ public sealed class AgreementPdfHistorySourceTests
         }
         var submit=ui[ui.IndexOf("private async Task<SqlWriteExecutionResult> SubmitPdfAsync",StringComparison.Ordinal)..
             ui.IndexOf("private void UpdatePdfRecovery",StringComparison.Ordinal)];
-        Assert.True(submit.IndexOf("!CardSnapshotCurrent(visit, snapshot)",StringComparison.Ordinal)<
+        const string preSubmit = "!CardSnapshotCurrent(visit, snapshot) || !HasLegalPdfContext(snapshot) || !_saving || _pendingPdf is not null";
+        Assert.Contains(preSubmit,submit);
+        Assert.True(submit.IndexOf(preSubmit,StringComparison.Ordinal)<
             submit.IndexOf("SqlWriteExecutor.Prepare",StringComparison.Ordinal));
+        Assert.Contains("return new(SqlWriteExecutionState.Rejected, errorType: \"OwnerChanged\");",submit);
         var open=ui[ui.IndexOf("private async void LegalPdf_Open",StringComparison.Ordinal)..
             ui.IndexOf("private void LegalCompany_Changed",StringComparison.Ordinal)];
         Assert.Contains("bool Current() => CardSnapshotCurrent(visit, snapshot) && CanOpenLegalPdf(snapshot);",open);

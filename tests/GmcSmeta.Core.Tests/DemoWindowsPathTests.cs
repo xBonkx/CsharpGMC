@@ -188,6 +188,21 @@ public sealed class DemoWindowsPathTests
     }
 
     [Fact]
+    public void CompanyLogoPickerUsesSharedDemoDefaultAndPreservesExplicitImageSource()
+    {
+        var source = AppResourceSource.ReadSource("WorkspaceReferenceWindows.cs");
+        var picker = source.IndexOf("var dialog = CreateLogoPicker();", StringComparison.Ordinal);
+        var choice = source.IndexOf("if (dialog.ShowDialog(this) != true) return;", picker, StringComparison.Ordinal);
+        var path = source.IndexOf("var path = dialog.FileName;", choice, StringComparison.Ordinal);
+        var reader = source.IndexOf("await Task.Run(() => ReadLogoImage(path));", path, StringComparison.Ordinal);
+        var factory = source.IndexOf("internal static OpenFileDialog CreateLogoPicker()", reader, StringComparison.Ordinal);
+        var policy = source.IndexOf("DemoFileDialogPolicy.Apply(new OpenFileDialog", factory, StringComparison.Ordinal);
+        Assert.True(picker >= 0 && choice > picker && path > choice && reader > path && factory > reader && policy > factory);
+        Assert.Contains("Изображения (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp", source[factory..]);
+        Assert.Equal(1, source.Split("new OpenFileDialog", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
     public void StrictWindowsRootBoundaryDoesNotAcceptCaseVariant()
     {
         if (!OperatingSystem.IsWindows()) return;

@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 03:55 - Wave 17: real linked WPF A/B both before SQL Enter48,74/23,56ms and exact row/group/footer/VAT, 4 own receipts incl both Undo,79 255 restored; strict next89,85ms includes diagnostic wait, two clients next. Scoped cache5 docs actual LRU journal0; attachment/PDF40/40 WPF/Core69, logo5/5+52, PDF exact qty+4, linked50. Core175/175, prod+212/−101, common retry0. Grouped SMR paint WIP conditional native policy, B/C still blocked. [Детали](docs/NIGHT_GMC_20261227.md#wave-17--живой-связанный-ввод-cache-eviction-pdfвложения-логотип).
+
+
 - 27.12 03:42 - Wave 16: actual phase C195,6ms hidden prewarm, four receipts and exact restore + Core74/74; XLSX common publication actual reopen+27; Orders 2→1 default11/11+111 Core incl corrected prior stale source; retention29/29. Core212/212, product+54/−47 and offline+60/−1, retry build0. Linked actual Enter48/23ms both before SQL, 4 own receipts/79 255 restore, strict group format oracle pending fresh; grouped SMR leaves missing, frame restore exact, independent gate pending. [Детали](docs/NIGHT_GMC_20261227.md#wave-16--фаза-кп-общий-xlsx-папка-приказов-точная-диагностика-ввода).
 
 

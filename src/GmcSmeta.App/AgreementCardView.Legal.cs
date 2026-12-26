@@ -26,11 +26,10 @@ public partial class AgreementCardView
     // context, not from permission to edit unrelated card fields.
     private bool HasLegalPdfContext(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
         snapshot is { LegalEnabled: true, RequiresLegalSelection: false, SelectedLegal: not null } &&
-        (_scopedNonce is null || snapshot.ScopedPdfHistory is not null);
+        (_scopedNonce is null || snapshot.ScopedPdfHistory is not null && LegalSelectionCurrent(snapshot));
 
     private bool CanOpenLegalPdf(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
-        HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0 &&
-        (_scopedNonce is null || LegalSelectionCurrent(snapshot));
+        HasLegalPdfContext(snapshot) && snapshot.SignedLegalFiles.Count != 0;
 
     private void InitializeLegal(SqlServerWorkspace.AgreementCardSnapshot snapshot)
     {
@@ -39,10 +38,10 @@ public partial class AgreementCardView
         {
             LegalSelectorPanel.Visibility = LegalDetailsPanel.Visibility = LegalCompanySelector.Visibility = snapshot.LegalEnabled ? Visibility.Visible : Visibility.Collapsed;
             CompanyBox.Visibility = snapshot.LegalEnabled ? Visibility.Collapsed : Visibility.Visible;
-            AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);
             AgreementNumberBox.IsReadOnly = AgreementDateBox.IsReadOnly = !snapshot.LegalEnabled;
             LegalSelector.ItemsSource = snapshot.LegalCards;
             LegalSelector.SelectedValue = snapshot.SelectedLegal?.Id;
+            AddLegalPdfButton.IsEnabled = HasLegalPdfContext(snapshot);
             OpenLegalPdfButton.IsEnabled = CanOpenLegalPdf(snapshot);
             LegalCompanySelector.ItemsSource = snapshot.LegalCompanies;
             var legal = snapshot.SelectedLegal;
@@ -130,7 +129,7 @@ public partial class AgreementCardView
         try
         {
             Fields.IsEnabled = SaveButton.IsEnabled = false;
-            if (!CardSnapshotCurrent(visit, snapshot)) return;
+            if (!CardSnapshotCurrent(visit, snapshot) || !HasLegalPdfContext(snapshot)) return;
             Action<SqlServerWorkspace.AgreementCardSnapshot>? verify = null;
             SqlAgreementPdfRegisterCommand.PdfReadback? shownPdf = null;
             SqlAgreementPdfRegisterCommand? ownedPdf = null;
@@ -190,7 +189,7 @@ public partial class AgreementCardView
         SqlServerWorkspace.AgreementCardSnapshot snapshot)
     {
         var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
-        if (!CardSnapshotCurrent(visit, snapshot) || !_saving || _pendingPdf is not null)
+        if (!CardSnapshotCurrent(visit, snapshot) || !HasLegalPdfContext(snapshot) || !_saving || _pendingPdf is not null)
             return new(SqlWriteExecutionState.Rejected, errorType: "OwnerChanged");
         SqlWritePreparedCommand prepared;
         ContractCellSaveQueue queue;

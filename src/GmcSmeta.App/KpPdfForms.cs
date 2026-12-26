@@ -548,6 +548,6 @@ public static class KpPdfForms
 
     private static string Amount(decimal value) => Money.Round2(value).ToString("#,##0.00", Ru)
         .Replace(Ru.NumberFormat.NumberGroupSeparator, " ", StringComparison.Ordinal) + "\u00A0₽";
-    private static string Quantity(decimal value) => value.ToString("0.###", Ru);
+    private static string Quantity(decimal value) => KsQuantityDisplay.Editor(value, hasValue: true);
     private static string Rate(decimal value) => value.ToString("0.##", Ru);
 }

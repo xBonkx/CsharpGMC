@@ -408,29 +408,12 @@ public sealed partial class CompanyWindow : Window
         if(_ownedCompanies is not null && !CanEditCompanyLogo()) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
-        var dialog = new OpenFileDialog
-        {
-            Title = "Логотип для КП",
-            Filter = "Изображения (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp"
-        };
+        var dialog = CreateLogoPicker();
         if (dialog.ShowDialog(this) != true) return;
         try
         {
             var path = dialog.FileName;
-            var imported = await Task.Run(() =>
-            {
-                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (file.Length > 5_000_000)
-                    throw new ArgumentException("Выберите изображение размером не более 5 МБ.");
-                var bytes = new byte[checked((int)file.Length)];
-                file.ReadExactly(bytes);
-                using var stream = new MemoryStream(bytes, writable: false);
-                var bitmap = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-                if (bitmap.PixelWidth == 0 || bitmap.PixelHeight == 0)
-                    throw new ArgumentException("Файл не является корректным изображением.");
-                bitmap.Freeze();
-                return (Bytes: bytes, Bitmap: bitmap);
-            });
+            var imported = await Task.Run(() => ReadLogoImage(path));
             if(_ownedCompanies is not null && !CanEditCompanyLogo()) return;
             _logo = imported.Bytes;
             _logoView.Source = imported.Bitmap;
@@ -438,6 +421,28 @@ public sealed partial class CompanyWindow : Window
             UpdateContactActions();
         }
         catch (Exception ex) { WorkspaceWindowUi.Error(this, ex, "Логотип"); }
+    }
+
+    internal static OpenFileDialog CreateLogoPicker() =>
+        DemoFileDialogPolicy.Apply(new OpenFileDialog
+        {
+            Title = "Логотип для КП",
+            Filter = "Изображения (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp"
+        });
+
+    internal static (byte[] Bytes, BitmapFrame Bitmap) ReadLogoImage(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length > 5_000_000)
+            throw new ArgumentException("Выберите изображение размером не более 5 МБ.");
+        var bytes = new byte[checked((int)file.Length)];
+        file.ReadExactly(bytes);
+        using var stream = new MemoryStream(bytes, writable: false);
+        var bitmap = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        if (bitmap.PixelWidth == 0 || bitmap.PixelHeight == 0)
+            throw new ArgumentException("Файл не является корректным изображением.");
+        bitmap.Freeze();
+        return (Bytes: bytes, Bitmap: bitmap);
     }
 
     private SqlServerWorkspaceNavigation.CompanyEntry? CaptureCompanyEditor(SqlServerWorkspaceNavigation.CompanyEntry? previous,bool preserveDisplayedName=false)

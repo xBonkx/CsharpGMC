@@ -121,6 +121,11 @@ public partial class EstimateView
     {
         var ordinaryHint=SqlOrdinarySaleOpening.MayProbe(_doc,_contractId,_estimate?.MoneyFromStages==true);
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
+        // The opening parameters cannot yet know the fresh graph. Request an
+        // optional seal only for a possible company parent KP, not a known
+        // ordinary displayed owner. Actual eligibility uses the native graph.
+        bool possibleRestCopyRead=_doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,Locked:false,CompanyId:>0,BaseContractId:null}&&
+            (_estimate?.ContractId!=_contractId||_estimate?.MoneyFromStages==true||displayedFinancial?.LinkedQuantities?.HasRestCopies==true);
         var linkedOpening=_linkedStageOpening;
         _linkedStageOpening=null; // one attach, never a global or retry cache
         var displayedHistory=_historicalKpSale;
@@ -240,7 +245,7 @@ public partial class EstimateView
                 displayed: mayReuse || checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? null : recoveryBasis,
                 probeCursor: checkCells || checkMarkup || checkWorkHistory || checkOrdinaryWork ? requiredDisplayed : mayReuse ? probeCursor : null,
                 probeKinds: checkOrdinaryWork ? capturedOrdinaryWork!.Kinds : checkWorkHistory ? capturedWorkHistory!.Kinds : checkMarkup ? markupReadbackKinds : mayReuse || checkCells ? probeKinds : null,
-                retainedDisplayed: requiredDisplayed);
+                retainedDisplayed: requiredDisplayed,sealLinkedRead:possibleRestCopyRead);
             var cursor = checkpoint.Cursor;
             // A full read (including a fallback after lost feed history) must
             // not regress the last observed cursor merely because reuse is off.
@@ -485,7 +490,7 @@ public partial class EstimateView
                 checkpoint.Window is { } companyPage)
             {
                 companySparse=TryReadOwnCompanyScalarSparse(conn,tx,nonce,_contractId,requiredDisplayed!,companyPage,cursor,sparse!,
-                    displayedIdentity,displayedFinancial,literalSession,ct);
+                    displayedIdentity,displayedFinancial,literalSession,ct,checkpoint);
                 if(companySparse is { } verified)
                 {
                     document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;
@@ -1050,7 +1055,7 @@ public partial class EstimateView
                     return null;
                 },linkedOpening:pending is null && !hasCellReadbacks && !checkpoint.HistoryLost &&
                     linkedOpening is {} stageOffer && checkpoint.MinimumValidVersion<=stageOffer.Cursor.Version && stageParent is not null
-                    ? stageOffer:null,linkedDocument:document,fullParentOrders:fullParentOrders);
+                    ? stageOffer:null,linkedDocument:document,fullParentOrders:fullParentOrders,sealLinkedRead:possibleRestCopyRead&&document.MoneyFromStages);
             nativeGraphTiming?.Dispose();
             using var nativeReconcileTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_publication_reconcile") : null;
             if(addressedCost is null && capturedSummaryPlanning is {} summaryPlanning && financialBasis is {} planningTerminal &&
@@ -1213,7 +1218,7 @@ public partial class EstimateView
             nativeReconcileTiming?.Dispose();
             using var nativeLinkedSeriesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_linked_series") : null;
             financialBasis=WithLinkedLiteralPriceSeries(conn,tx,financialBasis,document,ct);
-            financialBasis=WithLinkedQuantities(conn,tx,financialBasis,identityCells,document,ct);
+            financialBasis=WithLinkedQuantities(conn,tx,financialBasis,identityCells,document,ct,checkpoint);
             nativeLinkedSeriesTiming?.Dispose();
             using var nativeRootSeriesTiming=traceFirstNative ? StartupTrace.MeasureElapsed("estimate_open_native_root_series") : null;
             if(financialBasis is not null && financialBasis.Original.Identity==identityCells?.Owner &&

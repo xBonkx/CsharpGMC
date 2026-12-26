@@ -75,10 +75,13 @@ public sealed class AttachmentWindow : Window
     private bool LegacyAdmissionCurrent => _scopedNonce is null && !_closed && !_ownerRevoked &&
         (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
     private bool CanWriteLegacy => LegacyAdmissionCurrent && !_loading && !string.IsNullOrWhiteSpace(_revision) &&
-        !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
+        SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);
-    private bool CanWrite => !_pinnedReadOnly && (_scopedNonce is null ? CanWriteLegacy :
-        !_closed && !_ownerRevoked && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null);
+    // A readable owner alone cannot authorize a write, but its revocation
+    // invalidates both mutation paths, including a background pre-queue handoff.
+    private bool MutationOwnerCurrent => !_pinnedReadOnly && ReadOwnerCurrent && !_archived;
+    private bool CanWrite => MutationOwnerCurrent && (_scopedNonce is null ? CanWriteLegacy :
+        !_loading && _scopedBasis is not null && _pendingWrite is null);
     private IReadOnlyList<AttachmentRow> _rows = Array.Empty<AttachmentRow>();
     private readonly DataGrid _grid = new()
     {
@@ -618,7 +621,7 @@ public sealed class AttachmentWindow : Window
     // Recheck before any legacy mutation, without changing the displayed revision.
     private async Task RequireLegacyAdmissionAsync()
     {
-        if (!await Dispatcher.InvokeAsync(() => LegacyAdmissionCurrent))
+        if (!await Dispatcher.InvokeAsync(() => MutationOwnerCurrent && LegacyAdmissionCurrent))
             throw new InvalidOperationException("Контекст вложений изменился. Откройте окно заново.");
     }
 
@@ -788,7 +791,7 @@ public sealed class AttachmentWindow : Window
         ISqlWriteAdapter adapter, IReadOnlyList<SqlServerAttachments.NewFile> files)
     {
         var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
-        if (_closed || !_loading || _pendingWrite is not null || !ReferenceEquals(original, _scopedBasis))
+        if (!MutationOwnerCurrent || !_loading || _pendingWrite is not null || !ReferenceEquals(original, _scopedBasis))
             throw new InvalidOperationException("Карточка вложений изменилась.");
         var prepared = SqlWriteExecutor.Prepare(intent, adapter);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_writeSession, original.Cursor.ProtocolEpoch,

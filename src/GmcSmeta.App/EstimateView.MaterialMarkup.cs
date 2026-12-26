@@ -144,10 +144,11 @@ public partial class EstimateView
     // company graph readback confirms these exact receipts and current terms.
     private static CompanyScalarSparse? TryReadOwnCompanyScalarSparse(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page, SqlWriteFeedCursor cursor,CellReadback sparse,
-        SqlEstimateIdentityOriginal before,ScopedFinancialBasis? prior,Guid session,CancellationToken token)
+        SqlEstimateIdentityOriginal before,ScopedFinancialBasis? prior,Guid session,CancellationToken token,
+        SqlFeedSnapshot.OwnedProjectionCheckpoint? checkpoint=null)
     {
         if(sparse.Document.MoneyFromStages)
-            return TryReadLinkedQuantities(conn,tx,nonce,contract,floor,page,cursor,sparse,before,prior,session,token);
+            return TryReadLinkedQuantities(conn,tx,nonce,contract,floor,page,cursor,sparse,before,prior,session,token,checkpoint);
         if (prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
             !before.EstimateCells || before.Nonce!=nonce || prior.Original.Identity!=before.Owner ||
             prior.Original is not { EstimateCells:true, SummaryLink:null } || prior.Original.FixtureNonce!=nonce ||
@@ -345,7 +346,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
         Func<ScopedFinancialBasis?> tryOwnCell, Func<ScopedFinancialBasis?> tryOwnMarkup,
         Func<ScopedFinancialBasis?> tryOwnLinkedFull,LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null,
-        LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null)
+        LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null,bool sealLinkedRead=false)
     {
         if(!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             pending is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand} &&
@@ -374,7 +375,7 @@ public partial class EstimateView
             catch (SqlWriteDependencyException) { return null; }
         }
         var basis = ReadScopedFinancialBasis(connection, transaction, nonce, contract, cursor, enabledKinds, token,
-            allowNumberedMainPrice: true, estimateCells: true,linkedOpening:linkedOpening,linkedDocument:linkedDocument,fullParentOrders:fullParentOrders);
+            allowNumberedMainPrice: true, estimateCells: true,linkedOpening:linkedOpening,linkedDocument:linkedDocument,fullParentOrders:fullParentOrders,sealLinkedRead:sealLinkedRead);
         if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { IsMaterialMarkupHistory: true } markup } confirmed)
         {
             token.ThrowIfCancellationRequested();

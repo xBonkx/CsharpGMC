@@ -32,7 +32,8 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("_grid.SelectedItem = _rows.FirstOrDefault(row => row.Id == selected);", source);
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
-        Assert.Contains("private bool CanWrite => !_pinnedReadOnly && (_scopedNonce is null ? CanWriteLegacy", source);
+        Assert.Contains("private bool MutationOwnerCurrent => !_pinnedReadOnly && ReadOwnerCurrent && !_archived;", source);
+        Assert.Contains("private bool CanWrite => MutationOwnerCurrent && (_scopedNonce is null ? CanWriteLegacy", source);
         Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor,", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
@@ -45,7 +46,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("RegistrationUnconfirmedException(files, error)", source);
         Assert.Contains("LegacyAdmissionCurrent => _scopedNonce is null && !_closed && !_ownerRevoked", source);
         Assert.Contains("private bool CanWriteLegacy => LegacyAdmissionCurrent", source);
-        Assert.Contains("if (!await Dispatcher.InvokeAsync(() => LegacyAdmissionCurrent))", source);
+        Assert.Contains("if (!await Dispatcher.InvokeAsync(() => MutationOwnerCurrent && LegacyAdmissionCurrent))", source);
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                        SqlServerAttachments.Register", source.Replace("\r\n", "\n"));
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
@@ -63,6 +64,10 @@ public sealed class AttachmentReadLifecycleTests
         var submit = source.IndexOf("private async Task SubmitScopedAsync", StringComparison.Ordinal);
         var retained = source.IndexOf("private static string RetainedAttachmentPaths", submit, StringComparison.Ordinal);
         var recovery = source[submit..retained];
+        const string preQueue = "if (!MutationOwnerCurrent || !_loading || _pendingWrite is not null || !ReferenceEquals(original, _scopedBasis))";
+        Assert.Contains(preQueue, recovery);
+        Assert.True(recovery.IndexOf(preQueue, StringComparison.Ordinal) <
+            recovery.IndexOf("SqlWriteExecutor.Prepare(intent, adapter)", StringComparison.Ordinal));
         var reserve = recovery.IndexOf("reservation = _writeOrder.Reserve();", StringComparison.Ordinal);
         var enqueue = recovery.IndexOf("queue.EnqueueScoped(prepared, reservation)", StringComparison.Ordinal);
         var discard = recovery.IndexOf("reservation?.DiscardIfUnused();", StringComparison.Ordinal);

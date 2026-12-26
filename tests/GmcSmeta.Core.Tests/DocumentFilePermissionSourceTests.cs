@@ -20,7 +20,13 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("var revision = SqlServerDatabase.LockRevision(conn, tx)", sql);
         Assert.Equal(3, sql.Split("Check(conn, tx, contractId, expectedRevision)").Length - 1);
         var app = Read("GmcSmeta.App", "AttachmentWindow.cs");
-        Assert.Contains("!_archived && SqlSchemaCompatibility", app);
+        // Legacy and scoped mutation commands now share the same archive/owner gate.
+        Assert.Contains("private bool MutationOwnerCurrent => !_pinnedReadOnly && ReadOwnerCurrent && !_archived;", app);
+        Assert.Contains("private bool CanWrite => MutationOwnerCurrent && (_scopedNonce is null ? CanWriteLegacy", app);
+        var legacyWrite = app[app.IndexOf("private bool CanWriteLegacy", StringComparison.Ordinal)..
+            app.IndexOf("private bool MutationOwnerCurrent", StringComparison.Ordinal)];
+        Assert.Contains("LegacyAdmissionCurrent && !_loading && !string.IsNullOrWhiteSpace(_revision)", legacyWrite);
+        Assert.Contains("SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,", legacyWrite);
         Assert.Contains("_archived = snapshot.Archived", app);
         Assert.Contains("confirmed.Archived || confirmed.Revision != revision", app);
         Assert.True(app.IndexOf("confirmed.Archived", StringComparison.Ordinal) <

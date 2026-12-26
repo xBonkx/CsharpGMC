@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Data;
 using System.Data.Common;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using LinkedIndexes=GmcSmeta.Core.Db.SqlFinancialGraphCommand.AddressedLinkedSale.Indexes;
 
@@ -113,13 +114,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         // Derive candidates from the existing immutable linked topology, not
         // a second adjacency map or a substitute linked calculation.
         private static Candidate[]? Select(SqlFinancialGraphOriginal original,SqlWriteFeedCursor floor,
-            IReadOnlyList<long> ids,CancellationToken token)
+            IReadOnlyList<long> ids,CancellationToken token,bool openingSubset=false)
         {
             var owner=original.Identity;var graph=original.Graph;var cells=graph.Cells;
             if(original is not {EstimateCells:true,SummaryLink:null,HistoricalSale:null,ClientStageMoney:null} ||
                 !LinkedQuantitySeries.Owner(owner)||graph.OwnerId!=owner.ContractId||!graph.HasOtherContract||
                 floor.IsPartial||floor.ProtocolEpoch!=owner.ProtocolEpoch||
-                ids.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands||ids.Any(id=>id<=0)||ids.Distinct().Count()!=ids.Count||
+                ids.Count<1||ids.Count>(openingSubset?SqlPurchasePriceKeyCommand.MaxOwnedPositions:SqlWriteQueueMode.MaxPendingCommands)||
+                ids.Any(id=>id<=0)||ids.Distinct().Count()!=ids.Count||
                 !LinkedQuantitySeries.TryFixedStage(graph,owner,token,out long fixedStage,out double fixedSum))return null;
             var topology=graph.LinkedTopology(token);
             if(topology.ProtectedOwners.Contains(owner.ContractId))return null;
@@ -128,8 +130,19 @@ internal sealed partial class SqlEstimateIdentityCommand
             foreach(var root in ids)
             {
                 token.ThrowIfCancellationRequested();
+                if(SelectOne(root) is {} selected)
+                {
+                    if(!positions.Add(selected.Root)||!positions.Add(selected.Copy))return null;
+                    candidates.Add(selected);
+                }
+                else if(!openingSubset)return null;
+            }
+            return candidates.Count!=0?candidates.ToArray():null;
+
+            Candidate? SelectOne(long root)
+            {
                 var incoming=topology.Incoming(root);
-                if(incoming is not [var copy]||copy<=0||copy==root||!positions.Add(root)||!positions.Add(copy)||
+                if(incoming is not [var copy]||copy<=0||copy==root||
                     topology.Incoming(copy).Count!=0||topology.Parents.Contains(root)||topology.Parents.Contains(copy)||
                     topology.ActPositions.Contains(root)||topology.ActPositions.Contains(copy))return null;
                 var values=new Dictionary<SqlWriteTarget,SqlWriteValue>();
@@ -174,9 +187,8 @@ internal sealed partial class SqlEstimateIdentityCommand
                     !Is(C,fixedStage,"stage_of",owner.ContractId)||!Is(C,fixedStage,"object_id",owner.ObjectId)||
                     !Is(C,fixedStage,"kind","kp")||!Is(C,fixedStage,"stage_rest",false)||
                     !Is(C,fixedStage,"locked",true)||!Is(C,fixedStage,"stage_sum",fixedSum))return null;
-                candidates.Add(new(root,copy,stage,fixedStage,fixedSum,values));
+                return new(root,copy,stage,fixedStage,fixedSum,values);
             }
-            return candidates.ToArray();
         }
 
         // Optional read-only batch for a future owner that is still in the
@@ -198,16 +210,46 @@ internal sealed partial class SqlEstimateIdentityCommand
                 ?Decode(original,floor,candidates,reader,token,indexes):null;
         }
 
+        // Actual opening candidates come from the already authoritative
+        // physical displayed roots. An unsupported row withholds its own
+        // witness, not unrelated eligible roots. Still one exact native batch,
+        // never a SQL read at the time of the next digit/cell input.
+        internal static LinkedRestCopyWitness[]? CaptureEligible(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
+            SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,GmcSmeta.Core.Domain.EstimateDocument document,CancellationToken token)
+        {
+            if(!original.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx)||document.ContractId!=original.Identity.ContractId||
+                !document.MoneyFromStages||document.Locked||document.SmrMode!="sum"||document.Positions!=document.PositionsInOrder.Count)return null;
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var ids=document.PositionsInOrder.Where(r=>!r.IsSystem&&!r.IsSub&&r.ParentPositionId is null&&!r.OutOfKp&&!r.IsAreaSummary&&
+                r.AreaManual is null&&r.Id>0).Select(r=>(long)r.Id).ToArray();
+            var floor=checkpoint.Cursor;
+            if(Select(original,floor,ids,token,openingSubset:true) is not {} candidates)return null;
+            using var cmd=NativeCommand(conn,tx,candidates,null,wholeOpening:true);
+            using var cancel=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            return LinkedIndexes.DecodeCurrentResult(reader,token) is {} indexes&&reader.NextResult()
+                ?Decode(original,floor,candidates,reader,token,indexes,openingSubset:true):null;
+        }
+
         // The same exact global closure query is used in the displayed
         // Snapshot and in a bounded ReadCommitted range probe. A positive
         // graph-local edge is not a proof of global absence from dbo.positions.
-        private static SqlCommand NativeCommand(SqlConnection conn,SqlTransaction tx,Candidate[] candidates,LinkedIndexes? indexes)
+        private static SqlCommand NativeCommand(SqlConnection conn,SqlTransaction tx,Candidate[] candidates,LinkedIndexes? indexes,bool wholeOpening=false)
         {
             var cmd=new SqlCommand("",conn,tx){CommandTimeout=10};
-            var parameters=candidates.SelectMany(c=>new[]{c.Root,c.Copy}).Select((id,i)=>
+            string selection;
+            if(wholeOpening)
+            {
+                // Same bounded numeric OPENJSON selection already used by the
+                // bulk native readers; no per-position roundtrip/SQL parameter
+                // limit or persistent schema object on a large opening.
+                cmd.Parameters.Add("@restIds",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(candidates.SelectMany(c=>new[]{c.Root,c.Copy}));
+                selection="SELECT id FROM OPENJSON(@restIds) WITH(id bigint 'strict $')";
+            }
+            else selection=string.Join(",",candidates.SelectMany(c=>new[]{c.Root,c.Copy}).Select((id,i)=>
             {
                 var name="@r"+i;cmd.Parameters.Add(name,SqlDbType.BigInt).Value=id;return name;
-            }).ToArray();
+            }));
             cmd.Parameters.Add("@fixed",SqlDbType.BigInt).Value=candidates[0].FixedStage;
             string point=indexes is null?"":" WITH(HOLDLOCK,FORCESEEK)";
             string Range(string table,string column)=>indexes?.Hold(table,column)??"";
@@ -235,7 +277,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 JOIN dbo.contracts member{point} ON member.id=sy.contract_id
                 JOIN dbo.objects ob{point} ON ob.id=member.object_id
                 JOIN dbo.contracts fixedStage{point} ON fixedStage.id=@fixed
-                WHERE p.id IN ({string.Join(",",parameters)}) ORDER BY p.id;
+                WHERE p.id IN ({selection}) ORDER BY p.id;
                 """;
             return cmd;
         }
@@ -326,10 +368,11 @@ internal sealed partial class SqlEstimateIdentityCommand
             Select(original,floor,ids,token) is {} candidates?Decode(original,floor,candidates,reader,token):null;
 
         private static LinkedRestCopyWitness[]? Decode(SqlFinancialGraphOriginal original,SqlWriteFeedCursor floor,
-            Candidate[] candidates,DbDataReader reader,CancellationToken token,LinkedIndexes? indexes=null)
+            Candidate[] candidates,DbDataReader reader,CancellationToken token,LinkedIndexes? indexes=null,bool openingSubset=false)
         {
             if(!Enumerable.Range(0,reader.FieldCount).Select(reader.GetName).SequenceEqual(NativeFields))return null;
             var pending=candidates.SelectMany(c=>new[]{(c.Root,c),(c.Copy,c)}).ToDictionary(p=>p.Item1,p=>p.Item2);
+            var invalid=new HashSet<long>();
             try
             {
                 while(reader.Read())
@@ -337,41 +380,54 @@ internal sealed partial class SqlEstimateIdentityCommand
                     token.ThrowIfCancellationRequested();
                     if(reader.IsDBNull(0)||!pending.Remove(SqlInteger.ReadInt64(reader,0),out var candidate))return null;
                     long id=SqlInteger.ReadInt64(reader,0);
-                    for(int i=1;i<=PositionFields.Length;i++)
+                    if(invalid.Contains(candidate.Root))continue;
+                    if(!MatchesNativeRow(original,candidate,id,reader))
                     {
-                        string field=PositionFields[i-1];
-                        var value=SqlWriteValue.From(reader.IsDBNull(i)?null:field is "system_id" or "stage_src" or "parent_id"?
-                            SqlInteger.ReadInt64(reader,i):reader.GetValue(i));
-                        if(!value.Equals(candidate.Values[Target(P,id,field)]))return null;
+                        if(!openingSubset)return null;
+                        invalid.Add(candidate.Root);
                     }
-                    int aux=PositionFields.Length+1;
-                    SqlWriteValue Cell(int i)=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i));
-                    if(!reader.IsDBNull(aux)||!LinkedQuantitySeries.PlainExtra(Cell(aux+1))||
-                        !Cell(aux+2).MatchesNative(id==candidate.Root?1L:0L)||
-                        Enumerable.Range(aux+3,AbsentFields.Length).Any(i=>reader.IsDBNull(i)||reader.GetValue(i) is not false))return null;
-                    // Ids are already exact graph-native values, and the same
-                    // packet revalidates the true system/contract membership.
-                    int column=aux+3+AbsentFields.Length;
-                    long system=(long)candidate.Values[Target(P,id,"system_id")].Value!;
-                    long member=id==candidate.Root?original.Identity.ContractId:candidate.RestStage;
-                    bool Match(SqlWriteEntity entity,long key,string field)=>Cell(column++).Equals(candidate.Values[Target(entity,key,field)]);
-                    if(!Match(S,system,"contract_id")||!Match(S,system,"stage_sys_src")||
-                        MemberFields.Any(f=>!Match(C,member,f))||!Match(SqlWriteEntity.Object,original.Identity.ObjectId,"archived")||
-                        !Cell(column++).MatchesNative(original.Identity.CompanyId)||!reader.IsDBNull(column++)||!reader.IsDBNull(column++)||
-                        FixedFields.Any(f=>!Match(C,candidate.FixedStage,f))||column!=NativeFields.Length)return null;
-                    bool Aux(string field,SqlWriteValue value)
-                    {
-                        var key=Target(P,id,field);
-                        if(candidate.Values.TryGetValue(key,out var expected))return value.Equals(expected);
-                        candidate.Values.Add(key,value);return true;
-                    }
-                    if(!Aux("area_manual",Cell(aux))||!Aux("extra_json",Cell(aux+1)))return null;
                 }
                 if(pending.Count!=0||reader.NextResult())return null;
-                return candidates.Select(c=>new LinkedRestCopyWitness(original,floor,c,c.Values,indexes)).ToArray();
+                var accepted=candidates.Where(c=>!invalid.Contains(c.Root)).Select(c=>new LinkedRestCopyWitness(original,floor,c,c.Values,indexes)).ToArray();
+                return accepted.Length!=0?accepted:null;
             }
             catch(Exception ex) when(ex is ArgumentException or InvalidDataException or InvalidCastException or OverflowException)
             {return null;}
         }
+
+        private static bool MatchesNativeRow(SqlFinancialGraphOriginal original,Candidate candidate,long id,DbDataReader reader)
+        {
+                for(int i=1;i<=PositionFields.Length;i++)
+                {
+                    string field=PositionFields[i-1];
+                    var value=SqlWriteValue.From(reader.IsDBNull(i)?null:field is "system_id" or "stage_src" or "parent_id"?
+                        SqlInteger.ReadInt64(reader,i):reader.GetValue(i));
+                    if(!value.Equals(candidate.Values[Target(P,id,field)]))return false;
+                }
+                int aux=PositionFields.Length+1;
+                SqlWriteValue Cell(int i)=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i));
+                if(!reader.IsDBNull(aux)||!LinkedQuantitySeries.PlainExtra(Cell(aux+1))||
+                    !Cell(aux+2).MatchesNative(id==candidate.Root?1L:0L)||
+                    Enumerable.Range(aux+3,AbsentFields.Length).Any(i=>reader.IsDBNull(i)||reader.GetValue(i) is not false))return false;
+                // Ids are already exact graph-native values, and the same
+                // packet revalidates the true system/contract membership.
+                int column=aux+3+AbsentFields.Length;
+                long system=(long)candidate.Values[Target(P,id,"system_id")].Value!;
+                long member=id==candidate.Root?original.Identity.ContractId:candidate.RestStage;
+                bool Match(SqlWriteEntity entity,long key,string field)=>Cell(column++).Equals(candidate.Values[Target(entity,key,field)]);
+                if(!Match(S,system,"contract_id")||!Match(S,system,"stage_sys_src")||
+                    MemberFields.Any(f=>!Match(C,member,f))||!Match(SqlWriteEntity.Object,original.Identity.ObjectId,"archived")||
+                    !Cell(column++).MatchesNative(original.Identity.CompanyId)||!reader.IsDBNull(column++)||!reader.IsDBNull(column++)||
+                    FixedFields.Any(f=>!Match(C,candidate.FixedStage,f))||column!=NativeFields.Length)return false;
+                bool Aux(string field,SqlWriteValue value)
+                {
+                    var key=Target(P,id,field);
+                    if(candidate.Values.TryGetValue(key,out var expected))return value.Equals(expected);
+                    candidate.Values.Add(key,value);return true;
+                }
+                if(!Aux("area_manual",Cell(aux))||!Aux("extra_json",Cell(aux+1)))return false;
+            return true;
+        }
+
     }
 }

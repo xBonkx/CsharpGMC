@@ -61,23 +61,23 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         internal static LinkedQuantitySeries? Capture(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token) =>
-            CaptureCore(conn,tx,identity,financial,document,floor,token,null,null);
+            CaptureCore(conn,tx,identity,financial,document,floor,token,null,null,false);
 
         // Explicit typed native command route only. No App caller and no
         // opportunistic enlargement of the existing no-copy Capture.
         internal static LinkedQuantitySeries? CaptureRestCopies(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
-            IReadOnlyList<LinkedRestCopyWitness> proofs,CancellationToken token)
+            IReadOnlyList<LinkedRestCopyWitness> proofs,CancellationToken token,bool openingSubset=false)
         {
             if(!financial.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx)||!checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)||
-                proofs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands||proofs.Select(p=>p.Root).Distinct().Count()!=proofs.Count||
+                proofs.Count<1||proofs.Count>(openingSubset?SqlPurchasePriceKeyCommand.MaxOwnedPositions:SqlWriteQueueMode.MaxPendingCommands)||proofs.Select(p=>p.Root).Distinct().Count()!=proofs.Count||
                 proofs.Any(p=>!p.IsNativeFor(financial,checkpoint.Cursor,p.Root)))return null;
-            return CaptureCore(conn,tx,identity,financial,document,checkpoint.Cursor,token,proofs.ToFrozenDictionary(p=>p.Root),checkpoint.EnabledKinds.ToFrozenSet(StringComparer.Ordinal));
+            return CaptureCore(conn,tx,identity,financial,document,checkpoint.Cursor,token,proofs.ToFrozenDictionary(p=>p.Root),checkpoint.EnabledKinds.ToFrozenSet(StringComparer.Ordinal),openingSubset);
         }
 
         private static LinkedQuantitySeries? CaptureCore(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
             SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token,
-            FrozenDictionary<long,LinkedRestCopyWitness>? restCopies,FrozenSet<string>? restKinds)
+            FrozenDictionary<long,LinkedRestCopyWitness>? restCopies,FrozenSet<string>? restKinds,bool openingSubset)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             var owner=identity.Owner;
@@ -126,8 +126,9 @@ internal sealed partial class SqlEstimateIdentityCommand
                 }
                 catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException) { }
             }
-            return roots.Count!=0&&(restCopies is null||roots.Count==restCopies.Count)
-                ?new(identity,financial,document,floor,stage,sum,roots){restCopies=restCopies,restKinds=restKinds}:null;
+            if(roots.Count==0||restCopies is not null&&!openingSubset&&roots.Count!=restCopies.Count)return null;
+            var captured=restCopies is not null&&roots.Count!=restCopies.Count?restCopies.Where(p=>roots.ContainsKey(p.Key)).ToFrozenDictionary():restCopies;
+            return new(identity,financial,document,floor,stage,sum,roots){restCopies=captured,restKinds=restKinds};
         }
 
         private static bool MatchesAmount(SqlWriteValue native,decimal shown) => shown>=0 && (native.Value switch

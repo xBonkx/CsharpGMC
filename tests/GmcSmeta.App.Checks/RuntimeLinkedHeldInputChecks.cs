@@ -34,15 +34,15 @@ internal static partial class RuntimeLinkedHeldInputChecks
     private sealed record Paint(string Price,string Amount,string Section,string? ParentSection);
     private sealed record Frame(IReadOnlyDictionary<long,Paint> Rows,string Materials,string Total,string Vat);
 
-    private static NativeImage Read(string connection,string nonce)
+    private static NativeImage Read(string connection,string nonce,Guid? expectedEpoch=null,int stageId=Stage)
     {
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
-        Need(cursor.ProtocolEpoch==Epoch&&!cursor.IsPartial,"native generation changed");
+        Need(cursor.ProtocolEpoch==(expectedEpoch??Epoch)&&!cursor.IsPartial,"native generation changed");
         var graph=SqlLinkedFinancialGraph.Read(conn,tx,Document);
         var parent=EstimateReader.LoadSqlAsync(conn,Document,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
-        var stage=EstimateReader.LoadSqlAsync(conn,Stage,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
+        var stage=EstimateReader.LoadSqlAsync(conn,stageId,default,tx,includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
         using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx);
         var count=(long)cmd.ExecuteScalar()!;tx.Commit();return new(cursor,graph,parent,stage,count);
     }

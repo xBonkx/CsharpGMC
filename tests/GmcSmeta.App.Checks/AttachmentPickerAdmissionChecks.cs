@@ -57,6 +57,107 @@ internal static class AttachmentPickerAdmissionChecks
         Console.WriteLine("PASS ATTACHMENT_PICKER " + why);
     }
 
+    private static void MutationOwner(string connection, string nonce, SqlServerAttachments.ScopedSnapshot active,
+        bool scoped)
+    {
+        bool readOwner = true;
+        bool legacyWrite = true;
+        var signed = active.Entries.Single();
+        var ordinary = signed with { Id = signed.Id + 1, Name = "ordinary.pdf", Role = "", IsPrimary = false };
+        active = active with { Entries = [signed, ordinary] };
+        var rows = new[] {
+            new AttachmentRow { Id = signed.Id, Name = signed.Name, Path = signed.Path, Role = signed.Role, IsPrimary = signed.IsPrimary },
+            new AttachmentRow { Id = ordinary.Id, Name = ordinary.Name, Path = ordinary.Path }
+        };
+        var window = new AttachmentWindow(connection, active.ContractId, "Synthetic", false,
+            scoped ? nonce : null, active.ObjectId, scoped ? active.Cursor : null,
+            legacyAdmission: () => legacyWrite, readAdmission: () => readOwner);
+        try
+        {
+            Set(window, "_archived", false);
+            Set(window, "_revision", "detached");
+            if (scoped) Set(window, "_scopedBasis", active);
+            Set(window, "_rows", rows);
+            var grid = (DataGrid)typeof(AttachmentWindow).GetField("_grid", Members)!.GetValue(window)!;
+            grid.ItemsSource = rows;
+            Button Find(string name) => Descendants<Button>(window).Single(b => Equals(b.Content, name));
+            var add = Find("Добавить файл…");
+            var delete = Find("Убрать из списка");
+            var mark = Find("Отметить как подписанный PDF");
+            var primary = Find("Сделать основным PDF");
+            var unmark = Find("Снять отметку");
+            Button[] writes = [add, delete, mark, primary, unmark];
+
+            grid.SelectedItem = rows[1];
+            Paint(window);
+            Need(add.IsEnabled && delete.IsEnabled && mark.IsEnabled && primary.IsEnabled && !unmark.IsEnabled,
+                "active unsigned row controls were not admitted");
+            grid.SelectedItem = rows[0];
+            Paint(window);
+            Need(add.IsEnabled && delete.IsEnabled && !mark.IsEnabled && !primary.IsEnabled && unmark.IsEnabled,
+                "active signed row controls were not admitted");
+            if (!scoped)
+            {
+                legacyWrite = false;
+                Paint(window);
+                Need(writes.All(button => !button.IsEnabled) && Find("Открыть").IsEnabled,
+                    "legacy read owner incorrectly grants write permission");
+                legacyWrite = true;
+            }
+
+            // The shell owner changes without replacing this still-detached
+            // modal's local flags/basis. The same events must refuse, even if queued earlier.
+            readOwner = false;
+            Paint(window);
+            Need(writes.All(button => !button.IsEnabled), "revoked owner exposes mutation commands");
+            Need(!(bool)typeof(AttachmentWindow).GetField("_ownerRevoked", Members)!.GetValue(window)!,
+                "test did not exercise external owner revocation");
+            var count = Application.Current.Windows.Count;
+            foreach (var button in writes) button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            grid.SelectedItem = rows[1];
+            Paint(window);
+            Need(writes.All(button => !button.IsEnabled), "revoked owner exposes unsigned role commands");
+            foreach (var button in writes) button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Need(Application.Current.Windows.Count == count &&
+                !(bool)typeof(AttachmentWindow).GetField("_loading", Members)!.GetValue(window)! &&
+                typeof(AttachmentWindow).GetField("_pendingWrite", Members)!.GetValue(window) is null,
+                "stale mutation event started an operation");
+            Console.WriteLine("PASS ATTACHMENT_MUTATION_OWNER " + (scoped ? "scoped" : "legacy") +
+                " current signed/unsigned controls; revoked 10 forced clicks refused");
+
+            // A valid active adapter can already exist when a worker returns
+            // to the dispatcher. Do not lose that original proof or acquire a
+            // queue ticket after route revocation; no current writer is executed here.
+            Set(window, "_loading", true);
+            Task guarded;
+            if (scoped)
+            {
+                var session = (Guid)typeof(AttachmentWindow).GetField("_writeSession", Members)!.GetValue(window)!;
+                var command = SqlAttachmentMetadataCommand.CreateDelete(connection, nonce, active, [signed.Id], Guid.NewGuid(), session);
+                guarded = (Task)typeof(AttachmentWindow).GetMethod("SubmitScopedAsync", Members)!.Invoke(window,
+                    [active, command.Intent, command, Array.Empty<SqlServerAttachments.NewFile>()])!;
+                Need(guarded.IsCompleted, "revoked scoped admission entered async queue");
+            }
+            else
+            {
+                guarded = (Task)typeof(AttachmentWindow).GetMethod("RequireLegacyAdmissionAsync", Members)!.Invoke(window, null)!;
+                Program.PumpUntil(() => guarded.IsCompleted, "legacy mutation owner dispatcher gate");
+            }
+            bool refused = false;
+            try { guarded.GetAwaiter().GetResult(); }
+            catch (InvalidOperationException ex)
+            {
+                refused = ex.Message == (scoped ? "Карточка вложений изменилась." :
+                    "Контекст вложений изменился. Откройте окно заново.");
+            }
+            Need(refused && typeof(AttachmentWindow).GetField("_pendingWrite", Members)!.GetValue(window) is null,
+                "revoked late mutation did not refuse pre-queue");
+            Console.WriteLine("PASS ATTACHMENT_MUTATION_OWNER " + (scoped ? "scoped" : "legacy") +
+                " late worker exact gate refused, pending empty");
+        }
+        finally { Set(window, "_loading", false); window.Close(); }
+    }
+
     internal static void Run()
     {
         var epoch = Guid.NewGuid();
@@ -159,5 +260,8 @@ internal static class AttachmentPickerAdmissionChecks
         }
         finally { Set(viewer, "_loading", false); viewer.Close(); }
         Console.WriteLine("ATTACHMENT_PICKER_RESULT 15/15 picker states plus selected-file read-owner guard; no SQL or file operations");
+        MutationOwner(connection, nonce, basis with { Archived = false }, scoped: true);
+        MutationOwner(connection, nonce, basis with { Archived = false }, scoped: false);
+        Console.WriteLine("ATTACHMENT_MUTATION_OWNER_RESULT 4/4 scoped/legacy actual stale buttons and late refusal; no SQL or file operations");
     }
 }

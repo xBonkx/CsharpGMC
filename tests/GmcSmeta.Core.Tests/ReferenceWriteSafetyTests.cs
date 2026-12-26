@@ -132,18 +132,35 @@ public sealed class ReferenceWriteSafetyTests
         var source = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
         var start = source.IndexOf("private async Task PickLogoAsync()", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var end = source.IndexOf("private async Task SaveAsync()", start, StringComparison.Ordinal);
+        var end = source.IndexOf("internal static OpenFileDialog CreateLogoPicker()", start, StringComparison.Ordinal);
         Assert.True(end > start);
         var import = source[start..end];
+        const string ownerGuard = "if(_ownedCompanies is not null && !CanEditCompanyLogo()) return;";
+        var initialOwner = import.IndexOf(ownerGuard, StringComparison.Ordinal);
         var lease = import.IndexOf("_operation.TryEnter(this)", StringComparison.Ordinal);
-        var worker = import.IndexOf("await Task.Run", StringComparison.Ordinal);
-        var size = import.IndexOf("file.Length > 5_000_000", StringComparison.Ordinal);
-        var allocation = import.IndexOf("new byte[checked", StringComparison.Ordinal);
-        var freeze = import.IndexOf("bitmap.Freeze()", StringComparison.Ordinal);
+        var picker = import.IndexOf("var dialog = CreateLogoPicker();", StringComparison.Ordinal);
+        var choice = import.IndexOf("if (dialog.ShowDialog(this) != true) return;", StringComparison.Ordinal);
+        var worker = import.IndexOf("await Task.Run(() => ReadLogoImage(path))", StringComparison.Ordinal);
+        var currentOwner = import.IndexOf(ownerGuard, worker, StringComparison.Ordinal);
         var publish = import.IndexOf("_logo = imported.Bytes", StringComparison.Ordinal);
-        Assert.True(lease >= 0 && worker > lease && size > worker && allocation > size && freeze > allocation && publish > freeze);
+        Assert.True(initialOwner >= 0 && lease > initialOwner && picker > lease && choice > picker &&
+            worker > choice && currentOwner > worker && publish > currentOwner);
+        Assert.Contains("if (operation is null) return;", import);
         Assert.Contains("_logoView.Source = imported.Bitmap;", import);
-        Assert.DoesNotContain("File.ReadAllBytes", import);
+        var reader = source[source.IndexOf("internal static (byte[] Bytes, BitmapFrame Bitmap) ReadLogoImage(string path)", end, StringComparison.Ordinal)..
+            source.IndexOf("private SqlServerWorkspaceNavigation.CompanyEntry? CaptureCompanyEditor(", end, StringComparison.Ordinal)];
+        var open = reader.IndexOf("new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)", StringComparison.Ordinal);
+        var size = reader.IndexOf("file.Length > 5_000_000", StringComparison.Ordinal);
+        var allocation = reader.IndexOf("new byte[checked", StringComparison.Ordinal);
+        var read = reader.IndexOf("file.ReadExactly(bytes)", StringComparison.Ordinal);
+        var decode = reader.IndexOf("BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad)", StringComparison.Ordinal);
+        var dimensions = reader.IndexOf("bitmap.PixelWidth == 0 || bitmap.PixelHeight == 0", StringComparison.Ordinal);
+        var freeze = reader.IndexOf("bitmap.Freeze()", StringComparison.Ordinal);
+        var result = reader.IndexOf("return (Bytes: bytes, Bitmap: bitmap);", StringComparison.Ordinal);
+        Assert.True(open >= 0 && size > open && allocation > size && read > allocation && decode > read &&
+            dimensions > decode && freeze > dimensions && result > freeze);
+        Assert.Contains("new MemoryStream(bytes, writable: false)", reader);
+        Assert.DoesNotContain("File.ReadAllBytes", import + reader);
     }
 
     [Fact]

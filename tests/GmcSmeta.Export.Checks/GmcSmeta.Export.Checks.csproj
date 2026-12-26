@@ -8,5 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/GmcSmeta.App/GmcSmeta.App.csproj" />
+    <!-- Same test-only independent glyph parser as ContractExport.Checks. -->
+    <PackageReference Include="PdfPig" Version="0.1.11" />
   </ItemGroup>
 </Project>

@@ -8,15 +8,24 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private static ScopedFinancialBasis? WithLinkedQuantities(SqlConnection conn,SqlTransaction tx,ScopedFinancialBasis? basis,
-        SqlEstimateIdentityOriginal? identity,EstimateDocument document,CancellationToken token)
+        SqlEstimateIdentityOriginal? identity,EstimateDocument document,CancellationToken token,SqlFeedSnapshot.OwnedProjectionCheckpoint? checkpoint=null)
     {
         if(basis is null || basis.LinkedQuantities is not null || !document.MoneyFromStages || identity is null)return basis;
         try
         {
+            // Keep the existing no-incoming-copy series as the first choice.
+            // A genuine copied-root owner may use the same series/queue only
+            // when its opening has the exact native graph/checkpoint seal.
             var proof=SqlEstimateIdentityCommand.LinkedQuantitySeries.Capture(conn,tx,identity,basis.Original,document,basis.Cursor,token);
+            if(proof is null&&checkpoint is not null&&ReferenceEquals(checkpoint.Cursor,basis.Cursor)&&
+                SqlEstimateIdentityCommand.LinkedRestCopyWitness.CaptureEligible(conn,tx,basis.Original,checkpoint,document,token) is {} copies)
+            {
+                proof=SqlEstimateIdentityCommand.LinkedQuantitySeries.CaptureRestCopies(conn,tx,identity,basis.Original,document,checkpoint,copies,token,openingSubset:true);
+                if(proof is not null)StartupTrace.Mark("estimate_scoped_linked_rest_copy_series_native");
+            }
             return proof is null ? basis : basis with {LinkedQuantities=proof};
         }
-        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException)
+        catch(Exception ex) when(ex is SqlWriteDependencyException or SqlException or System.IO.InvalidDataException or ArgumentException or OverflowException)
         {return basis;} // No optional proof: keep the original exclusive route.
     }
 
@@ -59,7 +68,8 @@ public partial class EstimateView
 
     private static CompanyScalarSparse? TryReadLinkedQuantities(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CellReadback sparse,
-        SqlEstimateIdentityOriginal before,ScopedFinancialBasis? prior,Guid session,CancellationToken token)
+        SqlEstimateIdentityOriginal before,ScopedFinancialBasis? prior,Guid session,CancellationToken token,
+        SqlFeedSnapshot.OwnedProjectionCheckpoint? checkpoint=null)
     {
         if(prior?.LinkedQuantities is not {} series || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
             !cursor.IsCompletedContinuationOf(floor) || before.Nonce!=nonce || before.Owner.ContractId!=contract ||
@@ -72,13 +82,26 @@ public partial class EstimateView
         try
         {
             var writes=sparse.Writes.Select(w=>((SqlEstimateIdentityCommand)w.Adapter,w.Receipt)).ToArray();
-            var deltas=new Dictionary<long,SqlWriteAppliedChange>();
-            var terminal=prior.Original.Graph;
-            foreach(var (cmd,receipt) in writes)
+            SqlEstimateIdentityCommand.LinkedQuantitySeries.RestReadback? copied=null;
+            IReadOnlyDictionary<long,SqlWriteAppliedChange> deltas;
+            SqlLinkedFinancialGraph.Snapshot terminal;
+            if(series.HasRestCopies)
             {
-                if(!series.CanVerifyReceipt(before,prior.Original,sparse.Document,floor,cmd,receipt,session,writes.Length==1,out var effect) ||
-                    effect is null || sparse.Cells.Numbers.ContainsKey((effect.Target.Id,"qty")) || !deltas.TryAdd(effect.Target.Id,effect))return null;
-                terminal=terminal.ProjectCell(new(effect.Target,effect.Before,effect.After));
+                copied=checkpoint is not null?series.ProjectRestCopyReadback(tx,before,prior.Original,sparse.Document,checkpoint,writes,session):null;
+                if(copied is null||copied.Changes.Keys.Any(id=>sparse.Cells.Numbers.ContainsKey((id,"qty"))))return null;
+                deltas=copied.Changes;terminal=copied.Graph;
+            }
+            else
+            {
+                var nativeDeltas=new Dictionary<long,SqlWriteAppliedChange>();
+                terminal=prior.Original.Graph;
+                foreach(var (cmd,receipt) in writes)
+                {
+                    if(!series.CanVerifyReceipt(before,prior.Original,sparse.Document,floor,cmd,receipt,session,writes.Length==1,out var effect) ||
+                        effect is null || sparse.Cells.Numbers.ContainsKey((effect.Target.Id,"qty")) || !nativeDeltas.TryAdd(effect.Target.Id,effect))return null;
+                    terminal=terminal.ProjectCell(new(effect.Target,effect.Before,effect.After));
+                }
+                deltas=nativeDeltas;
             }
             if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
                 SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=before.Owner ||
@@ -90,17 +113,32 @@ public partial class EstimateView
                 metadata.Title!=sparse.Document.Title || metadata.KindTitle!=sparse.Document.KindTitle || metadata.KpPhase!=sparse.Document.KpPhase)return null;
             var ids=deltas.Keys.ToHashSet();
             // The complete linked native terms (including the fixed stage), plus only the touched position graph columns.
-            if(!SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,terminal,ids,token))return null;
+            // The copied terminal token already combines those complete
+            // terms with the exact touched root/copy and global range query.
+            if(copied is null&&!SqlLinkedFinancialGraph.LinkedTerminalCurrent(conn,tx,terminal,ids,token))return null;
             var rows=new Dictionary<long,(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Sale)>();
             var doc=EstimateReader.ReadSparseSqlAsync(conn,contract,sparse.Document,ids,token,tx,null,
                 identityReady:(r,sale)=>rows.Add(r.Id,(r,sale))).GetAwaiter().GetResult();
             if(doc is null || !doc.MoneyFromStages || rows.Count!=ids.Count || ids.Any(id=>!rows.TryGetValue(id,out var r) ||
                 !terminal.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"price"),out var price) || !price.Equals(r.Sale)))return null;
             var advanced=before.AfterOwnCompanyQuantities(nonce,before.Owner,ids.Select(id=>(rows[id].Row,deltas[id])).ToArray());
-            if(advanced is null || SqlEstimateIdentityCommand.ReadCompanyQuantityReceipts(conn,tx,before,advanced,before.Owner,writes,session,token) is not {} confirmations)return null;
-            var financial=prior.Original with {Graph=terminal};
-            var next=series.Retain(advanced,financial,doc,cursor,deltas,token);
-            if(next is null)return null;
+            if(advanced is null)return null;
+            SqlFinancialGraphOriginal financial;
+            SqlEstimateIdentityCommand.LinkedQuantitySeries? next;
+            IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)> confirmations;
+            if(copied is not null)
+            {
+                if(copied.Confirm(conn,tx,advanced,doc,before.Owner,token) is not {} verified)return null;
+                financial=verified.Original;next=verified.Series;confirmations=verified.Confirmations;
+                StartupTrace.Mark("estimate_scoped_linked_rest_copy_quantity_sparse");
+            }
+            else
+            {
+                if(SqlEstimateIdentityCommand.ReadCompanyQuantityReceipts(conn,tx,before,advanced,before.Owner,writes,session,token) is not {} verified)return null;
+                confirmations=verified;financial=prior.Original with {Graph=terminal};
+                next=series.Retain(advanced,financial,doc,cursor,deltas,token);
+                if(next is null)return null;
+            }
             StartupTrace.Mark("estimate_scoped_linked_quantity_sparse");
             return new(doc,metadata,advanced,new ScopedFinancialBasis(cursor,financial){LinkedQuantities=next},
                 confirmations.Select(w=>w.Receipt.OperationId).ToHashSet(),confirmations.Count==1?confirmations[0].Verified:null);

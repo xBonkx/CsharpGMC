@@ -110,10 +110,7 @@ internal static class AgreementPdfCancelChecks
             var add = (Button)page.FindName("AddLegalPdfButton");
             if (availability)
             {
-                // This check changes only Open admission; do not broaden or
-                // simulate the independent guarded Add writer.
-                var expectAdd = kind is "availability-legacy-first" or "availability-scoped-first" or "availability-readonly-one"
-                    or "availability-revoked-floor" or "availability-partial-floor";
+                var expectAdd = kind is "availability-legacy-first" or "availability-scoped-first" or "availability-readonly-one";
                 var expectOpen = kind == "availability-readonly-one";
                 Need(open.IsEnabled == expectOpen && add.IsEnabled == expectAdd &&
                     Equals(open.ReadLocalValue(UIElement.IsEnabledProperty),expectOpen) &&
@@ -125,6 +122,33 @@ internal static class AgreementPdfCancelChecks
                 Need(Application.Current.Windows.Count==count &&
                     !(bool)typeof(AgreementCardView).GetField("_saving", Members)!.GetValue(page)!,
                     "unavailable PDF command did not stop before UI/SQL work: "+kind);
+                if (kind is "availability-revoked-floor" or "availability-partial-floor")
+                {
+                    // A valid prepared publication may return from the file
+                    // worker after the route expires. Its metadata-only
+                    // adapter must refuse before Prepare/queue, not be replayed.
+                    var original = snapshot.ScopedPdfHistory!.Original;
+                    var published = new SqlServerAgreementFiles.PublishedPdf("probe.pdf",
+                        System.IO.Path.Combine(SqlServerAgreementFiles.OwnedSignedFolder(Connection, Nonce, original), "probe-copy.pdf"),
+                        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("%PDF-1.7 synthetic late"u8)));
+                    var session = (Guid)typeof(AgreementCardView).GetField("_pdfSession", Members)!.GetValue(page)!;
+                    var visit = (long)typeof(AgreementCardView).GetField("_cardVisit", Members)!.GetValue(page)!;
+                    var command = SqlAgreementPdfRegisterCommand.Create(Connection, Nonce, original, published, Guid.NewGuid(), session);
+                    var busy = typeof(AgreementCardView).GetField("_saving", Members)!;
+                    busy.SetValue(page, true);
+                    try
+                    {
+                        var late = (Task<SqlWriteExecutionResult>)Invoke(page, "SubmitPdfAsync", command, visit, snapshot)!;
+                        Need(late.IsCompleted, "revoked PDF owner entered async queue");
+                        var outcome = late.GetAwaiter().GetResult();
+                        Need(outcome.State == SqlWriteExecutionState.Rejected && outcome.ErrorType == "OwnerChanged" &&
+                            outcome.Receipt is null &&
+                            typeof(AgreementCardView).GetField("_pendingPdf", Members)!.GetValue(page) is null,
+                            "late PDF submission was not refused before queue admission");
+                    }
+                    finally { busy.SetValue(page, false); }
+                    Console.WriteLine("PASS PDF Add owner real blocked button and late pre-queue refusal: " + kind);
+                }
                 return;
             }
             Need(open.IsEnabled && save.IsEnabled == editable, "incorrect displayed state: " + kind);
@@ -203,5 +227,6 @@ internal static class AgreementPdfCancelChecks
             Console.WriteLine("PASS PDF Open owner: "+kind);
         }
         Console.WriteLine("PDF_OPEN_OWNER_RESULT 7/7 initial and modal owner cases; exact selected Open refused before SQL/file verification");
+        Console.WriteLine("PDF_ADD_OWNER_RESULT 2/2 actual forced Add and late rejected OwnerChanged; no SQL/file operations");
     }
 }

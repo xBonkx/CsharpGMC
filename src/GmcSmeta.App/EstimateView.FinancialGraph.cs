@@ -55,7 +55,7 @@ public partial class EstimateView
     private static ScopedFinancialBasis? ReadScopedFinancialBasis(SqlConnection connection, SqlTransaction transaction,
         string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token, bool allowNumberedMainPrice = false, bool estimateCells = false,
         SqlMaterialsSnapshotRead.Result? shared = null, SqlMaterialMarkupOriginal.SummarySelection? summaryPlans = null,
-        LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null,LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null)
+        LinkedStageClientMoney.ReadSource? linkedOpening=null,EstimateDocument? linkedDocument=null,LinkedStageClientMoney.ParentOrderRead? fullParentOrders=null,bool sealLinkedRead=false)
     {
         if (cursor.IsPartial || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
         token.ThrowIfCancellationRequested();
@@ -63,7 +63,7 @@ public partial class EstimateView
         {
             var original = shared is { } read
                 ? read.Graph is { } graph ? SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, graph: graph) : null
-                : SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, allowNumberedMainPrice, estimateCells, summaryPlans: summaryPlans, token: token);
+                : SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, allowNumberedMainPrice, estimateCells, summaryPlans: summaryPlans, token: token,sealLinkedRead:sealLinkedRead);
             token.ThrowIfCancellationRequested();
             if (original is null) return null;
             if (original.Identity.ProtocolEpoch != cursor.ProtocolEpoch)
@@ -76,7 +76,10 @@ public partial class EstimateView
                 // legal identity. Borrow only exact sidecar data, once.
                 var borrowed=linkedDocument is not null?linkedOpening?.TryBorrowStage(original,linkedDocument,cursor,kinds,token):null;
                 if(borrowed is not null)StartupTrace.Mark("estimate_scoped_stage_client_money_handoff");
-                original=original with {ClientStageMoney=borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token,fullParentOrders)};
+                var clientMoney=borrowed??LinkedStageClientMoney.TryRead(connection,transaction,original,token,fullParentOrders);
+                // A fixed linked parent has no client-stage sidecar. Retain
+                // the exact native original (not an equal clone of its seal).
+                if(clientMoney is not null)original=original with {ClientStageMoney=clientMoney};
             }
             return new(cursor, original);
         }
