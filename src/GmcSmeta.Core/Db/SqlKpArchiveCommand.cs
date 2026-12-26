@@ -29,7 +29,7 @@ public static partial class SqlServerWorkspace
         private readonly Dictionary<int, KpArchiveState> originals;
         private readonly string? marker;
         private readonly string? originalRestProof;
-        private sealed record HistoricalLinkProof(long? BaseId, long? AgreementId, string Digest);
+        private sealed record HistoricalLinkProof(long? BaseId, long? AgreementId, string Digest, KpArchiveState? Parent);
         private readonly HistoricalLinkProof? originalLinkProof;
 
         private SqlKpArchiveCommand(string nonce, SqlWriteFeedCursor cursor, int documentId,
@@ -354,7 +354,7 @@ public static partial class SqlServerWorkspace
                 if (!SqlFlag.Require(SqlReadCancellation.Scalar(history, token))) throw InvalidHistoricalLink();
             }
             return new(parentId, agreement, SqlActSignatureCommand.Digest(new
-                { Root = root, owner.ObjectId, Base = parentId, Agreement = agreement, parent, legalVersion }));
+                { Root = root, owner.ObjectId, Base = parentId, Agreement = agreement, parent, legalVersion }), parent);
         }
 
         private static SqlWriteDependencyException InvalidHistoricalLink() =>
@@ -389,7 +389,7 @@ public static partial class SqlServerWorkspace
             {
                 observed=ReadStates(conn,tx,DocumentId,DocumentIds,Archive,out _,out var linkProof,snapshot:true,token:token,
                     retainsActiveStages:RetainsActiveStages);
-                if (linkProof != originalLinkProof) return false;
+                if (!SameHistoricalLinkProof(originalLinkProof, linkProof)) return false;
             }
             catch (Exception ex) when (ex is InvalidOperationException or DBConcurrencyException or System.IO.InvalidDataException)
             { return false; }
@@ -471,11 +471,21 @@ public static partial class SqlServerWorkspace
         private static bool SameNativeState(KpArchiveState expected, KpArchiveState actual) =>
             expected == (actual with { Header = expected.Header }) && expected.Header.SequenceEqual(actual.Header);
 
+        // The digest belongs to the immutable intent. Compare the retained
+        // physical parent using the same exact scalar/header equality as the
+        // mutated root; never rely only on a serialized representation.
+        private static bool SameHistoricalLinkProof(HistoricalLinkProof? expected, HistoricalLinkProof? actual) =>
+            expected is null ? actual is null : actual is not null &&
+            expected.BaseId == actual.BaseId && expected.AgreementId == actual.AgreementId &&
+            StringComparer.Ordinal.Equals(expected.Digest, actual.Digest) &&
+            (expected.Parent is null ? actual.Parent is null :
+                actual.Parent is not null && SameNativeState(expected.Parent, actual.Parent));
+
         internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
         {
             RequireIntent(intent);
             var before = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var beforeRestProof,out var beforeLinkProof,retainsActiveStages:RetainsActiveStages);
-            if (beforeLinkProof != originalLinkProof) throw InvalidHistoricalLink();
+            if (!SameHistoricalLinkProof(originalLinkProof, beforeLinkProof)) throw InvalidHistoricalLink();
             if (!StringComparer.Ordinal.Equals(originalRestProof, beforeRestProof))
                 throw new SqlWriteDependencyException("Изменились исходные количества или строки остатка.");
             foreach (var (id, native) in before)
@@ -490,7 +500,7 @@ public static partial class SqlServerWorkspace
                 Target(p.Key, "kp_archive_marker"), SqlWriteValue.From(p.Value.Marker), SqlWriteValue.From(marker))));
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             var after = ReadStates(conn, tx, DocumentId, DocumentIds, Archive, out var afterRestProof,out var afterLinkProof,retainsActiveStages:RetainsActiveStages);
-            if (afterLinkProof != beforeLinkProof)
+            if (!SameHistoricalLinkProof(beforeLinkProof, afterLinkProof))
                 throw new DBConcurrencyException("Изменились исторические связи КП после записи.");
             if (!StringComparer.Ordinal.Equals(beforeRestProof, afterRestProof) ||
                 DocumentIds.Any(id => !SameNativeState(WritesMarker(id)?before[id] with { MarkerExists = Archive, Marker = marker }:before[id], after[id])))

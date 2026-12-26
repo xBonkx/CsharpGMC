@@ -51,10 +51,11 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Contains("SqlServerKsContractScope.OpeningKey", witness);
         Assert.Contains("HistoricalLinkScopes()", core);
         Assert.Contains("SqlWriteEntity.Agreement, card, role), SqlWriteLockMode.Shared", core);
-        Assert.Contains("beforeLinkProof != originalLinkProof", core);
-        Assert.Contains("linkProof != originalLinkProof", core);
+        Assert.Contains("SameHistoricalLinkProof(originalLinkProof, beforeLinkProof)", core);
+        Assert.Contains("SameHistoricalLinkProof(originalLinkProof, linkProof)", core);
+        Assert.Contains("SameNativeState(expected.Parent, actual.Parent)", core);
         var journal = core.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
-        Assert.True(journal >= 0 && core.IndexOf("afterLinkProof != beforeLinkProof", StringComparison.Ordinal) > journal);
+        Assert.True(journal >= 0 && core.IndexOf("SameHistoricalLinkProof(beforeLinkProof, afterLinkProof)", StringComparison.Ordinal) > journal);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/MainWindow.KpArchive.cs"));
         Assert.Contains("CanStartDocumentMutation(retainedBase)", ui);
         Assert.Contains("DocumentLocallyCurrent(retainedBase)", ui);
