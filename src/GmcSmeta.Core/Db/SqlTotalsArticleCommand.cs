@@ -393,11 +393,11 @@ public sealed partial class SqlTotalsArticleOriginal
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
             (conn, tx, ct) => Read(conn, tx, contractId, ct, schema32Fixture: true), token);
 
-    private static readonly string LegalOriginalSql = """
+    private static readonly string LegalOriginalSql = $"""
         SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
                c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode,
                c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
-               CONVERT(varchar(16),g.row_version,2),c.number,b.number,
+               {SqlSectionOrderOriginal.AgreementVersionHexSql},c.number,b.number,
                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id) THEN 1 ELSE 0 END)
         FROM dbo.contracts c
         """ + " " + SqlActChargeOriginal.DocumentJoins + """
@@ -410,11 +410,11 @@ public sealed partial class SqlTotalsArticleOriginal
 
     // Explicit linked/special KP and stage-group ownership. Share the
     // document checks, not the heavy position graph or aggregate calculation.
-    private static readonly string ExtendedOwnerOriginalSql = """
+    private static readonly string ExtendedOwnerOriginalSql = $"""
         SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
                c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode,
                c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
-               CONVERT(varchar(16),g.row_version,2),c.number,b.number,
+               {SqlSectionOrderOriginal.AgreementVersionHexSql},c.number,b.number,
                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id) THEN 1 ELSE 0 END),
                c.stage_of,CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END,

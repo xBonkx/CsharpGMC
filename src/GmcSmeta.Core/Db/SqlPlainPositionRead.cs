@@ -892,7 +892,8 @@ internal static class SqlPlainPositionRead
         """;
 
     private const string ProcurementOwnerColumns = ",c.kind,c.company_id,c.agreement_id," +
-        "c.base_contract_id,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.number,b.number,p.parent_id,p.out_of_kp";
+        "c.base_contract_id,c.annex_number," + SqlSectionOrderOriginal.AgreementVersionHexSql +
+        ",c.number,b.number,p.parent_id,p.out_of_kp";
 
     // Keep the existing owner/detail ordinals stable. The native base
     // columns follow the optional screen fields in both readers.

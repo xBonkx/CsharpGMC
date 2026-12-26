@@ -123,9 +123,13 @@ internal sealed class SqlSectionOrderOriginal
     // stage membership follows the existing stage creation/rename policy.
     // R39 has a separate live-label opt-in below; financial/structural
     // callers of OwnedIdentitySql keep their existing signed-act guards.
-    internal const string OwnedIdentityColumns = """
+    // SQL Server timestamp/rowversion needs an explicit binary(8) cast
+    // before style 2; converting timestamp straight to varchar emits 8 raw
+    // characters instead of the exact 16 hex digits (including leading zeros).
+    internal const string AgreementVersionHexSql = "CONVERT(varchar(16),CONVERT(binary(8),g.row_version),2)";
+    internal const string OwnedIdentityColumns = $"""
         pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
-               CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of,
+               {AgreementVersionHexSql},c.number,b.number,c.locked,c.stage_of,
                CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END
         """;
