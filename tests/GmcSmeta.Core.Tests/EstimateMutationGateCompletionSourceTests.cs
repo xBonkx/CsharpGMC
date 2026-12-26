@@ -57,8 +57,18 @@ public sealed class EstimateMutationGateCompletionSourceTests
         AssertOrdered(queue, "var directWork = adapter is", "if (directWork) confirmedWorkKeys.Add", "fresh.MatchesReceipt",
             "Overlay(basis.Cells.Numbers, fresh.Numbers, confirmedWorkKeys)", "addVerifiedKeys?.Contains(key) == true");
         var reload = Source("EstimateView.ScopedDiscount.cs");
-        AssertOrdered(reload, "var planningReceipts = _scopedCellReadbacks.Values", "if (sparseCells is null && cells is not null && planningReceipts.Length != 0)",
+        AssertOrdered(reload, "var capturedSummaryPlanning=CaptureConfirmedSummaryPlanningRead(displayedFinancial,requiredDisplayed,pendingReadback)",
+            "var planningReceipts = (pendingReadback is null && capturedSummaryPlanning is {} planningSeries",
+            "? planningSeries.Readback.Writes.AsEnumerable() : _scopedCellReadbacks.Values)",
+            "RequiresOwnedSummaryWorkJournalProof: true", "if (sparseCells is null && cells is not null && planningReceipts.Length != 0)",
             "new(document, cells, planningReceipts)", "_scopedCellReadbacks.Values.All(cell =>");
+        var planning = Source("EstimateView.ScopedSummaryAckReadback.cs");
+        AssertOrdered(planning, "private AddressedCostRead? CaptureConfirmedSummaryPlanningRead(",
+            "ReferenceEquals(burst.Document,document) && ReferenceEquals(burst.Cursor,floor) && burst.Nonce==nonce",
+            "burst.Next==burst.Accepted.Count && _scopedCellReadbacks.Count==burst.Accepted.Count",
+            "_scopedCellReadbackEpoch==floor.ProtocolEpoch", "for(int i=0;i<writes.Length;i++)", "var item=burst.Accepted[i];",
+            "!targets.Add(delta.Target)", "!OwnCellReceipt(burst,item) || item.ConfirmedReceipt is not {} receipt", "writes[i]=(writer,receipt);");
+        Assert.Contains("loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)", reload);
         AssertOrdered(queue, "private bool EnqueueScopedBurstInput(", "_scopedOrder.Reserve()", "queue.EnqueueScoped(prepared, reservation)",
             "burst.Accepted.Add(accepted)", "accepted.PricePreview = beginPreview()", "var receipt = await item.Completion",
             "await queue.SealScopedAndDrainAsync()", "SqlWriteExecutor.ReconcileOwnedSchema32",
@@ -584,7 +594,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "burst.Accepted.Add(", "burst.Pending.Add((id, field));");
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", formula);
         Assert.Contains("_stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0", reload);
-        Assert.Contains("if (!await RefreshInlineStagesAsync())", reload);
+        AssertOrdered(reload, "if (_stageReadbackRequired)", "var stageReadback = await RefreshInlineStagesAsync();",
+            "if (!PublicationCurrent()) return;", "if (!stageReadback)", "_saveAwaitingReadback = true;",
+            "return;", "_stageReadbackRequired = false;", "RefreshInlineStagesSelectionButtons();");
         Assert.Contains("card.Amount.Text = \"Итого: сверка…\"", cards);
         Assert.Contains("по ценам КП:", cards);
         Assert.DoesNotContain("ApplyFilter();", queue); // ordinary typing must not reset ItemsSource

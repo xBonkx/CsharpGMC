@@ -539,8 +539,15 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("captured.Revision != expectedRevision", Source("MainWindow.ContractTransfer.cs"));
         Assert.Contains("revision != expectedRevision", Source("MainWindow.DocumentLinks.cs"));
         var tools = Source("MainWindow.DocumentMutation.cs");
-        Assert.Contains("captured.Revision != revision", tools);
-        Assert.Contains("!DocumentMatchesServer(doc, revision)", tools);
+        var check = tools[tools.IndexOf("private bool DocumentMatchesServer(", StringComparison.Ordinal)
+            ..tools.IndexOf("private bool DocumentLocallyCurrent(", StringComparison.Ordinal)];
+        var before = check.IndexOf("SqlServerDatabase.Revision(_serverConn) != revision", StringComparison.Ordinal);
+        var read = check.IndexOf("Workspace.ReadDocumentMetadata(_serverConn, expected.Id)", StringComparison.Ordinal);
+        var match = check.IndexOf("Equals(DocumentMetadata(expected), DocumentMetadata(actual))", StringComparison.Ordinal);
+        var after = check.IndexOf("SqlServerDatabase.Revision(_serverConn) == revision", StringComparison.Ordinal);
+        Assert.True(before >= 0 && read > before && match > read && after > match);
+        Assert.Contains("CaptureObjectMutation(parent) is not { } target ||", tools);
+        Assert.Contains("!DocumentMatchesServer(expected, target.Revision)", tools);
         Assert.Contains("ReferenceEquals(document, _doc)", Source("EstimateView.DocumentActions.cs"));
     }
 }
