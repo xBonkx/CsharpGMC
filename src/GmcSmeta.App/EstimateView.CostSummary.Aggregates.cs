@@ -163,7 +163,7 @@ public partial class EstimateView
             _summaryMoneyDrafts.TryGetValue(command.Intent.OperationId, out var draft) && draft.Complete &&
             ReferenceEquals(row, draft.PriceOwner) && ReferenceEquals(draft.Inputs, command.Intent.Changes);
         if (!commands.SkipLast(1).All(HasDraft) ||
-            SqlServerCostSummary.ComposeSummaryPriceInputs(data, id, commands.Select(c => c.Intent.Changes)) is not { } joint) return null;
+            SqlServerCostSummary.ComposeSummaryPriceInputs(SummaryDisplayLookup(data), id, commands.Select(c => c.Intent.Changes)) is not { } joint) return null;
         return () => ReferenceEquals(baseline, _summaryAggregateBaseline) && ScopedSummaryInlineAdmissionCurrent(edit) &&
             CostPricePaintCurrent(burst, "summary", id, commands) && commands.All(HasDraft) &&
             _summaryMoneyDrafts.Values.Count(d => ReferenceEquals(row, d.PriceOwner)) == commands.Length ? joint : null;
@@ -262,7 +262,7 @@ public partial class EstimateView
         }
         CostSummaryRow? native;
         if (drafts.Length > 1 && drafts.All(d => d.Complete && d.Inputs is not null) &&
-            (preparedPaint is null ? SqlServerCostSummary.ComposeSummaryPriceInputs(data, id, drafts.Select(d => d.Inputs!)) : preparedPaint()) is { } joint)
+            (preparedPaint is null ? SqlServerCostSummary.ComposeSummaryPriceInputs(SummaryDisplayLookup(data), id, drafts.Select(d => d.Inputs!)) : preparedPaint()) is { } joint)
         {
             _summaryCombinedPrices[owner] = joint;
             native = joint[id];

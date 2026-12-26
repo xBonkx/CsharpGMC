@@ -83,7 +83,11 @@ public partial class MainWindow
         UpdateObjectTotalsVisibility();
     }
 
-    private void CancelObjectCardRead() => _objectCardReadCancellation?.Cancel();
+    private void CancelObjectCardRead()
+    {
+        _objectCardReadCancellation?.Cancel();
+        ResetCardPositionSearch();
+    }
 
     private async void ShowObject(ObjectRow o, Workspace.ScopedObjectNavigation? restored = null)
     {
@@ -289,6 +293,8 @@ public partial class MainWindow
         _displayedObjectId = o.Id;
         ShowPage(ObjectPage);
         BeginNavigationVisit(o.Id,mode,ObjectPage);
+        if (mode == NavigationMode.Contracts && ReferenceEquals(PageHost.Content, ObjectPage) && ReferenceEquals(_selectedObject, o))
+            BindCardPositionSearch(o, documents, connectionString, nonce, scoped?.Cursor, loaded.Revision);
         if (CanOpenOwnedObjectLegalCard(o)) ObjectPropertiesButton.IsEnabled = true;
         if (resetScroll) ObjectCardsScroll.ScrollToTop();
         ResizeCards();

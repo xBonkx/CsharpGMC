@@ -4,8 +4,12 @@ namespace GmcSmeta.Core.Domain;
 /// and metadata before using a candidate or storing an accepted snapshot.</summary>
 public sealed class ObjectCardSnapshotCache
 {
-    public sealed record Entry(string Revision, ObjectDocuments Documents);
+    public sealed record Entry(string Revision, ObjectDocuments Documents)
+    {
+        internal long SearchRows { get; } = Documents.Cards.Sum(c => (long)(c.Estimate.SearchPositions?.Length ?? 0));
+    }
     private const int Capacity = 24;
+    private const int SearchRowBudget = 50000; // eviction only; never truncate an object's results
     private readonly Dictionary<(int ObjectId, NavigationMode Mode), Entry> _entries = new();
     private readonly LinkedList<(int ObjectId, NavigationMode Mode)> _order = new();
     private string? _profile;
@@ -32,10 +36,12 @@ public sealed class ObjectCardSnapshotCache
         _entries[key] = new Entry(revision, documents);
         _order.Remove(key);
         _order.AddFirst(key);
-        if (_order.Count > Capacity)
+        var rows = _entries.Values.Sum(e => e.SearchRows);
+        while (_order.Count > Capacity || _order.Count > 1 && rows > SearchRowBudget)
         {
             var oldest = _order.Last!.Value;
             _order.RemoveLast();
+            rows -= _entries[oldest].SearchRows;
             _entries.Remove(oldest);
         }
     }

@@ -1610,7 +1610,7 @@ public partial class EstimateView
         var text = native switch { null => "", double v when double.IsFinite(v) => Money.Format(Money.FromDouble(v)), _ => null };
         if (text is null) return null;
         using var moneyTiming=GridEditInteraction.MeasureInputPhase(SummaryGrid,"summary_prepare_money");
-        var money = alreadyPrepared ?? SqlServerCostSummary.PreparedMoneyRows(edit.Data!, edit.MemberIds, prepared.Intent.Changes);
+        var money = alreadyPrepared ?? SqlServerCostSummary.PreparedMoneyRows(SummaryDisplayLookup(edit.Data!), edit.MemberIds, prepared.Intent.Changes);
         var series=burst.Accepted.Where(a=>edit.MemberIds.Contains(a.Id)).Select(a=>a.Command).Append(prepared)
             .Distinct<SqlWritePreparedCommand>(ReferenceEqualityComparer.Instance).ToArray();
         moneyTiming?.Dispose();
@@ -1858,9 +1858,20 @@ public partial class EstimateView
 
     // SummaryRow is a record. A value-equal replacement can already own the
     // collection while WPF is still ending the old container's edit.
-    private bool SummaryRowMounted(SummaryRow row) =>
-        SummaryGrid.ItemsSource is ObservableCollection<SummaryRow> current &&
-        current.Any(candidate => ReferenceEquals(candidate, row));
+    private int _summaryLastMountedSlot = -1;
+    private bool SummaryRowMounted(SummaryRow row)
+    {
+        if (SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> current) return false;
+        // Currency and the last exact slot are hints only. Recheck the live
+        // source by reference even after a synchronous replace, move or filter.
+        bool At(int index) => (uint)index < (uint)current.Count && ReferenceEquals(current[index], row);
+        if (At(_summaryLastMountedSlot)) return true;
+        var cursor = SummaryGrid.Items.CurrentPosition;
+        if (At(cursor)) { _summaryLastMountedSlot = cursor; return true; }
+        for (var i = 0; i < current.Count; i++)
+            if (At(i)) { _summaryLastMountedSlot = i; return true; }
+        return false;
+    }
 
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
@@ -1892,7 +1903,7 @@ public partial class EstimateView
     }
 
     private sealed record ScopedSummaryInlineEdit(SummaryRow Row, DataGridColumn Column,
-        string Identity, long[] MemberIds, string? OriginalText, string Mode,
+        long[] MemberIds, string? OriginalText, string Mode,
         SqlWriteFeedCursor Cursor, SqlWriteFeedCursor Owner, SqlWriteFeedCursor Observed,
         string Nonce, string Connection, int Contract, int Visit, int LoadVersion,
         string? IdentityTextField, SqlNoteWriteBaseline? IdentityTextOriginal,
@@ -1950,7 +1961,8 @@ public partial class EstimateView
     private bool ScopedSummaryInlinePublicationCurrent(ScopedSummaryInlineEdit edit, SummaryRow row, DataGridColumn column) =>
         ReferenceEquals(edit.Row, row) && ReferenceEquals(edit.Column, column) &&
         edit.Field == SummaryColumnKey(column) &&
-        edit.Identity == SummaryRowSequence.Identity(row) &&
+        // The exact ordered IDs and native selector below already cover every
+        // component of the printable viewport key, even for an empty group.
         edit.MemberIds.AsSpan().SequenceEqual(row.MemberIds) &&
         edit.Selector == SummaryEditSelector.Capture(row) &&
         edit.OriginalText == SummaryInlineText(row, SummaryColumnKey(column)) &&
@@ -2188,8 +2200,7 @@ public partial class EstimateView
         var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
         var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
             _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
-        return new(row, gridColumn, SummaryRowSequence.Identity(row),
-            row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
+        return new(row, gridColumn, row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,

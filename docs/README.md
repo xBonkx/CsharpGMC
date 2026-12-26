@@ -43,7 +43,7 @@
 
 [Снимок до сокращения](https://github.com/xBonkx/CsharpGMC/tree/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs). Локально — `git show 7c26a7f06:docs/MASTER_TODO.md` с нужным путём.
 
-13.12.2026: [BUG-F61 — лабораторные оптимизации, все замеры и тесты](BUG_F61_LAB_20261213.md), статус PARTIAL.
+[S‑01: единый план совместного редактирования](S1_START.md) · [Изолированный стенд и доказательства](../tools/f61-lab/README.md).
 
 13.12.2026: [PERF-015/016 — смета: правка, Undo, серия правок и закрытие во время записи](PERF_015_016_ESTIMATE_WRITE_LIVE_ACCEPTANCE_20261213.md), PERF-015 DONE, PERF-016 PARTIAL.
 

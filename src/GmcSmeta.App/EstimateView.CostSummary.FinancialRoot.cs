@@ -121,6 +121,11 @@ public partial class EstimateView
         projection is {Filtered:false,IndexedAmounts:{} seed} && ReferenceEquals(projection.AmountSnapshot.Data,data) &&
         ReferenceEquals(CostSummaryAmounts.PreparedIndex(projection.AmountSnapshot),seed) ? seed : null;
 
+    // Display-only lookup: the immutable index contains the original row objects.
+    // Publication, cursor, journal and draft ownership checks still use the real data.
+    private CostSummaryData SummaryDisplayLookup(CostSummaryData data) =>
+        SummaryFinancialIndex(_summaryAggregateBaseline,data)?.Data ?? data;
+
     private CrossFinancialRootPaint? PrepareSummaryCrossFinancialRootPaint(CrossFinancialCostSource source)
     {
         if(_crossSummaryFinancialFrame is not null || _visibleEstimateMode!="summary" || !SummaryPanel.IsVisible ||
@@ -302,7 +307,7 @@ public partial class EstimateView
             _scopedSummaryPlans is not {} plans || !plans.TryGetValue(id,out var operand) ||
             basis.FinancialRoots?.Operands.TryGetValue(id,out var proved)!=true || !ReferenceEquals(operand,proved) ||
             _costSummaryData is not {} data || !CostRowPreview.TryGetUniqueById(
-                SummaryFinancialIndex(_summaryAggregateBaseline,data)?.Data.Rows ?? data.Rows,
+                SummaryDisplayLookup(data).Rows,
                 id,SqlServerCostSummary.PreviewRowId,out var native) ||
             native is not {ProcurementIdentityKnown:true,FactPrice:null,Fact:false,Kids:false,Work:false} ||
             native.NativeProcurementId!=operand.ProcurementId || operand.Fact.Value is not null ||

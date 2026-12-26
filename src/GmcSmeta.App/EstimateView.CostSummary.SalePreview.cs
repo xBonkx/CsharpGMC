@@ -147,7 +147,7 @@ public partial class EstimateView
     {
         rawRequired=false;
         if(data is null || CaptureSummaryRawProjection(data) is not {} raw ||
-            !CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var before) ||
+            !CostRowPreview.TryGetUniqueById(SummaryDisplayLookup(data).Rows,id,SqlServerCostSummary.PreviewRowId,out var before) ||
             before is null || raw.Publication.For(data,raw.Cursor,before) is not {} initial)return null;
         rawRequired=true;
         if(post.Id!=id || post.SystemId!=before.SystemId || post.Name!=before.Name || post.Unit!=before.Unit ||

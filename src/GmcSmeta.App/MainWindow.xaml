@@ -766,7 +766,17 @@
                                 </StackPanel></Border>
                             </Grid>
                             <local:ResponsiveToolbarPanel Grid.Row="2" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <WrapPanel x:Name="CardSearchBar" Visibility="Collapsed" Margin="0,0,0,6">
+                                        <ComboBox x:Name="CardSearchAgreement" DisplayMemberPath="Label" MaxWidth="260" MinWidth="155"
+                                                  Margin="0,0,6,0" SelectionChanged="CardSearchAgreement_Changed"
+                                                  ToolTip="Поиск только по выбранному юридическому договору" AutomationProperties.Name="Договор для поиска"/>
+                                        <TextBox x:Name="CardPositionSearch" Width="245" MinHeight="34" Style="{StaticResource PythonIconSearch}"
+                                                 local:GridSearchChrome.Enabled="True" local:GridSearchChrome.Placeholder="Поиск позиций по договору…"
+                                                 TextChanged="CardPositionSearch_Changed" AutomationProperties.Name="Поиск позиций по договору"/>
+                                    </WrapPanel>
                                 <TextBlock x:Name="ObjectDocumentsCaption" Text="ДОКУМЕНТЫ" Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiSectionSize}" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
                                 <WrapPanel HorizontalAlignment="Right">
                                     <Button x:Name="ObjectTotalsToggle" Content="Скрыть итоги" Style="{StaticResource PythonToolbarButton}" Click="ObjectTotalsToggle_Click" Margin="0,0,6,0" Visibility="Collapsed"/>
                                     <StackPanel x:Name="ObjectCardPager" Orientation="Horizontal" Visibility="Collapsed">
@@ -782,6 +792,22 @@
                                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 </ItemsControl>
                             </ScrollViewer>
+                            <DataGrid x:Name="CardSearchResults" Grid.Row="3" Visibility="Collapsed" IsReadOnly="True" IsSynchronizedWithCurrentItem="False"
+                                      AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" SelectionMode="Single"
+                                      EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                      MouseDoubleClick="CardSearchResult_Open" PreviewKeyDown="CardSearchResult_KeyDown">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Приложение / ДС" Binding="{Binding Application}" Width="2*"/>
+                                    <DataGridTextColumn Header="Система / раздел" Binding="{Binding Position.System}" Width="1.5*"/>
+                                    <DataGridTemplateColumn Header="Наименование" SortMemberPath="Position.Name" Width="3*">
+                                        <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                                            <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Position.Name}"><Run Text="{Binding Prefix, Mode=OneWay}"/><Run Text="{Binding Match, Mode=OneWay}" FontWeight="Bold" Background="#FFF1AE"/><Run Text="{Binding Suffix, Mode=OneWay}"/></TextBlock>
+                                        </DataTemplate></DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTextColumn Header="Кол-во" Binding="{Binding Quantity}" SortMemberPath="Position.Quantity" Width="Auto"/>
+                                    <DataGridTextColumn Header="Ед." Binding="{Binding Position.Unit}" Width="Auto"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
                             <Border x:Name="ObjectDocumentTools" Grid.Row="4" Style="{StaticResource PythonTile}"
                                     Padding="16,10" Margin="0,10,12,0" Visibility="Collapsed"
                                     IsEnabled="{Binding IsEnabled, ElementName=ObjectMoreButton}">

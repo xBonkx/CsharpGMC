@@ -26,7 +26,7 @@
 
 ## 26.12.2026 · Второй срез очистки (Себестоимость)
 
-Удалены 12 осиротевших файлов старых CostSummaryPane/Window, DTO, старый поиск и LegacyCostColumnFit. В TableColumnMenu удалена отдельная ветка пяти недостижимых профилей; действующие SummaryColumnFit и DocumentColumnFit остаются. Код +2/−2523 (−2521), продукт использует EstimateView. Следующие кандидаты после этого: CostSummaryGroupingCache и SqlServerSmrExpenses без продуктовых потребителей; не удалены до самостоятельной сверки. Тестовые сценарии старых окон ревизовать отдельно по поручению владельца.
+Удалены 12 осиротевших файлов старых CostSummaryPane/Window, DTO, старый поиск и LegacyCostColumnFit. В TableColumnMenu удалена отдельная ветка пяти недостижимых профилей; действующие SummaryColumnFit и DocumentColumnFit остаются. Код +2/−2523 (−2521), продукт использует EstimateView. После самостоятельной сверки удалены CostSummaryGroupingCache, SqlServerSmrExpenses и старый CostSummaryGrouping (−378 строк). Живой CostSummaryGroupDelta сохранён. Исторический классификатор инструментов не исполняет удалённые методы. Тестовые сценарии старых окон ревизовать отдельно по поручению владельца.
 
 ## 26.12.2026 · Повторная сверка неиспользуемого кода и файлов
 

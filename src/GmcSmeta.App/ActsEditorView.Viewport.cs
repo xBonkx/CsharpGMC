@@ -95,13 +95,24 @@ public partial class ActsEditorView
         }
         // This detached WPF view uses the very same sort semantics as ActGrid.
         // No financial recalculation or parallel sorting implementation.
-        var indices = rows.Select((row, i) => (row, i)).ToDictionary(x => x.row, x => x.i);
-        var view = new ListCollectionView(rows.Where(row => filter(row)).ToList()) { Culture = culture };
+        var candidates = words.Length == 0 && !onlyAct && !rest && !restOutside && rows is System.Collections.IList source
+            ? source : rows.Where(row => filter(row)).ToList();
+        var view = new ListCollectionView(candidates) { Culture = culture };
         using (view.DeferRefresh())
             foreach (var descriptor in sort) view.SortDescriptions.Add(descriptor);
-        var visible = view.Cast<KsRowVm>().Select(row => indices[row]).ToArray();
-        var start = savedTop is { } top ? Array.FindIndex(visible, i => ViewRowKey(rows[i]) == top) : -1;
-        return new(start > 0 ? visible[start..] : visible, filter, sort, culture, budget);
+        var start = 0;
+        if (savedTop is { } top)
+            for (var i = 0; i < view.Count; i++)
+                if (ViewRowKey(view.GetItemAt(i)) == top) { start = i; break; }
+
+        // Bind needs canonical ordinals for just the first sorted viewport.
+        // The tail comes from rows itself, not from this temporary sorted view.
+        var page = new int[Math.Min(budget, view.Count - start)];
+        var slots = new Dictionary<KsRowVm, int>(page.Length);
+        for (var i = 0; i < page.Length; i++) slots.Add((KsRowVm)view.GetItemAt(start + i), i);
+        for (var i = 0; slots.Count != 0; i++)
+            if (slots.Remove(rows[i], out var slot)) page[slot] = i;
+        return new(page, filter, sort, culture, budget);
     }
 
     private void ClearOpeningActRows()

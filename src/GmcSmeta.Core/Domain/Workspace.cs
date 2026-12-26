@@ -515,7 +515,8 @@ public static class Workspace
                 rules = TagRules.LoadWithNames(sql, out tags, token, transaction);
             token.ThrowIfCancellationRequested();
             using (StartupTrace.Measure("object_cards_estimate_projection"))
-                estimates = EstimateReader.LoadCardsSql(sql, docs.Select(doc => doc.Id), rules, token, transaction, rehearsalSchema);
+                estimates = EstimateReader.LoadCardsSql(sql, docs.Select(doc => doc.Id), rules, token, transaction, rehearsalSchema,
+                    mode == NavigationMode.Contracts ? docs.Where(d => AgreementPositionSearch.Searchable(d, obj.Id)).Select(d => d.Id).ToHashSet() : null);
             token.ThrowIfCancellationRequested();
             using (StartupTrace.Measure("object_cards_finance_projection"))
                 finances = FinanceReader.ReadForCards(sql, estimates.Values.Select(e => e.Totals).ToArray(), rules, token, transaction, rehearsalSchema);
