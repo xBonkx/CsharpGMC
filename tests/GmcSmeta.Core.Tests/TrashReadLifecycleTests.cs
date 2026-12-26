@@ -278,8 +278,20 @@ public sealed class TrashReadLifecycleTests
         // must seed the owned read with the complete shell cursor.
         Assert.Contains("cached.MatchesDocumentIdentity(restored))", route);
         Assert.Contains("cursor.IsCompletedContinuationOf(cachedCursor) || cachedCursor.IsCompletedContinuationOf(cursor)", route);
-        Assert.Contains("page = new EstimateView(_serverConn, restored, connection, nonce, cursor);", route);
-        var refreshOnAttach = route.IndexOf("page.RequireScopedRefreshOnAttach(cursor);", StringComparison.Ordinal);
+        Assert.Contains("page = new EstimateView(_serverConn, restored, connection, nonce, cursor,linkedOpening);", route);
+        Assert.Contains("var linkedOpening=restored is {Kind:\"kp\",StageOf:int full,StageRest:false,Locked:false}",route);
+        Assert.Contains("_estimateCache.TryGetValue(full,out var parentPage)?parentPage.CaptureLinkedMoneySource(connection,nonce,cursor,navigation:true):null;",route);
+        var linkedSource=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.FinancialGraph.cs")).ReplaceLineEndings("\n");
+        var linkedRead=linkedSource[linkedSource.IndexOf("internal LinkedStageClientMoney.ReadSource? CaptureLinkedMoneySource(",StringComparison.Ordinal)..
+            linkedSource.IndexOf("// Never install the historical single-price proof",StringComparison.Ordinal)];
+        Assert.Contains("connection!=_sqlConnectionString || nonce!=_scopedReadNonce",linkedRead);
+        Assert.Contains("_doc is not {Kind:\"kp\",IsStage:false,StageRest:false,IsKpArchived:false,Locked:false}",linkedRead);
+        Assert.Contains("_scopedWritePending || _scopedCellBurst is not null || _scopedConfirmedReadback is not null",linkedRead);
+        Assert.Contains("_scopedUnresolved is not null || HasUnsettledCacheWrites || navigation && !CanTransferDocument",linkedRead);
+        Assert.Contains("!floor.IsSameCompletedCheckpoint(cursor) || !(_scopedFeedCursor??cursor).IsSameCompletedCheckpoint(cursor)",linkedRead);
+        Assert.Contains("!FinancialBasisCurrent(basis,cursor)",linkedRead);
+        Assert.Contains("basis.Original.ClientStageMoney?.Owns(basis.Original.Graph)!=true",linkedRead);
+        var refreshOnAttach = route.IndexOf("page.RequireScopedRefreshOnAttach(cursor,linkedOpening);", StringComparison.Ordinal);
         var attach = route.IndexOf("ShowPage(page);", StringComparison.Ordinal);
         Assert.True(refreshOnAttach >= 0 && attach > refreshOnAttach);
         var consumeAttachCheck = view.IndexOf("else if (_checkCachedEstimateOnAttach)", StringComparison.Ordinal);
@@ -287,14 +299,17 @@ public sealed class TrashReadLifecycleTests
         var checkAttach = view.IndexOf("_checkCachedEstimateOnAttach = false;", consumeAttachCheck, StringComparison.Ordinal);
         var reloadAttach = view.IndexOf("_ = ReloadDocumentAsync(allowUnchanged: true);", checkAttach, StringComparison.Ordinal);
         Assert.True(checkAttach > consumeAttachCheck && reloadAttach > checkAttach);
-        var invalidate = scoped.IndexOf("internal void RequireScopedRefreshOnAttach(SqlWriteFeedCursor shellCursor)", StringComparison.Ordinal);
+        var invalidate = scoped.IndexOf("internal void RequireScopedRefreshOnAttach(SqlWriteFeedCursor shellCursor,LinkedStageClientMoney.ReadSource? linkedOpening=null)", StringComparison.Ordinal);
         var lifecycle = scoped.IndexOf("internal void OnScopedTrashLifecycleConfirmed()", StringComparison.Ordinal);
         Assert.True(invalidate >= 0 && lifecycle > invalidate);
+        Assert.Contains("if (_scopedReadNonce is null || !CanTransferDocument)",scoped[invalidate..lifecycle]);
         Assert.Contains("RetainScopedEstimateReadFloor(shellCursor);", scoped[invalidate..lifecycle]);
+        Assert.Contains("_linkedStageOpening=linkedOpening;",scoped[invalidate..lifecycle]);
         Assert.Contains("_checkCachedEstimateOnAttach = true;", scoped[invalidate..lifecycle]);
         Assert.Contains("_publishedEstimateRevision == _serverRevision &&", scoped);
         Assert.Contains("_publishedEstimateRevision = identityChanged ? \"\" : loaded.Revision;", view);
         Assert.Contains("_scopedLaunchCursor = scopedLaunchCursor;", view);
+        Assert.Contains("_linkedStageOpening=linkedOpening;",view);
         Assert.Contains("RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor", scoped);
         Assert.DoesNotContain("ReloadAndSelect(", route);
         Assert.DoesNotContain("SqlServerDatabase.Revision(", route);
