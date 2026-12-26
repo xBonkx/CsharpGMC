@@ -10,11 +10,25 @@ internal static class SqlObjectArchiveFamilyChecks
     internal static void RequireTerminalRollback(SqlConnection conn, string nonce, Command command, int annex)
     {
         if (annex <= 0) throw new ArgumentOutOfRangeException(nameof(annex));
+        SqlWriteValue[] ReadAnnex(SqlTransaction read)
+        {
+            using var cmd = new SqlCommand(
+                "SELECT locked_by,form,declared_total,locked FROM dbo.contracts WHERE id=@annex;", conn, read);
+            cmd.Parameters.Add("@annex", SqlDbType.BigInt).Value = annex;
+            using var reader = cmd.ExecuteReader();
+            if (!reader.Read()) throw new InvalidOperationException("Missing protected appendix.");
+            var fields = Enumerable.Range(0, reader.FieldCount).Select(i =>
+                SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i))).ToArray();
+            if (reader.Read() || reader.NextResult()) throw new InvalidOperationException("Ambiguous protected appendix.");
+            return fields;
+        }
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        SqlWriteValue[] original;
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
         try
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+            original = ReadAnnex(tx);
             if (SqlWritePreparation.Read(conn, tx, prepared.ExecutionScope, command.Intent,
                     admitMissing: true, schema32FixtureNonce: nonce).State != SqlWriteJournalState.NotRecorded)
                 throw new InvalidOperationException("Archive trial requires an unrecorded operation.");
@@ -40,7 +54,20 @@ internal static class SqlObjectArchiveFamilyChecks
                 if (SqlWriteReceiptStore.Lookup(conn, tx, command.Intent).State != SqlWriteJournalState.Recorded)
                     throw new InvalidOperationException("Expected discrepancy after, not before, the provisional journal.");
             }
+            // The installed business guard normally refuses a business
+            // UPDATE as soon as the provisional journal exists. This exact
+            // rejection is the expected earlier layer of the same rollback.
+            // Other SQL/admission/trigger errors must still fail the test.
+            catch (SqlException error) when (error.Number == 51005 &&
+                error.Message.Contains("Missing operation ownership or terminal operation", StringComparison.Ordinal))
+            { }
         }
         finally { tx.Rollback(); }
+        using var check = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, check, nonce);
+        if (!original.SequenceEqual(ReadAnnex(check)) ||
+            SqlWriteReceiptStore.Lookup(conn, check, command.Intent).State != SqlWriteJournalState.NotRecorded)
+            throw new InvalidOperationException("Archive fault retained a changed appendix or terminal receipt.");
+        check.Rollback();
     }
 }
