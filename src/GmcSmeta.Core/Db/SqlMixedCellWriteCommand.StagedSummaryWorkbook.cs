@@ -67,7 +67,8 @@ public sealed partial class SqlMixedCellWriteCommand
             var link=legalTransport.LegalTransportLink;
             if(!ReferenceEquals(legalIdentity.LegalTransportLink,link) || !legalIdentity.MatchesLegalTransport(link) ||
                 !link.Matches(staged[1]) || link.Nonce!=nonce || link.Owner.ContractId!=contract ||
-                link.Owner.ProtocolEpoch!=epoch || link.Owner is not {Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null} ||
+                link.Owner.ProtocolEpoch!=epoch || !(link.Owner is {Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null} ||
+                    link.Owner is {Kind:"kp",CompanyId:>0,AgreementId:null,BaseContractId:null,Locked:false,StageOf:null,AnnexNumber:"",ParentKind:null,ParentBaseId:null}) ||
                 !ReferenceEquals(link.NativeTransport,staged[1].NativeAdapter))throw InvalidStaged();
             stagedLegalTransport=link;
         }

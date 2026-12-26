@@ -157,12 +157,14 @@ public partial class EstimateView
                 // The exact independent legal owner may combine catalog/row
                 // edits and direct transport in one receipt. Price-only legal
                 // workbooks keep the existing full-graph mixed writer below.
+                var independentCompany=graph?.Original.Identity is {Kind:"kp",CompanyId:>0,AgreementId:null,BaseContractId:null,
+                    Locked:false,StageOf:null,AnnexNumber:"",ParentKind:null,ParentBaseId:null};
                 var legalCatalogTransport=rowEdits.Length>0 && transportEdits.Length>0 &&
                     rowEdits.Length+transportEdits.Length==file.Edits.Count &&
-                    rowEdits.Any(e=>e.Field is "name" or "unit" or "qty") &&
+                    (independentCompany || rowEdits.Any(e=>e.Field is "name" or "unit" or "qty")) &&
                     rowEdits.All(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price") &&
                     !doc.IsStage && !estimate.MoneyFromStages && RowsReady() && TransportReady() &&
-                    graph!.Original.Identity is {Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null} &&
+                    (independentCompany || graph!.Original.Identity is {Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null}) &&
                     !graph.Original.Graph.HasOtherContract && !graph.Original.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine) &&
                     kinds.Contains(SqlMixedCellWriteCommand.FixtureKind);
                 SqlWritePreparedCommand prepared;
