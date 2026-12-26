@@ -148,7 +148,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("if (!HasGridEdit(grid)) return true;", source[start..swap]);
         Assert.Contains("_materialsFilterDeferred = true;", source[start..swap]);
         Assert.Contains("!ReferenceEquals(previousSource, grid.ItemsSource)", source[start..swap]);
-        Assert.Contains("!ReferenceEquals(index, DisplayedMaterialsIndex)", source[start..swap]);
+        Assert.Contains("if(!ReferenceEquals(index,DisplayedMaterialsIndex))return;", source[start..swap]);
         var chevrons = source.IndexOf("// Updating the disclosure chevrons", start, StringComparison.Ordinal);
         var recheck = source.IndexOf("if (!ContinueStructure()) return;", chevrons, StringComparison.Ordinal);
         Assert.True(chevrons >= start && recheck > chevrons && recheck < swap);

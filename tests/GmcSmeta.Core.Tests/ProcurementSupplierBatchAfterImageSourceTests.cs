@@ -53,6 +53,7 @@ public sealed class ProcurementSupplierBatchAfterImageSourceTests
         var directory = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlSupplierChoice.cs"));
         Assert.Contains("choices.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", directory);
         Assert.Contains("SELECT id,name FROM dbo.suppliers WHERE id IN (", directory);
-        Assert.Contains("choice.Name, StringComparison.Ordinal", directory);
+        Assert.Contains("!choice.MatchesNative(SqlInteger.ReadInt64(reader, 0),reader.GetString(1))", directory);
+        Assert.Contains("id==Id && string.Equals(name,Name,StringComparison.Ordinal)", directory);
     }
 }

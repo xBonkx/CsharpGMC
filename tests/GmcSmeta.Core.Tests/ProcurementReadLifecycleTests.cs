@@ -619,7 +619,7 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("g.object_id=c.object_id", read);
         var legalStart = read.IndexOf("private const string LegalProcurementEligibility", StringComparison.Ordinal);
         var legalEnd = read.IndexOf("private const string ProcurementOwnerColumns", legalStart, StringComparison.Ordinal);
-        var sharedStart = read.IndexOf("private const string GenuineLinkedStageCopiesSql", StringComparison.Ordinal);
+        var sharedStart = read.IndexOf("internal const string GenuineLinkedStageCopiesSql", StringComparison.Ordinal);
         Assert.True(sharedStart >= 0 && sharedStart < legalStart);
         var legal = read[sharedStart..legalEnd];
         Assert.Contains("linked.stage_src=p.id AND NOT EXISTS(", legal);

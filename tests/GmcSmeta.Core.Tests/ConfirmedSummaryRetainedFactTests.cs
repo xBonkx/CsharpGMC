@@ -264,7 +264,11 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Contains("supplierWitnesses is not null ? SupplierPositionsSelectSql",delta);
         Assert.Contains("CaptureExistingSupplierWitness(reader,row,selectedSuppliers,supplierBudget!)",delta);
         Assert.Contains("selectedSuppliers.Count!=ids.Length",delta);
-        Assert.Contains("materialTemplate.Replace(MaterialSupplierDerivedOwner, \"1=0\"",File.ReadAllText(Path.Combine(core,"SqlPlainPositionRead.cs")));
+        var nativeFactRead=File.ReadAllText(Path.Combine(core,"SqlPlainPositionRead.cs"));
+        Assert.Contains("materialInvoiceFact ? OwnedMaterialSupplierTemplate.Replace(",nativeFactRead);
+        Assert.Contains("\"WHERE c.id=requested.contract_id\", \"WHERE \" + MaterialInvoiceFactEligibility",nativeFactRead);
+        Assert.Contains("c.kind=N'kp' AND c.stage_of IS NULL AND c.locked=0",nativeFactRead);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id)",nativeFactRead);
         Assert.Contains("PrepareConfirmedSummaryFactRead(conn,tx,nonce,summaryPlanning,planningTerminal,document,page,enabled,summarySupplierNative,ct)",
             File.ReadAllText(Path.Combine(app,"EstimateView.ScopedDiscount.cs")));
         Assert.Contains("summary_scoped_own_fact_sparse",File.ReadAllText(Path.Combine(app,"EstimateView.AddressedPurchaseCostReadback.cs")));

@@ -66,7 +66,7 @@ public sealed class SummaryViewSourceTests
             summary.IndexOf("private sealed record SummaryWriteReceipt", StringComparison.Ordinal)];
         var guard = ending.IndexOf("if (originalEdit is not null || _scopedReadNonce is not null)", StringComparison.Ordinal);
         var verify = ending.IndexOf("!ScopedSummaryInlineCurrent(originalEdit, row, e.Column)", StringComparison.Ordinal);
-        var prepare = ending.IndexOf("PrepareScopedSummaryNumeric(row, column, text)", StringComparison.Ordinal);
+        var prepare = ending.IndexOf("PrepareScopedSummaryNumeric(row,column,text)", StringComparison.Ordinal);
         var submit = ending.IndexOf("SubmitScopedCellAsync(prepared, ids", StringComparison.Ordinal);
         var legacy = ending.IndexOf("SummaryCommitAsync(column, ids, text", StringComparison.Ordinal);
         Assert.True(guard >= 0 && verify > guard && prepare > verify && submit > prepare && legacy > submit);

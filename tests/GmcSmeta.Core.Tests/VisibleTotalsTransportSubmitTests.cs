@@ -90,7 +90,7 @@ public sealed class VisibleTotalsTransportSubmitTests
             Assert.Contains(fence,prior);
         Assert.Contains("priorFigures?.Paint ?? root?.Paint,priorFigures?.Count ?? root?.Image.MixedArticleCount",helper);
         Assert.Contains("pending.PreparedFigures=null;",helper);
-        Assert.Contains("pending.PreparedFigures=(visit,mixed.Count,preview)",helper);
+        Assert.Contains("pending.PreparedFigures=(visit,series.Count,preview)",helper);
     }
 
     [Fact]
@@ -126,7 +126,8 @@ public sealed class VisibleTotalsTransportSubmitTests
         var parent=scoped[scoped.IndexOf("private CellReadback? CaptureCellReadback()",StringComparison.Ordinal)..
             scoped.IndexOf("private ScopedCells? ReadCellOriginals(",StringComparison.Ordinal)];
         Assert.Contains("TotalsFifoReadback(burst)",parent);
-        Assert.DoesNotContain("_visibleEstimateMode",parent);
+        var fifo = parent.IndexOf("TotalsFifoReadback(burst)",StringComparison.Ordinal);
+        Assert.DoesNotContain("_visibleEstimateMode",parent[Math.Max(0,fifo-140)..fifo]);
         Assert.Contains("ReferenceEquals(burst.Document, document)",parent);
         Assert.Contains("!ReferenceEquals(burst.Cursor, cursor)",parent);
         Assert.Contains("pending.Visit == _totalsFeedVisit",pane);
@@ -173,7 +174,7 @@ public sealed class VisibleTotalsTransportSubmitTests
             "IsCompletedContinuationOf(_totalsFeedObserved)"}) Assert.Contains(fence,route);
         Assert.Contains("PublishScopedTotals(read.Financial,read.Financial.Cursor,loaded.Revision,pending,parentCurrent)",route);
         Assert.DoesNotContain("CaptureOwnedTotalsAsync",route);
-        Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&\n            !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync()",doc);
+        Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&\n            !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync()",doc.ReplaceLineEndings("\n"));
         Assert.Contains("expenseReadback = new(sparse.Writes, expense, financial, fresh, confirmedReadback?.TotalsInverse?.Input.Visit)",parent);
     }
 

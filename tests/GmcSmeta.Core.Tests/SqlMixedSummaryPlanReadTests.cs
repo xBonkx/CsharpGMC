@@ -310,8 +310,8 @@ public sealed class SqlMixedSummaryPlanReadTests
         Assert.Contains("!ReferenceEquals(financial.Cursor,cursor)",summary);
         Assert.Contains("SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,retained,token)",summary);
         Assert.Contains("SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,rows,token)",summary);
-        Assert.Contains("CreateOperandCommand(connection,current,owner,missing,snapshotRead:true)",core);
-        Assert.Contains("ReadOperands(reader,missing,operands,token)",core);
+        Assert.Contains("CreateOperandCommand(connection,current,owner,missing,snapshotRead:true,includeQuantity:includeQuantity,includeWork:includeWork)",core);
+        Assert.Contains("ReadOperands(reader,missing,operands,token,includeQuantity,includeWork)",core);
         Assert.Contains("return Complete=OrderComplete(ids,found,procurements)",core);
         var admission=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlFinancialGraphCommand.CompanyQuantity.cs"));
         Assert.Contains("plans?.Finish(found, identity.ProtocolEpoch, operands)",admission);

@@ -145,7 +145,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("_scopedBuySnapshot = scoped;", load);
         Assert.Contains("ClearScopedBuyPending();", owner);
         var submit = owner[owner.IndexOf("private bool SubmitScopedBuyPrepared(", StringComparison.Ordinal)..
-            owner.IndexOf("private static IEnumerable<string> ScopedSupplierNames", StringComparison.Ordinal)];
+            owner.IndexOf("private static string[] ScopedSupplierNames", StringComparison.Ordinal)];
         var guard = submit.IndexOf("!observed.IsCompletedContinuationOf(basis.Cursor)", StringComparison.Ordinal);
         var pending = submit.IndexOf("_pendingScopedBuy = pending;", StringComparison.Ordinal);
         var reserve = submit.IndexOf("reservation = _scopedBuyOrder.Reserve();", StringComparison.Ordinal);
@@ -521,7 +521,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("deleteSelection == _scopedBuySelectionVersion", navigation);
         Assert.Contains("await DeleteScopedExtrasAsync(selected)", navigation);
         Assert.Contains("if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate", incremental);
-        Assert.Contains("or SqlServerProcurement.OwnedLinkedNoteCreate) return false;", incremental);
+        Assert.Contains("or SqlServerProcurement.OwnedLinkedNoteCreate or SqlServerProcurement.OwnedFirstReceipt) return false;", incremental);
         Assert.Contains("deletion.MatchesReadback(current, _scopedBuySession, result)", owner);
         Assert.Contains("if (!historyRetained || irreversible)", owner);
         Assert.Contains("ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof", deletion);

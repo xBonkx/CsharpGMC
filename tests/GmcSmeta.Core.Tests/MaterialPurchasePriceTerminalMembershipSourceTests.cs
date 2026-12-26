@@ -17,8 +17,11 @@ public sealed class MaterialPurchasePriceTerminalMembershipSourceTests
             app.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection", StringComparison.Ordinal)];
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice", planner);
         Assert.Contains("!clearSalePrice && rows[0].Identity is {ParentId:null,ComponentNumeric:false}", planner);
-        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", planner);
-        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical(", planner);
+        Assert.Contains("PrepareMaterialsNumberGroup(nonce, rows, operation, _scopedSession", planner);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", app);
+        Assert.Contains("CreateDirectScopedRootNumber(nonce,rows[0]",planner);
+        var common = Read("GmcSmeta.App/EstimateView.CostTabIdentity.cs");
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation,session,input,requireInEstimate:true",common);
 
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
         var terminalInput = writer.IndexOf("var terminalInput = recordTerminalGroup", StringComparison.Ordinal);

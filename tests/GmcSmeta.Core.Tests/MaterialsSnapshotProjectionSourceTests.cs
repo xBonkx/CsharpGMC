@@ -349,7 +349,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("if (e.EditAction != DataGridEditAction.Commit)",scopedEnd);
         Assert.Contains("ReferenceEquals(editor.Originals, _scopedMaterialsCells)",scoped);
         Assert.Contains("ids.SequenceEqual(editor.Ids)",scoped);
-        Assert.Contains("if (scoped is not null || _scopedReadNonce is not null)",code);
+        Assert.Contains("if (scoped is not null || _scopedReadNonce is not null || _addressedMaterialsPurchase is not null)",code);
         Assert.Contains("componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds",readback);
         Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null",
             Read("EstimateView.CommandSelection.cs","GmcSmeta.App"));

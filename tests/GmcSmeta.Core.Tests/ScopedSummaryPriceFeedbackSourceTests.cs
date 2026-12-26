@@ -33,7 +33,7 @@ public sealed class ScopedSummaryPriceFeedbackSourceTests
         Assert.Contains("SummaryMoneyDisplay.Unit(rates.Uniform, !rates.IsUniform, false)", labels);
         var markup=Source("EstimateView.CostSummary.Markup.cs");
         Assert.Contains("displayAccepted: () =>", markup);
-        Assert.Contains("SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes)", markup);
+        Assert.Contains("SqlServerCostSummary.PreparedMoneyRows(SummaryDisplayLookup(data), ids, prepared.Intent.Changes)", markup);
         Assert.Contains("PreparedSummaryMarkupLabel(row, prices)", markup);
     }
 

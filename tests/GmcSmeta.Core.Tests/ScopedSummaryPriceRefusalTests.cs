@@ -32,9 +32,12 @@ public sealed class ScopedSummaryPriceRefusalTests
         var summary = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.ScopedSummaryFeed.cs"));
         Assert.Contains("var plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, cursor, token)", summary);
         Assert.Contains("candidates.Select(row => row.Id).ToArray(), snapshotRead: true", summary);
-        Assert.Contains("pair.First.Fact.Value is null", summary);
-        Assert.Contains("SummaryPlanDisplay(pair.First.Plan.Price) == pair.Second.Plan", summary);
-        Assert.Contains("pair.Second.Plan == pair.Second.UCost", summary);
+        var core = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlMaterialMarkupOriginal.cs"));
+        Assert.Contains("SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,rows,token)",summary);
+        Assert.Contains("shown.Fact || shown.FactPrice.HasValue || row.Fact.Value is not null",core);
+        Assert.Contains("SummaryPlanDisplay(row.Plan.Price)!=shown.Plan) return null",core);
+        Assert.Contains("shown.Plan==shown.UCost && supports(row)",core);
+        Assert.Contains("row.Plan.PositionId!=shown.Id || row.Plan.ContractId!=owner.ContractId",core);
         Assert.Contains("_scopedSummaryPlans = owned?.Plans", summary);
         Assert.Contains("ReferenceEquals(edit.SinglePlanOriginal, plan)", grid);
         Assert.Contains("ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)", grid);

@@ -15,7 +15,11 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
         Assert.Contains("SubmitFinancialSummaryMarkupInputAsync(edit, text)", ending);
         Assert.Contains("? PrepareScopedSummarySupplierMarkup(edit, text)", ending);
         Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", ending);
-        Assert.Single(ending.Split("SubmitScopedCellAsync(", StringSplitOptions.None).Skip(1));
+        var submissions = ending.Split("SubmitScopedCellAsync(", StringSplitOptions.None).Skip(1).ToArray();
+        Assert.Equal(2, submissions.Length);
+        Assert.All(submissions, submit => Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)",submit));
+        Assert.Contains("if (originalEdit?.IdentityTextField is not null)",ending);
+        Assert.Contains("displayAccepted: row.IsTransport ? () => transportDisplay = BeginSummaryTransportDisplay(edit, prepared) : null",submissions[1]);
     }
 
     [Fact]

@@ -86,7 +86,8 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("internal static List<MaterialsRow> MaterialsBuildKp", materials);
         Assert.Contains("private static MaterialsRow MaterialsPositionRow", materials);
         var start = preparation.IndexOf("private static MaterialsPreparedProjection PrepareMaterialsProjection", StringComparison.Ordinal);
-        var end = preparation.IndexOf("private readonly GridSearchRequestSlot _materialsViewProjection", start, StringComparison.Ordinal);
+        var end = preparation.IndexOf("private sealed class SupplierMaterialDisplay", start, StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(view.MaterialsGrid?.ItemsSource,(System.Collections.IEnumerable?)_mounted??initial)",preparation[end..]);
         Assert.True(start >= 0 && end > start);
         var worker = preparation[start..end];
         foreach (var forbidden in new[] { "MaterialsGrid", "Dispatcher", "_materials", "ItemsSource" })

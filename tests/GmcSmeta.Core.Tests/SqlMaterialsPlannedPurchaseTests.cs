@@ -342,7 +342,7 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         var parent = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
         Assert.Contains("var financialBasis = historicalSparse is not null?null:companySparse?.Financial ?? retainedHeaderFinancial ?? retainedSystemFinancial ?? retainedMixedSupplierFinancial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce", parent);
         Assert.Contains("Financial: financialBasis", parent);
-        Assert.Contains("loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)", parent);
+        Assert.Contains("(loaded.Financial ?? loaded.HistoricalKpSale) is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)", parent);
         Assert.Contains("sale.OwnLiteralCompanyPlan(companyReceipt,literalSession) is not null",parent);
         var sparse=source.Split("private static CompanyScalarSparse? TryReadOwnCompanyScalarSparse(")[1].Split("// The #956 native/display route")[0];
         var planRead=sparse.IndexOf("SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,[values[0].Target.Id],snapshotRead:true)",StringComparison.Ordinal);
@@ -386,7 +386,7 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         var end = source.IndexOf("private void QueueMaterialsCostTabIdentity", start, StringComparison.Ordinal);
         var approval = source[start..end];
         Assert.Contains("row.MemberIds is not [var id] || id != row.PositionId", approval);
-        Assert.Contains("if(row.HasKids) return null;", approval);
+        Assert.Contains("if(row.HasKids || row.IsFact) return null;", approval);
         Assert.Contains("SupportsCostTabFamilyText(native,_costSummaryData,id,field)",approval);
         Assert.Contains("!original.HasChildren(id)",approval);
         Assert.DoesNotContain("row.IsIndented", approval);

@@ -76,7 +76,7 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("procurement.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, materialAck.Receipt, ct,out summarySupplierNative,", route);
         Assert.Contains("invoice.ReadOwnedMaterialReceiptValues(conn, tx, _contractId, nonce, cursor.ProtocolEpoch, literalSession, receipt, ct)", route);
         var reader = Source("Core/Db/SqlProcurementFieldCommand.cs");
-        Assert.Contains("()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual)", reader);
+        Assert.Contains("()=>ReadRequestReceiptValues(connection,transaction,contractId,token,out actual,capturePeer)", reader);
         Assert.Contains("if (supplierTransition is not null) return null;", reader);
     }
 
@@ -270,7 +270,10 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains("IsMaterialComponentInvoiceFactOriginal", commandSource);
         Assert.Contains("materialSupplier || materialInvoiceFact, materialInvoiceFact", commandSource);
         var read = Source("Core/Db/SqlPlainPositionRead.cs");
-        Assert.Contains("if (materialInvoiceFact) materialTemplate = materialTemplate.Replace(MaterialSupplierDerivedOwner, \"1=0\"", read);
+        Assert.Contains("materialInvoiceFact ? OwnedMaterialSupplierTemplate.Replace(", read);
+        Assert.Contains("\"WHERE c.id=requested.contract_id\", \"WHERE \" + MaterialInvoiceFactEligibility",read);
+        Assert.Contains("c.kind=N'kp' AND c.stage_of IS NULL AND c.locked=0",read);
+        Assert.Contains("fact_parent.id=p.parent_id AND fact_parent.system_id=p.system_id AND fact_parent.parent_id IS NULL",read);
     }
 
     [Theory]
@@ -345,8 +348,11 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         var money=Source("App/EstimateView.AcceptedMoney.cs");
         var submit=Source("App/EstimateView.Materials.cs").Split("private bool SubmitDiscountMaterialNote(")[1]
             .Split("private bool CollectDiscountNoteAfter(")[0];
-        Assert.True(submit.IndexOf("offer.Queue.EnqueueScoped(note,ticket)",StringComparison.Ordinal) <
-            submit.IndexOf("CaptureAdmittedDiscountFact(offer,entry,editor.Row,factBatch,combined)",StringComparison.Ordinal));
+        Assert.Contains("return EnqueueStandaloneMaterialTail(offer,editor,input,note,(entry,completion)=>",submit);
+        var tail = submit[submit.IndexOf("private bool EnqueueStandaloneMaterialTail(",StringComparison.Ordinal)..];
+        Assert.True(tail.IndexOf("offer.Queue.EnqueueScoped(note,ticket)",StringComparison.Ordinal) <
+            tail.IndexOf("paint(entry,completion)",StringComparison.Ordinal));
+        Assert.Contains("CaptureAdmittedDiscountFact(offer,entry,editor.Row,factBatch,combined)",submit);
         Assert.Contains("offer.Tail?.Accepted is [var own] && ReferenceEquals(own,entry) && !entry.Completion.IsCompleted",facts);
         Assert.Contains("ReferenceEquals(preview.Batch,factBatch)",facts);
         Assert.Contains("tab.SummaryAmounts=null;",facts);
