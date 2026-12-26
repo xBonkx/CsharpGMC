@@ -821,15 +821,9 @@ public static partial class SqlServerTrash
     {
         if (provenEmptyStage is { } stage)
         {
-            var shape = RequireStageForgetEnvelope(root);
-            if (provenEmptyDop is not null || scopedAudit is null || kind != "contract" ||
-                stage.Stage.Snapshot.TrashId != trashId || (shape.OldId,shape.Parent,shape.ObjectId) !=
-                    (stage.Stage.Snapshot.OldId,stage.Stage.Snapshot.FullId,stage.Stage.Snapshot.ObjectId))
-                throw InvalidStageForget();
+            if(provenEmptyDop is not null||scopedAudit is null) throw InvalidStageForget();
+            var shape=RequireStageForgetEnvelopeMatch(trashId,kind,root,stage);
             RequireIndependentStageDeletion(shape,stage.Deletion,stage.Stage);
-            // NativeDigest was verified against the immutable stage-deletion
-            // receipt under this same trash-row lock immediately before DML.
-            _ = RequireStageForgetSourceDigest(root,stage.NativeDigest);
         }
         else if (provenEmptyDop is null)
         {
@@ -854,6 +848,26 @@ public static partial class SqlServerTrash
             _ = ReadCompleteEmptyContractRow(conn, tx, root);
         }
         RequireNoExternalDependencies(conn, tx, root);
+        return DeleteForgetRow(conn,tx,trashId,scopedAudit);
+    }
+
+    private static StageForgetShape RequireStageForgetEnvelopeMatch(long trashId,string kind,JsonElement root,StageForgetBasis stage)
+    {
+        var shape=RequireStageForgetEnvelope(root);
+        if(kind!="contract"||stage.Stage.Snapshot.TrashId!=trashId||(shape.OldId,shape.Parent,shape.ObjectId)!=
+            (stage.Stage.Snapshot.OldId,stage.Stage.Snapshot.FullId,stage.Stage.Snapshot.ObjectId))
+            throw InvalidStageForget();
+        // NativeDigest was verified against the immutable stage-deletion
+        // receipt under this same trash-row lock immediately before DML.
+        _=RequireStageForgetSourceDigest(root,stage.NativeDigest);
+        return shape;
+    }
+
+    internal static string ForgetMarker(Guid operation,long trashId,string digest)=>
+        FormattableString.Invariant($"S1:{operation:N}:trash:{trashId}:{digest}");
+
+    private static bool DeleteForgetRow(SqlConnection conn,SqlTransaction tx,long trashId,string? scopedAudit)
+    {
         using var cmd = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
         var removed = SqlDmlCount.Execute(cmd);

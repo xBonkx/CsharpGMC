@@ -342,6 +342,120 @@ public sealed class SqlStageForgetTests
         Assert.Throws<ArgumentException>(()=>SqlTrashForgetCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),source with { Stage=null },Guid.NewGuid(),Guid.NewGuid()));
     }
 
+    private SqlServerTrash.StageForgetBasis ChainMember(long oldId,int number,long trash,long audit,
+        long[] before,long[] after,long live=90)
+    {
+        // Distinct exact ordinary rooted native snapshots. Use the existing
+        // narrow envelope and original receipt codec, not a guessed witness.
+        var node=System.Text.Json.Nodes.JsonNode.Parse(WithRows().Replace("\"qty\":0","\"qty\":2.5",StringComparison.Ordinal))!;
+        var contract=node["contracts"]![0]!;
+        contract["id"]=oldId;contract["stage_no"]=number;
+        long offset=oldId*100;
+        foreach(var row in node["systems"]!.AsArray())
+        {
+            var item=row??throw new InvalidDataException("missing test system");
+            item["id"]=item["id"]!.GetValue<long>()+offset;
+            item["contract_id"]=oldId;
+        }
+        foreach(var row in node["positions"]!.AsArray())
+        {
+            var item=row??throw new InvalidDataException("missing test position");
+            item["id"]=item["id"]!.GetValue<long>()+offset;
+            item["system_id"]=item["system_id"]!.GetValue<long>()+offset;
+        }
+        var root=JsonSerializer.SerializeToElement(node);
+        var native=NativeDigest(root.GetRawText());
+        var digest=SqlServerTrash.RequireStageForgetSourceDigest(root,native);
+        var op=Guid.NewGuid();
+        var intent=new SqlWriteIntent(op,session,SqlStageDeleteCommand.FixtureKind,[
+            new(new(SqlWriteEntity.Contract,oldId,"stage_exists"),V(true),V(false)),
+            new(new(SqlWriteEntity.Contract,oldId,"stage_trash_snapshot"),V(null),V(digest)),
+            new(new(SqlWriteEntity.Contract,20,"stage_membership"),V(SqlStageDeleteCommand.MembershipIds(before)),
+                V(SqlStageDeleteCommand.MembershipIds(after)))
+        ],protocolEpoch:epoch);
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var deletion=SqlServerTrash.RequireStageForgetReceipt(SqlWriteReceiptCodec.Encode(receipt),
+            SqlWriteNotificationCodec.Encode(receipt,epoch),op,session,epoch,intent.RequestFingerprint,oldId,20,digest);
+        var snapshot=new SqlStageRestoreCommand.Snapshot(trash,oldId,20,15,number,$"Stage {number}","sum",0,0,$"snapshot-{trash}",null);
+        var group=new SqlStageCreationCommand.Original(epoch,20,15,null,"KP","header",[new(live,4,false,false,"retained",false)],false,null);
+        var money=new SqlStageTargetCommand.NativeMoney(V("sum"),V(125d),V(75d),
+            [new(live,false,false,"kp",V(null),V("sum"),V(null),V(7d),V(2d),V(1d))],false);
+        SqlServerStages.ParentMoneyPart[] parts=[new(live,7,2)];
+        var stage=new SqlStageRestoreCommand.Original(snapshot,group,money,parts,"distribution",7,2,parts,[],$"Stage {number}");
+        return new(stage,native,op,session,intent.RequestFingerprint,root,deletion){DeleteAuditId=audit};
+    }
+
+    [Fact]
+    public void NonzeroRetiredStagesMustHaveOneCompleteMembershipChainFromTheCurrentNativeFamily()
+    {
+        var a=ChainMember(31,1,17,101,[31,32,33,90],[32,33,90]);
+        var b=ChainMember(32,2,18,104,[32,33,90],[33,90]);
+        var c=ChainMember(33,3,19,109,[33,90],[90]);
+        SqlServerTrash.RequireStageForgetChain([a,b,c]);
+        SqlServerTrash.RequireStageForgetChain([c,a,b]);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireIndependentStageDeletion(
+            SqlServerTrash.RequireStageForgetEnvelope(a.Envelope),a.Deletion,a.Stage));
+        void Refuse(params SqlServerTrash.StageForgetBasis[] broken)=>
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireStageForgetChain(broken));
+        Refuse(a,c);Refuse(a,b);Refuse(a,a,c);
+        Refuse(a,b,c with{DeleteAuditId=102});
+        Refuse(a,b with{DeleteAuditId=null},c);
+        Refuse(a,b with{DeleteOperation=a.DeleteOperation},c);
+        Refuse(a,b,c with{Deletion=c.Deletion with{RecomputedParent=true}});
+        Refuse(a,b,c with{Deletion=c.Deletion with{BeforeMembership=SqlStageDeleteCommand.MembershipIds([90,911])}});
+        Refuse(a,b,c with{Stage=c.Stage with{Money=c.Stage.Money with{ParentPnr=V(33d)}}});
+        Refuse(a,b,c with{Stage=c.Stage with{Group=c.Stage.Group with{Members=[new(90,4,false,true,"locked",false)]}}});
+        Refuse(a,b,c with{Stage=c.Stage with{Money=c.Stage.Money with{HasProtectedDocuments=true}}});
+    }
+
+    [Fact]
+    public void StageChainUsesTheSameExactAtomicIntentAndLiveScopeFenceInEitherSelectionOrder()
+    {
+        var a=ChainMember(31,1,17,101,[31,32,90],[32,90]);
+        var b=ChainMember(32,2,18,107,[32,90],[90]);
+        SqlTrashForgetCommand.Original Original(SqlServerTrash.StageForgetBasis basis)=>
+            new(new(basis.Stage.Snapshot.TrashId,"contract",basis.Stage.Snapshot.Name,"Object",2,DateTime.Today,"user")
+                {StageOf=20,StageForgetCandidate=true},basis.Stage.Snapshot.Digest,epoch,Stage:basis);
+        var nonce=Guid.NewGuid().ToString("N");var op=Guid.NewGuid();
+        var command=SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,[Original(a),Original(b)],op,session);
+        Assert.Equal(op,command.Intent.AtomicGroupId);
+        Assert.Equal(new long[]{17,18},command.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.All(command.Intent.Changes,c=>{Assert.True(SqlTrashForgetCommand.IsTrashOnlyTarget(c.Target));Assert.Null(c.Desired.Value);});
+        Assert.Equal(2,command.Intent.Expectations.Count);
+        Assert.Equal(command.Intent.RequestFingerprint,
+            SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,[Original(b),Original(a)],op,session).Intent.RequestFingerprint);
+        var parent=new SqlWriteScopePlan([new(new(SqlWriteEntity.Contract,20,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)]);
+        var peer=new SqlWriteScopePlan([new(new(SqlWriteEntity.Contract,90,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)]);
+        Assert.True(command.PrepareScope(command.Intent).ConflictsWith(parent));
+        Assert.True(command.PrepareScope(command.Intent).ConflictsWith(peer));
+    }
+
+    [Fact]
+    public void ChainUsesSharedReadOnlyFamilyAndTheExistingTrashDeleteKernelBeforeOneTerminalReceipt()
+    {
+        var db=Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db");
+        var proof=File.ReadAllText(Path.Combine(db,"SqlServerTrash.StageForgetChain.cs"));
+        Assert.Contains("SqlStageRestoreCommand.ReadFamilyForStageForget(conn,tx,records,forWrite,token)",proof);
+        Assert.Contains("RequireStageForgetChain(reviewed)",proof);
+        Assert.Contains("DeleteForgetRow(conn,tx,record.Entry.Id,ForgetMarker",proof);
+        Assert.Contains("SqlStageDeleteCommand.MembershipIds(live)",proof);
+        Assert.DoesNotContain("RefreshStageGroup(",proof);
+        Assert.DoesNotContain("DELETE dbo.contracts",proof);
+        Assert.DoesNotContain("Commit(",proof);
+        var command=File.ReadAllText(Path.Combine(db,"SqlTrashForgetCommand.StageChain.cs"));
+        Assert.Contains("ReadStageForgetChain(conn,tx,records,original.Epoch,true,default)",command);
+        Assert.Contains("RequireSameStageChain(members,current)",command);
+        Assert.Contains("ForgetStageChainCore(conn,tx,records,current,intent.OperationId)",command);
+        Assert.Contains("ReadStageForgetChain(conn,tx,records,original.Epoch,true,token)",command);
+        Assert.Contains("VerifyStageForgetExternal(conn,tx,proof)",command);
+        Assert.DoesNotContain("SqlWriteReceiptStore.Record(",command);
+        var executor=File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
+        var apply=executor.IndexOf("var receipt = adapter.Apply",StringComparison.Ordinal);
+        var journal=executor.IndexOf("SqlWriteReceiptStore.Record(",apply,StringComparison.Ordinal);
+        var terminal=executor.IndexOf("trashForget.VerifyTerminalForget(conn, tx, default, forWrite: true);",journal,StringComparison.Ordinal);
+        Assert.True(apply>=0&&journal>apply&&terminal>journal);
+    }
+
     [Fact]
     public void SharedTerminalProofAndLegacyTrashDeletionRemainSeparate()
     {

@@ -165,7 +165,7 @@ public partial class TrashWindow : Window
         RestoreButton.IsEnabled=ready&&(row is not null&&CanSelectScoped(row,forget:false)||CanSelectRestoreBatch(selected));
         ForgetButton.IsEnabled = ready && (row is not null && CanSelectScoped(row, forget: true) || CanSelectBatch(selected));
         ForgetButton.ToolTip=selected.Length>1
-            ? "Только независимые записи (до 16). Связанные этапы и допсоглашения проверяются отдельно." : null;
+            ?$"Обычные независимые записи (до {SqlTrashForgetCommand.OrdinaryBatchLimit}) или непрерывная цепочка удалённых этапов одного КП. ДС проверяются отдельно." : null;
         RestoreButton.ToolTip=selected.Length>1
             ?$"Восстановление группы доступно только для этапов одного КП (до {SqlStageRestoreCommand.RestoreBatchLimit})."
             : row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
@@ -173,9 +173,11 @@ public partial class TrashWindow : Window
     }
 
     private bool CanSelectBatch(IReadOnlyCollection<Row> rows) =>
-        _scopedFullId==0 && rows.Count is >=2 and <=SqlTrashForgetCommand.OrdinaryBatchLimit &&
-        rows.All(row=>!row.Entry.IsPairedEmptyDop && row.Entry.StageOf is null &&
-            row.Entry.Kind is "object" or "contract");
+        _scopedFullId==0&&rows.Count>=2&&(
+            rows.Count<=SqlTrashForgetCommand.OrdinaryBatchLimit&&
+            rows.All(row=>!row.Entry.IsPairedEmptyDop&&row.Entry.StageOf is null&&row.Entry.Kind is "object" or "contract")||
+            rows.Count<=SqlServerTrash.StageForgetChainLimit&&rows.First().Entry.StageOf is long full&&full>0&&
+            rows.All(row=>row.Entry.Kind=="contract"&&!row.Entry.IsPairedEmptyDop&&row.Entry.StageOf==full&&row.Entry.StageForgetCandidate&&row.Entry.Rows>0));
 
     private bool CanSelectRestoreBatch(IReadOnlyCollection<Row> rows) =>
         _scopedFullId==0 && rows.Count is >=2 and <=SqlStageRestoreCommand.RestoreBatchLimit &&
@@ -377,7 +379,7 @@ public partial class TrashWindow : Window
             var details=string.Join("\n",selected.Take(16).Select(row=>$"№{row.Id}: {row.ObjectName} — {row.Title} (позиций: {row.RowsText})"));
             if(selected.Length>16) details+=$"\nЕщё {selected.Length-16} выделенных этапов того же КП.";
             var action=forget?"Удалить навсегда":"Восстановить";
-            var warning=forget?"Снимки будут удалены без возможности возврата.":
+            var warning=forget?"Снимки будут удалены без возможности возврата. Действующие КП и оставшиеся этапы не изменятся.":
                 "Все этапы получат новые ID. Общее распределение и остаток будут пересчитаны один раз.";
             accepted=MessageBox.Show(this,$"{action} все {selected.Length} записей?\n{details}\n"+
                 warning+" При изменении или защите хотя бы одной записи все останутся в корзине.",

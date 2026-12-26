@@ -15,6 +15,7 @@ public static partial class SqlServerTrash
     internal sealed record StageForgetBasis(SqlStageRestoreCommand.Original Stage, string NativeDigest,
         Guid DeleteOperation, Guid DeleteSession, string RequestHash, JsonElement Envelope, StageForgetDeletionWitness Deletion)
     {
+        internal long? DeleteAuditId { get; init; }
         internal string FamilyDigest=>SqlActSignatureCommand.Digest(Stage);
         internal long? CompanyId=>StageForgetCompany(Envelope.GetProperty("contracts")[0]);
     }
@@ -161,11 +162,21 @@ public static partial class SqlServerTrash
         SqlStageRestoreCommand.Original current)
     {
         if(!shape.HasNonzeroQuantity) return;
-        // A nonzero source stage can be forgotten only after the actual
-        // immutable deletion receipt proves exactly one removed native ID,
-        // with no parent money targets. The current complete ordinary sibling
-        // set must reproduce BOTH old membership images, not merely the count.
-        // No Rest, protected/targeted/foreign sibling or later changed group.
+        var ids=RequireIndependentStageFamily(shape,deletion,current);
+        // An ordinary single discard proves exactly one removed native ID.
+        if(deletion.BeforeMembership!=SqlStageDeleteCommand.MembershipIds(ids.Append(shape.OldId)) ||
+            deletion.AfterMembership!=SqlStageDeleteCommand.MembershipIds(ids))
+            throw InvalidIndependentStageForget();
+    }
+
+    private static SqlWriteDependencyException InvalidIndependentStageForget()=>
+        new("Не подтверждено удаление самостоятельного этапа без пересчёта сумм полного КП. Снимок оставлен в корзине.");
+
+    // Shared live-family predicate. The group consumer proves the missing
+    // membership edges as one contiguous chain, never with a weaker shape.
+    private static long[] RequireIndependentStageFamily(StageForgetShape shape,StageForgetDeletionWitness deletion,
+        SqlStageRestoreCommand.Original current)
+    {
         var members=current.Group.Members.OrderBy(m=>m.Id).ToArray();
         var stages=current.Money.Stages.OrderBy(s=>s.Id).ToArray();
         var parts=current.Parts.OrderBy(p=>p.Id).ToArray();
@@ -184,57 +195,17 @@ public static partial class SqlServerTrash
             stages.Any(s=>s.Rest || s.Locked || s.Target.Value is not null || s.Form is not ("" or "kp") ||
                 s.Mode.Value is not "sum") ||
             !parts.Zip(stages).All(p=>Amount(p.Second.Smr)==p.First.Smr && Amount(p.Second.Transport)==p.First.Transport) ||
-            !current.Parts.SequenceEqual(current.ExpectedParts) ||
-            deletion.BeforeMembership!=SqlStageDeleteCommand.MembershipIds(ids.Append(shape.OldId)) ||
-            deletion.AfterMembership!=SqlStageDeleteCommand.MembershipIds(ids))
-            throw new SqlWriteDependencyException("Не подтверждено удаление самостоятельного этапа без пересчёта сумм полного КП. Снимок оставлен в корзине.");
+            !current.Parts.SequenceEqual(current.ExpectedParts))
+            throw InvalidIndependentStageForget();
+        return ids;
     }
 
     internal static StageForgetBasis ReadStageForget(SqlConnection conn,SqlTransaction tx,StageRestoreRecord record,
         Guid epoch,bool forWrite,CancellationToken token)
     {
-        var root=record.Document.RootElement;
-        var shape=RequireStageForgetEnvelope(root);
-        var oldId=shape.OldId; var parent=shape.Parent; var objectId=shape.ObjectId;
-        if(record.Entry.Kind!="contract"||record.Entry.Rows!=shape.Positions.Length||record.Entry.DeletedAt is null||string.IsNullOrWhiteSpace(record.Entry.DeletedBy))
-            throw InvalidStageForget();
-        var tables=new[]{"contracts","systems","positions"};
-        var columns=LoadColumns(conn,tx,tables);
-        foreach(var table in tables)
-            RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]));
-        var sourceDigest=RequireStageForgetSourceDigest(root,record.PayloadDigest);
-        Guid operation;
-        using(var audit=new SqlCommand("""
-            SELECT TOP(2) details,[user] FROM dbo.change_log
-            WHERE entity=N'contract' AND entity_id=@old AND action=N'delete' AND contract_id=@old AND object_id IS NULL
-                AND RIGHT(details,LEN(@suffix)) COLLATE Latin1_General_100_BIN2=@suffix;
-            """,conn,tx))
-        {
-            audit.Parameters.Add("@old",SqlDbType.BigInt).Value=oldId;
-            audit.Parameters.Add("@suffix",SqlDbType.NVarChar,40).Value=":trash:"+record.Entry.Id.ToString(CultureInfo.InvariantCulture);
-            using var cancel=SqlReadCancellation.Register(audit,token);
-            using var r=SqlReadCancellation.ExecuteReader(audit,token);
-            if(!r.Read()||r.IsDBNull(0)||r.IsDBNull(1)||r.GetString(1)!=record.Entry.DeletedBy) throw InvalidStageForget();
-            operation=StageForgetOperation(r.GetString(0),record.Entry.Id,$"{record.Entry.ObjectName}: {record.Entry.Title}");
-            if(r.Read()||r.NextResult()) throw InvalidStageForget();
-        }
-        Guid session; string hash; StageForgetDeletionWitness deletion;
-        using(var journal=new SqlCommand("""
-            SELECT client_session_id,request_hash,receipt_version,outcome,
-                CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND 4096 THEN receipt END,
-                CASE WHEN DATALENGTH(notification) BETWEEN 1 AND 4096 THEN notification END
-            FROM dbo.gmc_write_operations WHERE operation_id=@operation;
-            """,conn,tx))
-        {
-            journal.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=operation;
-            using var cancel=SqlReadCancellation.Register(journal,token);
-            using var r=SqlReadCancellation.ExecuteReader(journal,token);
-            if(!r.Read()||r.GetInt32(2)!=SqlWriteReceiptCodec.Version||r.GetByte(3)!=1||r.IsDBNull(4)||r.IsDBNull(5))
-                throw InvalidStageForget();
-            session=r.GetGuid(0); hash=Convert.ToHexString((byte[])r.GetValue(1));
-            deletion=RequireStageForgetReceipt((byte[])r.GetValue(4),(byte[])r.GetValue(5),operation,session,epoch,hash,oldId,parent,sourceDigest);
-            if(r.Read()||r.NextResult()) throw InvalidStageForget();
-        }
+        var evidence=ReadStageForgetReceiptEvidence(conn,tx,record,epoch,token,verifyColumns:true);
+        var root=record.Document.RootElement;var shape=evidence.Shape;var deletion=evidence.Deletion;
+        var oldId=shape.OldId;var parent=shape.Parent;var objectId=shape.ObjectId;
         // Reuse the empty-document exact absence/referencing range guard and
         // the protected live stage-owner/distribution reader. No live mutation.
         using(var absent=new SqlCommand(SqlServerWorkspace.SqlEmptyKpTrashCommand.ShapeSql(forWrite,present:false),conn,tx))
@@ -253,6 +224,79 @@ public static partial class SqlServerTrash
             if(forWrite) SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,oldId,shape.Positions,shape.Systems,
                 allowOwnedAreaOrigins:false,requireSchema:false,token:token);
         }
+        RequireStageForgetOwner(conn,tx,shape,forWrite,token);
+        var stage=SqlStageRestoreCommand.Read(conn,tx,record.Entry.Id,record,token,protectWholeGroup:true);
+        if(stage.Group.Epoch!=epoch||stage.Snapshot.OldId!=oldId||stage.Snapshot.FullId!=parent||stage.Snapshot.ObjectId!=objectId||
+            stage.Snapshot.AgreementId is not null||stage.Money.Stages.Any(s=>!s.Rest && (s.Locked||s.Target.Value is not null)))
+            throw InvalidStageForget();
+        RequireIndependentStageDeletion(shape,deletion,stage);
+        if(!forWrite) _=RequireNoExternalDependencies(conn,tx,root);
+        return MakeStageForgetBasis(stage,record,evidence);
+    }
+
+    private sealed record StageForgetReceiptEvidence(StageForgetShape Shape,Guid Operation,Guid Session,
+        string RequestHash,StageForgetDeletionWitness Deletion,long AuditId);
+
+    private static StageForgetReceiptEvidence ReadStageForgetReceiptEvidence(SqlConnection conn,SqlTransaction tx,
+        StageRestoreRecord record,Guid epoch,CancellationToken token,bool verifyColumns)
+    {
+        var root=record.Document.RootElement;
+        var shape=RequireStageForgetEnvelope(root);
+        var oldId=shape.OldId; var parent=shape.Parent;
+        if(record.Entry.Kind!="contract"||record.Entry.Rows!=shape.Positions.Length||record.Entry.DeletedAt is null||string.IsNullOrWhiteSpace(record.Entry.DeletedBy))
+            throw InvalidStageForget();
+        if(verifyColumns)
+        {
+            var tables=new[]{"contracts","systems","positions"};
+            var columns=LoadColumns(conn,tx,tables);
+            foreach(var table in tables)
+                RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]));
+        }
+        var sourceDigest=RequireStageForgetSourceDigest(root,record.PayloadDigest);
+        Guid operation; long auditId;
+        using(var audit=new SqlCommand("""
+            SELECT TOP(2) details,[user],id FROM dbo.change_log
+            WHERE entity=N'contract' AND entity_id=@old AND action=N'delete' AND contract_id=@old AND object_id IS NULL
+                AND RIGHT(details,LEN(@suffix)) COLLATE Latin1_General_100_BIN2=@suffix;
+            """,conn,tx))
+        {
+            audit.Parameters.Add("@old",SqlDbType.BigInt).Value=oldId;
+            audit.Parameters.Add("@suffix",SqlDbType.NVarChar,40).Value=":trash:"+record.Entry.Id.ToString(CultureInfo.InvariantCulture);
+            using var cancel=SqlReadCancellation.Register(audit,token);
+            using var r=SqlReadCancellation.ExecuteReader(audit,token);
+            if(!r.Read()||r.IsDBNull(0)||r.IsDBNull(1)||r.GetString(1)!=record.Entry.DeletedBy) throw InvalidStageForget();
+            operation=StageForgetOperation(r.GetString(0),record.Entry.Id,$"{record.Entry.ObjectName}: {record.Entry.Title}");
+            auditId=SqlInteger.ReadInt64(r,2);
+            if(auditId<=0||r.Read()||r.NextResult()) throw InvalidStageForget();
+        }
+        Guid session; string hash; StageForgetDeletionWitness deletion;
+        using(var journal=new SqlCommand("""
+            SELECT client_session_id,request_hash,receipt_version,outcome,
+                CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND 4096 THEN receipt END,
+                CASE WHEN DATALENGTH(notification) BETWEEN 1 AND 4096 THEN notification END
+            FROM dbo.gmc_write_operations WHERE operation_id=@operation;
+            """,conn,tx))
+        {
+            journal.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=operation;
+            using var cancel=SqlReadCancellation.Register(journal,token);
+            using var r=SqlReadCancellation.ExecuteReader(journal,token);
+            if(!r.Read()||r.GetInt32(2)!=SqlWriteReceiptCodec.Version||r.GetByte(3)!=1||r.IsDBNull(4)||r.IsDBNull(5))
+                throw InvalidStageForget();
+            session=r.GetGuid(0); hash=Convert.ToHexString((byte[])r.GetValue(1));
+            deletion=RequireStageForgetReceipt((byte[])r.GetValue(4),(byte[])r.GetValue(5),operation,session,epoch,hash,oldId,parent,sourceDigest);
+            if(r.Read()||r.NextResult()) throw InvalidStageForget();
+        }
+        return new(shape,operation,session,hash,deletion,auditId);
+    }
+
+    private static StageForgetBasis MakeStageForgetBasis(SqlStageRestoreCommand.Original stage,
+        StageRestoreRecord record,StageForgetReceiptEvidence evidence)=>
+        new(stage,record.PayloadDigest,evidence.Operation,evidence.Session,evidence.RequestHash,
+            record.Document.RootElement.Clone(),evidence.Deletion){DeleteAuditId=evidence.AuditId};
+
+    private static void RequireStageForgetOwner(SqlConnection conn,SqlTransaction tx,StageForgetShape shape,bool forWrite,CancellationToken token)
+    {
+        var parent=shape.Parent;var objectId=shape.ObjectId;
         var hold=forWrite?" WITH(HOLDLOCK,FORCESEEK)":"";
         using(var owner=new SqlCommand("SELECT id FROM dbo.contracts"+hold+
             " WHERE id=@parent AND object_id=@owner AND agreement_id IS NULL" +
@@ -263,13 +307,6 @@ public static partial class SqlServerTrash
             owner.Parameters.Add("@company",SqlDbType.BigInt).Value=(object?)shape.CompanyId??DBNull.Value;
             if(SqlReadCancellation.Scalar(owner,token) is not long id||id!=parent) throw InvalidStageForget();
         }
-        var stage=SqlStageRestoreCommand.Read(conn,tx,record.Entry.Id,record,token,protectWholeGroup:true);
-        if(stage.Group.Epoch!=epoch||stage.Snapshot.OldId!=oldId||stage.Snapshot.FullId!=parent||stage.Snapshot.ObjectId!=objectId||
-            stage.Snapshot.AgreementId is not null||stage.Money.Stages.Any(s=>!s.Rest && (s.Locked||s.Target.Value is not null)))
-            throw InvalidStageForget();
-        RequireIndependentStageDeletion(shape,deletion,stage);
-        if(!forWrite) _=RequireNoExternalDependencies(conn,tx,root);
-        return new(stage,record.PayloadDigest,operation,session,hash,root.Clone(),deletion);
     }
 
     internal static void VerifyStageForgetExternal(SqlConnection conn,SqlTransaction tx,StageForgetBasis source)=>
@@ -279,6 +316,7 @@ public static partial class SqlServerTrash
     {
         if(current.NativeDigest!=before.NativeDigest||current.DeleteOperation!=before.DeleteOperation||
             current.DeleteSession!=before.DeleteSession||current.RequestHash!=before.RequestHash||current.Deletion!=before.Deletion||
+            current.DeleteAuditId!=before.DeleteAuditId||
             current.FamilyDigest!=before.FamilyDigest||
             !current.Stage.Money.PreservesIndependentParentMoney(before.Stage.Money)) throw InvalidStageForget();
     }

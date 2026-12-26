@@ -9,7 +9,7 @@ internal static class SqlSchema32StageTrashChecks
 {
     internal const string Flag="GMC_S01_STAGE_TRASH_FIXTURE";
     internal sealed record Family(long Object,long Full,long? Agreement,long Source);
-    internal sealed record Fixture(Family Forward,Family Backward,long ForgetA,long ForgetB,long ProtectedTrash,long RetainedMetalObject);
+    internal sealed record Fixture(Family Forward,Family Backward,Family ChainFamily,long[] ChainStages,long ForgetA,long ForgetB,long ProtectedTrash,long RetainedMetalObject);
     private static void Check(bool ok,string message){if(!ok)throw new InvalidOperationException("STAGE_TRASH: "+message);}
     private static T Await<T>(Task<T> t)=>t.WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
 
@@ -81,6 +81,42 @@ internal static class SqlSchema32StageTrashChecks
         }
         var a=Create("S1 batch forward",true);
         var b=Create("S1 batch backward",true);
+        var chainFamily=Create("S1 independent stage deletion chain",false);
+        var chainStages=new List<long>();
+        using(var setup=new SqlCommand("""
+            UPDATE dbo.contracts SET smr_mode=N'sum',smr_amount=0,smr_percent=0,transport_amount=0
+            WHERE id=@full;
+            """,conn,tx))
+        {
+            setup.Parameters.Add("@full",SqlDbType.BigInt).Value=chainFamily.Full;
+            Check(SqlDmlCount.Execute(setup)==1,"missing neutral full stage family");
+        }
+        // Independent, *unlinked* rows like the actual StageForget UI
+        // witness, with ordinary nonzero native quantity. No manufactured
+        // trash payload or deletion receipt; the guarded stage writer will
+        // perform every deletion below.
+        for(int number=1;number<=4;number++)
+        {
+            using var seed=new SqlCommand("""
+                INSERT dbo.contracts(object_id,kind,name,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,company_id,smr_mode,smr_percent,note,stage_of,stage_no,
+                    m2_mode,pnr_amount,locked,locked_by,stage_rest,form,kp_phase,ks_site_part,discount_percent,annex_number,transport_note)
+                VALUES(@object,N'kp',N'S1 independent stage '+CONVERT(nvarchar(8),@number),N'',N'',22,0,0,
+                    N'',N'',@number,SYSUTCDATETIME(),NULL,N'sum',0,N'',@full,@number,N'',0,0,N'',0,N'kp',N'',N'',0,N'',N'');
+                DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],parent_id,smr_amount,stage_sys_src,heading,source_num)
+                VALUES(@doc,N'S1 independent section',1,NULL,0,NULL,N'',N'');
+                DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,name,unit,qty,price,purchase_price,note,
+                    extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,work_price,work_sell,work_cost)
+                VALUES(@system,NULL,NULL,N'1',N'S1 independent row',N'шт',@number,10,NULL,N'',N'{}',NULL,1,0,N'{}',NULL,NULL,NULL,NULL,NULL);
+                SELECT @doc;
+                """,conn,tx);
+            seed.Parameters.Add("@object",SqlDbType.BigInt).Value=chainFamily.Object;
+            seed.Parameters.Add("@full",SqlDbType.BigInt).Value=chainFamily.Full;
+            seed.Parameters.Add("@number",SqlDbType.Int).Value=number;
+            chainStages.Add(SqlInteger.RequireInt64(seed.ExecuteScalar()));
+        }
         var forgetA=Create("S1 ordinary discard document",false);
         var forgetB=Create("S1 ordinary discard object",false);
         // Real KeepObject captures two independently owned KP roots, including
@@ -138,7 +174,7 @@ internal static class SqlSchema32StageTrashChecks
                 N'{"contracts":[{"id":900000004,"object_id":900000003,"kind":"kp","locked":false}],"acts":[{"id":1}]}');
             SELECT id FROM @ids;
             """,conn,tx);
-        return new(a,b,trashA,trashB,SqlInteger.RequireInt64(rejected.ExecuteScalar()),forgetA.Object);
+        return new(a,b,chainFamily,chainStages.ToArray(),trashA,trashB,SqlInteger.RequireInt64(rejected.ExecuteScalar()),forgetA.Object);
     }
 
     private static void AdmitDrift(SqlConnection conn,SqlTransaction tx,string nonce,Guid epoch,Guid peer,string kind,long owner)
@@ -249,6 +285,18 @@ internal static class SqlSchema32StageTrashChecks
             var values=new object[r.FieldCount];r.GetValues(values);
             return SqlActSignatureCommand.Digest(values.Select(v=>v is DBNull?null:v).ToArray());
         });
+        long DeleteStage(long full,long stage)
+        {
+            var command=SqlStageDeleteCommand.CreateOwnedSchema32(nonce,
+                Await(SqlStageDeleteCommand.CaptureOwnedSchema32Async(cs,nonce,full,stage)),Guid.NewGuid(),session);
+            Applied(command,command.Intent);
+            var (entries,_)=Trash();
+            return entries.Single(e=>e.StageOf==full&&Read((conn,tx,ct)=>
+            {
+                using var r=SqlServerTrash.ReadStageRestoreRecord(conn,tx,e.Id,token:ct);
+                return r.Document.RootElement.GetProperty("contracts")[0].GetProperty("id").GetInt64()==stage;
+            })).Id;
+        }
         void RunFamily(Family family,bool reverse,bool faults)
         {
             long Create(bool rest)
@@ -279,19 +327,7 @@ internal static class SqlSchema32StageTrashChecks
                 [stageB]=(Number(stageB),NativeStage(stageB))
             };
             var retainedBefore=NativeStage(retained);var restBefore=NativeStage(rest);var parentBefore=ParentMoney(family.Full);
-            long Delete(long stage)
-            {
-                var command=SqlStageDeleteCommand.CreateOwnedSchema32(nonce,
-                    Await(SqlStageDeleteCommand.CaptureOwnedSchema32Async(cs,nonce,family.Full,stage)),Guid.NewGuid(),session);
-                Applied(command,command.Intent);
-                var (entries,_)=Trash();
-                return entries.Single(e=>e.StageOf==family.Full && Read((conn,tx,ct)=>
-                {
-                    using var r=SqlServerTrash.ReadStageRestoreRecord(conn,tx,e.Id,token:ct);
-                    return r.Document.RootElement.GetProperty("contracts")[0].GetProperty("id").GetInt64()==stage;
-                })).Id;
-            }
-            var trashA=Delete(stageA);var trashB=Delete(stageB);
+            var trashA=DeleteStage(family.Full,stageA);var trashB=DeleteStage(family.Full,stageB);
             long[] trashIds=[trashA,trashB];
             var before=Payloads(trashIds);var retired=new HashSet<long>{stageA,stageB};
             var parentDeleted=ParentMoney(family.Full);var restDeleted=NativeStage(rest);var retainedDeleted=NativeStage(retained);
@@ -444,6 +480,94 @@ internal static class SqlSchema32StageTrashChecks
         }
         RunFamily(fixture.Forward,false,true);
         RunFamily(fixture.Backward,true,false);
+        // A genuine old-stage chain with a retained independent member.
+        // Each source receipt is generated by the normal scoped stage delete.
+        var chainFull=fixture.ChainFamily.Full;
+        var keep=fixture.ChainStages[3];
+        var retainedBeforeChain=NativeStage(keep);var parentBeforeChain=NativeStage(chainFull);
+        var chainIds=fixture.ChainStages.Take(3).Select(id=>DeleteStage(chainFull,id)).ToArray();
+        Check(NativeStage(keep)==retainedBeforeChain&&NativeStage(chainFull)==parentBeforeChain,"stage deletion changed unrelated native family");
+        var chainPayloads=Payloads(chainIds);
+        (SqlTrashForgetCommand Command,IReadOnlyList<SqlTrashForgetCommand.Original> Original) Chain(Guid owner,long[] ids)
+        {
+            var (entries,cursor)=Trash();
+            var shown=ids.Select(id=>entries.Single(e=>e.Id==id)).ToArray();
+            var source=Await(SqlTrashForgetCommand.CaptureOwnedEntriesAsync(cs,nonce,shown,epoch,default,cursor));
+            return (SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,source,Guid.NewGuid(),owner),source);
+        }
+        bool gap=false;
+        try{_=Chain(peer,[chainIds[0],chainIds[2]]);}catch(SqlWriteDependencyException){gap=true;}
+        Check(gap&&chainPayloads.SequenceEqual(Payloads(chainIds)),"missing middle deletion receipt accepted");
+        var staleChain=Chain(session,chainIds).Command;
+        Drift(chainFull,SqlTrashForgetCommand.FixtureKind,(conn,tx)=>
+        {
+            using var q=new SqlCommand("UPDATE dbo.contracts SET name=name+N' peer' WHERE id=@keep AND stage_of=@full;",conn,tx);
+            q.Parameters.Add("@keep",SqlDbType.BigInt).Value=keep;
+            q.Parameters.Add("@full",SqlDbType.BigInt).Value=chainFull;
+            Check(SqlDmlCount.Execute(q)==1,"missing retained peer change");
+        });
+        var retainedPeer=NativeStage(keep);
+        Check(Execute(staleChain,staleChain.Intent).State==SqlWriteExecutionState.Rejected&&
+            chainPayloads.SequenceEqual(Payloads(chainIds))&&NativeStage(keep)==retainedPeer&&NativeStage(chainFull)==parentBeforeChain&&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,staleChain.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+            "stale retained family or chain lost snapshots");
+        var late=Chain(peer,chainIds).Command;
+        var journalBeforeChainFault=JournalCount();
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                var prepared=SqlWriteExecutor.Prepare(late.Intent,late);
+                var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,late.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"fresh chain fault admission missing");
+                using var trigger=new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_stage_chain_second_fail ON dbo.trash AFTER DELETE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM deleted WHERE id={chainIds[1]})
+                        BEGIN
+                            IF NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id={chainIds[0]})
+                                THROW 51007,'Exact second chain deletion after first',1;
+                            THROW 51006,'First chain snapshot was not removed',1;
+                        END
+                    END;
+                    """,conn,tx);
+                trigger.ExecuteNonQuery();
+                bool rejected=false;
+                try{_=late.Apply(conn,tx,late.Intent);}catch(SqlException e)when(e.Number==51007){rejected=true;}
+                Check(rejected,"second native chain delete fault not reached");
+            }
+            finally{tx.Rollback();SqlWriteProtocolAdmission.Clear(conn);}
+        }
+        var auditAfterFault=Read((conn,tx,ct)=>
+        {
+            using var q=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'trash' AND action=N'forget' AND details LIKE @marker;",conn,tx);
+            q.Parameters.Add("@marker",SqlDbType.NVarChar,100).Value=$"S1:{late.Intent.OperationId:N}:trash:%";
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(q,ct));
+        });
+        Check(auditAfterFault==0&&journalBeforeChainFault==JournalCount()&&chainPayloads.SequenceEqual(Payloads(chainIds))&&
+            NativeStage(keep)==retainedPeer&&NativeStage(chainFull)==parentBeforeChain&&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,late.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+            "second chain delete left a partial audit/receipt or changed live rows");
+        var (chain,chainOriginal)=Chain(peer,chainIds.Reverse().ToArray());
+        var proofKeys=chainOriginal.Select(o=>o.Stage!).ToArray();
+        Check(proofKeys.Select(k=>k.Stage.Snapshot.OldId).SequenceEqual(fixture.ChainStages.Take(3))&&
+            proofKeys.Select(k=>k.Stage.Snapshot.TrashId).SequenceEqual(chainIds)&&
+            proofKeys.Select(k=>k.DeleteOperation).Distinct().Count()==3&&
+            proofKeys.All(k=>k.DeleteAuditId is >0)&&proofKeys.Select(k=>k.DeleteAuditId).Distinct().Count()==3,
+            "exact native deletion chain keys missing");
+        var beforeChainJournal=JournalCount();
+        var chainAck=Applied(chain,chain.Intent);
+        var chainValues=Read((conn,tx,ct)=>chain.ReadReceiptValues(conn,tx,ct));
+        Check(JournalCount()==beforeChainJournal+1&&chainValues.Count==3&&chainAck.Receipt!.Changes.Count==3&&
+            chainAck.Receipt.Changes.All(c=>SqlTrashForgetCommand.IsTrashOnlyTarget(c.Target)&&chainValues.TryGetValue(c.Target,out var value)&&value.Equals(c.After))&&
+            !Trash().Entries.Any(e=>chainIds.Contains(e.Id))&&NativeStage(keep)==retainedPeer&&NativeStage(chainFull)==parentBeforeChain&&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,chain.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
+            "chain forget must change only all reviewed old snapshots and write one receipt");
+        Pass("s1_stage_forget_native_receipt_chain_gap_stale_and_second_delete_rollback");
         // Independent old snapshots use the same atomic Forget command. A
         // protected companion is rejected at capture; native stale second
         // after successful capture rolls back the first exact snapshot.

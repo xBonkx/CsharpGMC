@@ -96,6 +96,12 @@ internal sealed partial class SqlStageRestoreCommand
         },token);
     }
 
+    // Trash-only chain reuses exactly the same group owner, aggregate
+    // membership and retired physical-key evidence, without any DML.
+    internal static BatchOriginal ReadFamilyForStageForget(SqlConnection conn,SqlTransaction tx,
+        IReadOnlyList<SqlServerTrash.StageRestoreRecord> records,bool forWrite,CancellationToken token)=>
+        ReadBatch(conn,tx,records,forWrite,token);
+
     private static BatchOriginal ReadBatch(SqlConnection conn,SqlTransaction tx,IReadOnlyList<SqlServerTrash.StageRestoreRecord> records,
         bool forWrite,CancellationToken token)
     {

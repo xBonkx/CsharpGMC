@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 /// <summary>One reviewed irreversible discard of an independent trash
 /// snapshot. No live document is changed; legacy protected-stage, archive
 /// and legal-history safeguards remain in the common ForgetCore.</summary>
-internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
+internal sealed partial class SqlTrashForgetCommand : ISqlWriteAdapter
 {
     internal const int OrdinaryBatchLimit = 16;
     internal const string FixtureKind = "fixture32_trash_forget";
@@ -23,6 +23,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
     private readonly SqlServerTrash.RetiredTrashRows? ordinaryRows;
     private readonly SqlTrashForgetCommand[]? ordinaryBatch;
+    private readonly bool stageChainBatch;
 
     private SqlTrashForgetCommand(string nonce, Original original, Guid operation, Guid session)
     {
@@ -42,9 +43,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
                 original.Digest != stage.Stage.Snapshot.Digest || original.Epoch != stage.Stage.Group.Epoch ||
                 stage.DeleteOperation == operation) throw new ArgumentException("Exact neutral stage trash original required.");
             var proof = new SqlWriteExpectation(new(SqlWriteEntity.Trash, original.Entry.Id, "stage_forget_basis"),
-                SqlWriteValue.From(SqlActSignatureCommand.Digest(new { stage.NativeDigest, stage.DeleteOperation,
-                    stage.DeleteSession, stage.RequestHash, stage.Deletion, stage.FamilyDigest, stage.Stage.Money.ParentPnr,
-                    stage.Stage.Money.ParentPercent })));
+                SqlWriteValue.From(StageForgetProofDigest(stage)));
             dependencies = [proof];
             requests = SqlStageRestoreCommand.LifecycleScopes(stage.Stage, restoring:false)
                 .Append(SqlPlainPositionRead.FieldScope(proof.Target, SqlWriteLockMode.Shared));
@@ -84,9 +83,10 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     // One existing operation, one session and journal. The private single
     // entry adapters below are only the exact existing validation/DML/proof;
     // they are never submitted separately to the executor.
-    private SqlTrashForgetCommand(SqlTrashForgetCommand[] members)
+    private SqlTrashForgetCommand(SqlTrashForgetCommand[] members,bool stageChain=false)
     {
         ordinaryBatch=members;
+        stageChainBatch=stageChain;
         FixtureNonce=members[0].FixtureNonce;
         original=members[0].original;
         var first=members[0].Intent;
@@ -99,6 +99,8 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     internal static SqlTrashForgetCommand CreateOwnedBatchSchema32(string nonce,IReadOnlyList<Original> originals,
         Guid operation,Guid session)
     {
+        if(originals.Count>=2&&originals.All(o=>o.Stage is not null))
+            return CreateOwnedStageChain(nonce,originals,operation,session);
         RequireOrdinaryBatchSelection(originals.Select(o=>o.Entry).ToArray());
         var members=originals.OrderBy(o=>o.Entry.Id).Select(o=>new SqlTrashForgetCommand(nonce,o,operation,session)).ToArray();
         if(members.Any(m=>m.ordinaryRows is null || m.original.Ordinary is null ||
@@ -134,6 +136,8 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         IReadOnlyList<SqlServerTrash.TrashEntry> displayed,Guid epoch,CancellationToken token,SqlWriteFeedCursor shown)
     {
         var entries=displayed.OrderBy(e=>e.Id).ToArray();
+        if(entries.Length>=2&&entries.All(e=>e.StageOf is not null))
+            return CaptureOwnedStageChainAsync(cs,nonce,entries,epoch,token,shown);
         RequireOrdinaryBatchSelection(entries);
         return SqlFeedSnapshot.RunOwnedSchema32Async<IReadOnlyList<Original>>(cs,nonce,(conn,tx,ct)=>
         {
@@ -197,7 +201,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         }, token).ConfigureAwait(false);
     }
 
-    private string Marker => $"S1:{Intent.OperationId:N}:trash:{original.Entry.Id}:{original.Digest}";
+    private string Marker=>SqlServerTrash.ForgetMarker(Intent.OperationId,original.Entry.Id,original.Digest);
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
@@ -210,7 +214,8 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     {
         if(ordinaryBatch is { } batch)
         {
-            foreach(var member in batch) member.VerifyTerminalForget(conn,tx,token,forWrite);
+            foreach(var member in batch) member.VerifyTerminalForget(conn,tx,token,forWrite&&!stageChainBatch);
+            if(forWrite&&stageChainBatch) VerifyStageChainTerminal(conn,tx,batch,token);
             return;
         }
         // Absence alone is not proof: a different employee may have restored
@@ -261,6 +266,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         RequireIntent(intent);
         if(ordinaryBatch is { } batch)
         {
+            if(stageChainBatch) return ApplyStageChain(conn,tx,intent,batch);
             // The common executor records only this combined receipt after
             // every member succeeded, then runs the complete terminal proof.
             var changes=batch.SelectMany(member=>member.Apply(conn,tx,member.Intent).Changes).ToArray();
