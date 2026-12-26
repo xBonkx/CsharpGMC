@@ -33,14 +33,11 @@ public sealed class CellRenderingResourcesSourceTests
     public void RepeatedActListAndTotalsBindingsReuseExactFrozenPalette()
     {
         var palette = Source("CellRenderBrushes.cs");
-        Assert.Contains("Text = Frozen(0x0F, 0x17, 0x2A)", palette);
-        Assert.Contains("Danger = Frozen(0xDC, 0x26, 0x26)", palette);
-        Assert.Contains("Signed = Frozen(0x16, 0x65, 0x34)", palette);
+        Assert.Contains("Text = Frozen(Color.FromRgb(0x0F, 0x17, 0x2A))", palette);
+        Assert.Contains("Danger = Frozen(Color.FromRgb(0xDC, 0x26, 0x26))", palette);
+        Assert.Contains("Signed = Frozen(Color.FromRgb(0x16, 0x65, 0x34))", palette);
         Assert.Contains("brush.Freeze();", palette);
-        var acts = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("? CellRenderBrushes.Signed : CellRenderBrushes.Text", Source("AllContractActsWindow.xaml.cs"));
-        Assert.Contains("margin < 0m ? CellRenderBrushes.Danger : CellRenderBrushes.Text",
-            Source("CostSummaryWindow.Totals.cs"));
         Assert.Contains("? CellRenderBrushes.Danger : CellRenderBrushes.Text",
             Source("EstimateView.CostTotals.cs"));
     }

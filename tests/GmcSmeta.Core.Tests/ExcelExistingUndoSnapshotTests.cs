@@ -218,21 +218,19 @@ public sealed class ExcelExistingUndoSnapshotTests
     }
 
     [Fact]
-    public void MainWindowRecoversOnlyExactAcknowledgementWithoutClaimingCurrentState()
+    public void EstimateSpecificationUpdateRecoversOnlyExactAcknowledgementWithoutRetryingUnknownCommit()
     {
-        const string relativePath="src/GmcSmeta.App/MainWindow.ExcelExistingUpdate.cs";
-        DirectoryInfo? root=new(AppContext.BaseDirectory);
-        while(root is not null && !File.Exists(Path.Combine(root.FullName,relativePath))) root=root.Parent;
-        Assert.NotNull(root);
-        var source=File.ReadAllText(Path.Combine(root!.FullName,relativePath));
-        var recovery=source[source.IndexOf("catch (ExcelExistingCommitUncertainException",StringComparison.Ordinal)..
-            source.IndexOf("catch (Exception verificationError)",StringComparison.Ordinal)];
-        Assert.Contains("SqlServerExcelExistingUpdate.TryReconcileCommit(",recovery);
-        Assert.Contains("if (committed is { Saved: true })",recovery);
-        Assert.Contains("Исходный COMMIT подтверждён",recovery);
-        Assert.Contains("Исход COMMIT неизвестен",recovery);
-        Assert.DoesNotContain("WasCommitted(",recovery);
+        var source=AppResourceSource.ReadSource("EstimateView.SpecificationUpdate.cs");
+        var start=source.IndexOf("catch (ExcelExistingCommitUncertainException uncertain)",StringComparison.Ordinal);
+        var end=source.IndexOf("throw; // Missing proof is still uncertain",start,StringComparison.Ordinal);
+        Assert.True(start>=0&&end>start);
+        var recovery=source[start..end];
+        Assert.Contains("SqlServerExcelExistingUpdate.TryReconcileCommit(connection, contract, uncertain) is { } confirmed",recovery);
+        Assert.Contains("return confirmed;",recovery);
+        Assert.Contains("throw new InvalidOperationException(uncertain.Message", recovery);
+        Assert.DoesNotContain("WasCommitted(", recovery);
         Assert.DoesNotContain("SqlServerExcelExistingUpdate.Apply(",recovery);
+        Assert.Contains("never an attempted retry or known rollback.",source[end..]);
     }
 
     [Fact]

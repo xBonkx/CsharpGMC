@@ -24,20 +24,15 @@ public sealed class DataGridInventorySourceTests
             "CompareDialog.xaml:CompareGrid",
             "ContractActsWorkspace.xaml:SummaryGrid",
             "ContractActsWorkspace.xaml:ExtraGrid",
-            "CostSummaryPane.xaml:MaterialsGrid",
-            "CostSummaryPane.xaml:SmrWorkGrid",
-            "CostSummaryPane.xaml:SmrExpenseGrid",
-            "CostSummaryPane.xaml:SummaryGrid",
-            "CostSummaryPane.xaml:TotalsGrid",
             "DirectorView.xaml:DirectorGrid",
             "EstimateMaterialsPanel.xaml:MaterialsGrid",
             "EstimateSummaryPanel.xaml:SummaryGrid",
             "EstimateTotalsPanel.xaml:TotalsGrid",
             "EstimateView.xaml:EstimateGrid",
             "HistoryWindow.xaml:HistoryGrid",
-            "Ks3ReportWindow.xaml:PreviousGrid",
             "KsGroupReportWindow.xaml:ActGrid",
             "KsGroupReportWindow.xaml:PreviousGrid",
+            "MainWindow.xaml:CardSearchResults",
             "LetterEditorWindow.xaml:FilesGrid",
             "LettersWindow.xaml:LetterList",
             "MetalWarehouseWindow.xaml:StockGrid",
@@ -61,10 +56,10 @@ public sealed class DataGridInventorySourceTests
             "ShipmentsPane.xaml:LinesGrid",
             "StageLinksDialog.xaml:LinksGrid",
             "StageSystemsMoneyDialog.xaml:SystemsGrid",
-            "StagesDialog.xaml:StagesGrid",
             "TrashWindow.xaml:TrashGrid",
         };
-        var shared = Assert.Single(AppResourceSource.Load(Path.Combine(app, "App.xaml")).Descendants(P + "Style")
+        var resources = AppResourceSource.Load(Path.Combine(app, "App.xaml"));
+        var shared = Assert.Single(resources.Descendants(P + "Style")
             .Where(s => (string?)s.Attribute(X + "Key") == "DocumentTable"));
         var policy = shared.Elements(P + "Setter").ToDictionary(s => Attr(s, "Property")!, s => Attr(s, "Value"));
         Assert.Equal("True", policy["EnableRowVirtualization"]);
@@ -73,6 +68,11 @@ public sealed class DataGridInventorySourceTests
         Assert.Equal("Recycling", policy["VirtualizingPanel.VirtualizationMode"]);
         Assert.Equal("True", policy["ScrollViewer.CanContentScroll"]);
 
+        // The new object-card search grid has no explicit style and inherits
+        // the real implicit application DataGrid defaults, not DocumentTable.
+        var implicitGrid = Assert.Single(resources.Descendants(P + "Style").Where(s =>
+            Attr(s,"TargetType") == "DataGrid" && s.Attribute(X + "Key") is null));
+        var implicitPolicy=implicitGrid.Elements(P+"Setter").ToDictionary(s=>Attr(s,"Property")!,s=>Attr(s,"Value"));
         var actual = new List<string>();
         foreach (var file in Sources(app, "*.xaml"))
         {
@@ -91,14 +91,15 @@ public sealed class DataGridInventorySourceTests
                     inherits = true;
                 }
                 string? Effective(string property) => Attr(grid, property) ??
-                    (inherits && policy.TryGetValue(property, out var value) ? value : null);
+                    (inherits && policy.TryGetValue(property, out var value) ? value :
+                    Attr(grid,"Style") is null && implicitPolicy.TryGetValue(property,out var implicitValue) ? implicitValue : null);
 
                 Assert.Equal("True", Effective("EnableRowVirtualization"));
                 Assert.Equal("Recycling", Effective("VirtualizingPanel.VirtualizationMode"));
                 // KS row-height contracts live with the shared grid inventory.
                 // Keep explicit row virtualization, not just inherited values.
                 if (name is "ActsEditorView.xaml" or "ContractActsWorkspace.xaml" or
-                    "Ks3ReportWindow.xaml" or "KsGroupReportWindow.xaml")
+                    "KsGroupReportWindow.xaml")
                 {
                     Assert.Equal("True", Attr(grid, "EnableRowVirtualization"));
                     if (name is "ActsEditorView.xaml" or "ContractActsWorkspace.xaml")

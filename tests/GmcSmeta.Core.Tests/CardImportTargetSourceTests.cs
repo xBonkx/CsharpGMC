@@ -30,11 +30,14 @@ public sealed class CardImportTargetSourceTests
         Assert.Contains("!objects.Any(obj => Equals(obj, preferred))", code);
         Assert.Contains("freshDocuments = Workspace.ReadAllDocumentMetadata(conn)", code);
         Assert.DoesNotContain("Режим импорта Excel", code);
-        Assert.Contains("preview.ShowDialog() != true || !ContextCurrent() || !FileCurrent()", code);
-        var existing = Source("MainWindow.ExcelExistingUpdate.cs");
-        Assert.Contains("imported, documents,", existing);
-        Assert.Contains("!documents.Any(doc => doc.Id == plan.ContractId", existing);
-        Assert.Contains("!contextCurrent()", existing);
+        Assert.Contains("preview.ShowDialog() != true || !ContextCurrent() || !await FileCurrentAsync()", code);
+        var existing = Source("EstimateView.SpecificationUpdate.cs");
+        Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)",existing);
+        Assert.Contains("!PreviewCurrent() || plan.ContractId != _contractId || !sameDocument",existing);
+        Assert.Contains("expected => expected == revision",existing);
+        Assert.Contains("TargetCurrent,",existing);
+        Assert.Contains("ReferenceEquals(document, _doc)",existing);
+        Assert.Contains("ReferenceEquals(displayed, _scopedCursor)",existing);
     }
 
     [Fact]

@@ -2,8 +2,19 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class AuxiliaryWindowPolishSourceTests
 {
+    [Fact]
+    public void EmbeddedKsProgressTileCaptionWraps()
+    {
+        var path=Path.Combine(AppResourceSource.AppDirectory(),"ContractActsWorkspace.xaml");
+        System.Xml.Linq.XNamespace p="http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        System.Xml.Linq.XNamespace x="http://schemas.microsoft.com/winfx/2006/xaml";
+        var caption=Assert.Single(System.Xml.Linq.XDocument.Load(path).Descendants(p+"TextBlock")
+            .Where(e=>(string?)e.Attribute(x+"Name")=="SumTotalCaption"));
+        Assert.Equal("{StaticResource PythonTileLabel}",(string?)caption.Attribute("Style"));
+        Assert.Equal("Wrap",(string?)caption.Attribute("TextWrapping"));
+    }
+
     [Theory]
-    [InlineData("Ks3ReportWindow.xaml", "Text=\"Итого за период · с НДС\" TextWrapping=\"Wrap\"")]
     [InlineData("KsGroupReportWindow.xaml", "Binding=\"{Binding SourceName}\" Width=\"*\" MinWidth=\"140\"")]
     [InlineData("KsRequisitesWindow.xaml", "Text=\"Подписывает со стороны заказчика\" TextWrapping=\"Wrap\"")]
     [InlineData("HistoryWindow.xaml", "Binding=\"{Binding Details}\" Width=\"*\" MinWidth=\"180\"")]
