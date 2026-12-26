@@ -66,7 +66,11 @@ public sealed class SparseAndNavigationSourceTests
         var preparation = PalettePreparation(cells);
         Assert.Matches(@"(?s)Interlocked.Increment\(ref _pendingWrites\);.*prepared = await Task.Run\(prepare\);.*finally.*Interlocked.Decrement\(ref _pendingWrites\);", preparation);
         Assert.Matches(@"(?s)if \(!current\(\)\) throw [^;]+;\s*(?://[^\n]*\n\s*)?if \(GridEditInteraction.EditingCellContent\(EstimateGrid\) is not null\)\s*throw [^;]+;\s*await submit\(prepared\);", preparation);
-        Assert.Contains("SubmitScopedCellAsync(prepared, ids, \"Цвет строк\", \"cost_color\", color)", cells);
+        Assert.Contains("prepared => SubmitScopedColorPreviewAsync(prepared, snapshot, ids, color)", cells);
+        var preview = ReadApp("EstimateView.PricePreview.cs");
+        Assert.Contains("targets.SetEquals(changes.Keys)", preview);
+        Assert.Contains("SubmitScopedCellAsync(prepared, ids, \"Цвет строк\", \"cost_color\", color,", preview);
+        Assert.Contains("displayAccepted: Paint", preview);
         Assert.Contains("AdditionalText.TryGetValue((target.Id, target.Field), out var text)", cells);
         Assert.Contains("change.After.Equals(text.OriginalNote)", cells);
         var submit = ReadApp("EstimateView.ScopedDiscount.cs");

@@ -28,10 +28,10 @@ public sealed class EstimateMutationGateCompletionSourceTests
         AssertOrdered(cells, "var latest = _scopedCellReadbacks.Values.ToArray();",
             "if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null)) return new(document, cells, latest);",
             "if (burst.CostTabOwner is not null");
-        AssertOrdered(cells, "burst.HasCrossTabSale |= afterMaterialPurchase;",
-            "TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input,directEdit);",
+        AssertOrdered(cells, "burst.HasCrossTabSale |= afterMaterialPurchase || handoff is not null || totalsHandoff is not null;",
+            "TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input,directEdit,ordinarySale);",
             "else accepted.PricePreview = beginPreview();",
-            "private void InvalidateScopedBurstMoney", "(burst.CostTabOwner is null || burst.HasCrossTabSale)",
+            "private void InvalidateScopedBurstMoney", "(burst.CostTabOwner is null || burst.HasCrossTabSale || burst.FooterMixed is not null)",
             "(_visibleEstimateMode == \"estimate\" || burst.HasCrossTabSale)", "InvalidateCellMoneyPreview();",
             "if (unknown)", "InvalidateScopedBurstMoney(burst);", "await queue.SealScopedAndDrainAsync();",
             "SqlWriteExecutor.ReconcileOwnedSchema32(", "RecordScopedFinancialHistory(item.Command, confirmed",

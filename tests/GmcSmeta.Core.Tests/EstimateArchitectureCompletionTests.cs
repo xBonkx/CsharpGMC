@@ -44,10 +44,11 @@ public sealed class EstimateArchitectureCompletionTests
 
         var cells = Read("EstimateView.Cells.cs");
         var input = cells.IndexOf("var input = scopedFormulaInput ?? editor.Text;", StringComparison.Ordinal);
-        var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
+        var submit = cells.IndexOf("financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent()", StringComparison.Ordinal);
         var sync = cells.IndexOf("if (!e.Cancel && scopedFormulaInput is not null)", StringComparison.Ordinal);
         Assert.True(input >= 0 && submit > input && sync > submit);
-        Assert.Contains("editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);", cells);
+        Assert.Contains("if (FormulaCommitCurrent())", cells[sync..]);
+        Assert.Contains("editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);", cells[sync..]);
     }
 
     [Fact]
@@ -106,9 +107,9 @@ public sealed class EstimateArchitectureCompletionTests
             EstimateCellFormula.ResolveInput("=[1]+2", refs, false));
         Assert.Null(EstimateCellFormula.ResolveInput("=[2]", refs, false).Input);
         Assert.Null(EstimateCellFormula.ResolveCommit("=[1]+2", refs, "old", "new", false, 0, false).Input);
-        var resolve = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)", StringComparison.Ordinal);
+        var resolve = cells.IndexOf("ResolveEstimateFormulaEdit(e,out formulaUnchanged,out scopedFormulaInput)", StringComparison.Ordinal);
         var noOp = cells.IndexOf("if (formulaUnchanged)", resolve, StringComparison.Ordinal);
-        var submit = cells.IndexOf("TrySubmitScopedCell(row, field, input)", noOp, StringComparison.Ordinal);
+        var submit = cells.IndexOf("TrySubmitScopedCell(row, field, input,", noOp, StringComparison.Ordinal);
         Assert.True(resolve >= 0 && noOp > resolve && submit > noOp);
         Assert.Contains("EndEstimateFormulaEdit();", cells[noOp..submit]);
         Assert.Contains("return;", cells[noOp..submit]);

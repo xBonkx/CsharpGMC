@@ -40,7 +40,6 @@ public sealed class EstimateSqlMutationScopeTests
     [InlineData("SqlServerEditorOps.cs")]
     [InlineData("SqlServerCostOperations.cs")]
     [InlineData("SqlServerCostOperations.Batch.cs")]
-    [InlineData("SqlServerSmrExpenses.cs")]
     public void BatchMutationChecksActiveDocumentInTransaction(string file)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -54,6 +53,32 @@ public sealed class EstimateSqlMutationScopeTests
         Assert.Contains("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", guard);
         Assert.Contains("!allowLocked && Convert.ToBoolean(locked)", guard);
         Assert.Contains("id=@id AND contract_id=@contract", guard);
+    }
+
+    [Fact]
+    public void ScopedTotalsArticlesCheckActiveOwnerInWriteTransactionBeforeDml()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlTotalsArticleCommand.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlTotalsArticleCommand.cs"));
+        Assert.Contains("c.id=@id AND pm.id=1 AND pm.protocol_version=2", code);
+        Assert.Contains("c.stage_of IS NULL AND c.base_contract_id IS NULL AND ISNULL(c.stage_rest,0)=0", code);
+        Assert.Contains("AND o.archived=0", code);
+        Assert.Contains("gmc_kp_archived:", code);
+        Assert.Contains("!ReferenceEquals(tx.Connection, conn)", code);
+        var apply = code.IndexOf("private SqlWriteReceipt ApplyCore", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
+        var body = code[apply..];
+        var read = body.IndexOf("SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId", StringComparison.Ordinal);
+        var identity = body.IndexOf("!original.SameIdentity(current)", StringComparison.Ordinal);
+        var editable = body.IndexOf("current.RequireEditable(", StringComparison.Ordinal);
+        var conflict = body.IndexOf("if (conflict is not null) throw new SqlWriteConflictException", StringComparison.Ordinal);
+        var update = body.IndexOf("UPDATE dbo.contracts SET", StringComparison.Ordinal);
+        Assert.True(read >= 0 && identity > read && editable > identity && conflict > editable && update > conflict);
+        Assert.Contains("!MatchesRepeatOwner(current.Locked,current.SmrMode)", body[editable..conflict]);
+        Assert.Contains("!original.Locked.Equals(current.Locked)", body[editable..conflict]);
     }
 
     [Fact]

@@ -28,7 +28,9 @@ public sealed class EstimateDocumentActionsSourceTests
             .Split("private Func<bool> CaptureScopedStageOwner", 2)[0];
         Assert.Contains("SqlStageDeleteCommand.FixtureKind", gate);
         Assert.Contains("SqlStageRestoreCommand.FixtureKind", gate);
-        Assert.Contains("!stage.Rest && !stage.Locked", gate);
+        Assert.Contains("!stage.Locked && snapshot.Stages.Any(item => ReferenceEquals(stage, item))", gate);
+        Assert.Contains("stage.Id is > 0 and <= int.MaxValue && stage.StageSum is null", gate);
+        Assert.Contains("ScopedStageReady(snapshot, forDeletion: true)", gate);
         var remove = stages.Split("else if (action == \"delete\")", 2)[1]
             .Split("else if (action is ", 2)[0];
         var capture = remove.IndexOf("CaptureOwnedSchema32Async", StringComparison.Ordinal);
@@ -37,7 +39,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.True(capture >= 0 && capture < confirm && confirm < submit);
         Assert.Contains("CaptureScopedStageOwner(null, nonce, forOwnSubmission: true)", remove);
         Assert.Contains("ScopedStageReady(stages, forDeletion: true)", stages);
-        Assert.Contains("!MatchesScopedStageMembers(stages, original.Group)", stages);
+        Assert.Contains("!MatchesScopedStageMembers(snapshot, original.Context.Group)", stages);
     }
 
     [Fact]
@@ -181,7 +183,7 @@ public sealed class EstimateDocumentActionsSourceTests
     {
         var menu = Source("EstimateView.DocumentActions.cs");
         var entry = menu[menu.IndexOf("Add(\"Скидка на всю смету…", StringComparison.Ordinal)..
-            menu.IndexOf("Add(\"Цены работ из справочника", StringComparison.Ordinal)];
+            menu.IndexOf("AddEstimateAction(\"Цены работ из справочника", StringComparison.Ordinal)];
         Assert.Contains("Discount_Click(DiscountOwnerCurrent)", entry);
         Assert.Contains("ordinary && DiscountOwnerCurrent()", entry);
         Assert.Contains("ScopedDiscountReady(snapshot) || ScopedPriceDiscountReady(snapshot)", entry);
