@@ -10,12 +10,16 @@ public partial class EstimateView
     private AddressedCostRead? CaptureConfirmedMaterialsProcurementRead(ScopedFinancialBasis? parent,SqlWriteFeedCursor? floor,
         (SqlWritePreparedCommand Command,SqlWriteReceipt Receipt,bool HistoryOwnerCurrent)? pending)
     {
+        var company=_doc.CompanyId;
         if(pending is not {HistoryOwnerCurrent:true} own ||
             !(own.Command.Adapter is SqlProcurementFieldCommand {IsOwnedSummarySupplier:false} writer &&
                 (writer.IsMaterialInvoiceFact || writer.IsMaterialSupplier) && ReferenceEquals(writer.Intent,own.Command.Intent) ||
               own.Command.Adapter is SqlMaterialSupplierCreateCommand create &&
-                (create.IsOwnedMaterialCreation || create.IsOwnedMaterialReassignment) && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
-            _visibleEstimateMode!="materials" || parent is null || floor is null || !ReferenceEquals(parent.Cursor,floor) ||
+                (create.IsOwnedMaterialCreation || create.IsOwnedMaterialReassignment) && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner ||
+            company is not null && (company is <=0 ||
+                own.Command.Adapter is not SqlProcurementFieldCommand {IsMaterialSupplier:true,IsOwnedSummarySupplier:false} ||
+                own.Command.Intent.Changes.Count!=2) ||
+            _visibleEstimateMode!="materials" || parent is null || parent.Original.Identity.CompanyId!=company || floor is null || !ReferenceEquals(parent.Cursor,floor) ||
             !ReferenceEquals(floor,_scopedCursor) || _scopedEstimateIdentity?.Owner!=parent.Original.Identity ||
             _scopedCells is not {} cells || _estimate is not {} document || _scopedMaterialsCursor is not {} cursor ||
             !cursor.IsSameCompletedCheckpoint(floor) || _materialsFeedObserved?.IsSameCompletedCheckpoint(floor)!=true ||
@@ -27,7 +31,7 @@ public partial class EstimateView
         if(transition is null ? marker is not null : marker is null ||
             !ReferenceEquals(marker.Command,own.Command.Adapter) || !ReferenceEquals(marker.Receipt,own.Receipt))return null;
         var nonce=_scopedReadNonce;var contract=_contractId;var connection=_sqlConnectionString;var session=_scopedSession;
-        bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
+        bool Owner()=>!_detached && _doc.CompanyId==company && nonce==_scopedReadNonce && contract==_contractId && connection==_sqlConnectionString &&
             session==_scopedSession && !_serverConflict && _scopedUnresolved is null &&
             ReferenceEquals(marker,_materialsSupplierPublication);
         return CaptureAddressedMaterialsRead(parent,new(document,cells,[(own.Command.Adapter,own.Receipt)]),session,Owner,
@@ -82,11 +86,18 @@ public partial class EstimateView
                 !isCreation && receipt.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Procurement ||
                     (isFact ? c.Target.Field!="cost_price" : c.Target.Field is not ("supplier_id" or "source")))))return null;
         var old=material.Original;var before=source.Parent.Original;var after=terminal.Original;var tab=source.Tab.Original;
+        var companySupplier=before.Identity.CompanyId is not null;
         if(old.Suppliers is not {} supplier || !ReferenceEquals(old.Financial,source.Tab) ||
-            before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,StageOf:null,
+            before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
                 AgreementId:null,BaseContractId:null} owner || tab.Identity!=owner || after.Identity!=owner ||
             !before.EstimateCells || !after.EstimateCells || tab.EstimateCells || before.FixtureNonce!=nonce || after.FixtureNonce!=nonce || tab.FixtureNonce!=nonce ||
-            tab.HistoricalSale is not null || tab.SummaryLink is not null || tab.AddressedPurchases is not null || tab.IndependentCompanyQuantities is not null ||
+            tab.HistoricalSale is not null || tab.SummaryLink is not null || tab.AddressedPurchases is not null ||
+            (companySupplier ? writer is not {IsMaterialSupplier:true} || native is not [var single] ||
+                !single.Before.IsStandaloneCompanySupplier(owner) || !single.Before.SameOwnership(single.After) ||
+                tab.IndependentCompanyQuantities is not {} tabQuantities || before.IndependentCompanyQuantities is not {} priorQuantities ||
+                after.IndependentCompanyQuantities is not {} freshQuantities || priorQuantities.Contains(single.Before.PositionId) ||
+                !tabQuantities.SetEquals(priorQuantities) ||
+                !priorQuantities.SetEquals(freshQuantities) : tab.IndependentCompanyQuantities is not null) ||
             source.Tab.EstimateSales is not null || source.Tab.LinkedPriceSeries is not null ||
             !SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(before.Graph,owner) || !SqlLinkedFinancialGraph.Same(before.Graph,tab.Graph) ||
             !SqlLinkedFinancialGraph.Same(before.Graph,after.Graph) || source.Readback.Document.Totals!=document.Totals ||
@@ -187,6 +198,15 @@ public partial class EstimateView
             }
         }
         if(!actual.Keys.ToHashSet().SetEquals(ids))return null;
+        if(companySupplier)
+        {
+            // The supplier writer legitimately admits some same-object movement history. The
+            // retained page does not: re-use the *existing* point proof in the receipt Snapshot.
+            // The typed terminal reader already proved this particular procurement still exists.
+            var confirmed=native![0].After;
+            SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,owner,confirmed.PositionId,token,
+                retainedRootPlan:confirmed.ProcurementId);
+        }
         var projected=MaterialsProjection.PreviewRows(old.Data,ids,p=>actual[p.Id]);
         var roles=supplier with {Cursor=terminal.Cursor,Originals=suppliers??supplier.Originals,Directory=directory,
             InvoiceFact=invoice is null?null:invoice with {Cursor=terminal.Cursor,Originals=facts??invoice.Originals}};
@@ -208,7 +228,8 @@ public partial class EstimateView
         if(transition is not null && !writer!.MatchesMaterialSupplierPublication(projected,roles.Originals,roles.Absent,
             terminal.Cursor.ProtocolEpoch,receipt,token))return null;
         var newMarkup=old.Markup is {} m?m with {Cursor=terminal.Cursor,Originals=markups??m.Originals}:null;
-        var financial=source.Tab with {Cursor=terminal.Cursor,Original=tab with {Graph=after.Graph}};
+        var financial=source.Tab with {Cursor=terminal.Cursor,Original=tab with {Graph=after.Graph,
+            IndependentCompanyQuantities=companySupplier?after.IndependentCompanyQuantities:tab.IndependentCompanyQuantities}};
         if(source.Tab.FinancialRoots is not null)
         {
             financial=WithFinancialRootSeries(financial,newMarkup?.Originals,token)!;
@@ -235,6 +256,7 @@ public partial class EstimateView
                 proven,priorRows,prepared.ById,token)) is null)return null;
         var snapshot=old with {Cursor=terminal.Cursor,Data=projected,Financial=financial,Markup=newMarkup,PlanLeaf=leaf,
             Suppliers=roles,Cells=cells,Palette=palette,OrdinarySales=sales};
+        if(companySupplier)StartupTrace.Mark("materials_company_supplier_addressed_ack");
         return new(source,terminal,Materials:snapshot,MaterialsProjection:prepared);
     }
     private static bool MatchesMaterialCreationRoles(ScopedMaterialsSupplierBasis before,ScopedMaterialsSupplierBasis after,

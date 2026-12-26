@@ -63,6 +63,17 @@ public sealed class SqlProcurementFieldOriginal
         DocumentLocked == other.DocumentLocked && DocumentLockedBy == other.DocumentLockedBy &&
         DocumentLockedAt == other.DocumentLockedAt;
 
+    // Only the existing single supplier/source receipt carries MaterialCompanyId.
+    // In particular, a fact or a generated supplier row cannot borrow its authority.
+    internal bool IsStandaloneCompanySupplier(SqlSectionIdentity owner) =>
+        materialSupplier && Field==SqlProcurementField.Supplier && MaterialCompanyId is >0 &&
+        owner is {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,BaseContractId:null,
+            AgreementId:null,AnnexNumber:"",Form:"" or "kp"} && owner.CompanyId==MaterialCompanyId &&
+        owner.ContractId==ContractId && owner.ObjectId==Identity.ObjectId && owner.ProtocolEpoch==ProtocolEpoch &&
+        Identity.Schema32Fixture && Identity.Form.MatchesNative(owner.Form) && Identity.StageSourceId is null &&
+        Identity.ParentId is null && NativeParentId is null && LegalOwner is null && LegalBase is null &&
+        LegalOutOfKp!=true && !DocumentLocked;
+
     internal bool SameEvidence(SqlProcurementFieldOriginal other) =>
         SameOwnership(other) && Value.Equals(other.Value) && Equals(Companion, other.Companion) &&
         string.Equals(SupplierName, other.SupplierName, StringComparison.Ordinal);
