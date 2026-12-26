@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -57,6 +58,32 @@ public sealed class CompanyMaterialsSupplierAckTests
     }
 
     [Fact]
+    public void TwoPhysicalPairsShareOneSelectedSnapshotAndRejectPartialDuplicateSwappedOrForeignKeys()
+    {
+        var roots=new Dictionary<long,long>{{1,21},{2,22}};
+        bool Decodes(params (long Position,long? Plan)[] rows)
+        {
+            using var dt=new DataTable();dt.Columns.Add("id",typeof(long));dt.Columns.Add("extra",typeof(string));
+            dt.Columns.Add("procurement",typeof(long));
+            foreach(var (id,plan) in rows)dt.Rows.Add(id,DBNull.Value,(object?)plan??DBNull.Value);
+            using var reader=dt.CreateDataReader();
+            return SqlFinancialGraphCommand.DecodeExactIndependentCompanyRows(reader,[2,1],confirmedSupplierRoots:roots);
+        }
+        Assert.True(Decodes((1,21),(2,22)));Assert.True(Decodes((2,22),(1,21)));
+        Assert.False(Decodes((1,21)));Assert.False(Decodes((1,21),(2,null)));
+        Assert.False(Decodes((1,21),(1,29),(2,22)));Assert.False(Decodes((1,21),(3,22)));
+        Assert.False(Decodes((1,22),(2,21)));Assert.False(Decodes((1,21),(2,21)));
+        var query=SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:2,confirmedSupplierRoots:true);
+        var ordinary=SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:2);
+        Assert.Equal(ordinary.Replace("SELECT p.id,p.extra_json","SELECT p.id,p.extra_json,pr.id")
+            .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)","").Trim(),
+            query.Replace("CROSS APPLY (SELECT TOP(2) native.id FROM dbo.procurement native WHERE native.position_id=p.id) pr","").Trim());
+        Assert.Contains("p.id IN (@root0,@root1)",query);
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,lockedPositionsCount:2,confirmedSupplierRoots:true));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:3,confirmedSupplierRoots:true));
+    }
+
+    [Fact]
     public void AddressedReadUsesExistingExactSnapshotRangeAndNeverAdmitsShipmentsActsOrAnotherProcurement()
     {
         var sql=SqlFinancialGraphCommand.DirectCompanyQuantitySql(lockAbsence:false,exactPosition:true,retainedRootPlan:true);
@@ -65,10 +92,11 @@ public sealed class CompanyMaterialsSupplierAckTests
             Assert.Contains(guard,sql);
         Assert.DoesNotContain("HOLDLOCK",sql);
         var route=AppResourceSource.ReadSource("EstimateView.ScopedMaterialsAckReadback.cs");
-        Assert.Contains("!single.Before.SameOwnership(single.After)",route);
+        Assert.Contains("ConfirmedCompanySupplierRoots(before.Identity,native,before.IndependentCompanyQuantities)",route);
         Assert.Contains("!tabQuantities.SetEquals(priorQuantities)",route);
         Assert.Contains("!priorQuantities.SetEquals(freshQuantities)",route);
-        Assert.Contains("retainedRootPlan:confirmed.ProcurementId",route);
+        Assert.Contains("confirmedRoots.Count==2 && transition is null",route);
+        Assert.Contains("ids.ToArray(),token,confirmedRoots)",route);
         Assert.Contains("row.ConfirmProcurementReadback(prior,current,sale,plan)",route);
     }
 }

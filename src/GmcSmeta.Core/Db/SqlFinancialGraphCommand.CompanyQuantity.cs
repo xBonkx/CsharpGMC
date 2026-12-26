@@ -20,8 +20,12 @@ internal sealed partial class SqlFinancialGraphCommand
     // write and after the journal (including inverse and no-op).
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
         int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0, int lockedPositionsCount = 0, bool standaloneWorkbook = false,
-        bool workbookPlanFacts = false, bool companyFamilyWorkbook = false,bool summaryQuantity=false,bool summaryWork=false)
+        bool workbookPlanFacts = false, bool companyFamilyWorkbook = false,bool summaryQuantity=false,bool summaryWork=false,
+        bool confirmedSupplierRoots=false)
     {
+        if(confirmedSupplierRoots && (snapshotPositionsCount is not (1 or 2) || lockAbsence || knownChildrenCount!=0 ||
+            standaloneWorkbook || workbookPlanFacts || companyFamilyWorkbook))
+            throw new ArgumentException("Retained supplier keys require an exact company Snapshot selection.");
         if((summaryQuantity || summaryWork) && !summaryOperands)throw new ArgumentException("Summary quantity/work needs its native operand packet.");
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
@@ -60,16 +64,18 @@ internal sealed partial class SqlFinancialGraphCommand
         if (lockAbsence && summaryOperands) throw new ArgumentException("Summary operands are read-only.");
         if (rootIdentity && (!exactPosition || summaryOperands || knownChildrenCount!=0 || companyFreeFamily))
             throw new ArgumentException("Root identity requires an exact independent company position.");
-        // The existing paths still prove no procurement row. Only the exact
-        // mixed workbook may decode the same indexed plan-v1
-        // range in this root statement (including missing and duplicate rows).
-        var planApply=workbookPlanFacts ? SummaryPlanFactApply("p.id",!lockAbsence,includeSupplier:true) : "";
-        var procurementAbsence=workbookPlanFacts ? "" :
+        // A workbook needs its full plan facts. The supplier receipt reader already proved its
+        // native roles: return just the physical ID for each selected root, rejecting missing,
+        // duplicate or exchanged procurements. Other callers retain their original absence check.
+        var planApply=workbookPlanFacts ? SummaryPlanFactApply("p.id",!lockAbsence,includeSupplier:true) :
+            confirmedSupplierRoots ? "CROSS APPLY (SELECT TOP(2) native.id FROM dbo.procurement native WHERE native.position_id=p.id) pr" : "";
+        var procurementAbsence=workbookPlanFacts || confirmedSupplierRoots ? "" :
             $"AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id{otherProcurement})";
         var columns = summaryOperands ? "@epoch," + SqlMaterialMarkupOriginal.OperandFields +
             "CAST(NULL AS bigint),CAST(NULL AS float),p.id,p.extra_json" + (summaryQuantity?",p.qty":"") + (summaryWork?",p.work_cost,p.work_sell":"") :
             rootIdentity ? "p.system_id,p.name,p.unit,c.form" :
-            workbookPlanFacts ? "p.id,p.extra_json,p.catalog_item_id,"+SummaryPlanFactColumns(includeSupplier:true) : "p.id,p.extra_json";
+            workbookPlanFacts ? "p.id,p.extra_json,p.catalog_item_id,"+SummaryPlanFactColumns(includeSupplier:true) :
+            confirmedSupplierRoots ? "p.id,p.extra_json,pr.id" : "p.id,p.extra_json";
         return $"""
             SELECT {columns} FROM dbo.positions p{rootHold}
             JOIN dbo.systems sy{hold} ON sy.id=p.system_id
@@ -98,7 +104,8 @@ internal sealed partial class SqlFinancialGraphCommand
     private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false,
         IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null,IReadOnlyList<long>? snapshotPositions=null,
         IReadOnlyList<long>? lockedPositions=null,bool standaloneWorkbook=false,bool workbookPlanFacts=false,
-        bool companyFamilyWorkbook=false,bool summaryQuantity=false,bool summaryWork=false)
+        bool companyFamilyWorkbook=false,bool summaryQuantity=false,bool summaryWork=false,
+        bool confirmedSupplierRoots=false)
     {
         if(retainedRootPlan is <=0 || knownChildren is not null && (knownChildren.Count>SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Count==0 && retainedRootPlan is null || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
@@ -121,7 +128,8 @@ internal sealed partial class SqlFinancialGraphCommand
             summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0,
             companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue,snapshotPositionsCount:snapshotPositions?.Count??0,
             lockedPositionsCount:lockedPositions?.Count??0,standaloneWorkbook:standaloneWorkbook,workbookPlanFacts:workbookPlanFacts,
-            companyFamilyWorkbook:companyFamilyWorkbook,summaryQuantity:summaryQuantity,summaryWork:summaryWork),conn,tx);
+            companyFamilyWorkbook:companyFamilyWorkbook,summaryQuantity:summaryQuantity,summaryWork:summaryWork,
+            confirmedSupplierRoots:confirmedSupplierRoots),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         if(!companyFreeFamily && !standaloneWorkbook) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
@@ -135,41 +143,61 @@ internal sealed partial class SqlFinancialGraphCommand
         return cmd;
     }
 
+    // A terminal native supplier role and its unchanged captured owner must identify each
+    // physical procurement. Procurement-backed roots cannot be in the quantity-only map.
+    internal static IReadOnlyDictionary<long,long>? ConfirmedCompanySupplierRoots(SqlSectionIdentity owner,
+        IReadOnlyList<(SqlProcurementFieldOriginal Before,SqlProcurementFieldOriginal After)>? native,
+        IReadOnlySet<long>? priorQuantities)
+    {
+        if(native is not {Count:1 or 2} || priorQuantities is null)return null;
+        var keys=new Dictionary<long,long>(native.Count);
+        foreach(var (before,after) in native)
+            if(!before.IsStandaloneCompanySupplier(owner) || !after.IsStandaloneCompanySupplier(owner) ||
+                !before.SameOwnership(after) || priorQuantities.Contains(before.PositionId) ||
+                keys.ContainsValue(before.ProcurementId) || !keys.TryAdd(before.PositionId,before.ProcurementId))return null;
+        return keys;
+    }
+
     // Same native range proof as the point readback, once for the exact FIFO
     // roots. No full-owner selection, no changes to writer locks or families.
     internal static bool IndependentCompanyRowsCurrent(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        IReadOnlyList<long> positions,CancellationToken token=default)
+        IReadOnlyList<long> positions,CancellationToken token=default,IReadOnlyDictionary<long,long>? confirmedSupplierRoots=null)
     {
         if(!IsIndependentCompanyQuantityOwner(owner)) return false;
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         try
         {
-            using var cmd=CompanyQuantityCommand(conn,tx,owner,null,snapshotPositions:positions);
-            return ReadExactIndependentCompanyRows(cmd,positions,token);
+            using var cmd=CompanyQuantityCommand(conn,tx,owner,null,snapshotPositions:positions,confirmedSupplierRoots:confirmedSupplierRoots is not null);
+            return ReadExactIndependentCompanyRows(cmd,positions,token,confirmedSupplierRoots:confirmedSupplierRoots);
         }
         catch(SqlWriteDependencyException) { return false; }
     }
 
     private static bool ReadExactIndependentCompanyRows(SqlCommand cmd,IReadOnlyList<long> positions,CancellationToken token,
-        SqlFeedProjectionBudget? budget=null,IReadOnlyDictionary<long,SummaryPlanClearTarget>? planFacts=null)
+        SqlFeedProjectionBudget? budget=null,IReadOnlyDictionary<long,SummaryPlanClearTarget>? planFacts=null,
+        IReadOnlyDictionary<long,long>? confirmedSupplierRoots=null)
     {
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=cmd.ExecuteReader();
-        return DecodeExactIndependentCompanyRows(reader,positions,token,budget,planFacts);
+        return DecodeExactIndependentCompanyRows(reader,positions,token,budget,planFacts,confirmedSupplierRoots);
     }
 
     internal static bool DecodeExactIndependentCompanyRows(DbDataReader reader,IReadOnlyList<long> positions,
         CancellationToken token=default,SqlFeedProjectionBudget? budget=null,
-        IReadOnlyDictionary<long,SummaryPlanClearTarget>? planFacts=null)
+        IReadOnlyDictionary<long,SummaryPlanClearTarget>? planFacts=null,IReadOnlyDictionary<long,long>? confirmedSupplierRoots=null)
     {
         var remaining=positions.ToHashSet();
-        if (reader.FieldCount!=(planFacts is null?2:8) || remaining.Count!=positions.Count || remaining.Count==0) return false;
+        if(confirmedSupplierRoots is not null && (planFacts is not null || remaining.Count is not (1 or 2) ||
+            confirmedSupplierRoots.Count!=remaining.Count || confirmedSupplierRoots.Values.Distinct().Count()!=remaining.Count))return false;
+        if (reader.FieldCount!=(confirmedSupplierRoots is not null?3:planFacts is null?2:8) || remaining.Count!=positions.Count || remaining.Count==0) return false;
         budget ??= new SqlFeedProjectionBudget();
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
             var id=SqlInteger.ReadInt64(reader,0);
             if(!remaining.Remove(id) || !IsOrdinaryQuantityRow(reader,budget)) return false;
+            if(confirmedSupplierRoots is not null && (!confirmedSupplierRoots.TryGetValue(id,out var procurement) ||
+                procurement<=0 || reader.IsDBNull(2) || SqlInteger.ReadInt64(reader,2)!=procurement))return false;
             if (planFacts is not null)
             {
                 if (!planFacts.TryGetValue(id,out var target) || target.Row.Position!=id) return false;

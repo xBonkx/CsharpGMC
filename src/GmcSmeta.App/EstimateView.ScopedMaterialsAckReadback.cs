@@ -17,8 +17,8 @@ public partial class EstimateView
               own.Command.Adapter is SqlMaterialSupplierCreateCommand create &&
                 (create.IsOwnedMaterialCreation || create.IsOwnedMaterialReassignment) && ReferenceEquals(create.Intent,own.Command.Intent)) || !OrdinaryEstimateMoneyOwner ||
             company is not null && (company is <=0 ||
-                own.Command.Adapter is not SqlProcurementFieldCommand {IsMaterialSupplier:true,IsOwnedSummarySupplier:false} ||
-                own.Command.Intent.Changes.Count!=2) ||
+                own.Command.Adapter is not SqlProcurementFieldCommand {IsMaterialSupplier:true,IsOwnedSummarySupplier:false} supplierWriter ||
+                own.Command.Intent.Changes.Count!=2 && !(own.Command.Intent.Changes.Count==4 && supplierWriter.MaterialSupplierTransition is not null)) ||
             _visibleEstimateMode!="materials" || parent is null || parent.Original.Identity.CompanyId!=company || floor is null || !ReferenceEquals(parent.Cursor,floor) ||
             !ReferenceEquals(floor,_scopedCursor) || _scopedEstimateIdentity?.Owner!=parent.Original.Identity ||
             _scopedCells is not {} cells || _estimate is not {} document || _scopedMaterialsCursor is not {} cursor ||
@@ -87,15 +87,16 @@ public partial class EstimateView
                     (isFact ? c.Target.Field!="cost_price" : c.Target.Field is not ("supplier_id" or "source")))))return null;
         var old=material.Original;var before=source.Parent.Original;var after=terminal.Original;var tab=source.Tab.Original;
         var companySupplier=before.Identity.CompanyId is not null;
+        var confirmedRoots=companySupplier?SqlFinancialGraphCommand.ConfirmedCompanySupplierRoots(before.Identity,native,before.IndependentCompanyQuantities):null;
         if(old.Suppliers is not {} supplier || !ReferenceEquals(old.Financial,source.Tab) ||
             before.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,
                 AgreementId:null,BaseContractId:null} owner || tab.Identity!=owner || after.Identity!=owner ||
             !before.EstimateCells || !after.EstimateCells || tab.EstimateCells || before.FixtureNonce!=nonce || after.FixtureNonce!=nonce || tab.FixtureNonce!=nonce ||
             tab.HistoricalSale is not null || tab.SummaryLink is not null || tab.AddressedPurchases is not null ||
-            (companySupplier ? writer is not {IsMaterialSupplier:true} || native is not [var single] ||
-                !single.Before.IsStandaloneCompanySupplier(owner) || !single.Before.SameOwnership(single.After) ||
+            (companySupplier ? writer is not {IsMaterialSupplier:true} || confirmedRoots is null ||
+                confirmedRoots.Count==2 && transition is null ||
                 tab.IndependentCompanyQuantities is not {} tabQuantities || before.IndependentCompanyQuantities is not {} priorQuantities ||
-                after.IndependentCompanyQuantities is not {} freshQuantities || priorQuantities.Contains(single.Before.PositionId) ||
+                after.IndependentCompanyQuantities is not {} freshQuantities ||
                 !tabQuantities.SetEquals(priorQuantities) ||
                 !priorQuantities.SetEquals(freshQuantities) : tab.IndependentCompanyQuantities is not null) ||
             source.Tab.EstimateSales is not null || source.Tab.LinkedPriceSeries is not null ||
@@ -198,15 +199,10 @@ public partial class EstimateView
             }
         }
         if(!actual.Keys.ToHashSet().SetEquals(ids))return null;
-        if(companySupplier)
-        {
-            // The supplier writer legitimately admits some same-object movement history. The
-            // retained page does not: re-use the *existing* point proof in the receipt Snapshot.
-            // The typed terminal reader already proved this particular procurement still exists.
-            var confirmed=native![0].After;
-            SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,owner,confirmed.PositionId,token,
-                retainedRootPlan:confirmed.ProcurementId);
-        }
+        // One Snapshot packet for both selected supplier roots, preserving the stricter
+        // no-movement/no-act/no-copy guard that the retained page requires.
+        if(confirmedRoots is not null && !SqlFinancialGraphCommand.IndependentCompanyRowsCurrent(conn,tx,owner,
+            ids.ToArray(),token,confirmedRoots))return null;
         var projected=MaterialsProjection.PreviewRows(old.Data,ids,p=>actual[p.Id]);
         var roles=supplier with {Cursor=terminal.Cursor,Originals=suppliers??supplier.Originals,Directory=directory,
             InvoiceFact=invoice is null?null:invoice with {Cursor=terminal.Cursor,Originals=facts??invoice.Originals}};
