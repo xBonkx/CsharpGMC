@@ -152,6 +152,52 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Throws<SqlWriteDependencyException>(()=>Exact(fresh,row,actual,budget:exhausted));
     }
     [Fact]
+    public void SingleSupplierReceiptAndOwnInverseReuseOneExactAmountPredecessor()
+    {
+        const int count=2500,id=1250;
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var original=ScopedSummarySupplierSelectionTests.Original(epoch,id,10,"buy",name:"QA");
+        var sy=original.Identity.SystemId;var unit=(string)original.Identity.Unit.Value!;
+        CostSummaryRow Raw(long n,long? supplier,string name,double qty=2d,double sale=10d,double? fact=2d)=>
+            SqlServerCostSummary.MapNativeSummaryPosition(n,sy,n==id?"QA":"other",unit,qty,sale,5d,3d,4d,
+                fact,name,"","",true,n+20,true,supplier);
+        var raw=Enumerable.Range(1,count).Select(n=>Raw(n,10,original.SupplierName!)).ToList();
+        var data=SqlServerCostSummary.FinalizePrivateSummaryRows(raw,default,
+            new SqlServerCostSummary.SummaryComponentCosts(captureNative:true),openingBounds:true)!
+            .Attach(new([(sy,"system",false)],raw,[],[],0m));
+        var opening=CostSummaryAmounts.PrepareSnapshot(data);
+        var seed=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryPrepareIndexedSnapshot(opening));
+        var ids=new HashSet<long>{id};
+        var selected=Assert.Single(SqlServerCostSummary.SelectUniqueSummaryRows(seed.Data,ids,default)!);
+        Assert.Same(data.Rows[id-1],selected.Value);
+        var command=SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(Guid.NewGuid().ToString("N"),[original],
+            Guid.NewGuid(),session,new SqlSupplierChoice(20,"B",epoch),Guid.NewGuid(),[],summarySingleton:true,
+            exactFacts:[new(id,original.ProcurementId,2d)]);
+        Assert.True(command.IsOwnedSummarySupplier);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var supplier=Assert.Single(receipt.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,original.ProcurementId,"supplier_id"));
+        var source=Assert.Single(receipt.Changes,c=>c.Target.Field=="source");
+        Assert.Equal(source.Before,source.After);
+        CostSummaryRow Observed(double qty=2d,double sale=10d,double fact=2d)=>SqlServerCostSummary.FinalizeRow(
+            Raw(id,(long?)supplier.After.Value,"B",qty,sale,fact)).CaptureNativeComponents(NativeSummaryComponents.Empty);
+        var fields=new Dictionary<long,SqlPositionFeedFields>{{id,SqlPositionFeedFields.Supplier}};
+        var changed=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(seed.Data,fields,[Observed()],out _));
+        Assert.Equal(id-1,Assert.Single(GmcSmeta.Core.Domain.CostRowPreview.TryGetChangedIndices(seed.Data.Rows,changed.Rows)!));
+        var confirmed=Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(seed,changed));
+        Assert.True(confirmed.Exact);Assert.Same(opening.Amounts,confirmed.Amounts);
+        Assert.Equal(CostSummaryAmounts.Calculate(changed),confirmed.Amounts);
+        Assert.Same(data.Rows[id],changed.Rows[id]);
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var reverse=Assert.Single(inverse.Intent.Changes,c=>c.Target==supplier.Target);
+        Assert.Equal(supplier.After,reverse.Expected);Assert.Equal(supplier.Before,reverse.Desired);
+        var restored=Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(changed,fields,[selected.Value],out _));
+        Assert.Same(opening.Amounts,CostSummaryAmounts.TryUpdateSnapshot(confirmed,restored)!.Amounts);
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(seed.Data,fields,[Observed(qty:Math.BitIncrement(2d))],out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(seed.Data,fields,[Observed(sale:Math.BitIncrement(10d))],out _));
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(seed.Data,fields,[Observed(fact:Math.BitIncrement(2d))],out _));
+    }
+
+    [Fact]
     public void ConfirmedGroupFactSharesOpeningFoldAndPatchesOnlyReceiptRootsIncludingUndo()
     {
         const int count=2500;
@@ -333,7 +379,11 @@ public sealed class ConfirmedSummaryRetainedFactTests
         Assert.Contains("!before.SameOwnership(after)",proof);
         Assert.Contains("SqlPositionFeedFields.Supplier",proof);
         Assert.Contains("SummarySupplierWorkTargets(projected,suppliers",proof);
-        Assert.Contains("CanRetainSummarySupplierWorkPairs(old.Data,projected,originalSuppliers,suppliers",proof);
+        Assert.Contains("SummaryAckBasis(summary,token)",proof);
+        Assert.Contains("SelectUniqueSummaryRows(baseline,ids,token)",proof);
+        Assert.Contains("TryPatchPlanningRows(baseline,ids.",proof);
+        Assert.Contains("CanRetainSummarySupplierWorkPairs(baseline,projected,originalSuppliers,suppliers",proof);
+        Assert.Contains("PrepareSummaryProjection(projected,summary.Options,token,cache)",proof);
         Assert.Contains("else if(!AppendExactRegroupedSummaryWork",proof);
         Assert.DoesNotContain("witness.NativeInvoiceFact is not null",proof);
         Assert.DoesNotContain("SqlServerCostSummary.Summary(",proof);

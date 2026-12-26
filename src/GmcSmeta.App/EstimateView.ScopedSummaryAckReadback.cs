@@ -432,8 +432,19 @@ public partial class EstimateView
             ExactSummaryPlanningOwner(conn,nonce,source,terminal,document) is not {} owner ||
             !SqlLinkedFinancialGraph.Same(source.Parent.Original.Graph,terminal.Original.Graph))return null;
         var old=summary.Original;
-        if(old.Suppliers is not {} originalSuppliers || old.Data.Rows.Any(r=>!r.ProcurementIdentityKnown))return null;
+        if(old.Suppliers is not {} originalSuppliers)return null;
         if(ids.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions || native.Count!=ids.Count || receipt.Changes.Count!=(generated?1:2)*ids.Count)return null;
+        var (baseline,cache)=SummaryAckBasis(summary,token);
+        if(SqlServerCostSummary.SelectUniqueSummaryRows(baseline,ids,token) is not {} rows)return null;
+        // The global numeric-role split still needs every purchased id. Check
+        // the complete identity gate in that same pass rather than scanning twice.
+        var purchased=new HashSet<long>();
+        foreach(var row in old.Data.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!row.ProcurementIdentityKnown)return null;
+            if(row.NativeProcurementId is >0)purchased.Add(row.Id);
+        }
         var suppliers=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(originalSuppliers);
         var procurements=new Dictionary<long,long>();var seen=new HashSet<long>();
         foreach(var (before,after) in native)
@@ -442,7 +453,7 @@ public partial class EstimateView
             if(!ids.Contains(id) || !seen.Add(id) || !procurements.TryAdd(before.ProcurementId,id) ||
                 !originalSuppliers.TryGetValue(id,out var witness) ||
                 !witness.Matches(before,terminal.Cursor.ProtocolEpoch,owner.ContractId,id) || !before.SameOwnership(after) ||
-                !CostRowPreview.TryGetUniqueById(old.Data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row,token) ||
+                !rows.TryGetValue(id,out var row) ||
                 !SummaryProcurementRowMatches(row,witness) ||
                 after.Companion?.Value is not string sourceName || after.Value.Value is not (null or long))return null;
             var next=witness with {SupplierId=(long?)after.Value.Value,SupplierName=after.SupplierName,Source=sourceName};
@@ -465,17 +476,16 @@ public partial class EstimateView
         // its receipt reader. The addressed row must prove the same exact
         // fact and all other operands again, in this very Snapshot.
         if(observed.Any(r=>!suppliers.TryGetValue(r.Id,out var w) || !SummaryProcurementRowMatches(r,w)))return null;
-        if(SqlServerCostSummary.TryPatchPlanningRows(old.Data,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.Supplier),observed,out _,token) is not {} projected)return null;
+        if(SqlServerCostSummary.TryPatchPlanningRows(baseline,ids.ToDictionary(id=>id,_=>SqlPositionFeedFields.Supplier),observed,out _,token) is not {} projected)return null;
         // Existing procurement identity and fact did not change. Plain
         // eligibility (NoProcurement) and purchase-plan selection are fixed.
         // Supplier grouping has a GLOBAL budget: recompute both complete
         // selections. Reuse an exact complete old native work cohort only
         // when both ordered selections and every operand stay current; else
         // retain the full bounded reader, including changed global priority.
-        var prior=SqlServerCostSummary.SummarySupplierWorkTargets(old.Data,originalSuppliers,document.ContractId,false,kinds);
+        var prior=SqlServerCostSummary.SummarySupplierWorkTargets(baseline,originalSuppliers,document.ContractId,false,kinds);
         var nextTargets=SqlServerCostSummary.SummarySupplierWorkTargets(projected,suppliers,document.ContractId,false,kinds);
         var oldTargets=prior.Keys.Concat(prior.FactKeys).Select(x=>x.PositionId).ToHashSet();
-        var purchased=old.Data.Rows.Where(r=>r.NativeProcurementId is >0).Select(r=>r.Id).ToHashSet();
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
         var retainedWork=new Dictionary<(long,string),SqlScopedNumericCell>();
         if(old.Numbers is {} oldNumbers)
@@ -490,7 +500,7 @@ public partial class EstimateView
                 numbers.Add(key,cell);
             }
         var expected=nextTargets.Keys.Concat(nextTargets.FactKeys).Select(x=>x.PositionId).ToHashSet();
-        if(SqlServerCostSummary.CanRetainSummarySupplierWorkPairs(old.Data,projected,originalSuppliers,suppliers,
+        if(SqlServerCostSummary.CanRetainSummarySupplierWorkPairs(baseline,projected,originalSuppliers,suppliers,
             prior,nextTargets,retainedWork,owner,token))
         {
             foreach(var pair in retainedWork)numbers.Add(pair.Key,pair.Value);
@@ -504,7 +514,7 @@ public partial class EstimateView
         // Same native plan/qty/work-sell/transfer/terms. No new writer role.
         var snapshot=old with {Data=projected,Numbers=nativeNumbers,Suppliers=suppliers,Financial=financial,NumberedPlan=numbered,
             OrdinarySales=CarrySummaryPlanningSales(old,projected,source.Tab.Cursor,terminal.Cursor,token)};
-        var prepared=PrepareSummaryProjection(projected,summary.Options,token,summary.Cache);
+        var prepared=PrepareSummaryProjection(projected,summary.Options,token,cache);
         return new(source,terminal,Summary:snapshot,SummaryProjection:prepared);
     }
 

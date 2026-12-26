@@ -534,7 +534,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         var proof=src.Split("private static AddressedCostReadback? PrepareConfirmedSummarySupplierRead(")[1].Split("// WPF's row transaction")[0];
         foreach(var fragment in new[]{"IsOwnedSummarySupplier:true","ExactSummaryProcurementReceipt",
             "witness.Matches(before","next.Matches(after","SqlServerCostSummary.ReadFinancialRootRows","SqlServerCostSummary.TryPatchPlanningRows",
-            "SummarySupplierWorkTargets(old.Data,originalSuppliers","SummarySupplierWorkTargets(projected,suppliers",
+            "SummarySupplierWorkTargets(baseline,originalSuppliers","SummarySupplierWorkTargets(projected,suppliers",
             "oldTargets.Contains(key.Id)","ReadSummarySupplierWorkOpening(conn,tx,nextTargets.Keys,nextTargets.FactKeys,token)",
             "SqlServerCostSummary.AppendSupplierWorkNumbers","Suppliers=suppliers","SqlLinkedFinancialGraph.Same(source.Parent.Original.Graph,terminal.Original.Graph)"})
             Assert.Contains(fragment,proof);
