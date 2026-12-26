@@ -63,7 +63,7 @@ internal static class RuntimeNativeDelChecks
                 // Reviewed on this exact clone: a single ordinary root with a
                 // procurement row and a retained neighboring root/control.
                 scope=new(6,0,Read("ROOT"),Read("CONTROL"),Read("SYSTEM"),Read("PROCUREMENT"));
-                Need(scope is {Target:3211, Peer:3212, System:307, Procurement:1005},"reviewed_root_fixture");
+                Need(scope is {Target:3211, Peer:3212, System:307, Procurement:1005} or {Target:3213, Peer:3214, System:307, Procurement:1007},"reviewed_root_fixture");
                 break;
             case "child":
                 // Separate explicit mode; not asserted as an available fixture.
@@ -118,7 +118,8 @@ internal static class RuntimeNativeDelChecks
             window.RetentionOpen(scope.Document);
             var host=(ContentControl)window.FindName("PageHost");
             Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress &&
-                !p.HasUnsettledCacheWrites && !p.NestedCacheAsyncInProgress && p.CacheRowWeight>0,"native Del document");
+                !p.HasUnsettledCacheWrites && !p.NestedCacheAsyncInProgress && p.CacheRowWeight>0 &&
+                typeof(EstimateView).GetField("_initialEstimateOpening",Private)!.GetValue(p) is null,"native Del document");
             RunFamily((EstimateView)host.Content,window,connection,lease.Nonce,scope);
             return 0;
         }
@@ -171,6 +172,7 @@ internal static class RuntimeNativeDelChecks
         string name=string.IsNullOrWhiteSpace(targetRow.Source.Name)?"(без названия)":targetRow.Source.Name.Trim();
         window.Activate();
         FocusPosition();
+        RequireAdmission();
         Consume(scope,session); // persistent before the first destructive gesture, even the canceled one
 
         void FocusPosition()
@@ -186,49 +188,102 @@ internal static class RuntimeNativeDelChecks
                 "actual_keyboard_target");
         }
 
+        void RequireAdmission()
+        {
+            var selection=grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+            bool RemoveReady()=> (bool)typeof(EstimateView).GetMethod("CanRemoveScopedPosition",Private)!.Invoke(page,new object[]{selection})!;
+            bool KeyboardReady()=> (bool)typeof(EstimateView).GetMethod("CanRunEditingClipboardShortcut",Private)!.Invoke(page,new object?[]{Key.Delete,ModifierKeys.None,null})!;
+            var opening=Field("_initialEstimateOpening") is not null;
+            var focus=grid.IsKeyboardFocusWithin;
+            var activeEditor=GridEditInteraction.HasActiveCellEditor(grid);
+            var remove=RemoveReady();
+            var keyboard=KeyboardReady();
+            Console.WriteLine($"NATIVE_DEL_ADMISSION opening={opening} focus={focus} active_editor={activeEditor} remove={remove} keyboard={keyboard}");
+            Console.Out.Flush();
+            // The real PreviewKeyDown may deliberately consume Del without running a writer.
+            // No marker/gesture until the exact current production gate permits it.
+            Need(!opening && focus && !activeEditor && remove && keyboard && Idle() && !Unsafe(),"production_delete_admission");
+        }
+
         void Gesture(bool confirm)
         {
-            FocusPosition();
+            FocusPosition(); RequireAdmission();
             var selected=Selected();var cell=ScopedEnterHarness.VisibleCell(grid,selected,grid.CurrentCell.Column)??throw new Exception("Del cell lost");
             var presentation=PresentationSource.FromVisual(cell)??throw new Exception("Del presentation source missing");
             bool answered=false; Exception? modalError=null;
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
             var timer=new DispatcherTimer(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(20)};
+            void Refuse(string reason)
+            {
+                modalError??=new InvalidOperationException("NATIVE_DEL "+reason+"; no_replay=true");
+                Console.Error.WriteLine(modalError.Message);
+            }
+            void CloseOwned(DeletePositionsDialog dialog)
+            {
+                // Never answer a foreign modal, and never confirm on mismatch/timeout.
+                if(ReferenceEquals(dialog.Owner,window) && dialog.IsVisible) dialog.Close();
+            }
             timer.Tick += (_,_)=>
             {
                 var dialogs=Application.Current.Windows.OfType<DeletePositionsDialog>().Where(d=>d.IsVisible).ToArray();
+                var owned=dialogs.Where(d=>ReferenceEquals(d.Owner,window)).ToArray();
+                if(elapsed.Elapsed>TimeSpan.FromSeconds(15) && !answered)
+                    Refuse("confirmation deadline elapsed");
+                if(modalError is not null)
+                {
+                    foreach(var dialog in owned) CloseOwned(dialog);
+                    return;
+                }
                 if(dialogs.Length==0)return;
-                timer.Stop();
-                var dialog=dialogs.SingleOrDefault(d=>ReferenceEquals(d.Owner,window));
-                if(dialog is null){modalError=new InvalidOperationException("Foreign deletion confirmation not touched");return;}
-                var cancel=dialog.FindName("CancelButton") as Button;
+                Console.WriteLine($"NATIVE_DEL_MODAL count={dialogs.Length} owned={owned.Length} confirm={confirm}");
+                Console.Out.Flush();
+                if(dialogs.Length!=1 || owned.Length!=1 || answered)
+                {
+                    Refuse("unexpected deletion confirmation");
+                    foreach(var dialog in owned) CloseOwned(dialog);
+                    return;
+                }
+                var modal=owned[0];
                 try
                 {
-                    var delete=(Button)dialog.FindName("DeleteButton");
-                    var names=((ItemsControl)dialog.FindName("NamesList")).Items.Cast<object>().Select(x=>x as string).ToArray();
-                    Need(dialogs.Length==1 && names.SequenceEqual(new[]{name}) && cancel is {IsDefault:true,IsCancel:true} &&
+                    var cancel=modal.FindName("CancelButton") as Button;
+                    var delete=(Button)modal.FindName("DeleteButton");
+                    var names=((ItemsControl)modal.FindName("NamesList")).Items.Cast<object>().Select(x=>x as string).ToArray();
+                    Need(names.SequenceEqual(new[]{name}) && cancel is {IsDefault:true,IsCancel:true,IsEnabled:true,IsVisible:true} &&
                         !delete.IsDefault && delete.IsEnabled && delete.IsVisible,"exact_nondefault_confirmation");
                     answered=true;CostTabToolbarChecks.Click(confirm?delete:cancel!);
+                    Console.WriteLine($"NATIVE_DEL_MODAL_ANSWER confirm={confirm}");
+                    Console.Out.Flush();
                 }
                 catch(Exception ex)
                 {
                     modalError=ex;
-                    if(cancel is {IsVisible:true,IsEnabled:true})CostTabToolbarChecks.Click(cancel);
+                    CloseOwned(modal);
                 }
             };
             timer.Start();
             try
             {
+                Console.WriteLine($"NATIVE_DEL_GESTURE confirm={confirm}");
+                Console.Out.Flush();
                 var key=new KeyEventArgs(Keyboard.PrimaryDevice,presentation,Environment.TickCount,Key.Delete) {RoutedEvent=Keyboard.PreviewKeyDownEvent};
                 cell.RaiseEvent(key);
+                Console.WriteLine($"NATIVE_DEL_ROUTED handled={key.Handled} answered={answered}");
+                Console.Out.Flush();
                 Need(key.Handled,"production_Del_route");
                 Program.PumpUntil(()=>modalError is not null || Unsafe() || answered && Idle() &&
                     !Application.Current.Windows.OfType<DeletePositionsDialog>().Any(d=>d.IsVisible) &&
                     (!confirm || History("_scopedUndo").Length==1),confirm?"confirmed Del receipt/readback":"cancel native Del");
-                Need(modalError is null && answered && Idle() && !Unsafe(),"settled_confirmation");
+                if(modalError is not null)throw modalError;
+                Need(answered && Idle() && !Unsafe(),"settled_confirmation");
             }
-            finally { timer.Stop(); }
+            finally
+            {
+                timer.Stop();
+                foreach(var dialog in Application.Current.Windows.OfType<DeletePositionsDialog>().Where(d=>d.IsVisible).ToArray())
+                    CloseOwned(dialog);
+            }
         }
-
         Gesture(false);
         var canceled=ReadImage(connection,nonce,scope,session);
         Need(before.Cursor.IsSameCompletedCheckpoint(canceled.Cursor) && SameRows(before.Rows,canceled.Rows) &&
@@ -335,7 +390,7 @@ internal static class RuntimeNativeDelChecks
                 !rows.Values.Any(row=>row["parent_id"] is not null&&Number(row,"parent_id")==scope.Peer),"reviewed_two_child_family");
         else
             Need(rows[scope.Target]["parent_id"] is null&&rows[scope.Peer]["parent_id"] is null &&
-                before.Procurement.TryGetValue(1006,out var control)&&Number(control,"position_id")==scope.Peer,"reviewed_root_control_procurement");
+                before.Procurement.TryGetValue(scope.Target==3211?1006:1008,out var control)&&Number(control,"position_id")==scope.Peer,"reviewed_root_control_procurement");
         var targetPurchases=before.Procurement.Values.Where(q=>Number(q,"position_id")==scope.Target).ToArray();
         Need(scope.Procurement==0?targetPurchases.Length==0:
             targetPurchases.Length==1&&before.Procurement.TryGetValue(scope.Procurement,out var purchase)&&Number(purchase,"position_id")==scope.Target,
