@@ -87,4 +87,78 @@ public sealed class StageQuantityPreviewTests
         Assert.NotEqual(delete.PreviousQuantity, delete.Row.PerStage[0]);
         Assert.Equal(7m, delete.Row.Rest);
     }
+    [Fact]
+    public void GroupPreviewUpdatesOneStageAndRestAgainstFullOrderedAggregation()
+    {
+        const int stages = 20;
+        var rows = Enumerable.Range(1, 2500).Select(id =>
+        {
+            var values = Enumerable.Range(0, stages).Select(i => (id + i) % 4 * 0.123456m).ToArray();
+            return Row(id) with { PerStage = values, Rest = 10m - values.Sum(),
+                StageFormulas = Array.Empty<string>() };
+        }).ToArray();
+        var original = rows.ToArray();
+        var projection = new StageQuantityPreview.GroupProjection(stages);
+        foreach (var row in rows) projection.Add(row);
+        var labels = projection.Labels();
+        void Verify()
+        {
+            var values = new decimal[stages];
+            decimal rest = 0m;
+            // Independent oracle mirrors the former member-order scan.
+            foreach (var row in rows)
+            {
+                for (var i = 0; i < stages; i++) values[i] += row.PerStage[i];
+                rest += row.Rest;
+            }
+            Assert.Equal(StageAllocationPresentation.CellLabels(values, rest), labels);
+            Assert.Equal(rest < -StageAllocationPresentation.Epsilon, projection.Overrun);
+        }
+        Verify();
+        for (var step = 0; step < 30; step++)
+        {
+            var row = step * 79;
+            int index = step % stages;
+            var change = Assert.IsType<StageQuantityPreview.Change>(
+                StageQuantityPreview.TryApply(rows[row], index, index + 10, 1000m + step / 10m, null));
+            Assert.True(projection.TryAdvance(index, change));
+            rows[row] = change.Row;
+            labels = projection.Labels(index, labels);
+            Verify();
+        }
+        for (var step = 29; step >= 0; step--)
+        {
+            var row = step * 79;
+            int index = step % stages;
+            var change = Assert.IsType<StageQuantityPreview.Change>(
+                StageQuantityPreview.TryApply(rows[row], index, index + 10, original[row].PerStage[index], null));
+            Assert.True(projection.TryAdvance(index, change));
+            rows[row] = change.Row;
+            labels = projection.Labels(index, labels);
+            Verify();
+        }
+    }
+
+    [Fact]
+    public void GroupPreviewFallsBackWithoutModifyingAggregateOutsideExactDecimalBounds()
+    {
+        foreach (var row in new[] {
+            Row() with { PerStage = [0.0000001m, 2m], Rest = 7.9999999m },
+            Row() with { PerStage = [2_000_000_000_000_000_000_000m, 0m], Rest = -2_000_000_000_000_000_000_000m }
+        })
+        {
+            var projection = new StageQuantityPreview.GroupProjection(2);
+            projection.Add(row);
+            var prior = projection.Labels();
+            var change = new StageQuantityPreview.Change(Row(), row.PerStage[0], row.Rest, 2m, null);
+            Assert.False(projection.TryAdvance(0, change));
+            Assert.Equal(prior, projection.Labels());
+        }
+        var exact = new StageQuantityPreview.GroupProjection(2);
+        exact.Add(Row());
+        var before = exact.Labels();
+        var unsupported = Row() with { PerStage = [0.0000001m, 2m], Rest = 7.9999999m };
+        Assert.False(exact.TryAdvance(0, new(unsupported, 2m, 5m, 0.0000001m, null)));
+        Assert.Equal(before, exact.Labels());
+    }
 }

@@ -90,7 +90,7 @@ public static class AppConfig
         return data;
     }
 
-    private static string DemoWorkspaceDirectory() => Demo.DemoMode.EnsureProfileDirectory(
+    internal static string DemoWorkspaceDirectory() => Demo.DemoMode.EnsureProfileDirectory(
         Path.Combine(Demo.DemoMode.ProfileRoot, "workspace"));
 
     // The directory suggested by the object is not an explicit user export choice.

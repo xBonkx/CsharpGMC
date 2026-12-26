@@ -1,0 +1,214 @@
+using System.Globalization;
+
+namespace GmcSmeta.Core.Domain;
+
+/// <summary>Extracts a printed KS-3 summary as read-only evidence. Cached Excel results are not recalculated,
+/// and none of these methods can establish group membership or admit a financial write.</summary>
+public static class GrandSmetaKs3Reader
+{
+    private const int Columns = 11; // Audited A:K logical print area; ignore helper columns.
+    public const string Form = "0322001";
+
+    public static GrandSmetaKs3Preview ReadFile(string path, CancellationToken ct = default)
+    {
+        using var book = GrandSmetaExcelWorkbook.Open(path, ct);
+        GrandSmetaKs3Preview? preview = null;
+        int scannedRows = 0, sheets = 0;
+        do
+        {
+            ct.ThrowIfCancellationRequested();
+            if (++sheets > GrandSmetaExcelWorkbook.MaxSheets) throw new InvalidDataException("Слишком много листов для предпросмотра КС-3.");
+            if (!GrandSmetaExcelWorkbook.Visible(book)) continue;
+            var rows = new List<GrandSmetaExcelCell[]>();
+            bool form = false;
+            while (book.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (++scannedRows > GrandSmetaExcelWorkbook.MaxRows) throw new InvalidDataException("Превышен лимит строк предпросмотра КС-3.");
+                var row = Enumerable.Range(0, Columns).Select(i => GrandSmetaExcelWorkbook.Cell(book, i)).ToArray();
+                if (row.Any(c => Label(c.Raw) == "форма по окуд") && row.Any(c => c.IsForm(Form))) form = true;
+                rows.Add(row);
+            }
+            if (!form) continue;
+            if (preview is not null) throw new InvalidDataException("Найдено несколько видимых справок КС-3. Выберите справку явно.");
+            preview = ParseSheet(book.Name, rows);
+        } while (book.NextResult());
+        return preview ?? throw new InvalidDataException("Не найден видимый лист КС-3 формы 0322001.");
+    }
+
+    private static GrandSmetaKs3Preview ParseSheet(string sheet, List<GrandSmetaExcelCell[]> rows)
+    {
+        var issues = new List<string>();
+        var report = UniqueRow(Enumerable.Range(0, rows.Count).Where(i => RowHas(rows[i], "справка")), "заголовок «Справка»");
+        int beforeReport = report >= 0 ? report : 0;
+        var contract = UniqueRow(Enumerable.Range(0, beforeReport).Where(i => rows[i].Any(c =>
+            Label(c.Raw) is "договор подряда" or "договор подряда (контракт)")), "реквизиты договора");
+        string? contractNumber = null;
+        DateOnly? contractDate = null;
+        if (contract >= 0)
+        {
+            var number = UniqueCell(Cells(contract, Math.Min(contract + 2, beforeReport)).Where(p => Label(p.Cell.Raw) == "номер"), "номер договора");
+            var date = UniqueCell(Cells(contract, Math.Min(contract + 3, beforeReport)).Where(p => Label(p.Cell.Raw) == "дата"), "дата договора");
+            contractNumber = Identifier(number is {} n ? Next(n.Row, n.Column).Raw : "");
+            contractDate = Date(date is {} d ? Next(d.Row, d.Column) : new("", null));
+        }
+        var objects = ScopeRows("объект", "Объект").ToArray();
+        // These are two different scopes. Use the actual label and require the same scope in match evidence.
+        if (objects.Length == 0) objects = ScopeRows("стройка", "Стройка").ToArray();
+        var scope = objects.Length == 1 ? objects[0] : null;
+        if (scope is null) issues.Add("Не указан однозначный объект/стройка.");
+
+        string? documentNumber = null;
+        DateOnly? documentDate = null, from = null, to = null;
+        if (report >= 0)
+        {
+            var start = Math.Max(0, report - 4);
+            var headers = Cells(start, report).ToArray();
+            if (!headers.Any(p => Label(p.Cell.Raw) == "отчетный период"))
+                issues.Add("Не найден однозначный заголовок отчётного периода.");
+            else
+            {
+                var number = UniqueColumn(headers.Where(p => Label(p.Cell.Raw) is "номер" or "номер документа"), "номер справки");
+                var date = UniqueColumn(headers.Where(p => Label(p.Cell.Raw) is "дата" or "дата составления"), "дата справки");
+                var first = UniqueColumn(headers.Where(p => Label(p.Cell.Raw) == "с"), "начало периода");
+                var last = UniqueColumn(headers.Where(p => Label(p.Cell.Raw) == "по"), "конец периода");
+                if (number >= 0 && date >= 0 && first >= 0 && last >= 0 &&
+                    new[]{number, date, first, last}.Distinct().Count() == 4)
+                {
+                    documentNumber = Identifier(rows[report][number].Raw);
+                    documentDate = Date(rows[report][date]);
+                    from = Date(rows[report][first]);
+                    to = Date(rows[report][last]);
+                }
+            }
+        }
+        if (contractNumber is null || contractDate is null) issues.Add("Неполные реквизиты договора.");
+        if (documentNumber is null || documentDate is null || from is null || to is null || from > to)
+            issues.Add("Неполные реквизиты справки или отчётного периода.");
+        GrandSmetaKs3Identity? identity = null;
+        if (contractNumber is not null && contractDate is {} cd && scope is not null &&
+            documentNumber is not null && documentDate is {} dd && from is {} f && to is {} t && f <= t)
+            identity = new(contractNumber, cd, scope, documentNumber, dd, f, t);
+
+        var amountHeaders = Cells(Math.Max(0, report + 1), rows.Count)
+            .Where(p => Label(p.Cell.Raw) is "за отчетный период" or "в том числе за отчетный период").ToArray();
+        var amountColumn = UniqueColumn(amountHeaders, "колонка стоимости за отчётный период");
+        var amountHeader = amountHeaders.Length == 1 ? amountHeaders[0].Row : -1;
+        if (amountHeader < 0 && amountColumn >= 0) issues.Add("Повтор заголовка стоимости за отчётный период.");
+        int netRow = -1, vatRow = -1, grossRow = -1;
+        if (amountHeader >= 0 && amountColumn >= 0)
+        {
+            netRow = TotalRow("итог без НДС", s => s is "итого" or "итого без ндс");
+            vatRow = TotalRow("НДС", s => s is "ндс" or "сумма ндс" || s.StartsWith("ндс ", StringComparison.Ordinal));
+            grossRow = TotalRow("всего с НДС", s => s is "всего" or "всего с ндс" || s.StartsWith("всего с ндс ", StringComparison.Ordinal));
+            if (netRow >= 0 && vatRow >= 0 && grossRow >= 0 && !(netRow < vatRow && vatRow < grossRow))
+                issues.Add("Нарушена последовательность итоговых строк.");
+        }
+        var net = Amount(netRow, "итог без НДС"); var vat = Amount(vatRow, "НДС"); var gross = Amount(grossRow, "всего с НДС");
+        if (net.DecimalValue is {} nAmount && vat.DecimalValue is {} vAmount && gross.DecimalValue is {} gAmount)
+        {
+            try
+            {
+                if (nAmount + vAmount != gAmount) issues.Add("Сохранённые итоги не сходятся: без НДС + НДС ≠ всего.");
+            }
+            catch (OverflowException) { issues.Add("Слишком большие итоговые суммы."); }
+        }
+        return new(sheet, identity, net, vat, gross, issues.AsReadOnly());
+
+        int UniqueRow(IEnumerable<int> source, string field)
+        {
+            var values = source.Distinct().Take(2).ToArray();
+            if (values.Length == 1) return values[0];
+            issues.Add($"Не найдено однозначное поле: {field}.");
+            return -1;
+        }
+        int UniqueColumn(IEnumerable<(int Row, int Column, GrandSmetaExcelCell Cell)> source, string field) =>
+            UniqueRow(source.Select(p => p.Column), field);
+        (int Row, int Column, GrandSmetaExcelCell Cell)? UniqueCell(IEnumerable<(int Row, int Column, GrandSmetaExcelCell Cell)> source, string field)
+        {
+            var values = source.Take(2).ToArray();
+            if (values.Length == 1) return values[0];
+            issues.Add($"Не найдено однозначное поле: {field}.");
+            return null;
+        }
+        IEnumerable<(int Row, int Column, GrandSmetaExcelCell Cell)> Cells(int start, int end)
+        {
+            for (int r = start; r < end; r++)
+                for (int c = 0; c < Columns; c++)
+                    yield return (r, c, rows[r][c]);
+        }
+        GrandSmetaExcelCell Next(int r, int c)
+        {
+            var values = rows[r].Skip(c + 1).Where(cell => !string.IsNullOrWhiteSpace(cell.Raw)).Take(2).ToArray();
+            return values.Length == 1 ? values[0] : new("", null);
+        }
+        IEnumerable<GrandSmetaKs3Scope> ScopeRows(string label, string scopeLabel)
+        {
+            foreach (var p in Cells(0, beforeReport))
+            {
+                string raw = p.Cell.Raw.Trim();
+                if (Label(raw) == label)
+                {
+                    if (Identifier(Next(p.Row, p.Column).Raw) is {} name) yield return new(scopeLabel, name);
+                }
+                else
+                {
+                    int split = raw.IndexOf(':');
+                    if (split < 0) split = raw.IndexOf(" - ", StringComparison.Ordinal);
+                    if (split >= 0 && Label(raw[..split]) == label &&
+                        Identifier(raw[(split + 1)..].TrimStart(' ', '-')) is {} name)
+                        yield return new(scopeLabel, name);
+                }
+            }
+        }
+        int TotalRow(string field, Func<string, bool> predicate) =>
+            UniqueRow(Cells(amountHeader + 1, rows.Count)
+                .Where(p => p.Column < amountColumn && predicate(Label(p.Cell.Raw))).Select(p => p.Row), field);
+        GrandSmetaXmlScalar Amount(int row, string field)
+        {
+            var scalar = GrandSmetaXmlParser.Scalar(row >= 0 && amountColumn >= 0 ? rows[row][amountColumn].Raw : "");
+            if (scalar.DecimalValue is not {} value)
+                issues.Add($"Нет сохранённого числового значения: {field}. Пересохраните/пересчитайте книгу в Excel.");
+            else if (decimal.Round(value, 2) != value)
+                issues.Add($"Сохранённое значение содержит доли копейки: {field}.");
+            return scalar;
+        }
+    }
+
+    private static string Label(string raw) =>
+        string.Join(" ", raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .TrimEnd(':').Trim().ToLowerInvariant().Replace('ё','е');
+    private static bool RowHas(GrandSmetaExcelCell[] row, string label) => row.Any(c => Label(c.Raw) == label);
+    private static string? Identifier(string raw) => string.IsNullOrWhiteSpace(raw) || raw == "#ERROR!" ? null : raw.Trim();
+    private static DateOnly? Date(GrandSmetaExcelCell cell) =>
+        cell.Value is DateTime date && date.TimeOfDay == TimeSpan.Zero ? DateOnly.FromDateTime(date) :
+        DateOnly.TryParseExact(cell.Raw.Trim(), ["d.M.yyyy", "dd.MM.yyyy", "yyyy-MM-dd"], CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var value) ? value : null;
+
+    /// <summary>Only exact single-act evidence is proposed; even one candidate requires explicit human confirmation.
+    /// No subset-sum search or legal/group eligibility inference is performed.</summary>
+    public static IReadOnlyList<GrandSmetaKs2SummaryEvidence> FindCandidates(
+        GrandSmetaKs3Preview preview, IEnumerable<GrandSmetaKs2SummaryEvidence> knownActs)
+    {
+        ArgumentNullException.ThrowIfNull(preview);
+        ArgumentNullException.ThrowIfNull(knownActs);
+        if (preview.ReviewReasons.Count != 0 || preview.Identity is null ||
+            preview.Net.DecimalValue is not {} net || preview.Vat.DecimalValue is not {} vat ||
+            preview.Total.DecimalValue is not {} total) return [];
+        return Array.AsReadOnly(knownActs.GroupBy(a => a.ActId)
+            .Where(g => g.Key > 0 && g.Count() == 1).Select(g => g.Single())
+            .Where(a => a.Identity == preview.Identity && a.Net == net && a.Vat == vat && a.Total == total)
+            .ToArray());
+    }
+}
+
+public sealed record GrandSmetaKs3Scope(string Label, string Name);
+public sealed record GrandSmetaKs3Identity(string ContractNumber, DateOnly ContractDate, GrandSmetaKs3Scope Scope,
+    string DocumentNumber, DateOnly DocumentDate, DateOnly PeriodFrom, DateOnly PeriodTo);
+public sealed record GrandSmetaKs3Preview(string Sheet, GrandSmetaKs3Identity? Identity,
+    GrandSmetaXmlScalar Net, GrandSmetaXmlScalar Vat, GrandSmetaXmlScalar Total, IReadOnlyList<string> ReviewReasons)
+{
+    public string FormNumber => GrandSmetaKs3Reader.Form;
+}
+
+public sealed record GrandSmetaKs2SummaryEvidence(long ActId, GrandSmetaKs3Identity Identity, decimal Net, decimal Vat, decimal Total);

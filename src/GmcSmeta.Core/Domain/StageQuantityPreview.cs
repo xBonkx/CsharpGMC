@@ -40,6 +40,72 @@ public static class StageQuantityPreview
         catch (OverflowException) { return null; }
     }
 
+    /// <summary>
+    /// Numeric group display, aggregated in original member order. A confirmed
+    /// local display owner may advance one stage plus the remainder without
+    /// traversing the member graph. This is not a financial or SQL receipt.
+    /// </summary>
+    public sealed class GroupProjection(int stageCount)
+    {
+        private readonly decimal[] _values = new decimal[stageCount];
+        private decimal _remaining;
+        private decimal _absoluteBudget;
+        private bool _exact = true;
+        public bool HasMember { get; private set; }
+        public bool Overrun => HasMember && _remaining < -StageAllocationPresentation.Epsilon;
+
+        // Quantities projected from SQL have six decimals. Only allow delta
+        // arithmetic when every addition at that scale (including the old
+        // member-order sums and intermediate subtraction) is exactly representable.
+        // Leave considerable headroom below decimal's 96-bit coefficient.
+        private const decimal ExactBudget = 1_000_000_000_000_000_000_000m;
+        private static bool Track(decimal value, ref decimal budget)
+        {
+            if (decimal.Round(value, 6) != value || Math.Abs(value) > ExactBudget - budget)
+                return false;
+            budget += Math.Abs(value);
+            return true;
+        }
+
+        public void Add(SqlServerStages.StageTableRow source)
+        {
+            HasMember = true;
+            for (var i = 0; i < _values.Length; i++)
+            {
+                var value = source.PerStage[i];
+                _values[i] += value;
+                if (_exact) _exact = Track(value, ref _absoluteBudget);
+            }
+            _remaining += source.Rest;
+            if (_exact) _exact = Track(source.Rest, ref _absoluteBudget);
+        }
+
+        public bool TryAdvance(int index, Change change)
+        {
+            if (!_exact || !HasMember || (uint)index >= _values.Length ||
+                change.Row.PerStage.Length != _values.Length)
+                return false;
+            // Pessimistic magnitude budget: no requirement to reconstruct the
+            // old sum of absolute values or assume a nonnegative remainder.
+            var budget = _absoluteBudget;
+            var quantity = change.Row.PerStage[index];
+            var remaining = change.Row.Rest;
+            if (!Track(change.PreviousQuantity, ref budget) || !Track(quantity, ref budget) ||
+                !Track(change.PreviousRest, ref budget) || !Track(remaining, ref budget))
+                return false;
+            _values[index] += quantity - change.PreviousQuantity;
+            _remaining += remaining - change.PreviousRest;
+            _absoluteBudget = budget;
+            return true;
+        }
+
+        public IReadOnlyList<string> Labels() =>
+            StageAllocationPresentation.CellLabels(_values, _remaining);
+
+        public IReadOnlyList<string> Labels(int changedIndex, IReadOnlyList<string>? previous) =>
+            StageAllocationPresentation.CellLabels(_values, _remaining, changedIndex, previous);
+    }
+
     // These are allocations at FULL-KP unit prices, not stage document totals
     // (which may have different rates, SMR, discounts, VAT and rounding).
     public static decimal[] AllocationAmounts(int stageCount,

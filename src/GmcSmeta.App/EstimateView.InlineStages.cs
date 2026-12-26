@@ -40,6 +40,11 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _scopedStageObservedCursor;
     private string _inlineStagesFilter = StageAllocationPresentation.All;
     private readonly List<DataGridColumn> _inlineStageColumns = new();
+    private sealed record StageGroupDisplay(InlineStagesSnapshot Owner, int Version,
+        StageEditSession? Session, int Accepted, StageQuantityPreview.GroupProjection Projection);
+    // Exact current group rows only. Replaced on every projection/filter.
+    private readonly Dictionary<EditableEstimateRow, StageGroupDisplay> _inlineStageGroupDisplays =
+        new(ReferenceEqualityComparer.Instance);
     // Display-only preferences for this activation, keyed by stable stage ID
     // (zero denotes the computed remainder, not a document).
     private readonly HashSet<long> _hiddenInlineStageIds = new();
@@ -122,6 +127,7 @@ public partial class EstimateView
         _inlineStagesVersion++; // discard any read finishing after exit
         _inlineStagesReadCancellation?.Cancel();
         _inlineStagesData = null;
+        _inlineStageGroupDisplays.Clear();
         _inlineStagesFilter = StageAllocationPresentation.All;
         if (InlineStagesFilter is not null) InlineStagesFilter.SelectedIndex = 0;
         if (InlineStagesBar is not null) InlineStagesBar.Visibility = Visibility.Collapsed;
@@ -171,6 +177,7 @@ public partial class EstimateView
         InlineStagesSnapshot? published = null;
         _inlineStagesLoading = true;
         _inlineStagesData = null; // No stale allocation may remain writable after a failed read.
+        _inlineStageGroupDisplays.Clear();
         RefreshInlineStagesSelectionButtons();
         if (_scopedReadNonce is not null) UpdateUndoButtons();
         InlineStagesSummary.Text = "Читаю распределение из SQL Server…";
@@ -656,7 +663,9 @@ public partial class EstimateView
     private void FillInlineStageCells(EditableEstimateRow row)
     {
         var data = _inlineStagesData;
-        if (!_inlineStagesOn || data is null || row.HasStagePresentation(_inlineStagesVersion)) return;
+        if (!_inlineStagesOn || data is null ||
+            row.HasStagePresentation(_inlineStagesVersion) &&
+                (!row.IsGroup || _inlineStageGroupDisplays.ContainsKey(row))) return;
         PublishInlineStageRow(row);
     }
 
@@ -682,19 +691,45 @@ public partial class EstimateView
             return;
         }
 
-        var values = new decimal[data.Stages.Count];
-        decimal remaining = 0;
-        var hasMember = false;
+        // Keep the numeric aggregate from the same ordered member traversal.
+        // Never reconstruct quantities from the displayed labels.
+        var projection = new StageQuantityPreview.GroupProjection(data.Stages.Count);
         foreach (var id in row.GroupMemberIds)
         {
             if (!TryGetInlineStageDisplayRow(checked((int)id), out var found)) continue;
-            hasMember = true;
-            for (var i = 0; i < values.Length; i++) values[i] += found.PerStage[i];
-            remaining += found.Rest;
+            projection.Add(found);
         }
+        _inlineStageGroupDisplays[row] = new(data, _inlineStagesVersion,
+            _stageEditSession, _stageEditSession?.Accepted ?? 0, projection);
         row.PublishStagePresentation(_inlineStagesVersion,
-            hasMember ? StageAllocationPresentation.CellLabels(values, remaining) : _blankStageLabels,
-            hasMember && remaining < -StageAllocationPresentation.Epsilon);
+            projection.HasMember ? projection.Labels() : _blankStageLabels, projection.Overrun);
+    }
+
+    private void PublishAcceptedStageGroup(EditableEstimateRow group, StageEditSession session,
+        int index, StageQuantityPreview.Change change)
+    {
+        if (_inlineStageGroupDisplays.TryGetValue(group, out var cached) &&
+            ReferenceEquals(cached.Owner, session.Snapshot) &&
+            cached.Version == _inlineStagesVersion &&
+            (cached.Session is null || ReferenceEquals(cached.Session, session)) &&
+            group.HasStagePresentation(_inlineStagesVersion))
+        {
+            // A synchronous binding callback may have rebuilt this group
+            // against the already-published session.Rows. Do not apply twice.
+            if (cached.Accepted == session.Accepted && ReferenceEquals(cached.Session, session)) return;
+            // Only the immediate predecessor is proved. A group skipped
+            // during any accepted edit may have been hidden; recompute it.
+            if (cached.Accepted == session.Accepted - 1 && cached.Projection.TryAdvance(index, change))
+            {
+                _inlineStageGroupDisplays[group] = cached with { Session = session, Accepted = session.Accepted };
+                group.PublishStagePresentation(_inlineStagesVersion,
+                    cached.Projection.Labels(index, group.StageDisplay), cached.Projection.Overrun);
+                return;
+            }
+        }
+        // Unknown mount/version or decimal range: preserve the old full
+        // ordered calculation on the current accepted overlay.
+        PublishInlineStageRow(group);
     }
 
     /// <summary>
@@ -703,6 +738,7 @@ public partial class EstimateView
     /// </summary>
     private List<EditableEstimateRow> ApplyInlineStagesFilter(List<EditableEstimateRow> rows)
     {
+        _inlineStageGroupDisplays.Clear();
         if (!_inlineStagesOn || _inlineStagesData is null) return rows;
         if (_inlineStagesFilter == StageAllocationPresentation.All)
         {

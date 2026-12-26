@@ -151,7 +151,7 @@ public partial class EstimateView
             if (_temporaryGroupMode != EstimateViewProjection.DocumentOrder)
                 foreach (var group in EstimateGrid.Items.OfType<EditableEstimateRow>()
                     .Where(r => r.IsGroup && r.GroupMemberIds.Contains((long)row.Id)))
-                    PublishInlineStageRow(group);
+                    PublishAcceptedStageGroup(group, session, index, change);
             PublishStageEditCards(session, index);
             if (start)
             {

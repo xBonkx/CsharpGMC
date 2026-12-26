@@ -60,6 +60,14 @@ public static class ContractDocumentSave
     internal static string? Destination(Window? owner, string title, string filter,
         string extension, string suggested)
     {
+        var dialog = CreateDestinationDialog(title, filter, extension, suggested);
+        return (owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) == true
+            ? dialog.FileName : null;
+    }
+
+    internal static SaveFileDialog CreateDestinationDialog(string title, string filter,
+        string extension, string suggested)
+    {
         var safe = string.Concat(suggested.Select(ch =>
             Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
         var dialog = new SaveFileDialog
@@ -67,8 +75,15 @@ public static class ContractDocumentSave
             Title = title, Filter = filter, DefaultExt = extension,
             FileName = safe, AddExtension = true, OverwritePrompt = true
         };
-        return (owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) == true
-            ? dialog.FileName : null;
+        if (GmcSmeta.Core.Demo.DemoMode.Active)
+        {
+            // Do not suggest the shell's last office directory or add a DEMO
+            // document to the Windows Recent Documents list. Explicit export
+            // destinations still go through the existing publication policy.
+            dialog.InitialDirectory = AppConfig.DemoWorkspaceDirectory();
+            dialog.AddToRecent = false;
+        }
+        return dialog;
     }
 
     private static async Task<bool> SaveAsync(Window? owner, string destination,

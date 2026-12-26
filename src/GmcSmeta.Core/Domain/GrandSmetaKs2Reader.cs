@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Text;
-using ExcelDataReader;
 
 namespace GmcSmeta.Core.Domain;
 
@@ -9,33 +7,18 @@ namespace GmcSmeta.Core.Domain;
 public static class GrandSmetaKs2Reader
 {
     private const int Columns = 15; // A:O only. Print helper columns to the right are not additional positions.
-    private const int MaxBytes = 16 * 1024 * 1024;
-    private const int MaxRows = 100_000;
-    private const int MaxSheets = 128;
-
-    static GrandSmetaKs2Reader() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
     public static GrandSmetaKs2Preview ReadFile(string path, GrandSmetaXmlEstimate estimate, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(estimate);
-        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length is <= 0 or > MaxBytes)
-            throw new InvalidDataException("Недопустимый размер файла КС-2.");
-        ct.ThrowIfCancellationRequested();
-        using var book = Path.GetExtension(path).ToLowerInvariant() switch
-        {
-            ".xls" => ExcelReaderFactory.CreateBinaryReader(stream),
-            ".xlsx" => ExcelReaderFactory.CreateOpenXmlReader(stream),
-            _ => throw new NotSupportedException("Ожидается КС-2 в формате XLS или XLSX.")
-        };
+        using var book = GrandSmetaExcelWorkbook.Open(path, ct);
         var xml = estimate.Chapters.SelectMany(c => c.Positions).ToLookup(p => p.Number, StringComparer.Ordinal);
         GrandSmetaKs2Preview? preview = null;
         int scannedRows = 0, sheets = 0;
         do
         {
             ct.ThrowIfCancellationRequested();
-            if (++sheets > MaxSheets) throw new InvalidDataException("Слишком много листов для предпросмотра КС-2.");
-            if (!string.Equals(book.VisibleState, "visible", StringComparison.OrdinalIgnoreCase)) continue;
+            if (++sheets > GrandSmetaExcelWorkbook.MaxSheets) throw new InvalidDataException("Слишком много листов для предпросмотра КС-2.");
+            if (!GrandSmetaExcelWorkbook.Visible(book)) continue;
             bool okud = false, inTable = false;
             int lastHeaderRow = -1;
             var header = new int[] { -100, -100, -100, -100 };
@@ -43,19 +26,14 @@ public static class GrandSmetaKs2Reader
             while (book.Read())
             {
                 ct.ThrowIfCancellationRequested();
-                if (++scannedRows > MaxRows) throw new InvalidDataException("Превышен лимит строк предпросмотра КС-2.");
+                if (++scannedRows > GrandSmetaExcelWorkbook.MaxRows) throw new InvalidDataException("Превышен лимит строк предпросмотра КС-2.");
                 var row = book.Depth + 1;
-                string Cell(int i) => i >= book.FieldCount ? "" : book.GetValue(i) switch
-                {
-                    null => book.GetCellError(i) is null ? "" : "#ERROR!",
-                    double n => n.ToString("R", CultureInfo.InvariantCulture),
-                    object value => Convert.ToString(value, CultureInfo.InvariantCulture) ?? ""
-                };
+                string Cell(int i) => GrandSmetaExcelWorkbook.Cell(book, i).Raw;
                 if (!okud)
                 {
                     // A numeric cell with an Excel zero-padding format can contain 322005.
                     okud = Enumerable.Range(0, Math.Min(Columns, book.FieldCount)).Any(i =>
-                        Cell(i).Trim() == "0322005" || book.GetValue(i) is double d && d == 322005);
+                        GrandSmetaExcelWorkbook.Cell(book, i).IsForm("0322005"));
                     continue;
                 }
                 if (!inTable)

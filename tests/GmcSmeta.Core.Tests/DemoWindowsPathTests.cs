@@ -90,6 +90,22 @@ public sealed class DemoWindowsPathTests
     }
 
     [Fact]
+    public void SharedContractExportPickerUsesIsolatedWorkspaceBeforeShowing()
+    {
+        var source = AppResourceSource.ReadSource("ContractDocumentSave.cs").Replace("\r\n", "\n");
+        var picker = source.IndexOf("var dialog = CreateDestinationDialog(", StringComparison.Ordinal);
+        var showDialog = source.IndexOf("dialog.ShowDialog(", picker, StringComparison.Ordinal);
+        var factory = source.IndexOf("internal static SaveFileDialog CreateDestinationDialog(", StringComparison.Ordinal);
+        var demoGuard = source.IndexOf("if (GmcSmeta.Core.Demo.DemoMode.Active)", factory, StringComparison.Ordinal);
+        var initial = source.IndexOf("dialog.InitialDirectory = AppConfig.DemoWorkspaceDirectory();", demoGuard, StringComparison.Ordinal);
+        var recent = source.IndexOf("dialog.AddToRecent = false;", demoGuard, StringComparison.Ordinal);
+        var returnDialog = source.IndexOf("return dialog;", demoGuard, StringComparison.Ordinal);
+        Assert.True(picker >= 0 && showDialog > picker && factory > showDialog && demoGuard > factory &&
+            initial > demoGuard && recent > demoGuard && returnDialog > initial && returnDialog > recent);
+        Assert.Contains("ExportFilePublication.Stage(destination, generate)", source);
+    }
+
+    [Fact]
     public void StrictWindowsRootBoundaryDoesNotAcceptCaseVariant()
     {
         if (!OperatingSystem.IsWindows()) return;
