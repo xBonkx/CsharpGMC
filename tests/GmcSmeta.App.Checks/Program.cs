@@ -125,6 +125,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--summary-system-transfer-held-check"])
+        {
+            var app = CreateApplication();
+            try { SummarySystemTransferFrameChecks.Run(); Console.WriteLine("PASS held Summary system transfer"); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--summary-price-exchange-check"])
         {
             var app = CreateApplication();

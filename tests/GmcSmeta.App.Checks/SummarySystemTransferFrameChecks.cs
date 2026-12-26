@@ -26,6 +26,7 @@ internal static class SummarySystemTransferFrameChecks
         var doc=new EstimateDocument(id,"Held transfer","kp","","","kp",0,false,false,"",2,2,[a,x,b,y],[x,y],header){
             RoundRows=true,SmrMode="systems",Statistics=EstimateReader.Statistics(header),
             NativeSectionOrders=new Dictionary<int,int?>{[7]=0,[8]=1},NativeSectionSources=new Dictionary<int,long?>{[7]=null,[8]=null}};
+        Console.WriteLine("held transfer: opening offline WPF harness");
         using var h=new ScopedEnterHarness(doc);var page=h.Page;
         object? Call(string name,params object?[] args)=>typeof(EstimateView).GetMethod(name,priv)!.Invoke(page,args);
         Call("InitializeScopedEstimateFeed");
@@ -65,16 +66,35 @@ internal static class SummarySystemTransferFrameChecks
         Call("PublishScopedTotals",new SqlServerCostTotals.OwnedTotals(t,original,h.Cursor,kinds,false){Document=header},
             h.Cursor,h.Get("_serverRevision"),null,null);
         Switch("summary",true);h.Window.UpdateLayout();
+        Console.WriteLine("held transfer: source and warm Totals mounted");
         var baseline=h.Get("_summaryAggregateBaseline");var bound=panel.SummaryGrid.ItemsSource;var tBound=totals.TotalsGrid.ItemsSource;
         Call("SummaryUpdateTransferButton");
         Need(panel.SummaryTransferSmrButton.IsEnabled,"real transfer button refused");
-        bool confirmed=false;
-        h.Window.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
+        bool confirmed=false;Exception? dialogError=null;
+        var started=System.Diagnostics.Stopwatch.StartNew();
+        var timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+        timer.Tick+=(_,_)=>
         {
-            var dlg=Application.Current.Windows.OfType<SummaryTransferConfirmDialog>().Single(w=>w.IsVisible && ReferenceEquals(w.Owner,h.Window));
-            confirmed=true;dlg.DialogResult=true;
-        }));
-        panel.SummaryTransferSmrButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var dialog=Application.Current.Windows.OfType<SummaryTransferConfirmDialog>()
+                .SingleOrDefault(w=>w.IsVisible&&ReferenceEquals(w.Owner,h.Window));
+            if(dialog is null)return;
+            try
+            {
+                if(started.Elapsed>TimeSpan.FromSeconds(5))
+                    throw new TimeoutException("Timed out waiting for mounted transfer confirmation");
+                confirmed=true;
+                dialog.DialogResult=true;
+            }
+            catch(Exception ex){dialogError=ex;if(dialog.IsVisible)dialog.DialogResult=false;}
+            finally {timer.Stop();}
+        };
+        Console.WriteLine("held transfer: clicking real confirmation");
+        timer.Start();
+        try {panel.SummaryTransferSmrButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+        finally {timer.Stop();}
+        if(dialogError is not null)throw new InvalidOperationException("Held transfer confirmation failed",dialogError);
+        Need(confirmed,"confirmation did not open");
+        Console.WriteLine("held transfer: confirmation returned");
         bool SourceShows(decimal sum)=>panel.SummaryTileWorkDetail.Text.Contains(Money.Format(sum),StringComparison.Ordinal);
         ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && SourceShows(82m),"WPF transfer: 12 changed + 70 untouched");
         Need(confirmed && ReferenceEquals(doc,h.Get("_estimate")) && ReferenceEquals(baseline,h.Get("_summaryAggregateBaseline")) &&

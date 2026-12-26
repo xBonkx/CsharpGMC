@@ -15,7 +15,6 @@ internal static class SummaryContractPreviewPublicationChecks
 {
     internal static void Run()
     {
-        SummarySystemTransferFrameChecks.Run();
         var previous=EstimateUiSettings.CheckProfileDirectory;
         var profile=Path.Combine(Path.GetTempPath(),"summary-contract-label-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
