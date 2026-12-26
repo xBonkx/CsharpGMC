@@ -266,7 +266,7 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("command.CreateInverse(session,confirmedPart,operation).AsWorkbookPart()",stage);
         Assert.Contains("(command.previous is null)!=(priorArtifact is null)",stage);
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(session,Intent,confirmedPart)",stage);
-        Assert.Contains("command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token,ownProcurement,retainedProcurement)",stage);
+        Assert.Contains("command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token,ownProcurement,retainedProcurement,grouped)",stage);
         Assert.DoesNotContain("SqlWriteReceiptStore.Record",stage);
         Assert.DoesNotContain("ReadProof(",stage);
         Assert.Contains("!ReferenceEquals(state.Transaction,tx)",sql);

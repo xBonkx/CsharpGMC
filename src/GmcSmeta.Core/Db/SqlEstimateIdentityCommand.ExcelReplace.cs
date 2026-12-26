@@ -167,7 +167,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal static SqlEstimateIdentityCommand PrepareExcelReplacementInSnapshot(SqlConnection conn,SqlTransaction tx,
         SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal financial,IReadOnlyList<ExcelReplacement> replacements,
         SqlWriteFeedCursor shown,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,Guid session,Guid operation,
-        SqlSectionOrderOriginal? sections,CancellationToken ct,SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null)
+        SqlSectionOrderOriginal? sections,CancellationToken ct,SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null,
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRetainedProcurement>? retainedProcurements=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         var ids=replacements.Select(r=>r.Input.PositionId).Order().ToArray();
@@ -220,7 +221,16 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(retainedProcurement is not null && (!LegacyExcelReplacementOwner(original.Owner) || original.Owner.CompanyId is not null ||
             family is not null || terms is not null || ids.Length!=1 || ids[0]!=retainedProcurement.PositionId))
             throw InvalidReplacementTerms();
-        _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false,retainedProcurement:retainedProcurement);
+        if(retainedProcurements is {Count:>0})
+        {
+            if(retainedProcurement is not null || !LegacyExcelReplacementOwner(original.Owner) || original.Owner.CompanyId is not null ||
+                terms is not null || retainedProcurements.Any(pair=>pair.Key!=pair.Value.PositionId || !before.ContainsKey(pair.Key) ||
+                    original.HasChildren(pair.Key)))throw InvalidReplacementTerms();
+            var reviewed=retainedProcurements.ToDictionary(pair=>pair.Key,pair=>new SqlSummaryWorkbookRootNative(
+                (long?)before[pair.Key].Catalog.Value,null,pair.Value,null));
+            _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false,grouped:reviewed);
+        }
+        else _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false,retainedProcurement:retainedProcurement);
         return command;
     }
 
@@ -412,8 +422,10 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private Dictionary<long,(SqlWriteValue Note,SqlWriteValue Source)> ReadExcelReplacementLeafEvidence(
         SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool pin,SqlSummaryWorkbookCreatedProcurement? ownProcurement=null,
-        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null)
+        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null,
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative>? grouped=null)
     {
+        if(grouped is not null && (ownProcurement is not null || retainedProcurement is not null))throw InvalidReplacementTerms();
         if(ownProcurement is not null && (retainedProcurement is not null || selected.Length!=1 || selected[0]!=ownProcurement.PositionId ||
             ownProcurement.ProcurementId<=0 || ownProcurement.SupplierId<=0))
             throw InvalidReplacementTerms();
@@ -421,6 +433,17 @@ internal sealed partial class SqlEstimateIdentityCommand
             retainedProcurement.ProcurementId<=0 || SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,
                 retainedProcurement.PositionId,ct)!=retainedProcurement))
             throw InvalidReplacementTerms();
+        // A grouped witness authorises only the exact physical procurement
+        // of each reviewed root. All other selected roots still prove absence.
+        if(grouped is not null)
+            foreach(var (id,proof) in grouped)
+            {
+                if(!selectedIds.Contains(id) || proof.Created is not null && proof.Retained is not null ||
+                    proof.Created is {} created && (created.PositionId!=id || created.ProcurementId<=0 || created.SupplierId<=0) ||
+                    proof.Retained is {} retained && (retained.PositionId!=id || retained.ProcurementId<=0 ||
+                        SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,id,ct)!=retained))
+                    throw InvalidReplacementTerms();
+            }
         var result=new Dictionary<long,(SqlWriteValue,SqlWriteValue)>();
         foreach(var chunk in selected.Chunk(128))
         {
@@ -448,6 +471,29 @@ internal sealed partial class SqlEstimateIdentityCommand
                         "(q.supplier_id=@ownSupplier OR (q.supplier_id IS NULL AND @ownSupplier IS NULL))")+") "+
                     "AND NOT EXISTS(SELECT 1 FROM dbo.procurement q"+hold+
                     " WHERE q.position_id=p.id AND q.id<>@ownProcurement) ";
+            }
+            if(grouped is not null)
+            {
+                var allowed=chunk.Where(id=>grouped.TryGetValue(id,out var proof) && (proof.Created is not null || proof.Retained is not null)).ToArray();
+                if(allowed.Length>0)
+                {
+                    var tuples=new string[allowed.Length];
+                    for(int i=0;i<allowed.Length;i++)
+                    {
+                        var id=allowed[i];var root=grouped[id];
+                        cmd.Parameters.Add("@groupRoot"+i,SqlDbType.BigInt).Value=id;
+                        cmd.Parameters.Add("@groupPurchase"+i,SqlDbType.BigInt).Value=root.Created?.ProcurementId??root.Retained!.ProcurementId;
+                        cmd.Parameters.Add("@groupSupplier"+i,SqlDbType.BigInt).Value=(object?)(root.Created?.SupplierId??root.Retained?.Supplier?.Id)??DBNull.Value;
+                        tuples[i]=$"(@groupRoot{i},@groupPurchase{i},@groupSupplier{i})";
+                    }
+                    var allowedRows="(VALUES "+string.Join(",",tuples)+") own(position_id,procurement_id,supplier_id)";
+                    const string match="q.position_id=own.position_id AND q.id=own.procurement_id AND "+
+                        "(q.supplier_id=own.supplier_id OR (q.supplier_id IS NULL AND own.supplier_id IS NULL))";
+                    procurement="AND NOT EXISTS(SELECT 1 FROM dbo.procurement q"+hold+
+                        " WHERE q.position_id=p.id AND NOT EXISTS(SELECT 1 FROM "+allowedRows+" WHERE "+match+")) "+
+                        "AND NOT EXISTS(SELECT 1 FROM "+allowedRows+" WHERE own.position_id=p.id AND NOT EXISTS("+
+                        "SELECT 1 FROM dbo.procurement q"+hold+" WHERE "+match+")) ";
+                }
             }
             cmd.CommandText="SELECT p.id,p.note,p.source_row FROM dbo.positions p WHERE p.id IN ("+ids+") "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.positions q"+hold+" WHERE (q.parent_id=p.id"+knownChildren+")"+
@@ -519,12 +565,15 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal SqlSummaryWorkbookSupplierLink? Link {get;set;}
         internal SqlSummaryWorkbookRetainedLink? RetainedLink {get;set;}
         internal SqlSummaryWorkbookRetainedNative? RetainedPreimage {get;set;}
+        internal IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink>? RootLinks {get;set;}
+        internal IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative>? RootPreimages {get;set;}
         internal bool Removing {get;set;}
     }
 
     private ExcelReplacementExecution PrepareExcelReplacementExecution(SqlConnection conn,SqlTransaction tx,
         byte[]? previousPartProof=null,SqlSummaryWorkbookCreatedProcurement? ownProcurement=null,
-        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null)
+        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null,
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative>? grouped=null)
     {
         if(!IsExcelReplacement || previous is null && previousPartProof is not null)
             throw InvalidReplacementTerms();
@@ -546,7 +595,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireExcelReplacementSections(conn,tx,default);
         RequireExcelReplacementTerms(conn,tx,default);
         RequireCurrent(conn,tx,before,catalogs.ToDictionary(p=>p.Key,p=>p.Value.Before),default);
-        state.Leaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true,ownProcurement,retainedProcurement);
+        state.Leaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true,ownProcurement,retainedProcurement,grouped);
         RequireExcelReplacementFamily(conn,tx,default,pin:true);
         RequireReplacementCatalog(conn,tx,state,default);
         return state;
@@ -663,7 +712,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         return part;
     }
 
-    private class WorkbookReplacementPart(SqlEstimateIdentityCommand command) : SqlSummaryWorkbookPart,ISqlSummaryWorkbookLinkedIdentityPart
+    private class WorkbookReplacementPart(SqlEstimateIdentityCommand command) : SqlSummaryWorkbookPart,
+        ISqlSummaryWorkbookLinkedIdentityPart,ISqlSummaryWorkbookGroupedIdentityPart
     {
         internal override SqlSummaryWorkbookPartKind PartKind=>SqlSummaryWorkbookPartKind.Identity;
         internal override SqlWriteIntent Intent=>command.Intent;
@@ -685,7 +735,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal override Staged ApplyStaged(SqlConnection conn,SqlTransaction tx,Prepared prepared)
         {
             var state=prepared as ExcelReplacementExecution ?? throw new InvalidOperationException("Expected exact replacement preparation.");
-            if(state.Link is not null || state.RetainedLink is not null)throw InvalidReplacementTerms();
+            if(state.Link is not null || state.RetainedLink is not null || state.RootLinks is not null)throw InvalidReplacementTerms();
             var receipt=command.ExecuteExcelReplacement(conn,tx,state);
             var artifact=receipt.GeneratedIdentity!.ToArray();
             return new(receipt,(c,t)=>command.VerifyExcelReplacementExecution(c,t,state,
@@ -710,7 +760,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         protected IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadNativeReceipt(SqlConnection conn,
             SqlTransaction tx,SqlWriteReceipt childReceipt,CancellationToken token,SqlSummaryWorkbookCreatedProcurement? ownProcurement,
-            SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null)
+            SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative>? grouped=null)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             if(!ReceiptMatches(childReceipt))return null;
@@ -718,7 +769,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             {
                 var proof=command.DecodeProof(childReceipt.GeneratedIdentity!,new(Intent));
                 command.RequireCurrent(conn,tx,command.after,proof.ToDictionary(p=>p.Key,p=>p.Value.After),token);
-                command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token,ownProcurement,retainedProcurement);
+                command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token,ownProcurement,retainedProcurement,grouped);
                 return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
             }
             catch(SqlWriteDependencyException){return null;}
@@ -828,6 +879,215 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             catch(SqlWriteDependencyException){return null;}
         }
+        private static SqlSummaryWorkbookSupplierLink RootDescription(SqlSummaryWorkbookRootLink link)
+        {
+            if(link.Missing is {} missing && link.Retained is null)return missing;
+            if(link.Retained is {} retained && link.Missing is null)
+                return new(retained.IdentityBefore,retained.BeforeCatalogId,retained.AfterName,retained.AfterUnit,retained.AfterCatalogId)
+                    {PreserveIdentity=retained.PreserveIdentity};
+            throw InvalidReplacementTerms();
+        }
+
+        public IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> CreateRootLinks(
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootBefore> originals)
+        {
+            if(command.previous is not null || originals.Count==0 || originals.Count>command.selected.Length)throw InvalidReplacementTerms();
+            var links=new Dictionary<long,SqlSummaryWorkbookRootLink>();
+            foreach(var (id,source) in originals.OrderBy(pair=>pair.Key))
+            {
+                if(!command.selectedIds.Contains(id) || id!=source.Identity.PositionId || command.original.HasChildren(id))
+                    throw InvalidReplacementTerms();
+                var old=command.before[id];var next=command.after[id];
+                var name=(string)next.Name.Value!;var unit=(string)next.Unit.Value!;var catalog=(long?)next.Catalog.Value;
+                bool preserved=old.Name.Equals(next.Name) && old.Unit.Equals(next.Unit) && old.Catalog.Equals(next.Catalog);
+                links.Add(id,source.Retained is {} retained
+                    ? new(null,new SqlSummaryWorkbookRetainedLink(retained,source.Identity,old,source.CatalogId,name,unit,catalog)
+                        {PreserveIdentity=preserved})
+                    : new(new SqlSummaryWorkbookSupplierLink(source.Identity,source.CatalogId,name,unit,catalog)
+                        {PreserveIdentity=preserved},null));
+            }
+            if(!MatchesRootLinks(links,false))throw InvalidReplacementTerms();
+            return new System.Collections.ObjectModel.ReadOnlyDictionary<long,SqlSummaryWorkbookRootLink>(links);
+        }
+
+        public bool MatchesRootLinks(IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,bool reversing)
+        {
+            if(this is ISqlSummaryWorkbookRetainedIdentityPart || links.Count==0 || links.Count>command.selected.Length)return false;
+            foreach(var (id,link) in links)
+            {
+                if(!command.selectedIds.Contains(id) || command.original.HasChildren(id) ||
+                    (link.Missing is null)==(link.Retained is null))return false;
+                var description=RootDescription(link);
+                var old=reversing?command.after[id]:command.before[id];
+                var next=reversing?command.before[id]:command.after[id];
+                if(description.Before.PositionId!=id ||
+                    !MatchesSupplierTransitionNative(command.original.Owner,old,next,description,
+                        requireActualCatalogChange:link.Retained is null,allowPreserveIdentity:true))return false;
+                if(link.Retained is {} retained && (retained.BeforeIdentity!=old || retained.Before.PositionId!=id ||
+                    retained.Before.ProcurementId<=0 || !ValidRetainedDigest(retained.Before.NativeDigest)))return false;
+            }
+            return true;
+        }
+
+        private IReadOnlyDictionary<long,long?> ResolveGroupedCatalogs(IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,
+            bool priorOrientation,IReadOnlyDictionary<long,CatalogDelta> proof)
+        {
+            var keys=new Dictionary<string,long?>(StringComparer.Ordinal);
+            var resolved=new Dictionary<long,long?>();
+            foreach(var pair in links)
+            {
+                var description=RootDescription(pair.Value);var delta=proof[pair.Key];
+                if(description.PreserveIdentity)
+                {
+                    if(description.BeforeCatalogId!=description.AfterCatalogId || description.BeforeCatalogId is <=0 ||
+                        delta.Before!=description.BeforeCatalogId || delta.After!=description.BeforeCatalogId)
+                        throw InvalidReplacementTerms();
+                    resolved.Add(pair.Key,description.BeforeCatalogId);
+                    continue;
+                }
+                var actual=ResolveSupplierTransitionCatalog(description,
+                    priorOrientation,delta,requireActualCatalogChange:pair.Value.Retained is null);
+                var key=Catalog.Key(description.AfterName,description.AfterUnit);
+                if(keys.TryGetValue(key,out var previousId) && previousId!=actual)throw InvalidReplacementTerms();
+                keys[key]=actual;
+                resolved.Add(pair.Key,actual);
+            }
+            return resolved;
+        }
+
+        public IReadOnlyDictionary<long,long?> ResolveRootCatalogs(IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,
+            bool reversing,SqlWriteReceipt own)
+        {
+            if(!MatchesRootLinks(links,reversing) || !ReceiptMatches(own))throw InvalidReplacementTerms();
+            return ResolveGroupedCatalogs(links,reversing,command.DecodeProof(own.GeneratedIdentity!,new(Intent)));
+        }
+
+        public IReadOnlyDictionary<long,long?> ResolvePriorRootCatalogs(IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,
+            bool reversing,byte[] previousArtifact)
+        {
+            if(!MatchesRootLinks(links,reversing) || command.previous is not {} prior)throw InvalidReplacementTerms();
+            return ResolveGroupedCatalogs(links,!reversing,command.DecodeProof(previousArtifact,prior));
+        }
+
+        protected SqlSummaryWorkbookRetainedProcurement RequireRetainedWitness(SqlSummaryWorkbookRetainedProcurement before,
+            SqlSummaryWorkbookRetainedProcurement current,SqlSummaryWorkbookRetainedProof? own,Guid operation)
+        {
+            if(!MatchesRetainedProcurement(before,current,own is not null))throw InvalidReplacementTerms();
+            if(own is not null && (own.Current!=current || own.OperationId!=operation ||
+                own.Session!=Intent.ClientSessionId || own.Epoch!=Intent.ProtocolEpoch || !ValidRetainedDigest(own.Fingerprint)))
+                throw InvalidReplacementTerms();
+            return current;
+        }
+
+        private static bool SameRootMap<T>(IReadOnlyDictionary<long,T> first,IReadOnlyDictionary<long,T> second) =>
+            first.Count==second.Count && first.All(pair=>second.TryGetValue(pair.Key,out var value) &&
+                EqualityComparer<T>.Default.Equals(pair.Value,value));
+
+        private static void RequireGroupedCatalogs(IReadOnlyDictionary<long,long?> catalogs,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> native)
+        {
+            if(catalogs.Count!=native.Count || catalogs.Any(pair=>!native.TryGetValue(pair.Key,out var proof) ||
+                proof.CatalogId!=pair.Value))throw InvalidReplacementTerms();
+        }
+
+        private IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> RequireGroupedNative(
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,bool reversing,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> native,Guid operation,bool terminal,bool initial=false)
+        {
+            if(links.Count!=native.Count)throw InvalidReplacementTerms();
+            var allowed=new Dictionary<long,SqlSummaryWorkbookRootNative>();
+            foreach(var (id,link) in links)
+            {
+                if(!native.TryGetValue(id,out var proof))throw InvalidReplacementTerms();
+                if(link.Missing is {} missing)
+                {
+                    if(proof.Retained is not null || proof.RetainedReceipt is not null)throw InvalidReplacementTerms();
+                    bool exists=reversing!=terminal;
+                    var own=RequireOwnProcurement(missing,proof.Created,
+                        required:exists || terminal && reversing && proof.Created is not null,operation);
+                    // The deleted own procurement can appear in the inverse
+                    // artifact, but its final business row has to be absent.
+                    allowed.Add(id,proof with {Created=exists?own:null});
+                }
+                else if(link.Retained is {} retained)
+                {
+                    if(proof.Created is not null || proof.Retained is not {} current ||
+                        initial && proof.RetainedReceipt is not null)throw InvalidReplacementTerms();
+                    _=RequireRetainedWitness(retained.Before,current,proof.RetainedReceipt,operation);
+                    allowed.Add(id,proof);
+                }
+                else throw InvalidReplacementTerms();
+            }
+            return allowed;
+        }
+
+        public Prepared ValidateGroupedPreimage(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,bool reversing,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> preimages)
+        {
+            if(!MatchesRootLinks(links,reversing) || (command.previous is null)!=(priorArtifact is null) ||
+                reversing && command.previous is null)throw InvalidReplacementTerms();
+            var catalogs=priorArtifact is null?links.ToDictionary(pair=>pair.Key,pair=>RootDescription(pair.Value).BeforeCatalogId):
+                ResolvePriorRootCatalogs(links,reversing,priorArtifact);
+            RequireGroupedCatalogs(catalogs,preimages);
+            var expected=RequireGroupedNative(links,reversing,preimages,command.previous?.OperationId??Guid.Empty,
+                terminal:false,initial:command.previous is null);
+            var state=command.PrepareExcelReplacementExecution(conn,tx,priorArtifact,grouped:expected);
+            state.RootLinks=links.ToDictionary(pair=>pair.Key,pair=>pair.Value);
+            state.RootPreimages=preimages.ToDictionary(pair=>pair.Key,pair=>pair.Value);
+            state.Removing=reversing;
+            return state;
+        }
+
+        public SqlSummaryWorkbookGroupedStaged ApplyGrouped(SqlConnection conn,SqlTransaction tx,Prepared prepared,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,bool reversing,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> current)
+        {
+            if(prepared is not ExcelReplacementExecution state || state.RootLinks is not {} frozen ||
+                state.RootPreimages is not {} preimages || state.Removing!=reversing || !SameRootMap(frozen,links) ||
+                !MatchesRootLinks(links,reversing) || !reversing && !SameRootMap(preimages,current))
+                throw InvalidReplacementTerms();
+            command.RequireReplacementPhase(conn,tx,state,applied:false);
+            RequireGroupedCatalogs(preimages.ToDictionary(pair=>pair.Key,pair=>pair.Value.CatalogId),current);
+            if(reversing)
+            {
+                // All supplier inverses have completed before any replacement
+                // DML. Validate the precise resulting absence/retained image.
+                foreach(var (id,prior) in preimages)
+                    if(prior.Created is {} before && current[id].Created is {} deleted &&
+                        (before.ProcurementId!=deleted.ProcurementId || before.SupplierId!=deleted.SupplierId))
+                        throw InvalidReplacementTerms();
+                var expected=RequireGroupedNative(links,true,current,Intent.OperationId,terminal:true);
+                if(!command.ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true,grouped:expected).SequenceEqual(state.Leaves))
+                    throw InvalidReplacementTerms();
+            }
+            else _=RequireGroupedNative(links,false,current,command.previous?.OperationId??Guid.Empty,
+                terminal:false,initial:command.previous is null);
+            var receipt=command.ExecuteExcelReplacement(conn,tx,state);
+            var artifact=receipt.GeneratedIdentity!.ToArray();
+            return new(receipt,(c,t,terminal)=>
+            {
+                var catalogs=ResolveRootCatalogs(frozen,reversing,receipt);
+                RequireGroupedCatalogs(catalogs,terminal);
+                var expected=RequireGroupedNative(frozen,reversing,terminal,Intent.OperationId,terminal:true);
+                command.VerifyExcelReplacementExecution(c,t,state,()=>command.DecodeProof(artifact,new(Intent)),default,
+                    grouped:expected);
+            });
+        }
+
+        public IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadGroupedReceiptValues(SqlConnection conn,SqlTransaction tx,
+            SqlWriteReceipt childReceipt,IReadOnlyDictionary<long,SqlSummaryWorkbookRootLink> links,bool reversing,
+            IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative> terminal,CancellationToken token)
+        {
+            try
+            {
+                RequireGroupedCatalogs(ResolveRootCatalogs(links,reversing,childReceipt),terminal);
+                var expected=RequireGroupedNative(links,reversing,terminal,Intent.OperationId,terminal:true);
+                return ReadNativeReceipt(conn,tx,childReceipt,token,ownProcurement:null,grouped:expected);
+            }
+            catch(SqlWriteDependencyException){return null;}
+        }
+
     }
 
     private sealed class RetainedWorkbookReplacementPart(SqlEstimateIdentityCommand command,
@@ -869,12 +1129,7 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         private SqlSummaryWorkbookRetainedProcurement RequireRetainedState(SqlSummaryWorkbookRetainedNative native,Guid operation)
         {
-            var current=native.Current;
-            if(!MatchesRetainedProcurement(link.Before,current,native.OwnSupplierProof is not null))throw InvalidReplacementTerms();
-            if(native.OwnSupplierProof is {} own && (own.Current!=current || own.OperationId!=operation ||
-                own.Session!=Intent.ClientSessionId || own.Epoch!=Intent.ProtocolEpoch || !ValidRetainedDigest(own.Fingerprint)))
-                throw InvalidReplacementTerms();
-            return current;
+            return RequireRetainedWitness(link.Before,native.Current,native.OwnSupplierProof,operation);
         }
 
         public Prepared ValidateRetainedPreimage(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact,
@@ -980,10 +1235,19 @@ internal sealed partial class SqlEstimateIdentityCommand
         current.NativeDigest==original.NativeDigest && (confirmedSupplierChange || current==original);
 
     internal static bool MatchesSupplierTransitionNative(SqlSectionIdentity owner,Row old,Row next,
-        SqlSummaryWorkbookSupplierLink link,bool requireActualCatalogChange=true)
+        SqlSummaryWorkbookSupplierLink link,bool requireActualCatalogChange=true,bool allowPreserveIdentity=false)
     {
         var source=link.Before;
-        return LegacyExcelReplacementOwner(owner) && owner is {Schema32Fixture:true,CompanyId:null,
+        bool numericChange=!old.Quantity.Equals(next.Quantity) || !old.Price.Equals(next.Price) ||
+            !old.Purchase.Equals(next.Purchase) || old.WorkScalarsCaptured && next.WorkScalarsCaptured &&
+            (!old.WorkCost.Equals(next.WorkCost) || !old.WorkSell.Equals(next.WorkSell));
+        bool shape=link.PreserveIdentity
+            ? allowPreserveIdentity && source.Name==link.AfterName && source.Unit==link.AfterUnit &&
+                link.BeforeCatalogId==link.AfterCatalogId && link.BeforeCatalogId is not <=0 && numericChange
+            : (source.Name!=link.AfterName || source.Unit!=link.AfterUnit) && link.BeforeCatalogId is not <=0 && link.AfterCatalogId is >=0 &&
+                (link.BeforeCatalogId!=link.AfterCatalogId || !requireActualCatalogChange &&
+                    Catalog.Key(source.Name,source.Unit)==Catalog.Key(link.AfterName,link.AfterUnit));
+        return shape && LegacyExcelReplacementOwner(owner) && owner is {Schema32Fixture:true,CompanyId:null,
             ParentKind:null,ParentBaseId:null,AnnexNumber:""} && source is {ParentId:null,Locked:false} &&
             owner.ContractId>0 && owner.ObjectId>0 && source.PositionId>0 && source.SystemId>0 &&
             owner.ContractId==source.ContractId && owner.ObjectId==source.ObjectId && owner.ProtocolEpoch==source.ProtocolEpoch &&
@@ -994,10 +1258,6 @@ internal sealed partial class SqlEstimateIdentityCommand
             !EstimateStatistics.IsWorkName(source.Name) && !EstimateStatistics.IsWorkName(link.AfterName) &&
             old.Name.MatchesNative(source.Name) && old.Unit.MatchesNative(source.Unit) &&
             next.Name.MatchesNative(link.AfterName) && next.Unit.MatchesNative(link.AfterUnit) &&
-            (source.Name!=link.AfterName || source.Unit!=link.AfterUnit) &&
-            link.BeforeCatalogId is not <=0 && link.AfterCatalogId is >=0 &&
-            (link.BeforeCatalogId!=link.AfterCatalogId || !requireActualCatalogChange &&
-                Catalog.Key(source.Name,source.Unit)==Catalog.Key(link.AfterName,link.AfterUnit)) &&
             old.Catalog.MatchesNative(link.BeforeCatalogId) && next.Catalog.MatchesNative(link.AfterCatalogId);
     }
 
@@ -1006,7 +1266,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         var original=removing?delta.After:delta.Before;
         var renamed=removing?delta.Before:delta.After;
-        if(original!=link.BeforeCatalogId || renamed is not >0 ||
+        if(link.PreserveIdentity || original!=link.BeforeCatalogId || renamed is not >0 ||
             link.AfterCatalogId is not >=0 || link.AfterCatalogId!=0 && renamed!=link.AfterCatalogId ||
             renamed==original && (requireActualCatalogChange || link.AfterCatalogId==0 ||
                 Catalog.Key(link.Before.Name,link.Before.Unit)!=Catalog.Key(link.AfterName,link.AfterUnit)))throw InvalidReplacementTerms();
@@ -1015,7 +1275,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private void RequireExcelReplacementReceiptPostimage(SqlConnection conn,SqlTransaction tx,
         IReadOnlyDictionary<long,CatalogDelta> proof,CancellationToken token,SqlSummaryWorkbookCreatedProcurement? ownProcurement=null,
-        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null)
+        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null,
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative>? grouped=null)
     {
         if(proof.Any(pair=>after[pair.Key].Catalog.Value is 0L
             ? pair.Value.After is not >0 : !after[pair.Key].Catalog.MatchesNative(pair.Value.After)))
@@ -1026,7 +1287,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(generated.Any(g=>keys[g.Item1]!=g.Item2))throw InvalidReplacementTerms();
         RequireExcelReplacementSections(conn,tx,token);
         RequireExcelReplacementTerms(conn,tx,token,terminal:true);
-        _=ReadExcelReplacementLeafEvidence(conn,tx,token,pin:false,ownProcurement,retainedProcurement);
+        _=ReadExcelReplacementLeafEvidence(conn,tx,token,pin:false,ownProcurement,retainedProcurement,grouped);
         RequireExcelReplacementFamily(conn,tx,token,pin:false);
     }
 
@@ -1041,7 +1302,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     private void VerifyExcelReplacementExecution(SqlConnection conn,SqlTransaction tx,ExcelReplacementExecution state,
         Func<IReadOnlyDictionary<long,CatalogDelta>> readProof,CancellationToken token,SqlSummaryWorkbookCreatedProcurement? ownProcurement=null,
-        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null)
+        SqlSummaryWorkbookRetainedProcurement? retainedProcurement=null,
+        IReadOnlyDictionary<long,SqlSummaryWorkbookRootNative>? grouped=null)
     {
         RequireReplacementPhase(conn,tx,state,applied:true);
         var catalogs=state.Catalogs;
@@ -1050,7 +1312,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireCurrent(conn,tx,after,catalogs.ToDictionary(p=>p.Key,p=>p.Value.After),token);
         RequireExcelReplacementFamily(conn,tx,token,pin:true);
         var proof=readProof();
-        if(!ReadExcelReplacementLeafEvidence(conn,tx,token,pin:true,ownProcurement,retainedProcurement).SequenceEqual(state.Leaves) ||
+        if(!ReadExcelReplacementLeafEvidence(conn,tx,token,pin:true,ownProcurement,retainedProcurement,grouped).SequenceEqual(state.Leaves) ||
             catalogs.Any(entry=>proof[entry.Key]!=entry.Value))
             throw new SqlWriteDependencyException("Не подтверждены примечания, история импорта или квитанция замены.");
         RequireReplacementCatalog(conn,tx,state,token);
