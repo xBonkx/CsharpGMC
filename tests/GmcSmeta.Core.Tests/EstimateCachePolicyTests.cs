@@ -69,6 +69,6 @@ public sealed class EstimateCachePolicyTests
         Assert.Contains("id != protectedId", cache);
         Assert.Contains("EstimateCachePolicy.SelectEvictions", cache);
         Assert.Contains("!HasNestedCacheActivity;", view);
-        Assert.Contains("main.ScheduleEstimateCacheTrim();", view);
+        Assert.Contains("metadataOwner.ScheduleEstimateCacheTrim();", view);
     }
 }

@@ -16,8 +16,10 @@ public sealed class EstimateHeaderMutationSourceTests
     {
         var code = Source("GmcSmeta.App", "EstimateView.Header.cs");
         Assert.Contains("!_doc.IsStage && !_doc.StageRest", code);
-        Assert.Contains("SaveKpPhaseAsync(snapshot, revision, phaseKey)", code);
-        Assert.Contains("SaveKpPhaseAsync(snapshot, revision, \"\")", code);
+        Assert.Contains("OpenKpPhaseMenu(button, snapshot.KpPhase, phase => SaveKpPhaseAsync(snapshot, revision, phase))", code);
+        Assert.Contains("await save(phaseKey)", code);
+        Assert.Contains("await save(\"\")", code);
+        Assert.Contains("return SaveHeaderMutationAsync(snapshot, revision, false,", code);
         Assert.Contains("await _writeLock.WaitAsync()", code);
         Assert.Contains("revision != _serverRevision", code);
         Assert.Contains("await Task.Run(writer)", code);
@@ -44,7 +46,7 @@ public sealed class EstimateHeaderMutationSourceTests
         Assert.Contains("if (_isKp && toLock) return;", Source("GmcSmeta.App", "EstimateView.Header.cs"));
         Assert.Contains("var kp = ordinary && _isKp", code);
         Assert.Contains("var annex = ordinary && _doc.Kind == \"main\"", code);
-        Assert.Contains("DeleteContract_Click, \"Trash\", () => ordinary && Write(false)", code);
+        Assert.Contains("DeleteContract_Click, \"Trash\", () => _scopedReadNonce is null && ordinary && Write(false)", code);
     }
 
     [Fact]
@@ -82,10 +84,12 @@ public sealed class EstimateHeaderMutationSourceTests
     {
         var view = Source("GmcSmeta.App", "EstimateView.xaml.cs");
         Assert.Contains("Workspace.ReadDocumentMetadata(read, _contractId, token, snapshotTx)", view);
-        Assert.Contains("Metadata: (DocRow?)metadata", view);
+        Assert.Contains("return new EstimateLoad(document, after, checkpoint, specHead,", view);
+        Assert.Contains("metadata, stageParent, cellBaseline);", view);
+        Assert.Contains("if (before == after)", view);
         Assert.Contains("if (!identityChanged) _doc = metadata;", view);
         Assert.Contains("if (identityChanged) IsEnabled = false;", view);
-        Assert.Contains("main.PublishEstimateMetadata(this, metadata);", view);
+        Assert.Contains("metadataOwner.PublishEstimateMetadata(this, metadata);", view);
         var main = Source("GmcSmeta.App", "MainWindow.DocumentMutation.cs");
         Assert.Contains("Materials = previous.Materials", main);
         Assert.Contains("++_navigationDataGeneration;", main);
@@ -107,7 +111,7 @@ public sealed class EstimateHeaderMutationSourceTests
         Assert.Contains("_serverRevision = receipt.Revision;", writer);
         Assert.Contains("RecordChange(_contractId, receipt.Before, receipt.After)", writer);
         Assert.Contains("if (!dialog.WriteAttempted) return;", header);
-        Assert.Contains("pdf: pdf, expectedRevision: nonce is null ? revision : null", header);
+        Assert.Contains("pdf: pdf, vatLine: vatLine, expectedRevision: nonce is null ? revision : null", header);
         var dialog = Source("GmcSmeta.App", "RateTransferDialog.xaml.cs");
         Assert.Contains("revision != _expectedRevision || !_canApply()", dialog);
         Assert.Contains("WriteAttempted = true;", dialog);

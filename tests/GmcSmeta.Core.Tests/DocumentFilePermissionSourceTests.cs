@@ -116,8 +116,11 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("IsLoaded && !_detached && CanTransferDocument", estimate);
         var agreement = Read("GmcSmeta.App", "MainWindow.AgreementCard.cs");
         Assert.Contains("CaptureDocumentFileRoute(connection)", agreement);
-        Assert.Contains("AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId)", agreement);
+        Assert.Contains("AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId,", agreement);
         Assert.Contains("PageHost.Content is EstimateView { ScopedNonce: not null }", agreement);
+        Assert.Contains("route.Cursor, LiveFloor,", agreement);
+        Assert.Contains("DocumentFileRouteCurrent(route) && ReferenceEquals(pageAtOpen, PageHost.Content)", agreement);
+        Assert.Contains("if (LiveFloor() is null) return;", agreement);
         Assert.Contains("if (!SqlWritesEnabled) return;", agreement);
     }
 }

@@ -75,8 +75,11 @@ public sealed class ContextTargetReadinessTests
         Assert.Contains("_contractId == menuContractId", menu);
         Assert.Contains("ReferenceEquals(_sheet, menuSheet)", menu);
         Assert.Contains("SequenceEqual(menuRows)", menu);
-        Assert.Contains("if (CanExecute()) FillRest_Click", menu);
-        Assert.Contains("if (CanExecute()) ClearSelected_Click", menu);
+        Assert.Contains("bool CanFill() => menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0", menu);
+        Assert.Contains("CanRead() && CanFillScopedSelection(menuRows)", menu);
+        Assert.Contains("if (CanFill()) FillRest_Click", menu);
+        Assert.Contains("CanRead() && CanClearScopedSelection(menuRows)", menu);
+        Assert.Contains("if (CanClear()) ClearSelected_Click", menu);
     }
 
     [Theory]

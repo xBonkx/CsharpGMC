@@ -283,7 +283,7 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("ReferenceEquals(ownerWindow, Window.GetWindow(this))", entry[capture..commit]);
         var menu = Read("EstimateView.DocumentActions.cs");
         Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
-        Assert.Contains("disabledReason: () => ScopedExcelAppendUnavailableReason(snapshot)", menu);
+        Assert.Contains("() => ScopedExcelAppendUnavailableReason(snapshot), kp, scopedOnly: true", menu);
         Assert.Contains("if (ExcelMenuCurrent()) ImportFile_Click(s, args);", menu);
         Assert.Contains("Очистите поиск и фильтры", route);
         Assert.Equal(2, entry.Split("ImportStructuredExcelFile(dialog.FileName, revision, baseline, RouteIdentityCurrent)").Length - 1);
