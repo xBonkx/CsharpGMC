@@ -67,6 +67,49 @@ internal static class PackageIntegrity
         }
     }
 
+    // Runtime selection must not launch an older/unknown app which might ignore
+    // its reserved arguments. Verify the capability and the executable contract
+    // against the existing installation seal without hashing the entire runtime.
+    internal static bool VerifySelectedFiles(string directory, string version, int schema,
+        string? manifestHash, IReadOnlyList<string> files)
+    {
+        if (!IsHash(manifestHash) || files.Count == 0) return false;
+        try
+        {
+            if (ReadSchema(directory, version) != schema) return false;
+            var manifest = Path.Combine(directory, ManifestFile);
+            RequireRegularFile(manifest);
+            using var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length is <= 0 or > 1024 * 1024) return false;
+            var bytes = new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            if (stream.ReadByte() != -1 || !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)),
+                manifestHash, StringComparison.OrdinalIgnoreCase)) return false;
+            using var json = JsonDocument.Parse(bytes);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) return false;
+            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in json.RootElement.EnumerateObject())
+                if (entry.Value.ValueKind != JsonValueKind.String || entry.Value.GetString() is not { } expected ||
+                    !IsHash(expected) || !hashes.TryAdd(entry.Name, expected)) return false;
+            foreach (var name in files)
+            {
+                if (string.IsNullOrEmpty(name) || name is "." or ".." ||
+                    Path.GetFileName(name) != name || Path.IsPathRooted(name) || !hashes.TryGetValue(name, out var expected))
+                    return false;
+                var path = Path.Combine(directory, name);
+                RequireRegularFile(path);
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!string.Equals(Convert.ToHexString(SHA256.HashData(file)), expected, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
     private static int ReadSchema(string directory, string version)
     {
         RequirePackageRoot(directory);

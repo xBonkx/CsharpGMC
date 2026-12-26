@@ -27,4 +27,15 @@ public sealed class LauncherUpdatePolicyTests
         Assert.False(LauncherUpdatePolicy.NeedsDownload("1.26.0", Hash.ToUpperInvariant(), "1.27.0", "\uFEFF" + Manifest(Hash).Replace("\n", "\r\n")));
     [Fact] public void NonHexIdentityIsNotTrusted() =>
         Assert.Null(LauncherUpdatePolicy.SourceHash(Manifest(new string('z', 64))));
+    [Fact]
+    public void FxRequiresActualBootstrapSourceStampAndNativeRuntime()
+    {
+        Assert.False(LauncherUpdatePolicy.CanAdoptFramework(true,"1.35.31",Hash)); // old tiny bootstrap
+        Assert.False(LauncherUpdatePolicy.CanAdoptFramework(true,"1.35.32+"+new string('b',64),Hash));
+        Assert.False(LauncherUpdatePolicy.CanAdoptFramework(false,"1.35.32+"+Hash,Hash));
+        Assert.False(LauncherUpdatePolicy.CanAdoptFramework(true,"1.35.32+"+Hash,null));
+        Assert.True(LauncherUpdatePolicy.CanAdoptFramework(true,"1.35.32+"+Hash,Hash));
+        Assert.False(LauncherUpdatePolicy.NeedsDownload("1.35.32",LauncherUpdatePolicy.BootstrapSourceHash("1.35.32+"+Hash),"1.35.33",Manifest(Hash)));
+        Assert.True(LauncherUpdatePolicy.NeedsDownload("1.35.31",LauncherUpdatePolicy.BootstrapSourceHash("1.35.31"),"1.35.32",Manifest(Hash)));
+    }
 }

@@ -7,51 +7,13 @@ namespace GmcSmeta.Launcher;
 /// <summary>Установленная рядом с пользователем копия WPF-программы.</summary>
 internal sealed partial record InstalledApp
 {
-    public void Launch(string? connectionString = null, bool autoRestart = false)
+    public void Launch(string? connectionString = null, bool autoRestart = false, OfficeRuntimeLaunch? runtime = null)
     {
-        var start = new ProcessStartInfo(Exe)
-        {
-            WorkingDirectory = Directory,
-            UseShellExecute = false,
-        };
-        if (connectionString is not null)
-            start.Environment["GMC_SMETA_SQL_CONNECTION"] = connectionString;
-        start.Environment["GMC_SMETA_AUTO_RESTART"] = autoRestart ? "1" : "0";
+        var start = CreateStartInfo(connectionString, autoRestart, runtime);
         StartupTrace.Mark(Flavor == "fx" ? "launcher_app_flavor_fx" : "launcher_app_flavor_sc");
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить установленный EXE.");
         if (StartupTrace.Enabled)
             StartupTrace.Sample("launcher_child_pid", child.Id);
-    }
-}
-
-/// <summary>Какая сборка нужна этому компьютеру: с .NET 10 или автономная.</summary>
-internal static class RuntimeProbe
-{
-    public static bool HasDesktopRuntime10()
-    {
-        var roots = new List<string>();
-        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        if (!string.IsNullOrWhiteSpace(programFiles))
-            roots.Add(Path.Combine(programFiles, "dotnet", "shared", "Microsoft.WindowsDesktop.App"));
-        var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        if (!string.IsNullOrWhiteSpace(programFilesX86))
-            roots.Add(Path.Combine(programFilesX86, "dotnet", "shared", "Microsoft.WindowsDesktop.App"));
-        var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
-        if (!string.IsNullOrWhiteSpace(dotnetRoot))
-            roots.Add(Path.Combine(dotnetRoot, "shared", "Microsoft.WindowsDesktop.App"));
-
-        foreach (var root in roots)
-        {
-            if (!Directory.Exists(root)) continue;
-            foreach (var directory in Directory.EnumerateDirectories(root))
-            {
-                var name = Path.GetFileName(directory);
-                var dash = name.IndexOf('-');
-                if (dash > 0) name = name[..dash];
-                if (Version.TryParse(name, out var version) && version.Major == 10) return true;
-            }
-        }
-        return false;
     }
 }
 
@@ -76,18 +38,23 @@ internal sealed class AppInstaller
 
     public string PreferredFlavor => RuntimeProbe.HasDesktopRuntime10() ? "fx" : "sc";
 
-    public InstalledApp Install(ReleaseInfo release, Action<string>? validateCandidate = null)
+    public InstalledApp Install(ReleaseInfo release, Action<string>? validateCandidate = null,
+        bool allowFramework = true, string? releaseChecksums = null)
     {
         if (!AppVersion.CanOfferRelease(null, release.Version))
             throw new InvalidOperationException("Некорректная версия выпуска.");
         if (_paths.IsDemo) DemoReleasePolicy.RequireSmokeValidator(validateCandidate);
-        var preferred = PreferredFlavor;
+        var preferred = allowFramework ? PreferredFlavor : "sc";
         var asset = release.Assets.FirstOrDefault(a =>
             string.Equals(a.Name, AssetNameFor(preferred), StringComparison.OrdinalIgnoreCase));
         var flavor = preferred;
         if (asset is null)
         {
-            flavor = preferred == "fx" ? "sc" : "fx";
+            // Framework-dependent Win-x64 must never be a fallback without
+            // a compatible runtime and (ordinary launcher) verified bootstrap.
+            if (preferred != "fx")
+                throw new InvalidOperationException("Автономный пакет не найден; запуск неподдерживаемой FX версии запрещён.");
+            flavor = "sc";
             asset = release.Assets.FirstOrDefault(a =>
                 string.Equals(a.Name, AssetNameFor(flavor), StringComparison.OrdinalIgnoreCase));
             if (asset is null)
@@ -99,7 +66,7 @@ internal sealed class AppInstaller
 
         string? checksums;
         using (StartupTrace.MeasureElapsed("launcher_checksum_manifest"))
-            checksums = _releases.TryGetChecksums(release);
+            checksums = releaseChecksums ?? _releases.TryGetChecksums(release);
         var expected = GitHubReleases.FindChecksum(checksums, asset.Name);
         if (!PackageIntegrity.IsHash(expected))
             throw new InvalidOperationException("В выпуске нет SHA-256 для " + asset.Name + ".");
@@ -208,26 +175,47 @@ internal sealed class AppInstaller
 /// <summary>Обновление самого запускающего EXE проверенным файлом.</summary>
 internal static class LauncherSelfUpdate
 {
-    public static bool TryUpdate(GitHubReleases releases, ReleaseInfo release, ConsoleUi ui)
+    // Inspect the actual stable executable, never the source stamp of the
+    // managed host that it happened to start. Office self-update is bounded
+    // to the same standard installation/shortcut used by the bootstrap.
+    private static string? SelfPath(AppPaths paths)
+    {
+        var self = Environment.GetEnvironmentVariable("GMC_SMETA_BOOTSTRAP_PATH")
+            ?? Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(self) || !Path.IsPathFullyQualified(self)) return null;
+        self = Path.GetFullPath(self);
+        if (paths.IsOffice && !string.Equals(self, Path.Combine(paths.Root, OfficeLauncher.FileName), StringComparison.OrdinalIgnoreCase)) return null;
+        if (!string.Equals(Path.GetExtension(self), ".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(self) ||
+            (File.GetAttributes(self) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
+        return self;
+    }
+
+    internal static bool CanAdoptFramework(AppPaths paths, string? requiredSourceHash, bool runtimeAvailable)
+    {
+        if (!runtimeAvailable) return false;
+        try
+        {
+            var self = SelfPath(paths);
+            return self is not null && new FileInfo(self).Length < 100 * 1024 &&
+                LauncherUpdatePolicy.CanAdoptFramework(true, FileVersionInfo.GetVersionInfo(self).ProductVersion, requiredSourceHash);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            System.Security.SecurityException or System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    public static bool TryUpdate(GitHubReleases releases, ReleaseInfo release, ConsoleUi ui, AppPaths paths, string? checksums)
     {
         if (Environment.GetEnvironmentVariable("GMC_SMETA_NO_SELF_UPDATE") == "1") return true;
-
         var asset = release.Assets.FirstOrDefault(a =>
             string.Equals(a.Name, AppInstaller.AssetLauncher, StringComparison.OrdinalIgnoreCase));
         if (asset is null) return true;
-
-        var self = Environment.GetEnvironmentVariable("GMC_SMETA_BOOTSTRAP_PATH")
-            ?? Process.GetCurrentProcess().MainModule?.FileName;
-        if (string.IsNullOrWhiteSpace(self) || !File.Exists(self)) return true;
-        self = Path.GetFullPath(self);
-        if (!string.Equals(Path.GetExtension(self), ".exe", StringComparison.OrdinalIgnoreCase)) return true;
-        if (!AppVersion.IsOlder(AppVersion.CurrentLauncher(), release.Version)) return true;
-
         try
         {
-            var checksums = releases.TryGetChecksums(release);
-            if (!LauncherUpdatePolicy.NeedsDownload(AppVersion.CurrentLauncher(),
-                    AppVersion.CurrentLauncherSourceHash(), release.Version, checksums))
+            var self = SelfPath(paths);
+            if (self is null) return false;
+            var actual = FileVersionInfo.GetVersionInfo(self);
+            if (!LauncherUpdatePolicy.NeedsDownload(actual.FileVersion,
+                    LauncherUpdatePolicy.BootstrapSourceHash(actual.ProductVersion), release.Version, checksums))
             {
                 ui.Info("Лаунчер не изменился — повторная загрузка не нужна.");
                 return true;
@@ -264,12 +252,11 @@ internal static class LauncherSelfUpdate
     }
 
     /// <summary>Убирает файл, оставшийся от прошлого обновления самого себя.</summary>
-    public static void CleanupOld()
+    public static void CleanupOld(AppPaths paths)
     {
         try
         {
-            var self = Environment.GetEnvironmentVariable("GMC_SMETA_BOOTSTRAP_PATH")
-                ?? Process.GetCurrentProcess().MainModule?.FileName;
+            var self = SelfPath(paths);
             if (string.IsNullOrWhiteSpace(self)) return;
             var backup = Path.GetFullPath(self) + ".old";
             if (File.Exists(backup)) File.Delete(backup);

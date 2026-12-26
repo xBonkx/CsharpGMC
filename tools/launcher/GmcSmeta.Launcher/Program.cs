@@ -2,6 +2,18 @@ using System.Diagnostics;
 using GmcSmeta.Launcher;
 using GmcSmeta.Core;
 
+// A reserved offline release check, before any standard or DEMO installation.
+// Invalid or mixed arguments cannot fall through to a real application launch.
+if (args.Any(a => a.StartsWith(OfficeRuntimePackageCheck.Switch, StringComparison.OrdinalIgnoreCase)))
+{
+    if (args is not [OfficeRuntimePackageCheck.Switch, var packageDirectory])
+    {
+        Environment.ExitCode = 2;
+        return;
+    }
+    Environment.ExitCode = OfficeRuntimePackageCheck.Run(packageDirectory);
+    return;
+}
 // The test executable must never fall through into the ordinary launcher.
 if (DemoReleasePolicy.IsDemoEntry(args, Path.GetFileName(Environment.ProcessPath)))
 {
@@ -29,6 +41,15 @@ try
     var paths = AppPaths.Create(office);
     if (office && OfficeLauncher.InstallLauncher(paths.Root, args))
         return;
+    // Select once for this launch, from the exact standard installation only.
+    // Update-only/diagnostic modes still work if the operator must repair config.
+    var runtime = OfficeRuntimeLaunch.Read(office && !options.UpdateOnly && !options.Check && !options.Dev, paths.Root);
+    void LaunchInstalled(InstalledApp app, bool autoRestart = false) =>
+        app.Launch(office && runtime is null ? OfficeLauncher.ConnectionString : null, autoRestart, runtime);
+    bool FrameworkReady(string? sourceHash) => LauncherSelfUpdate.CanAdoptFramework(paths, sourceHash, RuntimeProbe.HasDesktopRuntime10());
+    InstalledApp? LaunchCandidate(InstalledApp? current, string? sourceHash = null) =>
+        InstalledApp.SelectLaunchable(current, paths.Apps, paths.PreviousStateFile,
+            current?.Flavor != "fx" || FrameworkReady(sourceHash ?? AppVersion.CurrentLauncherSourceHash()), runtime);
     var installed = InstalledApp.Load(paths);
     StartupTrace.Mark("launcher_installed_state_read");
 
@@ -38,7 +59,7 @@ try
             throw new InvalidOperationException("--rollback несовместим с --dev, --update-only и --check.");
         using var rollbackLock = LauncherUpdateLock.TryAcquire();
         if (rollbackLock is null) throw new InvalidOperationException("Обновление уже выполняется.");
-        var restored = InstalledApp.Rollback(paths.Apps, paths.StateFile, paths.PreviousStateFile);
+        var restored = InstalledApp.Rollback(paths.Apps, paths.StateFile, paths.PreviousStateFile, runtime);
         ui.Done($"Возвращена версия {restored.Version}. Запустите программу с ярлыка. База данных не изменялась.");
         return;
     }
@@ -67,20 +88,23 @@ try
             throw new InvalidOperationException("--no-update несовместим с --update-only.");
         if (installed is null)
             throw new InvalidOperationException("Программа ещё не установлена. Запустите лаунчер без --no-update для установки.");
-        ui.Info("Запускаю установленную версию " + installed.Version + " без проверки GitHub.");
+        var candidate = LaunchCandidate(installed) ?? throw new InvalidOperationException("FX версия недоступна. Запустите --update-only.");
+        ui.Info("Запускаю установленную версию " + candidate.Version + " без проверки GitHub.");
         StartupTrace.Mark("launcher_app_launch_begin");
-        installed.Launch(office ? OfficeLauncher.ConnectionString : null);
+        LaunchInstalled(candidate);
         StartupTrace.Mark("launcher_app_launch_returned");
         return;
     }
 
-    // The installed, validated build must not wait for GitHub, GCM, or runtime probing.
+    // The installed build must not wait for GitHub or GCM; only FX needs local runtime probing.
     // A detached worker prepares the next release without restarting this process.
-    if (installed is not null && !options.UpdateOnly)
+    if (!options.UpdateOnly && LaunchCandidate(installed) is { } fastCandidate)
     {
-        ui.Info("Запускаю установленную версию " + installed.Version + "; обновления проверятся в фоне.");
+        if (!ReferenceEquals(fastCandidate, installed))
+            ui.Warn("FX версия недоступна; временно запускаю проверенную автономную версию.");
+        ui.Info("Запускаю установленную версию " + fastCandidate.Version + "; обновления проверятся в фоне.");
         StartupTrace.Mark("launcher_app_launch_begin");
-        installed.Launch(office ? OfficeLauncher.ConnectionString : null, autoRestart: true);
+        LaunchInstalled(fastCandidate, autoRestart: true);
         StartupTrace.Mark("launcher_app_launch_returned");
         if (!TryStartBackgroundUpdate())
             ui.Warn("Фоновая проверка не запущена. Проверка повторится при следующем запуске.");
@@ -92,9 +116,9 @@ try
     // The installed application has already been launched on the fast path.
     using var updateLock = LauncherUpdateLock.TryAcquire(TimeSpan.FromSeconds(1));
     installed = InstalledApp.Load(paths);
-    if (!options.UpdateOnly && installed is not null)
+    if (!options.UpdateOnly && LaunchCandidate(installed) is { } lockedCandidate)
     {
-        installed.Launch(office ? OfficeLauncher.ConnectionString : null, autoRestart: true);
+        LaunchInstalled(lockedCandidate, autoRestart: true);
         return;
     }
     if (updateLock is null)
@@ -123,17 +147,19 @@ try
         if (source is not null && OfflineReleasePackage.HasBundleFiles(source))
         {
             ui.ShowUpdate("Устанавливаем программу без интернета", "Проверяем локальный комплект выпуска.");
+            var packageSourceHash = LauncherUpdatePolicy.SourceHash(PackageIntegrity.ReadRegularText(Path.Combine(source, OfflineReleasePackage.Checksums)));
             installed = OfflineReleasePackage.Install(source, paths.Apps,
-                RuntimeProbe.HasDesktopRuntime10(), office ? "0.1.6" : null);
+                FrameworkReady(packageSourceHash), office ? "0.1.6" : null);
             installed.Save(paths);
             StartupTrace.Mark("launcher_offline_install_end");
             ui.ShowUpdate("Открываем программу", $"Версия {installed.Version}");
-            installed.Launch(office ? OfficeLauncher.ConnectionString : null, autoRestart: true);
+            var offlineCandidate = LaunchCandidate(installed, packageSourceHash) ?? throw new InvalidOperationException("FX среда недоступна; запуск отменён.");
+            LaunchInstalled(offlineCandidate, autoRestart: true);
             return;
         }
     }
 
-    LauncherSelfUpdate.CleanupOld();
+    LauncherSelfUpdate.CleanupOld(paths);
 
     var repository = Environment.GetEnvironmentVariable("GMC_SMETA_RELEASES");
     if (office || string.IsNullOrWhiteSpace(repository)) repository = GitHubReleases.DefaultRepository;
@@ -142,7 +168,7 @@ try
     var cachePath = Path.Combine(paths.Root, "release-check.json");
     string preferredFlavor;
     using (StartupTrace.Measure("launcher_runtime_probe"))
-        preferredFlavor = RuntimeProbe.HasDesktopRuntime10() ? "fx" : "sc";
+        preferredFlavor = FrameworkReady(AppVersion.CurrentLauncherSourceHash()) ? "fx" : "sc";
     ReleaseCheckKey Key(InstalledApp app) => new(repository!, app.Version, app.Flavor, app.Exe,
         app.InstalledUtc, AppVersion.CurrentLauncher(), preferredFlavor,
         Environment.GetEnvironmentVariable("GMC_SMETA_NO_SELF_UPDATE") == "1");
@@ -194,6 +220,7 @@ try
         return;
     }
 
+    string? selectedReleaseSourceHash = null;
     if (options.UpdateOnly && release is null && updateError is not null)
         throw new InvalidOperationException("Не удалось проверить обновления: " + updateError);
 
@@ -201,12 +228,23 @@ try
     {
         if (office && !OfficeLauncher.SupportsOfficeRelease(release.Version))
             throw new InvalidOperationException("Рабочая сборка ожидает опубликованный выпуск v0.1.6 или новее.");
+        // A legacy tiny bootstrap does not understand an FX pointer. Update
+        // that actual executable first and verify its source stamp before FX.
+        var releaseChecksums = releases.TryGetChecksums(release);
+        selectedReleaseSourceHash = LauncherUpdatePolicy.SourceHash(releaseChecksums);
+        StartupTrace.Mark("launcher_self_update_begin");
+        ui.Cancellation.ThrowIfCancellationRequested();
+        var launcherReady = LauncherSelfUpdate.TryUpdate(releases, release, ui, paths, releaseChecksums);
+        ui.Cancellation.ThrowIfCancellationRequested();
+        StartupTrace.Mark("launcher_self_update_end");
+        var allowFramework = launcherReady && FrameworkReady(selectedReleaseSourceHash);
+        preferredFlavor = allowFramework ? "fx" : "sc";
         var installer = new AppInstaller(releases, paths, ui);
-        var preferredAsset = AppInstaller.AssetNameFor(installer.PreferredFlavor);
+        var preferredAsset = AppInstaller.AssetNameFor(preferredFlavor);
         var flavorMismatch = release.Assets.Any(a =>
                 string.Equals(a.Name, preferredAsset, StringComparison.OrdinalIgnoreCase)) &&
             installed is not null &&
-            !string.Equals(installed.Flavor, installer.PreferredFlavor, StringComparison.OrdinalIgnoreCase);
+            !string.Equals(installed.Flavor, preferredFlavor, StringComparison.OrdinalIgnoreCase);
         var appUpdated = installed is null ||
             AppVersion.IsOlder(installed.Version, release.Version) ||
             flavorMismatch ||
@@ -218,7 +256,7 @@ try
                 : "Проверяем пакет обновления.");
             ui.Step($"2/3  Устанавливаю версию {release.Version}…");
             StartupTrace.Mark("launcher_install_begin");
-            installed = installer.Install(release);
+            installed = installer.Install(release, allowFramework: allowFramework, releaseChecksums: releaseChecksums);
             StartupTrace.Mark("launcher_install_end");
             ui.Info("Установлено в " + installed.Directory);
         }
@@ -227,15 +265,10 @@ try
             ui.Step($"2/3  Установлена последняя версия {release.Version}.");
         }
 
-        StartupTrace.Mark("launcher_self_update_begin");
-        ui.Cancellation.ThrowIfCancellationRequested();
-        var launcherReady = LauncherSelfUpdate.TryUpdate(releases, release, ui);
-        ui.Cancellation.ThrowIfCancellationRequested();
-        StartupTrace.Mark("launcher_self_update_end");
         if (launcherReady && installed is not null)
             ReleaseCheckCache.Save(cachePath, Key(installed), responseEtag, DateTimeOffset.UtcNow);
         if (options.BackgroundUpdate && appUpdated)
-            ui.FinishUpdate($"Версия {release.Version} готова", "Программа с поддержкой автоперезапуска откроет новую версию автоматически после завершения операций.");
+            ui.FinishUpdate($"Версия {release.Version} готова", "Новый запуск откроет обновление. Автоперезапуск используется только в режиме, где он безопасен.");
     }
     else if (installed is not null)
     {
@@ -250,13 +283,15 @@ try
             ui.Done($"Готово — установлена версия {installed.Version}. Запуск пропущен (--update-only).");
             return;
         }
-        ui.ShowUpdate("Открываем программу", $"Версия {installed.Version}");
+        var finalCandidate = LaunchCandidate(installed, selectedReleaseSourceHash) ??
+            throw new InvalidOperationException("FX версия недоступна; нет проверенного автономного пакета. Запуск отменён.");
+        ui.ShowUpdate("Открываем программу", $"Версия {finalCandidate.Version}");
         ui.Step("3/3  Запускаю программу…");
         StartupTrace.Mark("launcher_app_launch_begin");
-        installed.Launch(office ? OfficeLauncher.ConnectionString : null, autoRestart: true);
+        LaunchInstalled(finalCandidate, autoRestart: true);
         StartupTrace.Mark("launcher_app_launch_returned");
         Console.WriteLine();
-        ui.Done($"Готово — версия {installed.Version} запущена. Это окно можно закрыть.");
+        ui.Done($"Готово — версия {finalCandidate.Version} запущена. Это окно можно закрыть.");
         return;
     }
 

@@ -13,11 +13,13 @@ internal sealed class AppPaths
     public string PreviousStateFile => Path.Combine(Root, "previous-installed.txt");
 
     internal bool IsDemo { get; }
+    internal bool IsOffice { get; }
 
-    private AppPaths(string root, bool isDemo = false)
+    private AppPaths(string root, bool isDemo = false, bool isOffice = false)
     {
         Root = root;
         IsDemo = isDemo;
+        IsOffice = isOffice;
         Apps = Path.Combine(root, "apps");
         Downloads = Path.Combine(root, "cache");
         StateFile = Path.Combine(root, "installed.txt");
@@ -27,7 +29,7 @@ internal sealed class AppPaths
     {
         var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         baseDir = ResolveInstallBase(baseDir, office);
-        var paths = new AppPaths(Path.Combine(baseDir, office ? "GMC-Smeta-Office" : "GMC-Smeta-Next"));
+        var paths = new AppPaths(Path.Combine(baseDir, office ? "GMC-Smeta-Office" : "GMC-Smeta-Next"), isOffice: office);
         if (office)
         {
             EnsureUnredirectedDirectories(baseDir, "GMC-Smeta-Office", "apps");

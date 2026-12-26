@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 using System.Text;
 
 namespace GmcSmeta.Launcher;
@@ -19,6 +20,37 @@ internal sealed partial record InstalledApp
 
     public static InstalledApp? Load(AppPaths paths) => Read(paths.Apps, paths.StateFile, allowDemoSeed: paths.IsDemo);
 
+    // Same exact process contract for offline, fast/background and first-install paths.
+    internal ProcessStartInfo CreateStartInfo(string? connectionString, bool autoRestart, OfficeRuntimeLaunch? runtime = null)
+    {
+        runtime?.RequireCompatiblePackage(this);
+        var start = new ProcessStartInfo(Exe) { WorkingDirectory = Directory, UseShellExecute = false };
+        if (runtime is not null)
+            runtime.Apply(start);
+        else
+        {
+            if (connectionString is not null)
+                start.Environment["GMC_SMETA_SQL_CONNECTION"] = connectionString;
+            start.Environment["GMC_SMETA_AUTO_RESTART"] = autoRestart ? "1" : "0";
+        }
+        return start;
+    }
+
+    internal static InstalledApp? SelectLaunchable(InstalledApp? current, string apps, string previousStateFile,
+        bool frameworkReady, OfficeRuntimeLaunch? runtime)
+    {
+        if (current is null || current.Flavor != "fx" || frameworkReady) return current;
+        // The installed pointer is retained. A previously verified autonomous
+        // package may launch while the ordinary updater prepares a usable SC
+        // package. Never confuse this with an automatic rollback or legacy mode.
+        var previous = Read(apps, previousStateFile);
+        if (previous is not { Flavor: "sc" } || current.PackageSchema is not int schema ||
+            previous.PackageSchema != schema || !PackageIntegrity.IsHash(previous.Sha256) ||
+            !PackageIntegrity.Verify(previous.Directory, previous.Version, schema, previous.ManifestHash)) return null;
+        try { runtime?.RequireCompatiblePackage(previous); }
+        catch (InvalidOperationException) { return null; }
+        return previous;
+    }
     internal static InstalledApp? Read(string apps, string stateFile, bool requireExe = true, bool allowDemoSeed = false)
     {
         try
@@ -116,7 +148,7 @@ internal sealed partial record InstalledApp
         return previous;
     }
 
-    internal static InstalledApp Rollback(string apps, string stateFile, string previousStateFile)
+    internal static InstalledApp Rollback(string apps, string stateFile, string previousStateFile, OfficeRuntimeLaunch? runtime = null)
     {
         RequireDistinctStatePaths(stateFile, previousStateFile);
         // The current EXE may have disappeared, but its recorded schema must
@@ -129,6 +161,7 @@ internal sealed partial record InstalledApp
             !PackageIntegrity.IsHash(previous.Sha256) ||
             !PackageIntegrity.Verify(previous.Directory, previous.Version, schema, previous.ManifestHash))
             throw new InvalidOperationException("Нет проверенной предыдущей версии с той же схемой БД. Возврат отменён.");
+        runtime?.RequireCompatiblePackage(previous);
         var rollback = previous with
         {
             SkipRelease = current.Version,

@@ -29,5 +29,17 @@ internal static class LauncherUpdatePolicy
             !string.Equals(currentSourceHash, availableHash, StringComparison.OrdinalIgnoreCase);
     }
 
+    // The executing managed host can already be new while the stable tiny
+    // bootstrap is old. Its own ProductVersion must carry the new source stamp.
+    internal static string? BootstrapSourceHash(string? productVersion)
+    {
+        if (string.IsNullOrWhiteSpace(productVersion)) return null;
+        var parts = productVersion.Trim().Split('+');
+        return parts.Length == 2 && AppVersion.TryParse(parts[0], out _) && ValidHash(parts[1]) ? parts[1] : null;
+    }
+
+    internal static bool CanAdoptFramework(bool runtimeAvailable, string? bootstrapProductVersion, string? requiredSourceHash) =>
+        runtimeAvailable && ValidHash(requiredSourceHash) &&
+        string.Equals(BootstrapSourceHash(bootstrapProductVersion), requiredSourceHash, StringComparison.OrdinalIgnoreCase);
     private static bool ValidHash(string? hash) => hash is { Length: 64 } && hash.All(Uri.IsHexDigit);
 }
