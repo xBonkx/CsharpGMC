@@ -65,6 +65,10 @@ internal static class RuntimeSummaryWorkBurstChecks
         bool company=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_BURST")=="1";
         bool ordinary30=RuntimeOrdinarySummaryWorkBurst30Checks.Enabled;
         bool large=RuntimeLargeSummaryWorkInputChecks.Enabled;
+        string? largeSlots=RuntimeLargeSummaryWorkInputChecks.SlotPairSide;
+        Need(largeSlots is null||large && largeSlots is ("before" or "after") &&
+            RuntimeLargeSummaryWorkInputChecks.Diagnostic && !RuntimeLargeSummaryWorkInputChecks.SharedDisplayExpected &&
+            !RuntimeLargeSummaryWorkInputChecks.ScrollDiagnostic,"exact paired large mounted-slot profile");
         bool sameRootPair=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR")=="1";
         bool positiveOrdinary=ordinary30||large||sameRootPair&&!company;
         bool companyCold=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_COMPANY_WORK_COLD")=="1";
@@ -479,6 +483,7 @@ internal static class RuntimeSummaryWorkBurstChecks
         using var notifySeries=RuntimeSummaryWorkColdProfile.NotifyPairEnabled?new RuntimeSummaryWorkColdProfile.NotifySeries(
             grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.IsTotalRow||r.IsSystemHeader&&groupMembers.ContainsKey(r.SystemId))):null;
         var immediateFrames=new List<(double Editor,bool Paint,bool Group,bool Total,int Tiles)>();
+        var sparseLabelCounts=new List<int>();
         (bool Group,bool Total,int Tiles) VisibleWorkFrame(int i)
         {
             var frame=frames[i+1];var amounts=CostSummaryAmounts.Calculate(frame);
@@ -595,6 +600,12 @@ internal static class RuntimeSummaryWorkBurstChecks
             coldProfile?.Report();
             if(notifySeries is not null)pass &= notifySeries.Report(instantPair,edits.Length,groupMembers.Count+1);
         }
+        if(largeSlots is not null)
+        {
+            var n=immediateFrames.Count(v=>v.Paint);
+            Console.WriteLine($"LARGE_SUMMARY_SLOT_RETURN side={largeSlots} gestures={immediateFrames.Count} complete_frames_at_enter={n} first_enter_ms={times[0].Enter:F2} warm_enter_p95_ms={P95(times.Skip(1).Select(t=>t.Enter)):F2} next_editor_gesture_p95_ms={P95(immediateFrames.Skip(1).Select(t=>t.Editor)):F2} next_editor_gesture_max_ms={immediateFrames.Skip(1).Max(t=>t.Editor):F2} receipts={opIds.Count} native_restore=true");
+            pass &= n==edits.Length&&RuntimeLargeSummaryWorkInputChecks.ReportSlotPair(sparseLabelCounts);
+        }
         return pass?0:1;
 
         void ReportInputs()
@@ -658,10 +669,26 @@ internal static class RuntimeSummaryWorkBurstChecks
             // Do not yield the dispatcher: row, group, total and six live tiles must
             // already agree with the independent native prefix when Enter returns.
             // Report the new gesture's own editor latency separately from the QA oracle.
-            if(instantPair is not null)
+            if(instantPair is not null||largeSlots is not null)
             {
                 var status=VisibleWorkFrame(index);
-                immediateFrames.Add((editorMs,ExactPaint(index+1,pending:true),status.Group,status.Total,status.Tiles));
+                // Large fixture validates this touched row, its entire group,
+                // total and six live tiles now, and the complete 30-row
+                // accumulated image under SQL hold. Do not add a 30x full
+                // DataGrid scan to the next-editor diagnostic.
+                immediateFrames.Add((editorMs,largeSlots is null?ExactPaint(index+1,pending:true):
+                    instant&&status.Group&&status.Total&&status.Tiles==6,status.Group,status.Total,status.Tiles));
+                if(largeSlots is not null)
+                {
+                    var frame=State("_ordinaryWorkFrame");
+                    int expected=edits.Take(index+1).Select(e=>Convert.ToInt64(original[(e.Id,"system_id")].Value,CultureInfo.InvariantCulture)).Distinct().Count()+1;
+                    Need(ReferenceEquals(Member(frame,"Burst"),State("_scopedCellBurst")) &&
+                        ReferenceEquals(Member(frame,"Baseline"),State("_summaryAggregateBaseline")) &&
+                        Member(frame,"Prefix") is ICollection prefix && prefix.Count==index+1 &&
+                        Member(Member(Member(frame,"Image"),"Labels"),"Count") is int count && count==expected,
+                        "exact sparse frame/labels not published for slot profile "+(index+1));
+                    sparseLabelCounts.Add(expected);
+                }
             }
             times.Add((ready,elapsed,instant));
         }

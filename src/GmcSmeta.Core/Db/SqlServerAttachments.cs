@@ -158,7 +158,9 @@ public static class SqlServerAttachments
         (string Folder, bool Archived, long ObjectId) context;
         var entries = new List<Entry>();
         using (var cmd = new SqlCommand(
-            ContextSql("", inspectAbsentOwner: inspectAbsentOwner) + "; " +
+            // An archived КП in an active object is still readable, not editable.
+            // Use the existing read-only owner-state projection for scoped snapshots.
+            ContextSql("", ownedMutation: tx is not null, inspectAbsentOwner: inspectAbsentOwner) + "; " +
             EntrySelect(legacy: tx is null) + " WHERE contract_id=@c" +
             (entryId.HasValue ? " AND id=@entry" : "") +
             (signedOnly ? " AND role=N'signed_contract'" : "") + " ORDER BY added_at,id", conn, tx))

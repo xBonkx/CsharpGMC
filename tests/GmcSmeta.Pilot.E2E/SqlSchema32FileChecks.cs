@@ -8,7 +8,7 @@ using Microsoft.Data.SqlClient;
 /// The runner retains the synthetic database and evidence directory.</summary>
 internal static class SqlSchema32FileChecks
 {
-    internal sealed record Fixture(long ObjectId,long TechnicalObjectId,long FirstContract,long SecondContract,string Root)
+    internal sealed record Fixture(long ObjectId,long TechnicalObjectId,long FirstContract,long SecondContract,long ArchivedContract,long ArchiveControlContract,string Root)
     {
         internal long Agreement { get; private set; }
         internal long OtherAgreement { get; private set; }
@@ -57,7 +57,94 @@ internal static class SqlSchema32FileChecks
             Folder:@"\\s1-fixture.invalid\never-open"),Rev());
         long Doc(string name)=>SqlServerWorkspace.CreateEmptyContract(cs,technical,
             new("kp",name,"13.12.2026",name,null,null),Rev());
-        return new(obj,technical,Doc("S1 file A"),Doc("S1 file B"),root);
+        var first=Doc("S1 file A");
+        var second=Doc("S1 file B");
+        var archived=Doc("S1 attachment archive");
+        var archiveControl=Doc("S1 attachment active control");
+        // Seed the same metadata for the archived and active comparison owners
+        // before installing the scoped schema. The synthetic UNC is never opened.
+        var objectFolder=SqlServerWorkspace.ReadObject(conn,technical).Folder;
+        foreach (var contract in new[] { archived, archiveControl })
+        {
+            var folder=SqlServerAttachments.StorageFolder(cs,contract,objectFolder);
+            SqlServerAttachments.Register(cs,contract,
+                [new("archive.pdf",Path.Combine(folder,"archive.pdf"),12)],true,Rev());
+        }
+        Check(SqlServerWorkspace.SetKpArchived(cs,archived,true,Rev()),"Archived attachment fixture was not archived.");
+        return new(obj,technical,first,second,archived,archiveControl,root);
+    }
+
+    // A read-only native proof, shared by the default suite and the dedicated
+    // opt-in profile. The commands below are constructed, never dispatched.
+    internal static string RunArchivedReadOnly(string cs,string nonce,Fixture fixture,bool requireEmptyJournal=false)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var owner=Guid.NewGuid();
+        T Await<T>(Task<T> task)=>task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlServerAttachments.ScopedSnapshot Attach(long contract)=>
+            Await(SqlServerAttachments.CaptureOwnedSchema32Async(cs,nonce,contract));
+        long JournalCount()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx);
+            var count=SqlInteger.RequireInt64(cmd.ExecuteScalar()??throw new InvalidOperationException("Missing native journal count."));
+            tx.Commit();
+            return count;
+        }
+        var before=JournalCount();
+        var archive=Attach(fixture.ArchivedContract);
+        var active=Attach(fixture.ArchiveControlContract);
+        var archivedEntry=archive.Entries.Single();
+        var activeEntry=active.Entries.Single();
+        Check((!requireEmptyJournal || before==0) && !active.Archived && archive.Archived &&
+            archive.ObjectId==fixture.TechnicalObjectId && archive.ObjectId==active.ObjectId &&
+            archive.ContractId!=active.ContractId && archivedEntry.Id!=activeEntry.Id &&
+            archivedEntry.Name==activeEntry.Name && archivedEntry.Size==activeEntry.Size &&
+            archivedEntry.Role==activeEntry.Role && archivedEntry.IsPrimary==activeEntry.IsPrimary &&
+            archivedEntry.Role=="signed_contract" && archivedEntry.IsPrimary,
+            "Archived КП owner must stay readable but not editable even in an active object.");
+        var chosen=Await(SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(cs,nonce,
+            archive.ContractId,archive,archivedEntry.Id,true));
+        Check(chosen.Archived && chosen.Entries.SequenceEqual(archive.Entries),
+            "Signed-file selection lost the archived owner or the exact attachment.");
+        SqlAttachmentRegisterCommand Register(SqlServerAttachments.ScopedSnapshot original)
+        {
+            var folder=SqlServerAttachments.StorageFolder(cs,original.ContractId,original.Folder);
+            return SqlAttachmentRegisterCommand.CreateOwnedSchema32(cs,nonce,original,
+                [new("probe.pdf",Path.Combine(folder,"probe.pdf"),12)],true,Guid.NewGuid(),owner);
+        }
+        SqlAttachmentMetadataCommand Delete(SqlServerAttachments.ScopedSnapshot original,long id) =>
+            SqlAttachmentMetadataCommand.CreateDelete(cs,nonce,original,[id],Guid.NewGuid(),owner);
+        SqlAttachmentMetadataCommand Unmark(SqlServerAttachments.ScopedSnapshot original,long id) =>
+            SqlAttachmentMetadataCommand.CreateRole(cs,nonce,original,id,false,false,Guid.NewGuid(),owner);
+        // Same disabled-by-default executor manifest as the ordinary file
+        // suite before its opt-in. Creation must nevertheless work for the
+        // active owner and fail on the archived owner, before any dispatch.
+        Check(Register(active).Intent.Changes.Count>0 && Delete(active,activeEntry.Id).Intent.Changes.Count>0 &&
+            Unmark(active,activeEntry.Id).Intent.Changes.Count>0,"Active comparison owner cannot construct equivalent commands.");
+        void RejectArchived(Action create)
+        {
+            var rejected=false;
+            try { create(); }
+            catch(SqlWriteDependencyException) { rejected=true; }
+            Check(rejected,"Archived attachment admitted a modifying command.");
+        }
+        RejectArchived(()=>Register(archive));
+        RejectArchived(()=>Delete(archive,archivedEntry.Id));
+        RejectArchived(()=>Unmark(archive,archivedEntry.Id));
+        var archivedAfter=Attach(archive.ContractId);
+        var activeAfter=Attach(active.ContractId);
+        var after=JournalCount();
+        Check(archivedAfter.Archived && !activeAfter.Archived &&
+            archivedAfter.Entries.SequenceEqual(archive.Entries) && activeAfter.Entries.SequenceEqual(active.Entries) &&
+            after==before,"Archive comparison changed its lists or journal.");
+        Console.WriteLine($"ARCHIVED_ATTACHMENT_READONLY archived_owner={archive.ContractId} active_owner={active.ContractId} " +
+            $"active_commands=3 archived_refusals=3 exact_selected_file={archivedEntry.Id} journal={before}->{after} native_dispatches=0");
+        const string result="s1_schema32_attachment_archived_kp_readable_exact_pdf_selection_mutations_refused";
+        Console.WriteLine("PASS "+result);
+        return result;
     }
 
     internal static Result Run(string cs,string nonce,Guid session,Guid peer,Fixture fixture)
@@ -89,7 +176,8 @@ internal static class SqlSchema32FileChecks
         }
         var first=Attach(fixture.FirstContract);
         var second=Attach(fixture.SecondContract);
-        Check(first.Entries.Count==0 && second.Entries.Count==0 && first.ObjectId==fixture.TechnicalObjectId,
+        outcomes.Add(RunArchivedReadOnly(cs,nonce,fixture));
+        Check(!first.Archived && !second.Archived && first.Entries.Count==0 && second.Entries.Count==0 && first.ObjectId==fixture.TechnicalObjectId,
             "Unexpected attachment fixture.");
         var disabled=Register(first,session,"a.pdf");
         Check(Execute(disabled.Intent,disabled).State==SqlWriteExecutionState.Rejected,

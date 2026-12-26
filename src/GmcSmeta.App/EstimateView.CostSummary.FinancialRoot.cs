@@ -28,8 +28,21 @@ public partial class EstimateView
     private bool PublishCrossSummaryMoney(SummaryProjection projection,CostMissingPriceIndex missing,
         IReadOnlyDictionary<SummaryRow,SummaryRow> labels,ContractTotals? contract,Func<bool> owner)
     {
+        if(SummaryGrid is not {} grid)return false;
+        // The exact KP projection already owns these aggregate slots. Borrow
+        // only that completed mounted index; never enumerate/build it on Enter.
+        // The hint still checks the actual slot reference at every callback.
+        IReadOnlyDictionary<SummaryRow,int>? slots=null;
+        if(_summaryMode=="kp" && _summarySort=="kp" && ScopedSummaryUnfiltered &&
+            _summaryAggregateBaseline is {} baseline && ReferenceEquals(baseline.AmountSnapshot.Data,_costSummaryData) &&
+            _addressedSummaryHeaders.TryGetValue(baseline,out var headers) &&
+            ReferenceEquals(headers.Items,grid.ItemsSource) && headers.Generation==_summaryViewRestoreGeneration &&
+            headers.Visit==_summaryFeedVisit && headers.Load==_summaryLoadVersion &&
+            ReferenceEquals(headers.Owner,_scopedCursor) && headers.Nonce==_scopedReadNonce &&
+            headers.Rows.Count==grid.Items.Count)
+            slots=headers.Rows.AggregateSlots;
         if(!PublishSummaryAggregateLabels(SummaryAggregateLabels,_summaryPaintedGroups,labels,owner,
-            row=>GridSelectionScope.IsCurrentRow(SummaryGrid,row)))return false;
+            row=>ReferenceEquals(grid,SummaryGrid) && MountedSummaryAggregate(grid,row,slots?.GetValueOrDefault(row,-1)??-1,measure:true)))return false;
         _summaryDisplayMissing=missing;
         if(!PaintSummaryTileValues(projection,missing,publicationCurrent:owner,provisionalContract:contract))return false;
         if(owner())ShowSummaryMissingCaption();
@@ -67,9 +80,12 @@ public partial class EstimateView
     // The slot is only a hint from emission of this exact view. Recheck the
     // live WPF item across every synchronous callback; if moved, use the
     // original exact lookup. A value-equal replacement cannot inherit a paint.
-    private static bool MountedSummaryAggregate(System.Windows.Controls.DataGrid grid,SummaryRow row,int slot) =>
-        (uint)slot < (uint)grid.Items.Count && ReferenceEquals(grid.Items[slot],row) ||
-        GridSelectionScope.IsCurrentRow(grid,row);
+    private static bool MountedSummaryAggregate(System.Windows.Controls.DataGrid grid,SummaryRow row,int slot,bool measure=false)
+    {
+        bool exact=(uint)slot < (uint)grid.Items.Count && ReferenceEquals(grid.Items[slot],row);
+        using var sample=measure?GridEditInteraction.MeasureInputPhase(grid,exact?"summary_money_mounted_slot":"summary_money_indexof"):null;
+        return exact || GridSelectionScope.IsCurrentRow(grid,row);
+    }
 
     private bool CrossSummaryHeaderCurrent(CrossSummaryHeader scope,System.Windows.Controls.DataGrid grid)=>
         ReferenceEquals(scope.MountedGroups,_summaryPublishedKpGroups) &&

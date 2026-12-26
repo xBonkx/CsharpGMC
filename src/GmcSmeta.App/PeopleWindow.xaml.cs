@@ -743,11 +743,27 @@ public partial class PeopleView : UserControl
     private async void OpenHistory_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
         if (HistoryBox.SelectedItem is not HistoryOption option) return;
-        var path = option.History.File;
-        if (!await Task.Run(() => File.Exists(path)))
-            throw new FileNotFoundException("Файл ранее созданного списка не найден. История осталась в SQL Server.");
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        await OpenHistoryFileAsync(option.History.File,
+            () => !_closed && LegacyAdmissionCurrent && ReferenceEquals(HistoryBox.SelectedItem, option),
+            path => Task.Run(() => File.Exists(path)),
+            path => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }));
     });
+
+    // A disconnected share can outlive the displayed history or its admission.
+    // Never open the former selection or report its missing-file error after that.
+    internal static async Task OpenHistoryFileAsync(string path, Func<bool> isCurrent,
+        Func<string, Task<bool>> probe, Action<string> open)
+    {
+        if (!isCurrent()) return;
+        bool exists;
+        try { exists = await probe(path); }
+        catch when (!isCurrent()) { return; }
+        if (!isCurrent()) return;
+        if (!exists)
+            throw new FileNotFoundException("Файл ранее созданного списка не найден. История осталась в SQL Server.");
+        open(path);
+    }
+
     private async void Orders_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
         if (!_objectId.HasValue) return;

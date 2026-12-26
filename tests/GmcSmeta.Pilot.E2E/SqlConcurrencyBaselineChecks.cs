@@ -51,10 +51,11 @@ internal static class SqlConcurrencyBaselineChecks
         seed.ExecuteNonQuery();
     }
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false, bool scalarFive = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false, bool scalarFive = false, bool archivedAttachmentReadOnly = false)
     {
         if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote) ||
-            scalarFive && (!schema32Writer || protocolProbe || schemaReview || observeSingleNote || observePairedNote || strictFixtureOnly || financialGraphOnly))
+            scalarFive && (!schema32Writer || protocolProbe || schemaReview || observeSingleNote || observePairedNote || strictFixtureOnly || financialGraphOnly) ||
+            archivedAttachmentReadOnly && (!schema32Writer || protocolProbe || schemaReview || observeSingleNote || observePairedNote || strictFixtureOnly || financialGraphOnly || scalarFive))
             return 1;
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_SqlConcur_" + nonce[..12];
@@ -208,7 +209,7 @@ internal static class SqlConcurrencyBaselineChecks
             if (schema32Writer)
             {
                 phase = "schema32_note_writer";
-                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1], docs[2], rows[2], docs[3], docs[4], rows[4], docs[5], rows[5], docs[6], rows[6], docs[7], rows[7], noteObservationRow, observeSingleNote ? observed=>noteObservation=observed : null, value=>commandPhase.Value=value);
+                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1], docs[2], rows[2], docs[3], docs[4], rows[4], docs[5], rows[5], docs[6], rows[6], docs[7], rows[7], noteObservationRow, observeSingleNote ? observed=>noteObservation=observed : null, value=>commandPhase.Value=value, archivedAttachmentReadOnly: archivedAttachmentReadOnly);
                 status = "PASS";
                 return 0;
             }
@@ -357,7 +358,8 @@ internal static class SqlConcurrencyBaselineChecks
                 ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, ScalarFive = scalarFive, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
                 RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote && !scalarFive ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote && !scalarFive ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote && !scalarFive ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = scalarFive ? "Native current scalar note, five synthetic sessions (3+2), exact receipt/Undo and same-cell conflict; not WPF, LAN or benchmark" : financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                ArchivedAttachmentReadOnly = archivedAttachmentReadOnly,
+                Scope = archivedAttachmentReadOnly ? "Archived attachment read-only owner state, exact selection, three constructor refusals and zero native journal writes in a fresh owned fixture" : scalarFive ? "Native current scalar note, five synthetic sessions (3+2), exact receipt/Undo and same-cell conflict; not WPF, LAN or benchmark" : financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
                 ScalarFiveAttempts = scalarFive ? scalarAttempts.OrderBy(x=>x.RequestStart).ToArray() : null,
                 ScalarFiveCycles = scalarFive ? scalarCycles.ToArray() : null,

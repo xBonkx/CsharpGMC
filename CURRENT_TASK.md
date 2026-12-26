@@ -1,5 +1,7 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 01:37 — Wave 6: большая Сводная 2547 строк, 30/30 полных кадров до ACK, 120/120 receipts, 268 IndexOf→0 (общая задержка не ускорилась доказуемо). Группы этапов actual 2/2 до ACK, 10/10 native receipts incl setup и own Undo/Redo, graph restored; 203,59 мс next остаётся. Архив readonly native PASS 3/3 active + 3/3 refused, journal0→0. People 66/66 Core +9/9 STA, Revit 36/36 Core. Release 0/567, Pilot 0/1, prod +60/−11. [Детали](docs/NIGHT_GMC_20261227.md#wave-6--большая-сводная-этапы-архив-и-два-read-only-сценария).
+
 - 27.12 01:25 — Wave 5: СМР 12 equal notifications→0, 12 реальных сохранены, 6/6 immediate + 24/24 native receipts/restore; warm profiled 18,52→16,39 мс, cold 143,55→132,33 мс, SQL 487 RPC/90 batch unchanged. DNS mixed work+material warning 32/32 Core. Release 0/567, Pilot 0/1, prod +31/−1. [Детали](docs/NIGHT_GMC_20261227.md#wave-5--устранение-повторного-кадра-смр-и-dns-preview). Stage guard отказ до DML, archived runner остановился до цели на старом numeric failure; не закрыты.
 
 - 27.12 01:16 — Wave 4: Cancel PDF 7/7, KS2 popup 2500/0 полных обходов и 23→0 eager commands, общие DEMO Open/Save, GRAND cache-compare 12/12. 223 Core executions, Release 0/566; prod +189/−41. СМР instrumented first Enter 109,87→139,56 мс, UI JIT 65,90→85,35; warm max 18,95→18,28, exact 24/24 native receipts. [Детали](docs/NIGHT_GMC_20261227.md#wave-4--четыре-подпункта-и-холодный-профиль-смр); cold/общая вкладка discard/архивная проверка не закрыты.

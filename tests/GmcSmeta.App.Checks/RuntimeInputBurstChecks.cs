@@ -50,6 +50,18 @@ internal static class RuntimeInputBurstChecks
             if(!builder.InitialCatalog.StartsWith("GmcSmetaPilot_TxMeasure_",StringComparison.Ordinal) &&
                !builder.InitialCatalog.StartsWith("GmcSmetaPilot_Test_",StringComparison.Ordinal)) throw new InvalidOperationException("Use a disposable local measurement database");
             linkedTrace?.RequireTarget(builder.InitialCatalog,Env("GMC_INPUT_DATABASE_GUID"),Env("GMC_COST_DEPLOYMENT"),Env("GMC_COST_EPOCH"),Env("GMC_COST_DOCUMENT"));
+            bool inlineGroupedStage=RuntimeInlineGroupedStageChecks.SetupRequested||RuntimeInlineGroupedStageChecks.RunRequested;
+            if(inlineGroupedStage)
+            {
+                var stageSelectors=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {"GMC_INPUT_DISPOSABLE_COPY","GMC_INPUT_DATABASE_GUID","GMC_INPUT_INLINE_GROUP_STAGE_SETUP","GMC_INPUT_INLINE_GROUP_STAGE_ONLY"};
+                if(Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name=>
+                    name.StartsWith("GMC_INPUT_",StringComparison.OrdinalIgnoreCase)&&!stageSelectors.Contains(name)&&
+                    !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
+                    throw new InvalidOperationException("Inline grouped stage requires a clean set of GMC_INPUT selectors");
+                RuntimeInlineGroupedStageChecks.RequireTarget(builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")),
+                    Env("GMC_COST_DEPLOYMENT"),Guid.Parse(Env("GMC_COST_EPOCH")),int.Parse(Env("GMC_COST_DOCUMENT")));
+            }
             var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")));
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
@@ -61,6 +73,7 @@ internal static class RuntimeInputBurstChecks
             if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.StageRest &&
                 (leafStage?d.StageOf==RuntimeLeafStageReadbackChecks.Parent && !d.Locked:!d.IsStage))) throw new InvalidOperationException("Exact ordinary KP required");
             if(leafSetup)return RuntimeLeafStageFixtureChecks.Run(cs,lease.Nonce,document);
+            if(RuntimeInlineGroupedStageChecks.SetupRequested)return RuntimeInlineGroupedStageChecks.Setup(cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ESTIMATE_OPEN_WHOLE_EQUIVALENCE")=="1") return RuntimeEstimateOpeningProjectionEquivalenceChecks.Run(cs,lease.Nonce,document);
             bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             bool largeOrdinary=Environment.GetEnvironmentVariable("GMC_INPUT_LARGE_ORDINARY_BURST")=="1";
@@ -68,8 +81,9 @@ internal static class RuntimeInputBurstChecks
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
-            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled ||
-                Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after")
+            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled || inlineGroupedStage ||
+                Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_PAIR_062") is "before" or "after" or "profile-before" or "profile-after" ||
+                RuntimeLargeSummaryWorkInputChecks.SlotPairSide is ("before" or "after"))
             {
                 var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":physicalMixed || largeOrdinary || clickCommit?"gmc-physical-burst-":openingOnly?"gmc-kp-open-check-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
@@ -95,11 +109,12 @@ internal static class RuntimeInputBurstChecks
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
 
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage ? 1 : 2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage || inlineGroupedStage ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             if(linkedTrace is not null)return RuntimePhysicalInputChecks.RunLinkedTrace(page,cs,lease.Nonce,linkedTrace);
             if(leafStage)return RuntimeLeafStageReadbackChecks.Run(page,cs,lease.Nonce,document);
+            if(RuntimeInlineGroupedStageChecks.RunRequested)return RuntimeInlineGroupedStageChecks.Run(page,cs,lease.Nonce,document);
             if(openingOnly)
             {
                 var excel=typeof(EstimateView).GetField("_scopedExcelAppendOriginal",Private)!.GetValue(page);

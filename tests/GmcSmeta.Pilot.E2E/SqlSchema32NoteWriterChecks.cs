@@ -9,7 +9,7 @@ internal static class SqlSchema32NoteWriterChecks
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
         int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow,
         int ksContract,long ksRow,int signedKsContract,long signedKsRow,
-        long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null, Action<string?>? setNoteTracePhase=null)
+        long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null, Action<string?>? setNoteTracePhase=null, bool archivedAttachmentReadOnly=false)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         const string historicalKpMarker = "2026-12-01 historical archive marker with padding ";
@@ -57,6 +57,12 @@ internal static class SqlSchema32NoteWriterChecks
             noteObservationRow is not null||Environment.GetEnvironmentVariable("GMC_S01_STAGED_SUMMARY_WORKBOOK_FIXTURE")=="1"||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
             throw new InvalidOperationException("Run the stage trash fixture profile by itself.");
+        if (archivedAttachmentReadOnly && (agreementSubjectFixture || objectArchiveFixture || kpArchiveFixture ||
+            materialUnitFixture || firstReceiptFixture || stagedWorkbookFixture || stageTrashFixture ||
+            SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
+            SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the archived attachment read-only fixture profile by itself.");
         SqlSchema32StageTrashChecks.Fixture? stageTrashSeed=null;
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         var results = new List<string>();
@@ -912,6 +918,8 @@ internal static class SqlSchema32NoteWriterChecks
                 expected = expected.Append(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind);
             Check(actual.SetEquals(expected), "Installed fixture kind set does not match executor admission.");
         }
+        if (archivedAttachmentReadOnly)
+            return [SqlSchema32FileChecks.RunArchivedReadOnly(cs,nonce,filesFixture,requireEmptyJournal:true)];
         if (agreementSubjectObject is { } subjectObject)
             return [SqlSchema32AgreementSubjectChecks.Run(cs, nonce, conn, subjectObject)];
         var legacyRefused = false;

@@ -58,8 +58,22 @@ public static partial class ExcelImportParser
             var name = Text(Cell(row, 1));
             // Explicit columns let us retain unknown/empty units instead of
             // silently dropping equipment (e.g. "комплект" or a missing unit).
-            var unit = RevitUnit(Cell(row, u)) ?? (hasScheduleHeader ? Text(Cell(row, u)) : null);
-            var qty = Number(Cell(row, u + 1));
+            var unitRaw = Cell(row, u);
+            var recognizedUnit = RevitUnit(unitRaw);
+            var unit = recognizedUnit ?? (hasScheduleHeader ? Text(unitRaw) : null);
+            var qtyRaw = Cell(row, u + 1);
+            var qty = Number(qtyRaw);
+            if (name.Length > 0 && recognizedUnit is not null && qty is null)
+            {
+                // In an already recognized Revit layout this is a concrete
+                // position, not a heading. Do not synthesize a zero quantity.
+                var quantityText = Text(qtyRaw);
+                var warning = $"Стр. {i + 1}: пропущена позиция «{name}», ед. «{Text(unitRaw)}», " +
+                    $"количество: {(quantityText.Length == 0 ? "пусто" : quantityText)}. Проверьте исходную строку.";
+                block.Warnings.Add(warning);
+                block.RowChecks.Add(new(false, warning));
+                continue;
+            }
             if (name.Length > 0 && unit is not null && qty is decimal quantity)
             {
                 if (system is null)
@@ -109,6 +123,7 @@ public static partial class ExcelImportParser
         block.Warnings.Insert(0, $"Спецификация Revit: {block.PositionCount} строк в {block.Sections.Count} системах. " +
             "Наименование склеено с маркой. Загружаются только количества, без цен. " +
             "Цены из справочника при импорте не подставляются.");
+        block.Checks.AddRange(block.RowChecks);
         block.Checks.Add(new ExcelImportCheck(true,
             $"Количество строк: {block.PositionCount}; систем: {block.Sections.Count}."));
         return block;

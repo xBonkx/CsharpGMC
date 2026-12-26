@@ -200,6 +200,7 @@ public sealed class SqlServerAttachmentIsolationTests
         var helper = Source("SqlServerAttachments.cs");
         Assert.Contains("SqlServerWorkspace.KpArchiveExistsForContractSql", helper);
         Assert.Contains("ContextSql(hint, ownedMutation)", helper);
+        Assert.Contains("ContextSql(\"\", ownedMutation: tx is not null, inspectAbsentOwner: inspectAbsentOwner)", helper);
         Assert.Contains("ownedMutation = false", helper);
         var register = Source("SqlAttachmentRegisterCommand.cs");
         Assert.Contains("requireGeneratedIdentity: true, ownedMutation: true", register);
