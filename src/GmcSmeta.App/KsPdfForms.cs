@@ -204,7 +204,9 @@ public static class KsPdfForms
         pdf.Y+=28;
         pdf.Text("СПРАВКА О СТОИМОСТИ ВЫПОЛНЕННЫХ РАБОТ И ЗАТРАТ",0,pdf.Y,750,18,true,13);
         pdf.Y+=27;
-        pdf.Text("КС-3 №"+g.Key+"    Договор №"+legal.Number+" от "+legal.Date+
+        pdf.Text("КС-3 №"+g.Key+" от "+g.Date.ToString("dd.MM.yyyy"),0,pdf.Y,750,17);
+        pdf.Y+=20;
+        pdf.Text("Договор №"+legal.Number+" от "+legal.Date+
             "    Период: "+g.PeriodFrom?.ToString("dd.MM.yyyy")+" — "+
             g.PeriodTo?.ToString("dd.MM.yyyy"),0,pdf.Y,750,17);
         pdf.Y+=25;

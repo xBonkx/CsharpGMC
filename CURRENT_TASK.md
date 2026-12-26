@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 04:58 - Wave 22: real same-target two WPF stale rejection retains draft through peer Undo,2/2 own receipts/full79,255 restore; Replace markup18/18, KS3 date and spec XLSX actual PASS; Core113/113; Release0/572 prod+41/-19. Group queue synthetic4/4 WIP pending real WPF SQL/Undo, stage rename XE prewarm WIP. [Details](docs/NIGHT_GMC_20261227.md#wave-22---stale-same-target-wpf-excel-markup-and-export-parity).
+
+
 - 27.12 04:44 - Wave 21: direct linked A Enter→B actual editor14,24ms no wait, strict50 PASS, exact dependent sums/4 own receipts79 255 restore. Native complete groups B before held A,4 receipts/16 physical changes exact NULL/0 restore; grouped UI next. Header3 tabs actual PASS incl Totals2/2 receipt and706 restore; search3/3+1 Core, orders9/9+19, Release0/572 prod+26/−11. PDF KS3 own date WIP stale test oracle. [Детали](docs/NIGHT_GMC_20261227.md#wave-21--прямой-ввод-14-мс-нативные-независимые-группы-и-заголовок).
 
 

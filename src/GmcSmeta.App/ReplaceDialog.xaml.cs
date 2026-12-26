@@ -81,11 +81,17 @@ public partial class ReplaceDialog : Window
     /// <summary>Для каждой пары (или каждой строки буфера) — какие поля проставить.</summary>
     internal IReadOnlyList<ReplaceField> ComputeResult()
     {
+        if (!TryMarkupForResult(out var markup))
+            throw new InvalidOperationException(InvalidMarkupMessage);
+        return ComputeResult(markup);
+    }
+
+    private IReadOnlyList<ReplaceField> ComputeResult(decimal? markup)
+    {
         var same = SameCount;
         var takeName = TakeName.IsChecked == true;
         var takeUnit = TakeUnit.IsChecked == true;
         var takeQty = TakeQty.IsChecked == true;
-        var markup = ParseMarkup();
         var list = new List<ReplaceField>();
         foreach (var n in _new)
         {
@@ -102,7 +108,7 @@ public partial class ReplaceDialog : Window
                 else if (ModeMarkup.IsChecked == true)
                 {
                     purchase = v;
-                    price = decimal.Round(v * markup, 2, MidpointRounding.AwayFromZero);
+                    price = decimal.Round(v * markup!.Value, 2, MidpointRounding.AwayFromZero);
                 }
             }
             list.Add(new ReplaceField(name, unit, qty, price, purchase));
@@ -110,14 +116,29 @@ public partial class ReplaceDialog : Window
         return list;
     }
 
-    private decimal ParseMarkup() =>
-        decimal.TryParse(MarkupBox.Text.Replace(',', '.'), NumberStyles.Any, CultureInfo.InvariantCulture,
-            out var value) && value is >= 0.5m and <= 10m ? value : LastMarkup;
+    private const string InvalidMarkupMessage = "Введите коэффициент наценки от 0,5 до 10.";
+
+    private bool TryMarkupForResult(out decimal? markup)
+    {
+        var parsed = NumberText.Parse(MarkupBox.Text);
+        markup = parsed is >= 0.5m and <= 10m ? parsed : null;
+        // In the other modes, no price is multiplied by this coefficient.
+        return markup.HasValue || ModeMarkup.IsChecked != true || !_new.Any(n => n.HasPrice);
+    }
 
     private void Refresh()
     {
+        if (AcceptButton is null || PreviewGrid is null || TotalText is null || MarkupBox is null) return;
+        if (!TryMarkupForResult(out var markup))
+        {
+            AcceptButton.IsEnabled = false;
+            PreviewGrid.ItemsSource = null;
+            TotalText.Text = InvalidMarkupMessage;
+            return;
+        }
+        AcceptButton.IsEnabled = true;
         var same = SameCount;
-        var res = ComputeResult();
+        var res = ComputeResult(markup);
         var rows = new ObservableCollection<ReplacePreviewRow>();
         var before = _old.Sum(o => o.Qty * o.Price);
         decimal after = 0m;
@@ -161,10 +182,16 @@ public partial class ReplaceDialog : Window
 
     private void Accept_Click(object sender, RoutedEventArgs e)
     {
+        if (!TryMarkupForResult(out var markup))
+        {
+            Refresh();
+            MarkupBox.Focus();
+            return;
+        }
         LastPriceMode = ModePurch.IsChecked == true ? "purch"
             : ModePrice.IsChecked == true ? "price"
             : ModeMarkup.IsChecked == true ? "markup" : "none";
-        LastMarkup = ParseMarkup();
+        if (markup is decimal remembered) LastMarkup = remembered;
         if (SameCount) LastReplaceQty = TakeQty.IsChecked == true;
         DialogResult = true;
     }

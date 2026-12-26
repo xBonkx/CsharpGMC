@@ -5,7 +5,6 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
-using Microsoft.Win32;
 
 namespace GmcSmeta.App;
 
@@ -246,15 +245,9 @@ internal sealed class SpecUpdateHistoryWindow : Window
         {
             if (exporting || closed) return;
             var snapshot = revisions.ToArray();
-            var dialog = new SaveFileDialog
-            {
-                Title = "Экспорт изменений спецификаций",
-                Filter = "Excel (*.xlsx)|*.xlsx",
-                FileName = "Изменения_спецификации.xlsx",
-                DefaultExt = ".xlsx"
-            };
-            if (dialog.ShowDialog(this) != true || closed) return;
-            var destination = dialog.FileName;
+            var destination = ContractDocumentSave.Destination(this, "Экспорт изменений спецификаций",
+                "Excel (*.xlsx)|*.xlsx", ".xlsx", "Изменения_спецификации.xlsx");
+            if (destination is null || closed) return;
             exporting = true;
             export.IsEnabled = false;
             try

@@ -42,23 +42,24 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
         bool sameRoot=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_COMPANY_SAME_ROOT")=="1";
         bool companyStale=stale&&company;
         bool linked=Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF_LINKED_REST")=="1";
-        Need(!linked||!company&&!stale&&!sameRoot,"choose exact independent copied-root fixture only");
+        bool linkedStale=linked&&stale;
+        Need(!linked||!company&&!sameRoot,"choose exact copied-root independent or same-target stale fixture only");
         Need(!sameRoot||company&&!stale,"select exactly one reviewed test mode");
         long aId=linked?LinkedA:company?RuntimeCompanySummaryTwoWpfClientsChecks.A:A,bId=linked?LinkedB:sameRoot||companyStale?aId:company?RuntimeCompanySummaryTwoWpfClientsChecks.B:B;
         string aField=company?"work_cost":"qty",bField=linked?"qty":company?"work_sell":"price";
         decimal? aBefore=company?null:1m,bBefore=linked?2m:company?null:1m;
         decimal aAfter=company?7m:2m,bAfter=linked?3m:company?8m:4m;
-        var expectedDb=linked?"GmcSmetaPilot_Test_Dot_LinkedRestPeerSnapNight_20261227":companyStale?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfStaleD_20261226":sameRoot?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfSameB_20261226":company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
-        var expectedGuid=linked?Guid.Parse("6848dc5b-7c89-4e8d-a2c5-80e2c3c0b357"):companyStale?Guid.Parse("cc36eb2e-8639-4b0f-81af-ac35a5bf9d1c"):sameRoot?Guid.Parse("06daf583-bb6e-48dc-ae2b-ce628d5f1323"):company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
-        var expectedDeployment=linked?"decfee9f95084f309e429128d102c63d":companyStale?"b4d92d29c09241a7a767806d6aea14bd":sameRoot?"733b0fba4557461ca0ad2b13865cbc13":company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
-        var expectedEpoch=linked?Guid.Parse("f905e25d-e6ad-472c-909d-55894b46f6ec"):companyStale?Guid.Parse("095398c8-5c93-4b09-9e99-eeda1f2dbec3"):sameRoot?Guid.Parse("d5f40349-5b73-4579-a231-79dd98a38f37"):company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
+        var expectedDb=linkedStale?"GmcSmetaPilot_Test_Dot_LinkedRestStaleNight_20261227":linked?"GmcSmetaPilot_Test_Dot_LinkedRestPeerSnapNight_20261227":companyStale?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfStaleD_20261226":sameRoot?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfSameB_20261226":company?"GmcSmetaPilot_Test_Dot_WorkCompanyPeerWpfC_20261226":stale?"GmcSmetaPilot_Test_Dot_PosPairPeerStaleWpf_20261226":Db;
+        var expectedGuid=linkedStale?Guid.Parse("3478f36d-7be4-4129-a9a7-617a8eff2d89"):linked?Guid.Parse("6848dc5b-7c89-4e8d-a2c5-80e2c3c0b357"):companyStale?Guid.Parse("cc36eb2e-8639-4b0f-81af-ac35a5bf9d1c"):sameRoot?Guid.Parse("06daf583-bb6e-48dc-ae2b-ce628d5f1323"):company?Guid.Parse("6d42e01a-bb5b-4826-afb3-5a4c7c68eb28"):stale?Guid.Parse("e42c53ff-8597-4733-afd2-b41105a67bdd"):DbGuid;
+        var expectedDeployment=linkedStale?"2b7209c02fbe493f9101c427d01b8980":linked?"decfee9f95084f309e429128d102c63d":companyStale?"b4d92d29c09241a7a767806d6aea14bd":sameRoot?"733b0fba4557461ca0ad2b13865cbc13":company?"89de17e946154b08875cd11946e5ba1e":stale?"bf98a4fe8b7141c9a213eb2705f20879":"4f1642f69da34cb7817f76b8801569af";
+        var expectedEpoch=linkedStale?Guid.Parse("80f7b7b2-842f-4a91-9cea-43dbcc123692"):linked?Guid.Parse("f905e25d-e6ad-472c-909d-55894b46f6ec"):companyStale?Guid.Parse("095398c8-5c93-4b09-9e99-eeda1f2dbec3"):sameRoot?Guid.Parse("d5f40349-5b73-4579-a231-79dd98a38f37"):company?Guid.Parse("b4a40206-55b9-46bd-889c-616732d2c00e"):stale?Guid.Parse("2c3f7de4-c227-4811-9d8e-7ae781810e66"):Guid.Parse("2c3ef3f8-d266-4c07-9c8c-6ffbe8fcc021");
         Need(role is "a" or "b" && target.Database==expectedDb && target.DatabaseGuid==expectedGuid &&
             deployment==expectedDeployment && epoch==expectedEpoch &&
             document==(linked?13:company?37:30072) && Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_POSITIONS")== (linked?"4496,4489":sameRoot||companyStale?"15866,15866":company?"15866,15867":"71128,71130"),
             "require exact fresh two-process disposable fixture and role");
         bool first=role=="a";string peer=first?"b":"a";
         var barriers=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "GMC_S01_Dot_20261225",(linked?"linkedRestPeerWpf-barriers-":companyStale?"workcompanyPeerWpfStaleD-barriers-":sameRoot?"workcompanyPeerWpfSameB-barriers-":company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
+            "GMC_S01_Dot_20261225",(linkedStale?"linkedRestStaleWpf-barriers-":linked?"linkedRestPeerWpf-barriers-":companyStale?"workcompanyPeerWpfStaleD-barriers-":sameRoot?"workcompanyPeerWpfSameB-barriers-":company?"workcompanyPeerWpfC-barriers-":stale?"pospairPeerStaleWpf-barriers-":"pospairPeerWpf-barriers-")+expectedGuid.ToString("N"));
         Directory.CreateDirectory(barriers);
         string Marker(string owner,string phase)=>Path.Combine(barriers,owner+"-"+phase);
         // Preflight before either role submits. A stale role cannot reuse this
@@ -233,7 +234,8 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 foreach(var edit in edits)projection=projection?.Append(edit);
                 return projection?.Document??throw new InvalidOperationException("Missing shared linked total oracle");
             }
-            var linkedModels=linked?new[]{(aBefore!.Value,bBefore!.Value),(aAfter,bBefore.Value),(aBefore.Value,bAfter),(aAfter,bAfter)}.ToDictionary(x=>x,x=>LinkedModel(x.Item1,x.Item2)):null;
+            var linkedModels=linked?(linkedStale?new[]{(aBefore!.Value,bBefore!.Value),(aAfter,bBefore.Value),(3m,bBefore.Value)}:
+                new[]{(aBefore!.Value,bBefore!.Value),(aAfter,bBefore.Value),(aBefore.Value,bAfter),(aAfter,bAfter)}).ToDictionary(x=>x,x=>LinkedModel(x.Item1,x.Item2)):null;
             bool LinkedExact(decimal? a,decimal? b,bool pending)
             {
                 if(a is not decimal aq||b is not decimal bq||linkedModels is null||!linkedModels.TryGetValue((aq,bq),out var expected)||!grid.IsVisible)return false;
@@ -246,7 +248,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                 {
                     var section=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem&&r.Source.SystemId==system);
                     var amount=expected.Rows.Single(r=>r.IsSystem&&r.SystemId==system).Amount;
-                    if(section.DisplayAmountText!=EstimateVisualPolicy.AmountText(amount)||pending&&system==(first?591:590)&&!section.OwnsSectionAmountPreview(amount))return false;
+                    if(section.DisplayAmountText!=EstimateVisualPolicy.AmountText(amount)||pending&&system==(linkedStale||first?591:590)&&!section.OwnsSectionAmountPreview(amount))return false;
                 }
                 return true;
             }
@@ -506,8 +508,8 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     if(recoveryFailure is not null)throw new InvalidOperationException("B recovery not proved; A known inverse restored",recoveryFailure);
                     // Allow B's actual foreground timer to deliver its existing
                     // 10s poll and finish before A's barrier can preempt it.
-                    Need(PeerOperation("restored",seconds:companyStale?30:15)==staleB,"B recovery/restore did not finish exact stale operation");
-                    Console.WriteLine($"PASS WPF_STALE role=a company_summary={companyStale} own_winner=True peer_rejected=True own_inverse=True native_restored=True applied=2");
+                    Need(PeerOperation("restored",seconds:companyStale||linkedStale?30:15)==staleB,"B recovery/restore did not finish exact stale operation");
+                    Console.WriteLine($"PASS WPF_STALE role=a company_summary={companyStale} linked_rest={linkedStale} own_winner=True peer_rejected=True own_inverse=True native_restored=True applied=2");
                 }
                 else
                 {
@@ -536,11 +538,17 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                         losing.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true}&&
                         losing.Intent.Changes is [var change]&&change.Target==Target(aId,aField)&&
                         change.Expected.Value is null&&change.Desired.MatchesNative((double)staleProposal);
-                    string refusalProof=typedConflict?"typed_conflict":guardedDependency?"guarded_dependency":"unproved";
-                    Console.WriteLine($"WPF_STALE_RESULT role=b company_summary={companyStale} saved={receipt.Saved} unknown={receipt.UnknownCommit} intent={ReferenceEquals(receipt.ScopedIntent,losing.Intent)} state={refused?.State} error_type={refused?.ErrorType} sql_number={refused?.SqlErrorNumber} conflict_present={refused?.Conflict is not null} proof={refusalProof}");
+                    // A copied-root command likewise validates the exact native
+                    // row + copy/range before DML. Require its distinct proven
+                    // literal intent and definite dependency nonapplication.
+                    bool copiedGuardedDependency=linkedStale&&refused is {State:SqlWriteExecutionState.Rejected,
+                        ErrorType:nameof(SqlWriteDependencyException),SqlErrorNumber:null,Conflict:null}&&
+                        LinkedLiteralIntent(losing,aId,(double?)aBefore,(double)staleProposal);
+                    string refusalProof=typedConflict?"typed_conflict":guardedDependency?"guarded_dependency":copiedGuardedDependency?"copied_guarded_dependency":"unproved";
+                    Console.WriteLine($"WPF_STALE_RESULT role=b company_summary={companyStale} linked_rest={linkedStale} saved={receipt.Saved} unknown={receipt.UnknownCommit} intent={ReferenceEquals(receipt.ScopedIntent,losing.Intent)} state={refused?.State} error_type={refused?.ErrorType} sql_number={refused?.SqlErrorNumber} conflict_present={refused?.Conflict is not null} proof={refusalProof}");
                     Need(!receipt.Saved&&!receipt.UnknownCommit&&ReferenceEquals(receipt.ScopedIntent,losing.Intent)&&
                         SqlWriteReceipt.IsConfirmedNonApplication(session,losing.Intent,refused,journalOnly:false)&&
-                        refused is {State:SqlWriteExecutionState.Rejected}&&(typedConflict||guardedDependency),
+                        refused is {State:SqlWriteExecutionState.Rejected}&&(typedConflict||guardedDependency||copiedGuardedDependency),
                         "B exact guarded stale refusal not definitively proved; no replay");
                     VerifyJournal(winnerOp,Guid.ParseExact(peerReady[0],"N"));
                     Need(NativePair(aAfter,bBefore)&&Applied()==1,"B actually overwrote winning native field");
@@ -551,16 +559,18 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                         outcome.Parameters.Add("@session",SqlDbType.UniqueIdentifier).Value=session;
                         var result=outcome.ExecuteScalar();
                         Need(result is null||Convert.ToInt32(result)!=1,"rejected same-target writer has applied journal entry");
-                        Console.WriteLine($"WPF_STALE_DEFINITE role=b company_summary={companyStale} expected_winner_proposal={triple} proof={refusalProof} rejected_journal={result?.ToString()??"absent"} unknown=False");
+                        Console.WriteLine($"WPF_STALE_DEFINITE role=b company_summary={companyStale} linked_rest={linkedStale} expected_winner_proposal={triple} proof={refusalProof} rejected_journal={result?.ToString()??"absent"} unknown=False");
                     }
                     Mark("definite",Tag(session,losing.Intent.OperationId));
                     var ledger=(CellEditRecoveryLedger)(State("_cellRecovery")??throw new InvalidOperationException("Missing actual recovery ledger"));
                     try{WaitFor(()=>Idle()&&!Unsafe()&&Exact(aAfter,bBefore)&&ledger.Count==1,"B actual authoritative recovery",20);}
                     catch
                     {
+                        if(linkedStale)DescribeLinkedObservation(aAfter,bBefore,"B authoritative stale recovery refused");
                         Console.WriteLine($"WPF_STALE_RECOVERY_REFUSED role=b company_summary={companyStale} idle={Idle()} exact={Exact(aAfter,bBefore)} conflict={State("_serverConflict")} saveError={State("_saveError")} unresolved={State("_scopedUnresolved") is not null} recovery_count={ledger.Count} undo={History("_scopedUndo").Length} redo={History("_scopedRedo").Length}");
                         throw;
                     }
+                    if(linkedStale)DescribeLinkedObservation(aAfter,bBefore,"B authoritative stale recovery retained");
                     var failures=ledger.Snapshot();
                     Need(failures is [var failure]&&!failure.UnknownCommit&&failure.Edit.PositionIds.SequenceEqual([aId])&&
                         failure.Edit.Field==aField&&failure.Edit.Input==loserText&&
@@ -598,7 +608,7 @@ internal static class RuntimeOrdinaryTwoWpfClientsChecks
                     Need(ledger.Count==0&&!page.HasCellRecovery&&Idle()&&NativePair(aBefore,bBefore)&&Applied()==2,
                         "explicit disposable recovery cleanup altered native state");
                     Mark("restored",Tag(session,losing.Intent.OperationId));
-                    Console.WriteLine($"PASS WPF_STALE role=b company_summary={companyStale} expected_winner_proposal={triple} proof={refusalProof} authoritative_restore=True recovery_retained=True foreign_undo_disabled=True native_restored=True applied=2");
+                    Console.WriteLine($"PASS WPF_STALE role=b company_summary={companyStale} linked_rest={linkedStale} expected_winner_proposal={triple} proof={refusalProof} authoritative_restore=True recovery_retained=True foreign_undo_disabled=True native_restored=True applied=2");
                 }
                 return 0;
             }
