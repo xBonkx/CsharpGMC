@@ -13,8 +13,8 @@ public sealed class FunctionalConfirmationDefaultsTests
 
     [Theory]
     [InlineData("EstimateView.QueueSave.cs")]
-    [InlineData("CostSummaryPane.Smr.cs")]
-    [InlineData("CostSummaryPane.Materials.cs")]
+    [InlineData("EstimateView.CostSummary.WorkClear.cs")]
+    [InlineData("EstimateView.Materials.cs")]
     [InlineData("WorkspaceQueryWindows.cs")]
     [InlineData("MetalWarehouseWindow.xaml.cs")]
     [InlineData("MetalRegisterWindow.cs")]
@@ -28,14 +28,12 @@ public sealed class FunctionalConfirmationDefaultsTests
         Assert.Contains("MessageBoxResult.No", source);
     }
 
-    [Theory]
-    [InlineData("CostSummaryPane.Materials.Actions.cs")]
-    [InlineData("CostSummaryPane.Materials.cs")]
-    public void DestructiveMaterialChoiceDefaultsToCancel(string name)
+    [Fact]
+    public void DestructiveMaterialChoiceDefaultsToNoInBothWriteRoutes()
     {
-        var source = Source(name);
-        Assert.DoesNotMatch(@"MessageBoxButton\.YesNoCancel,\s*MessageBoxImage\.(?:Question|Warning)\)", source);
-        Assert.Contains("MessageBoxResult.Cancel", source);
+        var source = Source("EstimateView.Materials.cs");
+        var clear = source.Split("bool ExactClearCurrent()")[1];
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(clear, @"MessageBoxButton\.YesNo,\s*MessageBoxImage\.Warning,\s*MessageBoxResult\.No\) != MessageBoxResult\.Yes\) return;").Count);
     }
 
     [Fact]

@@ -33,8 +33,6 @@ public sealed class DeferredGridScrollingSourceTests
     }
 
     [Theory]
-    [InlineData("CostSummaryPane.xaml", "MaterialsGrid")]
-    [InlineData("CostSummaryPane.xaml", "SmrWorkGrid")]
     [InlineData("AgreementCardView.xaml", "SourceGrid")]
     public void AdditionalBoundedGridsUseRecyclingAndContentScrolling(string file, string name)
     {
@@ -95,8 +93,10 @@ public sealed class DeferredGridScrollingSourceTests
     public void StagePaletteUsesFrozenSharedBrushes()
     {
         var source = File.ReadAllText(Path.Combine(Root(), "src", "GmcSmeta.App", "EstimateView.InlineStages.cs"));
-        Assert.Contains("StageBrushes.GetOrAdd", source);
-        Assert.Contains("brush.Freeze();", source);
+        Assert.Contains("StageBrushes.GetOrAdd(hex, CellRenderBrushes.FromHex)", source);
+        var shared = File.ReadAllText(Path.Combine(Root(), "src", "GmcSmeta.App", "CellRenderBrushes.cs"));
+        Assert.Contains("Frozen((Color)ColorConverter.ConvertFromString(hex))", shared);
+        Assert.Contains("brush.Freeze();", shared);
     }
 
     private static string Root()

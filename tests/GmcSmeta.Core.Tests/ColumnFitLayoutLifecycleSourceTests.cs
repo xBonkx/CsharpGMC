@@ -35,7 +35,8 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     {
         var code = Source("EstimateView.CostTotals.cs");
         Assert.Contains("if (view.TotalsGrid.IsVisible) SyncTotalsEditAvailability();", code);
-        Assert.Contains("IsVisibleChanged += (_, _) => SyncTotalsEditAvailability();", code);
+        var visibilityHandler = code.Split("view.TotalsGrid.IsVisibleChanged += (_, _) =>")[1].Split("};")[0];
+        Assert.Contains("SyncTotalsEditAvailability();", visibilityHandler);
         Assert.Contains("var ready = TotalsSnapshotReady;", code);
         Assert.Contains("grid.Tag is not bool current || current != ready", code);
         Assert.Contains("grid.Tag = ready;", code);

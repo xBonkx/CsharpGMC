@@ -159,7 +159,7 @@ public sealed class SharedTypographyMetricsTests
             .Single(e => (string?)e.Attribute(x + "Key") == key);
         Assert.Contains(style.Elements(w + "Setter"), s =>
             (string?)s.Attribute("Property") == "ToolTip" &&
-            (string?)s.Attribute("Value") == "{Binding Text, RelativeSource={RelativeSource Self}}");
+            (string?)s.Attribute("Value") == "{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}");
         if (key is "ReportGridReviewText" or "ReportGridMuted")
             Assert.Contains(style.Descendants(w + "Setter"), s =>
                 (string?)s.Attribute("Property") == "Foreground" &&

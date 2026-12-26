@@ -14,7 +14,6 @@ public sealed class EstimateDialogVisualTests
     }
 
     [Theory]
-    [InlineData("StagesDialog.xaml", "StagesGrid")]
     [InlineData("StageSystemsMoneyDialog.xaml", "SystemsGrid")]
     [InlineData("StageLinksDialog.xaml", "LinksGrid")]
     [InlineData("CompareDialog.xaml", "CompareGrid")]
@@ -46,14 +45,14 @@ public sealed class EstimateDialogVisualTests
     [Fact]
     public void SearchClearKeepsOriginalFilterHandlers()
     {
-        var stage = Source("StagesDialog.xaml");
+        var stage = Source("EstimateView.xaml");
         var rate = Source("RateTransferDialog.xaml");
-        Assert.Contains("TextChanged=\"Search_Changed\"", stage);
+        Assert.Contains("SelectionChanged=\"InlineStagesFilter_SelectionChanged\"", stage);
         Assert.Contains("TextChanged=\"Search_Changed\"", rate);
-        Assert.Contains("Click=\"ClearStageSearch_Click\"", stage);
+        Assert.Contains("InlineStagesFilter.SelectedIndex = 0;", Source("EstimateView.InlineStages.cs"));
         Assert.Contains("Click=\"ClearRateSearch_Click\"", rate);
         Assert.Contains("SourceSearch.Clear();", Source("EstimateDialogSearchUi.cs"));
-        Assert.Contains("SearchBox.Clear();", Source("EstimateDialogSearchUi.cs"));
+        Assert.Contains("ApplyFilter();", Source("EstimateView.InlineStages.cs"));
     }
 
     [Fact]

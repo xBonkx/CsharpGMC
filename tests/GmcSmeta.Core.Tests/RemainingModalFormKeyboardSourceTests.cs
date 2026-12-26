@@ -19,7 +19,7 @@ public sealed class RemainingModalFormKeyboardSourceTests
     [InlineData("PassportsWindow.xaml.cs", 1)]
     [InlineData("LetterEditorWindow.xaml.cs", 3)]
     [InlineData("RateTransferDialog.xaml.cs", 1)]
-    [InlineData("ProcurementPane.SheetImport.cs", 1)]
+    [InlineData("ProcurementPane.SheetImport.cs", 2)]
     [InlineData("ActsEditorView.MoreCommands.cs", 1)]
     [InlineData("ActsEditorView.xaml.cs", 1)]
     [InlineData("ActsEditorView.ExtraMenu.cs", 1)]
@@ -38,6 +38,7 @@ public sealed class RemainingModalFormKeyboardSourceTests
     [InlineData("PassportsWindow.Operations.cs", "window, multiline, cancel, multiline, ok, cancel")]
     [InlineData("RateTransferDialog.xaml.cs", "dialog, search, cancel, search, choice, ok, cancel")]
     [InlineData("ProcurementPane.SheetImport.cs", "dialog, combo, cancel, combo, ok, cancel")]
+    [InlineData("ProcurementPane.SheetImport.cs", "dialog,cancel,cancel,review,apply")]
     public void CommandDialogsKeepActualInputBeforeExplicitAction(string file, string order)
     {
         Assert.Contains("ModalFormKeyboard.Configure(" + order + ")", Source(file));

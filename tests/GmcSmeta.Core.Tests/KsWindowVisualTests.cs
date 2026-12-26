@@ -1,4 +1,4 @@
-﻿using System.Xml.Linq;
+using System.Xml.Linq;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -10,7 +10,7 @@ public sealed class KsWindowVisualTests
     public void KsTablesUseSharedGridBrushesAndCompactModeKeepsNavigation()
     {
         foreach (var file in new[] { "ActsEditorView.xaml", "ContractActsWorkspace.xaml",
-            "KsGroupReportWindow.xaml", "Ks3ReportWindow.xaml" })
+            "KsGroupReportWindow.xaml" })
         {
             var doc = XDocument.Parse(Source(file));
             foreach (var grid in doc.Descendants().Where(e => e.Name.LocalName == "DataGrid"))

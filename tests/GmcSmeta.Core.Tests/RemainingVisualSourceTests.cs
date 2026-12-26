@@ -28,12 +28,10 @@ public sealed class RemainingVisualSourceTests
         Assert.Contains("AutomationProperties.SetName(", source);
     }
 
-    [Theory]
-    [InlineData("EstimateTotalsPanel.xaml")]
-    [InlineData("CostSummaryPane.xaml")]
-    public void TotalsSupportsExtendedCellCopyWithoutRowSelection(string file)
+    [Fact]
+    public void TotalsSupportsExtendedCellCopyWithoutRowSelection()
     {
-        var grid = Assert.Single(XDocument.Parse(Source(file)).Descendants(W + "DataGrid")
+        var grid = Assert.Single(XDocument.Parse(Source("EstimateTotalsPanel.xaml")).Descendants(W + "DataGrid")
             .Where(e => (string?)e.Attribute(X + "Name") == "TotalsGrid"));
         Assert.Equal("Extended", (string?)grid.Attribute("SelectionMode"));
         Assert.Equal("Cell", (string?)grid.Attribute("SelectionUnit"));

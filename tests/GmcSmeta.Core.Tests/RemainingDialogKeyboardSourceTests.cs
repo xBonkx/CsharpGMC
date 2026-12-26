@@ -27,7 +27,7 @@ public sealed class RemainingDialogKeyboardSourceTests
 
     [Theory]
     [InlineData("CompareDialog", "ComboA.Focus()")]
-    [InlineData("StagesDialog", "CloseButton.Focus()")]
+    [InlineData("StageLinksDialog", "LinksGrid.Focus()")]
     public void ReadWindowsHaveKeyboardNavigation(string name, string focus)
     {
         var xaml = Source(name + ".xaml");
@@ -39,6 +39,11 @@ public sealed class RemainingDialogKeyboardSourceTests
     [Fact]
     public void StageLoadDoesNotStealKeyboardFocus()
     {
-        Assert.Contains("SearchBox.IsEnabled && !IsKeyboardFocusWithin && IsActive", Source("StagesDialog.xaml.cs"));
+        var source = Source("EstimateView.InlineStages.cs");
+        var start = source.IndexOf("private async Task<bool> RefreshInlineStagesAsync()", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        Assert.DoesNotContain(".Focus(", source);
+        Assert.Contains("ReadOwnerCurrent()", source[start..]);
+        Assert.Contains("_inlineStagesReadCancellation?.Cancel()", source[start..]);
     }
 }

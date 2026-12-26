@@ -33,11 +33,9 @@ public sealed class PrimaryMenuIconParitySourceTests
     [Fact]
     public void StageMoneyUsesListAndClearKeepsPythonNeutralX()
     {
-        var stages = Source("StagesDialog.xaml.cs");
-        Assert.Contains("Add(\"СМР, транспорт и сумма по договору…\", \"List\",", stages);
-        Assert.Contains("Add(\"Сумма по договору (для сверки)…\", \"List\",", stages);
-        Assert.Contains("ClearStage(stageId), editableStage);", stages);
         var inline = Source("EstimateView.InlineStages.cs");
+        Assert.Contains("Add(\"СМР, транспорт и сумма по договору…\", \"List\", \"money\");", inline);
+        Assert.Contains("Add(\"СМР по системам…\", \"List\", \"systems\");", inline);
         Assert.Contains("Add($\"Очистить «{name}»\", \"X\", \"clear\");", inline);
         Assert.Contains("Add($\"Удалить «{name}»…\", \"Trash\", \"delete\", danger: true);", inline);
     }

@@ -16,10 +16,6 @@ public sealed class MainWorkspacesVisualTests
     [Theory]
     [InlineData("EstimateMaterialsPanel.xaml", "MaterialsGrid")]
     [InlineData("EstimateSummaryPanel.xaml", "SummaryGrid")]
-    [InlineData("CostSummaryPane.xaml", "MaterialsGrid")]
-    [InlineData("CostSummaryPane.xaml", "SmrWorkGrid")]
-    [InlineData("CostSummaryPane.xaml", "SmrExpenseGrid")]
-    [InlineData("CostSummaryPane.xaml", "SummaryGrid")]
     public void WorkingTablesUseReadableMinimumHeight(string file, string name)
     {
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
@@ -33,13 +29,15 @@ var rowHeight = grid.Attribute("RowHeight");
 Assert.True(rowHeight is null || (rowHeight.Value?.Contains("Binding") ?? false));
     }
 
-    [Fact]
-    public void CostNamesFollowGlobalWrapPreference()
+    [Theory]
+    [InlineData("EstimateMaterialsPanel.xaml")]
+    [InlineData("EstimateSummaryPanel.xaml")]
+    public void CostNamesFollowGlobalWrapPreference(string file)
     {
-        var source = Source("CostSummaryPane.xaml");
+        var source = Source(file);
         Assert.Contains("NameWrapPreference.Current", source);
-        Assert.Contains("CostNameDisplay", source);
-        Assert.Contains("TextWrapping", source);
+        Assert.Contains("DocumentNameDisplay", source);
+        Assert.Contains("KsWrapAwareName", source);
     }
 
     [Fact]
@@ -47,7 +45,8 @@ Assert.True(rowHeight is null || (rowHeight.Value?.Contains("Binding") ?? false)
     {
         Assert.Contains("local:GridSearchChrome.Enabled=\"True\"", Source("EstimateMaterialsPanel.xaml"));
         Assert.Contains("view.MaterialsSearch.TextChanged += MaterialsSearch_TextChanged", Source("EstimateView.MaterialsPanel.cs"));
-        Assert.Contains("TextChanged=\"MaterialsSearch_Changed\"", Source("CostSummaryPane.xaml"));
+        Assert.Contains("local:GridSearchChrome.Enabled=\"True\"", Source("EstimateSummaryPanel.xaml"));
+        Assert.Contains("TextChanged=\"SummarySearch_TextChanged\"", Source("EstimateSummaryPanel.xaml"));
         var source = Source("MainWorkspaceSearchUi.cs");
         Assert.Contains("GridSearchDebounce.ClearAndFocus(search);", Source("GridSearchChrome.cs"));
         Assert.Contains("MaterialSearch.Clear();", source);

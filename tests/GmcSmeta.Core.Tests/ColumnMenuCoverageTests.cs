@@ -97,7 +97,7 @@ public sealed class ColumnMenuCoverageTests
         var guard = shared[sharedStart..sharedEnd];
         Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null", guard);
         Assert.DoesNotContain("IsKeyboardFocusWithin", guard);
-        Assert.Contains("if (CanChange(grid)) open(grid);", menu);
+        Assert.Contains("if (CanChange(grid)) open(header, placement);", menu);
         Assert.Contains("private bool Ready() => !_applying && CanChange(grid) && SameColumns();", menu);
 
         var estimate = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));

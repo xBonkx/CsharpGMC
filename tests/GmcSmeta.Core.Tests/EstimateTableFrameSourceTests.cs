@@ -24,8 +24,10 @@ public sealed class EstimateTableFrameSourceTests
 
         var grid = Assert.Single(frame.Descendants(presentation + "DataGrid")
             .Where(e => (string?)e.Attribute(xaml + "Name") == "EstimateGrid"));
-        Assert.Equal(presentation + "DockPanel", grid.Parent!.Name);
-        Assert.Same(frame, grid.Parent.Parent);
+        Assert.Equal(presentation + "Grid", grid.Parent!.Name);
+        Assert.Equal(presentation + "DockPanel", grid.Parent.Parent!.Name);
+        Assert.Same(frame, grid.Parent.Parent.Parent);
+        Assert.DoesNotContain(grid.Ancestors().TakeWhile(e => !ReferenceEquals(e, frame)), e => e.Name == presentation + "ScrollViewer");
         Assert.Equal("True", (string?)grid.Attribute("EnableRowVirtualization"));
         Assert.Equal("True", (string?)grid.Attribute("EnableColumnVirtualization"));
         Assert.Equal("0", (string?)grid.Attribute("BorderThickness"));
