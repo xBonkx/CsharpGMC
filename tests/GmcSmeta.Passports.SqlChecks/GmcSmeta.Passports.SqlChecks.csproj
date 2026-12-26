@@ -6,4 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/GmcSmeta.Core/GmcSmeta.Core.csproj"/></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../GmcSmeta.Pilot.E2E/PilotSchema.cs" Link="PilotSchema.cs" />
+  </ItemGroup>
 </Project>

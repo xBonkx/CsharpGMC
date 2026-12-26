@@ -31,13 +31,13 @@ internal static class Program
         var b=new SqlConnectionStringBuilder(master.ConnectionString) { InitialCatalog=name };
         using var database=new SqlConnection(b.ConnectionString);
         database.Open();
-        using var schema=new SqlCommand(
-            "CREATE TABLE dbo.meta([key] NVARCHAR(128) PRIMARY KEY,[value] NVARCHAR(128));"+
-            "INSERT dbo.meta([key],[value]) VALUES(N'schema_version',N'28');"+
-            "CREATE TABLE dbo.objects(id BIGINT PRIMARY KEY,name NVARCHAR(255));"+
-            "INSERT dbo.objects(id,name) VALUES(1,N'Объект 1'),(2,N'Объект 2');",
-            database);
+        // Reuse the shared synthetic v28 schema and the same public object
+        // creation route used by the Procurement SQL fixture.
+        using var schema=new SqlCommand(PilotSchema.Ddl,database) {CommandTimeout=120};
         schema.ExecuteNonQuery();
+        var first=SqlServerWorkspace.CreateObject(b.ConnectionString,new ObjectProperties("Объект 1"),SqlServerDatabase.Revision(database));
+        var second=SqlServerWorkspace.CreateObject(b.ConnectionString,new ObjectProperties("Объект 2"),SqlServerDatabase.Revision(database));
+        if(first!=1 || second!=2)throw new InvalidOperationException("Fresh fixture object identities differ from the scenario.");
     }
 
     private static int Main()

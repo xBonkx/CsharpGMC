@@ -27,12 +27,13 @@ internal static class Program
         }
         var scope=new SqlConnectionStringBuilder(master.ConnectionString){InitialCatalog=database};
         using var conn=new SqlConnection(scope.ConnectionString);conn.Open();
-        using var schema=new SqlCommand(
-            "CREATE TABLE dbo.meta([key] nvarchar(128) PRIMARY KEY,[value] nvarchar(128));"+
-            "INSERT dbo.meta([key],[value]) VALUES(N'schema_version',N'28'),(N'rev',N'1');"+
-            "CREATE TABLE dbo.objects(id bigint PRIMARY KEY,name nvarchar(255));"+
-            "INSERT dbo.objects(id,name) VALUES(1,N'Объект 1'),(2,N'Объект 2');",conn);
+        // Reuse the shared synthetic v28 schema and the same public object
+        // creation route used by the Procurement SQL fixture.
+        using var schema=new SqlCommand(PilotSchema.Ddl,conn) {CommandTimeout=120};
         schema.ExecuteNonQuery();
+        var first=SqlServerWorkspace.CreateObject(scope.ConnectionString,new ObjectProperties("Объект 1"),SqlServerDatabase.Revision(conn));
+        var second=SqlServerWorkspace.CreateObject(scope.ConnectionString,new ObjectProperties("Объект 2"),SqlServerDatabase.Revision(conn));
+        if(first!=1 || second!=2)throw new InvalidOperationException("Fresh fixture object identities differ from the scenario.");
     }
     private static void Drop(SqlConnectionStringBuilder master,string db)
     {
@@ -120,10 +121,15 @@ internal static class Program
                 Expect<OperationCanceledException>(()=>sql.Packages(1,101,cancelled.Token));
             }
             // Synthetic snapshots exercise the same transactional revision
-            // fence as the real UI. The fixture has no legal tables (schema 28);
+            // fence as the real UI. The synthetic v28 fixture has no legal rows;
             // the stored legal ID here is provenance, not a live mapping.
+            string sourceRevision;
+            using(var db=new SqlConnection(connection))
+            {
+                db.Open();sourceRevision=SqlServerDatabase.Revision(db);
+            }
             var fenced=Act(1,"FENCE-1");fenced.ContractId=101;fenced.AgreementId=9001;
-            sql.Save(fenced,"1");
+            sql.Save(fenced,sourceRevision);
             var reassigned=sql.Get(fenced.Id);
             reassigned.AgreementId=9002;
             Expect<InvalidOperationException>(()=>sql.Save(reassigned));
@@ -132,11 +138,12 @@ internal static class Program
             using(var db=new SqlConnection(connection))
             {
                 db.Open();using var cmd=new SqlCommand(
-                    "UPDATE dbo.meta SET [value]=N'2' WHERE [key]=N'rev'",db);
+                    "UPDATE dbo.meta SET [value]=@next WHERE [key]=N'rev'",db);
+                cmd.Parameters.AddWithValue("@next",Guid.NewGuid().ToString("N"));
                 cmd.ExecuteNonQuery();
             }
             var staleCreate=Act(1,"FENCE-2");
-            Expect<DBConcurrencyException>(()=>sql.Save(staleCreate,"1"));
+            Expect<DBConcurrencyException>(()=>sql.Save(staleCreate,sourceRevision));
             Check(staleCreate.Revision==0 && !sql.Packages(1).Any(x=>x.Id==staleCreate.Id),
                 "Stale source revision must not create package");
 

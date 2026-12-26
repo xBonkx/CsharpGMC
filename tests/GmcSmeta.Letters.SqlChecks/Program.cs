@@ -43,10 +43,9 @@ internal static class Program
         using (var conn = new SqlConnection(builder.ConnectionString))
         {
             conn.Open();
-            using var cmd = new SqlCommand(
-                "CREATE TABLE dbo.meta([key] nvarchar(128) NOT NULL PRIMARY KEY, " +
-                "[value] nvarchar(128) NOT NULL); " +
-                "INSERT INTO dbo.meta ([key],[value]) VALUES (N'schema_version',N'28')", conn);
+            // Use the shared synthetic v28 schema, including the core metadata
+            // objects required to prove the legacy protocol footprint is absent.
+            using var cmd = new SqlCommand(PilotSchema.Ddl, conn) { CommandTimeout = 120 };
             cmd.ExecuteNonQuery();
         }
         return builder.ConnectionString;
