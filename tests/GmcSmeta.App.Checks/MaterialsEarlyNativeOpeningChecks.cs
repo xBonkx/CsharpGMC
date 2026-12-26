@@ -198,7 +198,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                         else if (!index.PreparedVisibleRows.Any(row => ReferenceEquals(row, held.Item)))
                             throw new Exception("Latest filter did not reuse the selected actual row.");
                         visibleIndex.SetValue(page, index);
-                        Call("PublishMaterialsFilter", index.PreparedVisibleRows.ToList(), true);
+                        Call("PublishMaterialsFilter", index, index.PreparedVisibleRows.ToList(), true);
                         page.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                         page.UpdateLayout();
                         if (!ReferenceEquals(grid.ItemsSource, source) || grid.CurrentCell.Item is not Row current ||
@@ -276,14 +276,21 @@ internal static class MaterialsEarlyNativeOpeningChecks
         };
         try
         {
-            Call("PublishMaterialsFilter", filtered, false);
+            // Even the correct row references are not authority from a stale
+            // projection. The new index-owner guard must refuse before any
+            // disclosure change (which would itself start an edit).
+            var staleIndex = new MaterialsVisibleRows(rows);
+            Call("PublishMaterialsFilter", staleIndex, filtered, false);
+            if (began || !ReferenceEquals(grid.ItemsSource, source) || source.Count != 3)
+                throw new Exception("A stale Materials index changed the current source or disclosure.");
+            Call("PublishMaterialsFilter", index, filtered, false);
             if (!began || !editView.IsEditingItem || !ReferenceEquals(editView.CurrentEditItem, held) ||
                 !ReferenceEquals(grid.ItemsSource, source) || source.Count != 3 || !(bool)deferredField.GetValue(page)!)
                 throw new Exception("A ready Materials filter discarded an editor opened during disclosure notification.");
             editView.CommitEdit();
             // The common publication now has no live editor; the same exact
             // confirmed filter may finally change membership.
-            Call("PublishMaterialsFilter", filtered, false);
+            Call("PublishMaterialsFilter", index, filtered, false);
             if (ReferenceEquals(grid.ItemsSource, source) || grid.Items.Count != 2 || grid.Items.Contains(held) ||
                 (bool)deferredField.GetValue(page)!)
                 throw new Exception("The deferred Materials filter did not settle after the editor closed.");

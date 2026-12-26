@@ -40,6 +40,12 @@ internal static class RuntimeInputBurstChecks
                     !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))))
                     throw new InvalidOperationException("Strict physical burst requires a clean set of GMC_INPUT selectors");
             }
+            bool physicalMixed=strict || Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1" ||
+                Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1" ||
+                Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
+            bool clickCommit = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_INPUT_CLICK_COMMIT_SERIES"));
+            if (clickCommit && !physicalMixed)
+                throw new InvalidOperationException("Click-commit series requires an explicit physical mixed mode");
             var cs=Env("GMC_SMETA_SQL_CONNECTION"); var builder=new SqlConnectionStringBuilder(cs);
             if(!builder.InitialCatalog.StartsWith("GmcSmetaPilot_TxMeasure_",StringComparison.Ordinal) &&
                !builder.InitialCatalog.StartsWith("GmcSmetaPilot_Test_",StringComparison.Ordinal)) throw new InvalidOperationException("Use a disposable local measurement database");
@@ -62,9 +68,9 @@ internal static class RuntimeInputBurstChecks
             // The real footer check owns its own UI preferences; never make
             // the operator's hidden totals or persisted layout part of admission.
             if(linkedTrace is not null) EstimateUiSettings.CheckProfileDirectory=linkedTrace.CreatePrivateProfile();
-            else if(strict || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled)
+            else if(physicalMixed || largeOrdinary || clickCommit || openingOnly || RuntimePercentHeaderSummaryWorkChecks.Enabled)
             {
-                var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":openingOnly?"gmc-kp-open-check-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
+                var profile=Path.Combine(Path.GetTempPath(),(strict?"gmc-strict-burst-":physicalMixed || largeOrdinary || clickCommit?"gmc-physical-burst-":openingOnly?"gmc-kp-open-check-":"gmc-percent-header-check-")+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
             }
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
@@ -86,9 +92,7 @@ internal static class RuntimeInputBurstChecks
             bool summaryWorkRead=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_READ")=="1";
             bool summaryWorkBurst=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_BURST")=="1";
             bool warmPlanPair=Environment.GetEnvironmentVariable("GMC_INPUT_WARM_PLAN_PAIR")=="1";
-            bool physicalMixed=strict || Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1" ||
-                Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1" ||
-                Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
+
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
             Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(linkedTrace is not null || openingOnly || physicalMixed || historicalSale || ordinaryRawSale || acceptedPrewarm || summaryWorkRead || summaryWorkBurst || warmPlanPair || leafStage ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
