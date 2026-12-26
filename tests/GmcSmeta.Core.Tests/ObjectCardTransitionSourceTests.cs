@@ -46,7 +46,13 @@ public sealed class ObjectCardTransitionSourceTests
         Assert.Contains("StartupTrace.Sample(\"object_cards_page_items\", range.Count)", cards);
         Assert.Contains("CancelObjectCardRead();", main);
         Assert.Contains("if (_objectCardTransitionPending || !ReferenceEquals(PageHost.Content, ObjectPage)", main);
-        Assert.Contains("_openDocumentId is not null && PageHost.Content is EstimateView editing", navigation);
+        Assert.Contains("var editing = PageHost.Content as EstimateView;", navigation);
+        Assert.Contains("editing is not null && _openDocumentId is not null && !editing.CanTransferDocument", navigation);
+        Assert.Contains("(doc is null || !editing.MatchesDocumentIdentity(doc))", navigation);
+        var editorFence = navigation.IndexOf("if (editing is not null && _openDocumentId is not null && !editing.CanTransferDocument", StringComparison.Ordinal);
+        var publishCursor = navigation.IndexOf("if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);", editorFence, StringComparison.Ordinal);
+        Assert.True(editorFence >= 0 && publishCursor > editorFence);
+        Assert.Contains("return;", navigation[editorFence..publishCursor]);
     }
 
     [Fact]

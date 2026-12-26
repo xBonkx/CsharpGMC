@@ -299,7 +299,9 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("if (!routeIdentityCurrent() || !CommandWriteCurrent(snapshot, revision))", route);
         Assert.Contains("connection, contract, sourcePath, blocks, revision", route);
         var shell = Read("MainWindow.ExcelImport.cs");
-        Assert.Contains("!_startupClosed && (scopedNonce is null ? SqlWritesEnabled :", shell);
+        Assert.Contains("!_startupClosed && sourceCurrent?.Invoke() != false && (scopedNonce is null ? SqlWritesEnabled :", shell);
+        Assert.Contains("scopedNonce == ScopedShellNonce && (page is not EstimateView editor || editor.CanTransferDocument)", shell);
+        Assert.Contains("connection == _sqlConnectionString", shell);
         Assert.Contains("scopedNonce == ScopedShellNonce", shell);
         Assert.Contains("ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content)", shell);
         Assert.Contains("visit == _estimateOpenGeneration", shell);
