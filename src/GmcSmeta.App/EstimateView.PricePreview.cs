@@ -352,8 +352,13 @@ public partial class EstimateView
         Func<bool> sourceCurrent;
         ScopedCells? costCells;
         bool SameFloor(SqlWriteFeedCursor? c) => c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+
+        // An actual observed own move increments the Materials visit. It may
+        // carry the exact still-pending source token, not another native writer.
+        var retained=tab.Mode=="materials" && tab.MaterialsOriginReturn?.Invoke()==true;
         if (tab.Mode=="materials" && costRow is MaterialsRow m && m.PositionId==first.Id && !m.IsSub && !m.HasChildren && !m.HasFact &&
-            _materialsSalePreviews.TryGetValue((m,null),out var material) && CurrentMaterialMoneyPair(material,m,first,out var before,out var after) &&
+            _materialsSalePreviews.TryGetValue((m,null),out var material) && material.SettledAfter==long.MaxValue &&
+            CurrentMaterialMoneyPair(material,m,first,out var before,out var after,displayOnly:retained) &&
             before is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
             before.SystemId==pair.Before.SystemId && before.Name==pair.Before.Name && before.Unit==pair.Before.Unit &&
             before.Qty==pair.Before.Qty && before.Price==pair.Before.Price && after==(before with {Qty=pair.After.Qty}) &&
@@ -363,7 +368,8 @@ public partial class EstimateView
             sourceCurrent=()=>_materialsMode=="kp" && ReferenceEquals(costCells,_scopedMaterialsCells) &&
                 ReferenceEquals(snapshot,_materialsData) && ReferenceEquals(cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(cursor,_materialsFeedBasis) && SameFloor(cursor) && SameFloor(_materialsFeedObserved) &&
-                ReferenceEquals(material,_materialsSalePreviews.GetValueOrDefault((m,null))) && CurrentMaterialMoneyPair(material,m,first,out _,out _);
+                (!retained || tab.MaterialsOriginReturn?.Invoke()==true) && material.SettledAfter==long.MaxValue &&
+                ReferenceEquals(material,_materialsSalePreviews.GetValueOrDefault((m,null))) && CurrentMaterialMoneyPair(material,m,first,out _,out _,displayOnly:retained);
         }
         else if(tab.Mode=="summary" && costRow is SummaryRow s && s.MemberIds is [var id] && id==first.Id &&
             !s.IsWork && !s.IsFact && !s.HasKids && SummarySaleLineMatches(s,pair.Before) &&
