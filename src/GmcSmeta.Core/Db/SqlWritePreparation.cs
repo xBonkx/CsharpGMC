@@ -9,7 +9,7 @@ internal static class SqlWritePreparation
 {
     internal static SqlWriteJournalResult Read(SqlConnection connection, SqlTransaction transaction,
         SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing, IReadOnlyList<string>? requiredKinds = null,
-        string? schema32FixtureNonce = null, Action? noMatchingTerminalObserved = null, SqlKpCopyCommand? kpCopy = null)
+        string? schema32FixtureNonce = null, Action? noMatchingTerminalObserved = null, SqlKpCopyCommand? kpCopy = null,SqlMixedCellWriteCommand? stagedSummary=null)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         // The canonical first two locks are the exact operation and shared
@@ -31,7 +31,9 @@ internal static class SqlWritePreparation
         // after adapter disable/epoch change; missing evidence must pass the appropriate guard.
         command.CommandText += "IF @@ROWCOUNT=0 BEGIN ";
         if (hasDomain) SqlWriteScopeLocks.AppendRemainingAcquisition(command, plan, prefixCount);
-        if (admitMissing) SqlWriteProtocolAdmission.AppendEnter(command, intent, requiredKinds, schema32FixtureNonce);
+        if (stagedSummary is not null && (!admitMissing || !stagedSummary.OwnsStagedSummaryAdmission(intent,schema32FixtureNonce,requiredKinds)))
+            throw new InvalidOperationException("Exact staged Summary workbook preparation required.");
+        if (admitMissing) SqlWriteProtocolAdmission.AppendEnter(command, intent, requiredKinds, schema32FixtureNonce,stagedSummary);
         else
         {
             SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);

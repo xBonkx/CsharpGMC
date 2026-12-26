@@ -271,6 +271,11 @@ public sealed partial class SqlMixedCellWriteCommand : ISqlWriteAdapter
 
     internal IEnumerable<(long Id, SqlPositionNumericField? Field, SqlProcurementField? Procurement)> OwnedLogicalKeys()
     {
+        if(stagedWorkbook is {} staged)
+        {
+            foreach(var id in staged.SelectMany(p=>p.PositionIds))yield return (id,null,null);
+            yield break;
+        }
         foreach (var part in parts)
             if (part.Adapter is SqlPurchasePriceKeyCommand number)
             {
@@ -343,6 +348,9 @@ public sealed partial class SqlMixedCellWriteCommand : ISqlWriteAdapter
     public void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        // The staged workbook validates all preimages inside its typed
+        // transaction path before applying any child DML.
+        if(UsesStagedSummaryWorkbook)return;
         try
         {
             foreach (var part in parts) part.Adapter.Validate(connection, transaction, part.Intent);
@@ -358,6 +366,7 @@ public sealed partial class SqlMixedCellWriteCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        if(UsesStagedSummaryWorkbook)throw new InvalidOperationException("Staged Summary workbook requires the shared terminal journal path.");
         var actual = new List<SqlWriteAppliedChange>(intent.Changes.Count);
         try
         {
@@ -395,6 +404,7 @@ public sealed partial class SqlMixedCellWriteCommand : ISqlWriteAdapter
 
     public SqlMixedCellWriteCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
     {
+        if(UsesStagedSummaryWorkbook)return CreateStagedSummaryInverse(ownerSession,result,operationId);
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result);
         var expected = step.CreateInverse(operationId, FixtureNonce is null ? HistoryKind : FixtureKind);
         var byTarget = result.Receipt!.Changes.ToDictionary(c => c.Target);

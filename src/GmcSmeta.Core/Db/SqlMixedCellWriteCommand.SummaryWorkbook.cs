@@ -90,6 +90,7 @@ public sealed partial class SqlMixedCellWriteCommand
             Intent.ClientSessionId!=session || receipt.ClientSessionId!=session)return null;
         try
         {
+            if(UsesStagedSummaryWorkbook)return ReadStagedSummaryReceipt(conn,tx,receipt,token);
             VerifyTerminalSummary(conn,tx,receipt,token);
             return receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
         }

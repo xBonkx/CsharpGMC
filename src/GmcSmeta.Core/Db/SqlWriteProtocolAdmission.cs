@@ -84,8 +84,10 @@ internal static class SqlWriteProtocolAdmission
     }
 
     internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null,
-        string? schema32FixtureNonce = null)
+        string? schema32FixtureNonce = null,SqlMixedCellWriteCommand? stagedSummary=null)
     {
+        if(stagedSummary is not null && !stagedSummary.OwnsStagedSummaryAdmission(intent,schema32FixtureNonce,requiredKinds))
+            throw new InvalidOperationException("Exact staged Summary workbook admission required.");
         if(intent.Kind==SqlServerLetters.DraftCommand.FixtureKind)
         {
             if(!intent.NativeLetterDraft)throw new SqlWriteDependencyException("Exact letter draft intent required.");
@@ -125,7 +127,8 @@ internal static class SqlWriteProtocolAdmission
             var fixtureMixed = intent.Kind == SqlMixedCellWriteCommand.FixtureKind;
             if (requiredKinds.Count < (fixtureMixed ? 1 : 2) || requiredKinds.Count > SqlMixedCellWriteCommand.MaxCells ||
                 (fixtureMixed && requiredKinds.Any(k => k is not (SqlSchema32NoteCommand.CommandKind or
-                    SqlPurchasePriceKeyCommand.FixtureKind or SqlProcurementFieldCommand.FixtureKind))))
+                    SqlPurchasePriceKeyCommand.FixtureKind or SqlProcurementFieldCommand.FixtureKind) &&
+                    !(stagedSummary is not null && k is (SqlMaterialSupplierCreateCommand.FixtureKind or SqlTotalsArticleCommand.FixtureKind)))))
                 throw new ArgumentException("Exact bounded constituent kinds required.", nameof(requiredKinds));
             for (var i = 0; i < requiredKinds.Count; i++)
             {
@@ -135,6 +138,7 @@ internal static class SqlWriteProtocolAdmission
                     parameter + " AND protocol_version=2 AND enabled=1) THROW 51006,'Constituent write adapter is not admitted',1; ";
             }
         }
+        if(stagedSummary is not null)command.CommandText+=SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql;
         if (intent.Kind == SqlMaterialComponentUnitCommand.FixtureKind) command.CommandText += SqlWriteGeneratedIds.RequireFixtureColumnSql;
         var standardGeneratedIdentity = IsStandardGeneratedIdentityKind(intent.Kind);
         if (standardGeneratedIdentity) command.CommandText += SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql;

@@ -159,6 +159,8 @@ public static class SqlWriteExecutor
             if (prior.State != SqlWriteJournalState.NotRecorded)
                 return (prior, prior.State == SqlWriteJournalState.Recorded);
             adapter.Validate(conn, tx, intent);
+            if(adapter is SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true} workbook)
+                return (SqlWriteJournalResult.Recorded(workbook.ApplyAndRecordStagedSummary(conn,tx,intent)),false);
             if (adapter is SqlEstimateIdentityCommand identity)
                 return (SqlWriteJournalResult.Recorded(identity.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlFinancialGraphCommand financial)
@@ -362,7 +364,8 @@ public static class SqlWriteExecutor
                 materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);
             return (SqlWriteJournalResult.Recorded(receipt), false);
         }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
-            schema32FixtureNonce: prepared.FixtureNonce, kpCopy: adapter as SqlKpCopyCommand);
+            schema32FixtureNonce: prepared.FixtureNonce, kpCopy: adapter as SqlKpCopyCommand,
+            stagedSummary:adapter is SqlMixedCellWriteCommand {UsesStagedSummaryWorkbook:true} staged?staged:null);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>
@@ -400,7 +403,7 @@ public static class SqlWriteExecutor
     }
 
     private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
-        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null, SqlKpCopyCommand? kpCopy = null)
+        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null, SqlKpCopyCommand? kpCopy = null,SqlMixedCellWriteCommand? stagedSummary=null)
     {
         // A direct prepared dispatch must not turn a copy into an ordinary writer.
         // Reconciliation remains an exact, journal-only route without a business adapter.
@@ -426,7 +429,7 @@ public static class SqlWriteExecutor
                 SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, schema32FixtureNonce);
             tx = conn.BeginTransaction(kpCopy is null ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable);
             var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling,
-                requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce, kpCopy: kpCopy,
+                requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce, kpCopy: kpCopy,stagedSummary:stagedSummary,
                 noMatchingTerminalObserved: () => priorOutcomeUnknown = false);
             var outcome = work(conn, tx, prior);
             if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)
