@@ -117,29 +117,35 @@ internal static class PilotSmrAcceptance
         PilotRunner.Check(ids.Length == 501, "More-than-one-chunk fixture");
         var bad = ids.Concat(new[] { foreign }).ToArray();
         Reject(p, () => SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, bad, 10, p.Revision()), "foreign in last markup chunk");
-        Reject(p, () => SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, bad, "work_sell", 20, false, p.Revision()), "foreign in last price chunk");
+        SqlServerDatabase.SaveResult SaveWork(IEnumerable<long> target, string field, string input) =>
+            SqlServerCostSummary.SaveSummaryCells(cs, id, target.Select(position => (position, input)).ToArray(), field, p.Revision());
+        void RefuseWork(IEnumerable<long> target, string field, string input, string label)
+        {
+            var before = State(p);
+            PilotRunner.Check(!SaveWork(target, field, input).Saved && State(p) == before, "Atomic refusal: " + label);
+        }
+        RefuseWork(bad, "work_sell", "20", "foreign last price target");
         bad = ids.Concat(new[] { long.MaxValue }).ToArray();
         Reject(p, () => SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, bad, 10, p.Revision()), "missing last markup ID");
-        Reject(p, () => SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, bad, "work_sell", 20, false, p.Revision()), "missing last price ID");
-        // Empty-only assignment must not replace an existing internal price.
+        RefuseWork(bad, "work_sell", "20", "missing last price target");
+        // The retired expense panel's empty-only bulk writer is not the current
+        // Summary writer. Check its explicit selected-cell replacement instead.
+        p.Skip("retired-smr-expenses-empty-only", "Removed legacy automatic empty-only expense-panel assignment; exact selected Summary cells tested separately");
         var firstTwo = ids.Take(2).ToArray();
-        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, [firstTwo[0]], "work_sell", 5, false, p.Revision()).Changed == 1,
-            "Seed an explicit price");
-        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, firstTwo, "work_sell", 7, true, p.Revision()).Changed == 1,
-            "Only-empty updates one target");
+        PilotRunner.Check(SaveWork([firstTwo[0]], "work_sell", "5").Saved, "Seed explicit selected price");
+        PilotRunner.Check(SaveWork([firstTwo[1]], "work_sell", "7").Saved, "Set second exact selected price");
         using (var c = p.Conn())
         {
             PilotRunner.Check(PilotRunner.Double(c, "SELECT work_sell FROM dbo.positions WHERE id=@id", ("@id", firstTwo[0])) == 5,
-                "Only-empty preserves existing value");
+                "Second selected-cell edit preserves existing first value");
             PilotRunner.Check(PilotRunner.Double(c, "SELECT work_sell FROM dbo.positions WHERE id=@id", ("@id", firstTwo[1])) == 7,
-                "Only-empty sets missing value");
+                "Selected missing value set");
         }
-        var priceState = State(p);
-        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, firstTwo, "work_sell", 7, true, p.Revision()).Changed == 0 &&
-            State(p) == priceState, "Only-empty no-op preserves revision and audit");
-        PilotRunner.Check(SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, firstTwo, "work_sell", null, false, p.Revision()).Changed == 2,
-            "Restore exact NULL fixture for markup");
-        ExpenseDeleteBatch(p, id);
+        RefuseWork([firstTwo[0], firstTwo[0]], "work_sell", "8", "duplicate price target");
+        PilotRunner.Check(SaveWork(firstTwo, "work_sell", "").Saved, "Clear the exact selected prices");
+        using (var c = p.Conn()) PilotRunner.Check(PilotRunner.Long(c,
+            "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@sys AND work_sell IS NULL", ("@sys", p.LargeSystem)) == 501, "Restore exact NULL fixture for markup");
+        ExpenseReadBatch(p, id);
         UndoSnapshot original;
         using (var c = p.Conn()) original = SqlServerUndo.Snapshot(c, null, id)!;
         var changed = SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, ids, -100, p.Revision());
@@ -158,57 +164,39 @@ internal static class PilotSmrAcceptance
         PilotRunner.Check(SqlServerUndo.Apply(cs, id, current, restored, undo: false).Status == UndoApplyStatus.Applied, "Redo markup");
         PilotRunner.Check(SqlServerWorkspace.SetContractLocked(cs, id, true, p.Revision()), "Sign estimate");
         Reject(p, () => SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, ids, 10, p.Revision()), "signed markup");
-        var clear = SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, ids, "work_sell", null, false, p.Revision());
-        PilotRunner.Check(clear.Changed == 501, "Signed internal-price clear permitted");
+        // A signed document protects client-facing work sale values; internal
+        // costs use their separate existing policy and an archive denies both.
+        RefuseWork(ids, "work_sell", "", "signed work sale clear");
+        PilotRunner.Check(SaveWork(ids, "work_cost", "").Saved, "Signed internal cost clear permitted");
+        using (var c = p.Conn()) PilotRunner.Check(PilotRunner.Long(c,
+            "SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id=@sys AND work_cost IS NULL", ("@sys", p.LargeSystem)) == 501,
+            "Signed clear affects all internal costs only");
         SqlServerWorkspace.SetObjectArchived(cs, p.ObjectId, true, p.Revision());
         Reject(p, () => SqlServerCostSummary.ApplySmrMarkupWithRevision(cs, id, ids, 10, p.Revision()), "archive markup");
-        Reject(p, () => SqlServerSmrExpenses.SetWorkUnitPrices(cs, id, ids, "work_cost", null, false, p.Revision()), "archive internal clear");
+        RefuseWork(ids, "work_cost", "", "archive internal cost clear");
     }
 
-    private static void ExpenseDeleteBatch(PilotRunner p, int contractId)
+    private static void ExpenseReadBatch(PilotRunner p, int contractId)
     {
-        var cs = p.PilotConnection;
-        long[] ids;
-        long foreign;
-        using (var c = p.Conn())
-        {
-            PilotRunner.Execute(c,
-                "INSERT dbo.smr_costs(contract_id,note) SELECT TOP(401) @id,N'S1 owned expense' FROM sys.all_objects; " +
-                "INSERT dbo.smr_costs(contract_id,note) VALUES(@foreign,N'S1 foreign expense');",
-                ("@id", contractId), ("@foreign", p.SmallContract));
-            foreign = PilotRunner.Long(c,
-                "SELECT id FROM dbo.smr_costs WHERE contract_id=@id AND note=N'S1 foreign expense'",
-                ("@id", p.SmallContract));
-            using var cmd = new Microsoft.Data.SqlClient.SqlCommand(
-                "SELECT id FROM dbo.smr_costs WHERE contract_id=@id AND note=N'S1 owned expense' ORDER BY id", c);
-            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var reader = cmd.ExecuteReader();
-            var selected = new List<long>();
-            while (reader.Read()) selected.Add(SqlInteger.ReadInt64(reader, 0));
-            ids = selected.ToArray();
-        }
-        PilotRunner.Check(ids.Length == 401, "Expense chunk boundary fixture");
-        Reject(p, () => SqlServerSmrExpenses.Delete(cs, contractId, ids.Append(foreign).ToArray(), p.Revision()),
-            "Foreign expense in last chunk rolls back rows and audit");
-        Reject(p, () => SqlServerSmrExpenses.Delete(cs, contractId, ids.Append(long.MaxValue).ToArray(), p.Revision()),
-            "Missing expense in last chunk rolls back rows and audit");
+        // The removed smr_costs editor is not recreated. Existing historical
+        // expense rows still contribute to Summary; test the current reader's
+        // whole batch, foreign-owner exclusion and cancellation without writes.
+        p.Skip("retired-smr-expenses-delete", "Removed standalone legacy expense-row deletion; historical expense aggregation remains tested here, current Totals article writer is a separate strict SQL case");
+        using var c = p.Conn();
+        var baseline = PilotRunner.Double(c, "SELECT ISNULL(SUM(amount),0) FROM dbo.smr_costs WHERE contract_id=@id", ("@id", contractId));
+        PilotRunner.Execute(c,
+            "INSERT dbo.smr_costs(contract_id,note,amount) SELECT TOP(401) @id,N'S1 owned expense',2 FROM sys.all_objects; " +
+            "INSERT dbo.smr_costs(contract_id,note,amount) VALUES(@foreign,N'S1 foreign expense',999);",
+            ("@id", contractId), ("@foreign", p.SmallContract));
         var before = State(p);
-        PilotRunner.Check(!SqlServerSmrExpenses.Delete(cs, contractId, [ids[0], ids[0]], p.Revision()).Saved &&
-            State(p) == before, "Duplicate expense refuses without write");
-        var result = SqlServerSmrExpenses.Delete(cs, contractId, ids, p.Revision());
-        PilotRunner.Check(result.Saved && result.Revision == p.Revision(), "Expense batch confirmed");
-        using var verify = p.Conn();
-        PilotRunner.Check(PilotRunner.Long(verify,
-            "SELECT COUNT_BIG(*) FROM dbo.smr_costs WHERE contract_id=@id AND note=N'S1 owned expense'",
-            ("@id", contractId)) == 0, "All expense chunks removed");
-        PilotRunner.Check(PilotRunner.Long(verify,
-            "SELECT COUNT_BIG(*) FROM dbo.smr_costs WHERE id=@id", ("@id", foreign)) == 1,
-            "Foreign expense preserved");
-        PilotRunner.Check(PilotRunner.Long(verify,
-            "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id=@id AND entity=N'smr_cost' AND action=N'delete'",
-            ("@id", contractId)) == 401 &&
-            PilotRunner.Long(verify,
-            "SELECT COUNT_BIG(DISTINCT entity_id) FROM dbo.change_log WHERE contract_id=@id AND entity=N'smr_cost' AND action=N'delete'",
-            ("@id", contractId)) == 401, "Exactly one audit per deleted expense");
+        var expected = (decimal)baseline + 802m;
+        using var cancellation = new CancellationTokenSource();
+        var expenses = SqlServerCostSummary.Summary(c, contractId, cancellation.Token).Extra.Where(x => x.Kind == "works").Sum(x => x.Cost);
+        PilotRunner.Check(expenses == expected && State(p) == before, "All 401 historical expenses contribute once; foreign expense excluded; read unchanged");
+        cancellation.Cancel();
+        bool cancelled = false;
+        try { _ = SqlServerCostSummary.Summary(c, contractId, cancellation.Token); }
+        catch (OperationCanceledException) { cancelled = true; }
+        PilotRunner.Check(cancelled && State(p) == before, "Cancelled historical expense projection leaves native state untouched");
     }
 }

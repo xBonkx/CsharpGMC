@@ -75,6 +75,86 @@ internal static class SqlStrictOwnedExtendedWriteChecks
                 return;
             }
 
+            if (phase is "summary-work-cost" or "summary-work-sell")
+            {
+                // Current owned Summary writer: no legacy bulk selector or direct DML.
+                var target = Target(cs, nonce, "R66 isolated draft 0", "kp", "Row 1");
+                var other = Target(cs, nonce, "R66 isolated draft 1", "kp", "Row 1");
+                var fieldToWrite = phase == "summary-work-cost" ? "work_cost" : "work_sell";
+                var key = new SqlWriteTarget(SqlWriteEntity.Position, target.Position, fieldToWrite);
+                SqlFinancialGraphOriginal Read() => SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs, nonce,
+                    (conn, tx, ct) => SqlFinancialGraphOriginal.Capture(conn, tx, target.Document, nonce, token: ct), default);
+                var original = Read();
+                Require(SqlFinancialGraphCommand.SupportsSummaryWork(original, target.Position, fieldToWrite), "Exact Summary leaf not writable.");
+                Require(!SqlFinancialGraphCommand.SupportsSummaryWork(original, other.Position, fieldToWrite), "Foreign Summary leaf admitted.");
+                var foreignRejected = false;
+                try { _ = SqlFinancialGraphCommand.CreateSummaryWork(original, other.Position, fieldToWrite, "35", Guid.NewGuid(), owner); }
+                catch (SqlWriteDependencyException) { foreignRejected = true; }
+                Require(foreignRejected, "Foreign Summary command created.");
+                var value = original.Graph.Cells[key].Equals(SqlWriteValue.From(35d)) ? 36d : 35d;
+                var input = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var save = SqlFinancialGraphCommand.CreateSummaryWork(original, target.Position, fieldToWrite, input, Guid.NewGuid(), owner);
+                var stale = SqlFinancialGraphCommand.CreateSummaryWork(original, target.Position, fieldToWrite, "38", Guid.NewGuid(), peer);
+                void Verify(bool changed)
+                {
+                    var current = Read();
+                    Require(current.Identity == original.Identity && current.Graph.Cells.Count == original.Graph.Cells.Count &&
+                        original.Graph.Cells.All(pair => current.Graph.Cells.TryGetValue(pair.Key, out var observed) &&
+                            observed.Equals(changed && pair.Key == key ? SqlWriteValue.From(value) : pair.Value)),
+                        "Owned work scalar or unrelated native financial evidence changed.");
+                }
+                var saved = Apply(save.Intent, save);
+                Verify(true);
+                Reject(stale.Intent, stale);
+                Verify(true);
+                var undo = save.CreateInverse(owner, saved, Guid.NewGuid());
+                var undone = Apply(undo.Intent, undo);
+                Verify(false);
+                var redo = undo.CreateInverse(owner, undone, Guid.NewGuid());
+                var redone = Apply(redo.Intent, redo);
+                Verify(true);
+                var restore = redo.CreateInverse(owner, redone, Guid.NewGuid());
+                Apply(restore.Intent, restore);
+                Verify(false);
+                return;
+            }
+
+            if (phase == "totals-reserve-cost")
+            {
+                // Current Totals expense article, not the removed smr_costs row editor.
+                var target = Target(cs, nonce, "R66 isolated draft 0", "kp", "Row 1");
+                const SqlTotalsArticle article = SqlTotalsArticle.ReserveCost;
+                SqlTotalsArticleOriginal Read() => SqlTotalsArticleOriginal.CaptureOwnedSchema32Async(cs, nonce,
+                    checked((int)target.Document)).GetAwaiter().GetResult();
+                var original = Read();
+                var value = original.Value(article).Equals(SqlWriteValue.From(41.25d)) ? 42.25m : 41.25m;
+                SqlTotalsArticleCommand Command(decimal? amount, Guid session) => SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,
+                    original, Guid.NewGuid(), session, new Dictionary<SqlTotalsArticle, decimal?> { [article] = amount });
+                void Verify(bool changed)
+                {
+                    var current = Read();
+                    Require(current.ContractId == original.ContractId && current.ProtocolEpoch == original.ProtocolEpoch &&
+                        Enum.GetValues<SqlTotalsArticle>().All(field => current.Value(field).Equals(changed && field == article ?
+                            SqlWriteValue.From((double)value) : original.Value(field))), "Native reserve article or peer article changed.");
+                }
+                var save = Command(value, owner);
+                var stale = Command(43.25m, peer);
+                var saved = Apply(save.Intent, save);
+                Verify(true);
+                Reject(stale.Intent, stale);
+                Verify(true);
+                var undo = save.CreateInverse(owner, saved, Guid.NewGuid());
+                var undone = Apply(undo.Intent, undo);
+                Verify(false);
+                var redo = undo.CreateInverse(owner, undone, Guid.NewGuid());
+                var redone = Apply(redo.Intent, redo);
+                Verify(true);
+                var restore = redo.CreateInverse(owner, redone, Guid.NewGuid());
+                Apply(restore.Intent, restore);
+                Verify(false);
+                return;
+            }
+
             if (phase is "procurement-note" or "procurement-fact-cost")
             {
                 var target = Target(cs, nonce, "S01-DIAG-1", "main", "Воздуховод");

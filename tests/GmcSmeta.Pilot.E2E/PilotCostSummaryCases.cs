@@ -164,13 +164,13 @@ internal static class PilotCostSummaryCases
         PilotRunner.Check(cancellableCombined.Summary.Rows.SequenceEqual(combined.Summary.Rows) &&
             cancellableCombined.Totals.Lines.SequenceEqual(combined.Totals.Lines) &&
             cancellableCombined.Totals.Total == combined.Totals.Total &&
-            SqlServerSmrExpenses.List(conn, contractId, combinedCancellation.Token).SequenceEqual(SqlServerSmrExpenses.List(conn, contractId)),
+            cancellableCombined.Summary.Extra.SequenceEqual(combined.Summary.Extra),
             "Cancellation-aware cost snapshot changed financial rows or expenses");
         combinedCancellation.Cancel();
         try
         {
-            SqlServerSmrExpenses.List(conn, contractId, combinedCancellation.Token);
-            throw new InvalidOperationException("Cancelled SMR expense read did not throw.");
+            _ = SqlServerCostTotals.SummaryAndTotals(conn, contractId, combinedCancellation.Token);
+            throw new InvalidOperationException("Cancelled combined summary/expense/totals read did not throw.");
         }
         catch (OperationCanceledException) { }
         PilotRunner.Check(combined.Summary.Rows.SequenceEqual(data.Rows) &&
