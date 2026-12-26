@@ -357,7 +357,10 @@ internal static class GridSelectionScope
         {
             if (!fence.IsCurrent) return false;
             if (missing?.Contains(cell.Item) == true || cell.Column.Visibility != Visibility.Visible) continue;
-            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+            // A cell enumerated from SelectedCells remembers its old WPF row index.
+            // Re-resolve the exact item after a filter/reset before querying or adding it.
+            var live = new DataGridCellInfo(cell.Item, cell.Column);
+            if (!grid.SelectedCells.Contains(live)) grid.SelectedCells.Add(live);
         }
         if (!fence.IsCurrent) return false;
         if (!currentFirst) RestoreAnchor();

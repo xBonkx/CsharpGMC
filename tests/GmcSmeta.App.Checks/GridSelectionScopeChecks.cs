@@ -266,6 +266,24 @@ internal static class GridSelectionScopeChecks
         Require(!GridSelectionScope.SelectSingleRow(grid, b) &&
             ReferenceEquals(grid.ItemsSource, replacementDuringRetarget) && ReferenceEquals(grid.SelectedItem, c),
             "A grid rebound during row retargeting must keep its own selection.");
+        // Captured WPF cells include the old source index. Reordering the same
+        // collection must not select the new occupant of that index.
+        grid.SelectionUnit = DataGridSelectionUnit.Cell;
+        var batch = new EstimateGridRowUpdates.BatchRows<Row>([a, b, c]);
+        grid.ItemsSource = batch;
+        grid.CurrentCell = new DataGridCellInfo(c, first);
+        grid.UnselectAllCells();
+        grid.SelectedCells.Add(new DataGridCellInfo(c, first));
+        var captured = GridSelectionScope.CaptureVisibleCells<Row>(grid);
+        var anchorBefore = grid.CurrentCell;
+        grid.UnselectAllCells();
+        grid.CurrentCell = default;
+        batch.ReplaceSnapshot([a, c, b]); // c: 2 -> 1; b now occupies 2
+        Require(GridSelectionScope.RestoreResolvedCells(grid, captured, () => true, anchorBefore) &&
+            ReferenceEquals(grid.ItemsSource, batch) && ReferenceEquals(grid.CurrentCell.Item, c) &&
+            grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, c) &&
+            grid.SelectedCells[0].Column == first,
+            "An exact selection moving from index 2 to 1 must not select the new row at index 2.");
         CheckLargeViewport(grid, first);
         host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
