@@ -34,10 +34,12 @@ public sealed class SqlStageDeleteTerminalTests
         var refresh = restore.IndexOf("afterRefresh: scoped ? CompleteRestore : null", StringComparison.Ordinal);
         var verify = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns)", refresh, StringComparison.Ordinal);
         var complete = restore.IndexOf("void CompleteRestore()", verify, StringComparison.Ordinal);
-        var trash = restore.IndexOf("DELETE dbo.trash WHERE id=@id", complete, StringComparison.Ordinal);
-        var audit = restore.IndexOf("auditId = Log(", trash, StringComparison.Ordinal);
-        var record = restore.IndexOf("recordStage?.Invoke(restoredId, RestoredObjectId(), auditId);", audit, StringComparison.Ordinal);
-        Assert.True(refresh >= 0 && verify > refresh && complete > verify && trash > complete && audit > trash && record > audit);
+        var finalize = restore.IndexOf("auditId=CompleteRemappedSnapshot(",complete,StringComparison.Ordinal);
+        var record = restore.IndexOf("recordStage?.Invoke(restoredId, RestoredObjectId(), auditId);",finalize,StringComparison.Ordinal);
+        var kernel = restore.IndexOf("private static long CompleteRemappedSnapshot(",record,StringComparison.Ordinal);
+        var trash = restore.IndexOf("DELETE dbo.trash WHERE id=@id",kernel,StringComparison.Ordinal);
+        var audit = restore.IndexOf("return Log(",trash,StringComparison.Ordinal);
+        Assert.True(refresh>=0&&verify>refresh&&complete>verify&&finalize>complete&&record>finalize&&kernel>record&&trash>kernel&&audit>trash);
         Assert.Contains("if (recordStandalone is not null)\n            recordStandalone(", restore[refresh..verify]);
     }
 
@@ -73,28 +75,29 @@ public sealed class SqlStageDeleteTerminalTests
         Assert.Throws<InvalidDataException>(()=>otherCompany.RequireRestoredIdentity(companyPayload));
         var adapter=File.ReadAllText(Path.Combine(Path.GetDirectoryName(Source())!,"SqlStageRestoreCommand.cs"));
         Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn,tx,Intent,RestoreIdentity.PayloadBytes,token)",adapter);
-        Assert.Contains("l.id=@audit AND c.id=@restored",adapter);
+        Assert.Contains("JOIN dbo.change_log l ON l.id=i.[audit]",adapter);
+        Assert.Contains("c.id=l.entity_id AND c.id=i.[root]",adapter);
         // Terminal and late readback use the same exact locator. Even a
         // coordinated change of both companies or reshaping of the parent
         // must not turn the old native receipt into a different owner.
         var locator=adapter[adapter.IndexOf("private long ReadRestoredId(",StringComparison.Ordinal)..
             adapter.IndexOf("internal Task<long> ReadConfirmedRestoredIdAsync(",StringComparison.Ordinal)];
-        Assert.Contains("c.stage_of=@full AND c.object_id=@object",locator);
-        Assert.Contains("c.stage_no=@number AND c.kind=N'kp' AND c.stage_rest=0 AND c.locked=0",locator);
+        Assert.Contains("c.stage_of=i.[full] AND c.object_id=i.[owner]",locator);
+        Assert.Contains("c.stage_no=i.[number] AND c.kind=N'kp' AND c.stage_rest=0 AND c.locked=0",locator);
         Assert.Contains("c.base_contract_id IS NULL AND c.stage_sum IS NULL",locator);
         Assert.Contains("f.kind=N'kp' AND f.stage_of IS NULL AND f.stage_rest=0",locator);
         Assert.Contains("f.base_contract_id IS NULL AND f.locked=0",locator);
-        Assert.Contains("c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL)",locator);
+        Assert.Contains("c.company_id=i.[company] OR (c.company_id IS NULL AND i.[company] IS NULL)",locator);
         Assert.Contains("f.company_id=c.company_id OR (f.company_id IS NULL AND c.company_id IS NULL)",locator);
         Assert.Contains("CompanyId = stage.GetProperty(\"company_id\")",adapter);
-        Assert.Contains("cmd.Parameters.Add(\"@company\",SqlDbType.BigInt).Value=(object?)s.CompanyId??DBNull.Value;",locator);
+        Assert.Contains("company=t.Snapshot.CompanyId",locator);
         Assert.Contains("ml.document_id IN (f.id,c.id)",locator);
         Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id)",locator);
         Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id)",locator);
         Assert.Contains("return ReadRestoredId(conn, tx, ct,receipt.GeneratedIdentity);",adapter);
-        Assert.Contains("DATALENGTH(l.details)=DATALENGTH(@details)",adapter);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)",adapter);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@old)",adapter);
+        Assert.Contains("DATALENGTH(l.details)=DATALENGTH(i.[details])",adapter);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=i.[trash])",adapter);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=i.[old])",adapter);
         Assert.DoesNotContain("RIGHT(l.details",adapter);
     }
 
@@ -128,7 +131,7 @@ public sealed class SqlStageDeleteTerminalTests
 
     [Theory]
     [InlineData("SqlStageRestoreCommand.cs", "MaterialTagScopes(original.MaterialTags)",
-        "SqlServerTrash.RestoreCore", "after.MaterialTags.Where", "return new(intent,")]
+        "SqlServerTrash.RestoreCore", "after.MaterialTags.Where", "return after;")]
     [InlineData("SqlStageAllocationCommand.cs", "MaterialTagScopes(materialTags)",
         "SqlServerStages.ApplyScopedAllocations", "after.TagsFor(inputs).SequenceEqual", "var receipt = new SqlWriteReceipt")]
     [InlineData("SqlStageCreationCommand.cs", "MaterialTagScopes([tag])",
@@ -143,11 +146,17 @@ public sealed class SqlStageDeleteTerminalTests
         Assert.Contains(scope, source[..apply]);
         Assert.True(write > apply && tagCheck > write &&
             source.IndexOf(receipt, write, StringComparison.Ordinal) > tagCheck);
+        if(file=="SqlStageRestoreCommand.cs")
+        {
+            var post=source.IndexOf("var after=VerifyFamilyAfterRestore(",write,StringComparison.Ordinal);
+            var callerReceipt=source.IndexOf("return new(intent,",post,StringComparison.Ordinal);
+            Assert.True(post>write&&callerReceipt>post&&callerReceipt<tagCheck);
+        }
     }
 
     [Theory]
     [InlineData("SqlStageDeleteCommand.cs", "current.ExpectedParts", "expectedTrashId: trash")]
-    [InlineData("SqlStageRestoreCommand.cs", "current.ExpectedParts.Select", "ReceiptValue(c.Target.Field, after)")]
+    [InlineData("SqlStageRestoreCommand.cs", "current.ExpectedParts.Select", "return after;")]
     public void LifecycleApplyRequiresEachProjectedPartButLaterReadbackDoesNot(
         string file, string expected, string terminal)
     {

@@ -29,6 +29,7 @@ public partial class TrashWindow : Window
     private SqlWriteFeedCursor? _scopedDisplayedCursor;
     private bool ScopedReadCurrent => _scopedReadCurrent?.Invoke() ?? true;
     internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
+    internal SqlStageRestoreCommand.BatchOriginal? ScopedRestoreBatch { get; private set; }
     internal SqlTrashForgetCommand.Original? ScopedForgetSelection { get; private set; }
     internal IReadOnlyList<SqlTrashForgetCommand.Original>? ScopedForgetBatch { get; private set; }
     internal SqlStandaloneTrashRestoreCommand.Original? ScopedStandaloneSelection { get; private set; }
@@ -160,12 +161,14 @@ public partial class TrashWindow : Window
         var ready = _canWrite && IsLoaded && ScopedReadCurrent && _loadCancellation is null && !_mutationBusy &&
             !_commitUncertain;
         var row = ready && TrashGrid.SelectedItems.Count==1 ? TrashGrid.SelectedItem as Row : null;
-        RestoreButton.IsEnabled = row is not null && CanSelectScoped(row, forget: false);
         var selected=TrashGrid.SelectedItems.OfType<Row>().ToArray();
+        RestoreButton.IsEnabled=ready&&(row is not null&&CanSelectScoped(row,forget:false)||CanSelectRestoreBatch(selected));
         ForgetButton.IsEnabled = ready && (row is not null && CanSelectScoped(row, forget: true) || CanSelectBatch(selected));
         ForgetButton.ToolTip=selected.Length>1
             ? "Только независимые записи (до 16). Связанные этапы и допсоглашения проверяются отдельно." : null;
-        RestoreButton.ToolTip = row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
+        RestoreButton.ToolTip=selected.Length>1
+            ?"Восстановление группы доступно только для этапов одного КП (до 16)."
+            : row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
             ? "Восстановление допсоглашения пока не допущено на этом подключении. Запись остаётся в корзине." : null;
     }
 
@@ -173,6 +176,10 @@ public partial class TrashWindow : Window
         _scopedFullId==0 && rows.Count is >=2 and <=SqlTrashForgetCommand.OrdinaryBatchLimit &&
         rows.All(row=>!row.Entry.IsPairedEmptyDop && row.Entry.StageOf is null &&
             row.Entry.Kind is "object" or "contract");
+
+    private bool CanSelectRestoreBatch(IReadOnlyCollection<Row> rows) =>
+        _scopedFullId==0 && rows.Count is >=2 and <=SqlStageRestoreCommand.RestoreBatchLimit &&
+        rows.First().Entry.StageOf is long full && rows.All(row=>row.Entry.Kind=="contract"&&!row.Entry.IsPairedEmptyDop&&row.Entry.StageOf==full);
 
     private bool CanSelectScoped(Row row, bool forget)
     {
@@ -216,7 +223,8 @@ public partial class TrashWindow : Window
     {
         if (_scopedNonce is { } nonce)
         {
-            await SelectScopedStageAsync(nonce);
+            if(TrashGrid.SelectedItems.Count>1) await SelectScopedBatchAsync(nonce,forget:false);
+            else await SelectScopedStageAsync(nonce);
             return;
         }
         if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
@@ -341,33 +349,38 @@ public partial class TrashWindow : Window
         else if (reload && IsLoaded) await SafeReloadAsync();
     }
 
-    private async Task SelectScopedForgetBatchAsync(string nonce)
+    private async Task SelectScopedBatchAsync(string nonce,bool forget)
     {
         if(!_canWrite || !IsLoaded || !ScopedReadCurrent || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             _scopedDisplayedCursor is not { IsPartial:false } shown) return;
         var selected=TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id).ToArray();
-        if(!CanSelectBatch(selected)) return;
+        if(forget?!CanSelectBatch(selected):!CanSelectRestoreBatch(selected)) return;
         using var cancellation=new CancellationTokenSource();
         _loadCancellation=cancellation;
         var token=cancellation.Token;
         RestoreButton.IsEnabled=ForgetButton.IsEnabled=false;
         TrashGrid.IsEnabled=false;
-        EmptyText.Text="Проверка выбранных снимков корзины…";
+        EmptyText.Text=forget?"Проверка выбранных снимков корзины…":"Проверка этапов и общего распределения…";
         EmptyText.Visibility=Visibility.Visible;
         bool SameSelection()=>!token.IsCancellationRequested && IsLoaded && ScopedReadCurrent &&
             ReferenceEquals(_scopedDisplayedCursor,shown) &&
             selected.SequenceEqual(TrashGrid.SelectedItems.OfType<Row>().OrderBy(row=>row.Id));
         IReadOnlyList<SqlTrashForgetCommand.Original>? batch=null;
+        SqlStageRestoreCommand.BatchOriginal? group=null;
         bool accepted=false,reload=false;
         try
         {
-            batch=await SqlTrashForgetCommand.CaptureOwnedEntriesAsync(_connectionString,nonce,
-                selected.Select(row=>row.Entry).ToArray(),_scopedEpoch,token,shown);
+            var entries=selected.Select(row=>row.Entry).ToArray();
+            if(forget) batch=await SqlTrashForgetCommand.CaptureOwnedEntriesAsync(_connectionString,nonce,entries,_scopedEpoch,token,shown);
+            else group=await SqlStageRestoreCommand.CaptureOwnedEntriesAsync(_connectionString,nonce,entries,_scopedEpoch,token,shown);
             if(!SameSelection()) return;
             var details=string.Join("\n",selected.Select(row=>$"№{row.Id}: {row.ObjectName} — {row.Title} (позиций: {row.RowsText})"));
-            accepted=MessageBox.Show(this,$"Удалить навсегда все {selected.Length} записей?\n{details}\n"+
-                "Снимки будут удалены без возможности возврата. При изменении или защите хотя бы одной записи все останутся в корзине.",
-                "Удалить навсегда",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes && SameSelection();
+            var action=forget?"Удалить навсегда":"Восстановить";
+            var warning=forget?"Снимки будут удалены без возможности возврата.":
+                "Все этапы получат новые ID. Общее распределение и остаток будут пересчитаны один раз.";
+            accepted=MessageBox.Show(this,$"{action} все {selected.Length} записей?\n{details}\n"+
+                warning+" При изменении или защите хотя бы одной записи все останутся в корзине.",
+                action,MessageBoxButton.YesNo,forget?MessageBoxImage.Warning:MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes && SameSelection();
         }
         catch(Exception ex)
         {
@@ -387,9 +400,10 @@ public partial class TrashWindow : Window
                 EmptyText.Visibility=Visibility.Collapsed;
             }
         }
-        if(accepted && batch is not null && SameSelection())
+        if(accepted && (batch is not null||group is not null) && SameSelection())
         {
             ScopedForgetBatch=batch;
+            ScopedRestoreBatch=group;
             DialogResult=true;
         }
         else if(reload && IsLoaded) await SafeReloadAsync();
@@ -399,7 +413,7 @@ public partial class TrashWindow : Window
     {
         if (_scopedNonce is { } nonce)
         {
-            if(TrashGrid.SelectedItems.Count>1) await SelectScopedForgetBatchAsync(nonce);
+            if(TrashGrid.SelectedItems.Count>1) await SelectScopedBatchAsync(nonce,forget:true);
             else await SelectScopedStageAsync(nonce, forget: true);
             return; // no legacy fallback in scoped selector
         }

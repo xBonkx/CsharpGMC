@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Restore a reviewed ordinary stage using the existing trash
 /// remapping and transactional receipt. A restore is a lifecycle operation,
 /// not an inverse that resurrects the old IDs.</summary>
-internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
+internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_stage_restore";
     internal string FixtureNonce { get; }
@@ -33,27 +33,27 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ProtectedTrashTitle=null);
     private readonly Original original;
+    private readonly BatchOriginal? batch;
     private readonly SqlWriteScopePlan scope;
     private readonly bool refreshParent;
     private readonly (decimal Smr, decimal Transport) expectedParent;
 
-    private SqlStageRestoreCommand(string nonce, Original original, Guid operation, Guid session)
+    private SqlStageRestoreCommand(string nonce, Original original, Guid operation, Guid session, BatchOriginal? batch=null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || original.ProtectedTrashTitle is null)
             throw new ArgumentException("Exact owned fixture nonce required.");
         FixtureNonce = nonce;
         this.original = original;
+        this.batch=batch;
         var s = original.Snapshot;
         var money = original.Money;
         refreshParent = money.Stages.Any(stage => !stage.Rest && stage.Target.Value is not null);
         expectedParent = (original.ParentSmrAfter, original.ParentTransportAfter);
-        var changes = new List<SqlWriteChange>
-        {
-            new(Target(s.OldId, "stage_restore_snapshot"), SqlWriteValue.From(s.Digest), SqlWriteValue.From(null)),
-            // The deleted ID no longer belongs to any live view. Publish the
-            // lifecycle marker on the parent even when its money is unchanged.
-            new(Target(s.FullId, "stage_restored"), SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))
-        };
+        var snapshots=batch?.Members.Select(m=>m.Snapshot)??new[]{s};
+        var changes=snapshots.Select(snapshot=>new SqlWriteChange(Target(snapshot.OldId,"stage_restore_snapshot"),
+            SqlWriteValue.From(snapshot.Digest),SqlWriteValue.From(null))).ToList();
+        // One lifecycle marker on the parent, regardless of restored count.
+        changes.Add(new(Target(s.FullId,"stage_restored"),SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N"))));
         if (refreshParent)
         {
             changes.Add(new(Target(s.FullId, "smr_mode"), money.Mode, SqlWriteValue.From("sum")));
@@ -61,9 +61,12 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             changes.Add(new(Target(s.FullId, "transport_amount"), money.Transport, SqlWriteValue.From((double)expectedParent.Transport)));
         }
         Intent = new(operation, session, FixtureKind, changes,
-            [new(Target(s.FullId, "stage_restore_original"), SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))],
-            protocolEpoch: original.Group.Epoch);
-        scope = new(LifecycleScopes(original, restoring: true).Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+            [new(Target(s.FullId,"stage_restore_original"),SqlWriteValue.From(batch is null?
+                SqlActSignatureCommand.Digest(original):BatchDigest(batch)))],
+            atomicGroupId:batch is null?null:operation,protocolEpoch:original.Group.Epoch);
+        var requests=batch is null?LifecycleScopes(original,restoring:true):
+            snapshots.SelectMany(snapshot=>LifecycleScopes(original with{Snapshot=snapshot},restoring:true));
+        scope=new(requests.Concat(Intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
     }
 
     // The same reviewed owner/group fence serves a trash-only discard, with
@@ -100,13 +103,19 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long trashId,
         SqlServerTrash.StageRestoreRecord record, CancellationToken token = default, bool protectWholeGroup = true)
     {
+        var snapshot=ReadSnapshot(trashId,record);
+        return ReadFamily(conn,tx,[(snapshot,record.Document.RootElement)],token,protectWholeGroup);
+    }
+
+    private static Snapshot ReadSnapshot(long trashId,SqlServerTrash.StageRestoreRecord record)
+    {
         var root = record.Document.RootElement;
         TrashRestoreSafety.ValidateSnapshot(root, record.Entry.Kind, allowStage: true, allowStageAgreement: true);
         var stage = root.GetProperty("contracts")[0];
         if (!stage.TryGetProperty("stage_of", out var parent) || parent.ValueKind != JsonValueKind.Number ||
             !stage.TryGetProperty("stage_sum", out var target) || target.ValueKind != JsonValueKind.Null)
             throw new SqlWriteDependencyException("Подписанный этап или отдельный документ требуют другой операции.");
-        var snapshot = new Snapshot(trashId, stage.GetProperty("id").GetInt64(), parent.GetInt64(),
+        return new Snapshot(trashId, stage.GetProperty("id").GetInt64(), parent.GetInt64(),
             stage.GetProperty("object_id").GetInt64(), stage.GetProperty("stage_no").GetInt32(),
             stage.GetProperty("name").GetString() ?? "", stage.GetProperty("smr_mode").GetString() ?? "",
             Amount("smr_amount"), Amount("transport_amount"), record.Digest,
@@ -119,11 +128,22 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             CompanyId = stage.GetProperty("company_id") is { ValueKind: JsonValueKind.Null }
                 ? null : stage.GetProperty("company_id").GetInt64()
         };
+        decimal Amount(string field) => stage.GetProperty(field).ValueKind == JsonValueKind.Null
+            ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
+    }
+
+    // One authoritative family/money read and one snapshot contribution
+    // forecast even when several ordinary, related stages are restored.
+    private static Original ReadFamily(SqlConnection conn,SqlTransaction tx,
+        IReadOnlyList<(Snapshot Snapshot,JsonElement Root)> snapshots,CancellationToken token,bool protectWholeGroup)
+    {
+        var snapshot=snapshots[0].Snapshot;
         var group = SqlStageCreationCommand.Read(conn, tx, snapshot.FullId, false, token, validateCreation: false);
-        RequireNoStageLedger(conn,tx,group,snapshot.OldId,token);
-        if (snapshot.OldId <= 0 || snapshot.Number <= 0 || snapshot.ObjectId != group.ObjectId ||
-            group.AgreementId != snapshot.AgreementId || group.Members.Any(m => m.Number == snapshot.Number))
+        RequireNoStageLedger(conn,tx,group,snapshots.Select(s=>s.Snapshot.OldId),token);
+        if (snapshots.Any(x=>x.Snapshot.OldId<=0 || x.Snapshot.Number<=0 || x.Snapshot.ObjectId!=group.ObjectId ||
+            group.AgreementId!=x.Snapshot.AgreementId || group.Members.Any(m=>m.Number==x.Snapshot.Number)))
             throw new SqlWriteDependencyException("Исходное КП или номер восстанавливаемого этапа изменились.");
+        if(snapshots.Count==1)
         using (var old = new SqlCommand("SELECT id FROM dbo.contracts WHERE id=@old", conn, tx))
         {
             old.Parameters.Add("@old", SqlDbType.BigInt).Value = snapshot.OldId;
@@ -143,31 +163,54 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             var rest = money.Stages.SingleOrDefault(s => s.Rest);
             if (rest is not null && rest.Mode.Value is ("percent" or "pos"))
             {
-                var allocations = root.GetProperty("positions").EnumerateArray()
-                    .Where(p => IsIncludedRoot(p) && p.GetProperty("stage_src").ValueKind != JsonValueKind.Null)
-                    .ToDictionary(p => p.GetProperty("stage_src").GetInt64(),
-                        p => JsonAmount(p, "qty"));
+                var allocations = MergeStageAllocations(snapshots.Select(s=>s.Root));
                 var projected = SqlServerStages.ProjectLifecycleRestPart(conn, tx, snapshot.FullId, rest,
                     parts.Single(p => p.Id == rest.Id), null, allocations, token);
                 expectedParts = expectedParts.Select(p => p.Id == rest.Id ? projected : p);
             }
-            var snapshotTag = snapshot.Mode == "percent" ? SqlStageTargetCommand.ReadSnapshotMaterialTag(
-                conn, tx, snapshot.OldId, stage.GetProperty("form").GetString(), token) : null;
-            if (snapshotTag is not null)
+            var knownTags=new Dictionary<string,SqlStageTargetCommand.TagWitness>(StringComparer.Ordinal);
+            foreach(var item in snapshots)
             {
-                _ = SqlStageTargetCommand.MaterialTagScopes([snapshotTag]).Count();
-                tags.Add(snapshotTag);
+                var stage=item.Root.GetProperty("contracts")[0];
+                SqlStageTargetCommand.TagWitness? snapshotTag=null;
+                if(item.Snapshot.Mode=="percent")
+                {
+                    var form=stage.GetProperty("form").GetString();
+                    if(form is not null && knownTags.TryGetValue(form,out var prepared))
+                        snapshotTag=prepared with{ContractId=item.Snapshot.OldId};
+                    else
+                    {
+                        snapshotTag=SqlStageTargetCommand.ReadSnapshotMaterialTag(conn,tx,item.Snapshot.OldId,form,token);
+                        if(form is not null) knownTags.Add(form,snapshotTag);
+                    }
+                    _=SqlStageTargetCommand.MaterialTagScopes([snapshotTag]).Count();
+                    tags.Add(snapshotTag);
+                }
+                var restoredSmr=ReadSnapshotSmr(item.Root,stage,item.Snapshot,snapshotTag?.Rules);
+                expectedParts=expectedParts.Append(new(item.Snapshot.OldId,restoredSmr,item.Snapshot.Transport));
             }
-            var restoredSmr = ReadSnapshotSmr(root, stage, snapshot, snapshotTag?.Rules);
-            expectedParts = expectedParts.Append(new(snapshot.OldId, restoredSmr, snapshot.Transport));
         }
         var projectedParts = Array.AsReadOnly(expectedParts.ToArray());
         var expected = SqlServerStages.TotalParentMoney(projectedParts);
         var distribution = SqlStageCreationCommand.ReadRestDigest(conn, tx, snapshot.FullId, token, includeExistingRest: true);
         return new(snapshot, group, money, parts, distribution, expected.Smr, expected.Transport, projectedParts, tags.AsReadOnly());
 
-        decimal Amount(string field) => stage.GetProperty(field).ValueKind == JsonValueKind.Null
-            ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
+    }
+
+    internal static Dictionary<long,decimal> MergeStageAllocations(IEnumerable<JsonElement> roots)
+    {
+        var result=new Dictionary<long,decimal>();
+        foreach(var root in roots)
+        {
+            // Duplicate source rows inside one stage are invalid; the same
+            // source in two different stages contributes to the same Rest.
+            var one=root.GetProperty("positions").EnumerateArray()
+                .Where(p=>IsIncludedRoot(p)&&p.GetProperty("stage_src").ValueKind!=JsonValueKind.Null)
+                .ToDictionary(p=>p.GetProperty("stage_src").GetInt64(),p=>JsonAmount(p,"qty"));
+            foreach(var (id,quantity) in one)
+                result[id]=result.GetValueOrDefault(id)+quantity;
+        }
+        return result;
     }
 
     // A legal card can still contain explicit KS-3 membership even if its old
@@ -180,7 +223,11 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("КС-3 ссылается на один из этапов или полное КП. Этап не восстановлен.");
     }
 
-    private static void RequireNoStageLedger(SqlConnection conn, SqlTransaction tx, SqlStageCreationCommand.Original group, long oldId, CancellationToken token)
+    private static void RequireNoStageLedger(SqlConnection conn,SqlTransaction tx,SqlStageCreationCommand.Original group,long oldId,CancellationToken token)=>
+        RequireNoStageLedger(conn,tx,group,[oldId],token);
+
+    private static void RequireNoStageLedger(SqlConnection conn, SqlTransaction tx, SqlStageCreationCommand.Original group,
+        IEnumerable<long> oldIds, CancellationToken token)
     {
         if (group.AgreementId is not long id) return;
         var hold = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH(HOLDLOCK,FORCESEEK)" : "";
@@ -188,7 +235,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = SqlServerKsExplicitGroups.Key(id);
         var raw = SqlReadCancellation.Scalar(cmd, token);
         if (raw is DBNull) throw new SqlWriteDependencyException("Повреждена запись КС-3 юридической карточки.");
-        RequireIndependentStageLedger((string?)raw,group.Members.Select(m=>m.Id).Append(group.FullId).Append(oldId).ToHashSet());
+        RequireIndependentStageLedger((string?)raw,group.Members.Select(m=>m.Id).Append(group.FullId).Concat(oldIds).ToHashSet());
     }
 
     // Match the native parent-money WHERE parent_id IS NULL AND out_of_kp=0.
@@ -251,10 +298,6 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     internal static SqlStageRestoreCommand CreateOwnedSchema32(string nonce, Original original, Guid operation, Guid session) =>
         new(nonce, original, operation, session);
 
-    private string AuditDetails(RestoreIdentity identity) =>
-        SqlStandaloneTrashRestoreCommand.AuditPrefix(original.ProtectedTrashTitle!,Intent.OperationId,original.Snapshot.TrashId)+
-            FormattableString.Invariant($":root:{identity.RootId}:owner:{identity.ObjectId}");
-
     // The receipt's generated root and audit IDs are the locator. Do not
     // search for a convenient matching stage or a reusable audit suffix.
     internal RestoreIdentity RequireRestoredIdentity(byte[] payload,byte[]? emitted=null)
@@ -269,18 +312,39 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
 
     private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token=default,byte[]? emitted=null)
     {
-        var s=original.Snapshot;
+        if(batch is { } family) return ReadBatchRestoredIds(conn,tx,family,token,emitted)[0].RootId;
         var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,Intent,RestoreIdentity.PayloadBytes,token)??
             throw new SqlWriteDependencyException("Нет защищённых ID этапа в журнале.");
         var actual=RequireRestoredIdentity(payload,emitted);
-        using var cmd = new SqlCommand("""
-            SELECT c.id FROM dbo.change_log l JOIN dbo.contracts c ON c.id=l.entity_id
-            WHERE l.id=@audit AND c.id=@restored AND l.entity=N'contract' AND l.action=N'restore'
-              AND l.contract_id=c.id AND l.object_id=@object AND c.stage_of=@full AND c.object_id=@object
-              AND c.stage_no=@number AND c.kind=N'kp' AND c.stage_rest=0 AND c.locked=0
+        VerifyNativeRestoreTargets(conn,tx,[(original.Snapshot,original.ProtectedTrashTitle!,actual)],token);
+        return actual.RootId;
+    }
+
+    // One exact native locator for both old single receipts and the grouped
+    // generated map. It proves all requested root/audit pairs and the same
+    // original owners/retired keys, never a later MAX(id) or text marker search.
+    private void VerifyNativeRestoreTargets(SqlConnection conn,SqlTransaction tx,
+        IReadOnlyList<(Snapshot Snapshot,string Title,RestoreIdentity Identity)> targets,CancellationToken token)
+    {
+        var proof=targets.Select(t=>new
+        {
+            root=t.Identity.RootId,audit=t.Identity.AuditId,old=t.Snapshot.OldId,trash=t.Snapshot.TrashId,
+            full=t.Snapshot.FullId,owner=t.Snapshot.ObjectId,number=t.Snapshot.Number,
+            agreement=t.Snapshot.AgreementId,company=t.Snapshot.CompanyId,
+            details=SqlStandaloneTrashRestoreCommand.AuditPrefix(t.Title,Intent.OperationId,t.Snapshot.TrashId)+
+                FormattableString.Invariant($":root:{t.Identity.RootId}:owner:{t.Identity.ObjectId}")
+        });
+        using var cmd=new SqlCommand("""
+            SELECT i.[root] FROM OPENJSON(@proof) WITH([root] bigint,[audit] bigint,[old] bigint,[trash] bigint,
+                [full] bigint,[owner] bigint,[number] int,[agreement] bigint,[company] bigint,[details] nvarchar(max)) i
+            JOIN dbo.change_log l ON l.id=i.[audit]
+            JOIN dbo.contracts c ON c.id=l.entity_id AND c.id=i.[root]
+            WHERE l.entity=N'contract' AND l.action=N'restore'
+              AND l.contract_id=c.id AND l.object_id=i.[owner] AND c.stage_of=i.[full] AND c.object_id=i.[owner]
+              AND c.stage_no=i.[number] AND c.kind=N'kp' AND c.stage_rest=0 AND c.locked=0
               AND c.base_contract_id IS NULL AND c.stage_sum IS NULL
-              AND (c.agreement_id=@agreement OR (c.agreement_id IS NULL AND @agreement IS NULL))
-              AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
+              AND (c.agreement_id=i.[agreement] OR (c.agreement_id IS NULL AND i.[agreement] IS NULL))
+              AND (c.company_id=i.[company] OR (c.company_id IS NULL AND i.[company] IS NULL))
               AND EXISTS(SELECT 1 FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
                   LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
                   WHERE f.id=c.stage_of AND f.object_id=c.object_id AND o.archived=0
@@ -294,25 +358,19 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                     AND NOT EXISTS(SELECT 1 FROM dbo.meta m
                         WHERE m.[key] IN (N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id),
                                          N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id)) AND m.[value] IS NOT NULL))
-              AND DATALENGTH(l.details)=DATALENGTH(@details) AND CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),@details)
-              AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)
-              AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@old)
+              AND DATALENGTH(l.details)=DATALENGTH(i.[details]) AND CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),i.[details])
+              AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=i.[trash])
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=i.[old])
+            ORDER BY i.[root];
             """,conn,tx);
-        cmd.Parameters.Add("@audit",SqlDbType.BigInt).Value=actual.AuditId;
-        cmd.Parameters.Add("@restored",SqlDbType.BigInt).Value=actual.RootId;
-        cmd.Parameters.Add("@old",SqlDbType.BigInt).Value=s.OldId;
-        cmd.Parameters.Add("@trash",SqlDbType.BigInt).Value=s.TrashId;
-        cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=s.FullId;
-        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=s.ObjectId;
-        cmd.Parameters.Add("@number",SqlDbType.Int).Value=s.Number;
-        cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=(object?)s.AgreementId??DBNull.Value;
-        cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=(object?)s.CompanyId??DBNull.Value;
-        cmd.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=AuditDetails(actual);
+        cmd.Parameters.Add("@proof",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(proof);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=actual.RootId || reader.Read() || reader.NextResult())
-            throw new SqlWriteDependencyException("Не подтверждён восстановленный этап.");
-        return actual.RootId;
+        foreach(var root in targets.Select(t=>t.Identity.RootId).Order())
+            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=root)
+                throw new SqlWriteDependencyException("Не подтверждён восстановленный этап.");
+        if(reader.Read()||reader.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначный состав восстановленных этапов.");
     }
 
     internal Task<long> ReadConfirmedRestoredIdAsync(string cs, Guid owner, SqlWriteExecutionResult result)
@@ -368,6 +426,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        if(batch is { } family) return ApplyBatchAndRecord(conn,tx,intent,family);
         var s = original.Snapshot;
         SqlServerTrash.RequireActiveStageAgreement(conn, tx, s.ObjectId, s.AgreementId);
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, s.TrashId, forWrite: true);
@@ -391,42 +450,58 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         if(recorded is null || restored.Kind!="contract" ||
             restored.Id != ReadRestoredId(conn, tx, emitted: recorded.GeneratedIdentity))
             throw new InvalidDataException("Не подтверждён восстановленный этап.");
-        var group = SqlStageCreationCommand.Read(conn, tx, s.FullId, false, validateCreation: false);
-        RequireNoStageLedger(conn,tx,group,s.OldId,default);
-        var created = group.Members.Single(m => m.Id == restored.Id);
-        if (created.Number != s.Number || created.Name != s.Name || created.Rest || created.Locked || created.HasTarget ||
-            !group.Members.Where(m => m.Id != restored.Id).SequenceEqual(current.Group.Members))
-            throw new InvalidDataException("Восстановление изменило чужие этапы.");
-        var after = SqlStageTargetCommand.ReadNative(conn, tx, s.FullId, restored.Id, default,
-            captureMaterialTags: true, captureLifecycleTags: true, lifecycleHasRestDigest: true, protectWholeGroup: true);
-        // A newly restored percent form is consumed only in the signed group.
-        if (!after.MaterialTags.Where(t => t.ContractId != restored.Id || refreshParent)
-                .OrderBy(t => t.ContractId).SequenceEqual(current.MaterialTags
-                    .Select(t => t.ContractId == s.OldId ? t with { ContractId = restored.Id } : t)
-                    .OrderBy(t => t.ContractId)))
-            throw new InvalidDataException("Изменены теги денежного расчёта при восстановлении.");
-        var before = current.Money;
-        var remaining = after.Stages.Where(m => m.Id != restored.Id).ToArray();
-        if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(before) || remaining.Length != before.Stages.Count ||
-            !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : before.Mode) ||
-            !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : before.Smr) ||
-            !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : before.Transport))
-            throw new InvalidDataException("Не подтверждены итоги после восстановления.");
-        for (var i = 0; i < remaining.Length; i++)
-        {
-            var expected = before.Stages[i];
-            var saved = remaining[i];
-            if (expected.Rest && !refreshParent)
-                expected = expected with { Smr = saved.Smr, Transport = saved.Transport, Pnr = saved.Pnr };
-            if (saved != expected)
-                throw new InvalidDataException("Изменены посторонние денежные данные при восстановлении.");
-        }
-        if (refreshParent)
-            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, s.FullId, after, default,
-                current.ExpectedParts.Select(p => p.Id == s.OldId ? p with { Id = restored.Id } : p).OrderBy(p => p.Id));
-        // ReadRestoredId already proved absence of this exact trash entry in
+        var after=VerifyFamilyAfterRestore(conn,tx,current,[(s,restored.Id)]);
+        // The native locator proved absence of this exact trash entry in
         // the same transaction. Use one receipt mapping for Apply and UI readback.
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             ReceiptValue(c.Target.Field, after)))) {GeneratedIdentity=recorded.GeneratedIdentity};
+    }
+
+    private SqlStageTargetCommand.NativeMoney VerifyFamilyAfterRestore(SqlConnection conn,SqlTransaction tx,
+        Original current,IReadOnlyList<(Snapshot Snapshot,long NewId)> restored)
+    {
+        var fullId=current.Snapshot.FullId;
+        var map=restored.ToDictionary(m=>m.Snapshot.OldId,m=>m.NewId);
+        var createdIds=map.Values.ToHashSet();
+        if(createdIds.Count!=restored.Count)
+            throw new SqlWriteDependencyException("Не подтверждены уникальные новые ID этапов.");
+        var group=SqlStageCreationCommand.Read(conn,tx,fullId,false,validateCreation:false);
+        RequireNoStageLedger(conn,tx,group,map.Keys,default);
+        foreach(var item in restored)
+        {
+            var created=group.Members.Single(m=>m.Id==item.NewId);
+            var expected=item.Snapshot;
+            if(created.Number!=expected.Number||created.Name!=expected.Name||created.Rest||created.Locked||created.HasTarget)
+                throw new InvalidDataException("Изменены данные восстановленного этапа.");
+        }
+        if(!group.Members.Where(m=>!createdIds.Contains(m.Id)).SequenceEqual(current.Group.Members))
+            throw new InvalidDataException("Восстановление изменило чужие этапы.");
+        var after=SqlStageTargetCommand.ReadNative(conn,tx,fullId,restored[0].NewId,default,
+            captureMaterialTags:true,captureLifecycleTags:true,lifecycleHasRestDigest:true,protectWholeGroup:true);
+        // A newly restored percent form is consumed only in the signed group.
+        if(!after.MaterialTags.Where(t=>!createdIds.Contains(t.ContractId)||refreshParent)
+            .OrderBy(t=>t.ContractId).SequenceEqual(current.MaterialTags
+                .Select(t=>map.TryGetValue(t.ContractId,out var id)?t with{ContractId=id}:t).OrderBy(t=>t.ContractId)))
+            throw new InvalidDataException("Изменены теги денежного расчёта при восстановлении.");
+        var before=current.Money;
+        var remaining=after.Stages.Where(m=>!createdIds.Contains(m.Id)).ToArray();
+        if(after.HasProtectedDocuments||!after.PreservesIndependentParentMoney(before)||remaining.Length!=before.Stages.Count||
+            !after.Mode.Equals(refreshParent?SqlWriteValue.From("sum"):before.Mode)||
+            !after.Smr.Equals(refreshParent?SqlWriteValue.From((double)expectedParent.Smr):before.Smr)||
+            !after.Transport.Equals(refreshParent?SqlWriteValue.From((double)expectedParent.Transport):before.Transport))
+            throw new InvalidDataException("Не подтверждены итоги после восстановления.");
+        for(var i=0;i<remaining.Length;i++)
+        {
+            var expected=before.Stages[i];
+            var saved=remaining[i];
+            if(expected.Rest&&!refreshParent)
+                expected=expected with{Smr=saved.Smr,Transport=saved.Transport,Pnr=saved.Pnr};
+            if(saved!=expected)
+                throw new InvalidDataException("Изменены посторонние денежные данные при восстановлении.");
+        }
+        if(refreshParent)
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn,tx,fullId,after,default,
+                current.ExpectedParts.Select(p=>map.TryGetValue(p.Id,out var id)?p with{Id=id}:p).OrderBy(p=>p.Id));
+        return after;
     }
 }

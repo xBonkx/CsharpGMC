@@ -208,7 +208,12 @@ public partial class EstimateView
                     "Восстановление из корзины", "trash_restored", standalone.Entry.Title);
                 return;
             }
-            if (dialog.ScopedSelection is not { } original) return;
+            var batch=dialog.ScopedRestoreBatch;
+            if (dialog.ScopedSelection is not { } original)
+            {
+                if(batch is null) return;
+                original=batch.Common;
+            }
             if (original.Group.Epoch != _scopedCursor?.ProtocolEpoch ||
                 (original.Snapshot.FullId == _contractId &&
                     (original.Snapshot.ObjectId != _objectId ||
@@ -216,9 +221,11 @@ public partial class EstimateView
                         !(ScopedStageReady(stages) || ScopedStageReady(stages, forDeletion: true)) ||
                         !MatchesScopedStageMembers(stages, original.Group))))))
                 throw new SqlWriteDependencyException("Контекст КП или распределение изменились. Повторите выбор после обновления.");
-            var command = SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
+            var command = batch is null?SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session):
+                SqlStageRestoreCommand.CreateOwnedBatchSchema32(nonce,batch,Guid.NewGuid(),session);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "Восстановление этапа", "stage_restored", original.Snapshot.Name);
+                batch is null?"Восстановление этапа":"Восстановление этапов","stage_restored",
+                batch is null?original.Snapshot.Name:$"Этапов: {batch.Members.Count}");
         }
         catch (Exception ex) { if (owner?.Invoke() != false) SetStatus("Корзина этапов: " + ex.Message, true); }
     }

@@ -72,6 +72,11 @@ public partial class MainWindow
                     var command = SqlTrashForgetCommand.CreateOwnedBatchSchema32(nonce,batch,operation,_shellTrashSession);
                     prepared = SqlWriteExecutor.Prepare(command.Intent,command);
                 }
+                else if(dialog.ScopedRestoreBatch is { } group)
+                {
+                    var command=SqlStageRestoreCommand.CreateOwnedBatchSchema32(nonce,group,operation,_shellTrashSession);
+                    prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                }
                 else if (dialog.ScopedForgetSelection is { } discard)
                 {
                     var command = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, operation, _shellTrashSession);

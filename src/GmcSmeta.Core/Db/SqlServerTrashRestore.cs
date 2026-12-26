@@ -340,6 +340,66 @@ public static partial class SqlServerTrash
         Action<long,long,long>? recordStage = null)
     {
         var scoped = scopedStageOperation is not null;
+        var remapped=InsertRemappedSnapshot(conn,tx,kind,objectName,rowCount,root,intoObjectId,scoped,
+            recordStandalone is not null,recordStage is not null);
+        var (restoredId,stageParent,decoded,columns)=
+            (remapped.RootId,remapped.StageParent,remapped.Decoded,remapped.Columns);
+        long auditId = 0;
+        if (stageParent is long restoredParent)
+        {
+            var restoredStageId = restoredId;
+            if (scoped)
+            {
+                SqlServerStages.RequireScopedStageDeleteLinks(conn, tx, restoredParent, restoredStageId);
+            }
+            var (stages, rows) = scoped
+                ? ReadScopedDistribution()
+                : SqlServerStages.StageTable(conn, restoredParent, tx);
+            (List<SqlServerStages.StageInfo>, List<SqlServerStages.StageTableRow>) ReadScopedDistribution()
+            {
+                var distribution = SqlServerStages.ReadStageDistributionCore(conn, restoredParent, tx, default);
+                return (distribution.Stages, distribution.Rows);
+            }
+            var stageIndex = stages.FindIndex(stage => stage.Id == restoredStageId);
+            if (stageIndex < 0 || rows.Any(row => row.PerStage[stageIndex] > 0m && row.Rest < -0.000001m))
+                throw new InvalidOperationException("Объёмы этапа превышают текущий остаток полного КП.");
+            // Keep the original write order: trash, audit and (for an
+            // owned stage) receipt are all before the final rest proof.
+            SqlServerStages.RefreshStageGroup(conn, tx, restoredParent, verifyMoney: scoped,
+                distribution: scoped ? rows : null, afterRefresh: scoped ? CompleteRestore : null);
+        }
+
+        if (!scoped || stageParent is null)
+            CompleteRestore();
+        // This callback records the provisional standalone receipt, never commits.
+        // Keep the existing exact remapped-row proof after both the audit and receipt.
+        if (recordStandalone is not null)
+            recordStandalone(restoredId, RestoredObjectId(), auditId);
+        if (scoped)
+            VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
+        return new RestoredItem(kind, restoredId);
+
+        void CompleteRestore()
+        {
+            auditId=CompleteRemappedSnapshot(conn,tx,trashId,kind,title,remapped,scopedStageOperation,
+                captureId:recordStandalone is not null || recordStage is not null);
+            recordStage?.Invoke(restoredId, RestoredObjectId(), auditId);
+        }
+
+        long RestoredObjectId() => remapped.ObjectId;
+    }
+
+    // Shared, transaction-local insert/remap phase. It deliberately does not
+    // remove the trash row, write an audit, refresh Rest or record a receipt.
+    // The single and batch lifecycle owners finish that same native phase.
+    private sealed record RemappedSnapshot(long RootId,long ObjectId,long? StageParent,
+        Dictionary<string,List<Dictionary<string,object?>>> Decoded,
+        Dictionary<string,List<ColumnMeta>> Columns);
+
+    private static RemappedSnapshot InsertRemappedSnapshot(SqlConnection conn,SqlTransaction tx,string kind,
+        string objectName,long rowCount,JsonElement root,long? intoObjectId,bool scoped,
+        bool standaloneReceipt,bool stageReceipt)
+    {
         if (kind is not ("object" or "contract"))
             throw new InvalidOperationException($"Неизвестный тип записи корзины: {kind}");
         if (intoObjectId is long destination && (kind != "contract" || !Exists(conn, tx, "objects", destination)))
@@ -375,9 +435,9 @@ public static partial class SqlServerTrash
 
         long? stageParent = kind == "contract" && decoded["contracts"][0].GetValueOrDefault("stage_of") is object parentLink
             ? Convert.ToInt64(parentLink, CultureInfo.InvariantCulture) : null;
-        if (recordStandalone is not null && stageParent is not null)
+        if (standaloneReceipt && stageParent is not null)
             throw new InvalidOperationException("Самостоятельное восстановление не применяется к этапу.");
-        if (recordStage is not null && (!scoped || stageParent is null || recordStandalone is not null))
+        if (stageReceipt && (!scoped || stageParent is null || standaloneReceipt))
             throw new InvalidOperationException("Квитанция этапа требует точного восстановления этапа.");
         if (stageParent is long fullId)
             ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences, scoped);
@@ -503,58 +563,81 @@ public static partial class SqlServerTrash
         Relink(conn, tx, root, "price_links", "price_history", "contract_id", maps["contracts"]);
         Relink(conn, tx, root, "metal_links", "metal_entries", "object_id", maps["objects"]);
 
-        long auditId = 0;
-        var restoredId = kind == "object" ? maps["objects"].Values.Single() : maps["contracts"].Values.Single();
-        if (stageParent is long restoredParent)
+        var restoredId=kind=="object"?maps["objects"].Values.Single():maps["contracts"].Values.Single();
+        var restoredObject=kind=="object"?restoredId:RequiredId(decoded["contracts"][0],"object_id");
+        return new(restoredId,restoredObject,stageParent,decoded,columns);
+    }
+
+    private static long CompleteRemappedSnapshot(SqlConnection conn,SqlTransaction tx,long trashId,string kind,
+        string title,RemappedSnapshot remapped,Guid? operation,bool captureId)
+    {
+        using var del = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx);
+        del.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
+        if (SqlDmlCount.Execute(del) != 1)
+            throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
+        var details = captureId && operation is Guid exact
+            ? SqlStandaloneTrashRestoreCommand.AuditPrefix(title,exact,trashId)+
+                FormattableString.Invariant($":root:{remapped.RootId}:owner:{remapped.ObjectId}")
+            : $"из корзины: {title}"+(operation is Guid op?$" | S1:{op:N}:trash:{trashId}":"");
+        return Log(conn,tx,kind,remapped.RootId,"restore",details,captureId:captureId);
+    }
+
+    internal static void RequireStageBatchColumns(SqlConnection conn,SqlTransaction tx,IReadOnlyList<StageRestoreRecord> records)
+    {
+        var tables=new[]{"contracts","systems","positions"};
+        var columns=LoadColumns(conn,tx,tables);
+        foreach(var record in records)
+            foreach(var table in tables)
+                RequireCompleteSnapshotColumns(columns[table],SnapshotRows(record.Document.RootElement,table,columns[table]));
+    }
+
+    // One insertion phase per snapshot, one stage distribution and one
+    // lifecycle completion for the whole family. No child records a journal.
+    internal static IReadOnlyList<SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity> RestoreStageBatchCore(
+        SqlConnection conn,SqlTransaction tx,IReadOnlyList<StageRestoreRecord> records,long objectId,long fullId,Guid operation,
+        Action<IReadOnlyList<SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity>> recordReceipt)
+    {
+        if(records.Count<2 || records.Select(r=>r.Entry.Id).Distinct().Count()!=records.Count || operation==Guid.Empty)
+            throw new SqlWriteDependencyException("Не подтверждён набор этапов для восстановления.");
+        var remapped=new List<RemappedSnapshot>(records.Count);
+        foreach(var record in records)
         {
-            var restoredStageId = maps["contracts"].Values.Single();
-            if (scoped)
-            {
-                SqlServerStages.RequireScopedStageDeleteLinks(conn, tx, restoredParent, restoredStageId);
-            }
-            var (stages, rows) = scoped
-                ? ReadScopedDistribution()
-                : SqlServerStages.StageTable(conn, restoredParent, tx);
-            (List<SqlServerStages.StageInfo>, List<SqlServerStages.StageTableRow>) ReadScopedDistribution()
-            {
-                var distribution = SqlServerStages.ReadStageDistributionCore(conn, restoredParent, tx, default);
-                return (distribution.Stages, distribution.Rows);
-            }
-            var stageIndex = stages.FindIndex(stage => stage.Id == restoredStageId);
-            if (stageIndex < 0 || rows.Any(row => row.PerStage[stageIndex] > 0m && row.Rest < -0.000001m))
-                throw new InvalidOperationException("Объёмы этапа превышают текущий остаток полного КП.");
-            // Keep the original write order: trash, audit and (for an
-            // owned stage) receipt are all before the final rest proof.
-            SqlServerStages.RefreshStageGroup(conn, tx, restoredParent, verifyMoney: scoped,
-                distribution: scoped ? rows : null, afterRefresh: scoped ? CompleteRestore : null);
+            var r=InsertRemappedSnapshot(conn,tx,record.Entry.Kind,record.Entry.ObjectName,record.Entry.Rows,
+                record.Document.RootElement,objectId,scoped:true,standaloneReceipt:false,stageReceipt:true);
+            if(r.StageParent!=fullId || r.ObjectId!=objectId)
+                throw new SqlWriteDependencyException("Восстановленный этап относится к другому КП.");
+            SqlServerStages.RequireScopedStageDeleteLinks(conn,tx,fullId,r.RootId);
+            remapped.Add(r);
         }
-
-        if (!scoped || stageParent is null)
-            CompleteRestore();
-        // This callback records the provisional standalone receipt, never commits.
-        // Keep the existing exact remapped-row proof after both the audit and receipt.
-        if (recordStandalone is not null)
-            recordStandalone(restoredId, RestoredObjectId(), auditId);
-        if (scoped)
-            VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
-        return new RestoredItem(kind, restoredId);
-
-        void CompleteRestore()
+        var distribution=SqlServerStages.ReadStageDistributionCore(conn,fullId,tx,default);
+        var restored=remapped.Select(r=>r.RootId).ToHashSet();
+        var indexes=distribution.Stages.Select((stage,index)=>(stage.Id,index)).Where(s=>restored.Contains(s.Id)).Select(s=>s.index).ToArray();
+        if(indexes.Length!=records.Count || distribution.Rows.Any(row=>row.Rest< -0.000001m && indexes.Any(i=>row.PerStage[i]>0m)))
+            throw new SqlWriteDependencyException("Общие объёмы восстанавливаемых этапов превышают остаток полного КП.");
+        var identities=new List<SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity>(records.Count);
+        SqlServerStages.RefreshStageGroup(conn,tx,fullId,verifyMoney:true,distribution:distribution.Rows,afterRefresh:()=>
         {
-            using var del = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx);
-            del.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
-            if (SqlDmlCount.Execute(del) != 1)
-                throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
-            var details = (recordStandalone is not null || recordStage is not null) && scopedStageOperation is Guid standalone
-                ? SqlStandaloneTrashRestoreCommand.AuditPrefix(title, standalone, trashId) +
-                    FormattableString.Invariant($":root:{restoredId}:owner:{RestoredObjectId()}")
-                : $"из корзины: {title}" +
-                    (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : "");
-            auditId = Log(conn, tx, kind, restoredId, "restore", details, captureId: recordStandalone is not null || recordStage is not null);
-            recordStage?.Invoke(restoredId, RestoredObjectId(), auditId);
+            for(var i=0;i<records.Count;i++)
+            {
+                var r=remapped[i];var entry=records[i].Entry;
+                var audit=CompleteRemappedSnapshot(conn,tx,entry.Id,entry.Kind,entry.Title,r,operation,captureId:true);
+                identities.Add(new(r.RootId,r.ObjectId,audit));
+            }
+            recordReceipt(identities.AsReadOnly());
+        });
+        if(identities.Count!=records.Count)
+            throw new SqlWriteDependencyException("Не подтверждена общая квитанция восстановления этапов.");
+        foreach(var r in remapped)
+        {
+            VerifyRestoredRows(conn,tx,"contract",r.RootId,r.Decoded,r.Columns);
+            SqlServerStages.RequireScopedStageDeleteLinks(conn,tx,fullId,r.RootId);
         }
-
-        long RestoredObjectId() => kind == "object" ? restoredId : RequiredId(decoded["contracts"][0], "object_id");
+        foreach(var record in records) RequireNoExternalDependencies(conn,tx,record.Document.RootElement);
+        // Protect any newly generated native document links after auditing
+        // and recording too, not only the retired IDs in the source dumps.
+        RequireNoExternalDependencies(conn,tx,JsonSerializer.SerializeToElement(new
+        { contracts=remapped.Select(r=>new{id=r.RootId}).ToArray() }));
+        return identities.AsReadOnly();
     }
 
     // Verify the exact remapped rows and their membership, after all scoped

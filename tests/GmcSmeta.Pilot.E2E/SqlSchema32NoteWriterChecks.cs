@@ -43,6 +43,13 @@ internal static class SqlSchema32NoteWriterChecks
             throw new InvalidOperationException("Run the first receipt fixture profile by itself.");
         SqlSchema32FirstReceiptChecks.Seed? firstReceiptSeed = null;
         SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
+        var stageTrashFixture=Environment.GetEnvironmentVariable(SqlSchema32StageTrashChecks.Flag)=="1";
+        if(stageTrashFixture&&(agreementSubjectFixture||objectArchiveFixture||kpArchiveFixture||materialUnitFixture||firstReceiptFixture||
+            SqlSchema32ContractHeaderChecks.Enabled||SqlSchema32SystemCreateChecks.Enabled||SqlSchema32MaterialSupplierCreateChecks.Enabled||
+            noteObservationRow is not null||Environment.GetEnvironmentVariable("GMC_S01_STAGED_SUMMARY_WORKBOOK_FIXTURE")=="1"||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the stage trash fixture profile by itself.");
+        SqlSchema32StageTrashChecks.Fixture? stageTrashSeed=null;
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         var results = new List<string>();
         void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
@@ -823,6 +830,7 @@ internal static class SqlSchema32NoteWriterChecks
                 history.Parameters.Add("@linePrice",SqlDbType.Float).Value=Math.BitIncrement(11.25d);
                 history.ExecuteNonQuery();
             }
+            if(stageTrashFixture) stageTrashSeed=SqlSchema32StageTrashChecks.Seed(conn,tx,nonce);
             Exec(SqlWriteProtocolSchema.JournalDdl, tx);
             Exec("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;", tx);
             tx.Commit();
@@ -843,7 +851,7 @@ internal static class SqlSchema32NoteWriterChecks
         }
         var rev = ReadLegacyRevisionWitness();
         var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
-        var systemCreateFixture = materialUnitFixture || materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
+        var systemCreateFixture = stageTrashFixture || materialUnitFixture || materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
         var epoch = firstReceiptFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32FirstReceiptFixture(cs, nonce)
@@ -910,6 +918,12 @@ internal static class SqlSchema32NoteWriterChecks
         if (firstReceiptSeed is { } firstReceipt)
         {
             foreach (var scenario in SqlSchema32FirstReceiptChecks.Run(cs, nonce, firstReceipt)) Pass(scenario);
+            return results.ToArray();
+        }
+
+        if(stageTrashSeed is { } stageTrash)
+        {
+            foreach(var scenario in SqlSchema32StageTrashChecks.Run(cs,nonce,epoch,stageTrash)) Pass(scenario);
             return results.ToArray();
         }
 
