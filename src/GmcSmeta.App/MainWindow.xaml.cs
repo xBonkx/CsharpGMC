@@ -270,9 +270,7 @@ public partial class MainWindow : Window
                     GmcSmeta.Core.Demo.DemoMode.ReportSmokeFailure("workspace-initialization", e);
                     try
                     {
-                        var errorRoot = GmcSmeta.Core.Demo.DemoMode.Active
-                            ? GmcSmeta.Core.Demo.DemoMode.ProfileRoot : Path.GetTempPath();
-                        File.WriteAllText(Path.Combine(errorRoot, "GmcSmeta-Next-startup-error.txt"),
+                        File.WriteAllText(DiagnosticLogPath("GmcSmeta-Next-startup-error.txt"),
                             $"{DateTime.UtcNow:O}: {e.GetType().Name}");
                     }
                     catch { /* лог не критичен */ }
@@ -2279,15 +2277,16 @@ public partial class MainWindow : Window
     }
 
 
+    private static string DiagnosticLogPath(string fileName) => DemoMode.Active
+        ? DemoMode.ProfilePath(Path.Combine(DemoMode.ProfileRoot, fileName))
+        : Path.Combine(Path.GetTempPath(), fileName);
+
     /// <summary>Технический лог ошибок: %TEMP%\gmcsmeta-next.log (для разбора, пользователю не нужен).</summary>
     private static void LogError(Exception ex)
     {
         try
         {
-            var root = GmcSmeta.Core.Demo.DemoMode.Active
-                ? GmcSmeta.Core.Demo.DemoMode.ProfileRoot : Path.GetTempPath();
-            var path = Path.Combine(root, "gmcsmeta-next.log");
-            File.AppendAllText(path, $"{DateTime.Now:dd.MM.yyyy HH:mm:ss}  {ex}\n\n");
+            File.AppendAllText(DiagnosticLogPath("gmcsmeta-next.log"), $"{DateTime.Now:dd.MM.yyyy HH:mm:ss}  {ex}\n\n");
         }
         catch
         {

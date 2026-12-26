@@ -128,7 +128,14 @@ public partial class MainWindow
     {
         if (!path.EndsWith(".gmcs", StringComparison.OrdinalIgnoreCase)) path += ".gmcs";
         var data = GmcsDocumentLink.Serialize(doc, obj.Name, Environment.UserName, DateTime.Now);
-        File.WriteAllText(path, data, System.Text.Encoding.UTF8);
+        if (GmcSmeta.Core.Demo.DemoMode.Active)
+            GmcSmeta.Core.ExportFilePublication.Write(path, stream =>
+            {
+                using var writer = new StreamWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+                writer.Write(data);
+            });
+        else
+            File.WriteAllText(path, data, System.Text.Encoding.UTF8);
         MessageBox.Show(this, "Ссылка создана:\n" + path, "Ссылка .gmcs", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 

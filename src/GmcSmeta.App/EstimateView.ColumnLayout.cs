@@ -13,6 +13,7 @@ public partial class EstimateView
 {
     private bool _estimateFitQueued;
     private bool _estimateHeaderResizeActive;
+    private long _estimateColumnLayoutVisit;
     private bool _applyingEstimateOrder;
     private Dictionary<DataGridColumn, double>? _estimateResizeStart;
     private WeakReference<object>? _estimateMeasuredSource;
@@ -89,6 +90,7 @@ public partial class EstimateView
         };
         EstimateGrid.Unloaded += (_, _) =>
         {
+            ++_estimateColumnLayoutVisit;
             _estimateHeaderResizeActive = false;
             _estimateResizeStart = null;
             _estimateWidthMeasure = null;
@@ -379,8 +381,11 @@ public partial class EstimateView
 
     private void CompleteEstimateHeaderResize(Dictionary<DataGridColumn, double>? before)
     {
+        var visit = _estimateColumnLayoutVisit;
         Dispatcher.BeginInvoke(new Action(() =>
         {
+            // Neither save nor end a newer visit's resize after this grid was reattached.
+            if (visit != _estimateColumnLayoutVisit) return;
             try
             {
                 if (before is not null && EstimateGrid.IsLoaded)

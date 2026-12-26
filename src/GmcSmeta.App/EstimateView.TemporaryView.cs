@@ -133,7 +133,7 @@ public partial class EstimateView
         }
         MenuItem Add(string title, Action action, bool enabled = true, string shortcut = "",
             bool write = true, bool needsAnchor = true, string? glyph = null, bool danger = false,
-            Func<bool>? writeGuard = null)
+            Func<bool>? writeGuard = null, ItemsControl? parent = null)
         {
             var item = new MenuItem
             {
@@ -152,7 +152,7 @@ public partial class EstimateView
                 }
                 action();
             };
-            menu.Items.Add(item);
+            (parent ?? menu).Items.Add(item);
             return item;
         }
         void AddScopedPasteHint(MenuItem item)
@@ -333,33 +333,63 @@ public partial class EstimateView
                 "Ctrl+M", needsAnchor: false, glyph: "Layers",
                 writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionTransferFromPicker(selection));
             if ((canWrite || _scopedReadNonce is not null) && CanStartPriceLike() && ordinaryAnchor && sameAnchor && !selected.IsSub &&
-                selected.Source.ParentPositionId is null && _estimate is { } snapshot)
+                selected.Source is { ParentPositionId: null, OutOfKp: false } source &&
+                !string.IsNullOrWhiteSpace(source.Name) &&
+                (PriceLikeBatchPlan.PositivePrice(source.Price) || PriceLikeBatchPlan.PositivePrice(source.PurchasePrice)) &&
+                _estimate is { } snapshot)
             {
-                var preview = PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, selected.Id);
-                var culture = CultureInfo.GetCultureInfo("ru-RU");
-                // The menu preview is an intent, not permission to rebase native
-                // originals after a refresh (even if displayed prices round equally).
+                var sourceId = selected.Id;
                 var priceNonce = _scopedReadNonce;
                 var priceCursor = _scopedCursor;
                 var priceOriginals = _scopedCells;
-                bool PriceReady(string field) => CanStartPriceLike() &&
-                    priceNonce == _scopedReadNonce &&
+                var priceFinancial = _scopedEstimateFinancial;
+                var priceVisit = _scopedEstimateVisit;
+                bool PriceContextCurrent() => priceVisit == _scopedEstimateVisit &&
+                    ReferenceEquals(snapshot, _estimate) && priceNonce == _scopedReadNonce && CanStartPriceLike() &&
                     (priceNonce is null ? CanWrite() && revision == _serverRevision :
                         ReferenceEquals(priceCursor, _scopedCursor) &&
                         ReferenceEquals(priceOriginals, _scopedCells) &&
-                        ScopedPriceLikeReady(preview, field));
-                if (preview.ClientCount > 0)
-                    Add($"Цену {preview.ClientPrice.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.ClientCount})",
-                        () => _ = SavePriceLikeAsync(selected.Id, "price", preview.ExpectedPlan("price"), SelectionCurrent),
-                        preview.ClientCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("price"), glyph: "Check",
-                        writeGuard: () => PriceReady("price"));
-                // C# extension: only a positive purchase price, never silently
-                // clear other rows with an empty/zero source.
-                if (preview.PurchaseCount > 0 && preview.PurchasePrice is decimal purchase)
-                    Add($"Закупочную цену {purchase.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.PurchaseCount})",
-                        () => _ = SavePriceLikeAsync(selected.Id, "purchase_price", preview.ExpectedPlan("purchase_price"), SelectionCurrent),
-                        preview.PurchaseCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("purchase_price"),
-                        writeGuard: () => PriceReady("purchase_price"));
+                        ReferenceEquals(priceFinancial, _scopedEstimateFinancial));
+                var prices = new MenuItem { Header = "Цена для одинаковых строк" };
+                var notice = new MenuItem { Header = "Поиск одинаковых строк…", IsEnabled = false };
+                prices.Items.Add(notice);
+                menu.Items.Add(prices);
+                bool started = false;
+                prices.SubmenuOpened += async (senderItem, args) =>
+                {
+                    if (started || !ReferenceEquals(args.OriginalSource, prices)) return;
+                    started = true;
+                    bool Current() => menu.IsOpen && SelectionCurrent() && PriceContextCurrent();
+                    if (!Current()) { notice.Header = "Данные изменились. Откройте меню заново."; return; }
+                    try
+                    {
+                        // Only the immutable published document goes to the worker, never grid rows.
+                        var preview = await Task.Run(() => PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, sourceId));
+                        if (!Current()) { notice.Header = "Данные изменились. Откройте меню заново."; return; }
+                        var culture = CultureInfo.GetCultureInfo("ru-RU");
+                        void AddPrice(string field, string caption, decimal price, int count)
+                        {
+                            if (count == 0) return;
+                            bool Ready() => PriceContextCurrent() &&
+                                (priceNonce is null || ScopedPriceLikeReady(preview, field));
+                            Add($"{caption} {price.ToString("N2", culture)} ₽ — всем таким же строкам ({count})",
+                                () => _ = SavePriceLikeAsync(sourceId, field, preview.ExpectedPlan(field), SelectionCurrent),
+                                count <= PriceLikeBatchPlan.MaxChanges && Ready(), glyph: field == "price" ? "Check" : null,
+                                writeGuard: Ready, parent: prices);
+                        }
+                        AddPrice("price", "Цену", preview.ClientPrice, preview.ClientCount);
+                        if (preview.PurchasePrice is decimal purchase)
+                            AddPrice("purchase_price", "Закупочную цену", purchase, preview.PurchaseCount);
+                        if (prices.Items.Count > 1) prices.Items.Remove(notice);
+                        else notice.Header = "Нет одинаковых строк с другой ценой";
+                    }
+                    catch (Exception ex)
+                    {
+                        prices.Items.Clear();
+                        notice.Header = "Не удалось сравнить цены: " + ex.Message;
+                        prices.Items.Add(notice);
+                    }
+                };
             }
         }
         if (realSelected)

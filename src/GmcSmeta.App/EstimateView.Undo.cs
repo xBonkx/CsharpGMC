@@ -283,8 +283,10 @@ public partial class EstimateView
         // Use the same focused-cell and command-selection contract as the
         // context menu. A column header, scrollbar or nested grid may have
         // focus while CurrentCell still refers to an old selected row.
+        ClipboardMenuAvailability? replacementClipboard = inTable && ctrlShift && key == Key.V &&
+            _scopedReadNonce is not null ? ReadClipboardMenuAvailability() : null;
         if (inTable && IsEditingClipboardShortcut(key, modifiers) &&
-            !CanRunEditingClipboardShortcut(key, modifiers))
+            !CanRunEditingClipboardShortcut(key, modifiers, replacementClipboard))
         {
             e.Handled = true;
             SetStatus(_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control &&
@@ -353,8 +355,9 @@ public partial class EstimateView
 
         if (inTable && ctrlShift && e.Key == Key.V)
         {
-            ReplaceRows_Click(sender, e);
             e.Handled = true;
+            if (replacementClipboard is { } preview) _ = ReplaceRowsAsync(preview);
+            else ReplaceRows_Click(sender, e);
             return;
         }
         if (inTable && ctrl)
@@ -465,17 +468,20 @@ public partial class EstimateView
         (modifiers == ModifierKeys.Control && key is Key.C or Key.V or Key.D or Key.M or Key.K) ||
         (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.V);
 
-    private bool CanRunEditingClipboardShortcut(Key key, ModifierKeys modifiers)
+    private bool CanRunEditingClipboardShortcut(Key key, ModifierKeys modifiers,
+        ClipboardMenuAvailability? replacementClipboard)
     {
         if (_detached || !IsLoaded || !IsEnabled || !EstimateGrid.IsEnabled) return false;
-        // An explicitly empty estimate can still use the existing Excel
-        // import route; a filtered-out document or stale selection cannot.
+        // The scoped catalog can open for browsing even when insertion is
+        // unavailable. The shared picker, not the legacy import guard, decides that.
+        var scopedCatalog = key == Key.K && modifiers == ModifierKeys.Control && _scopedReadNonce is not null;
+        if (scopedCatalog && (_moveReadbackPending || !CanOpenScopedCatalogFromEstimate())) return false;
         if (EstimateGrid.Items.Count == 0)
-            return key == Key.V && modifiers == ModifierKeys.Control &&
-                ReferenceEquals(Keyboard.FocusedElement, EstimateGrid) &&
+            return ReferenceEquals(Keyboard.FocusedElement, EstimateGrid) &&
                 _rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0 &&
-                (_scopedReadNonce is null ? CanAppendImport(_serverRevision) :
-                    FirstClipboardShortcutReady());
+                (scopedCatalog ? _estimate is { Systems: 0, Positions: 0, Rows.Count: 0 } :
+                    key == Key.V && modifiers == ModifierKeys.Control &&
+                    (_scopedReadNonce is null ? CanAppendImport(_serverRevision) : FirstClipboardShortcutReady()));
 
         var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
         if (!cell.IsValid || cell.Item is not EditableEstimateRow anchor) return false;
@@ -494,6 +500,18 @@ public partial class EstimateView
         var reorder = modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down;
         if (!CommandSelectionCurrent(selection, allowAreaSummary: reorder) || !selection.Any(row => ReferenceEquals(row, anchor)))
             return false;
+        if (scopedCatalog)
+            return !anchor.IsPendingInsert && selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);
+        // These commands are already admitted through the scoped row menu.
+        // Their native proofs, not the legacy import revision, decide whether to run.
+        if (_scopedReadNonce is not null && key == Key.D && modifiers == ModifierKeys.Control)
+            return selection.All(row => !row.IsSystem && !row.IsPendingInsert) &&
+                TryPlanScopedDuplicate(selection) is not null;
+        if (_scopedReadNonce is not null && key == Key.V && modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+            return replacementClipboard is { Kind: ClipboardMenuKind.ExternalHint } &&
+                selection.All(row => !row.IsSystem && !row.IsPendingInsert &&
+                    row.Source.ParentPositionId is null && !row.Source.OutOfKp) &&
+                CanStartScopedExcelReplacement(selection);
         if (key == Key.C)
             return _estimate?.Locked == false;
         if (key == Key.Delete && selection.All(row => !row.IsSystem))

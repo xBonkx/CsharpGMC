@@ -100,7 +100,6 @@ public static class TableColumnMenu
     internal static void AppendDynamicMenu(DataGrid grid, ItemsControl menu)
     {
         if (!Layouts.TryGetValue(grid, out var layout)) return;
-        layout.Initialize();
         var columns = new MenuItem { Header = "Столбцы" };
         if (!layout.Populate(columns)) return;
         if (menu.Items.Count != 0) menu.Items.Add(new Separator());
@@ -126,6 +125,7 @@ public static class TableColumnMenu
         var layout = new Layout(grid, key);
         Layouts.Add(grid, layout);
         grid.Loaded += (_, _) => layout.OnLoaded();
+        grid.Unloaded += (_, _) => layout.OnUnloaded();
         if (ownHeaderMenu) InstallHeaderMenu(grid, anchor => layout.Show(anchor));
         grid.ColumnReordered += (_, _) => layout.SaveOrder();
         grid.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(layout.ResizeStarted), true);
@@ -493,6 +493,12 @@ public static class TableColumnMenu
             RequestSummaryFit();
         }
 
+        internal void OnUnloaded()
+        {
+            ++_profileGeneration;
+            _resizeStart = null; // a detached header may never deliver DragCompleted
+        }
+
         private void ApplyProfile(Preferences latest, bool restoreDefaults)
         {
             var snapshot = _entries;
@@ -503,6 +509,8 @@ public static class TableColumnMenu
             _applying = true;
             try
             {
+                // A cached auto-fit may have raised MinWidth above another window's new manual width.
+                if (restoreDefaults && OwnsDocumentFit()) _documentFit?.ReleaseMinWidths();
                 // A column setter can synchronously switch the bound profile.
                 // Keep the new profile's state instead of resuming the old loop.
                 var entries = snapshot.Where(x => !x.Excluded).ToArray();
@@ -577,7 +585,7 @@ public static class TableColumnMenu
 
         internal void Show(FrameworkElement anchor)
         {
-            Initialize();
+            // Loaded / RefreshDynamic prepare the profile. Opening a menu must not read its file.
             if (!Ready()) return;
             // Keep the popup anchored to the grid even if the clicked header is hidden.
             var menu = new ContextMenu { PlacementTarget = grid, Placement = PlacementMode.MousePoint };
@@ -730,10 +738,12 @@ public static class TableColumnMenu
         private void CompleteResize(Dictionary<DataGridColumn, DataGridLength>? before)
         {
             var entries = _entries;
+            var generation = _profileGeneration;
             // Width and ActualWidth can differ until WPF finishes layout.
             grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
             {
-                if (!ReferenceEquals(entries, _entries)) return;
+                // Cached grids keep their column instances across visits.
+                if (!ReferenceEquals(entries, _entries) || generation != _profileGeneration) return;
                 try { if (before is not null) SaveWidths(before); }
                 finally
                 {
