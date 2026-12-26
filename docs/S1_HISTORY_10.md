@@ -2,7 +2,7 @@
 
 Срез 198d77d. Назначения, статусы и приоритеты сверять в [рабочих карточках](S1_START.md). Ниже исходные критерии и доказательства, сгруппированные по строкам исходника. Внутри раздела возможны ссылки на соседние задачи.
 
-## [R18](S1_R18.md)
+## [R18](S1_REMAINING_STEPS_20261214.md#s01-queue-r18)
 
 
 <a id="r18"></a>
@@ -21,7 +21,7 @@ R18.05 — Единая транзакция с зависимыми КС и и�
 
   - 14.12.2026 — Контроль компонентов остатка различает отсутствие `qty`, присутствие пустого/нестрокового свойства и повреждённый JSON. Добавлены Core проверки и отдельные Pilot сценарии отката формулы и количества вместе с бизнес-данными. На `6a687bd4`: 17/17 адресных xUnit и отдельная Release сборка Pilot, 0 ошибок; живой SQL/WPF, выключение старого механизма и релиз не выполнялись. Полные R03/R18 и счётчики не менялись.
 
-## [R15](S1_R15.md)
+## [R15](S1_REMAINING_STEPS_20261214.md#s01-queue-r15)
 
 
 <a id="r15"></a>
@@ -38,7 +38,7 @@ R15.20 — Inline zero при зависимом auxiliary graph: прежняя
   - 15.12.2026 — При отложенном распределении этапа одинаковое отображаемое количество не скрывает чужое изменение формулы: до FIFO сверяется исходный показанный текст (SQL NULL соответствует пустому отображению). Дополнительных SQL-запросов нет. Прочие режимы не закрыты.
   - 15.12.2026 — R15 PARTIAL, [threshold](https://github.com/xBonkx/CsharpGMC/commit/982c8408c187c3e5d3daf2ed10c50b89a1168bac), [DML](https://github.com/xBonkx/CsharpGMC/commit/cebc30807b715547c7500017b2b2a4d46d9b525b), [existing typed](https://github.com/xBonkx/CsharpGMC/commit/5a2b296ca9d06911693129b862223824cf146eb8), [existing source](https://github.com/xBonkx/CsharpGMC/commit/fcbcdd078f6088dcfd6a09f47081fa2d7c37a26c): штатное inline zero и удаляющая часть смешанного inverse теперь используют тот же exact physical-ID XML/DML binder, что возврат/очистка. Общий decimal threshold сохраняет inline <=0.000001 / bulk <=0, проверяет native owner/parent/stage_src и dependency/FK до DML, children then roots; не выполняет старые auxiliary DELETE даже на пустом наборе. Inline удаляет только свой пустой canonical section прежним helper; положительная ветвь, bulk semantics, legacy и rest refresh сохранены. Audit/derived refresh и физический readback после всех DML до receipt сохранены. Context7 SQL Server UPDLOCK/HOLDLOCK/key-range locking, версия 2012 не индексирована (current docs). 20/20 адресных статических сверок опубликованного main d8c3f56b, 6 модельных граничных случаев, два existing xUnit расширены; SDK/xUnit/live SQL/WPF/замеры не выполнялись. Удаление связанных auxiliary записей требует полного точного structural receipt/явного допуска, R15/R16/R18 остаются открыты; 5 ранее закрытых микро-ID не пересчитаны. Claim снят, рабочая БД/версия/релиз без изменений.
 
-## [R16](S1_R16.md)
+## [R16](S1_REMAINING_STEPS_20261214.md#s01-queue-r16)
 
 
 <a id="r16"></a>

@@ -838,67 +838,6 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>Скопировать расценки из другого КП (rate_transfer_dialog): диалог, перенос, перечитывание.</summary>
-    private void TransferRates(DocRow doc)
-    {
-        try
-        {
-            if (_serverConn is null || _sqlConnectionString is null) return;
-            if (!SqlWritesEnabled || doc.Kind != "kp" || doc.Locked || doc.IsStage || doc.StageRest ||
-                _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent ||
-                CaptureObjectMutation(parent) is not { } captured || !CanStartDocumentMutation(doc) ||
-                !DocumentMatchesServer(doc, captured.Revision)) return;
-            bool Current() => ObjectMutationCurrent(parent, captured) && DocumentLocallyCurrent(doc) &&
-                CanStartDocumentMutation(doc);
-            async Task<SqlServerRateTransfer.Receipt> Execute(Func<SqlServerRateTransfer.Receipt> writer)
-            {
-                var gate = ContractSqlWriteLock.For(captured.Connection, doc.Id);
-                await gate.WaitAsync();
-                try
-                {
-                    if (!Current()) throw new InvalidOperationException("Документ изменился до переноса.");
-                    var receipt = await Task.Run(writer);
-                    Undo?.RecordChange(doc.Id, receipt.Before, receipt.After);
-                    return receipt;
-                }
-                finally { gate.Release(); }
-            }
-            var dialog = new RateTransferDialog(captured.Connection, doc.Id, doc.Title, captured.Revision,
-                Current, Execute) { Owner = this };
-            if (dialog.ShowDialog() != true || dialog.ResultData is not { } result)
-            {
-                if (dialog.WriteAttempted)
-                {
-                    Undo?.Forget(doc.Id);
-                    if (_estimateCache.TryGetValue(doc.Id, out var cached))
-                        cached.RequireRateTransferReadback();
-                }
-                return;
-            }
-
-            if (_estimateCache.TryGetValue(doc.Id, out var prior) && prior.CanTransferDocument)
-            {
-                _estimateCache.Remove(doc.Id);
-                _estimateCacheOrder.Remove(doc.Id);
-            }
-            ReloadAndSelect(doc.ObjectId);
-            OpenEstimate(doc.Id);
-            StatusText.Text = $"Перенесено расценок: {result.Prices}. Отмена — при доступности Ctrl+Z";
-            var estimateSmr = Totals.ReadOne(_serverConn, doc.Id)?.Smr ?? 0m;
-            if (Math.Abs((decimal)result.WorkTotal - estimateSmr) >= 0.01m)
-                MessageBox.Show(this,
-                    $"СМР работ в смете ({Money.Format((decimal)result.WorkTotal)}) отличается от итога сметы " +
-                    $"({Money.Format(estimateSmr)}). Проверьте строку «СМР» в итогах.",
-                    "СМР после переноса", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        catch (Exception ex)
-        {
-            LogError(ex);
-            MessageBox.Show(this, ex.Message, "Перенос расценок",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
     /// <summary>
     /// Свойства документа в SQL Server-режиме — эталон _edit_document_properties:
     /// подписанные документы и этапы не открываются, НДС меняется вместе с организацией.

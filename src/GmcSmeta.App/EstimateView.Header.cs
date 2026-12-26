@@ -367,18 +367,6 @@ public partial class EstimateView
             main.DeleteCurrentDocument(_doc, _publishedEstimateRevision);
     }
 
-    private void ShowPeople_Click(object sender, RoutedEventArgs e)
-    {
-        if (Window.GetWindow(this) is MainWindow main)
-            main.OpenEstimateObjectTool(this, _doc, _publishedEstimateRevision, orders: false);
-    }
-
-    private void ShowOrders_Click(object sender, RoutedEventArgs e)
-    {
-        if (Window.GetWindow(this) is MainWindow main)
-            main.OpenEstimateObjectTool(this, _doc, _publishedEstimateRevision, orders: true);
-    }
-
     private void ShowHistory_Click(object sender, RoutedEventArgs e)
     {
         if (Window.GetWindow(this) is MainWindow main)

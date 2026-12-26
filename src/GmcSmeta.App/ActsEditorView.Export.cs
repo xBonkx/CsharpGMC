@@ -329,45 +329,4 @@ public partial class ActsEditorView
             SaveButton.IsEnabled = true;
         }
     }
-
-    /// <summary>«Общая КС-3 на несколько КС-2 (№1.1 + №1.2 → КС-3 №1)…».</summary>
-    private void ExportGroup_Click(object sender, RoutedEventArgs e)
-    {
-        var target = CaptureReadCommand(sender);
-        var current = Current;
-        if (target is null || current is null || _exportInProgress) return;
-        if(target.ScopedNonce is not null)
-        {
-            if(GroupReportRequested is not { } open) return;
-            var report=KsGroupReportWindow.CreateOwnedSchema32(target.ConnectionString,target.ScopedNonce,
-                target.ScopedCursor!,target.ContractId,KsWorkspaceProjection.GroupKey(current),member:current,
-                expectedAgreementId: _scopedActAgreementId,
-                liveCursor: () => IsCurrentReadCommand(target) ? _scopedActFeedCursor : null);
-            try { open(this,report); }
-            catch(Exception ex) { report.Dispose(); SetStatus("Ошибка расчёта КС-3: "+ex.Message,true); }
-            return;
-        }
-        OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id, () => IsCurrentReadCommand(target));
-    }
-
-    private void OpenGroupReport(string key, string expectedRevision, long memberActId, Func<bool> sourceCurrent)
-    {
-        if (GroupReportRequested is not { } open)
-        {
-            SetStatus("Откройте КС-3 во вкладке договора.", true);
-            return;
-        }
-        KsGroupReportWindow? report = null;
-        try
-        {
-            report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId);
-            report.EmbeddedSourceCurrent = sourceCurrent;
-            open(this, report);
-        }
-        catch (Exception ex)
-        {
-            report?.Dispose();
-            SetStatus("Ошибка расчёта КС-3: " + ex.Message, true);
-        }
-    }
 }

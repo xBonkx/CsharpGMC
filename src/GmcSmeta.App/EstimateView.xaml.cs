@@ -2486,13 +2486,6 @@ public partial class EstimateView : UserControl
         return false;
     }
 
-
-    private void RefreshNow_Click(object sender, RoutedEventArgs e)
-    {
-        RequestRefresh();
-        RunRequestedRefreshNow();
-    }
-
     internal void RequestRefresh()
     {
         _reloadTimer.Stop();

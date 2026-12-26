@@ -188,14 +188,26 @@ internal sealed partial class SqlFinancialGraphCommand
         internal static bool ConfirmSeries(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
             IReadOnlyDictionary<long,AddressedPurchase> expected,CancellationToken token)
         {
-            // Share the writer's exact native SELECT, including every negative dependency.
-            // LiteralTermsSql also returns the linked headers and tags; don't use the ordinary
-            // single-owner decoder (and don't silently ignore a missing or additional stage).
-            using var cmd=Command(conn,tx,basis.Identity,null,write:false,positions:expected.Keys.ToArray());
-            cmd.CommandText+="\n"+SqlLinkedFinancialGraph.LiteralTermsSql;
-            cmd.Parameters.Add("@owner",System.Data.SqlDbType.BigInt).Value=basis.Identity.ContractId;
+            using var cmd=SeriesCommand(conn,tx,basis,expected.Keys.ToArray());
             using var cancel=SqlReadCancellation.Register(cmd,token);
             using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
+            return MatchesSeriesTerms(reader,basis,expected,token) && !reader.NextResult();
+        }
+
+        // Both readers start with the same native root/absence and linked
+        // header/tag sets. A fixed sale appends its own native evidence.
+        internal static SqlCommand SeriesCommand(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
+            IReadOnlyList<long> positions)
+        {
+            var cmd=Command(conn,tx,basis.Identity,null,write:false,positions:positions);
+            cmd.CommandText+="\n"+SqlLinkedFinancialGraph.LiteralTermsSql;
+            cmd.Parameters.Add("@owner",System.Data.SqlDbType.BigInt).Value=basis.Identity.ContractId;
+            return cmd;
+        }
+
+        internal static bool MatchesSeriesTerms(SqlDataReader reader,SqlFinancialGraphOriginal basis,
+            IReadOnlyDictionary<long,AddressedPurchase> expected,CancellationToken token)
+        {
             var seen=new HashSet<long>();
             while(reader.Read())
             {
@@ -212,7 +224,7 @@ internal sealed partial class SqlFinancialGraphCommand
             var contracts=new HashSet<long>();
             var tags=new HashSet<long>();
             if (!ReadTerms(SqlWriteEntity.Contract,contracts) || !contracts.Contains(basis.Identity.ContractId) ||
-                !ReadTerms(SqlWriteEntity.Tag,tags) || reader.NextResult()) return false;
+                !ReadTerms(SqlWriteEntity.Tag,tags)) return false;
             return contracts.Count>1 &&
                 contracts.SetEquals(basis.Graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Contract && k.Field=="object_id").Select(k=>k.Id)) &&
                 tags.SetEquals(basis.Graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Tag && k.Field=="key").Select(k=>k.Id)) && contracts.All(id=>

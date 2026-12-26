@@ -145,21 +145,22 @@ internal sealed partial class SqlFinancialGraphCommand
             if(expected.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
                 expected.Any(p=>p.Key!=p.Value.Position || !p.Value.FixedOnly || p.Value.basis.Identity!=basis.Identity ||
                     p.Value.basis.FixtureNonce!=basis.FixtureNonce))return false;
-            if(!AddressedPurchase.ConfirmSeries(conn,tx,basis,expected.ToDictionary(p=>p.Key,p=>p.Value.RootProof),token))return false;
             var ordered=expected.OrderBy(p=>p.Key).Select(p=>p.Value).ToArray();
             var ids=string.Join(",",Enumerable.Range(0,ordered.Length).Select(i=>"@root"+i));
-            using var cmd=new SqlCommand($"""
+            using var cmd=AddressedPurchase.SeriesCommand(conn,tx,basis,ordered.Select(p=>p.Position).ToArray());
+            cmd.CommandText+="\n"+$"""
                 SELECT p.id,p.price,p.qty,p.extra_json FROM dbo.positions p
                 JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@owner AND p.id IN({ids}) ORDER BY p.id;
                 SELECT p.stage_src,p.id,p.system_id,sy.contract_id,p.parent_id,p.out_of_kp FROM dbo.positions p
                 LEFT JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE p.stage_src IN({ids}) ORDER BY p.stage_src,p.id;
                 SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions WHERE parent_id IN({ids})) THEN 0 ELSE 1 END;
-                """,conn,tx);
-            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=basis.Identity.ContractId;
+                """;
             for(int i=0;i<ordered.Length;i++)cmd.Parameters.Add("@root"+i,SqlDbType.BigInt).Value=ordered[i].Position;
             using var cancellation=SqlReadCancellation.Register(cmd,token);
-            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
+            if(!AddressedPurchase.MatchesSeriesTerms(reader,basis,expected.ToDictionary(p=>p.Key,p=>p.Value.RootProof),token) ||
+                !reader.NextResult())return false;
             SqlWriteValue Cell(int i)=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i));
             var budget=new SqlFeedProjectionBudget();
             foreach(var post in ordered)

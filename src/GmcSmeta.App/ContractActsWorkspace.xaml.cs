@@ -101,7 +101,6 @@ public partial class ContractActsWorkspace : UserControl
     {
         InitializeComponent();
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
-        EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
         EditorGroupHost.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;
         // On a cached return an unchanged SQL feed need not start a full read
         // or announce a new state. Recheck when ActsPage visibility settles.

@@ -290,8 +290,6 @@ public partial class EstimateView
         SetStatus($"Скопировано строк: {picked.Count}. Вставить — выделите строку (можно в другом КП) и Ctrl+V", false);
     }
 
-    private void CopyRows_Click(object sender, RoutedEventArgs e) => CopySelectedRows();
-
     /// <summary>Ctrl+V: чужой текст — это Excel (PasteExcel), свой буфер — вставка строк под текущей.</summary>
     private async void PasteRows_Click(object sender, RoutedEventArgs e) =>
         await PasteRowsAsync();

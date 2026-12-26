@@ -254,65 +254,6 @@ public partial class EstimateView
         }
     }
 
-    /// <summary>СМР: сумма ↔ по поз. (_save_smr_mode эталона; процент/системы не перенесены).</summary>
-    private async void SmrMode_Click(object sender, RoutedEventArgs e)
-    {
-        if (_estimate?.Locked != false) return;
-        if (_serverConflict) { SetStatus("Сначала обнови смету: данные на сервере изменились.", true); return; }
-        if (_estimate is not { } snapshot || snapshot.SmrMode is not ("sum" or "pos")) return;
-        var mode = snapshot.SmrMode == "pos" ? "sum" : "pos";
-        var expected = _serverRevision;
-        if (!CanAppendImport(expected)) { SetStatus("Заверши сохранение и обнови смету.", true); return; }
-
-        _reloadTimer.Stop();
-        AttachSaveCloseGuard();
-        var pending = Interlocked.Increment(ref _pendingWrites);
-        InvalidateSparseReadback(); // структурная правка: только полный reload
-        SetStatus($"Сохранение… ({pending})", false);
-        string? successText = null;
-        await _writeLock.WaitAsync();
-        try
-        {
-            if (!CommandWriteCurrent(snapshot, expected))
-                throw new DBConcurrencyException("Смета изменилась до переключения режима СМР.");
-            var saved = await Task.Run(() => SqlServerSmrMode.SetSmrMode(
-                _sqlConnectionString, _contractId, mode, expected));
-            if (!saved.Saved)
-            {
-                _saveError = saved.Error ?? "Режим СМР не изменён";
-                _serverConflict = true;
-            }
-            else
-            {
-                _serverRevision = saved.Revision;
-                _saveAwaitingReadback = true;
-                successText = mode == "pos"
-                    ? "СМР «по позициям»: цены работ перенесены из сводной"
-                    : "СМР «сумма»: работы сохранены как введённая сумма";
-            }
-        }
-        catch (DBConcurrencyException ex)
-        {
-            _serverConflict = true;
-            _saveError = ex.Message;
-        }
-        catch (Exception ex)
-        {
-            _serverConflict = true;
-            _saveAwaitingReadback = true;
-            _saveError = ex.Message;
-        }
-        finally
-        {
-            _writeLock.Release();
-            if (Interlocked.Decrement(ref _pendingWrites) == 0)
-            {
-                SetStatus(_saveError is null ? successText ?? "Сохранено ✓" : "Ошибка записи: " + _saveError,
-                    _saveError is not null);
-                _reloadTimer.Start();
-            }
-        }
-    }
     /// <summary>Цены работ из справочника — только там, где не заполнены (fill_work_from_catalog).</summary>
     private async void FillWork_Click(object sender, RoutedEventArgs e)
     {

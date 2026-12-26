@@ -1,6 +1,6 @@
 # Аудит размера исходников и декомпозиции — 26.11.2026
 
-29.11.2026 — ARCH-SIZE-01.01/.02 PARTIAL: [pinned metadata and 30-file line sample, family/candidate map](ARCH_SIZE_PINNED_SAMPLE_20261129.md). Local Git clone failed DNS; actual full inventory not run. No implementation or tests, no new CODE READY; minimum five not reached.
+29.11.2026 — ARCH-SIZE-01.01/.02 PARTIAL: [pinned metadata and 30-file line sample, family/candidate map](https://github.com/xBonkx/CsharpGMC/blob/3ca8de51692d71f4b5ba06337714d86dfd9226ff/docs/ARCH_SIZE_PINNED_SAMPLE_20261129.md). Local Git clone failed DNS; actual full inventory not run. No implementation or tests, no new CODE READY; minimum five not reached.
 
 28.11.2026 ChatGPT/main (base 32a7db9) — ARCH-SIZE-04/07 PARTIAL: SqlServerWorkspace.cs 1191→1061 lines, read-only DeletePreview partial 110 lines (organization only; original queries/transaction/DTO preserved); independent Core WorkspaceInputPolicy and WorkspaceDeletePresentation preserve original validation including legal fields, warnings and order. MainWindow.xaml.cs 1651→1619 lines, independent ObjectTotalsLayout WPF adapter and Core ObjectCardLayout width/geometry helpers retain existing grid thresholds, margins, monitor clipping and settings lifecycle. Ten offline cases added, not run; build, WPF resize and SQL Pilot deletion/rollback acceptance pending. Logical classes remain large; no DB/schema/financial/UI design/release changes.
 

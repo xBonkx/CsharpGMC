@@ -74,7 +74,6 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Акты» — свернуть список актов слева (владелец показывает/прячет панель).</summary>
     public event EventHandler<bool>? ListToggleChanged;
     public event EventHandler<string>? StatusRequested;
-    internal event EventHandler<KsGroupReportWindow>? GroupReportRequested;
 
     public long SelectedActId => _resumeActId ?? (_loadingAct ? _activeReadActId : _actId);
     public IReadOnlyList<SqlServerActs.ActInfo> ActsSnapshot => _acts;

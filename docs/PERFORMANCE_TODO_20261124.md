@@ -32,9 +32,9 @@
 
 - 29.11.2026 — PERF-056.01 CODE READY: [integrated delayed WPF publication harness](PERF_05601_DELAYED_WPF_20261129.md), merged PR #34 (`ecec1e4c`); existing controlled SQL and HTTP faults retained. No build, Windows or SQL execution; acceptance .02/.03 open.
 
-- 29.11.2026 — PERF-056.01 PARTIAL: [controlled offline HTTP/late results](PERF_05601_OFFLINE_HTTP_20261129.md), merged PR #24 (`3fc8b276`); 13 authored cases, not run. No actual network, WPF or SQL execution.
+- 29.11.2026 — PERF-056.01 PARTIAL: [controlled offline HTTP/late results](https://github.com/xBonkx/CsharpGMC/blob/3ca8de51692d71f4b5ba06337714d86dfd9226ff/docs/PERF_05601_OFFLINE_HTTP_20261129.md), merged PR #24 (`3fc8b276`); 13 authored cases, not run. No actual network, WPF or SQL execution.
 
-- 29.11.2026 — PERF-050.03 PARTIAL: prepared grid patch integrated via PR #23 (`184b4406`), independent correlated Pilot parity case registered; [report](PERF_05003_KS_MOVEMENT_20261129.md). No build/SQL/tests run; remaining inventory open.
+- 29.11.2026 — PERF-050.03 PARTIAL: prepared grid patch integrated via PR #23 (`184b4406`), independent correlated Pilot parity case registered; [report](https://github.com/xBonkx/CsharpGMC/blob/3ca8de51692d71f4b5ba06337714d86dfd9226ff/docs/PERF_05003_KS_MOVEMENT_20261129.md). No build/SQL/tests run; remaining inventory open.
 
 - 29.11.2026 — PERF-053.03 PARTIAL: [Python reference SQL/client producer](PERF_05303_PYTHON_BASELINE_20261129.md) merged in PR #19 (`6e0a723f`); previously recorded seven offline tests, no new run; real SQL/GUI/memory and parity pending.
 
