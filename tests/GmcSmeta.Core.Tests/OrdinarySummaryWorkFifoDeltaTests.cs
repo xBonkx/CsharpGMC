@@ -5,9 +5,9 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class OrdinarySummaryWorkFifoDeltaTests
 {
-    private static CostSummaryRow Native(long id,double? workCost,double? workSell,double plan=5d)
+    private static CostSummaryRow Native(long id,double? workCost,double? workSell,double plan=5d,double qty=2d,double price=10d)
     {
-        var row=SqlServerCostSummary.MapNativeSummaryPosition(id,2,"QA","m",2d,10d,
+        var row=SqlServerCostSummary.MapNativeSummaryPosition(id,2,"QA","m",qty,price,
             plan,workCost,workSell,null,"","","",true,null);
         var roots=new List<CostSummaryRow>{row};
         SqlServerCostSummary.FinalizePrivateSummaryRows(roots,default,
@@ -201,5 +201,63 @@ public sealed class OrdinarySummaryWorkFifoDeltaTests
         Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(changedPlan,receipt,false));
         Assert.False(SqlServerCostSummary.CanPatchPlanningRow(old,changedPlan,SqlPositionFeedFields.WorkCost));
         Assert.False(SqlServerCostSummary.MatchesNativeSummaryWork(current with {NativeProcurementId=9},receipt,false));
+    }
+
+    [Fact]
+    public void SingleWorkReceiptOnlyReplacesItsRootAndChecksRawQuantityAndPrice()
+    {
+        var old = Native(1, null, 4d);
+        var untouched = Native(2, 3d, 5d);
+        var data = new CostSummaryData([], SqlServerCostSummary.OwnFinancialRows([old, untouched], default),
+            [], [], 0m);
+        var mask = new Dictionary<long, SqlPositionFeedFields> { [1] = SqlPositionFeedFields.WorkCost };
+        var selected = Native(1, 7d, 4d);
+        var delta = Work(1, "work_cost", null, 7d);
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(old, delta, before: true));
+        Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(selected, delta, before: false));
+        var projected = Assert.IsType<CostSummaryData>(SqlServerCostSummary.TryPatchPlanningRows(data,
+            mask, [selected], out _));
+        Assert.Same(selected, projected.Rows[0]);
+        Assert.Same(untouched, projected.Rows[1]);
+        Assert.Equal(0, Assert.Single(CostRowPreview.TryGetChangedIndices(data.Rows, projected.Rows)!));
+
+        // A rounded-equal quantity/price is not a native equality proof.
+        foreach (var drift in new[] {
+            Native(1, 7d, 4d, qty: Math.BitIncrement(2d)),
+            Native(1, 7d, 4d, price: Math.BitIncrement(10d))
+        })
+        {
+            Assert.Equal(selected.Qty, drift.Qty);
+            Assert.Equal(selected.UPrice, drift.UPrice);
+            Assert.True(SqlServerCostSummary.MatchesNativeSummaryWork(drift, delta, before: false));
+            Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data, mask, [drift], out _));
+        }
+        Assert.Null(SqlServerCostSummary.TryPatchPlanningRows(data, mask, [selected, untouched], out _));
+    }
+
+    [Fact]
+    public void WorkAcknowledgementUsesOnlyReceiptRootsAndTheirNativeChildren()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var source = AppResourceSource.ReadSource("EstimateView.ScopedSummaryAckReadback.cs");
+        var proof = source.Split("private static AddressedCostReadback? PrepareConfirmedSummaryWorkRead(")[1]
+            .Split("private static (string,OrdinarySalePublication<CostSummaryRow>)? CarrySummaryPlanningSales(")[0];
+        Assert.Contains("page.ProvesCellWrites", proof);
+        Assert.Contains("ExactSummaryPlanningOwner(conn,nonce,source,terminal,document)", proof);
+        Assert.Contains("var ids=fields.Keys.ToHashSet()", proof);
+        Assert.Contains("SqlNoteFeedView.ForFinancialRows(owner.ContractId,ids,procurement)", proof);
+        Assert.Contains("ReadFinancialRootRows(conn,tx,view,ids,token", proof);
+        Assert.Contains("TryPatchPlanningRows(baseline,fields,observed", proof);
+        Assert.DoesNotContain("SqlServerCostSummary.Summary(", proof);
+        // Legal/contract terms remain independently revalidated, not confused
+        // with a second full positions reader.
+        Assert.DoesNotContain("dbo.positions", SqlLinkedFinancialGraph.LiteralTermsSql);
+        var core = Path.Combine(Directory.GetParent(app)!.FullName, "GmcSmeta.Core", "Db");
+        var reader = File.ReadAllText(Path.Combine(core, "SqlServerCostSummary.Delta.cs"));
+        Assert.Contains("ids.Any(id => !view.FinancialRows.Contains(id))", reader);
+        Assert.Contains("AND p.id IN ", reader);
+        Assert.Contains("AND p.parent_id IN ", reader);
+        Assert.Contains("old.UnchangedOutside(current,fields)", reader);
+        Assert.Contains("oldCosts.UnchangedOutside(newCosts,fields)", reader);
     }
 }
