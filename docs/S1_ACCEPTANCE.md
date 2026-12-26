@@ -1446,3 +1446,5 @@
 - 13.4.4.1 standalone system-mode terminal sparse projection. - [A1762](S1_ACCEPT_A1000.md#s01-accept-a1762)
 - 07.3 exact bound single-literal Sender/Greeting/Signer history. - [A1763](S1_ACCEPT_A1000.md#s01-accept-a1763)
 - 04.5.2 actual retained ordinary arithmetic formula family. - [A1764](S1_ACCEPT_A1000.md#s01-accept-a1764)
+
+26.12.2026 · прежние №02–05 переведены в Code Done: [A1768–A1771](S1_ACCEPT_A1000.md#s01-accept-a1768). Проверки Windows/SQL выполнены адресно, двухклиентская пользовательская приёмка и живые замеры остаются отдельно.
