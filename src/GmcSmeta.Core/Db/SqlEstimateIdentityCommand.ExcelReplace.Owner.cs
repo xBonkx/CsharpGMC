@@ -69,9 +69,9 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static bool DirectLegalReplacementTransport(SqlSectionIdentity owner,SqlTotalsArticleCommand transport) =>
-        owner is {Schema32Fixture:true,Kind:"main" or "dop",AgreementId:>0,Locked:false,StageOf:null,ParentKind:null,ParentBaseId:null} &&
-        transport.RequiresLegalTransportJournalProof && SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(transport.FixtureNonce) &&
-        transport.Intent.ProtocolEpoch==owner.ProtocolEpoch && transport.Intent.Changes.Count==3 &&
+        transport.IsDirectLegalWorkbookTransportOwner(owner) &&
+        SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(transport.FixtureNonce) &&
+        transport.Intent.Changes.Count==3 &&
         transport.Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Contract && c.Target.Id==owner.ContractId) &&
         transport.Intent.Changes.Select(c=>c.Target.Field).ToHashSet(StringComparer.Ordinal)
             .SetEquals(["transport_cost","transport_amount","transport_note"]);
@@ -106,9 +106,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row>? before=null,
         IReadOnlyDictionary<long,SqlEstimateIdentityOriginal.Row>? after=null,SqlSummaryWorkbookLegalTransportLink? legalTransport=null)
     {
-        if(legalTransport is not null && (financial is null || LegacyExcelReplacementOwner(original.Owner) ||
-            DependentReplacement(financial.Graph)))throw InvalidReplacementTerms();
-        if(LegacyExcelReplacementOwner(original.Owner) && (financial is null || !DependentReplacement(financial.Graph)))return null;
+        if(legalTransport is not null && (financial is null || financial.HistoricalSale is not null ||
+            !financial.EstimateCells || !original.EstimateCells || financial.Identity!=original.Owner || financial.FixtureNonce!=original.Nonce ||
+            !DirectLegalReplacementTransport(original.Owner,legalTransport.NativeTransport) || DependentReplacement(financial.Graph)))
+            throw InvalidReplacementTerms();
+        // Keep the old independent ordinary route unchanged. Only the exact
+        // typed direct company transport pair needs the shared peer terms.
+        if(legalTransport is null && LegacyExcelReplacementOwner(original.Owner) &&
+            (financial is null || !DependentReplacement(financial.Graph)))return null;
         if(financial is null || !SupportsExcelReplacementFinancial(original,financial) ||
             current.Version!=shown.Version)throw InvalidReplacementTerms();
         // Exact financial operands are from the same displayed canonical
@@ -164,8 +169,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         var amount=legalTransport.Amount;
         if(!graph.Cells.TryGetValue(amount.Target,out var shownAmount) || !shownAmount.Equals(amount.Expected))
             throw InvalidReplacementTerms();
-        var masked=ReadExcelReplacementTermsForLegalTransport(conn,tx,original.Owner,graph,legalTransport.NativeTransport,token);
-        if(masked!=legalTransport.MaskedPeerDigest)throw InvalidReplacementTerms();
+        if(!legalTransport.CapturedIn(tx))throw InvalidReplacementTerms();
+        // The exact transport capability captured the masked native peer
+        // in this very Snapshot. A second read would prove the same version
+        // again; the unmasked baseline above remains a separate proof.
+        var masked=legalTransport.MaskedPeerDigest;
         var projected=graph.ProjectCell(amount);
         return new(graph,unmasked,Transport:new(projected,legalTransport.Before,legalTransport.After,
             Array.AsReadOnly(legalTransport.NativeTransport.Intent.Changes.ToArray()),masked));
