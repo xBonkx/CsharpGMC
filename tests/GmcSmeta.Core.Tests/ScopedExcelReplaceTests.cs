@@ -24,6 +24,47 @@ public sealed class ScopedExcelReplaceTests
     }
 
     [Fact]
+    public void LinkedFirstSupplierBindsOneNativeRootAndTheActualGeneratedCatalogInBothDirections()
+    {
+        var owner=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var old=Row(10);
+        var next=SqlEstimateIdentityCommand.PlanExcelReplacement(old,new(10,"Новая",null,null,null,null))
+            with {Catalog=SqlWriteValue.From(0L)};
+        var absence=new SqlMaterialSupplierAbsence(41,10,owner.ProtocolEpoch,17,8,null,"Прежняя","м",false,null,null)
+            {OrdinaryRootForm=""};
+        var link=new SqlSummaryWorkbookSupplierLink(absence,4L,"Новая","м",0L);
+        Assert.True(SqlEstimateIdentityCommand.MatchesSupplierTransitionNative(owner,old,next,link));
+        foreach(var changed in new[]{link with {Before=absence with {PositionId=11}},link with {Before=absence with {SystemId=99}},
+            link with {Before=absence with {Name="чужое имя"}},link with {AfterName="другое имя"},
+            link with {BeforeCatalogId=8},link with {AfterCatalogId=77}})
+            Assert.False(SqlEstimateIdentityCommand.MatchesSupplierTransitionNative(owner,old,next,changed));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSupplierTransitionNative(owner with {Locked=true},old,next,link));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSupplierTransitionNative(owner with {CompanyId=8},old,next,link));
+        Assert.False(SqlEstimateIdentityCommand.MatchesSupplierTransitionNative(owner,old,next with {Parent=12},link));
+        Assert.Equal(77L,SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(link,false,new(4L,77L)));
+        Assert.Equal(77L,SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(link,true,new(77L,4L)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(link,false,new(5L,77L)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(link,false,new(4L,4L)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(link,true,new(null,4L)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(link with {AfterCatalogId=78},false,new(4L,77L)));
+    }
+
+    [Fact]
+    public void LinkedIdentityOnlyAdmitsItsOwnExactProcurementAndRequiresAbsenceBeforeInverseDml()
+    {
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
+        Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.procurement q",sql);
+        Assert.Contains("q.position_id=p.id AND q.id=@ownProcurement AND q.supplier_id=@ownSupplier",sql);
+        Assert.Contains("q.position_id=p.id AND q.id<>@ownProcurement",sql);
+        Assert.Contains("proof.OperationId!=operation || proof.Session!=Intent.ClientSessionId || proof.Epoch!=Intent.ProtocolEpoch",sql);
+        Assert.Contains("proof.PositionId!=link.Before.PositionId",sql);
+        Assert.Contains("RequireOwnProcurement(link,priorOwnProcurement,removing,command.previous?.OperationId??Guid.Empty)",sql);
+        Assert.Contains("if(removing && !command.ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true).SequenceEqual(state.Leaves))",sql);
+        Assert.Contains("terminal.CatalogId!=ResolveSupplierCatalog(link,removing,childReceipt)",sql);
+        Assert.Contains("return removing?null:own;",sql);
+    }
+
+    [Fact]
     public void SameCountReplacementKeepsPhysicalIdImportAndUnchangedFormulas()
     {
         var old=Row(10);
@@ -180,7 +221,7 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("command.CreateInverse(session,confirmedPart,operation).AsWorkbookPart()",stage);
         Assert.Contains("(command.previous is null)!=(priorArtifact is null)",stage);
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(session,Intent,confirmedPart)",stage);
-        Assert.Contains("command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token)",stage);
+        Assert.Contains("command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token,ownProcurement)",stage);
         Assert.DoesNotContain("SqlWriteReceiptStore.Record",stage);
         Assert.DoesNotContain("ReadProof(",stage);
         Assert.Contains("!ReferenceEquals(state.Transaction,tx)",sql);
