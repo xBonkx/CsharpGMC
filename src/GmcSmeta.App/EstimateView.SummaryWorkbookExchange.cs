@@ -131,15 +131,22 @@ public partial class EstimateView
                 foreach(var e in file.Edits)
                     change.Add(new(e,e.PositionId is long id?actual[id].Name:"Транспорт",e.Old,SummaryRoundTripPlan.Status.Apply));
                 var preview=new SummaryRoundTripPlan.Preview(file.Document,stamp,change);
-                var identityIds=file.Edits.Where(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price")
+                var displayedRows=data.Rows.ToDictionary(r=>r.Id);
+                var supplierEdits=file.Edits.Where(e=>e.Field=="supplier").ToArray();
+                var supplierIds=supplierEdits.Select(e=>e.PositionId).ToHashSet();
+                var identityIds=file.Edits.Where(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price" ||
+                    // Work-only edits on the same independently writable
+                    // root as supplier assignment/retained plan use the SAME
+                    // native replacement proof. No artificial identity change.
+                    SummarySupplierSelectionDocument && e.Field is ("work_cost" or "work_sell") &&
+                    (supplierIds.Contains(e.PositionId) || e.PositionId is long id &&
+                        displayedRows.TryGetValue(id,out var row) && row.NativeProcurementId is >0))
                     .Select(e=>e.PositionId).ToHashSet();
                 var rowEdits=file.Edits.Where(e=>e.Field is "name" or "unit" or "qty" or "price" or "purchase_price" ||
                     e.Field is ("work_cost" or "work_sell") && identityIds.Contains(e.PositionId)).ToArray();
-                var supplierEdits=file.Edits.Where(e=>e.Field=="supplier").ToArray();
                 var workEdits=file.Edits.Where(e=>e.Field is ("work_cost" or "work_sell") && !identityIds.Contains(e.PositionId)).ToArray();
                 var transportEdits=file.Edits.Where(e=>e.Field is "transport_cost" or "transport_amount").ToArray();
                 var domains=new[]{rowEdits.Length,supplierEdits.Length,workEdits.Length,transportEdits.Length}.Count(n=>n>0);
-                var displayedRows=data.Rows.ToDictionary(r=>r.Id);
                 var retainedIds=rowEdits.Select(e=>e.PositionId!.Value).Distinct().Where(id=>
                     displayedRows.TryGetValue(id,out var row) && row.NativeProcurementId is >0).ToArray();
                 var stagedProfile=(domains>1 || supplierEdits.Select(e=>e.New).Distinct().Count()>1 || workEdits.Length>0 || retainedIds.Length!=0) &&
