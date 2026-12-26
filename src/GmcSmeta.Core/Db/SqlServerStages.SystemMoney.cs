@@ -13,7 +13,9 @@ public static partial class SqlServerStages
         IReadOnlyCollection<long> sourceIds, List<StageMoneyRefresh>? deferredMoney = null, bool scopedIds = false)
     {
         if (sourceIds.Count == 0) return;
-        using var sync = new SqlCommand("""
+        using var sync = new SqlCommand { Connection=conn, Transaction=tx };
+        var selected=BindLinkedPriceSources(sync,sourceIds,scopedIds);
+        sync.CommandText = $"""
             SET NOCOUNT ON;
             DECLARE @stages TABLE (id BIGINT PRIMARY KEY);
             INSERT @stages (id)
@@ -37,7 +39,7 @@ public static partial class SqlServerStages
                 JOIN @stages stage ON stage.id=sy.contract_id
                 JOIN dbo.positions src ON src.id=p.stage_src AND src.stage_src IS NULL
                 JOIN dbo.systems src_sy ON src_sy.id=src.system_id AND src_sy.contract_id=@full
-                JOIN OPENJSON(@ids) changes ON TRY_CONVERT(BIGINT, changes.[value])=src.id
+                {selected}
                 WHERE p.price<>src.price;
 
                 UPDATE line SET price=p.price
@@ -48,20 +50,32 @@ public static partial class SqlServerStages
             END;
 
             SELECT id FROM @stages ORDER BY id;
-            """, conn, tx);
+            """;
         sync.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-        if (scopedIds)
-        {
-            sync.CommandText=sync.CommandText.Replace("JOIN OPENJSON(@ids) changes ON TRY_CONVERT(BIGINT, changes.[value])=src.id",
-                "JOIN (SELECT n.value('@id','bigint') id FROM @ids.nodes('/r/p') x(n)) changes ON changes.id=src.id",StringComparison.Ordinal);
-            sync.Parameters.Add("@ids",SqlDbType.Xml).Value=new System.Xml.Linq.XElement("r",sourceIds.Select(id=>new System.Xml.Linq.XElement("p",new System.Xml.Linq.XAttribute("id",id)))).ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
-        }
-        else sync.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(sourceIds);
         var stages = new List<long>();
         using (var reader = sync.ExecuteReader())
             while (reader.Read()) stages.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
         RefreshMoneyForStages(conn, tx, fullId, stages,
             verify: deferredMoney is not null, deferred: deferredMoney);
+    }
+
+    // A one-cell price edit has one known BIGINT source. Keep the same linked
+    // UPDATE/act predicates and proportional refresh; no string list to parse.
+    internal static string BindLinkedPriceSources(SqlCommand cmd,IReadOnlyCollection<long> ids,bool scoped)
+    {
+        if(ids.Count==1)
+        {
+            cmd.Parameters.Add("@source", SqlDbType.BigInt).Value=ids.Single();
+            return "AND src.id=@source";
+        }
+        if(scoped)
+        {
+            cmd.Parameters.Add("@ids",SqlDbType.Xml).Value=new System.Xml.Linq.XElement("r",ids.Select(id=>
+                new System.Xml.Linq.XElement("p",new System.Xml.Linq.XAttribute("id",id)))).ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+            return "JOIN (SELECT n.value('@id','bigint') id FROM @ids.nodes('/r/p') x(n)) changes ON changes.id=src.id";
+        }
+        cmd.Parameters.Add("@ids",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(ids);
+        return "JOIN OPENJSON(@ids) changes ON TRY_CONVERT(BIGINT, changes.[value])=src.id";
     }
 
     // This verifies the previously calculated proportional amounts and material
