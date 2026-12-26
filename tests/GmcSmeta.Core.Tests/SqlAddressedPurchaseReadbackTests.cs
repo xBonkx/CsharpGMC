@@ -51,6 +51,51 @@ public sealed class SqlAddressedPurchaseReadbackTests
         Assert.All(writes,w=>Assert.True(((SqlFinancialGraphCommand)w.Adapter).MatchesAddressedPurchaseReceipt(posted,w.Receipt,session)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LinkedPurchaseReusesPreparedGraphOnlyAfterTerminalProof(bool terminalMatches)
+    {
+        var (basis,proofs,epoch,session)=CreateBasis(2500);
+        var command=SqlFinancialGraphCommand.CreateAddressedPurchase(basis,proofs[10],"8",Guid.NewGuid(),session);
+        var receipt=Receipt(command);
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(new(epoch,11,1,7),
+            [new(receipt.OperationId,session,epoch,receipt.RequestFingerprint,11,[Target(10)])]);
+        int reads=0;
+        var result=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(basis,floor,page,[(command,receipt)],session,roots=>
+        {
+            reads++;
+            Assert.Equal(10L,Assert.Single(roots).Key);
+            return terminalMatches;
+        });
+        Assert.Equal(1,reads);
+        Assert.Equal(V(7d),basis.Graph.Cells[Target(10)]);
+        if(!terminalMatches){Assert.Null(result);return;}
+        Assert.NotNull(result);
+        Assert.Same(command.ExpectedGraph,result.Original.Graph);
+        Assert.Same(proofs[25000],result.Original.AddressedPurchases![25000]);
+        Assert.True(command.MatchesAddressedPurchaseReceipt(result.Original,receipt,session));
+
+        // A later disjoint price must survive own Undo of the reused singleton.
+        var next=SqlFinancialGraphCommand.CreateAddressedPurchase(result.Original,proofs[20],"9",Guid.NewGuid(),session);
+        var nextReceipt=Receipt(next);
+        SqlWriteFeedPage Page(SqlWriteReceipt own,long version,long id)=>new(new(epoch,version,1,7),
+            [new(own.OperationId,session,epoch,own.RequestFingerprint,version,[Target(id)])]);
+        var secondPage=Page(nextReceipt,12,20);
+        var second=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(result.Original,page.Cursor,secondPage,
+            [(next,nextReceipt)],session,roots=>roots.Count==1 && roots.ContainsKey(20));
+        Assert.NotNull(second);
+        var inverse=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var undo=Receipt(inverse);
+        var restored=SqlFinancialGraphCommand.AfterOwnAddressedPurchases(second.Original,secondPage.Cursor,Page(undo,13,10),
+            [(inverse,undo)],session,roots=>Assert.Single(roots).Value.SameNative(proofs[10]),history:true);
+        Assert.NotNull(restored);
+        Assert.Equal(V(7d),restored.Original.Graph.Cells[Target(10)]);
+        Assert.Equal(V(9d),restored.Original.Graph.Cells[Target(20)]);
+        Assert.True(inverse.MatchesAddressedPurchaseReceipt(restored.Original,undo,session));
+    }
+
     private static (SqlFinancialGraphOriginal Basis,Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase> Proofs,Guid Epoch,Guid Session) CreateBasis(int roots=3)
     {
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");

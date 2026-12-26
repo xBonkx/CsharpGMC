@@ -163,7 +163,11 @@ internal sealed partial class SqlFinancialGraphCommand
         var proofs=new Dictionary<long,AddressedPurchase>(prior);
         foreach(var (id,value) in values)
         {
-            graph=graph.ProjectCell(new(value.Target,value.Before,value.After));
+            // The singleton forward command's exact edge from this displayed basis
+            // was checked by OwnAddressedPurchase and the native root/linked terms.
+            // Never reuse an inverse/series graph: it may omit intervening edits.
+            graph=!history && writes is [(SqlFinancialGraphCommand single,_)] ? single.expected :
+                graph.ProjectCell(new(value.Target,value.Before,value.After));
             proofs[id]=expected[id];
         }
         return new(basis with {Graph=graph,AddressedPurchases=new ReadOnlyDictionary<long,AddressedPurchase>(proofs)},
