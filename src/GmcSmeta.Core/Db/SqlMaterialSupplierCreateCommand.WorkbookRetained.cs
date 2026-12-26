@@ -157,7 +157,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             var stage=Interlocked.Exchange(ref pending,null)??throw InvalidLink();
             var renamed=owner.RebaseRetainedRow(link,true,current.CatalogId);
             stage.RequireOriginalState([renamed]);
-            var (supplier,to)=stage.Write();
+            var (supplier,to)=stage.Write(current.DirectoryProof);
             var actual=ReadWorkbookRetainedProcurement(conn,tx,owner.original.PositionId,default);
             if(actual is null || !SameRetained(link.Before,actual) || actual.Supplier!=to.Single() ||
                 actual.Supplier==preimage.Current.Supplier || actual.UpdatedAt is not {} at || at==default || actual.UpdatedBy is not {} by)
@@ -171,7 +171,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             return new(receipt,(c,t,terminal)=>
             {
                 if(!ReferenceEquals(conn,c) || !ReferenceEquals(tx,t) || !ReferenceEquals(tx.Connection,conn) ||
-                    terminal.CatalogId!=current.CatalogId || terminal.Current!=actual || terminal.OwnSupplierProof!=exact ||
+                    terminal.DirectoryProof is not null || terminal.CatalogId!=current.CatalogId || terminal.Current!=actual || terminal.OwnSupplierProof!=exact ||
                     ReadWorkbookRetainedProcurement(conn,tx,owner.original.PositionId,default)!=actual)
                     throw InvalidLink();
                 var terminalRow=owner.RebaseRetainedRow(link,!reversing,current.CatalogId);
@@ -189,7 +189,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         SqlSummaryWorkbookRetainedLink link,bool reversing,SqlSummaryWorkbookRetainedNative preimage)
     {
         if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=System.Data.IsolationLevel.ReadCommitted ||
-            !MatchesRetainedLink(link,reversing,preimage.CatalogId,preimage.Current) ||
+            preimage.DirectoryProof is not null || !MatchesRetainedLink(link,reversing,preimage.CatalogId,preimage.Current) ||
             previous.HasValue!=(priorArtifact is not null))throw InvalidLink();
         var prior=previous is {} history?DecodeRetainedArtifact(priorArtifact!,history):null;
         var expected=prior is not null && previous is {} identity?RetainedArtifact(link,prior,identity,!reversing):null;

@@ -8,14 +8,42 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     // A free name may denote an existing supplier by native collation. Pin
     // either its exact ID/spelling or its absence before all workbook effects.
     // Undo/Redo always uses the historic physical identity, never the name.
-    private Func<SqlServerSuppliers.Identity> PrepareSupplierChoice(SqlConnection conn, SqlTransaction tx,
-        bool workbook, SqlServerSuppliers.Identity? known)
+    private Func<SqlSummaryWorkbookSupplierDirectoryProof?,SqlServerSuppliers.Identity> PrepareSupplierChoice(
+        SqlConnection conn, SqlTransaction tx, bool workbook, SqlServerSuppliers.Identity? known)
     {
-        if (known is {} exact) return () => exact;
-        if (!workbook) return () => SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
+        if (known is {} exact) return earlier => earlier is null ? exact : throw InvalidLink();
+        if (!workbook) return earlier => earlier is null
+            ? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!) : throw InvalidLink();
         var found = SqlServerSuppliers.FindScoped(conn, tx, requestedName!);
         if (found is {} existing) CheckFirstSpelling(existing);
-        return () => SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!, matchOriginal: true, expected: found);
+        return earlier =>
+        {
+            // Every child pinned its own original key before any DML. Only
+            // a previously staged exact same-name child receipt may advance
+            // the absent key to its own newly created physical supplier ID.
+            if(earlier is not null && !MatchesEarlierDirectoryProof(earlier,found))throw InvalidLink();
+            return SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!, matchOriginal: true,
+                expected: earlier?.Supplier ?? found);
+        };
+    }
+
+    private string? RequestedWorkbookDirectoryName => previous is null && !delete && !procurementAssignment &&
+        (IsOwnedSummaryCreation || IsOwnedSummaryReassignment) ? requestedName : null;
+
+    internal bool MatchesEarlierDirectoryProof(SqlSummaryWorkbookSupplierDirectoryProof earlier,SqlServerSuppliers.Identity? found)
+    {
+        if(RequestedWorkbookDirectoryName is not {} name || !string.Equals(name,earlier.RequestedName,StringComparison.Ordinal) ||
+            earlier.OperationId!=Intent.OperationId || earlier.Session!=Intent.ClientSessionId || earlier.Epoch!=Intent.ProtocolEpoch ||
+            earlier.Nonce!=FixtureNonce || earlier.PositionId<=0 || earlier.PositionId==original.PositionId ||
+            rows.Any(row=>row.PositionId==earlier.PositionId) || createTargets.Any(row=>row.PositionId==earlier.PositionId) ||
+            earlier.Fingerprint==Intent.RequestFingerprint || earlier.Fingerprint is not {Length:64} ||
+            !earlier.Fingerprint.All(c=>c is >= '0' and <= '9' or >= 'A' and <= 'F') || earlier.Supplier.Id<=0)
+            return false;
+        // A previously absent native key can only become the exact spelling
+        // that this same typed-name request inserted. Existing keys retain the
+        // original native collation result, including its exact stored name.
+        return found is {} exact ? exact==earlier.Supplier :
+            string.Equals(name,earlier.Supplier.Name,StringComparison.Ordinal);
     }
 
     private bool UsesBatchProof => IsSummaryMixed || createTargets.Length > 1;
@@ -23,19 +51,20 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     // Apply is one-shot. A locked preimage must not be replayed or moved
     // between commands/connections, even inside another writer transaction.
     private sealed class SupplierPrepared(SqlMaterialSupplierCreateCommand owner,
-        SqlConnection connection, SqlTransaction transaction, Func<SqlSummaryWorkbookPart.Staged> run)
+        SqlConnection connection, SqlTransaction transaction, Func<SqlSummaryWorkbookSupplierDirectoryProof?,SqlSummaryWorkbookPart.Staged> run)
         : SqlSummaryWorkbookPart.Prepared
     {
-        private Func<SqlSummaryWorkbookPart.Staged>? pending = run;
+        private Func<SqlSummaryWorkbookSupplierDirectoryProof?,SqlSummaryWorkbookPart.Staged>? pending = run;
 
-        internal SqlSummaryWorkbookPart.Staged Take(SqlMaterialSupplierCreateCommand command, SqlConnection conn, SqlTransaction tx)
+        internal SqlSummaryWorkbookPart.Staged Take(SqlMaterialSupplierCreateCommand command, SqlConnection conn, SqlTransaction tx,
+            SqlSummaryWorkbookSupplierDirectoryProof? earlier=null)
         {
             if (!ReferenceEquals(owner, command) || !ReferenceEquals(connection, conn) ||
                 !ReferenceEquals(transaction, tx) || !ReferenceEquals(tx.Connection, conn))
                 throw new SqlWriteDependencyException("Supplier preparation belongs to another transaction.");
             var effect = Interlocked.Exchange(ref pending, null) ??
                 throw new SqlWriteDependencyException("Supplier preparation was already consumed.");
-            return effect();
+            return effect(earlier);
         }
     }
 
@@ -132,12 +161,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             // the renamed position and full owned postimage, before its delete.
             var live=new NativeSupplierRoot(Renamed(link),current.CatalogId);
             stage.RequireOriginalState(live);
-            var (receipt,proof)=stage.Write();
+            var (receipt,proof)=stage.Write(current.DirectoryProof);
             var own=owner.LinkProof(proof,new(owner.Intent));
             return new(receipt,(c,t,terminal)=>
             {
                 if(!ReferenceEquals(c,conn) || !ReferenceEquals(t,tx) || !ReferenceEquals(tx.Connection,conn) ||
-                    terminal.OwnProcurement!=own || terminal.CatalogId!=current.CatalogId)
+                    terminal.DirectoryProof is not null || terminal.OwnProcurement!=own || terminal.CatalogId!=current.CatalogId)
                     throw InvalidLink();
                 var expected=removing?new NativeSupplierRoot(link.Before,link.BeforeCatalogId):live;
                 if(!owner.ReadNative(conn,tx,removing?null:proof,default,proof.Supplier,root:expected))
@@ -149,7 +178,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     private SqlSummaryWorkbookPart.Prepared PrepareLinkedSupplier(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact,
         SqlSummaryWorkbookSupplierLink link,bool removing,SqlSummaryWorkbookTransitionNative preimage)
     {
-        if(!MatchesSupplierLink(link,removing,preimage.CatalogId))throw InvalidLink();
+        if(preimage.DirectoryProof is not null || !MatchesSupplierLink(link,removing,preimage.CatalogId))throw InvalidLink();
         var prior=PrepareSupplierHistory(conn,tx,workbook:true,priorArtifact:priorArtifact)?.Single();
         var priorOwn=removing && prior is not null && previous is {} history ? LinkProof(prior,history) : null;
         if(removing && priorOwn is null || preimage.OwnProcurement!=priorOwn)throw InvalidLink();
@@ -176,7 +205,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             summaryLeaves:true,summaryFirstName:summaryFirstName,summaryCatalogId:catalog,exactFirstName:exactFirstName);
     }
 
-    private sealed class WorkbookSupplier(SqlMaterialSupplierCreateCommand command) : SqlSummaryWorkbookPart, ISqlSummaryWorkbookLinkedSupplierPart, ISqlSummaryWorkbookRetainedSupplierPart
+    private sealed class WorkbookSupplier(SqlMaterialSupplierCreateCommand command) : SqlSummaryWorkbookPart, ISqlSummaryWorkbookLinkedSupplierPart, ISqlSummaryWorkbookRetainedSupplierPart, ISqlSummaryWorkbookDirectoryPart
     {
         internal override SqlSummaryWorkbookPartKind PartKind => SqlSummaryWorkbookPartKind.Supplier;
         internal override ISqlWriteAdapter NativeAdapter => command;
@@ -241,7 +270,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             SqlSummaryWorkbookTransitionNative terminal,CancellationToken token)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
-            if(!command.MatchesSupplierLink(link,removing,command.summaryCatalogId) ||
+            if(terminal.DirectoryProof is not null || !command.MatchesSupplierLink(link,removing,command.summaryCatalogId) ||
                 !CatalogMatches(link.AfterCatalogId,terminal.CatalogId) || removing && terminal.CatalogId!=command.summaryCatalogId)
                 throw InvalidLink();
             var proof=command.DecodeWorkbookArtifact(RequireReceipt(childReceipt),new(Intent)).Single();
@@ -279,7 +308,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             SqlSummaryWorkbookRetainedNative terminal,CancellationToken token)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
-            if(!command.RetainedWorkbookLink ||
+            if(terminal.DirectoryProof is not null || !command.RetainedWorkbookLink ||
                 !command.MatchesRetainedLink(link,reversing,(long?)command.rows[0].Identity.CatalogId.Value,command.retainedWorkbookCurrent!) ||
                 !CatalogMatches(link.AfterCatalogId,terminal.CatalogId) ||
                 reversing && !command.rows[0].Identity.CatalogId.MatchesNative(terminal.CatalogId))
@@ -295,6 +324,24 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             if(!command.MatchesReassignment(conn,tx,[own.Current.Supplier],out _,[row]))return null;
             return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
         }
+
+        public string? RequestedDirectoryName=>command.RequestedWorkbookDirectoryName;
+
+        public SqlSummaryWorkbookSupplierDirectoryProof? ResolveDirectoryProof(SqlWriteReceipt own)
+        {
+            if(RequestedDirectoryName is not {} name)return null;
+            var bytes=RequireReceipt(own);
+            var supplier=command.retainedWorkbookCurrent is null
+                ? command.DecodeWorkbookArtifact(bytes,new(Intent))[0].Supplier
+                : command.DecodeRetainedArtifact(bytes,new(Intent)).Supplier;
+            if(supplier.Id<=0)throw InvalidLink();
+            return new(name,supplier,Intent.OperationId,Intent.ClientSessionId,Intent.ProtocolEpoch!.Value,
+                Nonce,Intent.RequestFingerprint,PositionIds.Min());
+        }
+
+        public Staged ApplyStagedWithDirectory(SqlConnection conn,SqlTransaction tx,Prepared prepared,
+            SqlSummaryWorkbookSupplierDirectoryProof? earlier) =>
+            command.retainedWorkbookCurrent is null && prepared is SupplierPrepared exact ? exact.Take(command,conn,tx,earlier) : throw InvalidLink();
 
         private byte[] RequireReceipt(SqlWriteReceipt receipt)
         {

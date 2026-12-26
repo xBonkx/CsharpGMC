@@ -37,10 +37,10 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.Contains("ReassignmentSql(rows.Length)", route);
         Assert.Contains("var from = delete ? AssignedToAll(prior!.Supplier) : old", route);
         Assert.Contains("to = delete ? old : AssignedToAll(supplier)", route);
-        Assert.Contains("if (known is {} exact) return () => exact", shared);
+        Assert.Contains("if (known is {} exact) return earlier => earlier is null ? exact : throw InvalidLink()", shared);
         Assert.DoesNotContain("DELETE dbo", route, StringComparison.OrdinalIgnoreCase);
         var journal = route.IndexOf("return SupplierTerminal(", StringComparison.Ordinal);
-        var effectCall=route.IndexOf("stage.Write()",StringComparison.Ordinal);
+        var effectCall=route.IndexOf("stage.Write(earlier)",StringComparison.Ordinal);
         var nativeEffect=route.IndexOf("private ReassignmentStage PrepareReassignmentEffects(",StringComparison.Ordinal);
         Assert.True(effectCall>=0 && journal>effectCall && nativeEffect>journal &&
             route.IndexOf("LogMaterialSupplierAssignment(",StringComparison.Ordinal)>nativeEffect);

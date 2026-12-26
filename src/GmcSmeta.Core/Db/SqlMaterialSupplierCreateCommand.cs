@@ -528,10 +528,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (reassignment is { } row) return PrepareReassignment(conn, tx, intent, row, workbook, priorProofs?.Single());
         if (createTargets.Length > 1) return PrepareCreateBatch(conn, tx, intent, workbook, priorProofs);
         var single = PrepareSingleSupplier(conn, tx, intent, workbook, priorProofs?.Single());
-        return new SupplierPrepared(this, conn, tx, () =>
+        return new SupplierPrepared(this, conn, tx, earlier =>
         {
             if (workbook) single.RequireOriginalState(null);
-            var (receipt, proof) = single.Write();
+            var (receipt, proof) = single.Write(earlier);
             return SupplierTerminal(conn, tx, receipt, () =>
             {
                 if (!ReadNative(conn, tx, delete ? null : proof, default, proof.Supplier) ||
@@ -543,7 +543,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     private sealed record NativeSupplierRoot(SqlMaterialSupplierAbsence Absence,long? CatalogId);
     private sealed record SingleSupplierStage(Action<NativeSupplierRoot?> RequireOriginalState,
-        Func<(SqlWriteReceipt Receipt,CreatedProof Proof)> Write);
+        Func<SqlSummaryWorkbookSupplierDirectoryProof?,(SqlWriteReceipt Receipt,CreatedProof Proof)> Write);
 
     private SingleSupplierStage PrepareSingleSupplier(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
         bool workbook, CreatedProof? prior)
@@ -561,9 +561,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         }
         RequireOriginalState(null);
         var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, known);
-        return new SingleSupplierStage(RequireOriginalState, () =>
+        return new SingleSupplierStage(RequireOriginalState, earlier =>
         {
-            var supplier = CheckFirstSpelling(resolveSupplier());
+            var supplier = CheckFirstSpelling(resolveSupplier(earlier));
             using var write = new SqlCommand(delete
                 ? ExactOwnProcurementDeleteSql
                 : "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); " +
@@ -619,11 +619,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         }
         RequireOriginalState();
         var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, known);
-        return new SupplierPrepared(this, conn, tx, () =>
+        return new SupplierPrepared(this, conn, tx, earlier =>
         {
             // Own preceding effects can fire SQL triggers even under held locks.
             if (workbook) RequireOriginalState();
-            var supplier = CheckFirstSpelling(resolveSupplier());
+            var supplier = CheckFirstSpelling(resolveSupplier(earlier));
             var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
             if (summaryFirstName is not null)
                 foreach (var part in createTargets.Select(row => row.PositionId).Chunk(SqlProcurementFieldCommand.MaxPositions))
@@ -743,10 +743,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     {
         var stage=PrepareReassignmentEffects(conn,tx,row,workbook,prior);
         var native=ReadReassignmentNative(conn,tx);
-        return new SupplierPrepared(this, conn, tx, () =>
+        return new SupplierPrepared(this, conn, tx, earlier =>
         {
             if(workbook)stage.RequireOriginalState(null);
-            var (supplier,to)=stage.Write();
+            var (supplier,to)=stage.Write(earlier);
             var proof = new CreatedProof(row.ProcurementId, default, "", supplier);
             var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
                 { GeneratedIdentity = EncodeProof(intent, proof) };
@@ -763,7 +763,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     private sealed record ReassignmentStage(Action<SqlProcurementFieldOriginal[]?> RequireOriginalState,
-        Func<(SqlServerSuppliers.Identity Supplier,SqlServerSuppliers.Identity?[] To)> Write);
+        Func<SqlSummaryWorkbookSupplierDirectoryProof?,(SqlServerSuppliers.Identity Supplier,SqlServerSuppliers.Identity?[] To)> Write);
 
     private ReassignmentStage PrepareReassignmentEffects(SqlConnection conn,SqlTransaction tx,SqlProcurementFieldOriginal row,
         bool workbook,CreatedProof? prior)
@@ -783,9 +783,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         }
         RequireOriginalState(null);
         var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, prior?.Supplier ?? selected);
-        return new ReassignmentStage(RequireOriginalState,()=>
+        return new ReassignmentStage(RequireOriginalState,earlier=>
         {
-            var supplier = resolveSupplier();
+            var supplier = resolveSupplier(earlier);
             var to = delete ? old : AssignedToAll(supplier);
             if(retainedClear && !delete)to=AssignedToAll(null);
             RequireDirectory(conn, tx, old, supplier);

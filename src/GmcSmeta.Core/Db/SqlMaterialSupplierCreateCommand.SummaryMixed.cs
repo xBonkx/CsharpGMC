@@ -122,11 +122,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         RequireOriginalState();
         var untouched = ReadReassignmentNative(conn, tx);
         var resolveSupplier = PrepareSupplierChoice(conn, tx, workbook, known);
-        return new SupplierPrepared(this, conn, tx, () =>
+        return new SupplierPrepared(this, conn, tx, earlier =>
         {
             // Own preceding effects can fire SQL triggers even under held locks.
             if (workbook) RequireOriginalState();
-            var supplier = resolveSupplier();
+            var supplier = resolveSupplier(earlier);
             RequireDirectory(conn, tx, old, supplier);
             var to = delete ? old : AssignedToAll(supplier);
             var changed = Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i]).ToArray();
