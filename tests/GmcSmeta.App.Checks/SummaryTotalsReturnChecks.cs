@@ -139,9 +139,25 @@ internal static class SummaryTotalsReturnChecks
         Switch(target);
         if(outcome=="ack")
         {
-            h.AckNext();using var reader=h.HoldConfirmedReadback();
-            Check(h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==1 &&
-                ((System.Collections.IList)h.Get("_scopedUndo")!).Count==1 && h.Submitted.Single()==first,"missing own receipt/history or extra write on return");
+            h.AckNext();
+            // The writer's source is hidden. Retain the receipt for the mandatory
+            // refresh, not an input-continuation read lease on the unrelated grid.
+            // Observe the actual collector before its queued Background refresh.
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var frame=new System.Windows.Threading.DispatcherFrame();
+            void Poll()
+            {
+                if(h.Get("_scopedWritePending") is false || watch.Elapsed>TimeSpan.FromSeconds(5))frame.Continue=false;
+                else page.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,(Action)Poll);
+            }
+            page.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,(Action)Poll);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+            var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+            Check(h.Get("_scopedWritePending") is false && h.Get("_saveAwaitingReadback") is true &&
+                h.Get("_inputReadback") is null && h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs &&
+                proofs.Count==1 && history.Count==1 && ReferenceEquals(history[0].Command,first) &&
+                SqlWriteReceipt.IsConfirmed(h.Session,first.Intent,history[0].Result) && h.Submitted.Single()==first,
+                "missing own receipt/mandatory readback/history or extra write on return");
         }
         else
         {
