@@ -127,7 +127,7 @@ public static partial class SqlServerExcelExistingUpdate
     // A supplier assignment alone is not an order. Only an uncommitted buy
     // plan is eligible; missing/unknown states and any purchase evidence block.
     // The identical predicate is used in preview, transaction and Undo.
-    private const string ProtectedProcurement = @"CASE WHEN q.source=N'buy'
+    internal const string ProtectedProcurement = @"CASE WHEN q.source=N'buy'
         AND q.stage IN (N'',N'none',N'plan') AND q.order_ref=N'' AND q.invoice_ref=N''
         AND q.paid_date IS NULL AND q.due_date IS NULL AND q.cost_price IS NULL
         AND q.direct_to_site=0 AND q.replacement=N''
