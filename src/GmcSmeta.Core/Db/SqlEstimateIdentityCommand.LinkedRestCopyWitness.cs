@@ -8,10 +8,9 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    // READ-SIDE EVIDENCE ONLY. Not an admission, writer, or history proof.
-    // The existing LinkedQuantitySeries still requires *no incoming copies*.
-    // A future linked quantity lane must separately protect/revalidate these
-    // ranges in SQL, prove own receipts/inverses and publish exact readback.
+    // Exact read-side native membership and operands for an explicit typed
+    // rest-copy quantity command. No App caller or sparse publication proof.
+    // The original LinkedQuantitySeries Capture remains no-copy only.
     internal sealed class LinkedRestCopyWitness
     {
         private readonly SqlFinancialGraphOriginal basis;
@@ -37,6 +36,34 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         internal bool IsFor(SqlFinancialGraphOriginal original,SqlWriteFeedCursor cursor,long root) =>
             ReferenceEquals(basis,original)&&ReferenceEquals(floor,cursor)&&Root==root;
+
+        internal bool IsNativeFor(SqlFinancialGraphOriginal original,SqlWriteFeedCursor cursor,long root)=>
+            indexes is not null && IsFor(original,cursor,root);
+
+        internal bool MatchesIdentity(SqlEstimateIdentityOriginal.Row row) => row.Id==Root&&
+            new (string Field,SqlWriteValue Native)[]{("system_id",SqlWriteValue.From(row.System)),("parent_id",SqlWriteValue.From(row.Parent)),
+                ("stage_src",SqlWriteValue.From(row.StageSource)),("out_of_kp",SqlWriteValue.From(row.Outside)),("name",row.Name),
+                ("unit",row.Unit),("qty",row.Quantity),("area_manual",row.Manual),("extra_json",row.Extra),("formulas",row.Formulas)}
+            .All(p=>NativeValues.TryGetValue(Target(P,Root,p.Field),out var value)&&value.Equals(p.Native));
+
+        internal IEnumerable<SqlWriteExpectation> Dependencies()
+        {
+            foreach(var pair in NativeValues)
+                if(pair.Key!=Target(P,Root,"qty"))yield return new(pair.Key,pair.Value);
+            foreach(var (id,count) in new[]{(Root,1L),(Copy,0L)})
+            {
+                yield return new(Target(P,id,"linked_qty_global_incoming"),SqlWriteValue.From(count));
+                yield return new(Target(P,id,"linked_qty_protected_refs_absent"),SqlWriteValue.From(true));
+            }
+            yield return new(Target(P,Root,"linked_qty_rest_copy"),SqlWriteValue.From(Copy));
+            yield return new(Target(C,RestStage,"company_id"),SqlWriteValue.From(basis.Identity.CompanyId));
+            yield return new(Target(C,RestStage,"agreement_id"),SqlWriteValue.From(null));
+            yield return new(Target(C,RestStage,"base_contract_id"),SqlWriteValue.From(null));
+        }
+
+        internal IEnumerable<SqlWriteScopeRequest> SharedScopes()=>NativeValues.Keys.Select(k=>(k.Entity,k.Id)).Distinct()
+            .SelectMany(k=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Identity}
+                .Select(role=>new SqlWriteScopeRequest(new(k.Entity,k.Id,role),SqlWriteLockMode.Shared)));
 
         private const SqlWriteEntity C=SqlWriteEntity.Contract,S=SqlWriteEntity.System,P=SqlWriteEntity.Position;
         private static SqlWriteTarget Target(SqlWriteEntity entity,long id,string field)=>new(entity,id,field);
@@ -197,12 +224,36 @@ internal sealed partial class SqlEstimateIdentityCommand
                 proofs.SelectMany(p=>new[]{p.Root,p.Copy}).Distinct().Count()!=2*proofs.Count)return false;
             var basis=proofs[0].basis;var floor=proofs[0].floor;
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,basis.FixtureNonce,token);
-            var candidates=proofs.Select(p=>new Candidate(p.Root,p.Copy,p.RestStage,p.FixedStage,p.FixedSum,new(p.NativeValues))).ToArray();
+            var candidates=proofs.Select(p=>p.CurrentCandidate(null)).ToArray();
+            return MatchCurrent(conn,tx,basis,floor,candidates,indexes,token);
+        }
+
+        // Only used by the typed identity writer after RequireCurrent has
+        // checked the exact selected root, current owner and executor scope.
+        // Forward AND inverse check every prior raw operand, with only the
+        // selected root qty replaced by the command's exact expected image.
+        internal bool CheckNativeQuantity(SqlConnection conn,SqlTransaction tx,SqlWriteValue expectedQuantity,CancellationToken token)
+        {
+            if(indexes is null||!ReferenceEquals(conn,tx.Connection)||tx.IsolationLevel!=IsolationLevel.ReadCommitted||
+                expectedQuantity.Value is not double quantity||!double.IsFinite(quantity)||quantity<0)return false;
+            return MatchCurrent(conn,tx,basis,floor,[CurrentCandidate(expectedQuantity)],indexes,token);
+        }
+
+        private Candidate CurrentCandidate(SqlWriteValue? expectedQuantity)
+        {
+            var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(NativeValues);
+            if(expectedQuantity is not null)values[Target(P,Root,"qty")]=expectedQuantity;
+            return new(Root,Copy,RestStage,FixedStage,FixedSum,values);
+        }
+
+        private static bool MatchCurrent(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,SqlWriteFeedCursor floor,
+            Candidate[] candidates,LinkedIndexes indexes,CancellationToken token)
+        {
             using var cmd=NativeCommand(conn,tx,candidates,indexes);
             using var cancel=SqlReadCancellation.Register(cmd,token);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
             return LinkedIndexes.DecodeCurrentResult(reader,token) is {} current&&indexes.SameAs(current)&&reader.NextResult()&&
-                Decode(basis,floor,candidates,reader,token,indexes) is { } matches&&matches.Length==proofs.Count;
+                Decode(basis,floor,candidates,reader,token,indexes) is { } matches&&matches.Length==candidates.Length;
         }
 
         // Unit checks use an explicit native-shaped reader, not invented

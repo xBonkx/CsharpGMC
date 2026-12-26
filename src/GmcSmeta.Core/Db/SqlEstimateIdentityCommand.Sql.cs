@@ -107,8 +107,8 @@ internal sealed partial class SqlEstimateIdentityCommand
                 (writing ? " WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "") +
                 " JOIN dbo.systems targetSystem" + (writing ? " WITH(HOLDLOCK,FORCESEEK)" : "") +
                 " ON targetSystem.id=p.system_id WHERE targetSystem.contract_id=@owner AND p.id IN (" + string.Join(",", names) + ")" +
-                (linkedQuantity is not null ? "\n"+linkedQuantity.CurrentRangeSql(writing) : "") + " ORDER BY p.id;";
-            if(linkedQuantity is not null)linkedQuantity.BindCurrentRange(cmd);
+                (linkedQuantity is not null ? "\n"+linkedQuantity.CurrentRangeSql(writing,selected[0]) : "") + " ORDER BY p.id;";
+            if(linkedQuantity is not null)linkedQuantity.BindCurrentRange(cmd,selected[0]);
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
             var index = 0;
@@ -131,6 +131,11 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             if (index != chunk.Length || reader.NextResult()) throw new SqlWriteDependencyException("Неполный состав правки КП.");
         }
+        // The root row alone cannot prove global incoming rest-copy
+        // membership. Before DML and after journal insertion, revalidate the
+        // exact shared copy/header/ranges using the same native witness.
+        if(linkedQuantity?.HasRestCopies==true)
+            linkedQuantity.RequireRestCopyCurrent(conn,tx,selected[0],expected[selected[0]].Quantity,token);
         if (RequiresCompanyCostTabLeaf)
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token);
         else if (RequiresStandaloneCostTabLeaf)

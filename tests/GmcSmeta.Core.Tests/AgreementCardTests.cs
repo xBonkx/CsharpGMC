@@ -130,7 +130,12 @@ public sealed class AgreementCardTests
         Assert.Contains("return savedLegalId;", write);
         var page = File.ReadAllText(Path.Combine(app, "AgreementCardView.xaml.cs"));
         Assert.Contains("await LoadCard(savedLegalId)", page);
-        Assert.Contains("(LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot) || CanEditCompany(snapshot));", page);
+        // Normal load and PDF readback now share the same admission policy.
+        var canSave = page[page.IndexOf("private bool CanSaveCard", StringComparison.Ordinal)..
+            page.IndexOf("private bool CanEditOwnedSubject", StringComparison.Ordinal)];
+        Assert.Contains("!snapshot.RequiresLegalSelection && (LegacyCardCurrent() || CanEditOwnedSubject(snapshot, resolvedPdf) ||", canSave);
+        Assert.Contains("CanEditOwnedAddress(snapshot, resolvedPdf) || CanEditCompany(snapshot, resolvedPdf));", canSave);
+        Assert.Contains("SaveButton.IsEnabled = CanSaveCard(snapshot);", page);
         Assert.Contains("CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf);", page);
         Assert.Contains("LegalSubjectBox.IsReadOnly = _snapshot is not", page);
         Assert.Contains("_legacyAdmission?.Invoke() == true", page);

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.IO;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using ClosedXML.Excel;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -32,21 +33,51 @@ internal static class CompareExportChecks
         Require(displayed.AllRows.Any(row => row.Sys == "В2" && row.Name.Contains("(было в В1)")),
             "Ordinary comparison no longer displays the old system.");
 
-        string path = Path.Combine(Path.GetTempPath(), $"gmc-compare-export-{Guid.NewGuid():N}.xlsx");
+        string root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), $"gmc-compare-export-{Guid.NewGuid():N}"));
+        Directory.CreateDirectory(root);
         try
         {
-            // Call the exact existing comparison renderer used by Export_Click,
-            // not a duplicate implementation of its private projection.
-            var renderer = typeof(CompareDialog).GetMethod("FillComparisonSheet", BindingFlags.Static | BindingFlags.NonPublic)
+            // Use the exact path and rendering helpers called inside the
+            // worker staging route, not a reconstruction of its projection.
+            var validator = typeof(CompareDialog).GetMethod("RequireComparisonXlsxPath", BindingFlags.Static | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Comparison export path validator unavailable.");
+            var renderer = typeof(CompareDialog).GetMethod("RenderComparisonWorkbook", BindingFlags.Static | BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("Comparison workbook renderer unavailable.");
-            using (var workbook = new XLWorkbook())
+            ExportFilePublication.PreparedExport Stage(string destination, CancellationToken token) =>
+                ExportFilePublication.Stage((string)Invoke(validator, destination, token)!,
+                    stream => Invoke(renderer, stream, result, token));
+
+            byte[] original = [0x12, 0x34, 0x56];
+            string wrong = Path.Combine(root, "comparison.txt");
+            string uncheckedSibling = wrong + ".xlsx";
+            File.WriteAllBytes(wrong, original);
+            File.WriteAllBytes(uncheckedSibling, original);
+            bool refused = false;
+            try { using var unused = Stage(wrong, CancellationToken.None); }
+            catch (InvalidDataException ex) { refused = ex.Message.Contains(".xlsx"); }
+            Require(refused && File.ReadAllBytes(wrong).SequenceEqual(original) &&
+                File.ReadAllBytes(uncheckedSibling).SequenceEqual(original) &&
+                !Directory.EnumerateFiles(root, ".gmc-export-*").Any(), "Invalid extension changed a file or left staged bytes.");
+
+            string canceledPath = Path.Combine(root, "cancelled.xlsx");
+            File.WriteAllBytes(canceledPath, original);
+            using (var cancelled = new CancellationTokenSource())
             {
-                var sheet = workbook.Worksheets.Add("Лист1");
-                renderer.Invoke(null, new object[] {sheet, result, CancellationToken.None});
-                sheet.Columns().AdjustToContents(1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
-                ExportFilePublication.Write(path, stream => workbook.SaveAs(stream));
+                cancelled.Cancel();
+                bool cancelledBeforeStage = false;
+                try { using var unused = Stage(canceledPath, cancelled.Token); }
+                catch (OperationCanceledException) { cancelledBeforeStage = true; }
+                Require(cancelledBeforeStage && File.ReadAllBytes(canceledPath).SequenceEqual(original) &&
+                    !Directory.EnumerateFiles(root, ".gmc-export-*").Any(), "Cancelled export created staged bytes or changed target.");
             }
 
+            string path = Path.Combine(root, "comparison.xlsx");
+            using (var prepared = Stage(path, CancellationToken.None))
+            {
+                Require(!File.Exists(path), "Comparison file published before final approval.");
+                prepared.Publish();
+            }
+            Require(!Directory.EnumerateFiles(root, ".gmc-export-*").Any(), "Comparison staged file leaked after publication.");
             using var reopened = new XLWorkbook(path);
             var ws = reopened.Worksheet(1);
             Require(ws.Cell("A1").GetString() == "Было: КП до" && ws.Cell("A2").GetString() == "Стало: КП после",
@@ -89,9 +120,28 @@ internal static class CompareExportChecks
                 row++;
             }
             Require(!ws.CellsUsed().Any(c => c.HasFormula), "Report text was interpreted as a spreadsheet formula.");
-            Console.WriteLine("PASS comparison XLSX: two exact old system witnesses, raw names and existing data/totals unchanged");
+            Console.WriteLine("PASS comparison XLSX: exact staged workbook/two old system witnesses, raw names/totals unchanged, invalid/cancelled destinations untouched");
         }
-        finally { File.Delete(path); }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(root))
+            {
+                if (Path.GetDirectoryName(Path.GetFullPath(file)) != root)
+                    throw new InvalidOperationException("Unexpected file outside isolated test directory.");
+                File.Delete(file);
+            }
+            Directory.Delete(root);
+        }
+    }
+
+    private static object? Invoke(MethodInfo method, params object[] arguments)
+    {
+        try { return method.Invoke(null, arguments); }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
     }
 
     private static EstimateRow Pos(int id, int systemId, string name, decimal qty, decimal price) =>

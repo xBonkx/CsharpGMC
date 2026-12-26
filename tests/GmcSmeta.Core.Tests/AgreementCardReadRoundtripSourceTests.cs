@@ -104,6 +104,32 @@ public sealed class AgreementCardReadRoundtripSourceTests
     }
 
     [Fact]
+    public void BothLegalCardRowActionsUseCurrentReferenceAndExactLegalMembership()
+    {
+        var card = Source("AgreementCardView.xaml.cs", "GmcSmeta.App");
+        var guard = card[card.IndexOf("private bool IsCurrentCardDocument", StringComparison.Ordinal)..
+            card.IndexOf("private void EditDocument_Click", StringComparison.Ordinal)];
+        Assert.Contains("!snapshot.RequiresLegalSelection", guard);
+        Assert.Contains("snapshot.Documents.Any(document => ReferenceEquals(document, source))", guard);
+        Assert.Contains("SqlServerWorkspace.IsAgreementCardDocument(source.Document, _objectId, snapshot.LegalEnabled, snapshot.SelectedLegal?.Id)", guard);
+        Assert.Contains("!snapshot.LegalEnabled || Equals(LegalSelector.SelectedValue, snapshot.SelectedLegal?.Id)", guard);
+        var legacy = card[card.IndexOf("private void EditDocument_Click", StringComparison.Ordinal)..
+            card.IndexOf("private void EditOwnedApplication_Click", StringComparison.Ordinal)];
+        Assert.Contains("!LegacyCardCurrent() || _saving || _loadingCard", legacy);
+        Assert.Contains("CanEdit: true", legacy);
+        Assert.Contains("!IsCurrentCardDocument(snapshot, source)", legacy);
+        Assert.Contains("HasUnsavedChanges()", legacy);
+        Assert.Contains("EditDocumentRequested?.Invoke(source.Document)", legacy);
+        var scoped = card[card.IndexOf("private void EditOwnedApplication_Click", StringComparison.Ordinal)..
+            card.IndexOf("private void Back_Click", StringComparison.Ordinal)];
+        Assert.Contains("CanEditOwnedApplication: true", scoped);
+        Assert.Contains("!IsCurrentCardDocument(snapshot, source)", scoped);
+        Assert.Contains("HasPendingOwnedCardOutcome", scoped);
+        Assert.Contains("shown.IsCompletedContinuationOf(floor)", scoped);
+        Assert.Contains("HasUnsavedOwnedSubject(snapshot)", scoped);
+    }
+
+    [Fact]
     public void LegacyCardDoesNotPublishSaveOrFolderFromAnEarlierVisit()
     {
         var card = Source("AgreementCardView.xaml.cs", "GmcSmeta.App");

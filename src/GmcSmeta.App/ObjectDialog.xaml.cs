@@ -51,10 +51,15 @@ public partial class ObjectDialog : Window
     }
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
+        var dialog = CreateFolderPicker(FolderInput.Text);
+        if (dialog.ShowDialog(this) == true) FolderInput.Text = dialog.FolderName;
+    }
+    internal static OpenFolderDialog CreateFolderPicker(string folder)
+    {
         var dialog = new OpenFolderDialog { Title = "Папка объекта", Multiselect = false };
         // Merely editing properties must not probe a stored network path.
-        if (System.IO.Path.IsPathFullyQualified(FolderInput.Text) && !FolderInput.Text.StartsWith(@"\\"))
-            dialog.InitialDirectory = FolderInput.Text;
-        if (dialog.ShowDialog(this) == true) FolderInput.Text = dialog.FolderName;
+        if (System.IO.Path.IsPathFullyQualified(folder) && !folder.StartsWith(@"\\"))
+            dialog.InitialDirectory = folder;
+        return DemoFileDialogPolicy.Apply(dialog);
     }
 }

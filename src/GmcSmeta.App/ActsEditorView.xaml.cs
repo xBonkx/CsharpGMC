@@ -1332,15 +1332,22 @@ public partial class ActsEditorView : UserControl
             (!RequiresPayableDeletion && ScopedExtraRowAvailable(hit) ||
                 menuRows is [var selected] && ReferenceEquals(selected,hit) && CanDeleteSavedEmptyExtra(hit));
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
-        bool CanFill() => menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0 :
-            CanRead() && CanFillScopedSelection(menuRows);
+        bool CanFill(Func<List<KsBatchPosition>>? resolve = null) =>
+            menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0 :
+            CanRead() && CanFillScopedSelection(menuRows, resolve);
         rest.Click += (_, _) => { if (CanFill()) FillRest_Click(sender, new RoutedEventArgs()); };
         var clear = ContextMenuIcons.Create("Убрать выделенное", "X", danger: true);
-        bool CanClear()=>CanExecute() || menuTarget.ScopedNonce is not null &&
-            CanRead() && CanClearScopedSelection(menuRows);
+        bool CanClear(Func<List<KsBatchPosition>>? resolve = null) =>
+            CanExecute() || menuTarget.ScopedNonce is not null &&
+            CanRead() && CanClearScopedSelection(menuRows, resolve);
         clear.Click += (_, _) => { if (CanClear()) ClearSelected_Click(sender, new RoutedEventArgs()); };
-        rest.IsEnabled = CanFill();
-        clear.IsEnabled = CanClear() && menuRows.Length>0;
+        // One exact selection projection during this synchronous opening only.
+        // Clicks above always recompute from the current guarded sheet.
+        List<KsBatchPosition>? openingStates = null;
+        List<KsBatchPosition> ResolveOpeningStates() => openingStates ??= SelectedPositionStates(menuRows);
+        rest.IsEnabled = CanFill(ResolveOpeningStates);
+        clear.IsEnabled = CanClear(ResolveOpeningStates) && menuRows.Length>0;
+        openingStates = null; // no retained opening projection on the menu
         menu.Items.Add(rest);
         menu.Items.Add(clear);
 
@@ -1420,10 +1427,10 @@ public partial class ActsEditorView : UserControl
                 .Where(row=>!ActSameGroupRowCollapsed(row)).Select(Row));
     }
 
-    private bool CanFillScopedSelection(IEnumerable<KsRowVm> rows)
+    private bool CanFillScopedSelection(IEnumerable<KsRowVm> rows, Func<List<KsBatchPosition>>? resolve = null)
     {
         if (!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;
-        var edits = KsBatchQuantities.FillRemaining(SelectedPositionStates(rows));
+        var edits = KsBatchQuantities.FillRemaining(resolve?.Invoke() ?? SelectedPositionStates(rows));
         return edits.Count > 0 && edits.All(edit => _scopedInputs!.Quantities.ContainsKey(edit.PositionId));
     }
 

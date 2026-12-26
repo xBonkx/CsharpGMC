@@ -125,6 +125,21 @@ public sealed class DemoWindowsPathTests
     }
 
     [Fact]
+    public void ObjectFolderPickerUsesSharedDemoDefaultWithoutChangingChosenFolder()
+    {
+        var source = AppResourceSource.ReadSource("ObjectDialog.xaml.cs");
+        var browse = source.IndexOf("var dialog = CreateFolderPicker(FolderInput.Text);", StringComparison.Ordinal);
+        var selection = source.IndexOf("if (dialog.ShowDialog(this) == true) FolderInput.Text = dialog.FolderName;", browse, StringComparison.Ordinal);
+        var factory = source.IndexOf("internal static OpenFolderDialog CreateFolderPicker(string folder)", selection, StringComparison.Ordinal);
+        var nativeOfficeDefault = source.IndexOf("dialog.InitialDirectory = folder;", factory, StringComparison.Ordinal);
+        var sharedPolicy = source.IndexOf("return DemoFileDialogPolicy.Apply(dialog);", nativeOfficeDefault, StringComparison.Ordinal);
+        Assert.True(browse >= 0 && selection > browse && factory > selection && nativeOfficeDefault > factory && sharedPolicy > nativeOfficeDefault);
+        Assert.Contains("System.IO.Path.IsPathFullyQualified(folder) && !folder.StartsWith(@\"\\\\\")", source);
+        Assert.Contains("Multiselect = false", source[factory..]);
+        Assert.Equal(1, source.Split("new OpenFolderDialog", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
     public void StrictWindowsRootBoundaryDoesNotAcceptCaseVariant()
     {
         if (!OperatingSystem.IsWindows()) return;

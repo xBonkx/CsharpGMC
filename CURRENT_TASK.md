@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 03:13 - Wave 14: native linked B147,259ms while A held, both independent writes + both own Undo, 4/4 durable receipts, raw 79 255 cells restored, stale/wrong-session rejected; App caller not enabled. Legal13/13+45 Core, KS2 section 2→1/17 Core, DEMO folder12/12+46 Core, Compare actual XLSX+21 Core. Release0/569, Core179/179, prod+195/−54. Phase prewarm exact blocker at32,528ms, WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-14--нативная-независимость-и-undo-меню-карточка-экспорт).
+
+
 - 27.12 03:04 - Wave 13: архив год 11/11 +29 Core, .gmcs общая публикация/actual reopen +13 Core, KS2 actual workspaceReturn/precision/own Undo synthetic WPF PASS. Release0/569, prod+43/−32. Linked native B146,799ms before A release, forward receipts exact but inverse not run; AGR old source oracle red and phase popup journal0 WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-13--архив-ссылка-проверка-кс2-и-точный-нативный-эксперимент).
 
 

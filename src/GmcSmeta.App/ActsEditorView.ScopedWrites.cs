@@ -1118,11 +1118,11 @@ public partial class ActsEditorView
 
     // Mixed clear must be a single graph operation, not a series of
     // individual extra deletions followed by ordinary quantity saves.
-    private bool CanClearScopedSelection(IReadOnlyCollection<KsRowVm> rows)
+    private bool CanClearScopedSelection(IReadOnlyCollection<KsRowVm> rows, Func<List<KsBatchPosition>>? resolve = null)
     {
         if(!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;
         if(rows.Count==1 && CanDeleteSavedEmptyExtra(rows.First())) return true;
-        var active=SelectedPositionStates(rows).Where(row=>row.LineQty!=0m).ToArray();
+        var active=(resolve?.Invoke() ?? SelectedPositionStates(rows)).Where(row=>row.LineQty!=0m).ToArray();
         if(active.Length==0) return false;
         if(active.Length==1 && active[0].OutOfKp) return ScopedExtraDeleteCanSubmit &&
             (!RequiresPayableDeletion || _scopedInputs!.FormulaGraph is not null);

@@ -1,6 +1,6 @@
 using System.Windows;
 using ClosedXML.Excel;
-using Microsoft.Win32;
+using System.IO;
 using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -317,15 +317,10 @@ public partial class CompareDialog : Window
             cursor is { IsPartial: false } && ReferenceEquals(cursor, _displayedCursor) &&
             kinds is not null && ReferenceEquals(kinds, _displayedKinds);
         if (!CurrentOwnedBasis()) return;
-        var picker = new SaveFileDialog
-        {
-            Title = "Сохранить в Excel",
-            Filter = "Excel (*.xlsx)|*.xlsx",
-            FileName = XlsxExport.SanitizeFileName($"Сравнение — {res.TitleB}")
-        };
-        if (picker.ShowDialog(this) != true || _closed || !_displayReady || !ReferenceEquals(res, _result) ||
+        var path = ContractDocumentSave.Destination(this, "Сохранить в Excel",
+            "Excel (*.xlsx)|*.xlsx", ".xlsx", XlsxExport.SanitizeFileName($"Сравнение — {res.TitleB}"));
+        if (path is null || _closed || !_displayReady || !ReferenceEquals(res, _result) ||
             !RequireCurrentDisplayedScope() || !CurrentOwnedBasis()) return;
-        var path = picker.FileName;
         _exportBusy = true;
         using var cancellation = new CancellationTokenSource();
         _exportCancellation = cancellation;
@@ -336,17 +331,8 @@ public partial class CompareDialog : Window
             ExportButton.IsEnabled = false;
             if (_closed || token.IsCancellationRequested || !_displayReady || !ReferenceEquals(res, _result) ||
                 !RequireCurrentDisplayedScope()) return;
-            prepared = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
-            {
-                using var workbook = new XLWorkbook();
-                var sheet = workbook.Worksheets.Add("Лист1");
-                FillComparisonSheet(sheet, res, token);
-                token.ThrowIfCancellationRequested();
-                sheet.Columns().AdjustToContents(1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
-                token.ThrowIfCancellationRequested();
-                workbook.SaveAs(stream);
-                token.ThrowIfCancellationRequested();
-            }), token);
+            prepared = await Task.Run(() => ExportFilePublication.Stage(RequireComparisonXlsxPath(path, token),
+                stream => RenderComparisonWorkbook(stream, res, token)), token);
             if (_closed || token.IsCancellationRequested || !_displayReady || !ReferenceEquals(res, _result) ||
                 !RequireCurrentDisplayedScope()) return;
             if (!CurrentOwnedBasis()) return;
@@ -407,6 +393,28 @@ public partial class CompareDialog : Window
                 }
             }
         }
+    }
+
+    private static string RequireComparisonXlsxPath(string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // Keep the dialog's exact destination: do not rename a selected file
+        // or publish an XLSX workbook under an unrelated extension.
+        if (!string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Выберите имя файла с расширением .xlsx. Сравнение не сохранено.");
+        return path;
+    }
+
+    private static void RenderComparisonWorkbook(Stream stream, CompareResult res, CancellationToken token)
+    {
+        using var workbook = new XLWorkbook();
+        var sheet = workbook.Worksheets.Add("Лист1");
+        FillComparisonSheet(sheet, res, token);
+        token.ThrowIfCancellationRequested();
+        sheet.Columns().AdjustToContents(1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
+        token.ThrowIfCancellationRequested();
+        workbook.SaveAs(stream);
+        token.ThrowIfCancellationRequested();
     }
 
     private static void FillComparisonSheet(IXLWorksheet sheet, CompareResult res, CancellationToken token)

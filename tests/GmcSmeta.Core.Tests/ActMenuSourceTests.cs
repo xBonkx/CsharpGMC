@@ -82,11 +82,14 @@ public sealed class ActMenuSourceTests
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||", code);
         Assert.Contains("FillRestButton.IsEnabled = editable && hasSelection ||", code);
         Assert.Contains("ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled",code);
-        Assert.Contains("CanRead() && CanClearScopedSelection(menuRows)",code);
-        Assert.Contains("bool CanFill() => menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0 :", code);
-        Assert.Contains("CanRead() && CanFillScopedSelection(menuRows);", code);
+        Assert.Contains("CanRead() && CanClearScopedSelection(menuRows, resolve)",code);
+        Assert.Contains("bool CanFill(Func<List<KsBatchPosition>>? resolve = null)", code);
+        Assert.Contains("CanRead() && CanFillScopedSelection(menuRows, resolve);", code);
         Assert.Contains("if (CanFill()) FillRest_Click(sender, new RoutedEventArgs());", code);
-        Assert.Contains("rest.IsEnabled = CanFill();", code);
+        Assert.Contains("rest.IsEnabled = CanFill(ResolveOpeningStates);", code);
+        Assert.Contains("clear.IsEnabled = CanClear(ResolveOpeningStates)", code);
+        Assert.Contains("openingStates ??= SelectedPositionStates(menuRows)", code);
+        Assert.Contains("resolve?.Invoke() ?? SelectedPositionStates(rows)", code);
         Assert.Contains("scopedExport is not null && CanFillScopedSelection(ActSelectedRows()", code);
         Assert.Contains("if (!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;", code);
         Assert.Contains("edits.Count > 0 && edits.All(edit => _scopedInputs!.Quantities.ContainsKey(edit.PositionId))", code);

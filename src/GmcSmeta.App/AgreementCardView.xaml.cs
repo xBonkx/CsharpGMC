@@ -408,9 +408,21 @@ public partial class AgreementCardView : UserControl
     private bool HasUnsavedChanges() => _snapshot is { RequiresLegalSelection: false } snapshot &&
         (ReadProperties() != snapshot.Properties || ReadPrint(snapshot.Print) != snapshot.Print || LegalHasChanges(snapshot));
 
+    // A row command belongs to the displayed legal card, not merely the
+    // object shared by all of its legal agreements. Reject retained/recycled
+    // buttons from a previous list even if their document IDs still exist.
+    private bool IsCurrentCardDocument(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlServerWorkspace.AgreementCardDocument source) =>
+        !snapshot.RequiresLegalSelection &&
+        snapshot.Documents.Any(document => ReferenceEquals(document, source)) &&
+        SqlServerWorkspace.IsAgreementCardDocument(source.Document, _objectId, snapshot.LegalEnabled, snapshot.SelectedLegal?.Id) &&
+        (!snapshot.LegalEnabled || Equals(LegalSelector.SelectedValue, snapshot.SelectedLegal?.Id));
+
     private void EditDocument_Click(object sender, RoutedEventArgs e)
     {
-        if (!LegacyCardCurrent() || _saving || _loadingCard || _snapshot is null || sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEdit: true } source }) return;
+        if (!LegacyCardCurrent() || _saving || _loadingCard || _snapshot is not { } snapshot ||
+            sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEdit: true } source } ||
+            !IsCurrentCardDocument(snapshot, source)) return;
         if (HasUnsavedChanges())
         {
             StatusText.Text = "Сначала сохраните общие реквизиты или вернитесь к карточке без сохранения.";
@@ -424,7 +436,7 @@ public partial class AgreementCardView : UserControl
         if (_scopedNonce is null || !CardVisitCurrent(_cardVisit) || _loadingCard || HasPendingOwnedCardOutcome ||
             _snapshot is not { RequiresLegalSelection: false, SelectedLegal: { } legal, ScopedCursor: { IsPartial: false } shown } snapshot ||
             sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEditOwnedApplication: true } source } ||
-            !snapshot.Documents.Any(document => ReferenceEquals(document, source)) || source.Document.ObjectId != legal.ObjectId ||
+            !IsCurrentCardDocument(snapshot, source) || source.Document.ObjectId != legal.ObjectId ||
             !Equals(LegalSelector.SelectedValue, legal.Id) || source.Document.LegalIdentity?.AgreementId != legal.Id ||
             _scopedShellFloor?.Invoke() is not { IsPartial: false } floor || !shown.IsCompletedContinuationOf(floor))
             return;

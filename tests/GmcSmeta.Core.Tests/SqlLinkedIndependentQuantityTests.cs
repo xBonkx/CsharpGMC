@@ -1,4 +1,7 @@
 using System.Reflection;
+using System.Collections.Frozen;
+using Witness=GmcSmeta.Core.Db.SqlEstimateIdentityCommand.LinkedRestCopyWitness;
+using Series=GmcSmeta.Core.Db.SqlEstimateIdentityCommand.LinkedQuantitySeries;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -113,4 +116,71 @@ public sealed class SqlLinkedIndependentQuantityTests
         Assert.Contains("p.area_manual IS NULL",range);
         Assert.Contains("targetSystem.stage_sys_src IS NULL",range);
     }
+
+    [Fact]
+    public void RestCopyNativeCommandScopesBindOnlyItsOwnRootAndCopyAndDoNotLendWarmReadback()
+    {
+        Guid epoch=Guid.NewGuid(),session=Guid.NewGuid();string nonce=Guid.NewGuid().ToString("N");
+        var owner=new SqlSectionIdentity(1,2,epoch,"","kp",8,null,null,"",null,null,null,false,true);
+        var original=new SqlEstimateIdentityOriginal(nonce,owner,new long[]{10,20}.Select(id=>
+            new SqlEstimateIdentityOriginal.Row(id,id==10?3L:5L,null,null,false,V("A"),V("m"),V(19L),V(2d),V(null),V(null),V("{}")))){EstimateCells=true};
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>{[new(SqlWriteEntity.Contract,4,"stage_of")]=V(1L)};
+        SqlWriteTarget P(long id,string f)=>new(SqlWriteEntity.Position,id,f);
+        foreach(var root in new[]{10L,20L}){cells[P(root,"qty")]=V(2d);cells[P(root,"price")]=V(10d);}
+        var financial=new SqlFinancialGraphOriginal(nonce,owner,new(1,cells)){EstimateCells=true};
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        EstimateRow Row(int id)=>new(RowKind.Position,1,id,id,false,"1","A","m",2m,10m,20m,null,false,"")
+            {SystemId=id==10?3:5,Formulas="{}"};
+        EstimateRow[] rows=[Row(10),Row(20)];
+        var doc=new EstimateDocument(1,"KP","KP","Object","Company","",0,false,false,"",2,2,rows,rows,
+            new(1,"kp","",0,40,1,41,41,0,2)){MoneyFromStages=true,SmrMode="sum",RoundRows=true};
+        // Synthetic scope/intent-only fixture, just like the earlier no-copy
+        // test. Reflection cannot mint the actual native index/read seal. The
+        // separate live disposable runtime test must use CaptureRestCopies.
+        var candidateType=typeof(Witness).GetNestedType("Candidate",BindingFlags.NonPublic)!;
+        var ctor=typeof(Witness).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        Witness Mutable(long root,long copy,long system,long copySystem)
+        {
+            var v=new Dictionary<SqlWriteTarget,SqlWriteValue>{[P(root,"qty")]=V(2d),[P(root,"price")]=V(10d),
+                [P(root,"formulas")]=V("{}"),[P(copy,"qty")]=V(1d),[P(copy,"stage_src")]=V(root),
+                [P(copy,"formulas")]=V("{}"),[P(copy,"system_id")]=V(copySystem),
+                [new(SqlWriteEntity.System,system,"contract_id")]=V(1L),[new(SqlWriteEntity.System,copySystem,"contract_id")]=V(7L),
+                [new(SqlWriteEntity.Contract,7,"stage_of")]=V(1L),[new(SqlWriteEntity.Contract,7,"locked")]=V(false)};
+            var candidate=Activator.CreateInstance(candidateType,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,null,
+                [root,copy,7L,4L,10d,v],null)!;
+            return (Witness)ctor.Invoke([financial,floor,candidate,v,null]);
+        }
+        var witnesses=new[]{Mutable(10,110,3,13),Mutable(20,120,5,15)};
+        var constructor=typeof(Series).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        var proof=(Series)constructor.Invoke([original,financial,doc,floor,4L,10d,rows.ToDictionary(r=>(long)r.Id)]);
+        typeof(Series).GetProperty("restCopies",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(proof,witnesses.ToFrozenDictionary(p=>p.Root));
+        Assert.False(witnesses[0].IsNativeFor(financial,floor,10));
+        var a=proof.Prepare(original,financial,doc,floor,rows[0],"4",Guid.NewGuid(),session);
+        var b=proof.Prepare(original,financial,doc,floor,rows[1],"5",Guid.NewGuid(),Guid.NewGuid());
+        var stale=proof.Prepare(original,financial,doc,floor,rows[0],"6",Guid.NewGuid(),Guid.NewGuid());
+        Assert.True(a.IsLinkedRestCopyQuantity);Assert.True(b.IsLinkedRestCopyQuantity);
+        var sa=a.PrepareScope(a.Intent);var sb=b.PrepareScope(b.Intent);
+        Assert.False(sa.ConflictsWith(sb));Assert.True(sa.ConflictsWith(stale.PrepareScope(stale.Intent)));
+        Assert.Contains(sa.Requests,r=>r.Mode==SqlWriteLockMode.Shared&&r.Key==new SqlWriteScopeKey(SqlWriteEntity.Contract,7,SqlWriteScopeRole.Membership));
+        Assert.Contains(sa.Requests,r=>r.Mode==SqlWriteLockMode.Shared&&r.Key==SqlWriteScopeKey.ForField(P(110,"qty")));
+        Assert.Contains(sa.Requests,r=>r.Mode==SqlWriteLockMode.Exclusive&&r.Key==SqlWriteScopeKey.ForField(P(10,"qty")));
+        Assert.DoesNotContain(sa.Requests,r=>r.Mode==SqlWriteLockMode.Exclusive&&new[]{1L,4L,7L}.Any(id=>
+            new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Identity}
+                .Any(role=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Contract,id,role))));
+        Assert.Contains(a.Intent.Expectations,e=>e.Target==P(10,"linked_qty_rest_copy")&&e.Expected.Equals(V(110L)));
+        Assert.Contains(a.Intent.Expectations,e=>e.Target==P(110,"qty")&&e.Expected.Equals(V(1d)));
+        Assert.Contains(a.Intent.Expectations,e=>e.Target==P(110,"linked_qty_global_incoming")&&e.Expected.Equals(V(0L)));
+        Assert.DoesNotContain(a.Intent.Expectations,e=>e.Target==P(120,"qty"));
+        Assert.Contains("p.id=@qtyRestRoot",proof.CurrentRangeSql(writing:true,10));
+        Assert.Throws<SqlWriteDependencyException>(()=>proof.CurrentRangeSql(writing:true,999));
+        var receipt=Receipt(a,10);Assert.NotNull(proof.OwnReceipt(a,receipt,session,original));
+        var inverse=a.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.True(inverse.IsLinkedRestCopyQuantity);
+        Assert.Contains(inverse.Intent.Changes,c=>c.Target==P(10,"qty")&&c.Expected.Equals(V(4d))&&c.Desired.Equals(V(2d)));
+        Assert.Contains(inverse.Intent.Expectations,e=>e.Target==P(110,"qty")&&e.Expected.Equals(V(1d)));
+        Assert.False(proof.CanVerifyReceipt(original,financial,doc,floor,a,receipt,session,true,out _));
+        Assert.Null(proof.Retain(original,financial,doc,floor,new Dictionary<long,SqlWriteAppliedChange>(),default));
+        Assert.Throws<InvalidOperationException>(()=>a.CreateInverse(Guid.NewGuid(),new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid()));
+    }
+
 }

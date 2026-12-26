@@ -13,6 +13,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     // old company, component, stage-allocation or area routes acquires admission.
     private readonly LinkedQuantitySeries? linkedQuantity;
     internal bool IsLinkedIndependentQuantity => linkedQuantity is not null;
+    internal bool IsLinkedRestCopyQuantity => linkedQuantity?.HasRestCopies==true;
 
     internal sealed class LinkedQuantitySeries
     {
@@ -24,6 +25,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         private readonly double fixedSum;
         internal bool FromOwnReadback {get;private init;}
         private readonly FrozenDictionary<long,EstimateRow> roots;
+        private FrozenDictionary<long,LinkedRestCopyWitness>? restCopies {get;init;}
+        internal bool HasRestCopies=>restCopies is not null;
 
         private LinkedQuantitySeries(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
             EstimateDocument document,SqlWriteFeedCursor floor,long fixedStage,double fixedSum,Dictionary<long,EstimateRow> roots)
@@ -56,7 +59,24 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
 
         internal static LinkedQuantitySeries? Capture(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
-            SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token)
+            SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token) =>
+            CaptureCore(conn,tx,identity,financial,document,floor,token,null);
+
+        // Explicit typed native command route only. No App caller and no
+        // opportunistic enlargement of the existing no-copy Capture.
+        internal static LinkedQuantitySeries? CaptureRestCopies(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
+            SqlFinancialGraphOriginal financial,EstimateDocument document,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+            IReadOnlyList<LinkedRestCopyWitness> proofs,CancellationToken token)
+        {
+            if(!financial.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx)||
+                proofs.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands||proofs.Select(p=>p.Root).Distinct().Count()!=proofs.Count||
+                proofs.Any(p=>!p.IsNativeFor(financial,checkpoint.Cursor,p.Root)))return null;
+            return CaptureCore(conn,tx,identity,financial,document,checkpoint.Cursor,token,proofs.ToFrozenDictionary(p=>p.Root));
+        }
+
+        private static LinkedQuantitySeries? CaptureCore(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
+            SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token,
+            FrozenDictionary<long,LinkedRestCopyWitness>? restCopies)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             var owner=identity.Owner;
@@ -74,7 +94,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!TryFixedStage(financial.Graph,owner,token,out long stage,out double sum))return null;
             // Reuse the already-decoded row originals. Only linked-root absence
             // predicates absent from those originals need this bounded ID reader.
-            var eligible=ReadIds(conn,tx,owner,stage,sum,null,token);
+            if(restCopies is not null&&restCopies.Values.Any(p=>p.FixedStage!=stage||p.FixedSum!=sum))return null;
+            var eligible=restCopies is null?ReadIds(conn,tx,owner,stage,sum,null,token):restCopies.Keys.ToHashSet();
             if(eligible is null || eligible.Count==0)return null;
             var roots=new Dictionary<long,EstimateRow>();
             foreach(var row in document.PositionsInOrder)
@@ -90,6 +111,10 @@ internal sealed partial class SqlEstimateIdentityCommand
                     !Is(P,id,"parent_id",null) || !Is(P,id,"stage_src",null) || !Is(P,id,"out_of_kp",false) ||
                     Cell(P,id,"qty")?.Equals(native.Quantity)!=true || Cell(P,id,"formulas")?.Equals(native.Formulas)!=true ||
                     (native.Formulas.Value as string??"")!=row.Formulas) continue;
+                if(restCopies is not null && (!restCopies.TryGetValue(id,out var rest) ||
+                    !rest.MatchesIdentity(native) || row.NativeReadValues is not {} raw ||
+                    !raw.MatchesSaleBefore("qty",native.Quantity) || Cell(P,id,"price") is not {} rawPrice ||
+                    !raw.MatchesSaleBefore("price",rawPrice)))continue;
                 try
                 {
                     if(!MatchesAmount(native.Quantity,row.Qty) || Cell(P,id,"price") is not {} price ||
@@ -100,7 +125,8 @@ internal sealed partial class SqlEstimateIdentityCommand
                 }
                 catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException) { }
             }
-            return roots.Count!=0?new(identity,financial,document,floor,stage,sum,roots):null;
+            return roots.Count!=0&&(restCopies is null||roots.Count==restCopies.Count)
+                ?new(identity,financial,document,floor,stage,sum,roots){restCopies=restCopies}:null;
         }
 
         private static bool MatchesAmount(SqlWriteValue native,decimal shown) => shown>=0 && (native.Value switch
@@ -166,7 +192,9 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlWriteFeedCursor cursor,SqlEstimateIdentityCommand command,SqlWriteReceipt receipt,Guid session,bool single,out SqlWriteAppliedChange? change)
         {
             change=null;
-            if(command.linkedQuantity is not {} captured || !ReferenceEquals(identity,shown) || !ReferenceEquals(financial,basis) ||
+            // Sparse App publication for mutable-copy commands is a separate
+            // receipt/readback task; do not loan the old no-copy proof.
+            if(HasRestCopies || command.IsLinkedRestCopyQuantity || command.linkedQuantity is not {} captured || !ReferenceEquals(identity,shown) || !ReferenceEquals(financial,basis) ||
                 !ReferenceEquals(document,displayed) || !ReferenceEquals(floor,cursor) || command.selected is not [var id] ||
                 !roots.ContainsKey(id) || captured.fixedStage!=fixedStage || captured.fixedSum!=fixedSum ||
                 captured.identity.Owner!=identity.Owner || captured.identity.Nonce!=identity.Nonce ||
@@ -182,7 +210,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal LinkedQuantitySeries? Retain(SqlEstimateIdentityOriginal native,SqlFinancialGraphOriginal terminal,
             EstimateDocument published,SqlWriteFeedCursor next,IReadOnlyDictionary<long,SqlWriteAppliedChange> changes,CancellationToken token)
         {
-            if(native.Owner!=identity.Owner || native.Nonce!=identity.Nonce || terminal.Identity!=financial.Identity ||
+            if(HasRestCopies || native.Owner!=identity.Owner || native.Nonce!=identity.Nonce || terminal.Identity!=financial.Identity ||
                 terminal.FixtureNonce!=financial.FixtureNonce || published.ContractId!=document.ContractId || published.Locked ||
                 !published.MoneyFromStages || published.SmrMode!="sum" || !next.IsCompletedContinuationOf(floor) ||
                 !changes.Keys.All(roots.ContainsKey))return null;
@@ -210,7 +238,14 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         internal IEnumerable<SqlWriteExpectation> Dependencies(long id)
         {
-            yield return new(Target(id,"linked_quantity_independent"),SqlWriteValue.From(true));
+            if(restCopies is not null)
+            {
+                var proof=restCopies[id];
+                // Qty is an owned change (forward OR inverse). Do not pin its
+                // earlier value as a second expectation on the inverse.
+                foreach(var expectation in proof.Dependencies())yield return expectation;
+            }
+            else yield return new(Target(id,"linked_quantity_independent"),SqlWriteValue.From(true));
             yield return new(new(SqlWriteEntity.Contract,identity.Owner.ContractId,"smr_mode"),SqlWriteValue.From("sum"));
             foreach(var (field,value) in new (string,object?)[] {("stage_of",identity.Owner.ContractId),("object_id",identity.Owner.ObjectId),
                 ("kind","kp"),("stage_rest",false),("locked",true),("stage_sum",fixedSum)})
@@ -220,16 +255,34 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal IEnumerable<SqlWriteScopeRequest> Scopes(long id) =>
             new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Identity}
                 .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,fixedStage,role),SqlWriteLockMode.Shared))
-                .Concat(Dependencies(id).Select(d=>SqlPlainPositionRead.FieldScope(d.Target,SqlWriteLockMode.Shared)));
+                .Concat(Dependencies(id).Select(d=>SqlPlainPositionRead.FieldScope(d.Target,SqlWriteLockMode.Shared)))
+                .Concat(restCopies is null?[]:restCopies[id].SharedScopes());
 
         // Used by the existing identity writer's exact before AND terminal row SELECT.
         // On writes every negative dependency is a separate indexed key range; no
         // OR scan locks over graph membership and no exclusive document lock.
-        internal string CurrentRangeSql(bool writing)=>RangeSql(writing);
-        internal void BindCurrentRange(SqlCommand cmd)=>BindRange(cmd,identity.Owner,fixedStage,fixedSum);
-
-        private static string RangeSql(bool writing)
+        internal string CurrentRangeSql(bool writing,long? position=null) => restCopies is null?RangeSql(writing):
+            position is long id&&restCopies.ContainsKey(id)?RangeSql(writing,restCopy:true):
+                throw new SqlWriteDependencyException("Exact mutable rest-copy root required.");
+        internal void BindCurrentRange(SqlCommand cmd,long? position=null)
         {
+            if(restCopies is null){BindRange(cmd,identity.Owner,fixedStage,fixedSum);return;}
+            if(position is not long id||!restCopies.ContainsKey(id))throw new SqlWriteDependencyException("Exact mutable rest-copy root required.");
+            cmd.Parameters.Add("@qtyRestRoot",SqlDbType.BigInt).Value=id;
+        }
+
+        internal void RequireRestCopyCurrent(SqlConnection conn,SqlTransaction tx,long id,SqlWriteValue expectedQuantity,CancellationToken token)
+        {
+            if(restCopies is not null && (!restCopies.TryGetValue(id,out var rest)||!rest.CheckNativeQuantity(conn,tx,expectedQuantity,token)))
+                throw new SqlWriteDependencyException("Mutable rest-copy native root/copy range changed.");
+        }
+
+        private static string RangeSql(bool writing,bool restCopy=false)
+        {
+            // The explicit copied command is revalidated by the full shared
+            // native pair query after this exact selected root read. Do not
+            // repeat its root/fixed-stage/auxiliary ranges in the row query.
+            if(restCopy)return " AND p.id=@qtyRestRoot";
             string hold=writing?" WITH(HOLDLOCK,FORCESEEK)":"";
             return $"""
                 AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0 AND p.area_manual IS NULL
@@ -284,7 +337,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         internal bool ConfirmNativeRoots(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long> ids,CancellationToken token)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
-            return ids.All(roots.ContainsKey) && ReadIds(conn,tx,identity.Owner,fixedStage,fixedSum,ids,token) is {} current &&
+            return !HasRestCopies && ids.All(roots.ContainsKey) && ReadIds(conn,tx,identity.Owner,fixedStage,fixedSum,ids,token) is {} current &&
                 current.SetEquals(ids);
         }
 

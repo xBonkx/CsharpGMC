@@ -42,6 +42,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--agreement-card-row-action-check"])
+        {
+            var app = CreateApplication();
+            try { AgreementCardRowActionChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--agreement-pdf-cancel-check"])
         {
             var app = CreateApplication();
@@ -198,6 +205,7 @@ internal static class Program
         }
         if (args is ["--runtime-linked-purchase-effect-check"]) return RuntimeLinkedPurchaseEffectChecks.Run();
         if (args is ["--runtime-linked-rest-copy-witness-check"]) return RuntimeLinkedRestCopyWitnessChecks.Run();
+        if (args is ["--runtime-linked-rest-copy-write-check"]) return RuntimeLinkedRestCopyWriteChecks.Run();
         if (args is ["--runtime-addressed-linked-sale-effect-check"]) return RuntimeAddressedLinkedSaleEffectChecks.Run();
         if (args is ["--runtime-financial-root-series-concurrent-check"]) return RuntimeFinancialRootSeriesConcurrentChecks.Run();
         if (args is ["--runtime-empty-kp-create-ui-check"]) return RuntimeEmptyKpCreationUIChecks.Run();
