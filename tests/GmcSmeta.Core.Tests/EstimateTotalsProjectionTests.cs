@@ -330,4 +330,95 @@ public sealed class EstimateTotalsProjectionTests
         }
     }
 
+
+    [Theory]
+    [InlineData("{\"round_rows\":false}", false, false)]
+    [InlineData("{}", null, false)]
+    [InlineData(null, null, false)]
+    [InlineData("broken", null, false)]
+    [InlineData("{\"round_rows\":\"false\"}", null, false)]
+    [InlineData("{\"round_rows\":false,\"round_rows\":true}", null, true)]
+    public void MixedRowRoundingEvidencePreservesContractAndInverse(string? json, bool? explicitRule, bool effective)
+    {
+        using var table = new DataTable();
+        table.Columns.Add("key", typeof(string)); table.Columns.Add("rules", typeof(string));
+        table.Rows.Add("qa", (object?)json ?? DBNull.Value);
+        using var reader = table.CreateDataReader();
+        var rules = TagRules.Read(reader);
+        var decision = rules.RowRounding("qa");
+        Assert.Equal(explicitRule, decision.Explicit);
+        Assert.Equal(effective, decision.Effective);
+        // Unknown does not grant the explicitly-false native-cents display
+        // capability, even where the historical aggregate rule is false.
+        Assert.Equal(explicitRule is false,
+            OrdinarySaleEvidence.Capture(17, 7, 1, decision.Explicit, 1d, 1.005d) is not null);
+
+        foreach (var mode in new[] { "sum", "pos", "percent", "systems" })
+        {
+            var contract = new TotalsContract(17, "kp", "qa", 22m, mode, 11m, 13m, 5m, 7m, 2.5m);
+            TotalsSystem[] systems = [new(7, 3m)];
+            EstimateRow Row(int id, decimal qty, decimal price) =>
+                new(RowKind.Position, 1, id, id, false, id.ToString(), "Material", "unit", qty,
+                    price, Money.Amount(qty, price), null, false, "") { SystemId = 7, WorkPrice = .125m };
+            var a = Row(1, 1m, 1.005m); var b = Row(2, 1m, 1.005m);
+            var section = new EstimateRow(RowKind.System, 0, 0, 0, false, "", "Section", "", 0m, 0m, 0m,
+                null, false, "") { SystemId = 7 };
+            ContractTotals Canonical(EstimateRow row) => Totals.CalculateOne(rules, contract, systems,
+                new[] { row, b }.Select(r => new TotalsPosition(7, r.Qty, r.Price, r.WorkPrice!.Value, false, false)).ToArray(), 2);
+            Totals.ClientRow Native(EstimateRow row) => new(row.Id, 7, row.Qty, row.Price, row.WorkPrice!.Value)
+            {
+                Native = Totals.NativeClientValues.Read((double)row.Qty, (double)row.Price, (double)row.WorkPrice.Value)
+            };
+            var original = Canonical(a);
+            Assert.Equal(effective ? 2.02m : 2.01m, original.Materials);
+            var source = new EstimateDocument(17, "", "", "", "", "qa", 22m, false, false, "", 1, 2,
+                [section, a, b], [a, b], original)
+            { RoundRows = effective, RowRounding = decision, SmrMode = mode, SmrPercent = 13m };
+            source = EstimateDeletePreview.Calculate(source, source.Rows, effective);
+
+            var projection = Assert.IsType<EstimateDeletePreview.RootSaleProjection>(
+                EstimateDeletePreview.RootSaleProjection.Capture(source, default));
+            var basis = Assert.IsType<Totals.ClientBasis>(Totals.ClientBasis.TryCreate(contract, effective, false,
+                3m, 2, [Native(a), Native(b)], original));
+            var initial = basis;
+            var prefix = new List<EstimateEditPreview.Edit>();
+            var current = a;
+            // Literal price and quantity followed by their reverse native
+            // operands. The arithmetic inverse is not a SQL Undo receipt.
+            foreach (var (field, input, desired) in new[]
+            {
+                ("price", "1.015", 1.015m), ("qty", "3", 3m),
+                ("qty", "1", 1m), ("price", "1.005", 1.005m)
+            })
+            {
+                var old = field == "qty" ? current.Qty : current.Price;
+                var next = field == "qty" ? Row(1, desired, current.Price) : Row(1, current.Qty, desired);
+                var edit = new EstimateEditPreview.Edit(1, field, input);
+                prefix.Add(edit);
+                projection = Assert.IsType<EstimateDeletePreview.RootSaleProjection>(projection.Append(edit));
+                var full = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source, prefix));
+                var change = new SqlWriteChange(new(SqlWriteEntity.Position, 1, field),
+                    SqlWriteValue.From((double)old), SqlWriteValue.From((double)desired));
+                Assert.True(basis.TryProjectLiteral(change, Native(next), out var applied));
+                var mask = field == "qty" ? SqlPositionFeedFields.Quantity : SqlPositionFeedFields.SalePrice;
+                basis = Assert.IsType<Totals.ClientBasis>(basis.TryAdvance(
+                    new Dictionary<long, SqlPositionFeedFields> { [1] = mask },
+                    new Dictionary<long, Totals.ClientRow> { [1] = applied }, default));
+                Assert.Equal(Canonical(next), basis.Document);
+                Assert.Equal(basis.Document, full.Totals);
+                Assert.Equal(full.Totals, projection.Document.Totals);
+                Assert.Equal(full.Statistics, projection.Document.Statistics);
+                Assert.Equal(full.Rows.ToArray(), projection.Document.Rows.ToArray());
+                Assert.Equal(Money.Amount(next.Qty, next.Price), projection.Document.PositionsInOrder[0].Amount);
+                Assert.Same(b, projection.Document.PositionsInOrder[1]);
+                Assert.Equal(decision, projection.Document.RowRounding!.Value);
+                current = next;
+            }
+            Assert.Equal(original, initial.Document);
+            Assert.Equal(original, projection.Document.Totals);
+            Assert.Equal(source.Rows.ToArray(), projection.Document.Rows.ToArray());
+            Assert.Null(EstimateEditPreview.TryCreate(source with { RoundRows = null }, [prefix[0]]));
+            Assert.Null(EstimateDeletePreview.RootSaleProjection.Capture(source with { RoundRows = null }, default));
+        }
+    }
 }
