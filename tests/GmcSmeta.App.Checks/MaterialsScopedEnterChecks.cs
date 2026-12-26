@@ -440,13 +440,28 @@ internal static class MaterialsScopedEnterChecks
                 h.Set("_estimate",null); ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true; h.Set("_estimate",doc);
                 if(quantityFirst)
                 {
+                    void WaitStage(Func<bool> done,string operation)
+                    {
+                        if(!distinctQuantitySale){ScopedEnterHarness.Wait(done,operation);return;}
+                        var timer=System.Diagnostics.Stopwatch.StartNew();
+                        ScopedEnterHarness.Wait(()=>done()||timer.Elapsed>=TimeSpan.FromSeconds(8),operation);
+                        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+                        object? Member(object? value,string name)=>value?.GetType().GetField(name,members)?.GetValue(value)??value?.GetType().GetProperty(name,members)?.GetValue(value);
+                        var lease=h.Get("_acceptedCellTab");
+                        var origin=Member(lease,"MaterialsOriginReturn") as Func<bool>;
+                        var current=Member(lease,"ImageCurrent") as Func<bool>;
+                        var acceptedCount=Member(Member(lease,"Burst"),"Accepted") is System.Collections.IList items?items.Count:0;
+                        var result=done();
+                        Console.WriteLine($"WARM_QTY_STAGE {operation} pass={result} mode={h.Get("_visibleEstimateMode")} submitted={h.Submitted.Length} accepted={acceptedCount} offer={Member(lease,"InputPrefix") is not null} origin={origin?.Invoke()} image={Member(lease,"Image") is not null} image_current={current?.Invoke()} a={a.DisplayAmount} b={b.DisplayAmount} materials={panel.MatTileRevValue.Text} footer={((TextBlock)h.Page.FindName("MaterialsText")).Text}");
+                        Check(result,operation);
+                    }
                     Edit(0,"Кол-во","3");
-                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && panel.MatContractPreview.Visibility==Visibility.Visible &&
+                    WaitStage(()=>h.Submitted.Length==1 && panel.MatContractPreview.Visibility==Visibility.Visible &&
                         panel.MatTileRevValue.Text==Money.Format(start+10),"held Materials quantity and contract");
 
                     ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
                     var estimateFooter=(TextBlock)h.Page.FindName("MaterialsText");
-                    ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && estimateFooter.Text==EstimateVisualPolicy.AmountText(start+10),
+                    WaitStage(()=>a.DisplayAmount==30 && estimateFooter.Text==EstimateVisualPolicy.AmountText(start+10),
                         "Materials quantity painted on warm КП");
                     var saleColumn=kp.Columns.Single(c=>c.SortMemberPath=="price");
                     Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"quantity prefix must not authorize every field on another root");
@@ -457,13 +472,13 @@ internal static class MaterialsScopedEnterChecks
                         h.Set("_materialsFeedObserved",floor);
                         var editor=ScopedEnterHarness.Begin(kp,b,saleColumn)??throw new Exception("Distinct KP price waits for Materials qty");
                         editor.Text="12";ScopedEnterHarness.Enter(kp);
-                        ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && b.DisplayAmount==24 &&
+                        WaitStage(()=>a.DisplayAmount==30 && b.DisplayAmount==24 &&
                             estimateFooter.Text==EstimateVisualPolicy.AmountText(start+14),"exact distinct A+B money before ACK");
                         Check(h.Submitted.Length==1,"successor submitted before first receipt");
                         if(firstUnknown)h.FinishCrossTab(1,true,false);
                         else
                         {
-                            h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered independent sale");
+                            h.AckNext();WaitStage(()=>h.Submitted.Length==2,"ordered independent sale");
                             Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==b.Id && d.Target.Field=="price" &&
                                 d.Expected.Value is 10d && d.Desired.Value is 12d),"successor did not use own native original");
                             h.FinishCrossTab(2,unknown,false);
