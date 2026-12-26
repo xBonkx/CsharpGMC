@@ -318,7 +318,8 @@ internal sealed class SqlActChargeOriginal
     // Restricted to ordinary PNR or reviewed manual SMR in a special annex.
     // The shared quantity, lifecycle and mixed-metadata paths do not opt in.
     internal const string LinkedInitialNetJoin = """
-        LEFT JOIN dbo.meta initial_net ON initial_net.[key]=N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id)
+        OUTER APPLY (SELECT m.[key],m.[value] FROM dbo.meta m
+                     WHERE m.[key]=N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id)) initial_net
         """;
     private const string LinkedInitialNetEligibility = """
         AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN

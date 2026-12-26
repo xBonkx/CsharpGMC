@@ -111,6 +111,7 @@ internal static class Program
     }
 }
 
+#if !S01_STRICT_TEST
 internal sealed class PilotRunner
 {
     private sealed record Outcome(string Scenario, string Status, string Detail);
@@ -493,3 +494,4 @@ internal sealed class PilotRunner
         catch { return "unknown"; }
     }
 }
+#endif

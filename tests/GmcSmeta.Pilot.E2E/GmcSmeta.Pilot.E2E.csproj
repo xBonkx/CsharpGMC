@@ -21,4 +21,9 @@
   <ItemGroup>
     <Compile Include="../Shared/F61NetworkTarget.cs" Link="F61NetworkTarget.cs" />
   </ItemGroup>
+  <!-- Legacy UI and pilot suites are outside the strict S-01 entry points. -->
+  <ItemGroup Condition="'$(S01StrictTest)' == 'true'">
+    <Compile Remove="Pilot*.cs" />
+    <Compile Include="PilotSchema.cs" />
+  </ItemGroup>
 </Project>

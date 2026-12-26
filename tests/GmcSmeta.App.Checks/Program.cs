@@ -24,7 +24,8 @@ internal static class Program
             Console.Error.WriteLine("S01 test package: only the owned strict tab check is allowed.");
             return 2;
         }
-#endif
+        return OwnedS01TabChecks.Run();
+#else
         if (args is ["--estimate-money-labels-check"]) return EstimateMoneyLabelsChecks.Run();
         if (args is ["--runtime-excel-quantity-review-check"]) return RuntimeExcelQuantityReviewChecks.Run();
         if (args is ["--runtime-excel-mixed-review-check"]) return RuntimeExcelQuantityReviewChecks.Run(mixed:true);
@@ -1040,6 +1041,7 @@ internal static class Program
             Console.Error.WriteLine(ex);
             return 1;
         }
+#endif
     }
 
     internal static void PumpUntil(Func<bool> complete, string operation)
@@ -1112,6 +1114,7 @@ internal static class Program
     /// Every WPF check that needs no database. CI runs this mode on windows-latest so the
     /// App project is not the only thing compiled and these regressions cannot rot silently.
     /// </summary>
+#if !S01_STRICT_TEST
     private static void RunOfflineChecks()
     {
         DocumentTabScopeChecks.Run();
@@ -1180,6 +1183,7 @@ internal static class Program
         MetalRegisterSheetChecks.Run();
         MaterialsVisibleRowsChecks.Run();
     }
+#endif
 
     // Real WPF ownership, no SQL: an ancestor must not destroy an unresolved
     // child, and a closed child must never keep its former parent pinned.

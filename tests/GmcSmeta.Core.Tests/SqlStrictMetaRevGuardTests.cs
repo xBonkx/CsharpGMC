@@ -40,6 +40,7 @@ public sealed class SqlStrictMetaRevGuardTests
     [InlineData("SELECT * FROM dbo.positions; -- meta rev\n")]
     [InlineData("SELECT 'meta rev' AS text")]
     [InlineData("SELECT [value] FROM dbo.meta /* outer /* rev */ end */ WHERE [key]='schema_version'")]
+    [InlineData("SELECT initial_net.[value] FROM dbo.agreements g " + SqlActChargeOriginal.LinkedInitialNetJoin)]
     public void AllowsProvedOtherKeysAndNonMetadataCommands(string sql)
     {
         using var command = new SqlCommand(sql);

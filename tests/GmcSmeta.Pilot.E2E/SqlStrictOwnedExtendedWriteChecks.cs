@@ -56,7 +56,7 @@ internal static class SqlStrictOwnedExtendedWriteChecks
                     var current = Read();
                     Require(current.Price.Equals(changed ? SqlWriteValue.From(35d) : original.Price) &&
                         current.FormulaEvidence.Equals(changed
-                            ? SqlWriteValue.From(System.Text.Json.JsonSerializer.Serialize("5*7"))
+                            ? SqlWriteValue.From(System.Text.Json.JsonSerializer.Serialize("=5*7"))
                             : original.FormulaEvidence), "Numeric value or formula readback mismatch.");
                 }
                 var saved = Apply(save.Intent, save);

@@ -244,6 +244,8 @@ internal static class OwnedS01TabChecks
                 if (tab == "ContractKsProgress")
                 {
                     window.Activate();
+                    Wait(() => window.IsActive && acts!.FindName("EmbeddedEditor") is ActsEditorView editor &&
+                        editor.CanNavigateWorkspace && editor.ScopedReadCursor is { IsPartial: false }, tab + " editor ready");
                     Select(acts!, "ProgressMode");
                     Wait(() => acts!.FindName("SummaryPage") is FrameworkElement { IsVisible: true } &&
                         Field(acts, "_ownedProgressCursor") is SqlWriteFeedCursor { IsPartial: false } &&
