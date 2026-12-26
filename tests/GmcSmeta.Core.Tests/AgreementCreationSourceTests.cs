@@ -15,7 +15,9 @@ public sealed class AgreementCreationSourceTests
         Assert.Contains("Workspace.ReadObjectDocumentMetadata(_serverConn, objectId)", flow);
         Assert.Contains("baseId is null && copyFrom is null ? AgreementPresentation.Resolve(metadata) : null", flow);
         Assert.Contains("revision != SqlServerDatabase.Revision(_serverConn)", flow);
-        Assert.Contains("if (SelectedKind() != \"main\" || _agreement is not { } agreement) return;", dialog);
+        Assert.Contains("private bool CanApplyAgreementDefaults => SelectedKind() == \"main\" && _agreement is not null && !_explicitLegalCards;", dialog);
+        Assert.Contains("AgreementDefaultsButton.Visibility = CanApplyAgreementDefaults", dialog);
+        Assert.Contains("if (!CanApplyAgreementDefaults || _agreement is not { } agreement) return;", dialog);
         Assert.Contains("NumberBox.Text = agreement.Number;", dialog);
         Assert.Contains("DateBox.Text = agreement.Date;", dialog);
         Assert.Contains("CompanyCombo.SelectedItem = company;", dialog);
@@ -24,6 +26,11 @@ public sealed class AgreementCreationSourceTests
         Assert.Contains("if (_isNew) ApplyCompanyVat();", dialog);
         var legal = File.ReadAllText(Path.Combine(app, "ContractDialog.Legal.cs"));
         Assert.Contains("else LegalAgreementCombo.SelectedIndex = -1;", legal);
+        var configure = legal.IndexOf("internal void ConfigureAgreements", StringComparison.Ordinal);
+        var empty = legal.IndexOf("if (cards.Count == 0) return;", configure, StringComparison.Ordinal);
+        var explicitCards = legal.IndexOf("_explicitLegalCards = true;", empty, StringComparison.Ordinal);
+        var sync = legal.IndexOf("SyncKind();", explicitCards, StringComparison.Ordinal);
+        Assert.True(configure >= 0 && empty > configure && explicitCards > empty && sync > explicitCards);
         Assert.DoesNotContain("cards.Count == 1", legal);
         Assert.Contains("LegalAgreementCombo.SelectedValue is not long", dialog);
     }

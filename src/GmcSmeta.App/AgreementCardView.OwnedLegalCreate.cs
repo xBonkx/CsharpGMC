@@ -58,17 +58,40 @@ public partial class AgreementCardView
 
     private bool OwnedLegalCreateUnresolved => _ownedLegalCreatePending is not null && _ownedLegalCreateResult is null;
 
+    // A first legal agreement is a draft only for the exact accepted empty
+    // object/card. Its owner is required even before a native command exists.
+    private bool CanCreateOwnedLegal(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        _scopedNonce is not null && CardSnapshotCurrent(_cardVisit,snapshot) &&
+        _pendingPdf is null && _ownedLegalCreatePending is null &&
+        snapshot is { LegalEnabled:true, RequiresLegalSelection:false, SelectedLegal:null, ScopedCursor: { IsPartial:false } cursor } &&
+        _ownedLegalCreateBasis is { } basis && ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis) &&
+        basis.ObjectId==_objectId && basis.Epoch==cursor.ProtocolEpoch &&
+        snapshot.LegalCards.Count==0 && snapshot.Documents.Count==0 && LegalSelectionCurrent(snapshot);
+
+    private void FreezeUnsubmittedLegalDraft()
+    {
+        AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=true;
+        SaveButton.IsEnabled=false;
+    }
+
     private void BeginOwnedLegalCreate()
     {
         var visit = _cardVisit;
-        if (!CardVisitCurrent(visit) || _scopedNonce is null || _saving || _loadingCard || _pendingPdf is not null ||
-            _ownedLegalCreatePending is not null || _ownedLegalCreateBasis is null || _snapshot is not { } snapshot) return;
+        if (_saving || _loadingCard || _snapshot is not { } snapshot || !CanCreateOwnedLegal(snapshot)) return;
+        bool Current() => CardSnapshotCurrent(visit,snapshot) && CanCreateOwnedLegal(snapshot);
+        void Refuse()
+        {
+            if (!CardSnapshotCurrent(visit,snapshot)) return;
+            _ownedLegalCreateDraft=false;
+            FreezeUnsubmittedLegalDraft();
+        }
         _ownedLegalCreateDraft=true;
         NewLegalButton.IsEnabled=false;
+        if (!Current()) { Refuse(); return; }
         AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=false;
-        if (!CardSnapshotCurrent(visit, snapshot)) { _ownedLegalCreateDraft=false; return; }
+        if (!Current()) { Refuse(); return; }
         SaveButton.IsEnabled=true;
-        if (!CardSnapshotCurrent(visit, snapshot)) { _ownedLegalCreateDraft=false; SaveButton.IsEnabled=false; return; }
+        if (!Current()) { Refuse(); return; }
         StatusText.Text="Введите номер, дату и предмет первого договора.";
     }
 
@@ -101,8 +124,12 @@ public partial class AgreementCardView
             var signerChanges=ChangedSignerEditors(snapshot);
             if(creating)
             {
-                if(basis is null || !ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis) ||
-                    basis.ObjectId!=_objectId || snapshot.LegalCards.Count!=0 || snapshot.Documents.Count!=0) return;
+                if(basis is null || !CanCreateOwnedLegal(snapshot))
+                {
+                    FreezeUnsubmittedLegalDraft();
+                    StatusText.Text="Карточка изменилась. Обновите реквизиты до сохранения.";
+                    return;
+                }
                 if(string.IsNullOrWhiteSpace(AgreementNumberBox.Text))
                     throw new ArgumentException("Введите номер договора.");
                 var input=ReadLegal(ReadPrint(snapshot.Print)) ??
@@ -168,12 +195,15 @@ public partial class AgreementCardView
                 _ownedLegalCreatePending=null;
                 if(!CardSnapshotCurrent(visit,snapshot)) return;
                 _ownedLegalCreateDraft=creating;
-                AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=!creating;
-                LegalSubjectBox.IsReadOnly=!creating && !CanEditOwnedSubject(snapshot);
+                var editableDraft=creating && CanCreateOwnedLegal(snapshot);
+                AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=!editableDraft;
+                LegalSubjectBox.IsReadOnly=creating ? !editableDraft : !CanEditOwnedSubject(snapshot);
                 LegalCustomerAddressBox.IsReadOnly=creating || !CanEditOwnedAddress(snapshot);
                 if (!PaintSignerEditors(creating?null:snapshot,()=>CardSnapshotCurrent(visit,snapshot))) return;
                 if(!CardSnapshotCurrent(visit,snapshot)) { _ownedLegalCreateDraft=false; return; }
-                SaveButton.IsEnabled=creating || CanSaveCard(snapshot);
+                SaveButton.IsEnabled=creating ? CanCreateOwnedLegal(snapshot) : CanSaveCard(snapshot);
+                if (creating && CardSnapshotCurrent(visit,snapshot) && !CanCreateOwnedLegal(snapshot))
+                    FreezeUnsubmittedLegalDraft();
             }
             _ownedLegalCreateDraft=false;
             SaveButton.IsEnabled=false;
@@ -195,6 +225,7 @@ public partial class AgreementCardView
                     ChangedSignerEditors(snapshot).Length != 0 || LegalSubjectBox.Text != snapshot.SelectedLegal!.Subject ||
                     LegalCustomerAddressBox.Text != snapshot.SelectedLegal.CustomerAddress ||
                     !Equals(LegalCompanySelector.SelectedValue,attempt.Company.Intent.Changes.Single(c=>c.Target.Field=="company_id").Desired.Value))) ||
+                attempt.Command is not null && !CanCreateOwnedLegal(snapshot) ||
                 attempt.Subject is { } subjectAttempt &&
                     !(subjectAttempt.IsAddress ? CanEditOwnedAddress(snapshot) : CanEditOwnedSubject(snapshot)) ||
                 attempt.Signer is { } chosen && !SignerInputCurrent(chosen))
@@ -240,7 +271,7 @@ public partial class AgreementCardView
         {
             _saving=false;
             if(CardVisitCurrent(visit))
-                NewLegalButton.IsEnabled=_ownedLegalCreatePending is null && !_ownedLegalCreateDraft && _ownedLegalCreateBasis is not null;
+                NewLegalButton.IsEnabled=!_ownedLegalCreateDraft && _snapshot is { } createCard && CanCreateOwnedLegal(createCard);
             // Recovery controls reflect retained state, not the superseded visit.
             if(CardVisitCurrent(_cardVisit))
             {

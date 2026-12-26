@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 04:34 - Wave 20: two real WPF clients full PASS, B before A ACK, peer both, C draft preserved/no write, own Undo each,4 durable receipts/79 255 native graph exact restore, superseded readback refusal2/2. Group native scope Core47 disjoint (actual SQL next). Legal30/30+50 Core, KS3 edit8/8+37, KS PDF VAT+52. Core186/186 prod+97/−20 Release0/572. Header Materials/Summary actual journal0; Totals oracle WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-20--два-клиента-полный-pass-точные-области-групп-юридические-реквизиты).
+
+
 - 27.12 04:22 - Wave 19: КС-3 exact visible date17/17+48 Core, КС-2 PDF/XLSX exact qty+33 Core; Release0/572 prod+36/−13 Core81/81. Two actual WPF clients B durable before A ACK, peer combined fail traced Snapshot vs ReadCommitted exact wrong branch, no inverses. Header scoped readiness harness red journal0, group scope fixture red43/47, first legal WPF27/27 stale oracle46/47 pending. [Детали](docs/NIGHT_GMC_20261227.md#wave-19--кс-3-дата-кс-2-точность-pdf-два-реальных-клиента-диагностика).
 
 

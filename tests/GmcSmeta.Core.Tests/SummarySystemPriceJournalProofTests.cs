@@ -517,6 +517,134 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Throws<InvalidOperationException>(() => undo.Apply(null!, null!, undo.Intent));
     }
 
+    [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkCost)]
+    [InlineData(SqlPositionNumericField.WorkCost,SqlPositionNumericField.WorkSell)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkCost)]
+    [InlineData(SqlPositionNumericField.WorkSell,SqlPositionNumericField.WorkSell)]
+    public void DistinctOrdinarySystemWorkGroupsUseTheExactNativeFieldScopes(
+        SqlPositionNumericField firstField,SqlPositionNumericField nextField)
+    {
+        const long contract=12,owner=13,systemA=14,systemB=24;
+        var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        (SqlPurchasePriceKeyCommand Command,SqlWritePreparedCommand Prepared,SqlScopedNumericCell[] Originals)
+            Make(long system,long[] ids,SqlPositionNumericField field,string input)
+        {
+            // The planning fields have no formula key. Reuse the same native
+            // identity fixture as the existing direct/group planning tests.
+            var cells=ids.Select((id,i)=>
+            {
+                var native=Row(id,i==0?null:0d,false,system:system,name:"P"+id);
+                return new SqlScopedNumericCell(native.Identity,field,native.Value,SqlWriteValue.From(null));
+            }).ToArray();
+            Assert.All(cells,c=>Assert.Null(c.FormulaEvidence.Value));
+            var group=SqlCostGroupOriginal.FromOwnedSummary(cells,SqlCostGroupMode.System,systemId:system);
+            var writer=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,cells,Guid.NewGuid(),session,
+                cells.ToDictionary(c=>c.PositionId,_=>input),Guid.NewGuid(),group,requireInEstimate:true);
+            Assert.True(writer.RequiresOwnedSummarySaleJournalProof);
+            Assert.True(writer.MatchesOwnedGroupComposition(ids));
+            Assert.Contains(group.Evidence,writer.Intent.Expectations);
+            return (writer,SqlWriteExecutor.Prepare(writer.Intent,writer),cells);
+        }
+        var a=Make(systemA,[15,16],firstField,"7");
+        var b=Make(systemB,[25,26],nextField,"9");
+        Assert.Empty(a.Command.PositionIds.Intersect(b.Command.PositionIds));
+        Assert.Empty(a.Command.Intent.Changes.Select(x=>x.Target).Intersect(b.Command.Intent.Changes.Select(x=>x.Target)));
+        Assert.False(a.Prepared.DomainScope.ConflictsWith(b.Prepared.DomainScope));
+        Assert.False(b.Prepared.DomainScope.ConflictsWith(a.Prepared.DomainScope));
+        Assert.False(a.Prepared.ExecutionScope.ConflictsWith(b.Prepared.ExecutionScope));
+
+        // The real domain plans share owner state/structure/membership and
+        // exact selector expectations, not an exclusive document-wide total.
+        // Count and compare every intersecting resource, not just write keys.
+        var common=a.Prepared.DomainScope.Requests.Join(b.Prepared.DomainScope.Requests,
+            x=>x.Key,x=>x.Key,(x,y)=>(Left:x,Right:y)).ToArray();
+        Assert.All(common,p=>
+        {
+            Assert.Equal(SqlWriteLockMode.Shared,p.Left.Mode);
+            Assert.Equal(SqlWriteLockMode.Shared,p.Right.Mode);
+        });
+        var commonKeys=new HashSet<SqlWriteScopeKey>{
+            new(SqlWriteEntity.Object,owner,SqlWriteScopeRole.State),
+            new(SqlWriteEntity.Object,owner,SqlWriteScopeRole.Field,"archived"),
+            new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.State),
+            new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Structure),
+            new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Membership)
+        };
+        foreach(var field in new[]{"object_id","kind","form","company_id","agreement_id","annex_number",
+            "agreement_mapping_present","stage_rest","stage_of","base_contract_id","kp_archived","display_group"})
+            commonKeys.Add(new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Field,field));
+        if(SqlPositionNumericPolicy.RequiresUnsigned(firstField)&&SqlPositionNumericPolicy.RequiresUnsigned(nextField))
+            commonKeys.Add(new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Field,"locked"));
+        Assert.True(commonKeys.SetEquals(common.Select(p=>p.Left.Key)),
+            "Actual shared intersection: "+string.Join(", ",common.Select(p=>p.Left.Key.Resource)));
+        foreach(var current in new[]{a,b})
+        {
+            Assert.Equal(2,current.Command.Intent.Changes.Count);
+            Assert.All(current.Command.Intent.Changes,change=>Assert.Contains(current.Prepared.DomainScope.Requests,
+                r=>r.Key==SqlWriteScopeKey.ForField(change.Target)&&r.Mode==SqlWriteLockMode.Exclusive));
+        }
+
+        // Real source protection keys (structural owners, state and form).
+        // Construct the opposing exclusive resource directly to check the
+        // native groups' conflict semantics, not to simulate a SQL write.
+        SqlWriteScopePlan Exclusive(SqlWriteEntity entity,long id,SqlWriteScopeRole role,string? field=null)=>
+            new([new(new(entity,id,role,field),SqlWriteLockMode.Exclusive)]);
+        foreach(var guard in new[]{
+            Exclusive(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.State),
+            Exclusive(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Structure),
+            Exclusive(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Membership),
+            Exclusive(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.Field,"form")})
+        {
+            Assert.True(a.Prepared.DomainScope.ConflictsWith(guard));
+            Assert.True(b.Prepared.DomainScope.ConflictsWith(guard));
+        }
+        var moveSystemA=Exclusive(SqlWriteEntity.System,systemA,SqlWriteScopeRole.Structure);
+        Assert.True(a.Prepared.DomainScope.ConflictsWith(moveSystemA));
+        Assert.False(b.Prepared.DomainScope.ConflictsWith(moveSystemA));
+        var same=Make(systemA,[15,16],firstField,"11");
+        Assert.True(a.Prepared.DomainScope.ConflictsWith(same.Prepared.DomainScope));
+        var oppositeField=firstField==SqlPositionNumericField.WorkCost?SqlPositionNumericField.WorkSell:SqlPositionNumericField.WorkCost;
+        var overlapping=Make(systemA,[15,16],oppositeField,"11");
+        // Even when these exact different field locks are compatible, this
+        // input lane needs a separate full-member disjointness witness.
+        Assert.False(a.Prepared.DomainScope.ConflictsWith(overlapping.Prepared.DomainScope));
+        Assert.Equal(new[]{15L,16L},a.Command.PositionIds.Intersect(overlapping.Command.PositionIds).Order());
+
+        // Both actual immutable group receipts retain all their physical
+        // originals and independently restore null vs zero. No scalar
+        // AdvanceOwnedLogical or first-ID shortcut is a group proof.
+        var ownA=Confirm(a.Command);var ownB=Confirm(b.Command);
+        var all=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var item in new[]{(a,ownA),(b,ownB)})
+        {
+            var write=item.Item1.Command;var column=SqlPositionNumericPolicy.Column(write.Field);
+            foreach(var original in item.Item1.Originals)
+            {
+                var change=item.Item2.Receipt!.Changes.Single(x=>x.Target.Id==original.PositionId);
+                all.Add((original.PositionId,column),new(original.Identity,write.Field,change.After,SqlWriteValue.From(null)));
+            }
+        }
+        Assert.True(a.Command.MatchesOwnedReadback(ownA.Receipt!,all));
+        Assert.True(b.Command.MatchesOwnedReadback(ownB.Receipt!,all));
+        Assert.False(a.Command.MatchesOwnedReadback(ownB.Receipt!,all));
+        var undoA=a.Command.CreateInverse(session,ownA,Guid.NewGuid());
+        var undoB=b.Command.CreateInverse(session,ownB,Guid.NewGuid());
+        Assert.All(new[]{undoA,undoB},undo=>
+        {
+            Assert.True(undo.RequiresOwnedSummarySaleJournalProof);
+            Assert.Null(undo.Intent.Changes[0].Desired.Value);
+            Assert.Equal(0d,undo.Intent.Changes[1].Desired.Value);
+        });
+        Assert.False(SqlWriteExecutor.Prepare(undoA.Intent,undoA).DomainScope.ConflictsWith(
+            SqlWriteExecutor.Prepare(undoB.Intent,undoB).DomainScope));
+        Assert.Throws<InvalidOperationException>(()=>b.Command.CreateInverse(Guid.NewGuid(),ownB,Guid.NewGuid()));
+        var moved=Row(26,9d,false,system:99,name:"P26");
+        all[(26,SqlPositionNumericPolicy.Column(nextField))]=new(moved.Identity,nextField,moved.Value,SqlWriteValue.From(null));
+        Assert.False(b.Command.MatchesOwnedReadback(ownB.Receipt!,all));
+        Assert.True(a.Command.MatchesOwnedReadback(ownA.Receipt!,all));
+    }
+
     [Fact]
     public void MixedDirectPlanningReceiptsCheckTheirOwnNativeRowAndField()
     {

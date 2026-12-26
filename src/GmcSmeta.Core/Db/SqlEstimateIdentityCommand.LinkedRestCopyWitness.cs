@@ -311,6 +311,17 @@ internal sealed partial class SqlEstimateIdentityCommand
             return MatchCurrent(conn,tx,basis,floor,[CurrentCandidate(expectedQuantity)],indexes,token);
         }
 
+        // A confirmed receipt can be read in the canonical full Snapshot
+        // after another client committed an independent root. This is only
+        // a postimage check; it never creates admission or locks write ranges.
+        internal bool CheckSnapshotQuantity(SqlConnection conn,SqlTransaction tx,SqlWriteValue expectedQuantity,CancellationToken token)
+        {
+            if(indexes is null||!ReferenceEquals(conn,tx.Connection)||tx.IsolationLevel!=IsolationLevel.Snapshot||
+                expectedQuantity.Value is not double quantity||!double.IsFinite(quantity)||quantity<0)return false;
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            return MatchCurrent(conn,tx,basis,floor,[CurrentCandidate(expectedQuantity)],indexes,token,lockRanges:false);
+        }
+
         private Candidate CurrentCandidate(SqlWriteValue? expectedQuantity)
         {
             var values=new Dictionary<SqlWriteTarget,SqlWriteValue>(NativeValues);
@@ -319,9 +330,13 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
 
         private static bool MatchCurrent(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,SqlWriteFeedCursor floor,
-            Candidate[] candidates,LinkedIndexes indexes,CancellationToken token)
+            Candidate[] candidates,LinkedIndexes indexes,CancellationToken token,bool lockRanges=true)
         {
-            using var cmd=NativeCommand(conn,tx,candidates,indexes);
+            if(tx.IsolationLevel!=(lockRanges?IsolationLevel.ReadCommitted:IsolationLevel.Snapshot))return false;
+            // Same metadata/global row decoder, but a full authoritative
+            // Snapshot uses no write-range hints. The writer keeps the exact
+            // existing named HOLDLOCK/FORCESEEK ranges.
+            using var cmd=NativeCommand(conn,tx,candidates,lockRanges?indexes:null);
             using var cancel=SqlReadCancellation.Register(cmd,token);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
             return LinkedIndexes.DecodeCurrentResult(reader,token) is {} current&&indexes.SameAs(current)&&reader.NextResult()&&

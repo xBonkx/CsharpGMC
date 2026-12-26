@@ -217,15 +217,19 @@ public partial class ContractDialog : Window
         if (NumberLabel is not null) NumberLabel.Text = kind == "main" ? "Номер договора" : kind == "dop" ? "Номер ДС" : "Номер КП";
         if (DateLabel is not null) DateLabel.Text = kind == "main" ? "Дата договора" : kind == "dop" ? "Дата ДС" : "Дата КП";
         if (AgreementDefaultsButton is not null)
-            AgreementDefaultsButton.Visibility = kind == "main" && _agreement is not null
+            AgreementDefaultsButton.Visibility = CanApplyAgreementDefaults
                 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    // Explicit legal-card selection is the authoritative requisites route.
+    // The old object-wide defaults remain available only in the legacy mode.
+    private bool CanApplyAgreementDefaults => SelectedKind() == "main" && _agreement is not null && !_explicitLegalCards;
 
     private void AgreementDefaults_Click(object sender, RoutedEventArgs e) => ApplyAgreementDefaults();
 
     private void ApplyAgreementDefaults()
     {
-        if (SelectedKind() != "main" || _agreement is not { } agreement) return;
+        if (!CanApplyAgreementDefaults || _agreement is not { } agreement) return;
         if (CompanyCombo.ItemsSource is not IEnumerable<IdItem> companies ||
             companies.FirstOrDefault(c => c.Id == agreement.CompanyId) is not { } company) return;
         NumberBox.Text = agreement.Number;

@@ -318,7 +318,8 @@ public partial class AgreementCardView : UserControl
             ? Visibility.Visible : Visibility.Collapsed;
         LegalDetailsPanel.IsEnabled = !selectionOnly;
         LegalCompanySelector.IsEnabled = !readOnly;
-        NewLegalButton.IsEnabled = _scopedNonce is null || _ownedLegalCreateBasis is not null && _ownedLegalCreatePending is null;
+        NewLegalButton.IsEnabled = _scopedNonce is null ||
+            !_ownedLegalCreateDraft && _snapshot is { } createCard && CanCreateOwnedLegal(createCard);
         if (_scopedNonce is not null) NewLegalButton.Content = "Создать первый договор…";
         BrowseFolderButton.IsEnabled = !readOnly;
         if (_scopedNonce is not null)

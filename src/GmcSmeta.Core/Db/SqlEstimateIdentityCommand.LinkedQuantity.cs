@@ -361,8 +361,12 @@ internal sealed partial class SqlEstimateIdentityCommand
 
         internal void RequireRestCopyCurrent(SqlConnection conn,SqlTransaction tx,long id,SqlWriteValue expectedQuantity,CancellationToken token)
         {
-            if(restCopies is not null && (!restCopies.TryGetValue(id,out var rest)||!rest.CheckNativeQuantity(conn,tx,expectedQuantity,token)))
-                throw new SqlWriteDependencyException("Mutable rest-copy native root/copy range changed.");
+            if(restCopies is not null && (!restCopies.TryGetValue(id,out var rest)||!(tx.IsolationLevel switch
+            {
+                IsolationLevel.ReadCommitted=>rest.CheckNativeQuantity(conn,tx,expectedQuantity,token),
+                IsolationLevel.Snapshot=>rest.CheckSnapshotQuantity(conn,tx,expectedQuantity,token),
+                _=>false
+            })))throw new SqlWriteDependencyException("Mutable rest-copy native root/copy range changed.");
         }
 
         private static string RangeSql(bool writing,bool restCopy=false)

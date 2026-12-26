@@ -529,7 +529,13 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || IsSummaryGroupText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf) { return null; }
+        catch (SqlWriteDependencyException) when (linkedQuantity?.HasRestCopies==true || IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || IsSummaryGroupText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf)
+        {
+            // An authentic copied receipt may have a superseded postimage.
+            // Keep the full canonical Snapshot readable, but don't retain
+            // this history or derive an inverse from a mismatched root/copy.
+            return null;
+        }
         catch (SqlException error) when ((IsPermanentSectionDelete || resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let

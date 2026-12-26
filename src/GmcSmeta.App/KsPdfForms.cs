@@ -164,6 +164,7 @@ public static class KsPdfForms
             totals.Add((act.ManualTotalCents>=0?"Корректировка до согласованной суммы":
                 "Скидка "+act.DiscountPercent.ToString("0.################",Ru)+"%",correction));
         }
+        if(act.VatOnTop)totals.Add(("ИТОГО без НДС:",act.Ks3Net));
         totals.Add((act.VatOnTop?"НДС сверху "+act.VatRate+"%":"В том числе НДС "+act.VatRate+"%",act.Vat));
         totals.Add(("ВСЕГО ПО АКТУ, с НДС",act.Total));
         if(pdf.Y>pdf.Bottom-(totals.Count*22+88))StartPage(true);

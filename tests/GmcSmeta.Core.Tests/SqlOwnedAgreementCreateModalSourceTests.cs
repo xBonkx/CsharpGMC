@@ -23,12 +23,13 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         var modal=Source("AgreementCardView.OwnedLegalCreate.cs");
         var reader=Source("Db/SqlServerWorkspace.AgreementCard.cs","GmcSmeta.Core");
         Assert.Contains("OwnedLegalCreateBasis = SqlOwnedEmptyAgreementCreate.CaptureForCard(conn, tx, objectId, cursor, ct)",reader);
-        Assert.Contains("!ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis)",modal);
+        Assert.Contains("ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis)",modal);
         Assert.Contains("_ownedLegalCreateBasis = snapshot.OwnedLegalCreateBasis",Source("AgreementCardView.xaml.cs"));
         Assert.Contains("ReadLegal(ReadPrint(snapshot.Print))",modal);
         Assert.DoesNotContain("new Window",modal);
         Assert.Contains("AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=false",modal);
-        Assert.Contains("snapshot.LegalCards.Count!=0 || snapshot.Documents.Count!=0",modal);
+        Assert.Contains("snapshot.LegalCards.Count==0 && snapshot.Documents.Count==0 && LegalSelectionCurrent(snapshot)",modal);
+        Assert.Contains("if(basis is null || !CanCreateOwnedLegal(snapshot))",modal);
     }
 
     [Fact]
@@ -107,6 +108,39 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
     }
 
     [Fact]
+    public void FirstCreateSharesExactEmptyOwnerAndDefersNoTicketAfterRevocation()
+    {
+        var modal=Source("AgreementCardView.OwnedLegalCreate.cs");
+        var owner=modal[modal.IndexOf("private bool CanCreateOwnedLegal",StringComparison.Ordinal)..
+            modal.IndexOf("private void FreezeUnsubmittedLegalDraft",StringComparison.Ordinal)];
+        Assert.Contains("CardSnapshotCurrent(_cardVisit,snapshot)",owner);
+        Assert.Contains("_pendingPdf is null && _ownedLegalCreatePending is null",owner);
+        Assert.Contains("LegalEnabled:true, RequiresLegalSelection:false, SelectedLegal:null, ScopedCursor: { IsPartial:false } cursor",owner);
+        Assert.Contains("ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis)",owner);
+        Assert.Contains("basis.ObjectId==_objectId && basis.Epoch==cursor.ProtocolEpoch",owner);
+        Assert.Contains("snapshot.LegalCards.Count==0 && snapshot.Documents.Count==0 && LegalSelectionCurrent(snapshot)",owner);
+        var begin=modal[modal.IndexOf("private void BeginOwnedLegalCreate",StringComparison.Ordinal)..
+            modal.IndexOf("private async void RecoverLegalCreate_Click",StringComparison.Ordinal)];
+        Assert.Contains("!CanCreateOwnedLegal(snapshot)",begin);
+        Assert.Contains("bool Current() => CardSnapshotCurrent(visit,snapshot) && CanCreateOwnedLegal(snapshot);",begin);
+        Assert.Contains("if (!Current()) { Refuse(); return; }",begin);
+        var run=modal[modal.IndexOf("private async Task RunOwnedLegalCreateAsync",StringComparison.Ordinal)..
+            modal.IndexOf("private async Task ResolveOwnedLegalCreationAsync",StringComparison.Ordinal)];
+        var recovery=run.IndexOf("await ResolveOwnedLegalCreationAsync(nonce,pending,visit);",StringComparison.Ordinal);
+        var entry=run.IndexOf("if(basis is null || !CanCreateOwnedLegal(snapshot))",StringComparison.Ordinal);
+        var prepare=run.IndexOf("SqlWriteExecutor.Prepare(command.Intent,adapter)",StringComparison.Ordinal);
+        var late=run.IndexOf("attempt.Command is not null && !CanCreateOwnedLegal(snapshot)",StringComparison.Ordinal);
+        var queue=run.IndexOf("var queue=new ContractCellSaveQueue",StringComparison.Ordinal);
+        Assert.True(recovery>=0 && entry>recovery && prepare>entry && late>prepare && queue>late);
+        Assert.Contains("FreezeUnsubmittedLegalDraft();",run[entry..prepare]);
+        Assert.Contains("RestoreUnsubmittedDraft();",run[late..queue]);
+        Assert.Contains("var editableDraft=creating && CanCreateOwnedLegal(snapshot);",run[prepare..late]);
+        Assert.Contains("SaveButton.IsEnabled=creating ? CanCreateOwnedLegal(snapshot) : CanSaveCard(snapshot);",run[prepare..late]);
+        Assert.Contains("NewLegalButton.IsEnabled=!_ownedLegalCreateDraft && _snapshot is { } createCard && CanCreateOwnedLegal(createCard);",run);
+        Assert.Contains("!_ownedLegalCreateDraft && _snapshot is { } createCard && CanCreateOwnedLegal(createCard);",Source("AgreementCardView.xaml.cs"));
+    }
+
+    [Fact]
     public void SubjectSharesSelectedLegalOwnerAndRechecksAfterPreparingBeforeQueue()
     {
         var card=Source("AgreementCardView.xaml.cs");
@@ -121,7 +155,7 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         var queue=modal.IndexOf("var queue=new ContractCellSaveQueue",recheck,StringComparison.Ordinal);
         Assert.True(prepare>=0 && disable>prepare && recheck>disable && queue>recheck);
         Assert.Contains("RestoreUnsubmittedDraft();",modal[recheck..queue]);
-        Assert.Contains("SaveButton.IsEnabled=creating || CanSaveCard(snapshot);",modal[prepare..disable]);
+        Assert.Contains("SaveButton.IsEnabled=creating ? CanCreateOwnedLegal(snapshot) : CanSaveCard(snapshot);",modal[prepare..disable]);
     }
 
     [Fact]

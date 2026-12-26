@@ -40,13 +40,14 @@ internal static class AgreementPdfCancelChecks
         var cursor = new SqlWriteFeedCursor(epoch, 10, 2, 1);
         SqlWriteFeedCursor? liveFloor = kind switch
         {
-            "availability-revoked-floor" => null,
+            "availability-revoked-floor" or "create-owner-preclick" => null,
             "availability-partial-floor" => new(epoch, 10, 2, 1, 12, 11, Guid.NewGuid()),
             "chooser-valid-continuation" => new(epoch, 9, 2, 1),
             _ => cursor
         };
         bool revokedChooser = kind.StartsWith("chooser-", StringComparison.Ordinal) && kind != "chooser-valid-continuation";
         bool subjectOwner = kind.StartsWith("subject-owner-", StringComparison.Ordinal);
+        bool createOwner = kind.StartsWith("create-owner-", StringComparison.Ordinal);
         var print = new SqlServerKsRequisites.Values(13, "Synthetic", "", "", "", "", "", "", "", "", "", "", "", "");
         var legal = new SqlServerAgreements.Values(17, 13, "01", "", null, "original subject", "", "original address", "", "", "", print);
         var basis = new SqlOwnedAgreementSubjectCommand.Original(epoch, 13, 17, 19, "01", legal.Subject);
@@ -61,7 +62,7 @@ internal static class AgreementPdfCancelChecks
         bool legacy = kind == "legacy" || kind == "revoked" || kind == "availability-legacy-first";
         bool admitted = true;
         bool editable = kind != "readonly" && !availability;
-        bool selectedOwner = kind != "availability-selection-only";
+        bool selectedOwner = kind != "availability-selection-only" && !createOwner;
         bool history = !legacy && selectedOwner && kind != "availability-missing-history";
         files = kind switch
         {
@@ -71,8 +72,10 @@ internal static class AgreementPdfCancelChecks
         };
         var snapshot = new SqlServerWorkspace.AgreementCardSnapshot(new ObjectProperties("Synthetic"), print, null, "", [], "displayed")
         {
-            LegalEnabled = true, SelectedLegal = selectedOwner ? legal : null, RequiresLegalSelection = !selectedOwner,
-            LegalCards = kind is "chooser-selection-changed" or "subject-owner-selection" ? [legal, legal with { Id = 18 }] : [legal], SignedLegalFiles = files,
+            LegalEnabled = true, SelectedLegal = selectedOwner ? legal : null, RequiresLegalSelection = !selectedOwner && !createOwner,
+            LegalCards = createOwner ? [] : kind is "chooser-selection-changed" or "subject-owner-selection" ? [legal, legal with { Id = 18 }] : [legal],
+            SignedLegalFiles = createOwner ? [] : files,
+            OwnedLegalCreateBasis = createOwner ? new(epoch, 13, "Synthetic", "") : null,
             ScopedPdfHistory = history ? new(new(17,13,@"C:\synthetic-pdf-owner",cursor),files) : null,
             ScopedCursor = legacy ? null : cursor,
             OwnedSubjectBasis = kind == "subject" || kind == "stale" || subjectOwner || kind.StartsWith("chooser-", StringComparison.Ordinal) ? basis : null,
@@ -95,6 +98,7 @@ internal static class AgreementPdfCancelChecks
             host.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Need(page.IsLoaded, "card did not load");
             SnapshotField.SetValue(page, snapshot);
+            if (createOwner) typeof(AgreementCardView).GetField("_ownedLegalCreateBasis", Members)!.SetValue(page, snapshot.OwnedLegalCreateBasis);
             Invoke(page, "InitializeLegal", snapshot);
             Invoke(page, "SetSelectionOnly", snapshot.RequiresLegalSelection);
             fields.IsEnabled = true;
@@ -109,6 +113,50 @@ internal static class AgreementPdfCancelChecks
             status.Text = "unchanged";
             var open = (Button)page.FindName("OpenLegalPdfButton");
             var add = (Button)page.FindName("AddLegalPdfButton");
+            if (createOwner)
+            {
+                save.IsEnabled = (bool)Invoke(page, "CanSaveCard", snapshot, null)!;
+                var create = (Button)page.FindName("NewLegalButton");
+                var number = (TextBox)page.FindName("AgreementNumberBox");
+                var date = (TextBox)page.FindName("AgreementDateBox");
+                var draft = typeof(AgreementCardView).GetField("_ownedLegalCreateDraft", Members)!;
+                bool preclick = kind == "create-owner-preclick";
+                Need(create.IsEnabled == !preclick && !save.IsEnabled, "wrong empty card admission");
+                create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (preclick)
+                {
+                    Need(!(bool)draft.GetValue(page)! && number.IsReadOnly && date.IsReadOnly && subject.IsReadOnly && !save.IsEnabled,
+                        "revoked owner opened the first-legal draft");
+                    return;
+                }
+                Need((bool)draft.GetValue(page)! && !create.IsEnabled && save.IsEnabled &&
+                    !number.IsReadOnly && !date.IsReadOnly && !subject.IsReadOnly, "actual New failed to open valid draft");
+                number.Text = "NEW-01";
+                date.Text = "26.12.2026";
+                subject.Text = "unsaved first agreement";
+                bool revokedDuringPrepare = false;
+                if (kind == "create-owner-reentrant")
+                    save.IsEnabledChanged += (_, _) =>
+                    {
+                        if (!save.IsEnabled)
+                        {
+                            revokedDuringPrepare = true;
+                            liveFloor = null;
+                        }
+                    };
+                else liveFloor = null;
+                save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Need(!(bool)typeof(AgreementCardView).GetField("_saving", Members)!.GetValue(page)! &&
+                    typeof(AgreementCardView).GetField("_ownedLegalCreatePending", Members)!.GetValue(page) is null,
+                    "revoked first-legal command entered queue or retained pending outcome");
+                Need((bool)draft.GetValue(page)! && number.Text == "NEW-01" && date.Text == "26.12.2026" &&
+                    subject.Text == "unsaved first agreement", "revoked draft lost input");
+                Need(!save.IsEnabled && number.IsReadOnly && date.IsReadOnly && subject.IsReadOnly &&
+                    status.Text.Contains("Карточка изменилась", StringComparison.Ordinal),
+                    "revoked first-legal draft remained writable");
+                if (kind == "create-owner-reentrant") Need(revokedDuringPrepare, "no actual reentrant post-Prepare revocation");
+                return;
+            }
             if (subjectOwner)
             {
                 // Use the ordinary card's shared paint predicate; do not make a
@@ -278,5 +326,11 @@ internal static class AgreementPdfCancelChecks
             Console.WriteLine("PASS SUBJECT Save owner: " + kind);
         }
         Console.WriteLine("SUBJECT_SAVE_OWNER_RESULT 3/3 actual Save stale or reentrant before queue, input retained; no SQL");
+        foreach (var kind in new[] {"create-owner-preclick","create-owner-after-type","create-owner-reentrant"})
+        {
+            Check(kind);
+            Console.WriteLine("PASS FIRST LEGAL Create owner: " + kind);
+        }
+        Console.WriteLine("FIRST_LEGAL_CREATE_OWNER_RESULT 3/3 actual New and Save owner refusal before queue, draft retained; no SQL");
     }
 }

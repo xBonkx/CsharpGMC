@@ -49,6 +49,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--contract-dialog-legal-defaults-check"])
+        {
+            var app = CreateApplication();
+            try { ContractDialogLegalDefaultsChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--agreement-pdf-cancel-check"])
         {
             var app = CreateApplication();

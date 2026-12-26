@@ -9,9 +9,11 @@ public partial class ContractDialog
     private (string Number,string Date,long? Company)? _legacyLegalMetadata;
     private (string Number,string Date,long? Company,string Vat)? _independentMetadata;
     private bool _legalFieldsApplied;
+    private bool _explicitLegalCards;
     internal void ConfigureAgreements(IReadOnlyList<SqlServerAgreements.Values> cards,long? selectedId=null,string annexNumber="")
     {
         if (cards.Count == 0) return;
+        _explicitLegalCards = true;
         _legacyLegalMetadata = (NumberBox.Text,DateBox.Text,SelectedId(CompanyCombo));
         CompanyCombo.SelectedValuePath="Id";
         LegalAnnexNumberBox.Text = annexNumber;
@@ -58,5 +60,6 @@ public partial class ContractDialog
         LegalAgreementPanel.Visibility = SelectedKind() == "main" ? Visibility.Visible : Visibility.Collapsed;
         if (selectedId.HasValue) LegalAgreementCombo.SelectedValue = selectedId.Value;
         else LegalAgreementCombo.SelectedIndex = -1;
+        SyncKind();
     }
 }

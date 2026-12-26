@@ -657,12 +657,24 @@ public partial class AllContractActsWindow
         var dialog = new Window { Title = "Изменить номер и дату КС-3", Width = 410, SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel };
-        ok.Click += (_, _) => dialog.DialogResult = true;
+        DateTime? acceptedDate = null;
+        ok.Click += (_, _) =>
+        {
+            if (!KsCreateActDialog.TryParseVisibleDate(datePicker, out var parsed))
+            {
+                MessageBox.Show(dialog, "Проверьте дату КС-3.", "Изменить номер и дату КС-3",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                datePicker.Focus();
+                return;
+            }
+            acceptedDate = parsed.Date;
+            dialog.DialogResult = true;
+        };
         ModalFormKeyboard.Configure(dialog, input, cancel, input, datePicker, cancel, ok);
         dialog.Loaded += (_, _) => { if (input.IsKeyboardFocused) input.SelectAll(); };
         if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope)) return;
         var number = input.Text.Trim();
-        if (datePicker.SelectedDate is not DateTime date) return;
+        if (acceptedDate is not DateTime date) return;
         if (number == group.Key && date.Date == group.Date.Date) return;
         await ReassignAsync(group.Key, number, group.Acts.Select(a => a.Id).ToArray(), true, date.Date, cardCurrent);
     }
