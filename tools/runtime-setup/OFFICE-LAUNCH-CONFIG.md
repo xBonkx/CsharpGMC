@@ -42,3 +42,24 @@ export refuses and leaves the original bytes intact, then open the ordinary
 shortcut with the exported config and verify the actual process, SQL session,
 visible document, and read/write/Undo behavior. Missing or corrupt binding is
 not a successful S-01 launch.
+
+## Existing installations: one-time launcher transition
+
+The published v1.35.31 managed updater activates the selected archive before
+attempting its tiny bootstrap update. Its older runtime probe can also select
+x64 FX incorrectly on an x86-only installation. The new package/launcher checks
+and read-only packaged startup do not prove this old-to-new network update.
+A same-version local package cannot exercise the older binary's upgrade, and
+its offline install option is fresh-install-only. Do not silently substitute
+an altered old launcher or update an actual office installation during QA.
+
+For the separately authorized rollout, use one pilot PC first. Keep its normal
+shortcut and back up the existing tiny launcher and installed-version pointer.
+Arrange a controlled full (SC) managed-host transition before relying on
+compact updates; a one-time tiny EXE replacement alone retains the old managed
+host and does not fix its old update ordering/probe. Verify the new host,
+bootstrap PE version/source hash, compatible .NET Desktop 10 x64, the explicit
+runtime binding and actual workspace launch; only then verify the next compact
+update through the unchanged shortcut. Without compatible x64 Desktop runtime,
+retain the full package. Do not claim this pilot or release has been performed
+merely because local package checks passed.
