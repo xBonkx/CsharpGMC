@@ -25,7 +25,7 @@ public sealed class QuietScopedInputSourceTests
         foreach(var code in new[]{regular,overrun})
         {
             var display=code.IndexOf("var displayed=PreparedQuantityText(prepared,basis.Rows.Single().Target,row.Now);",StringComparison.Ordinal);
-            var begin=code.IndexOf("BeginScopedActWrite(prepared,row.Name+\": \"+raw)",StringComparison.Ordinal);
+            var begin=code.IndexOf("BeginScopedActWrite(prepared,row.Name+\": \"+raw",StringComparison.Ordinal);
             var show=code.IndexOf("ShowScopedQuantityInputAsync(row,displayed,completion)",StringComparison.Ordinal);
             Assert.True(display>=0 && begin>display && show>begin);
         }

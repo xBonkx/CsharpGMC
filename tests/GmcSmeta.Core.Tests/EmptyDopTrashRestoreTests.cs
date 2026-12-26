@@ -239,7 +239,7 @@ public sealed class EmptyDopTrashRestoreTests
         Assert.Contains("SqlEmptyDopTrashCommand.RequireSourceReceipt(conn, tx, cursor.ProtocolEpoch, nonce, evidence,", paired);
         Assert.Contains("SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, evidence, forWrite, present: false, token);", paired);
         Assert.Contains("(!forForget && record.Entry.DaysLeft <= 0)", paired);
-        Assert.Contains("source.Entry.Id, source.PayloadDigest, forWrite: true, token, checkExternal: true) != source.Family", paired);
+        Assert.Contains("source.Entry.Id, source.PayloadDigest, forWrite: true, token, checkExternal: true, allowRetainedMain: false) != source.Family", paired);
         var core = File.ReadAllText(Path.Combine(db, "SqlServerTrashRestore.cs"));
         var forget = core[core.IndexOf("internal static bool ForgetCore", StringComparison.Ordinal)..
             core.IndexOf("public static int Purge", StringComparison.Ordinal)];

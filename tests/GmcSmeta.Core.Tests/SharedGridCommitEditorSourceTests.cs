@@ -11,7 +11,7 @@ public sealed class SharedGridCommitEditorSourceTests
     [InlineData("EstimateView.Sections.cs")]
     [InlineData("EstimateView.Materials.cs")]
     [InlineData("EstimateView.SummaryRoundTrip.cs")]
-    [InlineData("CostSummaryPane.SummaryRoundTrip.cs")]
+    // The removed standalone CostSummaryPane round-trip shared the live EstimateView route above.
     [InlineData("ActsEditorView.CreateAct.cs")]
     [InlineData("ActsEditorView.MoreCommands.cs")]
     [InlineData("ActsEditorView.ExtraMenu.cs")]

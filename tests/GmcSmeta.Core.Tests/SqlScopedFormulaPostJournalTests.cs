@@ -440,7 +440,10 @@ public sealed class SqlScopedFormulaPostJournalTests
         Assert.NotNull(root);
         var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
         var cells = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedCells.cs"));
-        Assert.Contains("row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: true", cells);
+        var grouped = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.FinancialGraph.cs"));
+        Assert.Contains("var key = row.GroupKey;",grouped);
+        Assert.Contains("PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true)",grouped);
+        Assert.Contains("if (!displayedMembers.SequenceEqual(ids)) throw new SqlWriteDependencyException",grouped);
         var command = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceKeyCommand.cs"));
         var physical = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceWriteSql.cs"));
         Assert.Contains("RequiresOwnedFormulaCreationJournalProof && displayGroup?.Mode == SqlCostGroupMode.EstimateSame", command);
@@ -470,7 +473,10 @@ public sealed class SqlScopedFormulaPostJournalTests
         Assert.Contains("bool formulaCreationFromEstimateEditor = false", cells);
         Assert.Contains("formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor", cells);
         Assert.Contains("formulaCreationFromEstimateEditor: true", cells);
-        Assert.Contains("row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: true", cells);
+        var grouped = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.FinancialGraph.cs"));
+        Assert.Contains("var key = row.GroupKey;",grouped);
+        Assert.Contains("PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true)",grouped);
+        Assert.Contains("if (!displayedMembers.SequenceEqual(ids)) throw new SqlWriteDependencyException",grouped);
         foreach (var other in new[] { "Materials", "CostSummary", "Work" })
             Assert.DoesNotContain("formulaCreationFromEstimateEditor",
                 File.ReadAllText(Path.Combine(app, $"EstimateView.{other}.cs")));

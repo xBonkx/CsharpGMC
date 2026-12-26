@@ -68,8 +68,11 @@ public sealed class ScopedTagNoteEditTests
         Assert.Contains("SaveScopedTagAsync(command, basis.Cursor, basis, undoNote: true)", window);
         Assert.Contains("readback.SelectedId is long tagId ? new(pending.Command, result, tagId) : null", window);
         var shared = Read("GmcSmeta.Core/Db/SqlServerWorkspaceReferenceWrites.cs");
-        Assert.Contains("if (!string.Equals(before.Rules, desired.Rules, StringComparison.Ordinal) &&", shared);
-        Assert.Contains("WHERE form=@key AND locked=1", shared);
+        Assert.Contains("RequireUnchangedSignedTagRules(conn, tx, before, desired);", shared);
+        Assert.Contains("if (!ChangesTagRuleSemantics(before.Rules, desired.Rules)) return;", shared);
+        Assert.Contains("if (string.Equals(before, desired, StringComparison.Ordinal)) return false;", shared);
+        Assert.Contains("WHERE c.form=@key AND (c.locked=1 OR EXISTS(", shared);
+        Assert.Contains("WHERE a.contract_id=c.id AND (a.signed IS NULL OR a.signed<>0)", shared);
         var code = Read("GmcSmeta.Core/Db/SqlTagUpdateCommand.cs");
         Assert.Contains("current != original", code);
         var journal = code.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, updatedReceipt)", StringComparison.Ordinal);

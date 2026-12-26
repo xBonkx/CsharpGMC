@@ -18,7 +18,8 @@ public sealed class CardImportTargetSourceTests
         Assert.Contains("!_objectCardTransitionPending && ReferenceEquals(PageHost.Content, ObjectPage)", code);
         Assert.Contains("_selectedObject?.Id == doc.ObjectId", code);
         Assert.Contains("mode == CurrentMode && CardDocumentCurrent(doc)", code);
-        Assert.Contains("button.IsLoaded && mode == CurrentMode && CardDocumentCurrent(target)", code);
+        Assert.Contains("button.IsLoaded && button.IsVisible && button.IsEnabled",code);
+        Assert.Contains("Equals(button.Tag, id) && mode == CurrentMode && CardDocumentCurrent(target)",code);
         Assert.Contains("new MenuItem { Header = \"Добавить / выбрать подписанный PDF…\" }", code);
     }
 

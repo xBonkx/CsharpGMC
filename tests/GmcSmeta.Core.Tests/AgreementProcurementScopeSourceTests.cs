@@ -18,7 +18,7 @@ public sealed class AgreementProcurementScopeSourceTests
         Assert.Contains("CASE WHEN c.object_id=sh.object_id THEN c.id END AS contract_id", sql);
         var start = sql.IndexOf("public static List<ShipmentLineRow> LinesOf", StringComparison.Ordinal);
         var guard = sql.IndexOf("if (r.IsDBNull(9))", start, StringComparison.Ordinal);
-        var map = sql.IndexOf("list.Add(new ShipmentLineRow", start, StringComparison.Ordinal);
+        var map = sql.IndexOf("var line = new ShipmentLineRow(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && guard > start && map > guard);
         Assert.Contains("ContractId = SqlInteger.ReadInt64(r, 9)", sql);
         Assert.Contains("ContractId = line.ContractId, PositionId = line.PositionId",

@@ -83,14 +83,14 @@ public sealed class SqlStageDeleteTerminalTests
         var locator=adapter[adapter.IndexOf("private long ReadRestoredId(",StringComparison.Ordinal)..
             adapter.IndexOf("internal Task<long> ReadConfirmedRestoredIdAsync(",StringComparison.Ordinal)];
         Assert.Contains("c.stage_of=i.[full] AND c.object_id=i.[owner]",locator);
-        Assert.Contains("c.stage_no=i.[number] AND c.kind=N'kp' AND c.stage_rest=0 AND c.locked=0",locator);
+        Assert.Contains("c.stage_no=i.[number] AND c.kind=N'kp' AND c.stage_rest=i.[rest] AND c.locked=i.[rest]",locator);
         Assert.Contains("c.base_contract_id IS NULL AND c.stage_sum IS NULL",locator);
         Assert.Contains("f.kind=N'kp' AND f.stage_of IS NULL AND f.stage_rest=0",locator);
         Assert.Contains("f.base_contract_id IS NULL AND f.locked=0",locator);
         Assert.Contains("c.company_id=i.[company] OR (c.company_id IS NULL AND i.[company] IS NULL)",locator);
         Assert.Contains("f.company_id=c.company_id OR (f.company_id IS NULL AND c.company_id IS NULL)",locator);
         Assert.Contains("CompanyId = stage.GetProperty(\"company_id\")",adapter);
-        Assert.Contains("company=t.Snapshot.CompanyId",locator);
+        Assert.Contains("company=t.Snapshot.CompanyId,rest=t.Snapshot.EmptyRestSource is not null",locator);
         Assert.Contains("ml.document_id IN (f.id,c.id)",locator);
         Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id)",locator);
         Assert.Contains("N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id)",locator);
@@ -112,7 +112,7 @@ public sealed class SqlStageDeleteTerminalTests
         var receipt = source.IndexOf("return new(intent,", parent, StringComparison.Ordinal);
         Assert.True(proof > parent && receipt > proof, "The receipt must follow the physical stage and durable trash proof.");
         Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts removed WHERE removed.id=@stage)", source[..apply]);
-        Assert.Contains("ReadDeletionProof(conn, tx, token)", source[..apply]);
+        Assert.Contains("ReadDeletionProof(conn, tx, token, source is null ? null : ReadEmptyRestTrashId(conn, tx, token))", source[..apply]);
     }
 
     [Fact]
@@ -148,7 +148,8 @@ public sealed class SqlStageDeleteTerminalTests
             source.IndexOf(receipt, write, StringComparison.Ordinal) > tagCheck);
         if(file=="SqlStageRestoreCommand.cs")
         {
-            var post=source.IndexOf("var after=VerifyFamilyAfterRestore(",write,StringComparison.Ordinal);
+            var post=source.IndexOf("var after=original.RestDeletion is null ? VerifyFamilyAfterRestore(",write,StringComparison.Ordinal);
+            Assert.True(post>write);
             var callerReceipt=source.IndexOf("return new(intent,",post,StringComparison.Ordinal);
             Assert.True(post>write&&callerReceipt>post&&callerReceipt<tagCheck);
         }

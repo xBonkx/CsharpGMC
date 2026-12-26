@@ -12,7 +12,7 @@ public sealed class ConsequentialConfirmationSourceTests
     }
 
     [Theory]
-    [InlineData("EstimateView.Import.cs", "MessageBoxImage.Question, MessageBoxResult.Cancel);", "if (mode == MessageBoxResult.Cancel) return;")]
+    [InlineData("EstimateView.Import.cs", "MessageBoxImage.Question, MessageBoxResult.Cancel);", "if (mode == MessageBoxResult.Cancel || !RouteIdentityCurrent() || !CanAppendImport(revision)) return;")]
     [InlineData("PtoWindow.Packages.cs", "MessageBoxButton.YesNoCancel,MessageBoxImage.Question,MessageBoxResult.Cancel);", "if(kind==MessageBoxResult.Cancel)return;")]
     [InlineData("MetalRegisterWindow.cs", "\"Учёт металла\",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)", "!= MessageBoxResult.Yes) return;")]
     [InlineData("MetalRegisterWindow.cs", "\"Первоначальный импорт\",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)", "!= MessageBoxResult.Yes) return;")]

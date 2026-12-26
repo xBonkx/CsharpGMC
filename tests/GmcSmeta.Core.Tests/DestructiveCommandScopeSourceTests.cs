@@ -73,7 +73,7 @@ public sealed class DestructiveCommandScopeSourceTests
         var capture=Source("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("captureDeletion:false",capture);
         Assert.Contains("SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token)",capture);
-        Assert.Contains("DeletionLinesDigest=ReadNativeDeletionLines",lifecycle);
+        Assert.Contains("DeletionLinesDigest=original.NativeLinesDigest ?? ReadNativeDeletionLines",lifecycle);
         Assert.DoesNotContain("original.Header.Identity.Form.Length==0",capture);
         Assert.Contains("RequireDeletionEligibility(original)",lifecycle);
         Assert.Contains("Dependencies(bindGrossAdjustment:true)",lifecycle);

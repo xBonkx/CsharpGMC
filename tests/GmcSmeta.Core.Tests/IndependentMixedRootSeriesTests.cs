@@ -415,10 +415,14 @@ public sealed class IndependentMixedRootSeriesTests
         Assert.Contains("CurrentMaterialMoneyPair(token,row,first",offer);
         Assert.Contains("ReferenceEquals(draft.Inputs,first.Command.Intent.Changes)",offer);
         Assert.Contains("if(offer.Native.Command.Adapter is SqlPurchasePriceKeyCommand && note is null)return null",offer);
-        Assert.Contains("if(offer.UnitOrigin is not null && (mode!=\"materials\" || !UnitMaterialNumber(field,number?.Field)))return null",offer);
+        Assert.Contains("if(offer.UnitOrigin is not null && !UnitMaterialTarget(mode,field,number,note))return null",offer);
         Assert.Contains("(field,native) is (\"qty\",SqlPositionNumericField.Quantity) or (\"purchase_price\",SqlPositionNumericField.PurchasePrice)",offer);
         Assert.Contains("writer.IsDirectMaterialsPurchasePrice && writer.IsIndependentLiteralPrice",offer);
-        Assert.Contains("!UnitMaterialNumber(admission.Field,admission.Number?.Field) || !UnitMaterialWriter(admission.Field,next)",offer);
+        Assert.Contains("mode==\"materials\" &&",offer);
+        Assert.Contains("field==\"cost_note\" && note.Field==field && number is null",offer);
+        Assert.Contains("command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}",offer);
+        Assert.Contains("UnitMaterialNumber(field,number?.Field) && (command is null || UnitMaterialWriter(field,command))",offer);
+        Assert.Contains("!UnitMaterialTarget(_visibleEstimateMode,admission.Field,admission.Number,admission.Note,next)",offer);
         Assert.Contains("field==\"purchase_price\" && !NativePlanMatches(parent.Source,number)",offer);
         Assert.Contains("ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false",offer);
         Assert.Contains("writer.MatchesOrdinaryTextQueueOriginal(identity,first.Id,\"unit\")",offer);

@@ -47,7 +47,7 @@ public sealed class SharedTextRoleCoverageTests
     }
 
     [Theory]
-    [InlineData("CostSummaryPane.xaml")]
+    // The single embedded totals panel below owns the removed standalone totals table.
     [InlineData("EstimateTotalsPanel.xaml")]
     public void TotalsTableUsesSharedFontRole(string file)
     {

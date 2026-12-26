@@ -171,7 +171,10 @@ public sealed class SqlServerSectionsTests
         var route = App("EstimateView.ScopedSectionCreate.cs");
         Assert.Contains("ReferenceEquals(anchorRow, selected ??", route);
         Assert.Contains("owner, submittedName, anchor, subsection)", route);
-        Assert.Contains("!command.MatchesCreatedProjection(loaded.Estimate, proof.Id)", route);
+        Assert.Contains("!proof.Matches(loaded.Estimate, pending.Receipt, pending.Command.Intent.OperationId)", route);
+        Assert.Contains("ReferenceEquals(document, Document) && ReferenceEquals(receipt, Receipt) && Receipt.OperationId == operation", route);
+        Assert.Contains("command.FixtureNonce != _scopedReadNonce", route);
+        Assert.Contains("pending.Command.Intent.ClientSessionId != _scopedSession", route);
         Assert.Contains("createSystem.MatchesCreatedProjection(document, id)", App("EstimateView.ScopedDiscount.cs"));
         var command = Db("SqlSectionCreateCommand.cs");
         Assert.Contains("new(id, plan.ParentId)", command);

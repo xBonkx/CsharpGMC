@@ -89,14 +89,14 @@ public sealed class ContractTransferPolicyTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId, readLegal: SqlServerAgreements.Enabled(conn,tx), captureNativeHeader: true);", source);
+        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal,captureNativeHeader:true);", source);
         Assert.Contains("readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true", source);
         Assert.Contains("(readLegal ? \",annex_number\" : \"\")", source);
         Assert.Contains("captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6, readLegal) : null", source);
         Assert.Contains(",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at", source);
         var preview = source.Split("public static ContractTransferSnapshot DescribeContractTransfer(", StringSplitOptions.None)[1]
             .Split("internal static void RequireTransferDocumentPostimage(", StringSplitOptions.None)[0];
-        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId);", preview);
+        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal);", preview);
         Assert.DoesNotContain("captureNativeHeader", preview);
         Assert.Contains("expectedPostimage.Add(doc with { ObjectId = targetId, Order = order, LegalId = targetLegal });", source);
     }

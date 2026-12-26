@@ -56,10 +56,10 @@ public sealed class HistoryReadLifecycleTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerHistory.cs"));
         var start = source.IndexOf("public static HistorySnapshot ReadSnapshot(", StringComparison.Ordinal);
-        var end = source.IndexOf("private static SqlConnection OpenRead(", StringComparison.Ordinal);
+        var end = source.IndexOf("private static void ValidateLimit(", StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var snapshot = source[start..end];
-        Assert.Equal(1, snapshot.Split("OpenRead(connectionString, token)", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, snapshot.Split("SqlReadCancellation.Open(connectionString, token)", StringSplitOptions.None).Length - 1);
         Assert.Contains("if (contractId is not long id)", snapshot);
         Assert.Contains("List(conn, null, limit, token)", snapshot);
         Assert.Contains("for (var attempt = 0; attempt < 2; attempt++)", snapshot);

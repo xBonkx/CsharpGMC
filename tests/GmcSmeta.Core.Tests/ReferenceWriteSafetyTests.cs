@@ -24,7 +24,7 @@ public sealed class ReferenceWriteSafetyTests
         Assert.True(start >= 0);
         var end = all.IndexOf("public sealed class ", start + 1, StringComparison.Ordinal);
         var source = end < 0 ? all[start..] : all[start..end];
-        Assert.Equal(window == "CompanyWindow" ? 4 : 3, source.Split("_operation.TryEnter(this)").Length - 1);
+        Assert.Equal(4, source.Split("_operation.TryEnter(this)").Length - 1);
         Assert.Contains("if (_operation.IsBusy && _readCancellation is null) { e.Cancel = true; return; }", source);
         Assert.Contains("_readCancellation?.Cancel();", source);
         Assert.Contains("await LoadCoreAsync(selectId, cancellation.Token)", source);
@@ -245,7 +245,9 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this,",ui);
         Assert.Contains("() => _pendingTag is not null || _operation.IsBusy && _readCancellation is null",ui);
         var guard=Source("GmcSmeta.App/ReferenceWindowOperation.cs");
-        Assert.Contains("for (var owner = includeWindow ? window : window.Owner; owner is not null; owner = owner.Owner)",guard);
+        Assert.Contains("lease.Include(includeWindow ? window : window.Owner);",guard);
+        Assert.Contains("for (var owner = window; owner is not null; owner = owner.Owner)",guard);
+        Assert.Contains("owners.Add(owner)",guard);
         Assert.Contains("owner.Closing += guard;",guard);
         Assert.Contains("foreach (var owner in owners) owner.Closing -= guard;",guard);
         Assert.Contains("window.Closed += Detach;",guard);

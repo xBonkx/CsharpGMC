@@ -251,7 +251,7 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.NotNull(root);
         string Read(string path) => File.ReadAllText(Path.Combine(root!.FullName, "src", path));
         var witness = Read("GmcSmeta.Core/Db/SqlServerCostSummary.Read.cs");
-        Assert.Contains("NativeInvoiceFact = r.IsDBNull(11) ? null : r.GetDouble(11)", witness);
+        Assert.Contains("NativeInvoiceFact=reader.IsDBNull(11)?null:reader.GetDouble(11)", witness);
         var feed = Read("GmcSmeta.App/EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("allowProcurementFact: factKeys.Length != 0", feed);
         Assert.Contains("SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length", feed);
@@ -311,7 +311,10 @@ public sealed class SqlScopedPurchasePriceTests
         var app = Read("GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Equal(1, app.Split("clearSalePrice: field == \"price\"", StringSplitOptions.None).Length - 1);
         Assert.Contains("ClearMaterialsAsync", app);
-        Assert.Contains("clearMaterialsPrice: clearSalePrice", app);
+        Assert.Contains("PrepareMaterialsNumberGroup(nonce, rows, operation, _scopedSession, value, groupKeys, clearSalePrice)",app);
+        Assert.Contains("requireInEstimate: true, clearMaterialsPrice: clearPrice",app);
+        Assert.Contains("protectCostQuantity:true,clearPrice:clearSalePrice",app);
+        Assert.Contains("clearMaterialsPrice:clearPrice",Read("GmcSmeta.App/EstimateView.CostTabIdentity.cs"));
         var command = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
         Assert.Contains("materialsPriceClear || Field == SqlPositionNumericField.PurchasePrice", command);
         Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear);", command);

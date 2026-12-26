@@ -80,8 +80,13 @@ public sealed class ScopedObjectCreateSourceTests
         Assert.Contains("target.RequireIdentity(conn, tx)", source);
         Assert.Contains("SqlRuntimeInstaller.RequireIdle(conn, tx)", source);
         Assert.Contains("SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive", source);
-        Assert.Contains("p.epoch=@epoch", source);
-        Assert.Contains("CONVERT(varbinary(64),@deployment)", source);
+        Assert.Contains("WHERE id=1 AND protocol_version=2 AND epoch=@epoch", source);
+        Assert.Contains("SqlRuntimeSecurity.ActiveDeploymentPredicate",source);
+        Assert.Contains("SqlRuntimeSecurity.IdentityPredicateFor(version)",source);
+        Assert.Contains("identity.Replace(\"@nonce\",\"@deployment\",StringComparison.Ordinal)",source);
+        var identity=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlRuntimeSecurity.cs"));
+        Assert.Contains("CONVERT(varbinary(64),r.deployment_id)=CONVERT(varbinary(64),@nonce)",identity);
+        Assert.Contains("r.epoch=p.epoch AND p.protocol_version=2",identity);
         Assert.Contains("CompleteGuardCoveragePredicate", source);
         var common = source.Split("private static void RequireUpgrade(")[1].Split("private static void RequireExactInstallation(")[0];
         Assert.Contains("RequireExactInstallation(conn, tx, deployment, epoch);",common);

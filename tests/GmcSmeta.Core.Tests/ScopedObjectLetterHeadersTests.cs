@@ -10,7 +10,7 @@ public sealed class ScopedObjectLetterHeadersTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !Directory.Exists(Path.Combine(root.FullName, "src", project))) root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", project, path));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", project, path)).Replace("\r\n","\n");
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public sealed class ScopedObjectLetterHeadersTests
     public void GlobalScopeProjectsOnlyHeadersForAdmittedActiveOwnersAndKeepsFullList()
     {
         var sql = SqlServerLetters.AccessibleObjectHeaderSql;
-        Assert.Equal("SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,o.name", sql.Split('\n')[0]);
+        Assert.Equal("SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,o.name", sql.Split('\n')[0].TrimEnd('\r'));
         Assert.Contains("COALESCE(owner.objectId,c.object_id) AND o.archived=0", sql);
         Assert.Contains("owner.objects<=1 AND owner.contracts<=1", sql);
         Assert.Contains("owner.objectId=o.id OR ISNULL(owner.objectType,0)=0", sql);

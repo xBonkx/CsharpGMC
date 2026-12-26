@@ -44,6 +44,6 @@ public sealed class StartupTraceCoverageTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, path)))
             root = root.Parent;
         Assert.NotNull(root);
-        Assert.Contains(marker, File.ReadAllText(Path.Combine(root!.FullName, path)));
+        Assert.Contains(marker, File.ReadAllText(Path.Combine(root!.FullName, path)).Replace("\r\n","\n"));
     }
 }

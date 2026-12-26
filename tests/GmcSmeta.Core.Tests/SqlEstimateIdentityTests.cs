@@ -1122,8 +1122,10 @@ public sealed class SqlEstimateIdentityTests
         // dependency exclusions and keeps unsigned/signed cost admission distinct.
         var plain=SqlPlainPositionRead.SummaryRootProofSql;
         Assert.Contains("p.parent_id IS NULL AND p.stage_src IS NULL",plain);
-        Assert.Contains("d.stage_of=c.id OR d.base_contract_id=c.id",plain);
-        Assert.Contains("ch.parent_id=p.id OR ch.stage_src=p.id",plain);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)",plain);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)",plain);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id)",plain);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id)",plain);
         Assert.Contains("dbo.act_lines al WHERE al.position_id=p.id",plain);
         Assert.Contains("(@mask & 93)=0 OR c.locked=0",plain);
     }

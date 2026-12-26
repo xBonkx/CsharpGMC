@@ -50,9 +50,11 @@ public sealed class OwnedEstimateKpArchiveSourceTests
         var helper = verifier[verifier.IndexOf("internal static string ReadRestArchiveProof(", StringComparison.Ordinal)..
             verifier.IndexOf("private const string StageGraphSql", StringComparison.Ordinal)];
         Assert.Contains("ReadStageDistributionCore(conn, fullId, tx, token)", helper);
-        Assert.Contains("SqlStageCreationCommand.AppendRestDigestRead(cmd, includeExistingRest: true)", helper);
-        Assert.Contains("VerifyStageGraph(reader, true, distribution.Rows, existingCopy: true, token)", helper);
-        Assert.Contains("SqlStageCreationCommand.ReadRestDigestResults(reader, token)", helper);
+        Assert.Contains("distribution.Remaining?.Id != restId", helper);
+        Assert.Contains("return ReadExistingRestGraph(conn, tx, fullId, restId, distribution.Rows, token)", helper);
+        Assert.Contains("SqlStageCreationCommand.AppendRestDigestRead(cmd, includeExistingRest: empty is null", helper);
+        Assert.Contains("VerifyStageGraph(reader, true, rows, existingCopy: true, token)", helper);
+        Assert.Contains("SqlStageCreationCommand.ReadRestDigestResults(reader, token,", helper);
         Assert.DoesNotContain("KpArchiveExists", helper);
         Assert.DoesNotContain("UPDATE ", helper);
         var creator = Source("src/GmcSmeta.Core/Db/SqlServerStages.cs");

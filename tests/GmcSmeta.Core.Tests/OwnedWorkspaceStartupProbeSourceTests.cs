@@ -298,7 +298,7 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         AssertOrdered(protocol, "internal static void AppendEnter(", "if (schema32FixtureNonce is null) SqlWriteClientAdmission.RequireLegacyProcess();",
             "else DemoMode.RequireOwnedProcessNonce(schema32FixtureNonce);", "AppendRequireEpoch(command, intent);");
         var preparation = Source("SqlWritePreparation.cs", "GmcSmeta.Core", "Db");
-        AssertOrdered(preparation, "SqlWriteReceiptStore.AppendLookup(command, intent);",
+        AssertOrdered(preparation, "SqlWriteReceiptStore.AppendLookup(command, intent, kpCopy);",
             "command.CommandText += \"IF @@ROWCOUNT=0 BEGIN \"", "SqlWriteProtocolAdmission.AppendEnter(command, intent",
             "SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);", "command.CommandText += \" END; \"");
         var feed = Source("SqlWriteNotificationFeed.cs", "GmcSmeta.Core", "Db");

@@ -50,7 +50,7 @@ public sealed class SqlServerBulkDeleteTests
         while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerPositions.BulkDelete.cs"));
-        var dml=source.IndexOf("DECLARE @expectedChildren",StringComparison.Ordinal);
+        var dml=source.IndexOf("if (!DeleteStagedPositionRows(conn,tx,contractId))",StringComparison.Ordinal);
         var audit=source.IndexOf("LogPositionChanges(conn, tx",StringComparison.Ordinal);
         var revision=source.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal);
         var terminal=source.IndexOf("using (var terminal = new SqlCommand(BulkDeleteNativeAbsentSql",StringComparison.Ordinal);
@@ -58,19 +58,23 @@ public sealed class SqlServerBulkDeleteTests
         Assert.True(dml>=0 && audit>dml && revision>audit && terminal>revision && commit>terminal,
             "The exact staged deletion must be proved after the last write but before COMMIT.");
         Assert.Contains("requested.Select(row => row.Id).SequenceEqual(selectedIds)",source[..dml]);
-        Assert.Contains("p.system_id=d.system_id AND p.parent_id=d.parent_id",source[dml..audit]);
-        Assert.Contains("p.system_id=d.system_id AND p.parent_id IS NULL AND d.parent_id IS NULL",source[dml..audit]);
-        Assert.Contains("IF @@ROWCOUNT<>@expectedChildren",source[dml..audit]);
-        Assert.Contains("IF @@ROWCOUNT<>@expectedRoots",source[dml..audit]);
+        var cascadeStart=source.IndexOf("private static bool DeleteStagedPositionRows(",StringComparison.Ordinal);
+        var cascadeEnd=source.IndexOf("private static SaveResult RollbackBulkDelete(",StringComparison.Ordinal);
+        Assert.True(cascadeStart>commit && cascadeEnd>cascadeStart);
+        var cascade=source[cascadeStart..cascadeEnd];
+        Assert.Contains("p.system_id=d.system_id AND p.parent_id=d.parent_id",cascade);
+        Assert.Contains("p.system_id=d.system_id AND p.parent_id IS NULL AND d.parent_id IS NULL",cascade);
+        Assert.Contains("IF @@ROWCOUNT<>@expectedChildren",cascade);
+        Assert.Contains("IF @@ROWCOUNT<>@expectedRoots",cascade);
         foreach(var count in new[]{"Procurement","Movements","ShipmentLines","Children","Roots"})
-            Assert.Contains($"IF @@ROWCOUNT<>@expected{count} BEGIN SELECT CAST(0 AS int); RETURN; END;",source[dml..audit]);
-        Assert.Contains("using (var result = delete.ExecuteReader())",source[dml..audit]);
-        Assert.Contains("ReadBulkDeleteProof(result)",source[dml..audit]);
-        Assert.Contains("return RollbackBulkDelete(tx, revision,", source[dml..audit]);
+            Assert.Contains($"IF @@ROWCOUNT<>@expected{count} BEGIN SELECT CAST(0 AS int); RETURN; END;",cascade);
+        Assert.Contains("using var result=delete.ExecuteReader();",cascade);
+        Assert.Contains("ReadBulkDeleteProof(result)",cascade);
+        Assert.Contains("return RollbackBulkDelete(tx, revision,",source[dml..audit]);
         Assert.Contains("using (var result = terminal.ExecuteReader())",source[terminal..commit]);
         Assert.Contains("ReadBulkDeleteProof(result)",source[terminal..commit]);
         Assert.Contains("return RollbackBulkDelete(tx, revision,", source[terminal..commit]);
-        Assert.Contains("tx.Rollback();\n        return SaveResult.Fail(error, revision);", source);
+        Assert.Contains("tx.Rollback();\n        return SaveResult.Fail(error, revision);", source.Replace("\r\n","\n"));
         var proof=source[source.IndexOf("private const string BulkDeleteNativeAbsentSql",StringComparison.Ordinal)..];
         foreach(var table in new[]{"positions","procurement","movements","shipment_lines","act_lines"})
             Assert.Contains($"FROM dbo.{table}",proof);

@@ -95,7 +95,7 @@ public sealed class SqlLargePasteTerminalTests
         Assert.Contains("AND {{PlainInsertedPositionDefaultsSql}}",read);
         Assert.Contains("p.formulas IS NOT NULL AND DATALENGTH(p.formulas)=0",read);
         Assert.Contains("p.work_price IS NULL",read);
-        var start=source.IndexOf("private const string PlainInsertedPositionDefaultsSql",StringComparison.Ordinal);
+        var start=source.IndexOf("internal const string PlainInsertedPositionDefaultsSql",StringComparison.Ordinal);
         Assert.True(start>=0);
         var common=source[start..source.IndexOf("\"\"\";",start,StringComparison.Ordinal)];
         foreach(var field in new[]{ "num", "basis", "extra_json", "cost_note", "cost_color" })

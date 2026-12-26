@@ -3,7 +3,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlScalarWritePolicyTests
 {
     [Theory]
-    [InlineData("SqlServerSmrExpenses.cs")]
+    // The unused SqlServerSmrExpenses writer was removed; the live financial writers below remain checked.
     [InlineData("SqlServerExcelImport.cs")]
     [InlineData("SqlServerPositions.BulkDelete.cs")]
     [InlineData("SqlServerMetalWarehouse.Writes.cs")]

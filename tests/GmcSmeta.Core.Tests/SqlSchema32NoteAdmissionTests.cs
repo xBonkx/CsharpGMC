@@ -188,7 +188,9 @@ public sealed class SqlSchema32NoteAdmissionTests
         }
         Assert.Throws<ArgumentException>(()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
             Nonce,TooMany(),op,session,inputs,Guid.NewGuid()));
-        Assert.Equal(33,count);
+        // Bulk logical edits share the explicitly bounded price-like planner.
+        Assert.Equal(10001,SqlPurchasePriceKeyCommand.MaxOwnedPositions);
+        Assert.Equal(10002,count);
     }
 
     [Fact]
@@ -308,7 +310,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     }
 
     [Fact]
-    public void FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork()
+    public async Task FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork()
     {
         const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         Assert.Throws<InvalidOperationException>(() => SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,Nonce,[(7L,1L)],SqlProcurementField.FactCost));
@@ -320,7 +322,7 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Throws<InvalidOperationException>(() => { _ = SqlActAdjustmentCommand.CaptureOwnedSchema32Async(cs,Nonce,7,8); });
         Assert.Throws<InvalidOperationException>(() => { _ = SqlActAdjustmentCommand.CaptureSectionsAsync(cs,Nonce,7,8); });
         Assert.Throws<InvalidOperationException>(() => { _ = SqlContractDiscountCommand.CaptureOwnedSchema32Async(cs,Nonce,7); });
-        Assert.Throws<InvalidOperationException>(() => { _ = SqlServerAttachments.CaptureOwnedSchema32Async(cs,Nonce,7); });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SqlServerAttachments.CaptureOwnedSchema32Async(cs,Nonce,7));
         Assert.Throws<InvalidOperationException>(() => { _ = SqlServerAgreementFiles.CaptureOwnedSchema32Async(cs,Nonce,1,7); });
         Assert.Throws<InvalidOperationException>(() => { _ = SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(cs,Nonce,1,7); });
     }
