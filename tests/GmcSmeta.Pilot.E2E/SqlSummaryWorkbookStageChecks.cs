@@ -10,7 +10,7 @@ internal static class SqlSummaryWorkbookStageChecks
     private sealed record Draft(SqlMixedCellWriteCommand Outer, SqlSummaryWorkbookPart[] Parts);
     private sealed record Position(string Name, string Unit, double Qty, double Price, double? Purchase,
         long? Catalog, string? CatalogKey, string? Formulas, int Order);
-    private sealed record Procurement(long Id, long SupplierId, string Name, DateTime UpdatedAt, string UpdatedBy);
+    private sealed record Procurement(long Id, long? SupplierId, string? Name, DateTime UpdatedAt, string UpdatedBy);
     private sealed record Native(Dictionary<long,Position> Positions, Dictionary<long,Procurement> Purchases,
         SqlWriteValue[] Transport, Dictionary<string,long> Catalogs, Dictionary<string,long> Suppliers);
 
@@ -20,6 +20,8 @@ internal static class SqlSummaryWorkbookStageChecks
     private static string NewA(string nonce) => "QA workbook changed A " + nonce[..8];
     private static string NewB(string nonce) => "QA workbook changed B " + nonce[..8];
     private static string Supplier(string nonce) => "QA workbook new supplier " + nonce[..8];
+    private static string LinkedName(string nonce) => "QA workbook same root " + nonce[..8];
+    private static string LinkedSupplier(string nonce) => "QA workbook same root supplier " + nonce[..8];
 
     private static void Check(bool condition, string message)
     {
@@ -93,14 +95,15 @@ internal static class SqlSummaryWorkbookStageChecks
             FROM dbo.procurement q JOIN dbo.positions p ON p.id=q.position_id JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.suppliers s ON s.id=q.supplier_id WHERE sy.contract_id=@doc ORDER BY p.id,q.id;
             SELECT transport_cost,transport_amount,transport_note FROM dbo.contracts WHERE id=@doc;
-            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@oldA,@oldB,@newA,@newB) ORDER BY id;
-            SELECT name,id FROM dbo.suppliers WHERE name=@supplier ORDER BY id;
+            SELECT [key],id FROM dbo.catalog_items WHERE [key] IN(@oldA,@oldB,@newA,@newB,@linkedKey) ORDER BY id;
+            SELECT name,id FROM dbo.suppliers WHERE name IN(@supplier,@linkedSupplier) ORDER BY id;
             """,conn,tx);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=seed.Contract;
         void Key(string arg,string value)=>cmd.Parameters.Add(arg,SqlDbType.NVarChar,600).Value=value;
         Key("@oldA",Catalog.Key(A,Unit));Key("@oldB",Catalog.Key(B,Unit));
         Key("@newA",Catalog.Key(NewA(nonce),"м"));Key("@newB",Catalog.Key(NewB(nonce),Unit));
-        Key("@supplier",Supplier(nonce));
+        Key("@supplier",Supplier(nonce));Key("@linkedKey",Catalog.Key(LinkedName(nonce),Unit));
+        Key("@linkedSupplier",LinkedSupplier(nonce));
         using var reader=cmd.ExecuteReader();
         long? Id(int i)=>reader.IsDBNull(i)?null:reader.GetInt64(i);
         string? Text(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
@@ -111,7 +114,7 @@ internal static class SqlSummaryWorkbookStageChecks
         Check(positions.Keys.ToHashSet().SetEquals([seed.A,seed.B,seed.SupplierA,seed.SupplierB]) && reader.NextResult(),
             "Native workbook owner differs from the seed.");
         var purchases=new Dictionary<long,Procurement>();
-        while(reader.Read()) purchases.Add(reader.GetInt64(0),new(reader.GetInt64(1),reader.GetInt64(2),reader.GetString(3),
+        while(reader.Read()) purchases.Add(reader.GetInt64(0),new(reader.GetInt64(1),Id(2),Text(3),
             reader.GetDateTime(4),reader.GetString(5)));
         Check(reader.NextResult() && reader.Read() && reader.FieldCount==3,"Missing native transport.");
         var transport=Enumerable.Range(0,reader.FieldCount).Select(i=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i))).ToArray();
@@ -161,6 +164,48 @@ internal static class SqlSummaryWorkbookStageChecks
                 parts.Reverse()),parts);
         });
 
+    private static int ReadNativeOrder(SqlConnection conn,SqlTransaction tx,long contract,long id)
+    {
+        using var cmd=new SqlCommand("""
+            SELECT p.[order] FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE p.id=@position AND sy.contract_id=@contract;
+            """,conn,tx);
+        cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
+        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+        return SqlInteger.RequireInt32(cmd.ExecuteScalar()??throw new InvalidOperationException("Missing linked root native order."));
+    }
+
+    private static Draft CaptureFirstLink(string cs,string nonce,Seed seed,Guid operation,Guid session,Guid group)=>
+        Snapshot(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:cursor);
+            var graph=SqlFinancialGraphOriginal.Capture(conn,tx,seed.Contract,nonce,token:ct);
+            var native=SqlEstimateIdentityOriginal.Capture(conn,tx,nonce,graph.Identity,ct);
+            var row=native.Rows[seed.A];
+            var catalog=(long?)row.Catalog.Value;
+            var missing=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,seed.Contract,[seed.A],ct,
+                projectFirstAssignment:true).Single();
+            var identity=SqlEstimateIdentityCommand.PrepareExcelReplacementInSnapshot(conn,tx,native,graph,
+                [new(new(seed.A,LinkedName(nonce),Unit,null,null,null),ReadNativeOrder(conn,tx,seed.Contract,seed.A))],
+                cursor,checkpoint,session,operation,null,ct).AsWorkbookPart();
+            var supplier=SqlMaterialSupplierCreateCommand.CreateSummary(nonce,missing,catalog,null,
+                LinkedSupplier(nonce),operation,session).AsWorkbookPart();
+            var link=((ISqlSummaryWorkbookLinkedIdentityPart)identity).CreateSupplierLink(missing,catalog);
+            Check(link.BeforeCatalogId is >0 && link.AfterCatalogId==0 && link.Before.PositionId==seed.A,
+                "Same-root fixture must use a distinct generated catalogue key and an absent procurement.");
+            SqlSummaryWorkbookPart[] parts=[identity,supplier];
+            return new Draft(SqlMixedCellWriteCommand.CreateStagedSummaryWorkbook(nonce,operation,session,group,
+                parts.Reverse(),link),parts);
+        });
+
+    private static SqlWriteReceipt Child(SqlSummaryWorkbookPart part,SqlWriteReceipt receipt,byte[] artifact)
+    {
+        var changes=receipt.Changes.ToDictionary(c=>c.Target);
+        return new SqlWriteReceipt(part.Intent,part.Intent.Changes.Select(c=>changes[c.Target]))
+            {GeneratedIdentity=artifact};
+    }
+
     private static Dictionary<SqlSummaryWorkbookPartKind,byte[]> Decode(Draft draft,SqlWriteReceipt receipt,string nonce)
     {
         using var reader=new BinaryReader(new MemoryStream(receipt.GeneratedIdentity??throw new InvalidOperationException("No outer generated proof.")));
@@ -209,7 +254,7 @@ internal static class SqlSummaryWorkbookStageChecks
             var actual=after.Purchases[order[i]];var proof=mapped[i];
             Check(proof.Id==actual.Id && proof.Supplier.Id==actual.SupplierId && proof.Supplier.Name==actual.Name &&
                 actual.Name==Supplier(nonce) && proof.UpdatedAt==actual.UpdatedAt && proof.UpdatedBy==actual.UpdatedBy &&
-                after.Suppliers[actual.Name]==actual.SupplierId && after.Positions[order[i]]==before.Positions[order[i]],
+                after.Suppliers[actual.Name!]==actual.SupplierId && after.Positions[order[i]]==before.Positions[order[i]],
                 "Supplier generated IDs/touches were attached to the wrong physical roots.");
         }
         Check(proofs[SqlSummaryWorkbookPartKind.Transport].Length==0 &&
@@ -281,6 +326,120 @@ internal static class SqlSummaryWorkbookStageChecks
             "Terminal rollback left a member, generated directory key or durable journal.");
     }
 
+    private static void LateLinkedJournalRollback(string cs,string nonce,Seed seed,Draft draft,Native original,long root)
+    {
+        var command=draft.Outer;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,command.Intent,admitMissing:true,
+                    requiredKinds:command.RequiredKinds,schema32FixtureNonce:nonce,stagedSummary:command).State==SqlWriteJournalState.NotRecorded,
+                    "Unexpected linked workbook fault receipt.");
+                using var fault=new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_staged_link_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{command.Intent.OperationId:D}')
+                            UPDATE dbo.positions SET name=N'QA deliberately changed linked terminal' WHERE id={root};
+                    END;
+                    """,conn,tx);
+                fault.ExecuteNonQuery();
+                try
+                {
+                    _=command.ApplyAndRecordStagedSummary(conn,tx,command.Intent);
+                    throw new InvalidOperationException("Linked workbook accepted a postjournal changed member.");
+                }
+                catch(Exception error) when(error is SqlWriteDependencyException or DBConcurrencyException)
+                {
+                    Check(SqlWriteReceiptStore.Lookup(conn,tx,command.Intent).State==SqlWriteJournalState.Recorded,
+                        "Linked fault was not rejected after its provisional journal.");
+                }
+                catch(SqlException error) when(error.Number==51005 &&
+                    error.Message.Contains("Missing operation ownership or terminal operation",StringComparison.Ordinal))
+                { } // The exact terminal business guard can refuse the attempted change first.
+            }
+            finally{tx.Rollback();}
+        }
+        Check(JournalCount(cs,nonce,command.Intent.OperationId)==0 && SameAll(original,ReadNative(cs,nonce,seed)),
+            "Linked terminal fault left a durable member, directory key, or receipt.");
+    }
+
+    private static SqlWriteExecutionResult Recover(string cs,string nonce,Seed seed,SqlMixedCellWriteCommand command,
+        Guid session,SqlWriteExecutionResult saved,Native expected)
+    {
+        var before=JournalCount(cs,nonce);
+        var original=SqlWriteReceipt.RequireConfirmed(session,command.Intent,saved);
+        var recovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,command);
+        Check(recovered.AlreadyRecorded,"Typed linked recovery did not observe the original journal: "+
+            recovered.State+"/"+recovered.ErrorType+"/"+recovered.SqlErrorNumber);
+        Confirm(cs,nonce,seed,command,session,recovered);
+        Check(SqlWriteReceipt.RequireConfirmed(session,command.Intent,recovered).GeneratedIdentity is {} artifact &&
+            artifact.SequenceEqual(original.GeneratedIdentity!) && JournalCount(cs,nonce)==before &&
+            SameAll(expected,ReadNative(cs,nonce,seed)),"Typed linked recovery lost the exact durable artifact or mutated state.");
+        return recovered;
+    }
+
+    private static bool SameUnrelated(Native a,Native b,long root) =>
+        SameMap(a.Positions.Where(p=>p.Key!=root).ToDictionary(),b.Positions.Where(p=>p.Key!=root).ToDictionary()) &&
+        SameMap(a.Purchases.Where(p=>p.Key!=root).ToDictionary(),b.Purchases.Where(p=>p.Key!=root).ToDictionary()) &&
+        a.Transport.SequenceEqual(b.Transport);
+
+    private static void CheckFirstLink(string cs,string nonce,Seed seed,Action<string> pass)
+    {
+        var session=Guid.NewGuid();var group=Guid.NewGuid();
+        var baseline=ReadNative(cs,nonce,seed);
+        Check(baseline.Purchases.Count==0 && baseline.Positions[seed.A].Catalog is >0,"First link requires an exactly absent native procurement.");
+        var fault=CaptureFirstLink(cs,nonce,seed,Guid.NewGuid(),session,group);
+        LateLinkedJournalRollback(cs,nonce,seed,fault,baseline,seed.A);
+        pass("s1_staged_workbook_same_root_first_late_journal_rollback");
+        var first=CaptureFirstLink(cs,nonce,seed,Guid.NewGuid(),session,group);
+        var stale=CaptureFirstLink(cs,nonce,seed,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid());
+        var journalBefore=JournalCount(cs,nonce);
+        var saved=Confirm(cs,nonce,seed,first.Outer,session,SqlWriteExecutor.Execute(cs,first.Outer.Intent,first.Outer));
+        var after=ReadNative(cs,nonce,seed);
+        var receipt=SqlWriteReceipt.RequireConfirmed(session,first.Outer.Intent,saved);
+        var artifacts=Decode(first,receipt,nonce);
+        var identity=first.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Identity);
+        var supplier=first.Parts.Single(p=>p.PartKind==SqlSummaryWorkbookPartKind.Supplier);
+        var catalog=((SqlEstimateIdentityCommand)identity.NativeAdapter).DecodeProof(artifacts[identity.PartKind],new(identity.Intent))[seed.A];
+        var supplierReceipt=Child(supplier,receipt,artifacts[supplier.PartKind]);
+        var created=((ISqlSummaryWorkbookLinkedSupplierPart)supplier).ResolveCreatedProcurement(supplierReceipt);
+        var touch=((SqlMaterialSupplierCreateCommand)supplier.NativeAdapter)
+            .DecodeWorkbookArtifact(artifacts[supplier.PartKind],new(supplier.Intent)).Single();
+        var native=after.Positions[seed.A];
+        var procurement=after.Purchases[seed.A];
+        Check(JournalCount(cs,nonce)==journalBefore+1 && SameUnrelated(baseline,after,seed.A) &&
+            native.Name==LinkedName(nonce) && native.CatalogKey==Catalog.Key(native.Name,native.Unit) &&
+            catalog.Before==baseline.Positions[seed.A].Catalog && native.Catalog is >0 && catalog.After==native.Catalog &&
+            native==(baseline.Positions[seed.A] with {Name=native.Name,Catalog=native.Catalog,CatalogKey=native.CatalogKey}) &&
+            created.PositionId==seed.A && created.ProcurementId==procurement.Id && created.SupplierId==procurement.SupplierId &&
+            touch.Id==procurement.Id && touch.Supplier.Name==LinkedSupplier(nonce) &&
+            touch.UpdatedAt==procurement.UpdatedAt && touch.UpdatedBy==procurement.UpdatedBy &&
+            after.Suppliers[procurement.Name!]==procurement.SupplierId,
+            "Same-root linked catalogue or first procurement proof did not match the same physical row.");
+        var recovered=Recover(cs,nonce,seed,first.Outer,session,saved,after);
+        Check(SqlWriteExecutor.Execute(cs,stale.Outer.Intent,stale.Outer).State==SqlWriteExecutionState.Rejected &&
+            SameAll(after,ReadNative(cs,nonce,seed)),"A stale same-root workbook replaced the created procurement.");
+        pass("s1_staged_workbook_same_root_first_catalog_supplier_typed_recovery_stale_peer");
+        var inverse=first.Outer.CreateInverse(session,recovered,Guid.NewGuid());
+        var undone=Confirm(cs,nonce,seed,inverse,session,SqlWriteExecutor.Execute(cs,inverse.Intent,inverse));
+        Check(SameBusiness(baseline,ReadNative(cs,nonce,seed)),"Same-root Undo did not delete just its procurement and restore the old catalogue.");
+        var redo=inverse.CreateInverse(session,undone,Guid.NewGuid());
+        var redone=Confirm(cs,nonce,seed,redo,session,SqlWriteExecutor.Execute(cs,redo.Intent,redo));
+        var again=ReadNative(cs,nonce,seed);
+        Check(SameUnrelated(after,again,seed.A) && again.Positions[seed.A]==native &&
+            again.Purchases[seed.A].SupplierId==procurement.SupplierId && again.Purchases[seed.A].Name==procurement.Name,
+            "Same-root Redo did not restore the linked catalogue and supplier.");
+        var reset=redo.CreateInverse(session,redone,Guid.NewGuid());
+        Confirm(cs,nonce,seed,reset,session,SqlWriteExecutor.Execute(cs,reset.Intent,reset));
+        Check(SameBusiness(baseline,ReadNative(cs,nonce,seed)),"Same-root final inverse did not restore native absence.");
+        pass("s1_staged_workbook_same_root_first_undo_redo_exact_reset");
+    }
+
     internal static string[] Run(string cs,string nonce,SqlConnection conn,Seed seed)
     {
         var outcomes=new List<string>();
@@ -345,6 +504,7 @@ internal static class SqlSummaryWorkbookStageChecks
             Confirm(cs,nonce,seed,finalUndo,session,SqlWriteExecutor.Execute(cs,finalUndo.Intent,finalUndo));
             Check(SameBusiness(baseline,ReadNative(cs,nonce,seed)),"Final own inverse lost native baseline.");
             Pass("s1_staged_workbook_own_undo_redo_and_exact_native_reset");
+            CheckFirstLink(cs,nonce,seed,Pass);
             return outcomes.ToArray();
         }
         finally{Enable(false);}
