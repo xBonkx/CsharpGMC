@@ -10,16 +10,6 @@ public partial class EstimateView
     private EditableEstimateRow? _scopedGroupPricePreview;
     private readonly HashSet<EditableEstimateRow> _scopedColorPreviewRows = new(ReferenceEqualityComparer.Instance);
 
-    // Late, read-only source for a future joint frame. Never used as writer input or an optimistic amount.
-    private OrdinarySaleEvidence? ConfirmedEstimateOrdinarySale(EditableEstimateRow row) =>
-        _estimate is { } doc && OrdinaryEstimateMoneyOwner && ScopedEstimateReady(doc) &&
-        _scopedEstimateFinancial is { EstimateSales: { } sales } basis && FinancialBasisCurrent(basis,_scopedCursor) &&
-        basis.Original.Identity.ObjectId == _objectId && basis.Original.FixtureNonce == _scopedReadNonce &&
-        _scopedCursor is { } cursor && _scopedFeedCursor is { } seen && seen.Version == cursor.Version &&
-        seen.IsCompletedContinuationOf(cursor) && !HasUnsettledCacheWrites && !_scopedWritePending &&
-        _scopedCellBurst is null && !_cellMoneyPreviewActive && !HasActiveEstimateEdit()
-            ? row.ConfirmedSaleEvidence(doc,cursor,sales) : null;
-
     // A formatted row is not the original SQL FLOAT. Only open a native literal for an
     // admitted scalar when this tab and КП own the same exact cell at the same checkpoint.
     private void OpenCostLiteral(DataGridPreparingCellForEditEventArgs e, ScopedCells? cells,

@@ -1686,9 +1686,6 @@ public partial class EstimateView
         return row.MemberIds.Length == 1 && row.MemberIds[0] == row.PositionId;
     }
 
-    private IEnumerable<long>? ScopedSummaryFullSameIds(IEnumerable<(string Name, string Unit)> groups) =>
-        ScopedSummaryUnfiltered ? null : SummaryFullSameIds(SummaryRecs, groups);
-
     private static IEnumerable<long> SummaryFullSameIds(IReadOnlyList<CostSummaryRow> summaryRows,
         IEnumerable<(string Name, string Unit)> groups)
     {

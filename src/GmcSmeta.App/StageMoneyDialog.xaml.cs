@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -60,8 +59,8 @@ public partial class StageMoneyDialog : Window
     private void Save_Click(object sender, RoutedEventArgs e)
     {
         if (!_stage.CanEdit) return;
-        if (!StageAllocationPresentation.TryParseNonnegative(SmrBox.Text, out var smr) ||
-            !StageAllocationPresentation.TryParseNonnegative(TransportBox.Text, out var transport))
+        if (!StageMoneyDialogInput.TryRead(SmrBox.Text, out var smr) ||
+            !StageMoneyDialogInput.TryRead(TransportBox.Text, out var transport))
         {
             MessageBox.Show(this, "Укажите корректные неотрицательные суммы СМР и транспорта.",
                 "Проверка сумм", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -70,7 +69,7 @@ public partial class StageMoneyDialog : Window
         decimal? target = null;
         if (!string.IsNullOrWhiteSpace(TargetBox.Text))
         {
-            if (!StageAllocationPresentation.TryParseNonnegative(TargetBox.Text, out var parsed))
+            if (!StageMoneyDialogInput.TryRead(TargetBox.Text, out var parsed))
             {
                 MessageBox.Show(this, "Сумма договора указана неверно.",
                     "Проверка сумм", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -78,9 +77,22 @@ public partial class StageMoneyDialog : Window
             }
             target = parsed;
         }
-        Smr = Money.Round2(smr);
-        Transport = Money.Round2(transport);
-        ContractTarget = target is null ? null : Money.Round2(target.Value);
+        Smr = smr;
+        Transport = transport;
+        ContractTarget = target;
         DialogResult = true;
+    }
+}
+
+internal static class StageMoneyDialogInput
+{
+    // Both stage dialogs edit money, not quantities: round directly to kopecks.
+    internal static bool TryRead(string text, out decimal amount)
+    {
+        amount = 0m;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (NumberText.Parse(text) is not decimal value || value < 0m) return false;
+        amount = Money.Round2(value);
+        return true;
     }
 }

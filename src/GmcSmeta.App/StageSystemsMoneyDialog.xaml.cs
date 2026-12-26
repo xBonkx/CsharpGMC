@@ -2,9 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
-using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -47,12 +45,12 @@ public partial class StageSystemsMoneyDialog : Window
         var values = new Dictionary<long, decimal>();
         foreach (var row in _rows)
         {
-            if (!StageAllocationPresentation.TryParseNonnegative(row.AmountText, out var sum))
+            if (!StageMoneyDialogInput.TryRead(row.AmountText, out var sum))
             {
                 SummaryText.Text = $"Проверьте сумму в системе «{row.Name}». Ничего не сохранено.";
                 return;
             }
-            values[row.Id] = Money.Round2(sum);
+            values[row.Id] = sum;
         }
         if (values.Count == 0)
         {

@@ -24,6 +24,7 @@ public static class SqlLive
         if (args.Length < 2)
         {
             Console.WriteLine("Использование: sql <status|smoke|schema31|trash|trash-obj|restore|agreement-audit> <строка подключения> [id]");
+            Console.WriteLine("  sql rest-delete-check <строка тестовой БД> <nonce> <ID полного КП> <ID остатка>");
             return 2;
         }
         var sub = args[0];
@@ -37,6 +38,7 @@ public static class SqlLive
         {
             "status" => Status(connectionString),
             "agreement-audit" => AgreementAuditCommand.Run(connectionString),
+            "rest-delete-check" => InspectEmptyRest(connectionString, args),
             "smoke" => Smoke(connectionString),
             "schema31" => Schema31Acceptance(connectionString),
             "trash" => TrashRoundtrip(connectionString, long.Parse(args[2], CultureInfo.InvariantCulture)),
@@ -44,6 +46,27 @@ public static class SqlLive
             "restore" => RestoreOnly(connectionString, long.Parse(args[2], CultureInfo.InvariantCulture)),
             _ => Fail($"Неизвестная команда sql: {sub}"),
         };
+    }
+
+    private static int InspectEmptyRest(string connection, string[] args)
+    {
+        if (args.Length != 5 || !long.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out var full) ||
+            !long.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out var rest) ||
+            full <= 0 || rest <= 0 || full == rest)
+            return Fail("sql rest-delete-check <строка тестовой БД> <nonce> <ID полного КП> <ID остатка>");
+        try
+        {
+            var proof = SqlServerStages.InspectEmptyRest(connection, args[2], full, rest);
+            Console.WriteLine($"Подтверждена пустота остатка {rest} у КП {full}. Исходных позиций: {proof.Sources}; строк распределения: {proof.Allocations}.");
+            Console.WriteLine($"Снимок источников: {proof.SourceDigest}. Только чтение; удаление не разрешено.");
+            return 0;
+        }
+        catch (SqlWriteDependencyException ex) { return Fail("Не подтверждено: " + ex.Message); }
+        catch (Exception ex)
+        {
+            // Provider details can contain connection information; report a failed check, never an empty rest.
+            return Fail($"Проверка не выполнена ({ex.GetType().Name}). Ничего не изменено.");
+        }
     }
 
     private static int Fail(string message)

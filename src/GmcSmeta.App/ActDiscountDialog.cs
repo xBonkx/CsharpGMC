@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -42,8 +43,8 @@ internal sealed class ActDiscountDialog : Window
             panel.Children.Add(caption);
             panel.Children.Add(input);
         }
-        _percent.Text=original.Percent.ToString("0.#########",CultureInfo.GetCultureInfo("ru-RU"));
-        _amount.Text=Fmt(payable);
+        _percent.Text=Money.EditorText(original.Percent);
+        _amount.Text=Fmt(original.ManualTotalCents>=0?original.ManualTotalCents/100m:payable);
         Field("Скидка, %",_percent);Field("Итог с НДС, ₽",_amount);
         panel.Children.Add(_preview);
         var buttons=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};

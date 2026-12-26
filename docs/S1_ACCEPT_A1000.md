@@ -3765,3 +3765,16 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1838 — 04.3 — Сверка СМР Сводной с существующей закупкой — CODE READY (узкий набор)
 
 - [ ] Подтверждённый work-ACK/собственная отмена для точных ordinary existing procurement leaves: общий FinancialPositionsSelectSql/MapSummaryPosition сохраняет exact qty/price/work/fact, supplier и NULL; все positive procurement ID, no children проверяются в том же Snapshot. Один result set вместо двух, появление ребёнка/смена ID или duplicated row → отказ от точечного readback, mixed/absent procurement не расширены. Живая SQL/Windows приёмка отдельно.
+
+
+<a id="s01-accept-a1839"></a>
+
+## A1839 — 06.3 — Del/ПКМ одной независимой позиции — CODE READY (узкий набор)
+
+- [ ] Обычный КП без stage/legal/base и подписи; точный выбранный физический root без детей и входящих связей, максимум одна собственная native закупка, без движений/выдачи/актов. Общий checked cascade и native Resize под scoped receipt; ID удалённой позиции закреплён в payload live/absent + digest, не generated substitute. Собственные Undo/Redo восстанавливают исходный ID, все native nullable данные, закупку и порядок; изменение соседнего порядка/ссылок отклоняется. Проверить strict guard, terminal receipt/readback, unknown COMMIT без replay, два клиента и отказ, UI Del/ПКМ/Undo/Redo на изолированной копии. Пакеты и связанные группы не включены.
+
+<a id="s01-accept-a1840"></a>
+
+## A1840 — 02.4 — Групповая СМР Сводной: один обход проекции — CODE READY (узкий набор)
+
+- [ ] После принятия группового ввода RefreshSummaryMoneyDrafts получает затронутые подписи уже из BuildSummaryProjection; второй полный обход отформатированных позиций удалён. Проверить системы/поставщика/объединённые и свёрнутые группы, ИТОГО, фильтр, активный редактор и rollback; визуальные сроки отдельно.

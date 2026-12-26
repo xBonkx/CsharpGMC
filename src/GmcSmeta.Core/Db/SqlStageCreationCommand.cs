@@ -220,7 +220,8 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@createdRest", SqlDbType.BigInt).Value = (object?)createdRest ?? DBNull.Value;
     }
 
-    internal static string ReadRestDigestResults(IDataReader r, CancellationToken token)
+    internal static string ReadRestDigestResults(IDataReader r, CancellationToken token,
+        Action<IDataRecord>? inspectFirstResult = null)
     {
         using var sha = System.Security.Cryptography.SHA256.Create();
         using var stream = new System.Security.Cryptography.CryptoStream(Stream.Null, sha,
@@ -236,11 +237,13 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             {
                 token.ThrowIfCancellationRequested();
                 if (++count > 100000) throw new SqlWriteDependencyException("Состав остатка превышает проверенный предел.");
+                inspectFirstResult?.Invoke(r);
                 ReadRestDigestRow(r, fields, textOrdinals);
                 System.Text.Json.JsonSerializer.Serialize(stream, fields);
                 stream.WriteByte(0x0a);
                 Array.Clear(fields);
             }
+            inspectFirstResult = null;
         } while (r.NextResult());
         stream.FlushFinalBlock();
         return Convert.ToHexString(sha.Hash!);

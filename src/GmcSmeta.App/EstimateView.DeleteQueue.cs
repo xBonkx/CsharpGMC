@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Windows;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -15,10 +16,47 @@ public partial class EstimateView
 
     private PositionDeleteSession? _positionDeleteSession;
 
+    private bool CanRemoveScopedPosition(IReadOnlyList<EditableEstimateRow> selection) =>
+        selection is [var row] && ReferenceEquals(EstimateGrid.SelectedItem,row) &&
+        _estimate is { MoneyFromStages:false,NativePositionOrders:not null } snapshot &&
+        ScopedExcelReplacementContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
+        CommandSelectionCurrent(selection) && !row.IsSystem && !row.IsSub && !row.IsAreaSummary && !row.IsPendingInsert &&
+        _scopedCursor is { IsPartial:false } cursor && _scopedEstimateIdentity is {} original &&
+        _scopedEstimateFinancial is {} money && FinancialBasisCurrent(money,cursor) &&
+        _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
+        SqlEstimateIdentityCommand.SupportsPositionRemoval(original,money.Original,row.Id);
+
+    private async Task RemoveScopedPositionAsync(EditableEstimateRow[] selected)
+    {
+        if(!CanRemoveScopedPosition(selected) || _estimate is not {} snapshot ||
+            _scopedReadNonce is not {} nonce || _scopedCursor is not {} cursor || _scopedEstimateIdentity is not {} original ||
+            _scopedEstimateFinancial is not {} money || Window.GetWindow(this) is not {} window) return;
+        var row=selected[0];var source=row.Source;
+        var session=_scopedSession;var visit=_scopedEstimateVisit;var connection=_sqlConnectionString;
+        bool OwnerCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+            ReferenceEquals(window,Window.GetWindow(this)) && ReferenceEquals(snapshot,_estimate) &&
+            ReferenceEquals(source,row.Source) && ReferenceEquals(row,EstimateGrid.SelectedItem) && CommandSelectionCurrent(selected) &&
+            ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(original,_scopedEstimateIdentity) && ReferenceEquals(money,_scopedEstimateFinancial) &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true && _scopedFeedCursor.Version==cursor.Version &&
+            _scopedReadNonce==nonce && _scopedSession==session && _scopedEstimateVisit==visit && _sqlConnectionString==connection &&
+            !_serverConflict && _publishedEstimateRevision==_serverRevision && _visibleEstimateMode=="estimate" &&
+            !_inlineStagesOn && EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true;
+        bool Current()=>OwnerCurrent() && ScopedEstimateReady(snapshot);
+        try
+        {
+            var command=await SqlEstimateIdentityCommand.PreparePositionRemovalAsync(connection,original,money.Original,snapshot,source,cursor,session);
+            if(!Current() || new DeletePositionsDialog([row.Name],0){Owner=window}.ShowDialog()!=true || !Current())return;
+            await SubmitScopedEstimateAsync(command,"Удаление позиции","position_deletion",row.Name,ownerBeforeAdmission:OwnerCurrent);
+        }
+        catch(Exception ex){if(Current())ShowPositionDeleteError(ex.Message);}
+    }
+
     // This is the ONLY exception to the general pending-write fence:
     // additional confirmed position deletions in the same live session.
     private bool CanQueuePositionDelete(IReadOnlyList<EditableEstimateRow> selected)
     {
+        if(_scopedReadNonce is not null)return CanRemoveScopedPosition(selected);
         if (!ActiveEstimateDeleteWriter() || _visibleEstimateMode != "estimate" ||
             _estimate?.Locked != false || _serverConflict || _cellSaveQueue.Blocked ||
             _saveError is not null || !CommandSelectionCurrent(selected) ||
@@ -45,7 +83,7 @@ public partial class EstimateView
     private async Task EnqueuePositionDeleteAsync(EstimateDocument snapshot, long[] ids,
         IReadOnlyList<EditableEstimateRow> selected)
     {
-        if (!CanQueuePositionDelete(selected))
+        if (_scopedReadNonce is not null || !CanQueuePositionDelete(selected))
         {
             ShowPositionDeleteError("Выделение или данные изменились. Повтори команду.");
             return;

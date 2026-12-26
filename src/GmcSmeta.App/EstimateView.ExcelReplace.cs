@@ -133,7 +133,8 @@ public partial class EstimateView
             ReferenceEquals(summaryData,_costSummaryData) && ReferenceEquals(_scopedIdentityCursor,cursor) :
             _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible;
         bool Ready()=>Surface() && (summary ? ScopedSummaryInputReady(snapshot) : ScopedExcelReplacementContextReady(snapshot));
-        if(!Ready())throw new SqlWriteDependencyException("Вернитесь в исходную смету и дождитесь сверки замены Excel.");
+        var caption=command.IsPositionRemoval?"удаления позиции":"замены Excel";
+        if(!Ready())throw new SqlWriteDependencyException("Вернитесь в исходную смету и дождитесь сверки "+caption+".");
         var owner=Window.GetWindow(this);var visit=_scopedEstimateVisit;var session=_scopedSession;
         var nonce=_scopedReadNonce;var connection=_sqlConnectionString;var steps=undo?_scopedUndo:_scopedRedo;
         bool Current()=>steps.Count!=0 && ReferenceEquals(steps[^1].Command,previous.Command) &&
@@ -148,8 +149,8 @@ public partial class EstimateView
         var inverse=await Task.Run(()=>command.CreateInverse(session,previous.Result,Guid.NewGuid()));
         if(!Current() || !Ready())return true;
         if(_summaryWorkbookRows.TryGetValue(command,out _))_summaryWorkbookRows.GetOrCreateValue(inverse);
-        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse),undo?"Отмена замены Excel":"Повтор замены Excel",
-            "excel_replace","Подтверждённая замена Excel",undo?-1:1,ownerBeforeAdmission:Current,
+        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse),(undo?"Отмена ":"Повтор ")+caption,
+            command.IsPositionRemoval?"position_deletion":"excel_replace",caption,undo?-1:1,ownerBeforeAdmission:Current,
             recoveryPositions:inverse.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct().ToArray());
         return true;
     }

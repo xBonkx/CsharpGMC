@@ -67,17 +67,31 @@ public static partial class SqlServerStages
         var distribution = ReadStageDistributionCore(conn, fullId, tx, token);
         if (distribution.Remaining?.Id != restId)
             throw new SqlWriteDependencyException("Изменился документ остатка.");
+        return ReadExistingRestGraph(conn, tx, fullId, restId, distribution.Rows, token);
+    }
+
+    private static string ReadExistingRestGraph(SqlConnection conn, SqlTransaction tx,
+        long fullId, long restId, IReadOnlyList<StageTableRow> rows, CancellationToken token,
+        EmptyRestQuantities? empty = null)
+    {
         using var cmd = new SqlCommand(StageGraphSql, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = restId;
         cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = true;
         cmd.Parameters.Add("@existingCopy", SqlDbType.Bit).Value = true;
-        SqlStageCreationCommand.AppendRestDigestRead(cmd, includeExistingRest: true);
+        if (empty is not null) cmd.CommandText += "\n" + EmptyRestQuantities.Sql;
+        // Only empty-rest inspection excludes the rest identity: the source digest
+        // must describe the same inputs after removal or after restoration to a fresh ID.
+        SqlStageCreationCommand.AppendRestDigestRead(cmd, includeExistingRest: empty is null,
+            createdRest: empty is null ? null : restId);
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        VerifyStageGraph(reader, true, distribution.Rows, existingCopy: true, token);
+        VerifyStageGraph(reader, true, rows, existingCopy: true, token);
         if (!reader.NextResult()) throw new InvalidDataException("Нет полного исходного снимка остатка.");
-        return SqlStageCreationCommand.ReadRestDigestResults(reader, token);
+        var digest = SqlStageCreationCommand.ReadRestDigestResults(reader, token,
+            empty is null ? null : empty.Observe);
+        empty?.Complete();
+        return digest;
     }
 
     private const string StageGraphSql = """

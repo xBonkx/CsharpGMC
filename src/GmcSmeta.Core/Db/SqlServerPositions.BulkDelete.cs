@@ -142,9 +142,47 @@ public static partial class SqlServerDatabase
             if (check.ExecuteScalar() is not null)
                 return SaveResult.Fail("Удаление всей группы отменено: есть закреплённая ведомость выдачи.", revision);
 
-        // Count each owned cascade before any delete. A short write stops
-        // this batch before its next target group; the caller rolls it all back.
-        using (var delete = new SqlCommand("""
+        if (!DeleteStagedPositionRows(conn,tx,contractId))
+            return RollbackBulkDelete(tx, revision, "Состав строк изменился при удалении.");
+
+        LogPositionChanges(conn, tx, contractId, contract.Value.ObjectId, "delete",
+            requested.Select(row => (row.Id,
+                $"{contract.Value.DocumentName} / {row.Name[..Math.Min(80, row.Name.Length)]} (пакетное удаление)")));
+        var updatedRevision = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+            expectedRevision, revision, updatedRevision, before);
+        // Row counts do not prove the final cascade after renumber, audit or
+        // revision triggers. Check only native rows/links to the owned IDs.
+        bool absent;
+        using (var terminal = new SqlCommand(BulkDeleteNativeAbsentSql, conn, tx))
+        using (var result = terminal.ExecuteReader())
+            absent = ReadBulkDeleteProof(result);
+        if (!absent)
+            return RollbackBulkDelete(tx, revision, "После удаления остались выбранные позиции или их связи.");
+        tx.Commit();
+        return receipt;
+    }
+
+    // The scoped caller has already pinned the exact native root and all incoming ranges.
+    internal static void DeleteScopedPositionRoot(SqlConnection conn,SqlTransaction tx,long contract,long system,long id)
+    {
+        using (var table=new SqlCommand("CREATE TABLE #delete_positions (id bigint PRIMARY KEY, system_id bigint NOT NULL, parent_id bigint NULL);",conn,tx))
+            table.ExecuteNonQuery();
+        using (var row=new SqlCommand("INSERT #delete_positions(id,system_id,parent_id) VALUES(@id,@sys,NULL);",conn,tx))
+        {
+            row.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+            row.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
+            row.ExecuteNonQuery();
+        }
+        if(!DeleteStagedPositionRows(conn,tx,contract))
+            throw new SqlWriteDependencyException("Изменился состав удаляемой позиции.");
+    }
+
+    // One checked cascade and legacy order compaction for both protocols.
+    // The caller owns its guard, journal, rollback and COMMIT.
+    private static bool DeleteStagedPositionRows(SqlConnection conn,SqlTransaction tx,long contractId)
+    {
+        using var delete=new SqlCommand("""
             SET NOCOUNT ON;
             DECLARE @expectedProcurement bigint=(SELECT COUNT_BIG(*) FROM dbo.procurement t JOIN #delete_positions d ON d.id=t.position_id);
             DECLARE @expectedMovements bigint=(SELECT COUNT_BIG(*) FROM dbo.movements t JOIN #delete_positions d ON d.id=t.position_id);
@@ -176,32 +214,10 @@ public static partial class SqlServerDatabase
             UPDATE p SET [order]=CONVERT(INT,ord.n)
                 FROM dbo.positions p JOIN ord ON ord.id=p.id WHERE p.[order]<>ord.n;
             SELECT CAST(1 AS int);
-            """, conn, tx))
-        {
-            delete.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            bool deleted;
-            using (var result = delete.ExecuteReader())
-                deleted = ReadBulkDeleteProof(result);
-            if (!deleted)
-                return RollbackBulkDelete(tx, revision, "Состав строк изменился при удалении.");
-        }
-
-        LogPositionChanges(conn, tx, contractId, contract.Value.ObjectId, "delete",
-            requested.Select(row => (row.Id,
-                $"{contract.Value.DocumentName} / {row.Name[..Math.Min(80, row.Name.Length)]} (пакетное удаление)")));
-        var updatedRevision = BumpPositionRevision(conn, tx);
-        var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
-            expectedRevision, revision, updatedRevision, before);
-        // Row counts do not prove the final cascade after renumber, audit or
-        // revision triggers. Check only native rows/links to the owned IDs.
-        bool absent;
-        using (var terminal = new SqlCommand(BulkDeleteNativeAbsentSql, conn, tx))
-        using (var result = terminal.ExecuteReader())
-            absent = ReadBulkDeleteProof(result);
-        if (!absent)
-            return RollbackBulkDelete(tx, revision, "После удаления остались выбранные позиции или их связи.");
-        tx.Commit();
-        return receipt;
+            """, conn, tx);
+        delete.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        using var result=delete.ExecuteReader();
+        return ReadBulkDeleteProof(result);
     }
 
     private static SaveResult RollbackBulkDelete(SqlTransaction tx, string revision, string error)

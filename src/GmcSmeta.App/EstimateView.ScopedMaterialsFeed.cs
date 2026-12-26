@@ -155,12 +155,6 @@ public partial class EstimateView
 
     private OrdinarySalePublication<CostMaterialsPosition>? _publishedMaterialsOrdinarySales;
 
-    // Read-side transport for the eventual joint projection, never an editor baseline.
-    private OrdinarySaleEvidence? ConfirmedMaterialsOrdinarySale(CostMaterialsPosition row) =>
-        _publishedMaterialsOrdinarySales?.For(_materialsData, _scopedMaterialsCursor, row,
-            pending: !MaterialsRevisionReady || HasUnsettledCacheWrites || _scopedWritePending ||
-                _scopedCellBurst is not null || HasGridEdit(MaterialsGrid));
-
     private void PublishScopedMaterialsEvidence(ScopedMaterialsSnapshot scoped)
     {
         // A complete reread restores the projection, not the expired journal history.

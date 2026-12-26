@@ -693,13 +693,16 @@ public partial class EstimateView
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var rawDisplay=raw is null?null:SummaryRawForecastProjection(data,next,raw.Publication,raw.Cursor,rawWriters,token);
-                var projected = PrepareSummaryProjection(next, options, token, cache,rawSales:rawDisplay);
-                // Only monetary labels from the detached projection; never publish its editors, positions or cursors.
+                // Take the actual aggregate labels as the projection emits them; don't walk
+                // its entire formatted position list again after a grouped price change.
                 var touched = rowImages.SelectMany(rows => rows.Keys).ToHashSet();
                 if(touchedWarm is not null) touched.UnionWith(touchedWarm);
-                var groups = projected.Result.Rows.Where(r => r.IsTotalRow ||
-                    (r.IsSystemHeader || r.IsMerged) && r.MemberIds.Any(touched.Contains))
-                    .ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
+                var groups = new Dictionary<string, SummaryRow>(StringComparer.Ordinal);
+                var projected = PrepareSummaryProjection(next, options, token, cache, rawSales: rawDisplay, aggregateReady: row =>
+                {
+                    if (row.IsTotalRow || row.MemberIds.Any(touched.Contains))
+                        groups.Add(SummaryRowSequence.Identity(row), row);
+                });
                 var outside = held is { Count: > 0 } && projected.Result.FoldedVisible.HasValue
                     ? SummaryRowSequence.NonmatchingFoldedOwners(projected.Result.Rows, projected.Result.Shown,
                         options.CollapsedSystems, held, token) : null;

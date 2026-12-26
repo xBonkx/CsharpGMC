@@ -119,5 +119,6 @@ static void PrintUsage()
     Console.WriteLine("Команды SQL Server (GMC_SMETA_SQL_CONNECTION — отдельная тестовая база):");
     Console.WriteLine("  totals | estimate <id> | check <эталон.json>");
     Console.WriteLine("  sql <status|smoke|schema31|trash|trash-obj|restore|agreement-audit> <строка подключения> [id]");
+    Console.WriteLine("  sql rest-delete-check <строка тестовой БД> <nonce> <ID полного КП> <ID остатка>");
     Console.WriteLine("  bench <строка подключения> [contractId] [passes]");
 }

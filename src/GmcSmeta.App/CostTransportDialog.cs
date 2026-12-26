@@ -20,17 +20,16 @@ public sealed class CostTransportDialog : Window
     private readonly TextBlock _calculation;
     private readonly List<(SqlServerCostOperations.SupplierCost Source, CheckBox Check)> _suppliers = new();
     private readonly Button _put;
-    private bool _hasAppliedCalculation;
-    private bool _explicitCalculationApplied;
     private sealed record Calculation(decimal Base, decimal Percent, decimal Amount, string[] Suppliers);
     private Calculation? _result;
+    private Calculation? _appliedCalculation;
 
     public decimal? OurCost { get; private set; }
     public decimal CustomerAmount { get; private set; }
     public string CalculationNote { get; private set; } = "";
     internal bool PreserveCalculationNote { get; private set; }
 
-    private static string Number(decimal value) => NumberText.QtyText(value);
+    private static string Number(decimal value) => Money.EditorText(value);
 
     public CostTransportDialog((decimal? Cost, decimal Customer, string Note) current,
         IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, bool locked,
@@ -89,14 +88,12 @@ public sealed class CostTransportDialog : Window
             root.Children.Add(DynamicFormLayout.Secondary("В смете нет строк с закупом."));
 
         HashSet<string> oldNames = new(StringComparer.Ordinal);
-        decimal oldPct = 0m;
+        decimal? oldPct = null;
         try
         {
             using var json = JsonDocument.Parse(current.Note);
             if (json.RootElement.ValueKind == JsonValueKind.Object)
             {
-                if (json.RootElement.TryGetProperty("sum", out var sum) && sum.ValueKind == JsonValueKind.Number)
-                    _hasAppliedCalculation = sum.TryGetDecimal(out _);
                 if (json.RootElement.TryGetProperty("pct", out var pct) &&
                     pct.ValueKind == JsonValueKind.Number && pct.TryGetDecimal(out var p))
                     oldPct = p;
@@ -130,11 +127,9 @@ public sealed class CostTransportDialog : Window
             root.Children.Add(new ScrollViewer { Content = supplierRows, MaxHeight = 270,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         _percent = new TextBox {
-            Text = oldPct == 0m ? "" : Number(oldPct),
+            Text = oldPct is decimal previousPercent ? Number(previousPercent) : "",
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
-        var initialPercentText = _percent.Text;
-        var initialSelection = _suppliers.Select(x => x.Check.IsChecked == true).ToArray();
         var percentRow = AddField("× процент:", _percent);
         _percent.TextChanged += (_, _) => Recalculate();
         _calculation = DynamicFormLayout.Secondary("", "LayoutDialogIntroGap");
@@ -163,9 +158,7 @@ public sealed class CostTransportDialog : Window
         var save = new Button { Content = "Сохранить" };
         save.Click += (_, _) =>
         {
-            // The editor formats amounts to fewer fractional digits than the
-            // native original. Merely opening/saving is not a new amount.
-            var unchangedCost = !_explicitCalculationApplied && _cost.Text == initialCostText;
+            var unchangedCost = _appliedCalculation is null && _cost.Text == initialCostText;
             var sell = customerReadOnly || _customer.Text == initialCustomerText
                 ? current.Customer : NumberText.Parse(_customer.Text);
             var cost = unchangedCost ? current.Cost : NumberText.Parse(_cost.Text);
@@ -179,12 +172,11 @@ public sealed class CostTransportDialog : Window
             }
             CustomerAmount = sell ?? 0m;
             OurCost = cost;
-            PreserveCalculationNote = unchangedCost && _percent.Text == initialPercentText &&
-                _suppliers.Select(x => x.Check.IsChecked == true).SequenceEqual(initialSelection);
+            // Supplier selections are a preview until explicitly put into our cost.
+            PreserveCalculationNote = _appliedCalculation is null && cost == current.Cost;
             if (PreserveCalculationNote)
                 CalculationNote = current.Note;
-            else if (_hasAppliedCalculation && _result is { } result && cost is decimal expense &&
-                Math.Abs(expense - result.Amount) <= 0.005m)
+            else if (_appliedCalculation is { } result && cost == result.Amount)
                 CalculationNote = JsonSerializer.Serialize(new {
                     sup = result.Suppliers, pct = result.Percent, @base = result.Base, sum = result.Amount
                 });
@@ -223,7 +215,7 @@ public sealed class CostTransportDialog : Window
     private void ApplyCalculation()
     {
         if (_result is not { } result) return;
-        _hasAppliedCalculation = _explicitCalculationApplied = true;
+        _appliedCalculation = result;
         _cost.Text = Number(result.Amount);
     }
 

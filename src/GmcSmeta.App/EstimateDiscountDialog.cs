@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -19,6 +20,7 @@ internal sealed class EstimateDiscountDialog : Window
     private readonly Button _apply=new(){Content="Применить скидку",IsEnabled=false,TabIndex=5};
     private bool _busy;
     private bool _onTotal;
+    private bool _inputFromTarget;
     public EstimateDiscountInput.Preview? Result {get;private set;}
 
     public EstimateDiscountDialog(EstimateDiscountInput.State state, bool totalOnly=false)
@@ -75,15 +77,15 @@ internal sealed class EstimateDiscountDialog : Window
         _mode.SelectionChanged+=(_,_)=>SwitchMode();
         _percent.TextChanged+=(_,_)=>Refresh(false);
         _target.TextChanged+=(_,_)=>Refresh(true);
-        _smr.Checked+=(_,_)=>Refresh(_target.IsKeyboardFocused);
-        _smr.Unchecked+=(_,_)=>Refresh(_target.IsKeyboardFocused);
-        _whole.Checked+=(_,_)=>Refresh(_target.IsKeyboardFocused);
-        _whole.Unchecked+=(_,_)=>Refresh(_target.IsKeyboardFocused);
+        _smr.Checked+=(_,_)=>Refresh(_inputFromTarget);
+        _smr.Unchecked+=(_,_)=>Refresh(_inputFromTarget);
+        _whole.Checked+=(_,_)=>Refresh(_inputFromTarget);
+        _whole.Unchecked+=(_,_)=>Refresh(_inputFromTarget);
         _apply.Click+=(_,_)=>{if(Result?.Changed==true)DialogResult=true;};
         _mode.SelectedIndex=0;
         Loaded+=(_,_)=>_mode.Focus();
     }
-    private static string Rate(decimal value)=>value.ToString("0.#########",CultureInfo.GetCultureInfo("ru-RU"));
+    private static string Rate(decimal value)=>Money.EditorText(value);
     private static string MoneyText(decimal value)=>value.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));
     private void SwitchMode()
     {
@@ -98,12 +100,16 @@ internal sealed class EstimateDiscountDialog : Window
     private void Refresh(bool fromTarget)
     {
         if(_busy)return;
-        _busy=true;
+        _busy=true;_inputFromTarget=fromTarget;
         try
         {
             var smr=_smr.IsChecked==true;var whole=_whole.IsChecked==true;
-            var p=fromTarget?EstimateDiscountInput.FromTarget(_state,_onTotal,EstimateDiscountInput.Parse(_target.Text),smr,whole):
-                EstimateDiscountInput.FromPercent(_state,_onTotal,EstimateDiscountInput.Parse(_percent.Text),smr,whole);
+            var input=EstimateDiscountInput.Parse(fromTarget?_target.Text:_percent.Text);
+            var p=fromTarget?EstimateDiscountInput.FromTarget(_state,_onTotal,input,smr,whole):
+                EstimateDiscountInput.FromPercent(_state,_onTotal,input,smr,whole);
+            // A stored rate can be more precise than a newly entered one.
+            if(p is {OnTotal:true} && input==(fromTarget?_state.Total:_state.CurrentDiscount))
+                p=p with {Percent=_state.CurrentDiscount,Total=_state.Total,Adjustment=_state.Gross-_state.Total,Changed=false};
             Result=p;
             if(fromTarget)_percent.Text=p is null?"":Rate(p.Percent);
             else _target.Text=p is null?"":MoneyText(p.Total);

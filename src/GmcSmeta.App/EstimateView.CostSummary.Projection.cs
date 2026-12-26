@@ -237,7 +237,7 @@ public partial class EstimateView
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
         Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false, SummaryRawProjection? rawSales=null,
-        bool prepareHeaderRefs=false)
+        bool prepareHeaderRefs=false, Action<SummaryRow>? aggregateReady = null)
     {
         var requested = options;
         var checkedPicker = openingPicker;
@@ -261,13 +261,13 @@ public partial class EstimateView
             HasNativeSummaryOpeningOwner(data);
         var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
         {
-            opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows);
+            opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows, aggregateReady);
         } : null);
         // This exact index was prepared from the captured publication. It can
         // supply a read-only first frame even when its rows have no native
         // system ranges. It is not a SQL original and never lends a range.
         var input = Input(indices.Search, indices.Labels) with { OpeningSource = openingPicker ? indices : null };
-        return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows), indices.Missing, requested);
+        return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows, aggregateReady), indices.Missing, requested);
     }
 
     // Called on Dispatcher only after the native read. Rapid input supersedes just the view
@@ -400,7 +400,7 @@ public partial class EstimateView
     }
 
     internal static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token,
-        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0)
+        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, Action<SummaryRow>? aggregateReady = null)
     {
         token.ThrowIfCancellationRequested();
         var data = input.Data;
@@ -495,6 +495,7 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 var row = SummaryRowFromRec(item, markKinds, stripe++ % 2 == 1);
                 built.Add(row);
+                if (row.IsMerged) aggregateReady?.Invoke(row);
                 CollectFirstRow(row);
                 totMCost += item.MCost; totMSell += item.MSell;
                 totWCost += item.WCost; totWSell += item.WSell;
@@ -555,6 +556,7 @@ public partial class EstimateView
                             if (prefix is not null || headerBuilder is not null) CollectFirstRow(live);
                         }
                         AddRow(SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed));
+                        aggregateReady?.Invoke(built[^1]);
                         if (!collapsed)
                         {
                             var reusePositions = group?.CanReusePositionTemplates(markKinds) == true;
@@ -579,7 +581,9 @@ public partial class EstimateView
                 // original implementation: no subtraction/addition delta.
                 totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;
                 totWCost += group.Amounts.WorkCost; totWSell += group.Amounts.WorkSell;
+                var headerSlot = built.Count;
                 group.AppendRows(built, collapsed, ref stripe, token, prefix is not null || headerBuilder is not null ? CollectFirstRow : null);
+                aggregateReady?.Invoke(built[headerSlot]);
             }
         }
         else
@@ -596,6 +600,7 @@ public partial class EstimateView
                     sysId != 0 && input.CollapsedSystems.Contains(sysId);
                 var header = SummaryRowFromGroup(sysId, supplierKey, title, sorted, groupAmounts, collapsed);
                 built.Add(header);
+                aggregateReady?.Invoke(header);
                 CollectFirstRow(header);
                 // Сворачивание скрывает только детали, не исключает систему из итогов.
                 totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;
@@ -687,6 +692,7 @@ public partial class EstimateView
         if (prefix is not null) firstRows!(built.Take(firstPaintRows).ToArray());
         var groupsResult = (IReadOnlyDictionary<long, SummaryKpGroupProjection>?)kpGroups ?? retained?.Groups;
         headerBuilder?.Add(built[^1]);
+        aggregateReady?.Invoke(built[^1]);
         return new(built, totMCost, totMSell, totWCost, totWSell, filtered, shown, amountSnapshot, groupsResult)
         {
             HeaderRefs = !filtered && groupsResult is not null ? headerBuilder?.Finish(groupsResult,built.Count):null,

@@ -778,6 +778,11 @@ public partial class EstimateView
             ShowPositionDeleteError("Выдели только обычные позиции или комплектующие, без разделов и групп.");
             return;
         }
+        if (_scopedReadNonce is not null)
+        {
+            await RemoveScopedPositionAsync(selected);
+            return;
+        }
         if (_estimate is not { } snapshot || !CanQueuePositionDelete(selected))
         {
             ShowPositionDeleteError("Сохранение или сверка с SQL Server ещё не завершены. " +

@@ -225,7 +225,7 @@ internal sealed partial class SqlStageRestoreCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("КС-3 ссылается на один из этапов или полное КП. Этап не восстановлен.");
     }
 
-    private static void RequireNoStageLedger(SqlConnection conn,SqlTransaction tx,SqlStageCreationCommand.Original group,long oldId,CancellationToken token)=>
+    internal static void RequireNoStageLedger(SqlConnection conn,SqlTransaction tx,SqlStageCreationCommand.Original group,long oldId,CancellationToken token)=>
         RequireNoStageLedger(conn,tx,group,[oldId],token);
 
     private static void RequireNoStageLedger(SqlConnection conn, SqlTransaction tx, SqlStageCreationCommand.Original group,

@@ -10,7 +10,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlEstimateIdentityCommand
 {
     private sealed record ResizeState(long[] Ids,Dictionary<long,int> Orders,Dictionary<long,long> Sections,Dictionary<long,long?> Parents,List<NativeRow>[] Tables,string Digest);
-    private sealed record ResizePlan(long[] Systems,ResizeState Source,CopiedRow[] Input,ResizeState? Restore,long[] Catalog);
+    private sealed record ResizePlan(long[] Systems,ResizeState Source,CopiedRow[] Input,ResizeState? Restore,long[] Catalog,PositionRemoval? Removal=null);
     private readonly ResizePlan? resize;
     // Retained only by this history step. Never accepted without the matching SQL artifact.
     private ResizeState? resizeResult;
@@ -20,11 +20,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlWriteGeneratedIds.RequestIdentity? prior,SqlSectionOrderOriginal? sections,ExcelReplacementTerms? terms=null)
     {
         original=owner; resize=plan; previous=prior; excelReplacementSections=sections; excelReplacementTerms=terms;
-        field="excel_resize"; selected=plan.Source.Ids; selectedIds=selected.ToHashSet(); summaryParents=[];
+        field=plan.Removal is null?"excel_resize":"position_deletion"; selected=plan.Source.Ids; selectedIds=selected.ToHashSet(); summaryParents=[];
         before=after=new Dictionary<long,SqlEstimateIdentityOriginal.Row>();
-        var target=new SqlWriteTarget(SqlWriteEntity.System,plan.Systems[0],field);
-        var desired=plan.Restore?.Digest??Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new {plan.Input,plan.Systems,plan.Source.Ids,plan.Catalog})));
+        var target=plan.Removal is {} removal ? Target(removal.Id,field) : new SqlWriteTarget(SqlWriteEntity.System,plan.Systems[0],field);
+        var desired=plan.Restore?.Digest??(plan.Removal is not null?"absent":Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new {plan.Input,plan.Systems,plan.Source.Ids,plan.Catalog}))));
         var dependencies=owner.Owner.Dependencies().ToList();
         if(terms is not null)dependencies.Add(new(new(SqlWriteEntity.Contract,owner.Owner.ContractId,"excel_replace_terms"),
             SqlWriteValue.From(terms.Digest)));
@@ -70,7 +70,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private SqlEstimateIdentityCommand InvertResize(Guid session,Guid operation)
     {
         var plan=resize!;
-        return new(original,new(plan.Systems,resizeResult??throw ResizeConflict(),[],plan.Source,[]),
+        return new(original,new(plan.Systems,resizeResult??throw ResizeConflict(),[],plan.Source,[],plan.Removal),
             operation,session,new(Intent),excelReplacementSections,excelReplacementTerms);
     }
 
@@ -260,7 +260,9 @@ internal sealed partial class SqlEstimateIdentityCommand
         else if(ReadResize(conn,tx,original,plan.Systems,source.Ids,[],default).Digest!=source.Digest)
             throw ResizeConflict();
         using(var slot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql,conn,tx)) slot.ExecuteNonQuery();
-        if(plan.Restore==null && !ResizeCatalog(conn,tx,plan.Input,default,true).SequenceEqual(plan.Catalog))
+        if(previous is null && plan.Removal is {} removal)
+            RequirePositionRemovalBoundary(conn,tx,original.Owner,removal,source.Ids.Length==0,default);
+        if(plan.Removal is null && plan.Restore==null && !ResizeCatalog(conn,tx,plan.Input,default,true).SequenceEqual(plan.Catalog))
             throw ResizeConflict();
         // The native row/ledger digest above owns the selected forest. It does
         // not cover historical @ID formulas or newly introduced FK tables.
@@ -270,16 +272,28 @@ internal sealed partial class SqlEstimateIdentityCommand
         var affected=plan.Restore is null ? source.Ids : source.Ids.Concat(plan.Restore.Ids).ToArray();
         SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,affected,[],
             allowOwnedAreaOrigins:false,requireSchema:true,default);
-        SqlServerDatabase.DeleteReplaced(conn,tx,contract,source.Ids);
+        if(plan.Removal is null)
+            SqlServerDatabase.DeleteReplaced(conn,tx,contract,source.Ids);
+        else if(source.Ids.Length!=0)
+            SqlServerDatabase.DeleteScopedPositionRoot(conn,tx,contract,plan.Systems[0],plan.Removal.Id);
         long[] made;
-        if(plan.Restore is {} restore)
+        if(plan.Removal is not null && source.Ids.Length!=0)
+            made=[]; // deletion, also on Redo; never manufacture a replacement ID
+        else if(plan.Restore is {} restore)
         {
             made=restore.Ids;
             for(var i=0;i<ResizeTables.Length;i++)
                 SqlServerUndo.InsertRows(conn,tx,ResizeTables[i],restore.Tables[i]);
             foreach(var system in plan.Systems)
-                SqlServerDatabase.WritePositionOrderIds(conn,tx,system,
-                    restore.Sections.Where(pair=>pair.Value==system).Select(pair=>pair.Key).ToArray(),exact:restore.Orders);
+            {
+                // In the single-root inverse the restored row already carries
+                // its native order. Only undo actual order changes on surviving peers.
+                var peers=restore.Sections.Where(pair=>pair.Value==system && (plan.Removal is null ||
+                    source.Orders.TryGetValue(pair.Key,out var current) && current!=restore.Orders[pair.Key]))
+                    .Select(pair=>pair.Key).ToArray();
+                if(peers.Length!=0 || plan.Removal is null)
+                    SqlServerDatabase.WritePositionOrderIds(conn,tx,system,peers,exact:restore.Orders);
+            }
         }
         else
         {
@@ -312,15 +326,16 @@ internal sealed partial class SqlEstimateIdentityCommand
         var marker=SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
         SqlServerDatabase.LogPositionChanges(conn,tx,contract,original.Owner.ObjectId,"delete",source.Ids.Select(id=>(id,marker)));
         SqlServerDatabase.LogPositionChanges(conn,tx,contract,original.Owner.ObjectId,"create",made.Select(id=>(id,marker)));
-        var payload=EncodeResizeProof(Intent,Nonce,made,result.Digest);
+        var payload=ResizeArtifact(result);
         var receipt=new SqlWriteReceipt(Intent,Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
             {GeneratedIdentity=payload};
         SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
         RequireResizeReceipt(conn,tx,new(Intent),result,default);
         // Triggers on the deletion or receipt must not make a retired ID live
         // again (including a native or semantic incoming reference).
-        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,source.Ids,[],
-            allowOwnedAreaOrigins:false,requireSchema:true,default,verifyRetiredPositions:true);
+        var restoredRoot=plan.Removal is not null && made.Length!=0;
+        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,contract,restoredRoot?made:source.Ids,[],
+            allowOwnedAreaOrigins:false,requireSchema:true,default,verifyRetiredPositions:!restoredRoot);
         resizeResult=result;
         return receipt;
     }
@@ -340,9 +355,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         ResizeState? state,CancellationToken ct,long[]? absent=null)
     {
         if(state==null) throw ResizeConflict();
-        var length=SqlWriteGeneratedIds.PayloadBytes(state.Ids.Length);
-        var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,length+32,ct)??throw ResizeConflict();
-        VerifyResizeProof(bytes,request,Nonce,state.Ids,state.Digest);
+        if(resize!.Removal is {} removal)
+        {
+            RequirePositionRemovalArtifact(conn,tx,request,state,removal,ct);
+            RequirePositionRemovalBoundary(conn,tx,original.Owner,removal,state.Ids.Length==0,ct);
+        }
+        else
+        {
+            var length=SqlWriteGeneratedIds.PayloadBytes(state.Ids.Length);
+            var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,length+32,ct)??throw ResizeConflict();
+            VerifyResizeProof(bytes,request,Nonce,state.Ids,state.Digest);
+        }
         RequireExcelReplacementSections(conn,tx,ct);
         RequireExcelReplacementTerms(conn,tx,ct,terminal:true,physicalIds:state.Ids);
         if(ReadResize(conn,tx,original,resize!.Systems,state.Ids,absent??resize.Source.Ids,ct).Digest!=state.Digest)
