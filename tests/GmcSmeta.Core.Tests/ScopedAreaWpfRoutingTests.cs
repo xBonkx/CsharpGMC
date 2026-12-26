@@ -2,14 +2,16 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class ScopedAreaWpfRoutingTests
 {
-    private static string ReadApp(string file)
+    private static string ReadApp(string file)=>ReadSource("GmcSmeta.App",file);
+
+    private static string ReadSource(string project,string file)
     {
         for (var root = new DirectoryInfo(AppContext.BaseDirectory); root is not null; root = root.Parent)
         {
-            var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
-            if (Directory.Exists(app)) return File.ReadAllText(Path.Combine(app, file));
+            var directory = Path.Combine(root.FullName, "src", project);
+            if (Directory.Exists(directory)) return File.ReadAllText(Path.Combine(directory, file));
         }
-        throw new DirectoryNotFoundException("GmcSmeta.App");
+        throw new DirectoryNotFoundException(project);
     }
 
     [Fact]
@@ -86,7 +88,24 @@ public sealed class ScopedAreaWpfRoutingTests
         Assert.DoesNotContain("ExecutePrepared(", route);
         Assert.DoesNotContain("SqlServerDatabase.CollapseArea(", route);
         Assert.DoesNotContain("SqlServerDatabase.ExpandArea(", route);
-        Assert.Contains("ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent)", common);
+        // The prepared overload preserves the adapter for staged workbooks
+        // and delegates ordinary area recovery to the same exact Intent.
+        var begin=common.IndexOf("private async Task<bool> ReconcileScopedFinancialAsync(",StringComparison.Ordinal);
+        Assert.True(begin>=0);
+        var recovery=common[begin..];
+        const string guard="ScopedQueueIntentCurrent(pending.Command,connectionString,nonce,cursor.ProtocolEpoch)";
+        const string reconcile="ReconcileOwnedSchema32(connectionString, nonce, pending.Command)";
+        const string confirm="SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result)";
+        var read=recovery.IndexOf(reconcile,StringComparison.Ordinal);
+        var confirmed=recovery.IndexOf(confirm,StringComparison.Ordinal);
+        Assert.True(read>0 && confirmed>read);
+        Assert.Contains(guard,recovery[..read]);
+        Assert.Contains(guard,recovery[read..confirmed]);
+        Assert.Contains("!ReferenceEquals(_scopedUnresolved,pending)",recovery[read..confirmed]);
+        Assert.Contains("!ReferenceEquals(cursor,_scopedCursor)",recovery[read..confirmed]);
+        Assert.DoesNotContain("ExecutePrepared(",recovery[..confirmed]);
+        var executor=ReadSource("GmcSmeta.Core",Path.Combine("Db","SqlWriteExecutor.cs"));
+        Assert.Contains("return ReconcileOwnedSchema32(connectionString,nonce,prepared.Intent);",executor);
     }
 
     [Fact]
