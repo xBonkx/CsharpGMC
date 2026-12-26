@@ -113,7 +113,7 @@ public partial class EstimateView
         if (source.SequenceEqual(order, ReferenceEqualityComparer.Instance)) return true;
         // A structural observer must not see money belonging to the previous shape.
         ClearSummaryAggregateLabels();
-        if (!current()) return false;
+        if (!current() || HasGridEdit(SummaryGrid) || GridEditInteraction.EditingCellContent(SummaryGrid) is not null) return false;
         _summaryConfirmedOrder ??= originals;
         if (!sameCohort) _summaryPreFilterSelection ??= CaptureSummaryView(SummaryGrid);
         _summaryReadOnlyShape = !sameCohort;
