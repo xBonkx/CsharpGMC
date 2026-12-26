@@ -24,11 +24,16 @@ public sealed class ScopedDialogKeyboardSourceTests
     }
 
     [Theory]
-    [InlineData("CostSummaryPane.Materials.cs", "\"1,44\", allowDefault: false")]
-    [InlineData("CostSummaryPane.Smr.cs", "\"50\", allowDefault: false")]
-    public void BulkFinancialPromptRequiresExplicitConfirmation(string file, string expected)
+    [InlineData("MaterialsMarkupDialog.cs", "apply.Click += (_, _) => Apply();", "TabIndex = 7")]
+    [InlineData("EstimateView.CostSummary.cs", "ok.Click += (_, _) => Apply();", "TabIndex = 2")]
+    public void BulkFinancialPromptRequiresExplicitConfirmation(string file, string action, string cancelIndex)
     {
-        Assert.Contains(expected, Source(file));
+        var source = Source(file);
+        if (file == "EstimateView.CostSummary.cs")
+            source = source.Split("public sealed class SummaryMarkupDialog : Window")[1];
+        Assert.Contains(action, source);
+        Assert.Contains("IsCancel = true, " + cancelIndex, source);
+        Assert.DoesNotContain("IsDefault = true", source);
     }
 
     [Fact]

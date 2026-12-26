@@ -58,14 +58,16 @@ public sealed class HeaderAndCompactFieldsDesignTests
     }
 
     [Theory]
-    [InlineData("Transport_Click", "Truck")]
-    [InlineData("SmrModeSwitch_Click", "Refresh")]
-    [InlineData("Markup_Click", "List")]
-    public void CostButtonsKeepHandlersAndGetIcons(string handler, string glyph)
+    [InlineData("MaterialsMarkupButton", "List", "view.MaterialsMarkupButton.Click += MaterialsMarkup_Click;")]
+    [InlineData("MaterialsCatalogButton", "Book", "view.MaterialsCatalogButton.Command = MaterialsCatalogCommand;")]
+    [InlineData("MaterialsRequestButton", "File", "view.MaterialsRequestButton.Click += MaterialsRequest_Click;")]
+    public void CostButtonsKeepHandlersAndGetIcons(string name, string glyph, string route)
     {
-        var button = Assert.Single(Load("CostSummaryPane.xaml").Descendants(W + "Button")
-            .Where(e => (string?)e.Attribute("Click") == handler));
-        Assert.Equal("{StaticResource IconLabel" + glyph + "}", (string?)button.Attribute("ContentTemplate"));
+        var button = Named(Load("EstimateMaterialsPanel.xaml"), name);
+        Assert.Contains(button.Descendants(W + "Path"), e =>
+            (string?)e.Attribute("Data") == "{StaticResource Glyph" + glyph + "}");
+        var app = AppResourceSource.AppDirectory();
+        Assert.Contains(route, File.ReadAllText(Path.Combine(app, "EstimateView.MaterialsPanel.cs")));
     }
 
     [Theory]

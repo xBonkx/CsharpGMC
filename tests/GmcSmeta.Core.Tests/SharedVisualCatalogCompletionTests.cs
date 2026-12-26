@@ -176,12 +176,18 @@ public sealed class SharedVisualCatalogCompletionTests
     [Fact]
     public void CostToolbarUsesSemanticIcons()
     {
-        var doc = Load("CostSummaryPane.xaml");
-        foreach (var (handler, icon) in new[] { ("Transport_Click","Truck"), ("SmrModeSwitch_Click","Refresh"),
-                     ("MaterialsMarkup_Click","List"), ("WorkMarkup_Click","List"), ("CatalogFill_Click","Book") })
+        foreach (var (file, name, icon) in new[] {
+                     ("EstimateMaterialsPanel.xaml", "MaterialsMarkupButton", "List"),
+                     ("EstimateMaterialsPanel.xaml", "MaterialsCatalogButton", "Book"),
+                     ("EstimateMaterialsPanel.xaml", "MaterialsRequestButton", "File"),
+                     ("EstimateSummaryPanel.xaml", "SummaryMarkupAllButton", "List"),
+                     ("EstimateSummaryPanel.xaml", "SummaryTransferSmrButton", "List"),
+                     ("EstimateSummaryPanel.xaml", "SummaryExcelButton", "Download") })
         {
-            var button = Assert.Single(doc.Descendants(W + "Button").Where(e => (string?)e.Attribute("Click") == handler));
-            Assert.Equal("{StaticResource IconLabel" + icon + "}", (string?)button.Attribute("ContentTemplate"));
+            var button = Assert.Single(Load(file).Descendants(W + "Button")
+                .Where(e => (string?)e.Attribute(X + "Name") == name));
+            Assert.True((string?)button.Attribute("ContentTemplate") == "{StaticResource IconLabel" + icon + "}" ||
+                button.Descendants(W + "Path").Any(e => (string?)e.Attribute("Data") == "{StaticResource Glyph" + icon + "}"), name);
         }
     }
 

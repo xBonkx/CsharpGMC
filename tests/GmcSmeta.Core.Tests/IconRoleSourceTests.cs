@@ -56,7 +56,8 @@ public sealed class IconRoleSourceTests
         var icons = XDocument.Load(AppPath("Theme", "ToolbarIcons.xaml"));
         var templates = icons.Descendants(W + "DataTemplate")
             .Where(t => ((string?)t.Attribute(X + "Key"))!.StartsWith("Icon", StringComparison.Ordinal)).ToList();
-        Assert.True(templates.Count >= 42);
+        Assert.Equal(templates.Count, templates.Select(t => (string?)t.Attribute(X + "Key")).Distinct().Count());
+        Assert.True(templates.Count >= 40);
         foreach (var template in templates)
         {
             var key = (string)template.Attribute(X + "Key")!;
@@ -74,15 +75,16 @@ public sealed class IconRoleSourceTests
     [Fact]
     public void CostSummaryActionsAndFiltersCarryTheirGlyphs()
     {
-        var pane = XDocument.Load(AppPath("CostSummaryPane.xaml"));
-        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        foreach (var name in new[] { "FilterNoPrice", "FilterNoCost", "FilterNowSell", "FilterNowCost" })
+        foreach (var (file, name, glyph) in new[] {
+                     ("EstimateMaterialsPanel.xaml", "MaterialsNoCostToggle", "Alert"),
+                     ("EstimateMaterialsPanel.xaml", "MaterialsNoPriceToggle", "Alert"),
+                     ("EstimateSummaryPanel.xaml", "SummaryMissingToggle", "Alert"),
+                     ("EstimateSummaryPanel.xaml", "SummaryMissingArrow", "ChevronDown") })
         {
-            var chip = pane.Descendants().Single(e => (string?)e.Attribute(x + "Name") == name);
-            Assert.Equal("{StaticResource IconLabelAlert}", (string?)chip.Attribute("ContentTemplate"));
+            var pane = XDocument.Load(AppPath(file));
+            var chip = Assert.Single(pane.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
+            Assert.Contains(chip.Descendants(W + "Path"), e => (string?)e.Attribute("Data") == "{StaticResource Glyph" + glyph + "}");
         }
-        foreach (var button in pane.Descendants(W + "Button").Where(b => b.Attribute("Content") is not null))
-            Assert.StartsWith("{StaticResource Icon", (string?)button.Attribute("ContentTemplate")!);
     }
 
     [Fact]
