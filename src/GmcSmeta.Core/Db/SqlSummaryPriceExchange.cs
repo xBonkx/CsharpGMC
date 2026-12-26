@@ -519,6 +519,21 @@ internal static partial class SqlSummaryPriceExchange
         return cmd;
     }
 
+    internal static SqlSummaryWorkbookPart PrepareLegalTransportWorkbookPart(SqlConnection conn,SqlTransaction tx,
+        Source source,SqlFinancialGraphOriginal basis,IReadOnlyDictionary<long,string> changes,string nonce,
+        Guid operation,Guid session,Guid group,CancellationToken token)
+    {
+        if(source.TransportGroup is not null || source.Transport is not {} displayed || displayed.LegalHasActs ||
+            source.IsPlan || source.LinkedSale is not null || source.Rows.Length!=TransportFields.Length ||
+            TransportFields.Any(field=>source.Rows.Where(r=>r.Id==(long)field).Take(2).ToArray() is not [var row] ||
+                !displayed.Value(field).MatchesNative(row.Price is decimal value?(object)(double)value:null)) ||
+            !SqlTotalsArticleCommand.SupportsDirectLegalMixedTransport(displayed,basis) || basis.FixtureNonce!=nonce)
+            throw new SqlWriteDependencyException("Не подтверждён независимый транспорт юридического документа.");
+        var command=TransportCommand(source,changes,nonce,session,operation,group);
+        var link=SqlSummaryWorkbookLegalTransportLink.Capture(conn,tx,command,displayed,basis,token);
+        return command.AsLegalWorkbookTransportPart(link);
+    }
+
     internal static SqlSummaryWorkbookPart PrepareTransportWorkbookPart(Source source,IReadOnlyDictionary<long,string> changes,
         string nonce,Guid operation,Guid session,Guid group)
     {

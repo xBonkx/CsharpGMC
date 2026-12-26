@@ -72,6 +72,17 @@ public sealed partial class SqlTotalsArticleCommand
         SameLegalMixedHeader(before.Articles,original) &&
         !Intent.Expectations.Any(e=>e.Target==original.TransportSupplierBasisTarget);
 
+    // A standalone staged identity+transport book is intentionally narrower
+    // than the linked sale graph. It admits no acts or physical stage groups.
+    internal bool CanUseDirectLegalWorkbookTransport(SqlSectionIdentity owner,StageTransportPostimage before)=>
+        RequiresLegalTransportJournalProof && FixtureNonce is not null && Predecessor is null &&
+        owner is {Kind:"main" or "dop",AgreementId:>0,Schema32Fixture:true,Locked:false,StageOf:null} &&
+        original is {Schema32Fixture:true,LegalHasActs:false,StageGroup:false,StageGroupAllocated:false,StageHasTarget:false,Locked.Value:false,TransportNote:not null} &&
+        original.LegalOwner==owner && original.ContractId==owner.ContractId && original.ObjectId==owner.ObjectId &&
+        original.ProtocolEpoch==owner.ProtocolEpoch && Intent.ProtocolEpoch==owner.ProtocolEpoch && original.Form.MatchesNative(owner.Form) &&
+        SameLegalMixedHeader(before.Articles,original) &&
+        !Intent.Expectations.Any(e=>e.Target==original.TransportSupplierBasisTarget);
+
     internal StageTransportPostimage ProjectLegalMixedTransport(StageTransportPostimage before)=>
         new(before.Articles.ProjectExpected(Intent),before.Discount);
 
