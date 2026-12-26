@@ -11,9 +11,7 @@ public static class WorkspaceSearchPolicy
             .Replace("[", "~[", StringComparison.Ordinal) + "%";
 
     public static string[] Words(string? query) =>
-        (query ?? "").Trim().Replace(',', '.')
-            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-            .Where(w => w.Length > 0).Take(6)
+        GridSearchQuery.Words(query?.Replace(',', '.')).Take(6)
             .Select(w => w.Length <= 80 ? w : w[..80]).ToArray();
 
     public static string AgreementSearchTitle(long id, string number, string date, string subject) =>

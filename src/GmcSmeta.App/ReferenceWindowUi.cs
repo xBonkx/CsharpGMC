@@ -40,7 +40,7 @@ internal static class ReferenceWindowUi
         clear.BorderThickness=new Thickness(0);
         clear.SetResourceReference(ContentControl.ContentTemplateProperty,"IconOnlyX");
         AutomationProperties.SetName(clear,"Очистить поиск");
-        clear.Click+=(_,_)=>{input.Clear();input.Focus();};
+        clear.Click+=(_,_)=>GridSearchDebounce.ClearAndFocus(input);
         root.Children.Add(clear);
         return root;
     }

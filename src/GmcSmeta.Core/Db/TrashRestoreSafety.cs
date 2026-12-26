@@ -52,6 +52,11 @@ public static class TrashRestoreSafety
         {
             if (!seen.Add(field.Name))
                 throw new InvalidDataException("Повтор раздела корзины.");
+            if (kind == "object" && field.Name == SqlServerTrash.SavedFolderMode.Section)
+            {
+                _ = SqlServerTrash.SavedFolderMode.Decode(root);
+                continue;
+            }
             if (allowed.Contains(field.Name) || ProtectedSections.Contains(field.Name, StringComparer.Ordinal))
                 continue;
             // Reject even empty unknown groups: a schema change requires a reviewed

@@ -35,10 +35,8 @@ public static class Navigation
         NavigationMode mode, string search = "")
     {
         var byObject = documents.ToLookup(d => d.ObjectId);
-        // Несколько слов ищутся независимо от порядка и количества пробелов.
-        var words = string.IsNullOrWhiteSpace(search)
-            ? Array.Empty<string>()
-            : search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(search);
+        var unmatched = words.Length == 0 ? null : new List<string>(words.Length);
         var result = new List<NavigationObject>();
         foreach (var obj in objects)
         {
@@ -47,13 +45,8 @@ public static class Navigation
             var visible = VisibleDocuments(obj, all, mode).ToList();
             if (visible.Count == 0 && !(mode == obj.EmptyMode && !all.Any() && !obj.Archived) &&
                 !(mode == NavigationMode.Archive && obj.Archived)) continue;
-            // Слова могут быть распределены между названием объекта и ОДНИМ видимым
-            // документом, но не между разными документами и не между режимами.
-            if (words.Length > 0 &&
-                !words.All(word => obj.Name.Contains(word, StringComparison.OrdinalIgnoreCase)) &&
-                !visible.Any(d => words.All(word =>
-                    obj.Name.Contains(word, StringComparison.OrdinalIgnoreCase) ||
-                    d.NavigationTip.Contains(word, StringComparison.OrdinalIgnoreCase)))) continue;
+            if (unmatched is not null && !NavigationSearchIndex.Matches(words, unmatched, obj.Name,
+                visible, static d => d.NavigationTip)) continue;
             result.Add(new NavigationObject(obj, visible));
         }
         return result;
@@ -146,23 +139,24 @@ public sealed class NavigationSearchIndex
         var result = new HashSet<int>();
         // Reuse a single scratch buffer for the whole query, not one array
         // and closures per object. Preserve one-document matching semantics.
-        var unmatched = new string[words.Length];
+        var unmatched = new List<string>(words.Length);
         foreach (var entry in _entries)
-        {
-            var count = 0;
-            foreach (var word in words)
-                if (!entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase))
-                    unmatched[count++] = word;
-            if (count == 0) { result.Add(entry.Id); continue; }
-            foreach (var tip in entry.DocumentTips)
-            {
-                var i = 0;
-                while (i < count && tip.Contains(unmatched[i], StringComparison.OrdinalIgnoreCase)) i++;
-                if (i != count) continue;
+            if (Matches(words, unmatched, entry.Name, entry.DocumentTips, static tip => tip))
                 result.Add(entry.Id);
-                break;
-            }
-        }
         return result;
+    }
+
+    // Both navigation routes allow the object name plus ONE visible document
+    // to satisfy a query. Never join words from different documents.
+    internal static bool Matches<T>(string[] words, List<string> unmatched, string name,
+        IReadOnlyList<T> documents, Func<T, string> tip)
+    {
+        unmatched.Clear();
+        foreach (var word in words)
+            if (!name.Contains(word, StringComparison.OrdinalIgnoreCase)) unmatched.Add(word);
+        if (unmatched.Count == 0) return true;
+        for (var i = 0; i < documents.Count; i++)
+            if (GridSearchQuery.MatchesAll(unmatched, tip(documents[i]))) return true;
+        return false;
     }
 }

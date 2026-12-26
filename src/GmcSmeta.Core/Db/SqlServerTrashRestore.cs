@@ -36,7 +36,10 @@ public static partial class SqlServerTrash
         a.ObjectName == b.ObjectName && a.Rows == b.Rows &&
         a.DeletedAt == b.DeletedAt && a.DeletedBy == b.DeletedBy;
 
-    public sealed record RestoredItem(string Kind, long Id);
+    public sealed record RestoredItem(string Kind, long Id)
+    {
+        internal SavedFolderMode? FolderMode { get; init; }
+    }
 
     // Both estimate and shell owners consume the exact same native receipt
     // projection. No guessed restored IDs or duplicate journal lookups.
@@ -219,6 +222,7 @@ public static partial class SqlServerTrash
         var restored = RestoreCore(conn, tx, trashId, ReadRestoreRecord(conn, tx, trashId, forWrite: true),
             intoObjectId);
         SqlServerWorkspace.BumpRevision(conn, tx);
+        restored.FolderMode?.RequireCurrent(conn, tx, restored.Id);
         try
         {
             tx.Commit();
@@ -226,7 +230,7 @@ public static partial class SqlServerTrash
         catch (Exception error) when (error is SqlException or InvalidOperationException or TimeoutException)
         {
             // A network error can occur AFTER SQL Server has committed. Do not replay.
-            if (!RestoreReadbackConfirmed(connectionString, restored.Kind, restored.Id, trashId))
+            if (!RestoreReadbackConfirmed(connectionString, restored, trashId))
                 throw new TrashCommitUnknownException(error);
         }
         return restored;
@@ -377,7 +381,7 @@ public static partial class SqlServerTrash
             recordStandalone(restoredId, RestoredObjectId(), auditId);
         if (scoped)
             VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
-        return new RestoredItem(kind, restoredId);
+        return new RestoredItem(kind, restoredId) { FolderMode = remapped.FolderMode };
 
         void CompleteRestore()
         {
@@ -392,7 +396,7 @@ public static partial class SqlServerTrash
     // Shared, transaction-local insert/remap phase. It deliberately does not
     // remove the trash row, write an audit, refresh Rest or record a receipt.
     // The single and batch lifecycle owners finish that same native phase.
-    private sealed record RemappedSnapshot(long RootId,long ObjectId,long? StageParent,
+    private sealed record RemappedSnapshot(long RootId,long ObjectId,long? StageParent,SavedFolderMode? FolderMode,
         Dictionary<string,List<Dictionary<string,object?>>> Decoded,
         Dictionary<string,List<ColumnMeta>> Columns);
 
@@ -565,7 +569,14 @@ public static partial class SqlServerTrash
 
         var restoredId=kind=="object"?maps["objects"].Values.Single():maps["contracts"].Values.Single();
         var restoredObject=kind=="object"?restoredId:RequiredId(decoded["contracts"][0],"object_id");
-        return new(restoredId,restoredObject,stageParent,decoded,columns);
+        var folderMode = kind == "object" ? SavedFolderMode.Decode(root) : null;
+        if (folderMode is not null)
+        {
+            if (restoredId == maps["objects"].Keys.Single())
+                throw new DBConcurrencyException("Не получен новый ID восстановленной папки.");
+            folderMode.RestoreToNewId(conn, tx, restoredId);
+        }
+        return new(restoredId,restoredObject,stageParent,folderMode,decoded,columns);
     }
 
     private static long CompleteRemappedSnapshot(SqlConnection conn,SqlTransaction tx,long trashId,string kind,

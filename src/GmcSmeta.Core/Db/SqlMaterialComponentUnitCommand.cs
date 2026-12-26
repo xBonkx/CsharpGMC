@@ -230,13 +230,8 @@ internal sealed class SqlMaterialComponentUnitCommand : ISqlWriteAdapter
     private CatalogDelta ReadProof(SqlConnection conn, SqlTransaction tx, SqlWriteGeneratedIds.RequestIdentity identity,
         CancellationToken token)
     {
-        using var cmd = new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql, conn, tx);
-        SqlWriteGeneratedIds.BindPayloadRead(cmd, identity, ProofBytes);
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        var payload = SqlWriteGeneratedIds.DecodePayloadRow(r, ProofBytes);
-        if (payload is null || r.NextResult())
-            throw new InvalidDataException("Missing protected catalog delta.");
+        var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, identity, ProofBytes, token)
+            ?? throw new InvalidDataException("Missing protected catalog delta.");
         return DecodeProof(payload, identity);
     }
 

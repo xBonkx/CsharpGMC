@@ -75,7 +75,7 @@ public static class Acts
     {
         var docs = documents.Where(d => d.ObjectId == objectId && (d.Kind is "main" or "dop") && ContractNumber(d, documents) == number)
             .ToDictionary(d => d.Id);
-        var words = search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var words = GridSearchQuery.Words(search);
         var groups = acts.Where(a => docs.ContainsKey(a.ContractId)).GroupBy(GroupKey)
             .OrderByDescending(g => g.Min(a => (a.Date ?? DateOnly.MaxValue, a.Id)));
         var rows = new List<ActListRow>();
@@ -90,7 +90,7 @@ public static class Acts
                     SourceCaption(docs[act.ContractId]), act.DateText, act.PeriodText, act.Total, act.Status);
                 var text = $"КС-3 №{group.Key} {row.Name} {row.Source} {row.DateText} {row.PeriodText} {Money.Format(row.Total)} {row.Status}";
                 if (sourceId is not null && sourceId != act.ContractId || signed is not null && signed != act.Signed ||
-                    !words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase))) continue;
+                    !GridSearchQuery.MatchesAll(words, text)) continue;
                 children.Add(row); count++; total += act.Total;
             }
             if (children.Count == 0) continue;

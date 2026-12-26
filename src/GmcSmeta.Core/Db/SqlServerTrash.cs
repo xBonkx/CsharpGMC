@@ -55,6 +55,7 @@ public static partial class SqlServerTrash
             dump["agreements"] = cards;
             dump["agreement_files"] = DumpRows(conn, tx, "agreement_files", legalIds, "agreement_id");
         }
+        dump[SavedFolderMode.Section] = SavedFolderMode.Read(conn, tx, objectId).Snapshot();
         dump["objects"] = DumpRows(conn, tx, "objects", new List<long> { objectId }, "id");
         dump["access_lists"] = DumpRows(conn, tx, "access_lists", new List<long> { objectId }, "object_id");
         dump["shipments"] = shipments;

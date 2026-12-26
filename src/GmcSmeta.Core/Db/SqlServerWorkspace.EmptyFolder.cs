@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerWorkspace
 {
-    private static string EmptyObjectModeKey(long objectId) =>
+    internal static string EmptyObjectModeKey(long objectId) =>
         "gmc_empty_object_mode:" + objectId.ToString(CultureInfo.InvariantCulture);
 
     private static void ClearEmptyObjectMode(SqlConnection conn, SqlTransaction tx, long objectId)

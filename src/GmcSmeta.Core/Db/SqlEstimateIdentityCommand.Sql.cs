@@ -563,12 +563,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     private IReadOnlyDictionary<long, CatalogDelta> ReadProof(SqlConnection conn, SqlTransaction tx,
         SqlWriteGeneratedIds.RequestIdentity identity, CancellationToken token)
     {
-        using var cmd = new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql, conn, tx);
-        SqlWriteGeneratedIds.BindPayloadRead(cmd, identity, ProofBytes);
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        var payload = SqlWriteGeneratedIds.DecodePayloadRow(reader, ProofBytes);
-        if (payload is null || reader.NextResult()) throw new InvalidDataException("Missing estimate catalog artifact.");
+        var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, identity, ProofBytes, token)
+            ?? throw new InvalidDataException("Missing estimate catalog artifact.");
         return DecodeProof(payload, identity);
     }
 }

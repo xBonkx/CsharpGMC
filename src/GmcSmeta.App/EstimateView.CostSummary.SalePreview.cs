@@ -52,13 +52,18 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? BeginAdmittedSummaryGroupRate(ScopedSummaryInlineEdit edit,
-        EstimateGroups.PreparedRateFrame? rates, IReadOnlyDictionary<long, CostSummaryRow> money)
+        EstimateGroups.PreparedRateFrame? rates, SummaryRow? preparedMoney)
     {
         if (!edit.IsComplexGroup || rates is null || rates.Rates.Count != edit.MemberIds.Length ||
             !ScopedSummaryInlineAdmissionCurrent(edit)) return null;
         var text = edit.Row.Kind == "system" ? SummaryGroupRateText(rates.Uniform) :
             SummaryMoneyDisplay.Unit(rates.Uniform, !rates.IsUniform, false).Text;
-        return BeginSummaryDisplay(edit, edit.Field, text, money);
+        // The worker has already summed exactly the frozen group. A missing-price
+        // filter can change its membership, so only paint the rate in that view.
+        var label = _summaryMissingOn ? null : preparedMoney;
+        var markup = edit.Row.IsMerged && edit.Field is ("w_ucost" or "w_usell") ? label?.MarkupText : null;
+        return BeginSummaryDisplay([edit.Row], row => row.BeginSalePricePreview(text, edit.Field, markup,
+            money: label is null ? null : new Lazy<SummaryRow?>(() => label)), () => ScopedSummaryInlineAdmissionCurrent(edit));
     }
 
     private Action<PendingCellOutcome>? BeginSummaryTransportDisplay(ScopedSummaryInlineEdit edit,
@@ -184,18 +189,28 @@ public partial class EstimateView
     }
 
     internal static SummaryRow? PreparedSummaryMoneyLabel(SummaryRow row, IReadOnlyDictionary<long, CostSummaryRow> images,decimal? rawCents=null)
+        => PreparedSummaryMoneyLabel(row.Kind,row.PositionId,row.IsTransport,row.MemberIds,images,rawCents);
+
+    private static SummaryRow? PreparedSummaryMoneyLabel(string kind, long positionId, bool transport, long[] members,
+        IReadOnlyDictionary<long, CostSummaryRow> images, decimal? rawCents = null)
     {
-        if (row.Kind is not ("pos" or "system") || row.IsTransport || row.MemberIds.Length == 0 ||
-            row.Kind == "pos" && row.MemberIds is [var id] && row.PositionId != id) return null;
+        if (kind is not ("pos" or "system") || transport || members.Length == 0 ||
+            kind == "pos" && members is [var id] && positionId != id) return null;
         try
         {
             decimal mCost = 0, mSell = 0, wCost = 0, wSell = 0;
-            foreach (var member in row.MemberIds)
+            var merged = kind == "pos" && members.Length > 1;
+            var cost = new SummaryGroupAccumulator.UniformPrice();
+            var sell = new SummaryGroupAccumulator.UniformPrice();
+            foreach (var member in members)
             {
-                if (!images.TryGetValue(member, out var next)) return null;
+                if (!images.TryGetValue(member, out var next) || next.Id != member) return null;
                 mCost += next.MCost; mSell += next.MSell; wCost += next.WCost; wSell += next.WSell;
+                if (merged) { cost.Add(next.UWcost,false); sell.Add(next.UWsell,false); }
             }
-            return ApplySummaryRawSaleLabel(SetSummaryAmounts(new(),mCost,mSell,wCost,wSell),row.Kind=="pos" && row.MemberIds.Length==1?rawCents:null,wSell);
+            var label=SetSummaryAmounts(new(),mCost,mSell,wCost,wSell);
+            if (merged) label.MarkupText=SummaryMarkupText(cost.Value,sell.Value);
+            return ApplySummaryRawSaleLabel(label,kind=="pos" && members.Length==1?rawCents:null,wSell);
         }
         catch (OverflowException) { return null; }
     }

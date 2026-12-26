@@ -290,18 +290,24 @@ public partial class EstimateView
         owner.SetBurstPriceMoney(FullSummaryMoneyLabel(owner,native,SummaryMissingSelected(),raw));
     }
 
-    private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
-        SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows, SummaryRow? priceOwner = null,
-        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false,SummarySingleWorkDisplay? sharedDisplay=null)
+    private static SummaryMoneyDraft PrepareSummaryMoneyDraft(SqlWritePreparedCommand prepared,
+        IReadOnlyDictionary<long, CostSummaryRow> rows, SummaryRow? priceOwner = null)
     {
-        rows ??= new Dictionary<long, CostSummaryRow>();
         var linked=prepared.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(prepared.Intent,graph.Intent)
             ? graph.LinkedParentChanges(rows.Keys.ToArray()):null;
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope((IReadOnlyList<SqlWriteChange>?)linked??prepared.Intent.Changes, rows, out var fixedDocument);
         var writer = complete && !fixedDocument && (rows.Count == 1 || linked is not null) &&
             prepared.Adapter is (SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand) ? prepared : null;
-        var draft=new SummaryMoneyDraft(rows,complete,fixedDocument,PriceOwner:priceOwner,Inputs:prepared.Intent.Changes,RootWriter:writer);
-        if(complete && rows.Count==1 && _costSummaryData is {} data &&
+        return new SummaryMoneyDraft(rows,complete,fixedDocument,PriceOwner:priceOwner,Inputs:prepared.Intent.Changes,RootWriter:writer);
+    }
+
+    private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
+        SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows, SummaryRow? priceOwner = null,
+        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false,SummarySingleWorkDisplay? sharedDisplay=null)
+    {
+        rows ??= new Dictionary<long, CostSummaryRow>();
+        var draft=PrepareSummaryMoneyDraft(prepared,rows,priceOwner);
+        if(draft.Complete && rows.Count==1 && _costSummaryData is {} data &&
             _scopedCellBurst is {SupersededOwnRead:{Mode:"summary",Count:1},Accepted:[var text,var number]} mixed &&
             text.Id==number.Id && ReferenceEquals(number.Command,prepared) && OwnCellReceipt(mixed,text) &&
             text.Command.Adapter is SqlEstimateIdentityCommand identity && _scopedEstimateIdentity is {} source &&

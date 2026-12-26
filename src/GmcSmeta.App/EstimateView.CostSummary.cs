@@ -2035,7 +2035,8 @@ public partial class EstimateView
             preparing = true;
             Interlocked.Increment(ref _pendingWrites);
             if (!edit.IsComplexGroup) pricePreview = BeginScopedSummarySalePreview(edit, input);
-            var (prepared, money, rates) = await Task.Run(() =>
+            var lookup = SummaryDisplayLookup(edit.Data!);
+            var (prepared, money, rates, groupDraft, groupMoney) = await Task.Run(() =>
             {
                 SqlWritePreparedCommand Prepare()
                 {
@@ -2051,9 +2052,14 @@ public partial class EstimateView
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 var command = Prepare();
-                return (command, SqlServerCostSummary.PreparedMoneyRows(edit.Data!, ids, command.Intent.Changes),
-                    edit.IsComplexGroup ? EstimateGroups.PreparedRates(ids, field, command.Intent.Changes) :
-                        EstimateGroups.PreparedRates(ids, field, command.Intent.Changes, financialGraph: command.Adapter is SqlFinancialGraphCommand));
+                var rows = SqlServerCostSummary.PreparedMoneyRows(lookup, ids, command.Intent.Changes);
+                var rateFrame = EstimateGroups.PreparedRates(ids,field,command.Intent.Changes,
+                    financialGraph: !edit.IsComplexGroup && command.Adapter is SqlFinancialGraphCommand);
+                var draft = edit.IsComplexGroup ? PrepareSummaryMoneyDraft(command,rows) : null;
+                var selector = edit.Selector;
+                var label = draft is {Complete:true} && rateFrame is not null
+                    ? PreparedSummaryMoneyLabel(selector.Kind,selector.PositionId,selector.IsTransport,ids,rows) : null;
+                return (command,rows,rateFrame,draft,label);
             });
             _scopedWritePending = false;
             Interlocked.Decrement(ref _pendingWrites);
@@ -2067,7 +2073,9 @@ public partial class EstimateView
                     cellOutcome: outcome => NotifyPendingCellOutcome(pricePreview, outcome), displayAccepted: () =>
                     {
                         if (!Current()) return;
-                        pricePreview = WithSummaryAggregate(BeginAdmittedSummaryGroupRate(edit, rates, money), prepared, money);
+                        var exact = BeginAdmittedSummaryGroupRate(edit,rates,groupMoney);
+                        if (!Current()) { NotifyPendingCellOutcome(exact,PendingCellOutcome.Rejected); return; }
+                        pricePreview = WithSummaryDraft(exact,prepared,groupDraft!);
                     });
             }
             else

@@ -20,23 +20,25 @@ public static partial class SqlServerTrash
     /// Confirm success only when the generated ID exists and its trash item is gone.
     /// Never replay an INSERT, DELETE or UPDATE here.
     /// </summary>
-    private static bool RestoreReadbackConfirmed(string connectionString, string kind,
-        long createdId, long trashId)
+    private static bool RestoreReadbackConfirmed(string connectionString, RestoredItem item, long trashId)
     {
         try
         {
             SqlServerWorkspace.RequirePilotDatabase(connectionString);
             using var conn = SqlServerDatabase.Open(connectionString);
-            var table = kind == "object" ? "objects" :
-                kind == "contract" ? "contracts" :
+            using var tx = item.FolderMode is null ? null : conn.BeginTransaction(IsolationLevel.Serializable);
+            var table = item.Kind == "object" ? "objects" :
+                item.Kind == "contract" ? "contracts" :
                 throw new InvalidDataException("Неизвестный тип восстановления.");
             using var cmd = new SqlCommand(
                 $"SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.[{table}] WHERE id=@created) " +
                 "AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash) " +
-                "THEN 1 ELSE 0 END", conn);
-            cmd.Parameters.Add("@created", SqlDbType.BigInt).Value = createdId;
+                "THEN 1 ELSE 0 END", conn, tx);
+            cmd.Parameters.Add("@created", SqlDbType.BigInt).Value = item.Id;
             cmd.Parameters.Add("@trash", SqlDbType.BigInt).Value = trashId;
-            return SqlFlag.Require(cmd.ExecuteScalar());
+            if (!SqlFlag.Require(cmd.ExecuteScalar())) return false;
+            item.FolderMode?.RequireCurrent(conn, tx!, item.Id);
+            return true;
         }
         catch (Exception ex) when (ex is SqlException or IOException or InvalidOperationException)
         {

@@ -15,7 +15,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
     internal sealed record Original(SqlServerTrash.TrashEntry Entry, string Digest, Guid Epoch,
         long ObjectId, long RootId, bool DestinationExists, long[] Contracts, long[] Agreements, long[] LinkedContracts,
-        bool RequiresProtectedIdentity = false);
+        bool RequiresProtectedIdentity = false, SqlServerTrash.SavedFolderMode? FolderMode = null);
 
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
@@ -98,7 +98,8 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Исходный объект производных КП отсутствует.");
         }
         token.ThrowIfCancellationRequested();
-        return new(entry, record.Digest, epoch, objectId, rootId, destinationExists, contracts, agreements, links);
+        return new(entry, record.Digest, epoch, objectId, rootId, destinationExists, contracts, agreements, links,
+            FolderMode: entry.Kind == "object" ? SqlServerTrash.SavedFolderMode.Decode(root) : null);
     }
 
     internal static Task<Original> CaptureOwnedEntryAsync(string cs, string nonce,
@@ -175,6 +176,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         }
         RequireRestoredIdentity(actual, payload, emitted);
         reader.Close();
+        original.FolderMode?.RequireCurrent(conn, tx, actual.ObjectId, token);
         if (original.LinkedContracts.Length != 0)
         {
             // The common restore transaction repaired exactly these detached
@@ -292,7 +294,7 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, original.Entry.Id, forWrite: true, allowObject: true);
         var current = Read(conn, tx, record, original.Epoch, true, default) with
             { RequiresProtectedIdentity = original.RequiresProtectedIdentity };
-        if (Fingerprint(current) != Fingerprint(original))
+        if (Fingerprint(current) != Fingerprint(original) || current.FolderMode != original.FolderMode)
             throw new SqlWriteDependencyException("Корзина или объект назначения изменились после подтверждения.");
         SqlWriteReceipt? receipt = null;
         NativeRestoreIdentity expected = default;
