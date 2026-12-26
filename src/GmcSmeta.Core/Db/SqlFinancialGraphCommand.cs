@@ -282,6 +282,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly bool numberedMainPrice;
     private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
     private readonly SummaryPlanClearTarget[]? summaryPlanClear;
+    private readonly bool legalMixedExchange;
     private readonly bool independentWorkbookGuard;
     internal bool IsSummaryWorkClear { get; }
     internal bool IsSummaryMainSaleClear { get; }
@@ -297,9 +298,12 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false,
         SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false,bool catalogPurchase=false,
         bool independentWorkbookGuard=false, AddressedPurchase? addressedPurchase=null,AddressedLinkedSale? addressedLinkedSale=null,AddressedFinancialRoot? addressedFinancialRoot=null,HistoricalKpSale.Target? historical=null,
-        LinkedSalePostimage? linkedSale=null)
+        LinkedSalePostimage? linkedSale=null,bool legalMixedExchange=false)
     {
-        this.historical=historical;this.linkedSale=linkedSale;
+        this.historical=historical;this.linkedSale=linkedSale;this.legalMixedExchange=legalMixedExchange;
+        if(legalMixedExchange && (linkedSale is null || summaryPlanClear is null ||
+            !SqlSummaryPriceExchange.OnlyLegalPlanWorkbookOwner(original) ||
+            !MatchesLinkedSummaryPlanSystems(original,summaryPlanClear))) throw InvalidRoot();
         if((original.HistoricalSale is null)!=(historical is null) || historical is not null &&
             (addressedPurchase is not null || addressedLinkedSale is not null || addressedFinancialRoot is not null ||
              group is not null || externalGuard is not null || extraDependencies is not null || estimateRootQuantity is not null ||
@@ -307,7 +311,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
              independentWorkbookGuard || directCompanyQuantity || summaryWorkClear || summaryMainSaleClear || summaryMarkupActWrites is not null || linkedSale is not null))
             throw InvalidRoot();
         if(linkedSale is not null && (addressedPurchase is not null || addressedLinkedSale is not null || addressedFinancialRoot is not null ||
-            group is not null || summaryPlanClear is not null || summaryWorkClear || summaryMainSaleClear || catalogPurchase ||
+            group is not null || summaryPlanClear is not null && !legalMixedExchange || summaryWorkClear || summaryMainSaleClear || catalogPurchase ||
             estimateRootQuantity is not null || independentWorkbookGuard))
             throw InvalidRoot();
         this.catalogPurchase=catalogPurchase;
@@ -803,7 +807,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
             summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase,
-            independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected),addressedFinancialRoot:addressedFinancialRoot?.Advance(expected),historical:historical?.Advance(expected),linkedSale:linkedSale?.Reverse())
+            independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected),addressedFinancialRoot:addressedFinancialRoot?.Advance(expected),historical:historical?.Advance(expected),linkedSale:linkedSale?.Reverse(),legalMixedExchange:legalMixedExchange)
             {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale,fullCellSelection=fullCellSelection};
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)

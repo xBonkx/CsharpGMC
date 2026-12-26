@@ -88,6 +88,33 @@ internal static partial class SqlSummaryPriceExchange
             cell.Value.MatchesNative(row.Price is decimal p ? (object)(double)p : null);
     }
 
+    // Combining the two existing legal books is allowed only when their
+    // COMPLETE physical sources are identical. Inherited copies and families
+    // not covered by the old legal-plan whole-system proof are not intersected
+    // away. The exact linked legal witness remains attached to the sale sheet.
+    internal static MixedSource? CaptureLegalMixed(Source? sale,Source? plan)
+    {
+        if (sale is null || plan is null || !LegalMixedSources(sale,plan)) return null;
+        var stamp=SqlActSignatureCommand.Digest(new {Sale=sale.Owner,Plan=plan.Owner,Ids=sale.Rows.Select(r=>r.Id).ToArray()});
+        return new(sale with {Owner="mixed-sale:"+stamp},plan with {Owner="mixed-plan:"+stamp});
+    }
+
+    internal static bool LegalMixedSources(Source sale,Source plan)
+    {
+        if (sale.LinkedSale is not {} linked || plan.PlanBasis is not {} basis || sale.IsPlan ||
+            sale.Transport is not null || plan.Transport is not null || sale.CompanySaleBasis is not null ||
+            plan.CompanySaleBasis is not null || plan.LinkedSale is not null ||
+            !ReferenceEquals(linked.Original,basis) || linked.CompanyFamily is not null ||
+            linked.LegalOwner!=basis.Identity || linked.Legal is not {Storage:not null} legal ||
+            legal.LegalAgreementId!=basis.Identity.AgreementId || !OnlyLegalPlanWorkbookOwner(basis) ||
+            sale.Contract!=basis.Identity.ContractId || sale.Object!=basis.Identity.ObjectId || sale.Form!=basis.Identity.Form ||
+            plan.Contract!=sale.Contract || plan.Object!=sale.Object || plan.Form!=sale.Form || sale.Graph!=plan.Graph ||
+            sale.Rows.Length is <1 or >MaxRows || sale.Rows.Length!=plan.Rows.Length ||
+            !sale.Rows.Zip(plan.Rows).All(pair=>SameMixedRow(pair.First,pair.Second))) return false;
+        return MatchesLinkedSaleRows(sale,basis,new Dictionary<long,string>(),allowEmptyInputs:true) &&
+            SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystems(basis,plan.Rows.Select(r=>r.PlanProof).ToArray());
+    }
+
     internal static string LegalFactPlanPrefix(string kind) => kind+"-fact-plan:";
 
     private static string PlanProcurementStamp(string stamp,IReadOnlyList<Row> rows)

@@ -232,7 +232,7 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static (SqlFinancialGraphOriginal Basis,SummaryPlanClearTarget[] Targets) RequireSummaryPlanExchange(
-        SqlSummaryPriceExchange.Source source,IReadOnlyDictionary<long,string> changes,bool includeAll)
+        SqlSummaryPriceExchange.Source source,IReadOnlyDictionary<long,string> changes,bool includeAll,bool legalMixed=false)
     {
         if (source.PlanBasis is not { } basis || source.Transport is not null ||
             changes.Count > source.ChangeLimit || !includeAll && (changes.Count==0 ||
@@ -241,10 +241,12 @@ internal sealed partial class SqlFinancialGraphCommand
             basis.Identity.ContractId!=source.Contract || basis.Identity.ObjectId!=source.Object ||
             basis.Identity.Form!=source.Form || basis.Graph.OwnerId!=basis.Identity.ContractId) throw Invalid();
         var owner=basis.Identity;
-        var legalPlan=!includeAll && SqlSummaryPriceExchange.OnlyLegalPlanWorkbookOwner(basis);
-        var factPlan=legalPlan && source.Owner.StartsWith(SqlSummaryPriceExchange.LegalFactPlanPrefix(owner.Kind),StringComparison.Ordinal);
+        var legalPlan=(!includeAll || legalMixed) && SqlSummaryPriceExchange.OnlyLegalPlanWorkbookOwner(basis);
+        if (legalMixed && (!includeAll || !legalPlan)) throw Invalid();
+        var factPlan=legalPlan && (legalMixed ? source.Rows.Any(r=>r.DisplayedFact.HasValue) :
+            source.Owner.StartsWith(SqlSummaryPriceExchange.LegalFactPlanPrefix(owner.Kind),StringComparison.Ordinal));
         if (factPlan ? !source.Rows.Any(r=>r.DisplayedFact.HasValue) :
-            !includeAll && source.Rows.Any(r=>r.SupplierProof is not null || r.DisplayedFact.HasValue)) throw Invalid();
+            (!includeAll || legalMixed) && source.Rows.Any(r=>r.SupplierProof is not null || r.DisplayedFact.HasValue)) throw Invalid();
         if (!legalPlan && (owner is not { Kind:"kp", Locked:false, Schema32Fixture:true, StageOf:null,
                 AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } ||
             owner.CompanyId.HasValue && (!includeAll || !SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(basis))))
@@ -263,7 +265,7 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             // The very same order is consumed by the HOLDLOCK/receipt range reader.
             if (row.Id<=previous || row.ProcurementId is long pr && (pr<=0 || !procurements.Add(pr)) ||
-                (includeAll || factPlan) && !SqlSummaryPriceExchange.MixedPlanFactMatches(basis,row)) throw Invalid();
+                ((includeAll && !legalMixed) || factPlan) && !SqlSummaryPriceExchange.MixedPlanFactMatches(basis,row)) throw Invalid();
             if (row.SupplierProof is {SupplierId:long supplier} proof &&
                 !(suppliers.TryAdd(supplier,proof.SupplierName) || suppliers[supplier]==proof.SupplierName)) throw Invalid();
             previous=row.Id;

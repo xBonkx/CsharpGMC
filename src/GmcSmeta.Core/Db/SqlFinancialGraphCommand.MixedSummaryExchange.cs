@@ -7,6 +7,13 @@ internal sealed partial class SqlFinancialGraphCommand
     private static SqlFinancialGraphOriginal RequireMixedBasis(SqlSummaryPriceExchange.MixedSource source)
     {
         var sale=source.Sale;var plan=source.Plan;
+        if(sale.LinkedSale is not null)
+        {
+            if(!SqlSummaryPriceExchange.LegalMixedSources(sale,plan) ||
+                !sale.Owner.StartsWith("mixed-sale:",StringComparison.Ordinal) || sale.Owner.Length!=75 ||
+                plan.Owner!="mixed-plan:"+sale.Owner["mixed-sale:".Length..]) throw InvalidMixed();
+            return plan.PlanBasis!;
+        }
         if (plan.PlanBasis is not { } basis || !SqlSummaryPriceExchange.MixedOwner(basis,sale) ||
             basis.SummaryLink is not null || sale.IsPlan || sale.Transport is not null ||
             plan.Transport is not null || plan.CompanySaleBasis is not null || sale.Contract!=plan.Contract || sale.Object!=plan.Object ||
@@ -28,6 +35,14 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlSummaryPriceExchange.MixedSource source,CancellationToken token)
     {
         var basis=RequireMixedBasis(source);
+        if(source.Sale.LinkedSale is not null)
+        {
+            _=RequireSummaryPlanExchange(source.Plan,new Dictionary<long,string>(),includeAll:true,legalMixed:true);
+            var fresh=SqlSummaryPriceExchange.ReadLinkedSaleSource(conn,tx,source.Sale,token);
+            if(!SqlSummaryPriceExchange.MatchesLinkedSaleSource(source.Sale,fresh)) throw InvalidMixed();
+            RequireSummaryPlanExchangeSources(conn,tx,source.Plan,token);
+            return;
+        }
         var (_,targets)=RequireSummaryPlanExchange(source.Plan,new Dictionary<long,string>(),includeAll:true);
         RequireIndependentExchangeRows(conn,tx,basis.Identity,source.Plan.Rows.Select(r=>r.Id).ToArray(),
             standalone:basis.Identity.CompanyId is null,token,snapshot:true,
@@ -39,6 +54,8 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         if (sales.Count+plans.Count<1 || (long)sales.Count+plans.Count>source.ChangeLimit) throw InvalidMixed();
         var basis=RequireMixedBasis(source);
+        if(source.Sale.LinkedSale is not null)
+            return CreateLegalMixedPriceExchange(source,basis,sales,plans,operation,session);
         var (_,targets)=RequireSummaryPlanExchange(source.Plan,plans,includeAll:true);
         var rows=RequireSaleExchangeRows(source.Sale,basis,sales);
         var sale=PrepareFinancialCellBatch(basis,"price",sales,preserveFormulaMap:true);
@@ -64,6 +81,48 @@ internal sealed partial class SqlFinancialGraphCommand
             independentWorkbookGuard:true);
         // One original graph digest and one native absence proof, reused
         // unchanged by own inverse. A partial failure rolls back both DMLs.
+        RequireExchangeGraph(command,source.Sale);
+        return command;
+    }
+
+    private static SqlFinancialGraphCommand CreateLegalMixedPriceExchange(SqlSummaryPriceExchange.MixedSource source,
+        SqlFinancialGraphOriginal basis,IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans,
+        Guid operation,Guid session)
+    {
+        if(!SqlSummaryPriceExchange.MatchesLinkedSaleRows(source.Sale,basis,sales,allowEmptyInputs:true))
+            throw InvalidMixed();
+        var (_,targets)=RequireSummaryPlanExchange(source.Plan,plans,includeAll:true,legalMixed:true);
+        var sale=PrepareFinancialCellBatch(basis,"price",sales,preserveFormulaMap:true);
+        var plan=PrepareFinancialCellBatch(basis,"purchase_price",plans,preserveFormulaMap:true);
+        // The literal sale has no original price formula. If the same row
+        // changes its local plan formula, its actual removal wins over the
+        // sale's unchanged map witness. Reject any conflicting double write.
+        SqlWriteChange[] Combine(IEnumerable<SqlWriteChange> changes) => changes.GroupBy(c=>c.Target).Select(group=>
+        {
+            var first=group.First();
+            if(group.Any(c=>!c.Expected.Equals(first.Expected))) throw InvalidMixed();
+            var modified=group.Where(c=>!c.Expected.Equals(c.Desired)).Distinct().ToArray();
+            if(modified.Length>1) throw InvalidMixed();
+            return modified.Length==0?first:modified[0];
+        }).ToArray();
+        var direct=Combine(sale.Direct.Concat(plan.Direct));
+        var witnesses=Combine(sale.Witnesses.Concat(plan.Witnesses));
+        // Legal plan only admits a complete independent root with no stages
+        // or act rows. No linked refresh is fabricated. Keep the complete
+        // legal peer/allocated/native evidence and protected procurement facts
+        // before DML, at terminal readback, and for the very same own inverse.
+        var expected=SqlLinkedFinancialGraph.ProjectPlanned(basis.Graph,direct,true,false);
+        var linked=source.Sale.LinkedSale!;
+        var legalProof=new LinkedSalePostimage(linked,ProjectLinkedSaleLegal(linked,expected));
+        var command=new SqlFinancialGraphCommand(basis,expected,operation,session,(conn,tx,_)=>
+        {
+            SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,basis.Identity.ContractId,basis.Identity.ObjectId,
+                "price",sale.Direct,basis.Graph,expected);
+            SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,basis.Identity.ContractId,basis.Identity.ObjectId,
+                "purchase_price",plan.Direct,basis.Graph,expected);
+        },externalGuard:(conn,tx)=>RequireSummaryPlanClearFacts(conn,tx,targets),
+            extraDependencies:SummaryPlanClearDependencies(targets,linked:basis),witnesses:witnesses,
+            numberedMainPrice:basis.IsNumberedMain,summaryPlanClear:targets,linkedSale:legalProof,legalMixedExchange:true);
         RequireExchangeGraph(command,source.Sale);
         return command;
     }

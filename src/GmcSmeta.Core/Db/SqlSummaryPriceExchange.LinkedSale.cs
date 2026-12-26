@@ -131,10 +131,10 @@ internal static partial class SqlSummaryPriceExchange
             rows.OrderBy(r=>r.Id).ToArray()){LinkedSale=basis};
     }
 
-    internal static bool MatchesLinkedSaleRows(Source source,SqlFinancialGraphOriginal original,IReadOnlyDictionary<long,string> inputs)
+    internal static bool MatchesLinkedSaleRows(Source source,SqlFinancialGraphOriginal original,IReadOnlyDictionary<long,string> inputs,bool allowEmptyInputs=false)
     {
         if(source.Contract!=original.Identity.ContractId || source.Object!=original.Identity.ObjectId || source.Form!=original.Identity.Form ||
-            source.Rows.Length is <1 or >MaxRows || inputs.Count is <1 || inputs.Count>source.Rows.Length) return false;
+            source.Rows.Length is <1 or >MaxRows || (!allowEmptyInputs && inputs.Count==0) || inputs.Count>source.Rows.Length) return false;
         if(OnlyIndependentCompanyOwner(original))
         {
             var roots=source.Rows.Select(r=>r.Id).ToArray();
