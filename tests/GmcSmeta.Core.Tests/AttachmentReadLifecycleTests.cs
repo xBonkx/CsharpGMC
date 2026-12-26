@@ -32,7 +32,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("_grid.SelectedItem = _rows.FirstOrDefault(row => row.Id == selected);", source);
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
-        Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
+        Assert.Contains("private bool CanWrite => !_pinnedReadOnly && (_scopedNonce is null ? CanWriteLegacy", source);
         Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor,", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
@@ -51,7 +51,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
         Assert.Contains("await RequireLegacyAdmissionAsync();\n                    var confirmed = SqlServerAttachments.Read", source.Replace("\r\n", "\n"));
         Assert.Contains("if (_scopedNonce is null) await RequireLegacyAdmissionAsync();\n                GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder)", source.Replace("\r\n", "\n"));
-        Assert.Contains("floor, () => LegacyAdmissionCurrent", source);
+        Assert.Contains("floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly", source);
         Assert.Contains("if (!CanOpenExisting(out var floor)) return;", source);
         Assert.Contains("_commands.Add((existing, () => CanOpenExisting(out _)));", source);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor)", source);

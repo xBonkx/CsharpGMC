@@ -116,6 +116,7 @@ internal sealed class ScopedEnterHarness : IDisposable
         void Diagnostic(string phase,bool? handled=null)
         {
             if(!diagnosing)return;
+            if(grid.Name=="SummaryGrid") DiagnoseSummaryDraftOwner(phase,burst);
             string Radios()=>string.Join(",",new[]{"EstimateModeTab","MaterialsModeTab","SummaryModeTab","TotalsModeTab"}
                 .Select(name=>$"{name}={((RadioButton)Page.FindName(name)).IsChecked}"));
             Console.WriteLine($"TAB_DRAFT {grid.Name}/{phase}: checked={tab.IsChecked}; handled={handled}; mode={Get("_visibleEstimateMode")}; radios={Radios()}; blocked={Blocked()}; currentAccepted={Prop("CurrentAcceptedCellTab") is not null}; navigable={Prop("NavigableCellTab") is not null}; barrier={Prop("HasScopedCloseBarrier")}; saving={Get("_costTabSavingMode")}; editor={GridEditInteraction.EditingCellContent(grid) is not null}; rowEdit={editView.IsEditingItem}; sameRowOwner={ReferenceEquals(rowOwner,editView.CurrentEditItem)}; source={ReferenceEquals(source,grid.ItemsSource)}; sameCell={cell.Equals(grid.CurrentCell)}; focus={grid.IsKeyboardFocusWithin}; burst={ReferenceEquals(burst,Get("_scopedCellBurst"))}; submitted={Submitted.Length}; paint={pendingPaint()}; events={string.Join(";",phases)}");
@@ -186,10 +187,93 @@ internal sealed class ScopedEnterHarness : IDisposable
                 tab.Checked-=checkedEvent;
             }
         }
+        if(sourceMode=="summary") VerifyReturnedSummaryReader(first,acknowledged:false);
         AckNext();
         _=HoldConfirmedReadback(first);
         if(Submitted.Length!=1 || Get("_saveAwaitingReadback") is not true)
             throw new Exception("Discarding draft lost the original command's required receipt readback.");
+        if(sourceMode=="summary") VerifyReturnedSummaryReader(first,acknowledged:true);
+    }
+
+    private void VerifyReturnedSummaryReader(SqlWritePreparedCommand first,bool acknowledged)
+    {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+        var burst=Get("_scopedCellBurst")!;
+        var oldOwner=(Func<bool>?)burst.GetType().GetProperty("CostTabOwner",members)!.GetValue(burst);
+        var readerOwner=(Func<bool>?)burst.GetType().GetProperty("CostTabReadOwner",members)!.GetValue(burst);
+        if(oldOwner is null || oldOwner() || readerOwner is null || readerOwner()!=acknowledged)
+            throw new Exception("Summary reader re-admission revived a retired write owner, admitted before ACK or missed the exact return.");
+        if(!acknowledged)return;
+        var lease=Get("_inputReadback") ?? throw new Exception("Summary exact reader has no lease.");
+        var cancellation=Get("_reloadCancellation");
+        void Refuse(string label)
+        {
+            if(readerOwner())throw new Exception("Summary read owner accepted " + label);
+        }
+        void RetireField(string name,object value)
+        {
+            var previous=Get(name);
+            Set(name,value);
+            try{Refuse(name);}
+            finally{Set(name,previous);}
+        }
+        var doc=(EstimateDocument)Get("_estimate")!;
+        RetireField("_estimate",doc with {Locked=true});
+        RetireField("_scopedReadNonce",Guid.NewGuid().ToString("N"));
+        var cursor=(SqlWriteFeedCursor)Get("_scopedCursor")!;
+        RetireField("_scopedCursor",new SqlWriteFeedCursor(cursor.ProtocolEpoch,cursor.Version,cursor.TrackingStartVersion,cursor.JournalTableObjectId));
+        var data=(CostSummaryData)Get("_costSummaryData")!;
+        RetireField("_costSummaryData",data with {});
+        RetireField("_serverConflict",true);
+        var tab=Get("_acceptedCellTab")!;
+        var originField=tab.GetType().GetField("SummaryOriginReturn",members)!;
+        var origin=originField.GetValue(tab);
+        originField.SetValue(tab,null);
+        try{Refuse("retired Summary origin");}
+        finally{originField.SetValue(tab,origin);}
+        var receipts=(Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>)Get("_scopedCellReadbacks")!;
+        var own=receipts.Single();
+        if(!ReferenceEquals(own.Value.Adapter,first.Adapter) || own.Value.Receipt.OperationId!=first.Intent.OperationId ||
+            own.Value.Receipt.RequestFingerprint!=first.Intent.RequestFingerprint)
+            throw new Exception("Summary read owner has no exact own receipt.");
+        receipts.Remove(own.Key);
+        try{Refuse("missing receipt");}
+        finally{receipts.Add(own.Key,own.Value);}
+        if(!readerOwner() || oldOwner() || Submitted.Length!=1 || !ReferenceEquals(first,Submitted[0]) ||
+            !ReferenceEquals(lease,Get("_inputReadback")) || !ReferenceEquals(cancellation,Get("_reloadCancellation")) ||
+            !ReferenceEquals(own.Value.Receipt,receipts.Single().Value.Receipt))
+            throw new Exception("Summary negative probes replaced its owner, receipt, lease or command.");
+        Console.WriteLine("Summary qty exact returned reader: original writer retired, pre-ACK denied, locked/foreign/cursor/data/conflict/origin/receipt refusals PASS.");
+    }
+
+    private void DiagnoseSummaryDraftOwner(string phase,object? burst)
+    {
+        if(burst is null)return;
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+        object? Member(object owner,string name)=>owner.GetType().GetField(name,members)?.GetValue(owner) ??
+            owner.GetType().GetProperty(name,members)?.GetValue(owner);
+        object? FindCapturedEdit(object? closure,int depth=0)
+        {
+            if(closure is null || depth>3)return null;
+            if(closure.GetType().Name=="ScopedSummaryInlineEdit")return closure;
+            if(!closure.GetType().Name.Contains("DisplayClass",StringComparison.Ordinal))return null;
+            foreach(var field in closure.GetType().GetFields(members))
+                if(FindCapturedEdit(field.GetValue(closure),depth+1) is {} edit)return edit;
+            return null;
+        }
+        var owner=Member(burst,"CostTabOwner") as Func<bool>;
+        var tab=Get("_acceptedCellTab");
+        var origin=tab is null ? null : Member(tab,"SummaryOriginReturn") as Func<bool>;
+        if(FindCapturedEdit(owner?.Target) is not {} captured)
+        {
+            Console.WriteLine($"TAB_DRAFT_SUMMARY_OWNER {phase}: closureMissing=true; owner={owner is not null}; feed={Get("_scopedEstimatePollTimer") is not null}; origin={origin is not null}");
+            return;
+        }
+        var row=Member(captured,"Row"); var column=Member(captured,"Column");
+        var publication=typeof(EstimateView).GetMethod("ScopedSummaryInlinePublicationCurrent",members)!.Invoke(Page,[captured,row,column]);
+        var admission=typeof(EstimateView).GetMethod("ScopedSummaryInlineAdmissionCurrent",members)!.Invoke(Page,[captured]);
+        var inlineText=typeof(EstimateView).GetMethod("SummaryInlineText",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[row,Member(captured,"Field")]);
+        Console.WriteLine($"TAB_DRAFT_SUMMARY_OWNER {phase}: load={Member(captured,"LoadVersion")}/{Get("_summaryLoadVersion")}; visit={Member(captured,"Visit")}/{Get("_summaryFeedVisit")}; publication={publication}; admission={admission}; originalText={Equals(Member(captured,"OriginalText"),inlineText)}; native={ReferenceEquals(Member(captured,"NumericOriginals"),Get("_scopedSummaryNumbers"))}; data={ReferenceEquals(Member(captured,"Data"),Get("_costSummaryData"))}; ownerCursor={ReferenceEquals(Member(captured,"Owner"),Get("_scopedCursor"))}; summaryCursor={ReferenceEquals(Member(captured,"Cursor"),Get("_scopedSummaryCursor"))}; observed={ReferenceEquals(Member(captured,"Observed"),Get("_summaryFeedObserved"))}; ownerCurrent={owner?.Invoke()}; feed={Get("_scopedEstimatePollTimer") is not null}; origin={origin is not null}; originCurrent={origin?.Invoke()}; beginMove={tab is not null && Member(tab,"BeginOwnMove") is not null}");
     }
 
     internal void FailWithUnsubmittedCostDraft(DataGrid grid,long? position,string field,string input,bool unknown)

@@ -6,6 +6,13 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, SqlSectionIdentity Identity, SqlLinkedFinancialGraph.Snapshot Graph)
 {
+    // Only the exact original returned by the explicitly requested native
+    // estimate Capture owns this seal. A retained or with-cloned original
+    // cannot substitute identity or another graph even during the same read.
+    private WeakReference<SqlFinancialGraphOriginal>? linkedReadBasis;
+    internal bool IsLinkedReadIn(SqlTransaction tx) => linkedReadBasis is not null &&
+        linkedReadBasis.TryGetTarget(out var captured) && ReferenceEquals(captured,this) && Graph.IsLinkedReadIn(tx);
+
     internal static readonly string IdentitySql="SELECT "+SqlSectionOrderOriginal.OwnedIdentityColumns+" "+
         SqlSectionOrderOriginal.OwnedIdentityFrom+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
     internal static readonly string NumberedMainPriceIdentitySql="SELECT "+SqlSectionOrderOriginal.OwnedIdentityColumns+" "+
@@ -92,18 +99,18 @@ internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, Sq
     internal static readonly string SummaryPlanSnapshotBasisSql = WithSnapshotGraph(SummaryPlanIdentityAtEpochSql);
 
     internal static (SqlSectionIdentity Identity, SqlLinkedFinancialGraph.Snapshot Graph) DecodeSnapshotBasis(
-        System.Data.Common.DbDataReader reader, long owner, SqlTransaction? transaction, CancellationToken token, bool estimateCells = false)
+        System.Data.Common.DbDataReader reader, long owner, SqlTransaction? transaction, CancellationToken token, bool estimateCells = false, bool sealLinkedRead=false)
     {
         var identity = SqlSectionIdentity.ReadOwned(reader,owner,token);
         if (estimateCells && identity.Locked) throw new SqlWriteDependencyException("Документ заблокирован.");
-        return (identity,DecodeSnapshotGraph(reader,owner,transaction,token));
+        return (identity,DecodeSnapshotGraph(reader,owner,transaction,token,sealLinkedRead && estimateCells));
     }
 
     internal static SqlLinkedFinancialGraph.Snapshot DecodeSnapshotGraph(System.Data.Common.DbDataReader reader,
-        long owner, SqlTransaction? transaction, CancellationToken token)
+        long owner, SqlTransaction? transaction, CancellationToken token, bool sealLinkedRead=false)
     {
         if (!reader.NextResult()) throw new InvalidDataException("Неполный финансовый снимок.");
-        var graph = SqlLinkedFinancialGraph.Read(owner,reader,null,transaction)
+        var graph = SqlLinkedFinancialGraph.Read(owner,reader,null,transaction,sealLinkedRead)
             ?? throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
         if (reader.NextResult()) throw new InvalidDataException("Unexpected financial snapshot result.");
         token.ThrowIfCancellationRequested();
@@ -236,10 +243,12 @@ internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, Sq
     // `graph` was already captured in the caller's Snapshot batch (SqlMaterialsSnapshotRead);
     // only the exact identity and the independent quantities are read here.
     internal static SqlFinancialGraphOriginal Capture(SqlConnection conn, SqlTransaction tx, long owner, string nonce, bool allowNumberedMainPrice=false, bool estimateCells=false, SqlLinkedFinancialGraph.Snapshot? graph=null,
-        SqlMaterialMarkupOriginal.SummarySelection? summaryPlans=null, CancellationToken token=default)
+        SqlMaterialMarkupOriginal.SummarySelection? summaryPlans=null, CancellationToken token=default, bool sealLinkedRead=false)
     {
         if(tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot) throw new SqlWriteDependencyException("Финансовый оригинал требует Snapshot отображения.");
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Fixture nonce required.");
+        // Never seal a caller-supplied graph or a non-estimate capture.
+        sealLinkedRead &= estimateCells && graph is null;
         SqlSectionIdentity identity;
         if (graph is null && (estimateCells || !allowNumberedMainPrice))
         {
@@ -249,7 +258,7 @@ internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, Sq
             cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=owner;
             using var cancel = SqlReadCancellation.Register(cmd,token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd,token);
-            (identity,graph) = DecodeSnapshotBasis(reader,owner,tx,token,estimateCells);
+            (identity,graph) = DecodeSnapshotBasis(reader,owner,tx,token,estimateCells,sealLinkedRead);
         }
         else
         {
@@ -258,7 +267,9 @@ internal sealed partial record SqlFinancialGraphOriginal(string FixtureNonce, Sq
         }
         var original=new SqlFinancialGraphOriginal(nonce,identity,graph)
         { EstimateCells=estimateCells, IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity,summaryPlans,token) };
-        return original with { AddressedPurchases=SqlFinancialGraphCommand.AddressedPurchase.CaptureAll(conn,tx,original,token) };
+        var captured=original with { AddressedPurchases=SqlFinancialGraphCommand.AddressedPurchase.CaptureAll(conn,tx,original,token) };
+        if(sealLinkedRead && captured.Graph.IsLinkedReadIn(tx))captured.linkedReadBasis=new(captured);
+        return captured;
     }
 }
 

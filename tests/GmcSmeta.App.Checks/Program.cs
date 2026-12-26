@@ -28,6 +28,13 @@ internal static class Program
 #else
         if (args is ["--runtime-native-del-check"]) return RuntimeNativeDelChecks.Run();
         if (args is ["--runtime-native-del-preflight-check"]) return RuntimeNativeDelChecks.Run(readOnly:true);
+        if (args is ["--archived-attachment-menu-check"])
+        {
+            var app = CreateApplication();
+            try { RuntimeArchivedAttachmentMenuChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--attachment-picker-admission-check"])
         {
             var app = CreateApplication();
@@ -190,6 +197,7 @@ internal static class Program
             return 0;
         }
         if (args is ["--runtime-linked-purchase-effect-check"]) return RuntimeLinkedPurchaseEffectChecks.Run();
+        if (args is ["--runtime-linked-rest-copy-witness-check"]) return RuntimeLinkedRestCopyWitnessChecks.Run();
         if (args is ["--runtime-addressed-linked-sale-effect-check"]) return RuntimeAddressedLinkedSaleEffectChecks.Run();
         if (args is ["--runtime-financial-root-series-concurrent-check"]) return RuntimeFinancialRootSeriesConcurrentChecks.Run();
         if (args is ["--runtime-empty-kp-create-ui-check"]) return RuntimeEmptyKpCreationUIChecks.Run();

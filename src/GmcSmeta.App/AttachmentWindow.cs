@@ -40,6 +40,7 @@ public sealed class AttachmentWindow : Window
     private readonly string _connectionString;
     private readonly long _contractId;
     private readonly bool _signedOnly;
+    private readonly bool _pinnedReadOnly;
     private bool _loading;
     private bool _closed;
     private bool _allowCloseDuringRead;
@@ -70,8 +71,8 @@ public sealed class AttachmentWindow : Window
     private bool CanWriteLegacy => LegacyAdmissionCurrent && !_loading && !string.IsNullOrWhiteSpace(_revision) &&
         !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);
-    private bool CanWrite => _scopedNonce is null ? CanWriteLegacy :
-        !_closed && !_ownerRevoked && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null;
+    private bool CanWrite => !_pinnedReadOnly && (_scopedNonce is null ? CanWriteLegacy :
+        !_closed && !_ownerRevoked && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null);
     private IReadOnlyList<AttachmentRow> _rows = Array.Empty<AttachmentRow>();
     private readonly DataGrid _grid = new()
     {
@@ -86,7 +87,7 @@ public sealed class AttachmentWindow : Window
 
     internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
         string? ownedSchema32Nonce, long? expectedObjectId = null, SqlWriteFeedCursor? displayed = null,
-        Func<bool>? legacyAdmission = null)
+        Func<bool>? legacyAdmission = null, bool pinnedReadOnly = false)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
@@ -97,7 +98,10 @@ public sealed class AttachmentWindow : Window
         _connectionString = connectionString;
         _contractId = contractId;
         _signedOnly = signedOnly;
-        Title = signedOnly ? $"Подписанные PDF: {contractTitle}" : $"Файлы документа: {contractTitle}"; Width = 980; Height = 560;
+        _pinnedReadOnly = pinnedReadOnly;
+        Title = signedOnly ? $"Подписанные PDF: {contractTitle}" : $"Файлы документа: {contractTitle}";
+        if (_pinnedReadOnly) Title += " (только просмотр)";
+        Width = 980; Height = 560;
         MinWidth = 560; MinHeight = 360; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = System.Windows.Media.Brushes.White;
 
@@ -148,7 +152,7 @@ public sealed class AttachmentWindow : Window
             {
                 if (!CanOpenExisting(out var floor)) return;
                 new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId,
-                    floor, () => LegacyAdmissionCurrent)
+                    floor, () => LegacyAdmissionCurrent, pinnedReadOnly: _pinnedReadOnly)
                     { Owner = this }.ShowDialog();
                 await ReloadAsync(allowClose: true);
             };

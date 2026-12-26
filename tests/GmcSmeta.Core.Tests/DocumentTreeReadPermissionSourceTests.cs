@@ -47,7 +47,11 @@ public sealed class DocumentTreeReadPermissionSourceTests
         Assert.Equal(2, menu.Split("if (!compactKp)").Length - 1);
         Assert.Contains("if (!compactKp || doc.IsKpArchived)", menu);
         Assert.Contains("ToggleKpArchive(doc)", menu);
-        Assert.Contains("if (!doc.IsKpArchived)", menu);
+        Assert.Contains("if (!doc.IsKpArchived || menuNonce is not null) AddDocumentFileMenu(menu, doc, ValidDocumentTarget);", menu);
+        Assert.Contains("if (archiveReadOnly && (doc.Kind != \"kp\" || route is not { Nonce: not null, Cursor.IsPartial: false })) return;", code);
+        Assert.Contains("if (current?.IsCompletedContinuationOf(route.Cursor) != true) return;", code);
+        Assert.Contains("expectedObjectId: doc.ObjectId, displayed: floor,", code);
+        Assert.Contains("pinnedReadOnly: archiveReadOnly", code);
         Assert.Contains("RunDocumentWrite(() => DeleteSqlServerContractFlow(doc))", menu);
         Assert.Contains("RunDocumentCommand(() => ExportEstimate(doc))", menu);
         var editor = Source("EstimateView.DocumentActions.cs");

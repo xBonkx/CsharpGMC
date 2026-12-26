@@ -97,6 +97,57 @@ internal static class SqlFeedSnapshot
         internal bool MatchesDisplayFloor(SqlWriteFeedCursor floor, IReadOnlySet<string>? kinds) =>
             !HistoryLost && MinimumValidVersion <= floor.Version && Cursor.IsSameCompletedCheckpoint(floor) &&
             kinds is not null && EnabledKinds.SetEquals(kinds);
+        private sealed class LinkedReadSeal(SqlTransaction tx,OwnedProjectionCheckpoint captured)
+        {
+            private readonly WeakReference<SqlTransaction> transaction=new(tx);
+            private readonly WeakReference<OwnedProjectionCheckpoint> basis=new(captured);
+            private readonly SqlWriteFeedCursor floor=captured.Cursor;
+            internal bool Matches(SqlTransaction tx,OwnedProjectionCheckpoint current) =>
+                transaction.TryGetTarget(out var read)&&ReferenceEquals(read,tx)&&tx.Connection is not null&&
+                basis.TryGetTarget(out var checkpoint)&&ReferenceEquals(checkpoint,current)&&ReferenceEquals(floor,current.Cursor);
+        }
+        private LinkedReadSeal? linkedRead;
+        internal bool IsLinkedReadIn(SqlTransaction tx) => linkedRead is not null&&linkedRead.Matches(tx,this)&&
+            !HistoryLost&&!Cursor.IsPartial;
+
+        internal static OwnedProjectionCheckpoint Capture(SqlConnection conn,SqlTransaction tx,CancellationToken token,
+            SqlWriteFeedCursor? displayed,SqlWriteFeedCursor? probeCursor,IReadOnlySet<string>? probeKinds,
+            SqlWriteFeedCursor? retainedDisplayed,Func<SqlWriteFeedPage,bool>? canReuseWindow,bool sealLinkedRead)
+        {
+            OwnedProjectionCheckpoint Finish(OwnedProjectionCheckpoint checkpoint)
+            {
+                // This factory alone reads the actual guarded checkpoint. No
+                // extra cursor or metadata query; the ordinary path allocates no seal.
+                if(sealLinkedRead && !checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial &&
+                    ReferenceEquals(conn,tx.Connection) && tx.IsolationLevel==IsolationLevel.Snapshot)
+                    checkpoint.linkedRead=new(tx,checkpoint);
+                return checkpoint;
+            }
+            var recoveryBasis = RequireRecoveryBasis(displayed, probeCursor);
+            recoveryBasis = RequireRecoveryBasis(retainedDisplayed, recoveryBasis);
+            var historyLost = false;
+            if (displayed is null && probeCursor is not null && probeKinds is not null &&
+                ReferenceEquals(recoveryBasis, probeCursor))
+            {
+                var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, out var probeMinimum, token: token);
+                historyLost = page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded";
+                if (!page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(probeCursor) &&
+                    IsSchema32ReadAdmitted(conn, tx, token))
+                {
+                    var enabled = ReadEnabledSchema32Kinds(conn, tx, token);
+                    historyLost |= CannotRetainHistory(page.Cursor, retainedDisplayed, probeMinimum);
+                    return Finish(new(page.Cursor, enabled, !historyLost && enabled.SetEquals(probeKinds) &&
+                        (SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget) ||
+                            canReuseWindow?.Invoke(page) == true),
+                        historyLost) { Window = page, MinimumValidVersion = probeMinimum });
+                }
+            }
+            var cursor = CaptureSchema32ReadCursor(conn, tx, token, recoveryBasis, out var minimum);
+            historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
+                CannotRetainHistory(cursor, probeCursor, minimum) ||
+                CannotRetainHistory(cursor, retainedDisplayed, minimum);
+            return Finish(new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost) { MinimumValidVersion = minimum });
+        }
     }
 
     // Reuse the same coherent bootstrap for owners which can prove that an
@@ -109,33 +160,8 @@ internal static class SqlFeedSnapshot
     internal static OwnedProjectionCheckpoint CaptureOwnedProjectionCheckpoint(SqlConnection conn,
         SqlTransaction tx, CancellationToken token, SqlWriteFeedCursor? displayed = null,
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null,
-        SqlWriteFeedCursor? retainedDisplayed = null, Func<SqlWriteFeedPage, bool>? canReuseWindow = null)
-    {
-        var recoveryBasis = RequireRecoveryBasis(displayed, probeCursor);
-        recoveryBasis = RequireRecoveryBasis(retainedDisplayed, recoveryBasis);
-        var historyLost = false;
-        if (displayed is null && probeCursor is not null && probeKinds is not null &&
-            ReferenceEquals(recoveryBasis, probeCursor))
-        {
-            var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, probeCursor, out var probeMinimum, token: token);
-            historyLost = page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded";
-            if (!page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(probeCursor) &&
-                IsSchema32ReadAdmitted(conn, tx, token))
-            {
-                var enabled = ReadEnabledSchema32Kinds(conn, tx, token);
-                historyLost |= CannotRetainHistory(page.Cursor, retainedDisplayed, probeMinimum);
-                return new(page.Cursor, enabled, !historyLost && enabled.SetEquals(probeKinds) &&
-                    (SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget) ||
-                        canReuseWindow?.Invoke(page) == true),
-                    historyLost) { Window = page, MinimumValidVersion = probeMinimum };
-            }
-        }
-        var cursor = CaptureSchema32ReadCursor(conn, tx, token, recoveryBasis, out var minimum);
-        historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
-            CannotRetainHistory(cursor, probeCursor, minimum) ||
-            CannotRetainHistory(cursor, retainedDisplayed, minimum);
-        return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost) { MinimumValidVersion = minimum };
-    }
+        SqlWriteFeedCursor? retainedDisplayed = null, Func<SqlWriteFeedPage, bool>? canReuseWindow = null, bool sealLinkedRead=false) =>
+        OwnedProjectionCheckpoint.Capture(conn,tx,token,displayed,probeCursor,probeKinds,retainedDisplayed,canReuseWindow,sealLinkedRead);
 
     // Caller has already captured the fully guarded schema32 cursor in this
     // Snapshot. Read the small registered capability set once, independently

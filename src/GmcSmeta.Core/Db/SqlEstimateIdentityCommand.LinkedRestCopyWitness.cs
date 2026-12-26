@@ -117,9 +117,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         // Optional read-only batch for a future owner that is still in the
         // same SQL Snapshot. No new query for today's existing no-copy route.
         internal static LinkedRestCopyWitness[]? Capture(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,
-            SqlWriteFeedCursor floor,IReadOnlyList<long> ids,CancellationToken token)
+            SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,IReadOnlyList<long> ids,CancellationToken token)
         {
+            // Both the exact canonical estimate original and actual completed
+            // guarded checkpoint must belong to this same active Snapshot.
+            // Refuse stale/retained/projected or cloned originals BEFORE SQL.
+            if(!original.IsLinkedReadIn(tx)||!checkpoint.IsLinkedReadIn(tx))return null;
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var floor=checkpoint.Cursor;
             if(Select(original,floor,ids,token) is not {} candidates)return null;
             using var cmd=new SqlCommand("",conn,tx);
             var parameters=candidates.SelectMany(c=>new[]{c.Root,c.Copy}).Select((id,i)=>

@@ -76,6 +76,10 @@ internal static class SummaryEnterChecks
         var host=(Border)h.Page.FindName("SummaryPanel");
         var panel=EstimateView.EnsureSummaryView(host,h.Page);
         h.Set("_estimate",null);
+        // The offline harness binds its nonce after construction; install the
+        // same real scoped visibility/visit observers as the ordinary owner.
+        if(discardDraft)
+            typeof(EstimateView).GetMethod("InitializeScopedEstimateFeed",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(h.Page,null);
         if(reverseUnknown.HasValue || discardDraft) ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
         else h.Page.RetentionCostMode("summary");
         if(discardDraft) h.WaitMountedCostGrid(panel.SummaryGrid);

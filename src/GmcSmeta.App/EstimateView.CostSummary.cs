@@ -1507,11 +1507,31 @@ public partial class EstimateView
             !ScopedQueueIntentCurrent(prepared, edit.Connection, edit.Nonce, edit.Owner.ProtocolEpoch)) return false;
         var source = SummaryGrid.ItemsSource;
         var filter = _summaryTransportFilterVersion;
-        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, edit.Owner, edit.Nonce, edit.Connection, null)
+        var burst = _scopedCellBurst;
+        if (burst is null)
         {
-            CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
-                ScopedSummaryInlineAdmissionCurrent(edit)
-        };
+            Func<bool> admission = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
+                ScopedSummaryInlineAdmissionCurrent(edit);
+            var origin = new ScopedCellBurst(document, edit.Owner, edit.Nonce, edit.Connection, null) { CostTabOwner = admission };
+            // CancelSummaryRead retires the editor's load/visit token on a real
+            // tab move. Never revive that editor. Only an acknowledged, exact
+            // ordinary root quantity may use the retained source display's
+            // independently observed return to own its readback. The writer
+            // continues to use CostTabOwner and its original admission checks.
+            if (field == "qty" && prepared.Adapter is SqlPurchasePriceKeyCommand scalar &&
+                scalar.ProjectLiteralEstimateNumber() is { Field: SqlPositionNumericField.Quantity, PositionId: var position } && position == id)
+                origin.CostTabReadOwner = () => !origin.Running && _saveAwaitingReadback && !_scopedWritePending &&
+                    (admission() || ReferenceEquals(origin, _scopedCellBurst) && ReferenceEquals(origin.CostTabOwner, admission) &&
+                    origin.Arrival is null && origin.Accepted is [var first] && origin.Next == 1 && origin.Pending.Count == 0 &&
+                    first.Id == id && first.Field == field && ReferenceEquals(first.Command, prepared) && OwnCellReceipt(origin, first) &&
+                    _estimate is { Locked: false } current && ReferenceEquals(current, document) && OrdinaryEstimateMoneyOwner &&
+                    _visibleEstimateMode == "summary" && SummaryPanel.IsVisible && filter == _summaryTransportFilterVersion &&
+                    ReferenceEquals(source, SummaryGrid.ItemsSource) &&
+                    NavigableCellTab is { Mode: "summary", Navigated: true, SummaryOriginReturn: { } returnOwner } tab &&
+                    ReferenceEquals(tab.Burst, origin) && ReferenceEquals(tab.Grid, SummaryGrid) && ReferenceEquals(tab.Rows, source) &&
+                    returnOwner());
+            burst = origin;
+        }
         if(CrossTabNoteEditor(burst,edit.Row,id,field,"summary") is {} noteArrival)
         {
             bool Owns()=>filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&

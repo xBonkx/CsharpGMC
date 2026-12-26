@@ -1038,6 +1038,10 @@ public partial class MainWindow : Window
     {
         var connection = _sqlConnectionString;
         var route = connection is null ? null : CaptureDocumentFileRoute(connection);
+        var archiveReadOnly = doc.IsKpArchived;
+        // Only the scoped owner projection proves archived КП attachments.
+        // Do not reopen an archived document through the legacy file writer.
+        if (archiveReadOnly && (doc.Kind != "kp" || route is not { Nonce: not null, Cursor.IsPartial: false })) return;
         bool ValidTarget() => route is not null && DocumentFileRouteCurrent(route) &&
             menuTarget?.Invoke() != false &&
             _docs.Any(current => current.Id == doc.Id && Equals(current, doc));
@@ -1068,10 +1072,21 @@ public partial class MainWindow : Window
         attachments.Click += (_, _) =>
         {
             if (route is not null && ValidTarget())
+            {
+                var floor = route.Cursor;
+                if (archiveReadOnly)
+                {
+                    var current = ScopedShellCursor;
+                    if (current?.IsCompletedContinuationOf(route.Cursor) != true) return;
+                    floor = current;
+                }
+                // Restoring the КП elsewhere does not turn this archive viewer
+                // into a writer. Reopen from the active document to edit files.
                 new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
-                        expectedObjectId: doc.ObjectId, displayed: route.Cursor,
-                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
-                    { Owner = this }.ShowDialog();
+                        expectedObjectId: doc.ObjectId, displayed: floor,
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc), pinnedReadOnly: archiveReadOnly)
+                     { Owner = this }.ShowDialog();
+            }
         };
         menu.Items.Add(attachments);
         if (doc.Kind is "main" or "dop")
@@ -1663,7 +1678,7 @@ public partial class MainWindow : Window
                 menu.Items.Add(acts);
             }
             menu.Items.Add(new Separator());
-            if (!doc.IsKpArchived) AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
+            if (!doc.IsKpArchived || menuNonce is not null) AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
             var link = ContextMenuIcons.Create("Создать ссылку .gmcs…", "FilePlus");
             link.Click += (_, _) => RunDocumentCommand(() => CreateGmcsLink(doc));
             menu.Items.Add(link);

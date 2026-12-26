@@ -125,19 +125,20 @@ public partial class ReplaceDialog : Window
         for (var i = 0; i < n; i++)
         {
             var o = i < _old.Count ? _old[i] : null;
-            var r = res[i];
+            // The result contains only incoming rows; the old tail is preview-only.
+            var r = i < res.Count ? res[i] : null;
             ReplaceField? baseRow = same && o is not null
                 ? new ReplaceField(o.Name, o.Unit, o.Qty, o.Price, o.PurchasePrice)
                 : new ReplaceField("", "", 0m, 0m, null);
             string QtyText(decimal v) => v == decimal.Truncate(v)
                 ? v.ToString("0", CultureInfo.CurrentCulture)
                 : v.ToString("0.###", CultureInfo.CurrentCulture);
-            var name = r.Name ?? baseRow.Name ?? "";
-            var unit = r.Unit ?? baseRow.Unit ?? "";
-            var qty = r.Qty ?? baseRow.Qty ?? 0m;
-            var price = r.Price ?? baseRow.Price ?? 0m;
-            var purch = r.PurchasePrice ?? baseRow.PurchasePrice;
-            after += qty * price;
+            var name = r?.Name ?? baseRow.Name ?? "";
+            var unit = r?.Unit ?? baseRow.Unit ?? "";
+            var qty = r?.Qty ?? baseRow.Qty ?? 0m;
+            var price = r?.Price ?? baseRow.Price ?? 0m;
+            var purch = r?.PurchasePrice ?? baseRow.PurchasePrice;
+            if (r is not null) after += qty * price;
             rows.Add(new ReplacePreviewRow
             {
                 WasName = o?.Name ?? "",
@@ -145,10 +146,10 @@ public partial class ReplaceDialog : Window
                 WasQty = o is null ? "" : QtyText(o.Qty),
                 WasPrice = o is null || o.Price == 0m ? "—" : Money.Format(o.Price),
                 WasPurchase = o?.PurchasePrice is null ? "" : Money.Format(o.PurchasePrice.Value),
-                NewName = name,
-                NewUnit = unit,
-                NewQty = QtyText(qty),
-                NewPrice = $"{(price == 0m ? "—" : Money.Format(price))} / {(purch is null ? "—" : Money.Format(purch.Value))}",
+                NewName = r is null ? "Удалено" : name,
+                NewUnit = r is null ? "" : unit,
+                NewQty = r is null ? "" : QtyText(qty),
+                NewPrice = r is null ? "" : $"{(price == 0m ? "—" : Money.Format(price))} / {(purch is null ? "—" : Money.Format(purch.Value))}",
             });
         }
         foreach (var name in _excluded)

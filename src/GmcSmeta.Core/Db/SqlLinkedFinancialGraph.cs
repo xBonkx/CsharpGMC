@@ -20,6 +20,11 @@ internal static partial class SqlLinkedFinancialGraph
         private readonly WeakReference<SqlTransaction>? ordinaryRead;
         internal bool IsOrdinaryReadIn(SqlTransaction tx) => ordinaryRead is not null &&
             ordinaryRead.TryGetTarget(out var read) && ReferenceEquals(read, tx) && tx.Connection is not null;
+        // Optional provenance for one explicitly requested, complete linked
+        // estimate Snapshot. No projected/shared/caller-created graph inherits it.
+        private WeakReference<SqlTransaction>? LinkedRead { get; init; }
+        internal bool IsLinkedReadIn(SqlTransaction tx) => HasCompleteNativeSnapshot && HasLinkedWarmTerms && HasOtherContract &&
+            LinkedRead is not null && LinkedRead.TryGetTarget(out var read) && ReferenceEquals(read,tx) && tx.Connection is not null;
         // A stage is never an ordinary independent writer. Bind only the
         // complete leaf's read-side membership to its actual opening transaction.
         private WeakReference<SqlTransaction>? LeafStageRead { get; init; }
@@ -95,13 +100,15 @@ internal static partial class SqlLinkedFinancialGraph
             Cells = new ReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>(owned);
         }
 
-        internal static Snapshot? Decode(long owner, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction)
+        internal static Snapshot? Decode(long owner, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction, bool sealLinkedRead=false)
         {
             // The decoder creates this map privately: shared callbacks receive reader rows, never
             // the dictionary. No outside caller can seal an aliased dictionary as a native read.
             var owned = ReadCells(owner, reader, shared, transaction, out var ordinary, out var other,out var completeNativeCounts,out var linkedWarmTerms);
             return owned is null ? null : new(owner,owned,ordinary ? transaction : null,other,completeNativeCounts,linkedWarmTerms)
             {
+                LinkedRead=sealLinkedRead && completeNativeCounts is not null && other && linkedWarmTerms && transaction is not null
+                    ? new(transaction) : null,
                 LeafStageRead=completeNativeCounts is not null && !other && transaction is not null &&
                     owned.TryGetValue(new(SqlWriteEntity.Contract,owner,"stage_of"),out var parent) && parent.Value is long id && id>0 && id!=owner
                         ? new(transaction) : null
@@ -214,8 +221,8 @@ internal static partial class SqlLinkedFinancialGraph
     /// batch an exhausted graph limit only withholds the graph: the caller's rows, which do
     /// not depend on it, are still delivered in full.
     /// </summary>
-    internal static Snapshot? Read(long ownerId, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction = null) =>
-        Snapshot.Decode(ownerId,reader,shared,transaction);
+    internal static Snapshot? Read(long ownerId, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction = null, bool sealLinkedRead=false) =>
+        Snapshot.Decode(ownerId,reader,shared,transaction,sealLinkedRead);
 
     private static Dictionary<SqlWriteTarget, SqlWriteValue>? ReadCells(long ownerId, DbDataReader reader,
         SharedBatch? shared, SqlTransaction? transaction, out bool ordinary, out bool other,out int[]? completeNativeCounts,out bool linkedWarmTerms)
