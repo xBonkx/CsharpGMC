@@ -12,33 +12,14 @@ public static partial class SqlServerSummaryExcel
         CancellationToken token)=>SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
     {
         var (input,missing,native,known,choice,fact)=ReadWorkbookSupplierInputs(conn,tx,contract,floor,kinds,displayed,source,edits,ct);
-        var op=Guid.NewGuid();
-        if(missing.Length!=0 || !known)
+        var absences=ReadWorkbookSupplierAbsences(conn,tx,contract,floor,source,missing,ct);
+        var command=BuildWorkbookSupplierCommand(conn,tx,nonce,Guid.NewGuid(),session,Guid.NewGuid(),kinds,source,input,known,choice,native,absences,fact,ct);
+        return command switch
         {
-            if(input.Length==0 || !kinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind))throw Invalid();
-            SqlMaterialSupplierCreateCommand command;
-            if(missing.Length==0)
-                command=native.Length==1?SqlMaterialSupplierCreateCommand.ReassignSummaryByName(nonce,native[0],input,op,session,fact):
-                    SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce,native,input,op,session,exactFacts:fact);
-            else
-            {
-                var absent=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,contract,missing,ct,projectFirstAssignment:true).ToArray();
-                if(!absent.Select(n=>n.PositionId).Order().SequenceEqual(missing.Order()) ||
-                    absent.Any(n=>!source[n.PositionId].MatchesAbsence(n,floor.ProtocolEpoch,contract,n.PositionId)))throw Invalid();
-                var targets=absent.Select(n=>(n,source[n.PositionId].CatalogId)).ToArray();
-                command=native.Length!=0?SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce,native,targets,choice,input,op,session,
-                    wideMaterials:true,exactFacts:fact):targets.Length==1?
-                    SqlMaterialSupplierCreateCommand.CreateSummary(nonce,targets[0].n,targets[0].CatalogId,choice,input,op,session,exactFirstName:choice is null):
-                    SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,targets,choice,input,op,session,exactFirstName:choice is null);
-            }
-            if(fact is not null)command.RequireMixedSummaryFactSnapshot(conn,tx,ct);
-            return SqlWriteExecutor.Prepare(command.Intent,command);
-        }
-        var assign=native.Length==1?SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,native,op,session,choice,Guid.NewGuid(),
-            groups:[],summarySingleton:true,exactFacts:fact):SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce,native,op,session,choice,
-                Guid.NewGuid(),exactFacts:fact);
-        if(fact is not null)assign.RequireSummaryFactSnapshot(conn,tx,ct);
-        return SqlWriteExecutor.Prepare(assign.Intent,assign);
+            SqlMaterialSupplierCreateCommand create=>SqlWriteExecutor.Prepare(create.Intent,create),
+            SqlProcurementFieldCommand assign=>SqlWriteExecutor.Prepare(assign.Intent,assign),
+            _=>throw Invalid()
+        };
     },token);
 
 
@@ -92,18 +73,16 @@ public static partial class SqlServerSummaryExcel
         return SqlWriteExecutor.Prepare(command.Intent,command);
     },token);
 
-    private static (string Input,long[] Missing,SqlProcurementFieldOriginal[] Native,bool Known,SqlSupplierChoice? Choice,
-        SqlProcurementFieldCommand.SummaryFactWitness[]? Fact) ReadWorkbookSupplierInputs(Microsoft.Data.SqlClient.SqlConnection conn,
+    private static (long[] Missing,SqlProcurementFieldOriginal[] Native,IReadOnlyList<SqlSupplierChoice>? Directory,
+        SqlProcurementFieldCommand.SummaryFactWitness[]? Fact) ReadWorkbookSupplierBase(Microsoft.Data.SqlClient.SqlConnection conn,
         Microsoft.Data.SqlClient.SqlTransaction tx,long contract,SqlWriteFeedCursor floor,IReadOnlySet<string> kinds,CostSummaryData displayed,
         IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> source,IReadOnlyList<SummaryRoundTrip.Edit> edits,CancellationToken ct)
     {
         var cp=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:floor);
         if(!cp.MatchesDisplayFloor(floor,kinds) || !kinds.Contains(SqlProcurementFieldCommand.FixtureKind) ||
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn,tx,SqlPositionFeedFields.Supplier,ct) ||
-            edits.Count<1 || edits.Any(e=>e.Field!="supplier" || e.PositionId is not >0 || e.New is not string) ||
-            edits.Select(e=>e.New).Distinct().Count()!=1)throw Invalid();
-        var input=(string)edits[0].New!;
-        if(input!=input.Trim() || input.Length>SqlServerSuppliers.NameLimit)throw Invalid();
+            edits.Count<1 || edits.Any(e=>e.Field!="supplier" || e.PositionId is not >0 || e.New is not string name || name!=name.Trim() ||
+                name.Length>SqlServerSuppliers.NameLimit))throw Invalid();
         var data=displayed.Rows.ToDictionary(r=>r.Id);
         var ids=edits.Select(e=>e.PositionId!.Value).ToArray();
         if(ids.Distinct().Count()!=ids.Length || ids.Length>SqlProcurementFieldCommand.MaxOwnedPositions)throw Invalid();
@@ -116,17 +95,110 @@ public static partial class SqlServerSummaryExcel
         }
         var missing=ids.Where(id=>source[id].IsProcurementAbsent).ToArray();
         var existing=ids.Except(missing).ToArray();
-        var directory=input.Length==0?null:SqlSupplierChoice.ReadDirectory(conn,tx,floor.ProtocolEpoch,ct);
-        if(input.Length>0 && directory is null)throw Invalid();
-        var known=SqlSupplierChoice.TryResolveDirectoryName(directory,input,out var choice);
-        if(input.Length>0 && (known?choice?.Name!=input:directory!.Any(s=>string.Equals(s.Name.Trim(),input,StringComparison.OrdinalIgnoreCase))))throw Invalid();
+        var needDirectory=edits.Any(e=>e.New is string {Length:>0});
+        var directory=needDirectory?SqlSupplierChoice.ReadDirectory(conn,tx,floor.ProtocolEpoch,ct):null;
+        if(needDirectory && directory is null)throw Invalid();
         var native=existing.Length==0?[]:SqlProcurementFieldOriginal.ReadCurrent(conn,tx,existing.Select(id=>(contract,id)).ToArray(),
             SqlProcurementField.Supplier,schema32Fixture:true,materialSupplier:true).ToArray();
         if(native.Length!=existing.Length || !native.Select(n=>n.PositionId).Order().SequenceEqual(existing.Order()) ||
             native.Any(n=>n.MaterialCompanyId is not null || !source[n.PositionId].Matches(n,floor.ProtocolEpoch,contract,n.PositionId)))throw Invalid();
         var fact=ids.Any(id=>source[id].NativeInvoiceFact.HasValue)?existing.Select(id=>
             new SqlProcurementFieldCommand.SummaryFactWitness(id,source[id].ProcurementId,source[id].NativeInvoiceFact)).ToArray():null;
+        return (missing,native,directory,fact);
+    }
+
+    private static (bool Known,SqlSupplierChoice? Choice) ResolveWorkbookSupplier(IReadOnlyList<SqlSupplierChoice>? directory,string input)
+    {
+        if(input.Length>0 && directory is null)throw Invalid();
+        var known=SqlSupplierChoice.TryResolveDirectoryName(directory,input,out var choice);
+        if(input.Length>0 && (known?choice?.Name!=input:directory!.Any(s=>string.Equals(s.Name.Trim(),input,StringComparison.OrdinalIgnoreCase))))throw Invalid();
+        return (known,choice);
+    }
+
+    private static (string Input,long[] Missing,SqlProcurementFieldOriginal[] Native,bool Known,SqlSupplierChoice? Choice,
+        SqlProcurementFieldCommand.SummaryFactWitness[]? Fact) ReadWorkbookSupplierInputs(Microsoft.Data.SqlClient.SqlConnection conn,
+        Microsoft.Data.SqlClient.SqlTransaction tx,long contract,SqlWriteFeedCursor floor,IReadOnlySet<string> kinds,CostSummaryData displayed,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> source,IReadOnlyList<SummaryRoundTrip.Edit> edits,CancellationToken ct)
+    {
+        if(edits.Count==0 || edits.Select(e=>e.New).Distinct().Count()!=1)throw Invalid();
+        var (missing,native,directory,fact)=ReadWorkbookSupplierBase(conn,tx,contract,floor,kinds,displayed,source,edits,ct);
+        var input=(string)edits[0].New!;
+        var (known,choice)=ResolveWorkbookSupplier(directory,input);
         return (input,missing,native,known,choice,fact);
+    }
+
+
+    internal sealed record WorkbookSupplierPart(SqlSummaryWorkbookPart Part,SqlMaterialSupplierAbsence? LoneAbsence,long? Catalog);
+    internal static IReadOnlyList<WorkbookSupplierPart> PrepareWorkbookSupplierParts(Microsoft.Data.SqlClient.SqlConnection conn,
+        Microsoft.Data.SqlClient.SqlTransaction tx,string nonce,long contract,Guid session,Guid operation,Guid group,SqlWriteFeedCursor floor,
+        IReadOnlySet<string> kinds,CostSummaryData displayed,IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> source,
+        IReadOnlyList<SummaryRoundTrip.Edit> edits,CancellationToken ct)
+    {
+        if(edits.Count==0)return [];
+        var (missing,native,directory,fact)=ReadWorkbookSupplierBase(conn,tx,contract,floor,kinds,displayed,source,edits,ct);
+        if(fact is not null)throw Invalid(); // generated/factual and legal forms require their separately reviewed scope
+        var absences=ReadWorkbookSupplierAbsences(conn,tx,contract,floor,source,missing,ct);
+        var result=new List<WorkbookSupplierPart>();
+        var groups=edits.GroupBy(e=>(string)e.New!,StringComparer.Ordinal).ToArray();
+        if(groups.Select(g=>g.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=groups.Length)throw Invalid();
+        foreach(var selected in groups)
+        {
+            var ids=selected.Select(e=>e.PositionId!.Value).ToHashSet();
+            var old=native.Where(n=>ids.Contains(n.PositionId)).ToArray();
+            var first=absences.Where(n=>ids.Contains(n.PositionId)).ToArray();
+            var (known,choice)=ResolveWorkbookSupplier(directory,selected.Key);
+            var command=BuildWorkbookSupplierCommand(conn,tx,nonce,operation,session,group,kinds,source,selected.Key,known,choice,old,first,null,ct);
+            var part=command switch
+            {
+                SqlMaterialSupplierCreateCommand create=>create.AsWorkbookPart(),
+                SqlProcurementFieldCommand assign=>new ExistingSupplierWorkbookPart(assign),
+                _=>throw Invalid()
+            };
+            var lone=first.Length==1 && old.Length==0?first[0]:null;
+            result.Add(new(part,lone,lone is null?null:source[lone.PositionId].CatalogId));
+        }
+        return result;
+    }
+
+    private static SqlMaterialSupplierAbsence[] ReadWorkbookSupplierAbsences(Microsoft.Data.SqlClient.SqlConnection conn,
+        Microsoft.Data.SqlClient.SqlTransaction tx,long contract,SqlWriteFeedCursor floor,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> source,long[] missing,CancellationToken ct)
+    {
+        if(missing.Length==0)return [];
+        var absent=SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn,tx,contract,missing,ct,projectFirstAssignment:true).ToArray();
+        if(!absent.Select(n=>n.PositionId).Order().SequenceEqual(missing.Order()) ||
+            absent.Any(n=>!source[n.PositionId].MatchesAbsence(n,floor.ProtocolEpoch,contract,n.PositionId)))throw Invalid();
+        return absent;
+    }
+
+    private static ISqlWriteAdapter BuildWorkbookSupplierCommand(Microsoft.Data.SqlClient.SqlConnection conn,Microsoft.Data.SqlClient.SqlTransaction tx,
+        string nonce,Guid operation,Guid session,Guid group,IReadOnlySet<string> kinds,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness> source,string input,bool known,SqlSupplierChoice? choice,
+        SqlProcurementFieldOriginal[] native,SqlMaterialSupplierAbsence[] absences,SqlProcurementFieldCommand.SummaryFactWitness[]? fact,CancellationToken ct)
+    {
+        if(absences.Length!=0 || !known)
+        {
+            if(input.Length==0 || !kinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind))throw Invalid();
+            SqlMaterialSupplierCreateCommand command;
+            if(absences.Length==0)
+                command=native.Length==1?SqlMaterialSupplierCreateCommand.ReassignSummaryByName(nonce,native[0],input,operation,session,fact):
+                    SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce,native,input,operation,session,exactFacts:fact);
+            else
+            {
+                var targets=absences.Select(n=>(n,source[n.PositionId].CatalogId)).ToArray();
+                command=native.Length!=0?SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce,native,targets,choice,input,operation,session,
+                    wideMaterials:true,exactFacts:fact):targets.Length==1?
+                    SqlMaterialSupplierCreateCommand.CreateSummary(nonce,targets[0].n,targets[0].CatalogId,choice,input,operation,session,exactFirstName:choice is null):
+                    SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,targets,choice,input,operation,session,exactFirstName:choice is null);
+            }
+            if(fact is not null)command.RequireMixedSummaryFactSnapshot(conn,tx,ct);
+            return command;
+        }
+        var assign=native.Length==1?SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,native,operation,session,choice,group,
+            groups:[],summarySingleton:true,exactFacts:fact):SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce,native,operation,session,choice,
+                group,exactFacts:fact);
+        if(fact is not null)assign.RequireSummaryFactSnapshot(conn,tx,ct);
+        return assign;
     }
 
     private static SqlWriteDependencyException Invalid()=>new("Состав закупок, исходные значения или поставщик не подтверждены. Загрузка отменена целиком.");
