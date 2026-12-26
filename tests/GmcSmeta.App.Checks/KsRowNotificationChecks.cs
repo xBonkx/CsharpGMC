@@ -53,12 +53,15 @@ internal static class KsRowNotificationChecks
         Apply(changed, 4m, true);
         var expected = new[]
         {
-            nameof(KsRowVm.Now), nameof(KsRowVm.NowValue), nameof(KsRowVm.Left),
-            nameof(KsRowVm.LeftRaw), nameof(KsRowVm.Amount), nameof(KsRowVm.Warn),
+            nameof(KsRowVm.Now), nameof(KsRowVm.DisplayNow), nameof(KsRowVm.DisplayAmount),
+            nameof(KsRowVm.NowValue), nameof(KsRowVm.Left), nameof(KsRowVm.LeftRaw),
+            nameof(KsRowVm.Amount), nameof(KsRowVm.DisplayAmount), nameof(KsRowVm.Warn),
             nameof(KsRowVm.NowCellFore), nameof(KsRowVm.OverLeft),
             nameof(KsRowVm.LeftCellFore), nameof(KsRowVm.LeftToolTip)
         };
         if (!notifications.SequenceEqual(expected) || changed.NowValue != 4m ||
+            changed.DisplayNow != changed.Now || changed.DisplayAmount != changed.Amount ||
+            changed.Now != "4" || changed.Amount != "400" ||
             changed.LeftToolTip != "Больше, чем по смете!" || !changed.Warn)
             throw new Exception("Changed KS values or dependent notifications are incomplete.");
         notifications.Clear();
