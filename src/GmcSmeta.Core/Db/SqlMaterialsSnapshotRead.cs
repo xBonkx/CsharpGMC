@@ -152,7 +152,10 @@ internal static class SqlMaterialsSnapshotRead
 
     // locked and transport_amount are already native contract columns. The
     // joined object pair is native graph evidence; the other extras are display-only.
-    internal const string HeaderColumns = """
+    // Send each native tag LOB only once, even when many stages share it. The owner
+    // is its tag's carrier so its bounded display rule is ready with the first header.
+    private const string TagRank = "ROW_NUMBER() OVER (PARTITION BY t.id ORDER BY CASE WHEN c.id=@owner THEN 0 ELSE 1 END,c.id)";
+    internal const string HeaderColumns = $$"""
         ,CASE WHEN c.id=@owner THEN c.transport_cost END AS material_transport_cost,
          CASE WHEN c.id=@owner THEN c.transport_note END AS material_transport_note,
          mo.id AS material_object_id,mo.archived AS material_object_archived,
@@ -161,9 +164,11 @@ internal static class SqlMaterialsSnapshotRead
              THEN 1 ELSE 0 END AS material_schema,
          CASE WHEN c.id=@owner AND EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
              THEN 1 ELSE 0 END AS material_archived,
-         CASE WHEN c.id=@owner THEN t.[key] END AS material_rule_key,
-         CASE WHEN c.id=@owner AND DATALENGTH(t.rules)<=32000 THEN t.rules END AS material_rule_json,
-         CASE WHEN c.id=@owner AND DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END AS material_rule_oversized
+         t.[key] AS material_rule_key,
+         CASE WHEN {{TagRank}}=1 AND DATALENGTH(t.rules)<=32000 THEN t.rules END AS material_rule_json,
+         CASE WHEN DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END AS material_rule_oversized,
+         CASE WHEN {{TagRank}}=1 AND DATALENGTH(t.rules)>32000 THEN t.rules END AS material_native_large_rules,
+         {{TagRank}} AS material_tag_rank
         """;
     internal const string HeaderJoins = " LEFT JOIN dbo.objects mo ON mo.id=c.object_id" +
         " LEFT JOIN dbo.gmc_write_protocol pm ON c.id=@owner AND pm.id=1 AND pm.protocol_version=2";
@@ -172,12 +177,66 @@ internal static class SqlMaterialsSnapshotRead
     internal static void RequireHeaderShape(DbDataReader row)
     {
         bool Is(int ordinal,string name) => name.Equals(row.GetName(ordinal),StringComparison.OrdinalIgnoreCase);
-        if (row.FieldCount != NativeContractColumns + 10 || !Is(0,"id") || !Is(2,"object_id") || !Is(7,"locked") ||
+        if (row.FieldCount != NativeContractColumns + 12 || !Is(0,"id") || !Is(2,"object_id") || !Is(7,"locked") ||
             !Is(12,"transport_amount") || !Is(14,"material_tag_id") || !Is(15,"material_transport_cost") ||
             !Is(16,"material_transport_note") || !Is(17,"material_object_id") || !Is(18,"material_object_archived") ||
             !Is(19,"material_protocol") || !Is(20,"material_schema") || !Is(21,"material_archived") ||
-            !Is(22,"material_rule_key") || !Is(23,"material_rule_json") || !Is(24,"material_rule_oversized"))
+            !Is(22,"material_rule_key") || !Is(23,"material_rule_json") || !Is(24,"material_rule_oversized") ||
+            !Is(25,"material_native_large_rules") || !Is(26,"material_tag_rank"))
             throw new IncompleteHeader();
+    }
+
+    // Store only the unique tag columns from the canonical contract/tag join.
+    // Header order is by contract id; a stage may precede the carrier. Emit the
+    // completed native tags later in id order, preserving the original graph shape.
+    internal sealed class HeaderTags
+    {
+        private readonly SortedDictionary<long,(SqlWriteValue Key, bool Oversized, SqlWriteValue? Rules)> tags = new();
+        private long bytes;
+        internal void Capture(DbDataReader row, long owner)
+        {
+            bool oversized = SqlFlag.Read(row,24);
+            if (row.IsDBNull(14))
+            {
+                if (!row.IsDBNull(22) || !row.IsDBNull(23) || !row.IsDBNull(25) || oversized) throw new IncompleteHeader();
+                return;
+            }
+            long id = SqlInteger.ReadInt64(row,14), rank = SqlInteger.ReadInt64(row,26);
+            if (row.IsDBNull(22) || rank < 1 || rank != 1 && SqlInteger.ReadInt64(row,0)==owner ||
+                !row.IsDBNull(oversized ? 23 : 25)) throw new IncompleteHeader();
+            if (!tags.TryGetValue(id,out var prior)) prior = (Text(22),oversized,null);
+            else if (prior.Oversized!=oversized || prior.Key.Value is not string key ||
+                row.GetChars(22,0,null,0,0)!=key.Length || !prior.Key.MatchesNative(row.GetString(22))) throw new IncompleteHeader();
+            int ordinal = oversized ? 25 : 23;
+            if (rank == 1)
+            {
+                if (prior.Rules is not null || oversized && row.IsDBNull(ordinal) ||
+                    !row.IsDBNull(ordinal) && (row.GetChars(ordinal,0,null,0,0)>16000)!=oversized) throw new IncompleteHeader();
+                prior.Rules = Text(ordinal);
+            }
+            else if (!row.IsDBNull(ordinal)) throw new IncompleteHeader();
+            tags[id] = prior;
+
+            SqlWriteValue Text(int i)
+            {
+                if (row.IsDBNull(i)) return SqlWriteValue.From(null);
+                long length = row.GetChars(i,0,null,0,0);
+                if (length > SqlWriteBinaryCodec.MaxTextLength || (bytes += length*2) > SqlWriteBinaryCodec.MaxPayloadBytes)
+                    throw new SqlWriteDependencyException("Material native tag exceeds graph budget.");
+                return SqlWriteValue.From(row.GetString(i));
+            }
+        }
+
+        internal void AddToGraph(Action checkRow,Action<SqlWriteTarget,SqlWriteValue> add)
+        {
+            foreach (var (id, tag) in tags)
+            {
+                if (tag.Rules is null) throw new IncompleteHeader();
+                checkRow();
+                add(new(SqlWriteEntity.Tag,id,"key"),tag.Key);
+                add(new(SqlWriteEntity.Tag,id,"rules"),tag.Rules);
+            }
+        }
     }
 
     // A missing LEFT JOIN row is distinct from an existing object's native NULL archive cell.

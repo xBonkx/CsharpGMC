@@ -150,7 +150,7 @@ internal static partial class SqlLinkedFinancialGraph
         OwnersSql + "\n" + (materialSystems ? ContractColumns + SqlMaterialsSnapshotRead.HeaderColumns +
             ContractFrom + SqlMaterialsSnapshotRead.HeaderJoins + ContractOrder : ContractsSql) + "\n" + SystemGraphColumns +
         (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
-        ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n") + TagsSql + appended;
+        ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n" + TagsSql) + appended;
 
     private const string PositionGraphSql = """
         SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
@@ -206,6 +206,7 @@ internal static partial class SqlLinkedFinancialGraph
         long nativeBytes = 0;
         var lost = false;
         var joinedObjects = shared?.MaterialContractRow is null ? null : new SortedDictionary<long,SqlWriteValue?>();
+        var joinedTags = joinedObjects is null ? null : new SqlMaterialsSnapshotRead.HeaderTags();
         void CheckRow()
         {
             if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
@@ -224,10 +225,17 @@ internal static partial class SqlLinkedFinancialGraph
         {
             if(completeNativeCounts is not null && !CanonicalShape(reader,entity)) completeNativeCounts=null;
             var entityIndex=Array.IndexOf(Entities,entity);
+            if (entity == SqlWriteEntity.Tag && joinedTags is not null)
+            {
+                if (capture && !lost)
+                    try { joinedTags.AddToGraph(CheckRow,AddCell); }
+                    catch (SqlWriteDependencyException) { lost = true; }
+                continue;
+            }
             if (entity == SqlWriteEntity.Object && joinedObjects is not null)
             {
                 // Preserve the plain graph's set order, per-row limit and native byte charge.
-                // The reader is already on tags; a missing join contributes no object cell.
+                // The material batch ends at ActLines; a missing join contributes no object cell.
                 if (capture && !lost)
                     try
                     {
@@ -261,6 +269,9 @@ internal static partial class SqlLinkedFinancialGraph
                             throw new SqlMaterialsSnapshotRead.IncompleteHeader();
                         joinedObjects[fk.Value] = archive;
                     }
+                    if (capture && !lost)
+                        try { joinedTags!.Capture(reader,ownerId); }
+                        catch (SqlWriteDependencyException) { lost = true; }
                     contractRow(reader,archive);
                 }
                 systemRow?.Invoke(reader); // independent of graph byte limits
@@ -307,7 +318,7 @@ internal static partial class SqlLinkedFinancialGraph
                 }
             }
             if (entity == SqlWriteEntity.Position) shared?.PositionsReady?.Invoke();
-            if (entity != Entities[^1] && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
+            if (entity != (joinedTags is null ? Entities[^1] : SqlWriteEntity.ActLine) && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
         }
         if (!capture || lost || !cells.ContainsKey(new(SqlWriteEntity.Contract, ownerId, "object_id"))) return null;
         return cells;
