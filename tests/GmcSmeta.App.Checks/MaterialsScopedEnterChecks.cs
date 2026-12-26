@@ -286,9 +286,9 @@ internal static class MaterialsScopedEnterChecks
                 var b=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[1].Id && !r.IsSystem);
                 h.Set("_estimate",null);((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;h.Set("_estimate",doc);
                 var noteColumn=grid.Columns.Single(c=>RuntimeInputBurstChecks.NativeField("Materials",c.Header?.ToString()??"")=="cost_note");
-                var box=ScopedEnterHarness.Begin(grid,rows[0],noteColumn)??throw new InvalidOperationException("Materials note editor unavailable");
+                var noteBox=ScopedEnterHarness.Begin(grid,rows[0],noteColumn)??throw new InvalidOperationException("Materials note editor unavailable");
                 const string noteText="retained note A";
-                box.Text=noteText;ScopedEnterHarness.Enter(grid);
+                noteBox.Text=noteText;ScopedEnterHarness.Enter(grid);
                 ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && rows[0].PendingNoteText==noteText,"held Materials note");
                 Check(h.Submitted[0].Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true},"not the native note writer");
                 ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
