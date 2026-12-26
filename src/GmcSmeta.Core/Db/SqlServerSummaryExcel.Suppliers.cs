@@ -151,11 +151,13 @@ public static partial class SqlServerSummaryExcel
             ISqlWriteAdapter command;
             if(selected.Key.Retained)
             {
-                if(retainedLink is not {} retained || old.Length!=1 || first.Length!=0 || selected.Key.Name.Length==0 ||
+                if(retainedLink is not {} retained || old.Length!=1 || first.Length!=0 ||
                     old[0].ProcurementId!=retained.Before.ProcurementId || !kinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind))
                     throw Invalid();
-                command=SqlMaterialSupplierCreateCommand.ReassignSummaryForWorkbook(nonce,old[0],retained.Before,choice,
-                    selected.Key.Name,operation,session);
+                command=selected.Key.Name.Length==0?
+                    SqlMaterialSupplierCreateCommand.ClearSummaryForWorkbook(nonce,old[0],retained.Before,operation,session):
+                    SqlMaterialSupplierCreateCommand.ReassignSummaryForWorkbook(nonce,old[0],retained.Before,choice,
+                        selected.Key.Name,operation,session);
             }
             else command=BuildWorkbookSupplierCommand(conn,tx,nonce,operation,session,group,kinds,source,selected.Key.Name,known,choice,old,first,null,ct);
             var part=command switch
