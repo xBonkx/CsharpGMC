@@ -103,9 +103,11 @@ public sealed class ScopedSummarySupplierTests
         var journal = apply.IndexOf("return SupplierTerminal(", StringComparison.Ordinal);
         var sharedJournal = writer.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
         Assert.True(sharedJournal > 0 && writer.IndexOf("staged.VerifyTerminal(", StringComparison.Ordinal) > sharedJournal);
-        Assert.True(audit > 0 && journal > audit);
-        Assert.Contains("RequireSummaryLeaf(conn, tx, default)", apply[..audit]);
-        Assert.Contains("RequireSummaryLeaf(conn, tx, default)", apply[journal..]);
+        var write=apply.IndexOf("stage.Write()",StringComparison.Ordinal);
+        var effects=apply.IndexOf("private ReassignmentStage PrepareReassignmentEffects(",StringComparison.Ordinal);
+        Assert.True(write>=0 && journal>write && effects>journal && audit>effects);
+        Assert.Contains("RequireSummaryLeaf(conn, tx, default)", apply[effects..audit]);
+        Assert.Contains("RequireSummaryLeaf(conn, tx, default)", apply[journal..effects]);
         Assert.Contains("RequireSummaryLeaf(conn, tx, token)", writer[writer.IndexOf("ReadReceiptValues(", StringComparison.Ordinal)..]);
         Assert.Contains("summary_supplier_source", writer);
         Assert.Contains("Equals(pair.First.Companion, pair.Second.Companion)", writer);

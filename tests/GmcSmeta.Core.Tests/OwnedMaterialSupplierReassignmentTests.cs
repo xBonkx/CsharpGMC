@@ -33,19 +33,22 @@ public sealed class OwnedMaterialSupplierReassignmentTests
             writer.IndexOf("private static SqlServerSuppliers.Identity? OldSupplier", StringComparison.Ordinal)];
         var shared = File.ReadAllText(Path.Combine(db, "SqlMaterialSupplierCreateCommand.Workbook.cs"));
         Assert.Contains("SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!)", shared);
-        Assert.Contains("PrepareSupplierChoice(conn, tx, workbook, prior?.Supplier)", route);
+        Assert.Contains("PrepareSupplierChoice(conn, tx, workbook, prior?.Supplier ?? selected)", route);
         Assert.Contains("ReassignmentSql(rows.Length)", route);
         Assert.Contains("var from = delete ? AssignedToAll(prior!.Supplier) : old", route);
         Assert.Contains("to = delete ? old : AssignedToAll(supplier)", route);
         Assert.Contains("if (known is {} exact) return () => exact", shared);
         Assert.DoesNotContain("DELETE dbo", route, StringComparison.OrdinalIgnoreCase);
         var journal = route.IndexOf("return SupplierTerminal(", StringComparison.Ordinal);
-        Assert.True(journal > route.IndexOf("LogMaterialSupplierAssignment(", StringComparison.Ordinal));
+        var effectCall=route.IndexOf("stage.Write()",StringComparison.Ordinal);
+        var nativeEffect=route.IndexOf("private ReassignmentStage PrepareReassignmentEffects(",StringComparison.Ordinal);
+        Assert.True(effectCall>=0 && journal>effectCall && nativeEffect>journal &&
+            route.IndexOf("LogMaterialSupplierAssignment(",StringComparison.Ordinal)>nativeEffect);
         var wrapper = writer.Split("internal SqlWriteReceipt ApplyAndRecord(")[1].Split("private SupplierPrepared PrepareSupplier(")[0];
         var record = wrapper.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
         var effect = wrapper.IndexOf("prepared.Take(", StringComparison.Ordinal);
         Assert.True(effect >= 0 && record > effect && wrapper.IndexOf("staged.VerifyTerminal(", StringComparison.Ordinal) > record);
-        Assert.Contains("RequireDirectory(conn, tx, old, supplier)", route[journal..]);
+        Assert.Contains("RequireDirectory(conn, tx, rows.Select(OldSupplier).ToArray(), supplier)", route[journal..]);
         Assert.Contains("native.SequenceEqual(ReadReassignmentNative(conn, tx))", route[journal..]);
         Assert.Contains("!MatchesReassignment(conn, tx, to)", route[journal..]);
     }

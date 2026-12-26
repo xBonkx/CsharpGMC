@@ -176,7 +176,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             summaryLeaves:true,summaryFirstName:summaryFirstName,summaryCatalogId:catalog,exactFirstName:exactFirstName);
     }
 
-    private sealed class WorkbookSupplier(SqlMaterialSupplierCreateCommand command) : SqlSummaryWorkbookPart, ISqlSummaryWorkbookLinkedSupplierPart
+    private sealed class WorkbookSupplier(SqlMaterialSupplierCreateCommand command) : SqlSummaryWorkbookPart, ISqlSummaryWorkbookLinkedSupplierPart, ISqlSummaryWorkbookRetainedSupplierPart
     {
         internal override SqlSummaryWorkbookPartKind PartKind => SqlSummaryWorkbookPartKind.Supplier;
         internal override ISqlWriteAdapter NativeAdapter => command;
@@ -190,7 +190,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         internal override int ArtifactBytes => command.UsesBatchProof ? command.BatchProofBytes : command.ProofBytes;
 
         internal override Prepared ValidatePreimage(SqlConnection conn, SqlTransaction tx, byte[]? priorArtifact) =>
-            command.PrepareSupplier(conn, tx, Intent, workbook: true, priorArtifact: priorArtifact);
+            command.retainedWorkbookCurrent is not null ? throw InvalidLink() :
+                command.PrepareSupplier(conn, tx, Intent, workbook: true, priorArtifact: priorArtifact);
 
         internal override Staged ApplyStaged(SqlConnection conn, SqlTransaction tx, Prepared prepared) =>
             prepared is SupplierPrepared exact ? exact.Take(command, conn, tx) :
@@ -198,6 +199,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
 
         internal override SqlSummaryWorkbookPart CreateInverse(Guid session, SqlWriteExecutionResult confirmedPart, Guid operation)
         {
+            if(command.retainedWorkbookCurrent is not null)throw InvalidLink();
             var receipt = SqlWriteReceipt.RequireConfirmed(session, Intent, confirmedPart);
             command.DecodeWorkbookArtifact(RequireReceipt(receipt), new(Intent));
             return command.CreateInverse(session, confirmedPart, operation).AsWorkbookPart();
@@ -206,6 +208,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         internal override IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadConfirmedReceiptValues(
             SqlConnection conn, SqlTransaction tx, SqlWriteReceipt childReceipt, CancellationToken token)
         {
+            if(command.retainedWorkbookCurrent is not null)throw InvalidLink();
             var payload = RequireReceipt(childReceipt);
             return command.ReadReceiptValues(conn, tx, ContractId, token, null, childReceipt, out _, out _, payload);
         }
@@ -245,6 +248,51 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             if(terminal.OwnProcurement!=command.LinkProof(proof,new(Intent)))throw InvalidLink();
             var root=new NativeSupplierRoot(removing?link.Before:Renamed(link),removing?link.BeforeCatalogId:terminal.CatalogId);
             if(!command.ReadNative(conn,tx,removing?null:proof,token,proof.Supplier,root:root))return null;
+            return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
+        }
+
+        public bool MatchesRetainedLink(SqlSummaryWorkbookRetainedLink link,bool reversing,long? currentCatalog,
+            SqlSummaryWorkbookRetainedProcurement current)=>command.MatchesRetainedLink(link,reversing,currentCatalog,current);
+
+        public SqlSummaryWorkbookRetainedProof ResolveRetainedProcurement(SqlSummaryWorkbookRetainedLink link,SqlWriteReceipt own) =>
+            command.RetainedArtifact(link,command.DecodeRetainedArtifact(RequireReceipt(own),new(Intent)),new(Intent),command.delete);
+
+        public SqlSummaryWorkbookRetainedProof ResolvePriorRetainedProcurement(SqlSummaryWorkbookRetainedLink link,byte[] priorArtifact) =>
+            command.previous is {} history
+                ? command.RetainedArtifact(link,command.DecodeRetainedArtifact(priorArtifact,history),history,!command.delete)
+                : throw InvalidLink();
+
+        public SqlSummaryWorkbookPart CreateRetainedTransitionInverse(Guid session,SqlWriteExecutionResult confirmedPart,Guid operation,
+            SqlSummaryWorkbookRetainedLink link,long? resolvedAfterCatalog)=>
+            command.RetainedTransitionInverse(session,confirmedPart,operation,link,resolvedAfterCatalog).AsWorkbookPart();
+
+        public Prepared ValidateRetainedPreimage(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact,
+            SqlSummaryWorkbookRetainedLink link,bool reversing,SqlSummaryWorkbookRetainedNative preimage) =>
+            command.PrepareRetainedSupplier(conn,tx,priorArtifact,link,reversing,preimage);
+
+        public SqlSummaryWorkbookRetainedStaged ApplyRetained(SqlConnection conn,SqlTransaction tx,Prepared prepared,
+            SqlSummaryWorkbookRetainedLink link,bool reversing,SqlSummaryWorkbookRetainedNative current)=>
+            prepared is RetainedSupplierPrepared exact?exact.Take(command,conn,tx,link,reversing,current):throw InvalidLink();
+
+        public IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadRetainedReceiptValues(SqlConnection conn,SqlTransaction tx,
+            SqlWriteReceipt childReceipt,SqlSummaryWorkbookRetainedLink link,bool reversing,
+            SqlSummaryWorkbookRetainedNative terminal,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(!command.RetainedWorkbookLink ||
+                !command.MatchesRetainedLink(link,reversing,(long?)command.rows[0].Identity.CatalogId.Value,command.retainedWorkbookCurrent!) ||
+                !CatalogMatches(link.AfterCatalogId,terminal.CatalogId) ||
+                reversing && !command.rows[0].Identity.CatalogId.MatchesNative(terminal.CatalogId))
+                throw InvalidLink();
+            var proof=command.DecodeRetainedArtifact(RequireReceipt(childReceipt),new(Intent));
+            var own=command.RetainedArtifact(link,proof,new(Intent),reversing);
+            if(terminal.Current!=own.Current || terminal.OwnSupplierProof!=own ||
+                ReadWorkbookRetainedProcurement(conn,tx,command.original.PositionId,token)!=terminal.Current)
+                throw InvalidLink();
+            var row=command.RebaseRetainedRow(link,!reversing,terminal.CatalogId);
+            command.RequireSummaryLeaf(conn,tx,token);
+            command.RequireDirectoryForRetained(conn,tx,proof.Supplier);
+            if(!command.MatchesReassignment(conn,tx,[own.Current.Supplier],out _,[row]))return null;
             return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
         }
 
