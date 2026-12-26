@@ -7,20 +7,30 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     internal static SqlMaterialSupplierCreateCommand ReassignSummaryForWorkbook(string nonce,SqlProcurementFieldOriginal row,
         SqlSummaryWorkbookRetainedProcurement retained,SqlSupplierChoice? choice,string proposedName,Guid operation,Guid session)
     {
-        proposedName=RequireName(proposedName);
-        if(!CanReassign([row]) || row.MaterialCompanyId is not null || row.LegalOutOfKp==true ||
+        return PrepareRetainedWorkbookAssignment(nonce,row,retained,choice,RequireName(proposedName),operation,session,clear:false);
+    }
+
+    internal static SqlMaterialSupplierCreateCommand ClearSummaryForWorkbook(string nonce,SqlProcurementFieldOriginal row,
+        SqlSummaryWorkbookRetainedProcurement retained,Guid operation,Guid session) =>
+        PrepareRetainedWorkbookAssignment(nonce,row,retained,null,null,operation,session,clear:true);
+
+    private static SqlMaterialSupplierCreateCommand PrepareRetainedWorkbookAssignment(string nonce,SqlProcurementFieldOriginal row,
+        SqlSummaryWorkbookRetainedProcurement retained,SqlSupplierChoice? choice,string? name,Guid operation,Guid session,bool clear)
+    {
+        if(clear && retained.Supplier is null || !CanReassign([row]) || row.MaterialCompanyId is not null || row.LegalOutOfKp==true ||
             row.LegalOwner is not null || row.LegalBase is not null || row.Companion?.Value is not "buy" ||
             row.Identity.ParentId is not null || retained.PositionId!=row.PositionId || retained.ProcurementId!=row.ProcurementId ||
             retained.Supplier!=OldSupplier(row) || !ValidRetained(retained) ||
-            choice is not null && (choice.ProtocolEpoch!=row.ProtocolEpoch || choice.Id<=0 || choice.Name!=proposedName))
+            choice is not null && (choice.ProtocolEpoch!=row.ProtocolEpoch || choice.Id<=0 || choice.Name!=name))
             throw InvalidLink();
         var identity=row.Identity;
         var owner=new SqlMaterialSupplierAbsence(row.ContractId,row.PositionId,row.ProtocolEpoch,identity.SystemId,identity.ObjectId,
             null,(string)identity.Name.Value!,(string)identity.Unit.Value!,row.DocumentLocked,row.DocumentLockedBy,row.DocumentLockedAt)
             {OrdinaryRootForm=(string)identity.Form.Value!};
         RequireOriginal(nonce,owner);
-        return new(nonce,owner,choice is null?null:new SqlServerSuppliers.Identity(choice.Id,choice.Name),
-            choice is null?proposedName:null,operation,session,null,false,targets:[row],summaryLeaves:true,retainedWorkbookCurrent:retained);
+        var anchor=clear?retained.Supplier:choice is null?null:new SqlServerSuppliers.Identity(choice.Id,choice.Name);
+        return new(nonce,owner,anchor,choice is null && !clear?name:null,operation,session,null,false,targets:[row],
+            summaryLeaves:true,retainedWorkbookCurrent:retained,retainedClear:clear);
     }
 
     private static bool ValidRetained(SqlSummaryWorkbookRetainedProcurement retained) =>
@@ -70,7 +80,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             return false;
         if(reversing)
             return previous is not null && original==RetainedRenamed(link) && CatalogMatches(link.AfterCatalogId,currentCatalog) &&
-                current.Supplier is not null && (selected is null || current.Supplier==selected);
+                (retainedClear ? current.Supplier is null && link.Before.Supplier==selected :
+                    current.Supplier is not null && (selected is null || current.Supplier==selected));
         return original==old && currentCatalog==link.BeforeCatalogId && current.Supplier==link.Before.Supplier &&
             (previous is not null || current==link.Before);
     }
@@ -95,7 +106,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
     {
         if(!RetainedWorkbookLink || history.ProtocolEpoch!=original.ProtocolEpoch)throw InvalidLink();
         var proof=DecodeProof(artifact,history);
-        if(proof.Id!=rows[0].ProcurementId || proof.Supplier.Id<=0 || proof.UpdatedAt==default)
+        if(proof.Id!=rows[0].ProcurementId || proof.Supplier.Id<=0 || proof.UpdatedAt==default || retainedClear && proof.Supplier!=selected)
             throw new InvalidDataException("Retained supplier assignment has no exact physical postimage.");
         return proof;
     }
@@ -106,7 +117,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         if(!RetainedWorkbookLink || !SameRetained(link.Before,retainedWorkbookCurrent!) || proof.Id!=link.Before.ProcurementId ||
             link.Before.Supplier!=OldSupplier(rows[0]) || history.ProtocolEpoch!=original.ProtocolEpoch)
             throw InvalidLink();
-        var current=link.Before with {Supplier=reversing?link.Before.Supplier:proof.Supplier,
+        var current=link.Before with {Supplier=reversing?link.Before.Supplier:retainedClear?null:proof.Supplier,
             UpdatedAt=proof.UpdatedAt,UpdatedBy=proof.UpdatedBy};
         return new(current,history.OperationId,history.ClientSessionId,original.ProtocolEpoch,history.RequestFingerprint);
     }
@@ -124,7 +135,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         var native=delete?link.IdentityBefore:RetainedRenamed(link);
         var rebased=RebaseRetainedRow(link,!delete,actualAfterCatalog);
         return new(FixtureNonce,native,selected,requestedName,operation,session,new(Intent),!delete,
-            targets:[rebased],summaryLeaves:true,retainedWorkbookCurrent:current);
+            targets:[rebased],summaryLeaves:true,retainedWorkbookCurrent:current,retainedClear:retainedClear);
     }
 
     private sealed class RetainedSupplierPrepared(SqlMaterialSupplierCreateCommand owner,SqlConnection connection,SqlTransaction transaction,

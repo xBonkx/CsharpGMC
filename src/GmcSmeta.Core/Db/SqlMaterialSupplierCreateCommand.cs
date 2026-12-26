@@ -28,6 +28,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private readonly SqlMaterialSupplierAbsence[] createTargets;
     private readonly SqlProcurementFieldCommand.SummaryFactWitness[]? summaryFacts;
     private readonly SqlSummaryWorkbookRetainedProcurement? retainedWorkbookCurrent;
+    private readonly bool retainedClear;
     private SqlProcurementFieldOriginal? reassignment => rows.FirstOrDefault();
     private const int TouchNameLimit = 64;
     internal const int NativeTouchBytes = sizeof(long) + sizeof(int) + TouchNameLimit * sizeof(ushort);
@@ -277,7 +278,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         bool procurementAssignment = false, SqlServerSuppliers.Identity? procurementSupplier = null,
         IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds = null, SqlCostGroupOriginal? materialGroup = null, bool exactFirstName = false,
         SqlProcurementFieldCommand.SummaryFactWitness[]? summaryFacts=null,
-        SqlSummaryWorkbookRetainedProcurement? retainedWorkbookCurrent=null)
+        SqlSummaryWorkbookRetainedProcurement? retainedWorkbookCurrent=null,bool retainedClear=false)
     {
         FixtureNonce = nonce;
         this.original = original;
@@ -295,6 +296,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         createTargets = creation ?? [];
         this.summaryFacts=summaryFacts?.ToArray();
         this.retainedWorkbookCurrent=retainedWorkbookCurrent;
+        this.retainedClear=retainedClear;
+        if(retainedClear && (retainedWorkbookCurrent is null || selected is null || requestedName is not null ||
+            !summaryLeaves || rows.Length!=1 || createTargets.Length!=0 || selected!=OldSupplier(rows[0])))throw InvalidLink();
         this.procurementAssignment = procurementAssignment;
         this.procurementSupplier = procurementSupplier;
         if (procurementAssignment)
@@ -338,7 +342,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             evidence.Add(new(Position("supplier_history_operation"), SqlWriteValue.From(history.OperationId.ToString("N"))));
             evidence.Add(new(Position("supplier_history_fingerprint"), SqlWriteValue.From(history.RequestFingerprint)));
         }
-        var assignment = selected is { } exact ? SqlWriteValue.From(exact.Id) : SqlWriteValue.From(requestedName);
+        // Clear binds the old directory identity as a durable proof anchor,
+        // never as the desired assignment. Its actual logical result is NULL.
+        var assignment = retainedClear ? SqlWriteValue.From(null) :
+            selected is { } exact ? SqlWriteValue.From(exact.Id) : SqlWriteValue.From(requestedName);
         var old = SqlWriteValue.From(null);
         if (reassignment is { } row)
         {
@@ -765,6 +772,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Квитанция относится к другой закупке.");
         var old = rows.Select(OldSupplier).ToArray();
         var from = delete ? AssignedToAll(prior!.Supplier) : old;
+        if(retainedClear && delete)from=AssignedToAll(null);
         void RequireOriginalState(SqlProcurementFieldOriginal[]? rebased)
         {
             RequireSummaryLeaf(conn, tx, default);
@@ -779,6 +787,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         {
             var supplier = resolveSupplier();
             var to = delete ? old : AssignedToAll(supplier);
+            if(retainedClear && !delete)to=AssignedToAll(null);
             RequireDirectory(conn, tx, old, supplier);
             var changed = from.Zip(to).Count(pair => pair.First != pair.Second);
             if(retainedWorkbookCurrent is not null && changed!=1)throw InvalidLink();
@@ -786,7 +795,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             {
                 WriteReassignedBatch(conn, tx, from, to, changed);
                 if (summaryLeaves && rows.Length == 1)
-                    SqlServerCostSummary.LogSupplierAssignment(conn, tx, row.PositionId, delete ? old[0]?.Name ?? "" : requestedName ?? supplier.Name);
+                    SqlServerCostSummary.LogSupplierAssignment(conn, tx, row.PositionId, delete ? old[0]?.Name ?? "" : retainedClear ? "" : requestedName ?? supplier.Name);
                 else if (summaryLeaves)
                     foreach (var part in Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i])
                         .Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : requestedName ?? supplier.Name))
@@ -825,7 +834,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         SqlProcurementFieldCommand.RequireSummaryLeafSelection(conn, tx, rows.Select(row => row.PositionId).ToArray(), token, summaryLeaves,summaryFacts);
     }
 
-    private SqlServerSuppliers.Identity?[] AssignedToAll(SqlServerSuppliers.Identity supplier) =>
+    private SqlServerSuppliers.Identity?[] AssignedToAll(SqlServerSuppliers.Identity? supplier) =>
         Enumerable.Repeat<SqlServerSuppliers.Identity?>(supplier, rows.Length).ToArray();
 
     private static SqlServerSuppliers.Identity? OldSupplier(SqlProcurementFieldOriginal row) =>
@@ -1253,6 +1262,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     // Reuse the protected generated-ID header (intent+epoch+nonce), with an exact fixed native touch tail.
     internal byte[] EncodeProof(SqlWriteIntent intent, CreatedProof proof)
     {
+        if(retainedClear && proof.Supplier!=selected)throw new InvalidDataException("Invalid retained clear proof anchor.");
         var payload = new byte[ProofBytes];
         SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [proof.Id]).CopyTo(payload, 0);
         using var stream = new MemoryStream(payload, writable: true) { Position = GeneratedIdBytes };
