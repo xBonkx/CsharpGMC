@@ -153,10 +153,42 @@ public sealed class ScopedExcelReplaceTests
         Assert.DoesNotContain("SqlServerDatabase.ReplaceRows(",app);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
         var journal=sql.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
-        Assert.True(journal>0 && sql.IndexOf("RequireCurrent(conn,tx,after",StringComparison.Ordinal)>journal);
+        var prepare=sql.IndexOf("private ExcelReplacementExecution PrepareExcelReplacementExecution",StringComparison.Ordinal);
+        var apply=sql.IndexOf("private SqlWriteReceipt ExecuteExcelReplacement",StringComparison.Ordinal);
+        var wrapper=sql.IndexOf("private SqlWriteReceipt ApplyExcelReplacementAndRecord",StringComparison.Ordinal);
+        var terminal=sql.IndexOf("private void VerifyExcelReplacementExecution",StringComparison.Ordinal);
+        Assert.True(prepare>=0 && apply>prepare && wrapper>apply && journal>wrapper && terminal>journal);
+        Assert.Contains("RequireCurrent(conn,tx,before",sql[prepare..apply]);
+        Assert.Contains("RequireCurrent(conn,tx,after",sql[terminal..]);
+        Assert.Contains("var state=PrepareExcelReplacementExecution(conn,tx);",sql[wrapper..journal]);
+        Assert.Contains("var receipt=ExecuteExcelReplacement(conn,tx,state);",sql[wrapper..journal]);
+        Assert.Contains("VerifyExcelReplacementExecution(conn,tx,state,()=>ReadProof(conn,tx,new(intent),default)",sql[journal..terminal]);
+        Assert.Single(sql.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
         Assert.Contains("ReadProof(conn,tx,history",sql);
         Assert.Contains("ReadExcelReplacementLeafEvidence",sql);
     }
+    [Fact]
+    public void ComposedReplacementUsesTheSamePreimageMutationAndTerminalProofWithoutChildJournal()
+    {
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
+        var stage=sql[sql.IndexOf("private sealed class WorkbookReplacementPart",StringComparison.Ordinal)..
+            sql.IndexOf("private void RequireExcelReplacementReceiptPostimage",StringComparison.Ordinal)];
+        Assert.Contains("command.PrepareExcelReplacementExecution(conn,tx,priorArtifact)",stage);
+        Assert.Contains("command.ExecuteExcelReplacement(conn,tx,state)",stage);
+        Assert.Contains("command.VerifyExcelReplacementExecution(c,t,state",stage);
+        Assert.Contains("command.DecodeProof(artifact,new(Intent))",stage);
+        Assert.Contains("command.CreateInverse(session,confirmedPart,operation).AsWorkbookPart()",stage);
+        Assert.Contains("(command.previous is null)!=(priorArtifact is null)",stage);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(session,Intent,confirmedPart)",stage);
+        Assert.Contains("command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token)",stage);
+        Assert.DoesNotContain("SqlWriteReceiptStore.Record",stage);
+        Assert.DoesNotContain("ReadProof(",stage);
+        Assert.Contains("!ReferenceEquals(state.Transaction,tx)",sql);
+        Assert.Contains("state.Applied=true",sql);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.procurement",sql);
+        Assert.Contains("excelReplacementTerms is not null)",sql);
+    }
+
     [Fact]
     public void ExtendedReplacementReusesNativeTermsAndLegalPeerProofForBothAtomicOperations()
     {
@@ -175,7 +207,7 @@ public sealed class ScopedExcelReplaceTests
         var same=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
         var journal=same.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
         Assert.True(same.IndexOf("RequireExcelReplacementTerms(conn,tx,default)",StringComparison.Ordinal)<journal);
-        Assert.True(same.IndexOf("RequireExcelReplacementTerms(conn,tx,default,terminal:true)",StringComparison.Ordinal)>journal);
+        Assert.True(same.LastIndexOf("RequireExcelReplacementTerms(conn,tx,token,terminal:true)",StringComparison.Ordinal)>journal);
         Assert.Contains("estimateCells:excelReplacementTerms is not null",same);
         var resize=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Resize.cs");
         Assert.Contains("CaptureExcelReplacementTerms(conn,tx,owner,financial,roots,shown,checkpoint.Cursor,ct)",resize);
@@ -380,11 +412,12 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("SqlNativeValueWitness.WriteEvidence",family);
         var journal=sql.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
         Assert.True(sql.IndexOf("RequireExcelReplacementFamily(conn,tx,default,pin:true)",StringComparison.Ordinal)<journal);
-        Assert.True(sql.LastIndexOf("RequireExcelReplacementFamily(conn,tx,default,pin:true)",StringComparison.Ordinal)>journal);
+        Assert.True(sql.LastIndexOf("RequireExcelReplacementFamily(conn,tx,token,pin:true)",StringComparison.Ordinal)>journal);
         var undo=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs");
         Assert.Contains("excelReplacementFamily: excelReplacementFamily",undo);
         var read=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
-        Assert.Contains("RequireExcelReplacementFamily(conn, tx, token, pin:false)",read);
+        Assert.Contains("RequireExcelReplacementReceiptPostimage(conn,tx,proof,token)",read);
+        Assert.Contains("RequireExcelReplacementFamily(conn,tx,token,pin:false)",sql);
     }
 
     private static string FamilyDigest(int? purchase=100,int denied=-1,int sets=4,int parent=10,bool unlinked=false,int onlySet=-1,

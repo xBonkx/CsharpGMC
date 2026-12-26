@@ -138,45 +138,56 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     internal static Task<SqlWritePreparedCommand> PrepareExcelReplacementAsync(string connection,
         SqlEstimateIdentityOriginal original, SqlFinancialGraphOriginal financial, IReadOnlyList<ExcelReplacement> replacements,
-        SqlWriteFeedCursor shown, Guid session, SqlSectionOrderOriginal? sections = null) =>
+        SqlWriteFeedCursor shown, Guid session, SqlSectionOrderOriginal? sections = null,Guid? operation=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,original.Nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
-            var ids=replacements.Select(r=>r.Input.PositionId).Order().ToArray();
-            if (!checkpoint.Cursor.IsCompletedContinuationOf(shown) ||
-                !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) ||
-                original.Owner!=financial.Identity || original.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
-                !SupportsExcelReplacement(original,ids))
-                throw new SqlWriteDependencyException("Не подтверждён исходный состав выбранных строк сметы.");
-            RequireExcelReplacementOrder(original,replacements,sections);
-            SqlWriteValue Native(long id,string field) => financial.Graph.Cells.TryGetValue(Target(id,field),out var value)
-                ?value:throw new SqlWriteDependencyException("Нет исходных финансовых значений выбранных строк.");
-            var before=new Dictionary<long,Row>(); var after=new Dictionary<long,Row>();
-            foreach(var (input,order) in replacements)
-            {
-                var old=original.Rows[input.PositionId] with {Price=Native(input.PositionId,"price"),
-                    Purchase=Native(input.PositionId,"purchase_price"),Order=SqlWriteValue.From(order)};
-                if (order<0 || !old.Quantity.Equals(Native(old.Id,"qty")) || !old.Formulas.Equals(Native(old.Id,"formulas")))
-                    throw new SqlWriteDependencyException("Порядок или снимок цен не соответствует смете.");
-                before.Add(old.Id,old); after.Add(old.Id,PlanExcelReplacement(old,input));
-            }
-            var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct,before,after);
-            var retarget=after.Values.Where(row=>!row.Name.Equals(before[row.Id].Name) ||
-                !row.Unit.Equals(before[row.Id].Unit)).ToArray();
-            var keys=ReadExcelReplacementCatalog(conn,tx,retarget.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),ct,pin:false,allowMissing:true);
-            foreach(var row in retarget) after[row.Id]=row with {Catalog=SqlWriteValue.From(keys[Key(row)])};
-            if (after.Values.All(row=>row==before[row.Id])) throw new SqlWriteDependencyException("Нет изменений для замены.");
-            var children=ExcelReplacementChildren(original,ids.ToHashSet());
-            if(children.Length!=0 && checkpoint.Cursor.Version!=shown.Version)
-                throw new SqlWriteDependencyException("Изменился исходный снимок комплектующих. Откройте замену заново.");
-            var family=children.Length==0?null:new ExcelReplacementFamily(Array.AsReadOnly(children),
-                ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false));
-            var command=new SqlEstimateIdentityCommand(original,ExcelReplaceKind,ids,before,after,null,Guid.NewGuid(),session,
-                excelReplacementSections:sections,excelReplacementFamily:family,excelReplacementTerms:terms);
-            command.RequireExcelReplacementSections(conn,tx,ct);
-            _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false);
+            var command=PrepareExcelReplacementInSnapshot(conn,tx,original,financial,replacements,shown,checkpoint,session,
+                operation??Guid.NewGuid(),sections,ct);
             return SqlWriteExecutor.Prepare(command.Intent,command);
         },CancellationToken.None);
+
+    internal static SqlEstimateIdentityCommand PrepareExcelReplacementInSnapshot(SqlConnection conn,SqlTransaction tx,
+        SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal financial,IReadOnlyList<ExcelReplacement> replacements,
+        SqlWriteFeedCursor shown,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,Guid session,Guid operation,
+        SqlSectionOrderOriginal? sections,CancellationToken ct)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        var ids=replacements.Select(r=>r.Input.PositionId).Order().ToArray();
+        if (!checkpoint.Cursor.IsCompletedContinuationOf(shown) ||
+            !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) ||
+            original.Owner!=financial.Identity || original.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
+            !SupportsExcelReplacement(original,ids))
+            throw new SqlWriteDependencyException("Не подтверждён исходный состав выбранных строк сметы.");
+        RequireExcelReplacementOrder(original,replacements,sections);
+        SqlWriteValue Native(long id,string field) => financial.Graph.Cells.TryGetValue(Target(id,field),out var value)
+            ?value:throw new SqlWriteDependencyException("Нет исходных финансовых значений выбранных строк.");
+        var before=new Dictionary<long,Row>(); var after=new Dictionary<long,Row>();
+        foreach(var (input,order) in replacements)
+        {
+            var old=original.Rows[input.PositionId] with {Price=Native(input.PositionId,"price"),
+                Purchase=Native(input.PositionId,"purchase_price"),Order=SqlWriteValue.From(order)};
+            if (order<0 || !old.Quantity.Equals(Native(old.Id,"qty")) || !old.Formulas.Equals(Native(old.Id,"formulas")))
+                throw new SqlWriteDependencyException("Порядок или снимок цен не соответствует смете.");
+            before.Add(old.Id,old); after.Add(old.Id,PlanExcelReplacement(old,input));
+        }
+        var terms=CaptureExcelReplacementTerms(conn,tx,original,financial,ids,shown,checkpoint.Cursor,ct,before,after);
+        var retarget=after.Values.Where(row=>!row.Name.Equals(before[row.Id].Name) ||
+            !row.Unit.Equals(before[row.Id].Unit)).ToArray();
+        var keys=ReadExcelReplacementCatalog(conn,tx,retarget.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),ct,pin:false,allowMissing:true);
+        foreach(var row in retarget) after[row.Id]=row with {Catalog=SqlWriteValue.From(keys[Key(row)])};
+        if (after.Values.All(row=>row==before[row.Id])) throw new SqlWriteDependencyException("Нет изменений для замены.");
+        var children=ExcelReplacementChildren(original,ids.ToHashSet());
+        if(children.Length!=0 && checkpoint.Cursor.Version!=shown.Version)
+            throw new SqlWriteDependencyException("Изменился исходный снимок комплектующих. Откройте замену заново.");
+        var family=children.Length==0?null:new ExcelReplacementFamily(Array.AsReadOnly(children),
+            ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false));
+        var command=new SqlEstimateIdentityCommand(original,ExcelReplaceKind,ids,before,after,null,operation,session,
+            excelReplacementSections:sections,excelReplacementFamily:family,excelReplacementTerms:terms);
+        command.RequireExcelReplacementSections(conn,tx,ct);
+        _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false);
+        return command;
+    }
 
     private IEnumerable<SqlWriteScopeRequest> ExcelReplacementCatalogScopes() =>
         before.Values.Concat(after.Values).Select(row=>row.Catalog.Value).OfType<long>().Where(id=>id>0).Distinct().Select(id=>
@@ -437,8 +448,22 @@ internal sealed partial class SqlEstimateIdentityCommand
         return new(witness.After,witness.Before);
     }
 
-    private SqlWriteReceipt ApplyExcelReplacementAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    private sealed class ExcelReplacementExecution(SqlEstimateIdentityCommand command,SqlTransaction transaction,
+        Dictionary<long,CatalogDelta> catalogs,IGrouping<string,Row>[] pending) : SqlSummaryWorkbookPart.Prepared
     {
+        internal readonly SqlEstimateIdentityCommand Command=command;
+        internal readonly SqlTransaction Transaction=transaction;
+        internal readonly Dictionary<long,CatalogDelta> Catalogs=catalogs;
+        internal readonly IGrouping<string,Row>[] Pending=pending;
+        internal Dictionary<long,(SqlWriteValue Note,SqlWriteValue Source)> Leaves {get;set;}=null!;
+        internal bool Applied {get;set;}
+    }
+
+    private ExcelReplacementExecution PrepareExcelReplacementExecution(SqlConnection conn,SqlTransaction tx,
+        byte[]? previousPartProof=null)
+    {
+        if(!IsExcelReplacement || previous is null && previousPartProof is not null)
+            throw InvalidReplacementTerms();
         using (var slot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql,conn,tx)) slot.ExecuteNonQuery();
         long? CatalogId(Row row)=>(long?)row.Catalog.Value;
         var catalogs=selected.ToDictionary(id=>id,id=>new CatalogDelta(CatalogId(before[id]),CatalogId(after[id])));
@@ -446,29 +471,50 @@ internal sealed partial class SqlEstimateIdentityCommand
         // Generated IDs live in the receipt, never in the immutable input cells.
         if(previous is { } history)
         {
-            var witness=ReadProof(conn,tx,history,default);
+            var witness=previousPartProof is null ? ReadProof(conn,tx,history,default) :
+                DecodeProof(previousPartProof,history);
             foreach(var id in selected)
                 catalogs[id]=ReverseExcelCatalog(catalogs[id],witness[id]);
         }
         var pending=after.Values.Where(row=>catalogs[row.Id].After==0).GroupBy(Key,StringComparer.Ordinal)
             .OrderBy(group=>group.Key,StringComparer.Ordinal).ToArray();
-        void RequireCatalog()
-        {
-            var known=selected.Where(id=>!before[id].Name.Equals(after[id].Name) ||
-                !before[id].Unit.Equals(after[id].Unit)).SelectMany(id=>new[]{
-                    (Row:before[id],Id:catalogs[id].Before),(Row:after[id],Id:catalogs[id].After)})
-                .Where(entry=>entry.Id.HasValue).ToArray();
-            var keys=ReadExcelReplacementCatalog(conn,tx,known.Select(entry=>Key(entry.Row)).Distinct(StringComparer.Ordinal).ToArray(),
-                default,pin:true,allowMissing:pending.Length!=0);
-            if(known.Any(entry=>entry.Id!=keys[Key(entry.Row)]))
-                throw new SqlWriteDependencyException("Привязка справочника изменилась. Замена отменена.");
-        }
+        var state=new ExcelReplacementExecution(this,tx,catalogs,pending);
         RequireExcelReplacementSections(conn,tx,default);
         RequireExcelReplacementTerms(conn,tx,default);
         RequireCurrent(conn,tx,before,catalogs.ToDictionary(p=>p.Key,p=>p.Value.Before),default);
-        var originalLeaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true);
+        state.Leaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true);
         RequireExcelReplacementFamily(conn,tx,default,pin:true);
-        RequireCatalog();
+        RequireReplacementCatalog(conn,tx,state,default);
+        return state;
+    }
+
+    private void RequireReplacementCatalog(SqlConnection conn,SqlTransaction tx,ExcelReplacementExecution state,CancellationToken token)
+    {
+        var catalogs=state.Catalogs;
+        var known=selected.Where(id=>!before[id].Name.Equals(after[id].Name) ||
+            !before[id].Unit.Equals(after[id].Unit)).SelectMany(id=>new[]{
+                (Row:before[id],Id:catalogs[id].Before),(Row:after[id],Id:catalogs[id].After)})
+            .Where(entry=>entry.Id.HasValue).ToArray();
+        var keys=ReadExcelReplacementCatalog(conn,tx,known.Select(entry=>Key(entry.Row)).Distinct(StringComparer.Ordinal).ToArray(),
+            token,pin:true,allowMissing:state.Pending.Length!=0);
+        if(known.Any(entry=>entry.Id!=keys[Key(entry.Row)]))
+            throw new SqlWriteDependencyException("Привязка справочника изменилась. Замена отменена.");
+    }
+
+    private void RequireReplacementPhase(SqlConnection conn,SqlTransaction tx,ExcelReplacementExecution state,bool applied)
+    {
+        if(!ReferenceEquals(state.Command,this) || !ReferenceEquals(state.Transaction,tx) ||
+            !ReferenceEquals(tx.Connection,conn) || state.Applied!=applied)
+            throw new InvalidOperationException("The exact prepared replacement phase is required.");
+    }
+
+    private SqlWriteReceipt ExecuteExcelReplacement(SqlConnection conn,SqlTransaction tx,ExcelReplacementExecution state)
+    {
+        RequireReplacementPhase(conn,tx,state,applied:false);
+        state.Applied=true; // no retry with the old preparation, even after an error
+        var catalogs=state.Catalogs;
+        var pending=state.Pending;
+        var intent=Intent;
         foreach(var group in pending)
         {
             var sample=group.First();
@@ -519,18 +565,114 @@ internal sealed partial class SqlEstimateIdentityCommand
                 (previous is null?"Замена из Excel: ":"История замены из Excel: ")+string.Join("; ",row.Select(c=>
                     c.Target.Field+": «"+Convert.ToString(c.Expected.Value,CultureInfo.InvariantCulture)+"» → «"+
                     Convert.ToString(c.Desired.Value,CultureInfo.InvariantCulture)+"»")))));
-        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+        return new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
             {GeneratedIdentity=EncodeProof(catalogs)};
+    }
+
+    internal SqlSummaryWorkbookPart AsWorkbookPart()
+    {
+        // A composed ordinary workbook may not borrow the specialised
+        // standalone legal/stage peer projection. Nor can an identity part
+        // silently acquire a procurement on its own selected physical row.
+        if(!IsExcelReplacement || resize is not null || !LegacyExcelReplacementOwner(original.Owner) ||
+            original.Owner is not {Schema32Fixture:true,CompanyId:null,ParentKind:null,ParentBaseId:null,AnnexNumber:""} ||
+            excelReplacementTerms is not null)
+            throw InvalidReplacementTerms();
+        return new WorkbookReplacementPart(this);
+    }
+
+    private sealed class WorkbookReplacementPart(SqlEstimateIdentityCommand command) : SqlSummaryWorkbookPart
+    {
+        internal override SqlSummaryWorkbookPartKind PartKind=>SqlSummaryWorkbookPartKind.Identity;
+        internal override SqlWriteIntent Intent=>command.Intent;
+        internal override string Nonce=>command.Nonce;
+        internal override long ContractId=>command.original.Owner.ContractId;
+        internal override IReadOnlyCollection<long> PositionIds {get;}=Array.AsReadOnly(command.selected
+            .Concat(command.excelReplacementFamily?.Children.Select(row=>row.Id)??[]).Distinct().Order().ToArray());
+        internal override SqlWriteScopePlan Scope=>command.PrepareScope(Intent);
+        internal override int ArtifactBytes=>command.ProofBytes;
+
+        internal override Prepared ValidatePreimage(SqlConnection conn,SqlTransaction tx,byte[]? priorArtifact)
+        {
+            if((command.previous is null)!=(priorArtifact is null))
+                throw new SqlWriteDependencyException("Нет точной собственной квитанции предыдущей замены.");
+            return command.PrepareExcelReplacementExecution(conn,tx,priorArtifact);
+        }
+
+        internal override Staged ApplyStaged(SqlConnection conn,SqlTransaction tx,Prepared prepared)
+        {
+            var state=prepared as ExcelReplacementExecution ?? throw new InvalidOperationException("Expected exact replacement preparation.");
+            var receipt=command.ExecuteExcelReplacement(conn,tx,state);
+            var artifact=receipt.GeneratedIdentity!.ToArray();
+            return new(receipt,(c,t)=>command.VerifyExcelReplacementExecution(c,t,state,
+                ()=>command.DecodeProof(artifact,new(Intent)),default));
+        }
+
+        internal override SqlSummaryWorkbookPart CreateInverse(Guid session,SqlWriteExecutionResult confirmedPart,Guid operation)
+        {
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,Intent,confirmedPart);
+            _=command.DecodeProof(receipt.GeneratedIdentity??throw new InvalidDataException("Нет подтверждения каталога замены."),new(Intent));
+            return command.CreateInverse(session,confirmedPart,operation).AsWorkbookPart();
+        }
+
+        internal override IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? ReadConfirmedReceiptValues(SqlConnection conn,
+            SqlTransaction tx,SqlWriteReceipt childReceipt,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(childReceipt.OperationId!=Intent.OperationId || childReceipt.ClientSessionId!=Intent.ClientSessionId ||
+                childReceipt.RequestFingerprint!=Intent.RequestFingerprint || childReceipt.GeneratedIdentity is not {} artifact ||
+                !childReceipt.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))
+                return null;
+            try
+            {
+                var proof=command.DecodeProof(artifact,new(Intent));
+                command.RequireCurrent(conn,tx,command.after,proof.ToDictionary(p=>p.Key,p=>p.Value.After),token);
+                command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token);
+                return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
+            }
+            catch(SqlWriteDependencyException){return null;}
+            catch(SqlException error) when(error.Number is 51007 or 8622){return null;}
+        }
+    }
+
+    private void RequireExcelReplacementReceiptPostimage(SqlConnection conn,SqlTransaction tx,
+        IReadOnlyDictionary<long,CatalogDelta> proof,CancellationToken token)
+    {
+        if(proof.Any(pair=>after[pair.Key].Catalog.Value is 0L
+            ? pair.Value.After is not >0 : !after[pair.Key].Catalog.MatchesNative(pair.Value.After)))
+            throw InvalidReplacementTerms();
+        var generated=selected.Where(GeneratedExcelCatalog).Select(id=>
+            after[id].Catalog.Value is 0L ? (Key(after[id]),proof[id].After) : (Key(before[id]),proof[id].Before)).ToArray();
+        var keys=ReadExcelReplacementCatalog(conn,tx,generated.Select(g=>g.Item1).Distinct(StringComparer.Ordinal).ToArray(),token,pin:false);
+        if(generated.Any(g=>keys[g.Item1]!=g.Item2))throw InvalidReplacementTerms();
+        RequireExcelReplacementSections(conn,tx,token);
+        RequireExcelReplacementTerms(conn,tx,token,terminal:true);
+        _=ReadExcelReplacementLeafEvidence(conn,tx,token,pin:false);
+        RequireExcelReplacementFamily(conn,tx,token,pin:false);
+    }
+
+    private SqlWriteReceipt ApplyExcelReplacementAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        var state=PrepareExcelReplacementExecution(conn,tx);
+        var receipt=ExecuteExcelReplacement(conn,tx,state);
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-        RequireExcelReplacementSections(conn,tx,default);
-        RequireExcelReplacementTerms(conn,tx,default,terminal:true);
-        RequireCurrent(conn,tx,after,catalogs.ToDictionary(p=>p.Key,p=>p.Value.After),default);
-        RequireExcelReplacementFamily(conn,tx,default,pin:true);
-        var proof=ReadProof(conn,tx,new(intent),default);
-        if(!ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true).SequenceEqual(originalLeaves) ||
+        VerifyExcelReplacementExecution(conn,tx,state,()=>ReadProof(conn,tx,new(intent),default),default);
+        return receipt;
+    }
+
+    private void VerifyExcelReplacementExecution(SqlConnection conn,SqlTransaction tx,ExcelReplacementExecution state,
+        Func<IReadOnlyDictionary<long,CatalogDelta>> readProof,CancellationToken token)
+    {
+        RequireReplacementPhase(conn,tx,state,applied:true);
+        var catalogs=state.Catalogs;
+        RequireExcelReplacementSections(conn,tx,token);
+        RequireExcelReplacementTerms(conn,tx,token,terminal:true);
+        RequireCurrent(conn,tx,after,catalogs.ToDictionary(p=>p.Key,p=>p.Value.After),token);
+        RequireExcelReplacementFamily(conn,tx,token,pin:true);
+        var proof=readProof();
+        if(!ReadExcelReplacementLeafEvidence(conn,tx,token,pin:true).SequenceEqual(state.Leaves) ||
             catalogs.Any(entry=>proof[entry.Key]!=entry.Value))
             throw new SqlWriteDependencyException("Не подтверждены примечания, история импорта или квитанция замены.");
-        RequireCatalog();
-        return receipt;
+        RequireReplacementCatalog(conn,tx,state,token);
     }
 }
