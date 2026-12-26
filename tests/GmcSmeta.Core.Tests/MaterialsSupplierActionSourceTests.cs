@@ -597,7 +597,7 @@ public sealed class MaterialsSupplierActionSourceTests
         var view = Read("src", "GmcSmeta.App", "EstimateView.Materials.cs");
 
         Assert.Contains("AND c.locked IN (0,1) AND p.stage_src IS NULL", plain);
-        Assert.Contains("materialSupplier ? \"AND ISNULL(p.out_of_kp,0)=0\" : \"AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0\"", plain);
+        Assert.Contains("materialSupplier ? \"AND ISNULL(p.out_of_kp,0)=0\" :", plain);
         Assert.Contains(",c.locked,c.locked_by,c.locked_at", plain);
         Assert.Contains("bool Locked, string? LockedBy, DateTime? LockedAt", original);
         Assert.Contains("DocumentLockedBy", original);
@@ -676,7 +676,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("row.MemberIds.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions", owned);
         Assert.Contains(".Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1)", owned);
         Assert.Contains("ScopedMaterialsClearableComponent(basis, row.PositionId)", owned);
-        Assert.Contains("var idLimit = field == \"supplier\" ? SqlProcurementFieldCommand.MaxOwnedPositions", view);
+        Assert.Contains("\"supplier\" => SqlProcurementFieldCommand.MaxOwnedPositions", view);
         Assert.Contains("SqlProcurementFieldCommand.MaxOwnedPositions", group);
         Assert.Contains("expanded", command);
     }

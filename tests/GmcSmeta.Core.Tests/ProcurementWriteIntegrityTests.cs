@@ -229,10 +229,11 @@ public sealed class ProcurementWriteIntegrityTests
         RequiresTerminalLedger(deletes, "Delete");
         Assert.Contains("k.key_ordinal=1 AND k.is_included_column=0", edits);
         Assert.Contains("i.has_filter=0 AND i.is_disabled=0 AND i.is_hypothetical=0", edits);
-        var query = edits[edits.IndexOf("SELECT TOP (@take) m.id,m.kind,m.shipment_id,m.qty", StringComparison.Ordinal)..];
+        var query = edits[edits.IndexOf("SELECT TOP (@take) m.id,{kind},m.shipment_id,m.qty", StringComparison.Ordinal)..];
         var end = query.IndexOf("WHERE m.position_id=@position;", StringComparison.Ordinal);
         Assert.InRange(end, 0, 250);
-        Assert.Contains("WITH (HOLDLOCK,FORCESEEK ({indexIdentifier} (position_id)))", query[..end]);
+        Assert.Contains("FORCESEEK ({indexIdentifier} (position_id))", query[..end]);
+        Assert.Contains("WITH (HOLDLOCK,FORCESEEK ([IX protected] (position_id)))",SqlServerProcurement.IndependentMovementLedgerSql("IX protected"));
         Assert.DoesNotContain("ORDER BY", query[..end]);
     }
 

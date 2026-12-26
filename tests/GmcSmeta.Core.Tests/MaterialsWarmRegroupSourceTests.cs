@@ -11,7 +11,7 @@ public sealed class MaterialsWarmRegroupSourceTests
         Assert.Contains("ReferenceEquals(published, _materialsBuilt) && MaterialsRowsPublished(data)", route);
         Assert.Contains("!_materialsSearchDirty && !_materialsFilterDeferred && !_scopedWritePending", route);
         Assert.Contains("filter == CaptureMaterialsFilter()", route);
-        var warm = route.IndexOf("previousCounts: previousCounts, regroupPublished: regroup", StringComparison.Ordinal);
+        var warm = route.IndexOf("previousCounts:previousCounts,regroupPublished:regroup", StringComparison.Ordinal);
         var guard = route.IndexOf("if (regroup && !SettledRows())", warm, StringComparison.Ordinal);
         var eager = route.IndexOf("previousCounts: previousCounts), token)", guard, StringComparison.Ordinal);
         var publish = route.IndexOf("MaterialsRebuild(preserveRows: true);", eager, StringComparison.Ordinal);

@@ -109,7 +109,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("SqlCostGroupMode.System", eligibility);
         Assert.Contains("SqlCostGroupMode.Same", eligibility);
         Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
-        Assert.Contains("ScopedSummaryFullSameIds", eligibility);
+        Assert.Contains("SummaryFullSameIds", eligibility);
         Assert.Contains("plan.SummaryRows.Where(r => r.Supplier == groupSupplier).Select(r => r.Id)", eligibility);
         Assert.Contains("plan.SummaryRows.Where(r => r.SystemId == plan.SystemId).Select(r => r.Id)", eligibility);
         Assert.Contains("summaryRows.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))", eligibility);
@@ -152,8 +152,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         // admission proof, and verify the graph's before/after CAS itself.
         Assert.Contains("new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds())", markup);
         Assert.Contains("var planIds = ids.ToArray()", markup);
-        Assert.Contains("selectedIds.SetEquals(SummarySelectedIds())", markup);
-        Assert.Contains("selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance)", markup);
+        Assert.Contains("SummaryMarkupSelectionCurrent(selection, selectedIds)",markup);
+        Assert.Contains("current.SequenceEqual<object>(expected, ReferenceEqualityComparer.Instance)",source);
+        Assert.Contains("ids.SetEquals(SummarySelectedIds(current))",source);
         Assert.Contains("SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent,", markup);
         Assert.Contains("ReferenceEquals(financial, _scopedSummaryFinancial) && ReferenceEquals(originals, _scopedSummaryNumbers)", markup);
         Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", markup);
@@ -195,8 +196,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("SummaryPanel.IsVisible",owner);
         Assert.Contains("!_summarySearchProjection.IsPending",owner);
         Assert.Contains("allRows ||",owner);
-        Assert.Contains("selection.SequenceEqual",owner);
-        Assert.Contains("selectedIds.SetEquals(SummarySelectedIds())",owner);
+        Assert.Contains("SummaryMarkupSelectionCurrent(selection, selectedIds)",owner);
+        Assert.Contains("current.SequenceEqual<object>(expected, ReferenceEqualityComparer.Instance)",source);
+        Assert.Contains("ids.SetEquals(SummarySelectedIds(current))",source);
         var plan=modal.IndexOf("var planIds = ids.ToArray()",StringComparison.Ordinal);
         var dialog=modal.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
         var prepare=modal.IndexOf("CreateSummaryMarkup(financial.Original, planIds",StringComparison.Ordinal);
@@ -380,7 +382,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         var pending = body.IndexOf("_scopedWritePending = true;", StringComparison.Ordinal);
         var prepare = body.IndexOf("await Task.Run(() =>", StringComparison.Ordinal);
         var release = body.IndexOf("_scopedWritePending = false;", StringComparison.Ordinal);
-        var submit = body.IndexOf("await SubmitScopedCellAsync(", StringComparison.Ordinal);
+        var submit = body.IndexOf("await SubmitScopedEstimateAsync(", StringComparison.Ordinal);
         Assert.True(confirm >= 0 && pending > confirm && prepare > pending && release > prepare && submit > release);
         Assert.Contains("ownerBeforeAdmission: OwnerCurrent", body[submit..]);
         Assert.Contains("ReferenceEquals(estimateOwner, _scopedCursor)", body);
@@ -415,7 +417,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", scoped);
         Assert.Contains("SummaryTransferConfirmDialog.Confirm", scoped);
         Assert.Contains("SqlSystemSmrTransferCommand.CreateOwnedSchema32", scoped);
-        Assert.Contains("SubmitScopedCellAsync", scoped);
+        Assert.Contains("SubmitScopedEstimateAsync", scoped);
         var readback = Source("EstimateView.ScopedStructure.cs");
         Assert.Contains("pending.Adapter is SqlSystemSmrTransferCommand", readback);
         Assert.Contains("current.Identity.SmrMode", readback);

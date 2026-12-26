@@ -6,7 +6,7 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
     public void SupplierMarkupNeverFallsThroughToAFinancialWriterWithoutSupplierMembership()
     {
         var source = Source("EstimateView.CostSummary.cs");
-        var ready = Between(source, "private bool ScopedSummaryNumericReady", "private IEnumerable<long>? ScopedSummaryFullSameIds");
+        var ready = Between(source, "private bool ScopedSummaryNumericReady", "private static IEnumerable<long> SummaryFullSameIds");
         Assert.Contains("!IsScopedSummarySupplierMarkup(row, column)", ready);
         Assert.Contains("ScopedSummarySupplierWorkMembers(row, column, originals) is not null", ready);
 

@@ -77,7 +77,10 @@ public sealed class ScopedSummaryNumericRoundtripTests
         Assert.Contains("t.Fields != targets[0].Fields", read);
         Assert.Contains("t.PositionId <= 0", read);
         Assert.Contains("tx.IsolationLevel != IsolationLevel.Snapshot", read);
-        Assert.Contains("CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END", read);
+        Assert.Contains("WithProjectionColumns(CandidateSql,includeEstimateFields,includeCostNote,includeManualArea,",read);
+        var columns=plain[plain.IndexOf("private static string WithProjectionColumns",StringComparison.Ordinal)..
+            plain.IndexOf("internal static IReadOnlyList<T> ReadProjection<T>",StringComparison.Ordinal)];
+        Assert.Contains("CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END", columns);
         Assert.Contains("AND ((requested.mask & 93)=0 OR c.locked=0)", read);
         Assert.Contains("AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)", read);
         Assert.Contains("WithSchema32Eligibility(template)", read);

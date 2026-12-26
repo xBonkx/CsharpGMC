@@ -45,7 +45,7 @@ public sealed class ShipmentCommittedReadbackSourceTests
         Assert.DoesNotContain("_shipmentReadback = null;", reload[..invalidate]);
         Assert.Contains("bool CurrentVisit() => !HasShipmentGridEdit() && (scopedVisitCurrent?.Invoke() ?? true);", reload);
         var failure = reload.IndexOf("// A failed refresh must not clear a live editor", StringComparison.Ordinal);
-        var clear = reload.IndexOf("ClearShipment(ShipmentReadbackFailure(readback, ex));", StringComparison.Ordinal);
+        var clear = reload.IndexOf("ClearShipment(ShipmentReadbackFailure(readback, ex), nonce is null ? null : ScopedFailureCurrent);", StringComparison.Ordinal);
         Assert.True(failure >= 0 && clear > failure);
         Assert.Contains("if (HasShipmentGridEdit())", reload[failure..clear]);
         var pane = Source("ShipmentsPane.xaml.cs");

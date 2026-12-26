@@ -23,10 +23,11 @@ public sealed class ScopedSummaryPriceFeedbackSourceTests
         var route = source[source.IndexOf("private async Task SubmitScopedSummarySinglePriceAsync", StringComparison.Ordinal)..
             source.IndexOf("private static string? SummaryInlineText", StringComparison.Ordinal)];
         Assert.Contains("if (!edit.IsComplexGroup) pricePreview = BeginScopedSummarySalePreview(edit, input);", route);
-        Assert.Contains("EstimateGroups.PreparedRates(ids, field, command.Intent.Changes)", route);
+        Assert.Contains("EstimateGroups.PreparedRates(ids,field,command.Intent.Changes,", route);
         var group = route[route.IndexOf("if (edit.IsComplexGroup)", StringComparison.Ordinal)..];
         var admitted = group.IndexOf("displayAccepted: () =>", StringComparison.Ordinal);
-        Assert.True(admitted >= 0 && group.IndexOf("WithSummaryAggregate(BeginAdmittedSummaryGroupRate(edit, rates, money)", StringComparison.Ordinal) > admitted);
+        Assert.True(admitted >= 0 && group.IndexOf("BeginAdmittedSummaryGroupRate(edit,rates,groupMoney)", StringComparison.Ordinal) > admitted);
+        Assert.Contains("pricePreview = WithSummaryDraft(exact,prepared,groupDraft!)",group);
         var labels = Source("EstimateView.CostSummary.SalePreview.cs");
         Assert.Contains("SummaryGroupRateText(rates.Uniform)", labels);
         Assert.Contains("SummaryMoneyDisplay.Unit(rates.Uniform, !rates.IsUniform, false)", labels);
@@ -42,11 +43,11 @@ public sealed class ScopedSummaryPriceFeedbackSourceTests
         var source=Source("EstimateView.CostSummary.cs");
         var route=source[source.IndexOf("private async Task SubmitScopedSummarySinglePriceAsync",StringComparison.Ordinal)..
             source.IndexOf("private static string? SummaryInlineText",StringComparison.Ordinal)];
-        var prepare=route.IndexOf("EstimateGroups.PreparedRates(ids, field, command.Intent.Changes, financialGraph:",StringComparison.Ordinal);
+        var prepare=route.IndexOf("EstimateGroups.PreparedRates(ids,field,command.Intent.Changes,",StringComparison.Ordinal);
         var single=route.LastIndexOf("await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,",StringComparison.Ordinal);
         var admit=route.IndexOf("displayAccepted: () =>",single,StringComparison.Ordinal);
         var revoke=route.IndexOf("NotifyPendingCellOutcome(tentative,PendingCellOutcome.Rejected)",admit,StringComparison.Ordinal);
-        var paint=route.IndexOf("var exact=BeginAdmittedSummarySingleRate(edit,rates,money)",revoke,StringComparison.Ordinal);
+        var paint=route.IndexOf("var exact=BeginAdmittedSummarySingleRate(edit,rates,money,prepared)",revoke,StringComparison.Ordinal);
         Assert.True(prepare>=0 && single>prepare && admit>single && revoke>admit && paint>revoke);
         Assert.Contains("if(!Current())return;",route[revoke..paint]);
         Assert.Contains("WithSummaryAggregate(exact,prepared,exact is null ? null : money)",route[paint..]);

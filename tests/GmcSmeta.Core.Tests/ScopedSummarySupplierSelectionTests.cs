@@ -101,7 +101,7 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Contains("MessageBoxResult.No", route);
         Assert.Contains("SelectedOriginal.Matches(", route);
         Assert.Contains("SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(", route);
-        Assert.Contains("ownerBeforeAdmission: OwnerCurrent", route);
+        Assert.Contains("ownerBeforeAdmission: () => OwnerCurrent() && (parked is null || !parked.Interrupted && MixedDraftCellCurrent(parked))", route);
         Assert.Single(route.Split("await SubmitScopedCellAsync(").Skip(1));
         Assert.DoesNotContain("QueueSummaryCellAsync", route);
         Assert.DoesNotContain("ReassignByName", route);

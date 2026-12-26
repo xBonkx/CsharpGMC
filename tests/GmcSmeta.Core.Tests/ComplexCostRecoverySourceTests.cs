@@ -58,7 +58,7 @@ public sealed class ComplexCostRecoverySourceTests
         Assert.Contains("ResetMaterialsAggregate(restoreTiles: true)",materials);
         Assert.Contains("UnknownPrice ? this : Prices?.Burst",summary);
         Assert.Contains("Display.ForecastText ?? fallback",summary);
-        Assert.Contains("row.IsGroup && outcome == PendingCellOutcome.Uncertain ? PendingCellOutcome.Rejected",estimate);
+        Assert.Contains("(row.IsGroup || retained) && outcome == PendingCellOutcome.Uncertain ? PendingCellOutcome.Rejected",estimate);
         var route=dispatch[dispatch.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync",StringComparison.Ordinal)..];
         var unknown=route.IndexOf("awaitingReconciliation?.Invoke()",StringComparison.Ordinal);
         var rejected=route.IndexOf("rejectedBeforeDrain?.Invoke()",StringComparison.Ordinal);

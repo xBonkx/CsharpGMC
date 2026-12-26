@@ -47,11 +47,13 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("_materialsFrozenDoc = null;", order);
         Assert.Contains("_materialsOrder.Order(_contractId, _materialsMode, _materialsSort, _materialsTop, MatRowColors)", code);
         Assert.Contains("MaterialsTileTotals.CountBySystem(data.Positions)", code);
-        Assert.Contains("top.ToLookup(p => p.SystemId)", code);
-        Assert.Contains(".ToLookup(p => p.ParentId!.Value)", code);
-        Assert.Contains("foreach (var kid in children[p.Id])", code);
+        var bands = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Domain", "MaterialsProjection.cs"));
+        Assert.Contains("row.ParentId is long parent ? (true, parent) : (false, row.SystemId)", bands);
+        Assert.Contains("MaterialsProjection.KpBands.From(data.Positions, token)", code);
+        Assert.Contains("var members = bands.Get(false, id)", code);
+        Assert.Contains("foreach (var kid in bands.Get(true, p.Id))", code);
         Assert.Contains("void AddMerged(List<CostMaterialsPosition> membersInOrder", code);
-        Assert.Contains("yield return group;", code);
+        Assert.Contains("Add(group);", code);
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", code);
         var grouped = File.ReadAllText(Path.Combine(app, "EstimateView.Groups.cs"));
         Assert.DoesNotContain("materialsGrid.ItemsSource", grouped);
@@ -87,9 +89,9 @@ public sealed class MaterialsViewMenuSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Projection.cs"));
-        var guard = source.IndexOf("!ReferenceEquals(index, _materialsVisibleRows)", StringComparison.Ordinal);
+        var guard = source.IndexOf("!ReferenceEquals(index, DisplayedMaterialsIndex)", StringComparison.Ordinal);
         var cache = source.IndexOf("index.TryRememberFilter(", StringComparison.Ordinal);
-        var publish = source.IndexOf("PublishMaterialsFilter(prepared.Rows);", StringComparison.Ordinal);
+        var publish = source.IndexOf("PublishMaterialsFilter(index,prepared.Rows);", StringComparison.Ordinal);
         Assert.True(guard >= 0 && cache > guard && publish > cache);
         Assert.Contains("revision != _materialsRevision", source[Math.Max(0, guard - 200)..cache]);
         Assert.Contains("options != CaptureMaterialsFilter()", source[guard..cache]);
@@ -124,7 +126,7 @@ public sealed class MaterialsViewMenuSourceTests
         var next = source.IndexOf("private void MaterialsFilter_Click", start, StringComparison.Ordinal);
         Assert.Contains("MaterialsApplyViewFilter(deferWhileEditing: true);", source[start..next]);
         var closing = source.IndexOf("private void MaterialsGrid_CellEditEnding", StringComparison.Ordinal);
-        Assert.Contains("FlushMaterialsCellFilter();", source[closing..start]);
+        Assert.Contains("FlushMaterialsCellFilter);", source[closing..start]);
         var deferred = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.Queue.cs"));
         Assert.Contains("if (_materialsFilterDeferred && !HasGridEdit(MaterialsGrid))", deferred);
     }
@@ -146,7 +148,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("if (!HasGridEdit(grid)) return true;", source[start..swap]);
         Assert.Contains("_materialsFilterDeferred = true;", source[start..swap]);
         Assert.Contains("!ReferenceEquals(previousSource, grid.ItemsSource)", source[start..swap]);
-        Assert.Contains("!ReferenceEquals(index, _materialsVisibleRows)", source[start..swap]);
+        Assert.Contains("!ReferenceEquals(index, DisplayedMaterialsIndex)", source[start..swap]);
         var chevrons = source.IndexOf("// Updating the disclosure chevrons", start, StringComparison.Ordinal);
         var recheck = source.IndexOf("if (!ContinueStructure()) return;", chevrons, StringComparison.Ordinal);
         Assert.True(chevrons >= start && recheck > chevrons && recheck < swap);
@@ -170,11 +172,11 @@ public sealed class MaterialsViewMenuSourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var hierarchy = File.ReadAllText(Path.Combine(app, "EstimateView.MaterialsHierarchy.cs"));
         Assert.Contains("HasGridEdit(grid)", hierarchy);
-        Assert.Contains("Items.Contains(row)", hierarchy);
+        Assert.Contains("Items.Contains(item)", hierarchy);
         Assert.DoesNotContain("SqlServer", hierarchy);
         var view = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.cs"));
         Assert.Contains("AddMerged(members, start)", view);
-        Assert.Contains("MaterialsPositionRow(p, \"\", labels.GetValueOrDefault(p.SystemId), group)", view);
+        Assert.Contains("MaterialsPositionRow(p, \"\", labels.GetValueOrDefault(p.SystemId), group,ordinarySale?.Invoke(p),ordinaryForecast?.Invoke(p))", view);
         Assert.Contains("export: true", view);
         Assert.Contains("if (row.IsSystemHeader) { e.Cancel = true; return; }", view);
         var projection = File.ReadAllText(Path.Combine(app, "MaterialsVisibleRows.cs"));

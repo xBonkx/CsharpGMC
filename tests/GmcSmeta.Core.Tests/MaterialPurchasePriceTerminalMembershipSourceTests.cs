@@ -16,7 +16,7 @@ public sealed class MaterialPurchasePriceTerminalMembershipSourceTests
         var planner = app[app.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit", StringComparison.Ordinal)..
             app.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection", StringComparison.Ordinal)];
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice", planner);
-        Assert.Contains("!clearSalePrice && rows[0].Identity is { ParentId: null, ComponentNumeric: false }", planner);
+        Assert.Contains("!clearSalePrice && rows[0].Identity is {ParentId:null,ComponentNumeric:false}", planner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", planner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical(", planner);
 

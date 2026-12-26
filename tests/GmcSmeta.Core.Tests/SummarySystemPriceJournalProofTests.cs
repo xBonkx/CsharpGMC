@@ -45,7 +45,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("""Add("w_usell",""", material);
         Assert.Contains("ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals)", material);
         Assert.Contains("selection.Length != 1", material);
-        Assert.Contains("""if (!hit.IsFact) Add("m_ucost",""", material);
+        Assert.Contains("""if (!hit.IsFact && supplierSale is null) Add("m_ucost",""", material);
         Assert.Contains("""Add("m_uprice",""", material);
         Assert.Contains("CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed)", material);
         Assert.Contains("SubmitScopedSummarySinglePriceAsync(edit, string.Empty", material);
@@ -261,7 +261,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("CreateSummaryPlanClear(original, targets", fallback);
         Assert.Contains("ReferenceEquals(basis, _scopedSummaryFinancial)", fallback);
         var core = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlFinancialGraphCommand.cs");
-        Assert.Contains("externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan)", core);
+        Assert.Contains("summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan)", core);
         Assert.Contains("summaryPlanClear:summaryPlanClear", core);
     }
 
