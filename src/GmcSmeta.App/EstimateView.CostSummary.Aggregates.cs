@@ -111,6 +111,9 @@ public partial class EstimateView
             shown += pinned.Value;
         }
         if (source.SequenceEqual(order, ReferenceEqualityComparer.Instance)) return true;
+        // A structural observer must not see money belonging to the previous shape.
+        ClearSummaryAggregateLabels();
+        if (!current()) return false;
         _summaryConfirmedOrder ??= originals;
         if (!sameCohort) _summaryPreFilterSelection ??= CaptureSummaryView(SummaryGrid);
         _summaryReadOnlyShape = !sameCohort;
@@ -433,6 +436,27 @@ public partial class EstimateView
         return current();
     }
 
+    // The projected rows are detached. Join only their affected aggregate labels to
+    // the mounted rows after sorting/filtering; never bind worker rows to editors.
+    internal static bool PublishProjectedSummaryGroups(System.Windows.Controls.DataGrid grid,
+        List<SummaryRow> painted, IReadOnlyDictionary<string, SummaryRow>? groups, bool showTotal, Func<bool> current)
+    {
+        if (!current()) return false;
+        var labels = new Dictionary<SummaryRow, SummaryRow>(ReferenceEqualityComparer.Instance);
+        var slots = new Dictionary<SummaryRow, int>(ReferenceEqualityComparer.Instance);
+        if (groups is { Count: > 0 })
+            for (int i = 0; i < grid.Items.Count; i++)
+            {
+                if (grid.Items[i] is not SummaryRow row ||
+                    !(row.IsSystemHeader || row.IsMerged || row.IsTotalRow && showTotal) ||
+                    !groups.TryGetValue(SummaryRowSequence.Identity(row), out var label)) continue;
+                labels[row] = label;
+                slots[row] = i;
+            }
+        return PublishSummaryAggregateLabels(SummaryAggregateLabels, painted, labels, current,
+            row => slots[row] < grid.Items.Count && ReferenceEquals(grid.Items[slots[row]], row));
+    }
+
     private void ClearSummaryAggregateLabels()
     {
         // Detach first, so a reentrant publication cannot clear a later set of labels.
@@ -706,8 +730,6 @@ public partial class EstimateView
                     RestoreFrame(retryOnIdle: true, afterIdle);
                     return;
                 }
-                ClearSummaryAggregateLabels();
-                if (!Current()) return;
                 var knownDocument = stableDocument || computed.Contract is not null;
                 var textMoved = drafts.Any(d => d.Text);
                 bool cohortShown = computed.SameMembers && !textMoved;
@@ -732,17 +754,7 @@ public partial class EstimateView
                 }
                 var showTotal = computed.View is not null && cohortShown &&
                     (computed.View.Result.Filtered || knownDocument);
-                if (computed.Groups is not null)
-                    foreach (var row in grid!.Items.OfType<SummaryRow>())
-                    {
-                        if (!Current()) return;
-                        if (!(row.IsSystemHeader || row.IsMerged || row.IsTotalRow && showTotal) ||
-                            !computed.Groups.TryGetValue(SummaryRowSequence.Identity(row), out var label)) continue;
-                        SummaryAggregateLabels.Add(row, label);
-                        _summaryPaintedGroups.Add(row);
-                        row.NotifyAggregateMoney();
-                    }
-                if (!Current()) return;
+                if (!PublishProjectedSummaryGroups(grid!, _summaryPaintedGroups, computed.Groups, showTotal, Current)) return;
                 var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
                 // Never quote totals for a different cohort or a guessed contractual sale/SMR.
                 if (showTotal && knownDocument)

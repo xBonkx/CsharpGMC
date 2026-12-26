@@ -121,6 +121,7 @@ internal static class SummaryRowSequenceChecks
         CheckRawLeafLabels();
         GmcSmeta.App.Checks.SummarySingleWorkDisplayChecks.Run();
         CheckAggregateLabelPublication();
+        SummaryFilteredLabelChecks.Run();
         var original = Enumerable.Range(1, 25000).Select(i => new Row
         {
             PositionId = i, MemberIds = new long[] { i }, Name = "Позиция",
