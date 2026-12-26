@@ -360,6 +360,13 @@ internal static class Program
                 finally { noteSaleApp.Shutdown(); }
                 return 0;
             }
+            if (args is ["--scoped-enter-four-distinct-numbers"])
+            {
+                var app = CreateApplication();
+                try { GridEditInteraction.Install(); MaterialsScopedEnterChecks.RunWarmFourDistinctNumbers(); }
+                finally { app.Shutdown(); }
+                return 0;
+            }
             if (args is ["--scoped-enter-kp-sale-material-qty-check"])
             {
                 var kpSaleMaterialQtyApp = CreateApplication();

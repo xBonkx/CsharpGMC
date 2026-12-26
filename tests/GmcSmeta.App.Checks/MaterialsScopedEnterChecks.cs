@@ -21,6 +21,13 @@ internal static class MaterialsScopedEnterChecks
         Scenario(true,materialNoteKpSale:true,rejectMiddle:true);
     }
 
+    internal static void RunWarmFourDistinctNumbers()
+    {
+        Scenario(false,4,saleFirst:true,distinctSaleQuantity:true);
+        Scenario(true,4,saleFirst:true,distinctSaleQuantity:true);
+        Scenario(true,4,saleFirst:true,distinctSaleQuantity:true,rejectMiddle:true);
+    }
+
     internal static void RunWarmKpSaleMaterialQty()
     {
         Scenario(false,saleFirst:true,distinctSaleQuantity:true);
@@ -39,6 +46,7 @@ internal static class MaterialsScopedEnterChecks
     {
         RunWarmMaterialNoteKpSaleReturn();
         RunWarmKpSaleMaterialQty();
+        RunWarmFourDistinctNumbers();
         RunWarmQtyKpSale();
         Scenario(null,discardDraft:true);
         Scenario(null,failedDraft:true); Scenario(null,failedDraft:true,draftUnknown:true);
@@ -640,8 +648,49 @@ internal static class MaterialsScopedEnterChecks
                         panel.MatContractPreview.Visibility==Visibility.Visible &&
                         panel.MatContractPreview.Text.Contains(Money.Format(start+14)),"held KP sale + distinct Materials quantity in native contract");
                     Check(ReferenceEquals(source,grid.ItemsSource) && rows[0].Source is {Price:10,Qty:2} &&
-                        rows[1].Source is {Price:10,Qty:2} && ScopedEnterHarness.Begin(grid,rows[2],sale) is null,
-                        "combined paint mutated originals or admitted an unproven third editor");
+                        rows[1].Source is {Price:10,Qty:2} && ScopedEnterHarness.Begin(grid,rows[1],sale) is null,
+                        "combined paint mutated originals or admitted overlapping input");
+                    if(count==4)
+                    {
+                        h.Set("_serverConflict",true);
+                        Check(ScopedEnterHarness.Begin(grid,rows[2],sale) is null,"conflict acquired third editor");
+                        h.Set("_serverConflict",false);
+                        void EnterAt(int ordinal,DataGridColumn column,string literal)
+                        {
+                            var box=ScopedEnterHarness.Begin(grid,rows[ordinal],column)??throw new InvalidOperationException("blocked editor "+ordinal);
+                            box.Text=literal;ScopedEnterHarness.Enter(grid);
+                        }
+                        EnterAt(2,sale,"15");
+                        ScopedEnterHarness.Wait(()=>rows[2].PendingAmountText==Money.Format(30) &&
+                            panel.MatTileRevValue.Text==Money.Format(start+24),"third independent root pre-ACK canonical amount");
+                        EnterAt(3,qty,"4");
+                        ScopedEnterHarness.Wait(()=>rows[3].PendingAmountText==Money.Format(40) && rows[3].PendingPurchaseAmount==Money.Format(12) &&
+                            panel.MatTileRevValue.Text==Money.Format(start+44) && panel.MatContractPreview.Visibility==Visibility.Visible &&
+                            panel.MatContractPreview.Text.Contains(Money.Format(start+44)),"fourth independent root pre-ACK canonical contract and tile");
+                        Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) &&
+                            rows[0].PendingAmountText==Money.Format(24) && rows[1].PendingAmountText==Money.Format(30) &&
+                            rows[2].PendingAmountText==Money.Format(30) && rows.Take(4).All(r=>r.Source is {Price:10,Qty:2}) &&
+                            ScopedEnterHarness.Begin(grid,rows[0],qty) is null,"lost earlier paints/native originals or borrowed a pending root");
+                        string[] fields=["price","qty","price","qty"];double[] afters=[12,3,15,4];
+                        int dispatched=unknown?2:4;
+                        for(var i=1;i<dispatched;i++)
+                        {
+                            h.AckNext();ScopedEnterHarness.Wait(()=>h.Submitted.Length==i+1,"next exact FIFO scalar "+i);
+                        }
+                        for(var i=0;i<dispatched;i++)
+                            Check(h.Submitted[i].Intent.ClientSessionId==h.Session &&
+                                h.Submitted[i].Intent.Changes.Any(d=>d.Target.Id==rows[i].PositionId && d.Target.Field==fields[i] &&
+                                    d.Expected.MatchesNative(fields[i]=="qty"?2d:10d) && d.Desired.MatchesNative(afters[i])),"native operation/source "+i);
+                        h.FinishCrossTab(dispatched,unknown,rejectMiddle);
+                        var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+                        Check(history.Count==(unknown?1:4) && history.Select(x=>x.Command.Intent.OperationId).Distinct().Count()==history.Count &&
+                            history.All(x=>x.Command.Adapter is SqlPurchasePriceKeyCommand numeric &&
+                                numeric.CreateInverse(h.Session,x.Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+                                    x.Result.Receipt!.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before)))),
+                            "missing own receipt/inverse or replayed rejected/unknown tail");
+                        Console.WriteLine($"PASS held KP sale -> Materials qty/price/qty (four distinct roots); dispatched={dispatched}, unknown={unknown}, rejected={rejectMiddle}");
+                        return;
+                    }
                     if(firstUnknown)h.FinishCrossTab(1,true,false);
                     else
                     {

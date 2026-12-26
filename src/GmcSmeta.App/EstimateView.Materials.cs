@@ -663,6 +663,7 @@ public partial class EstimateView
                     prefix.First.Command.DomainScope.ConflictsWith(prepared.DomainScope) :
                     field=="price" ? !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after) :
                     !MaterialMoneyBatch.MatchesLiteralRootNumber(prepared,targetNative,after,"qty"))) return false;
+            if(ExactWarmSaleQuantityTail(burst) && !WarmMaterialScalarAfter(burst,burst.Accepted.Count,id,field,prepared))return false;
             var dependent=prefix.First.Id==id;
             SqlScopedNumericCell? sameField=null;
             MaterialsRow? combined=null;
