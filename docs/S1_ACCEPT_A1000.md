@@ -3547,3 +3547,32 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1804 — 05.2 / 05.2.1 — перенос СМР systems→systems вне обычной очереди — CODE READY
 
 - [ ] Полная карта всех native систем, включая неизменённые суммы; общий AcceptedMoneyImage/существующий typed writer. Реальная кнопка и подтверждение, held FIFO, 70 нетронутых + 12 цели, Summary→Итоги→КП→Summary, восстановление при отказе. Изолированный `--summary-system-transfer-held-check` PASS; прежний `--summary-price-exchange-check` PASS. Нет квадратичной перепроверки заметок. Остальные режимы, linked/signed/company неполная карта остаются fallback; отдельная native SQL fixture не запускалась.
+<a id="s01-accept-a1805"></a>
+
+## A1805 — 02.3 / 02.4 — физическая выбранная ячейка после фильтра Материалов — CODE READY
+
+- [ ] Диагностика старого красного WPF: current/visible позиция 6 переходит с индекса 6 на 1, но SelectedCells выбирала позицию 64 на прежнем индексе. Общий GridSelectionScope.RestoreResolvedCells создаёт fresh DataGridCellInfo для той же проверенной живой строки/колонки; остальные owner/anchor/focus/active-editor fences сохранены. `--materials-prewarm-check` и `--grid-unification-check` PASS, прежний assert не изменён. Исправление действует на общий GRID, не только Материалы.
+
+<a id="s01-accept-a1806"></a>
+
+## A1806 — 05.3.2 — одиночный источник цены в прежнем связанном пересчёте — CODE READY
+
+- [ ] `RefreshLinkedPrices` для singleton передаёт `@source BIGINT` вместо XML/JSON и TVF разбора; тот же linked UPDATE, открытая остаточная копия, подписи/акты/все этапы/пропорции, права, квитанции/Undo. `SqlRestStageSinglePriceTests` 6 вариантов PASS, канонический контролируемый граф и rest-копия. Не уменьшали число SQL-запросов, не заявляли живое ускорение и не допускали next linked editor для 4485.
+
+<a id="s01-accept-a1807"></a>
+
+## A1807 — 01.5 — коррелированная диагностика первой linked quantity правки — CODE READY
+
+- [ ] Opt-in StartupTrace (`GMC_SMETA_STARTUP_TRACE_DIR`) одним opaque process-local sequence связывает existing preview, prepare worker, command creation, reserve, enqueue, execute_prepared, receipt wait/drain, reconcile/readback. Нет raw input/connection/secrets, новых механизмов или искусственных задержек. Два `IdentityQuantityWriteTraceTests` PASS (overlapping операции/worker и stale owner до ticket). Причина реального 60 с пока не доказана; повтор старой qty операции не выполнять.
+
+<a id="s01-accept-a1808"></a>
+
+## A1808 — 05.1 / 02.3 — native identity из того же открытия родительского КП — CODE READY
+
+- [ ] При полном несourced parent с фиксированным этапом и exact native SQL owner/conn/tx/cursor/metadata/секции/полная позиционная карта порядок+ID и значения читаются прежним DisplayRead: повторный SELECT TOP native identity позиций 1→0. Shared MatchesDisplayOwner для sparse/historical не расширен; любое несовпадение/locked/stage/rest/неполные → прежний fallback. Адресные SqlEstimateIdentityTests PASS; marker estimate_fixed_parent_identity_shared. Не объявлять снижение 24.07s до реального замера.
+
+<a id="s01-accept-a1809"></a>
+
+## A1809 — 01.1 / 01.2 / 02.2 — связанный родитель, две строго независимые qty — CODE READY
+
+- [ ] Existing LinkedQuantitySeries с точным no-copy/no-procurement/no-act/no-movement/фиксированным этапом подключён к той же CompanyQuantity FIFO, RootSaleProjection и ReadCompanyQuantityReceipts/ConfirmNativeRoots/LinkedTerminalCurrent. Реальный controlled WPF `--scoped-linked-qty-held-check` PASS: две физические qty до ACK, обе строки, привязанный раздел и материалы/итог 80, stage_sum 17 не изменён; две exact retained own receipts/inverse, отказ/unknown без хвостового повтора. Третий корень намеренно gated во время terminal readback, supersede=false. Native fixture с точным GUID отсутствует; реальный SQL тест отдельно. Корни 4486/4485 с incoming rest copy не включены, именно реальные KP13 проблемы остаются открыты.

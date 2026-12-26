@@ -1455,3 +1455,4 @@
 26.12.2026 — четвёртая проходка: [A1788–A1792](S1_ACCEPT_A1000.md#s01-accept-a1788), адресные сценарии Code Ready, широкие 01–05 открыты. Строгий замер и provider SQL подтверждение отдельны.
 26.12.2026 — пятая проходка: [A1793–A1798](S1_ACCEPT_A1000.md#s01-accept-a1793), шесть точных сценариев Code Ready; широкие 01–05 открыты. Живая SQL-приёмка отдельно.
 26.12.2026 — шестая проходка: [A1799–A1804](S1_ACCEPT_A1000.md#s01-accept-a1799). Точные WPF сценарии Code Ready, [реальный КП13 RED](S1_INPUT_BURST.md), 01–05 остаются открыты.
+26.12.2026 — седьмая проходка: [A1805–A1809](S1_ACCEPT_A1000.md#s01-accept-a1805). Старый Materials filter PASS; linked no-copy controlled FIFO/receipt PASS, native fixture и actual rest-copy scenario отдельно. 03.1 не включена до end-to-end доказательства.

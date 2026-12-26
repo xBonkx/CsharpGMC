@@ -1,3 +1,12 @@
+<a id="s01-queue-20261226-pass7"></a>
+
+## S-01 — 26.12 — седьмая проходка: linked очередь, native identity, grid
+
+[A1805–A1809 — приёмка](S1_ACCEPT_A1000.md#s01-accept-a1805) · [живой RED КП13](S1_INPUT_BURST.md) · [текущая очередь](S1_START.md)
+
+- Пять точных результатов: один общий WPF selection без stale row index (старый красный Materials filter теперь PASS), singleton старый full linked price без JSON/XML payload, trace linked quantity phases без нового writer, exact fixed parent identity SELECT 1→0, подключён существующий LinkedQuantitySeries no-copy к общей CompanyQuantity FIFO и точной адресной сверке. До ACK две различные qty со всеми связанными видимыми суммами; own receipts/Undo, отказ/unknown; supersede final readback намеренно не расширен. Физические rest copies 4486/4485 остаются защищёнными. Неподтверждённое новое включение mixed supplier при active draft не отправлено. 5 parent / 24 широких подшага открыты, конкретные остатки оставлены.
+- Код +414/−45 без тестов/docs. Общая Windows Release 0 ошибок/556 предупреждений; адресный исправленный тестовый проект 0 ошибок/23 warnings. xUnit 191/193 PASS (2 прежних SharedNativeLeafProof source-assert), WPF --scoped-linked-qty-held-check 3/3 PASS (controlled, две own receipts, третья root gated при terminal readback), 4-root регрессия PASS, Materials prewarm и grid unification PASS. Pinned native linked fixture отсутствует; живой linked KP13 не объявлен исправленным. Старое неизвестное намерение не повторяется. Версия/release/рабочая БД без изменений.
+
 <a id="s01-queue-20261226-pass6"></a>
 
 ## S-01 — 26.12 — шестая проходка и фактический RED замер
