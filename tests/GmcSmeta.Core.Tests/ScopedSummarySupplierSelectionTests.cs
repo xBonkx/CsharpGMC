@@ -358,7 +358,10 @@ public sealed class ScopedSummarySupplierSelectionTests
             apply.IndexOf("ReadRetainedSupplierNative",record,StringComparison.Ordinal)>record);
         var named=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
         Assert.Contains("ReadReassignmentNative(SqlConnection conn, SqlTransaction tx)=>ReadRetainedSupplierNative",named);
-        Assert.Contains("source,stage,order_ref,invoice_ref,paid_date,due_date,cost_price,responsible",named);
+        Assert.Contains("[\"source\",\"stage\",\"order_ref\",\"invoice_ref\",\"paid_date\",\"due_date\",\"cost_price\",\"responsible\",",named);
+        Assert.Contains("\"replacement\",\"direct_to_site\",\"note\",\"buy_name\"]",named);
+        Assert.Contains("RetainedNativeQuery(ExactPairs(rows.Count),writing:true,workbook:false)",named);
+        Assert.Contains("DecodeRetainedFields(reader,proof.AsSpan(offset,RetainedNativeColumns.Length))",named);
     }
 
     [Fact]
