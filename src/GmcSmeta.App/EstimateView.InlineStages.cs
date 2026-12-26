@@ -218,12 +218,12 @@ public partial class EstimateView
                     token.ThrowIfCancellationRequested();
                     var index = StageAllocationPresentation.IndexSourcesBySystem(rows.Select(r => (r.SystemId, r.SrcId)));
                     var metrics = StageAllocationPresentation.Summarize(stages.Count,
-                        rows.Select(r => (r.Price, r.Rest, (IReadOnlyList<decimal>)r.PerStage)));
+                        rows.Select(r => (r.Price, r.Rest, (IReadOnlyList<decimal>)r.PerStage)), out var allocationAmounts);
                     token.ThrowIfCancellationRequested();
                     return new InlineStagesSnapshot(stages,
                         rows.ToDictionary(r => checked((int)r.SrcId)),
                         rest, totals, revisionBefore, index, metrics, fullMutationProblem,
-                        StageQuantityPreview.AllocationAmounts(stages.Count, rows), baseline);
+                        allocationAmounts, baseline);
                 }
                 finally { _inlineStagesReadGate.Release(); }
             }, token);

@@ -206,8 +206,22 @@ public partial class EstimateView
         EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem,target) &&
         ReferenceEquals(EstimateGrid.CurrentItem,target) && EstimateGrid.Items.Contains(target) && target.Source.SystemId == b.Section &&
         (target.IsPendingInsert ? b.Entries.Any(e => ReferenceEquals(e.Draft,target) && !b.Resolved.ContainsKey(target.Id)) :
-            IsRealCommandRow(target) && (target.IsSystem ? b.Anchor is null : b.Anchor == target.Id ||
-                b.Resolved.ContainsValue(target.Id) || b.JustRead?.Id == target.Id));
+            IsRealCommandRow(target) && (target.IsSystem || b.Anchor == target.Id ||
+                b.Resolved.ContainsValue(target.Id) || b.JustRead?.Id == target.Id || IndependentBlankAnchor(target,b)));
+
+    // A selected section appends; a new independent real anchor must have the
+    // same unambiguous slot in the displayed and native section. For a leaf the
+    // writer inserts at native order + 1; reuse its tie-aware display rule.
+    // Families whose native children interleave with other roots stay on the
+    // ordinary (settled) path. This is display evidence, never a SQL identity.
+    private bool IndependentBlankAnchor(EditableEstimateRow row, BlankBurst b) =>
+        !row.IsSub && row.Source.ParentPositionId is null &&
+        b.PaintDocument?.NativePositionOrders is { } orders && orders.TryGetValue(row.Id,out var native) &&
+        native.SystemId==b.Section && native.ParentId is null && native.StageSource is null &&
+        (native.Outside==true)==row.Source.OutOfKp && native.Order is int order && order<int.MaxValue &&
+        _scopedPositionInsertOriginals?.GetValueOrDefault(b.Section) is { RequiresProtectedIdentity:true, Members:{ } members } section &&
+        section.Identity==_scopedStructureIdentity && !members.Any(m=>m.ParentId==row.Id) &&
+        SqlRootPositionInsertCommand.RootBeforeOrder(section,order+1)==row.Id;
     private bool BlankInsertActionReady(EditableEstimateRow? target,bool component = false) =>
         _blankBurst is { } b ? !component && CanBufferBlank(target,b) : CanStartScopedPositionInsert(target,component);
 
@@ -270,8 +284,8 @@ public partial class EstimateView
             b.PaintDocument = snapshot;
             b.JustRead = null;
             if (i+1==b.Entries.Count && EstimateGrid.SelectedItem is EditableEstimateRow selected &&
-                selected.Source.SystemId==b.Section && (selected.IsSystem ? b.Anchor is null :
-                    selected.Id==b.Anchor || selected.Id==after || ReferenceEquals(selected,step.Draft)))
+                selected.Source.SystemId==b.Section && (selected.IsSystem ? after is null :
+                    selected.Id==after || ReferenceEquals(selected,step.Draft)))
                 CaptureScopedInsertFocus(command.Intent.OperationId,_scopedEstimateVisit);
             // An acknowledged predecessor supplied every negative local anchor. Do not select
             // another row or publish its native ID to the edit buffer on the strength of the draft.

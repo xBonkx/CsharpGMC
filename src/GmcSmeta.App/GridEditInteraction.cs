@@ -314,14 +314,15 @@ internal static class GridEditInteraction
     private static bool IsTotalsArticleCell(DataGrid grid, DataGridColumn column) =>
         grid.Name == "TotalsGrid" && column.SortMemberPath is "cost" or "sell";
 
-    // A selected, focused WPF cell calls BeginEdit(mouseArgs) from its native
-    // mouse-down handler. Reject just that command, not the mouse event: selection,
-    // Ctrl/Shift ranges, drag initiation and child control input stay with WPF.
+    // A selected, focused WPF cell can request BeginEdit(mouseArgs) even on the
+    // second click of a rapid Shift range selection. Reject the edit command,
+    // not the mouse event; WPF still extends/toggles the actual selection.
     private static void KeepSingleClickSelection(object sender, CanExecuteRoutedEventArgs e)
     {
         if (sender is not DataGridCell cell || !ReferenceEquals(e.OriginalSource, cell) ||
             e.Command != DataGrid.BeginEditCommand || e.Parameter is not MouseButtonEventArgs
-                { ChangedButton: MouseButton.Left, ClickCount: 1 } ||
+                { ChangedButton: MouseButton.Left } mouse ||
+            (mouse.ClickCount != 1 && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0) ||
             cell.Column is DataGridCheckBoxColumn or DataGridComboBoxColumn) return;
         e.CanExecute = false;
         e.Handled = true;

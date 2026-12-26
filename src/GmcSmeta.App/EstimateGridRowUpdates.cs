@@ -60,8 +60,7 @@ internal static class EstimateGridRowUpdates
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count != next.Count || grid.Items.SortDescriptions.Count != 0 ||
             grid.Items.GroupDescriptions?.Count > 0 ||
-            GridEditInteraction.HasLayoutBlockingEdit(grid) ||
-            grid.SelectedItems.Count > MaxReplacements)
+            GridEditInteraction.HasLayoutBlockingEdit(grid))
             return false;
 
         // Validate the entire sequence before touching the collection. A
@@ -80,11 +79,21 @@ internal static class EstimateGridRowUpdates
         }
         if (changed is null) return true;
 
-        var replacements = changed.ToDictionary(i => existing[i], i => next[i]);
+        var retainUnchanged = grid.SelectionUnit == DataGridSelectionUnit.FullRow &&
+            changed.All(i => i < grid.Items.Count && ReferenceEquals(grid.Items[i], existing[i]));
+        if (!retainUnchanged && grid.SelectedItems.Count > MaxReplacements) return false;
+        var replacements = new Dictionary<EditableEstimateRow, EditableEstimateRow>(changed.Count, ReferenceEqualityComparer.Instance);
+        foreach (var i in changed) replacements.Add(existing[i], next[i]);
         EditableEstimateRow Map(EditableEstimateRow row) =>
             replacements.TryGetValue(row, out var updated) ? updated : row;
 
-        var selection = GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().Select(Map).ToArray();
+        // A Replace notification can drop only its old row from a native
+        // FullRow selection. Leave every other row selected, even in a large
+        // Shift/Ctrl range. Only exact old instances proved above can be mapped.
+        var selection = retainUnchanged
+            ? grid.SelectedItems.OfType<EditableEstimateRow>().Select(row => replacements.GetValueOrDefault(row))
+                .OfType<EditableEstimateRow>().ToArray()
+            : GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().Select(Map).ToArray();
         var current = grid.CurrentCell;
         var currentOriginal = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as EditableEstimateRow : null;
         var currentRow = currentOriginal is not null ? Map(currentOriginal) : null;

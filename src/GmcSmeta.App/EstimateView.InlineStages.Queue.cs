@@ -144,7 +144,8 @@ public partial class EstimateView
             session.RemainingAmount += (Math.Max(next.Rest, 0m) - Math.Max(oldRest, 0m)) * next.Price;
             session.Rows[row.Id] = next;
             row.PublishStagePresentation(_inlineStagesVersion,
-                StageAllocationPresentation.CellLabels(next.PerStage, next.Rest), next.Rest < -eps);
+                StageAllocationPresentation.CellLabels(next.PerStage, next.Rest, index,
+                    row.HasStagePresentation(_inlineStagesVersion) ? row.StageDisplay : null), next.Rest < -eps);
             // No grid reset during cell commit. Explicit filters and the final
             // readback use projected membership; grouped rows are updated in place.
             if (_temporaryGroupMode != EstimateViewProjection.DocumentOrder)

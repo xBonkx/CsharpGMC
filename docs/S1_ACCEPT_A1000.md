@@ -3671,3 +3671,28 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1881 — PERF-060.01 / 06.3 — Оптимистичный Del обычного КП — CODE READY (узкий набор)
 
 - [ ] Exact physical vector prepared typed command (ordinary roots/прямые дети, одиночный/группа) используется для общего EstimateDeletePreview. До диалога подготовка фоном; после согласия, на admission, скрываются ровно эти ID, общие суммы при точной ordinary basis, иначе показ последнего подтверждённого/ожидания. При отказе/unknown снять собственный preview с точным owner/visit, не перехватывать более новый выбор; readback/own receipt и Undo прежние. Смена владельца/Cancel не меняет снимок. Связанные/м²/act и отдельное удаление раздела не расширены. Live отдельно.
+
+
+<a id="s01-accept-a1882"></a>
+
+## A1882 — PERF-061.01 — Следующий Insert у другой строки того же раздела — CODE READY (узкий набор)
+
+- [ ] Insert на A→выбор сохранённой независимой B или заголовка того же раздела→Insert до ACK: общий BlankBurst, provisional row сразу в однозначный native slot (RootBeforeOrder) либо конец. Сложные interleaved families не расширены. Строгий predecessor receipt и полная сверка состава, own Undo/recovery; не перехватывать фокус первоначального anchor. Живая скорость отдельно.
+
+<a id="s01-accept-a1883"></a>
+
+## A1883 — PERF-065.01 — Общая проекция объёмов этапов — CODE READY (узкий набор)
+
+- [ ] Обычная строка неподписанного этапа: форматируются изменённый этап и остаток вместо N+1, при отсутствии актуального кадра прежний путь. При загрузке/сверке общие metrics + card allocation amounts проходят R×S один раз вместо двух с тем же decimal порядком и Full-KP unit prices. FIFO/owner/source allocation/receipt/Undo прежние. Зависимый ввод/связанные и live отдельно.
+
+<a id="s01-accept-a1884"></a>
+
+## A1884 — GRID-28 — Быстрое выделение и сохранение 33+ при точечной сверке — CODE READY (узкий набор)
+
+- [ ] Повторный Ctrl/Shift-click не начинает редактирование; блокируется только BeginEditCommand, native selection/обычный double click сохранены. FullRow КП, ≤32 same-ID same-slot Replace: при точных references остаются нетронутые выбранные экземпляры, восстанавливаются только заменённые и CurrentCell. Полный rebind/другие структуры прежним путём. Live Windows отдельно.
+
+<a id="s01-accept-a1885"></a>
+
+## A1885 — CTX-045.01 — Материалы: наценка, корректное поле коэффициента — CODE READY (узкий набор)
+
+- [ ] Общий MaterialsMarkupDialog (S‑01/старый маршрут): factor 0,01 соответствует −99%, как эталон, допустим; ошибочный или пустой процент/коэффициент не оставляет прежнее значение для применения к группе. Повторный валидный ввод, defaults 1,44/44%, Cancel и owner guards прежние. Windows отдельно.

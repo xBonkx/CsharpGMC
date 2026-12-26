@@ -114,8 +114,8 @@ public sealed class MaterialsMarkupDialog : Window
         if (_syncing) return;
         _syncing = true;
         var v = Parse(_factor.Text);
-        if (v is decimal value)
-            _percent.Text = ((value - 1m) * 100m).ToString("0.###", CultureInfo.CurrentCulture);
+        _percent.Text = v is decimal value
+            ? ((value - 1m) * 100m).ToString("0.###", CultureInfo.CurrentCulture) : "";
         _syncing = false;
     }
 
@@ -124,15 +124,17 @@ public sealed class MaterialsMarkupDialog : Window
         if (_syncing) return;
         _syncing = true;
         var v = Parse(_percent.Text);
-        if (v is decimal value)
-            _factor.Text = (1m + value / 100m).ToString("0.###", CultureInfo.CurrentCulture);
+        // Apply reads the coefficient. Never leave a previous valid value there
+        // while the percentage box is empty or contains an unfinished expression.
+        _factor.Text = v is decimal value
+            ? (1m + value / 100m).ToString("0.###", CultureInfo.CurrentCulture) : "";
         _syncing = false;
     }
 
     private void Apply()
     {
         var factor = Parse(_factor.Text);
-        if (factor is not decimal value || value <= 0.01m || value > 100m)
+        if (factor is not decimal value || value < 0.01m || value > 100m)
         {
             MessageBox.Show(this, "Коэффициент должен быть от 0,01 до 100.", "Наценка",
                 MessageBoxButton.OK, MessageBoxImage.Warning);

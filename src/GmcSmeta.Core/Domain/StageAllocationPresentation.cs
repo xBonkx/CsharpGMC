@@ -62,6 +62,22 @@ public static class StageAllocationPresentation
         return Array.AsReadOnly(result);
     }
 
+    // A single accepted edit changes one stage and the remainder. Borrow only
+    // labels already published for this snapshot; never chain display overlays.
+    public static IReadOnlyList<string> CellLabels(IReadOnlyList<decimal> stages, decimal remaining,
+        int changedIndex, IReadOnlyList<string>? previous)
+    {
+        if (previous is null || previous.Count != stages.Count + 1 || (uint)changedIndex >= stages.Count)
+            return CellLabels(stages, remaining);
+        var quantity = Qty(stages[changedIndex]);
+        var rest = RemainingText(remaining);
+        if (previous[changedIndex] == quantity && previous[^1] == rest) return previous;
+        var labels = previous.ToArray();
+        labels[changedIndex] = quantity;
+        labels[^1] = rest;
+        return Array.AsReadOnly(labels);
+    }
+
     /// <summary>Index actual top-level allocation sources once per snapshot, preserving membership.</summary>
     public static ILookup<long, long> IndexSourcesBySystem(IEnumerable<(long SystemId, long SourceId)> rows) =>
         rows.ToLookup(row => row.SystemId, row => row.SourceId);
@@ -71,7 +87,21 @@ public static class StageAllocationPresentation
 
     /// <summary>All card and remainder statistics in one pass over the snapshot.</summary>
     public static Metrics Summarize(int stageCount,
-        IEnumerable<(decimal Price, decimal Remaining, IReadOnlyList<decimal> PerStage)> rows)
+        IEnumerable<(decimal Price, decimal Remaining, IReadOnlyList<decimal> PerStage)> rows) =>
+        SummarizeCore(stageCount, rows, null);
+
+    // Per-stage amounts use FULL-KP unit prices, never stage SMR/VAT/discount totals.
+    public static Metrics Summarize(int stageCount,
+        IEnumerable<(decimal Price, decimal Remaining, IReadOnlyList<decimal> PerStage)> rows,
+        out decimal[] allocationAmounts)
+    {
+        allocationAmounts = new decimal[stageCount];
+        return SummarizeCore(stageCount, rows, allocationAmounts);
+    }
+
+    private static Metrics SummarizeCore(int stageCount,
+        IEnumerable<(decimal Price, decimal Remaining, IReadOnlyList<decimal> PerStage)> rows,
+        decimal[]? allocationAmounts)
     {
         var assigned = new int[stageCount];
         int unassigned = 0, overrun = 0;
@@ -79,7 +109,11 @@ public static class StageAllocationPresentation
         foreach (var row in rows)
         {
             for (var i = 0; i < stageCount; i++)
-                if (row.PerStage[i] > Epsilon) assigned[i]++;
+            {
+                var quantity = row.PerStage[i];
+                if (quantity > Epsilon) assigned[i]++;
+                if (allocationAmounts is not null) allocationAmounts[i] += quantity * row.Price;
+            }
             if (Math.Abs(row.Remaining) > Epsilon) unassigned++;
             if (row.Remaining < -Epsilon) overrun++;
             amount += Math.Max(row.Remaining, 0m) * row.Price;

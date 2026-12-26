@@ -59,8 +59,8 @@ public partial class EstimateView
                 data.Remaining, data.Totals.ToDictionary(t => (long)t.Id, t => t.Total), revision,
                 StageAllocationPresentation.IndexSourcesBySystem(data.Rows.Select(r => (r.SystemId, r.SrcId))),
                 StageAllocationPresentation.Summarize(stages.Count,
-                    data.Rows.Select(r => (r.Price, r.Rest, (IReadOnlyList<decimal>)r.PerStage))),
-                data.FullMutationProblem, StageQuantityPreview.AllocationAmounts(stages.Count, data.Rows),
+                    data.Rows.Select(r => (r.Price, r.Rest, (IReadOnlyList<decimal>)r.PerStage)), out var allocationAmounts),
+                data.FullMutationProblem, allocationAmounts,
                 ScopedCursor: data.Cursor, FeedHistoryLost: data.HistoryLost);
         }, token);
         if (!Current())

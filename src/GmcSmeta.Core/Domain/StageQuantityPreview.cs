@@ -45,10 +45,8 @@ public static class StageQuantityPreview
     public static decimal[] AllocationAmounts(int stageCount,
         IEnumerable<SqlServerStages.StageTableRow> rows)
     {
-        var amounts = new decimal[stageCount];
-        foreach (var row in rows)
-            for (var i = 0; i < stageCount; i++)
-                amounts[i] += row.PerStage[i] * row.Price;
+        StageAllocationPresentation.Summarize(stageCount,
+            rows.Select(row => (row.Price, 0m, (IReadOnlyList<decimal>)row.PerStage)), out var amounts);
         return amounts;
     }
 }
