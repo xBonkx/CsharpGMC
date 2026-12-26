@@ -65,7 +65,7 @@ public partial class EstimateView
         bool Current()=>OwnerCurrent() && !_scopedWritePending && ScopedSummaryInputReady(estimate);
         if(!Current() || !RowsReady() && !TransportReady() && !SupplierReady() && !PricesReady())return;
         var group=new MenuItem{Header="Расчётная сводная с обратной загрузкой…",
-            ToolTip="Реквизиты, количество и цены строк вместе. Для независимых строк допускается смешанный ввод с существующим поставщиком, по одному полю на позицию. Неподдерживаемое сочетание отменяет загрузку целиком."};
+            ToolTip="Допустимые правки строк, поставщиков и транспорта применяются одним подтверждённым сохранением. Неподтверждённый состав изменений отменяется целиком."};
         var download=new MenuItem{Header="Выгрузить книгу для правки…"};
         var upload=new MenuItem{Header="Загрузить изменения и проверить…"};
         download.Click+=(_,_)=>_=Run(false);
@@ -338,9 +338,6 @@ public partial class EstimateView
                                 (f=="price"?r.Price??0m:r.Price)==(decimal?)e.Old);
                         }
                     },ct);
-                    if(transportEdits.Any(e=>e.Field=="transport_cost") && articles?.TransportNote is {} note && !note.MatchesNative(""))
-                        preview=preview with {Changes=preview.Changes.Append(new SummaryRoundTripPlan.Change(
-                            new(null,null,null,null,"transport_note",note.Value,"Очистить"),"Транспорт",note.Value,SummaryRoundTripPlan.Status.Apply)).ToArray()};
                 }
                 else if(rowEdits.Length==file.Edits.Count && RowsReady())
                 {
@@ -369,6 +366,16 @@ public partial class EstimateView
                     preview=SummaryPriceExchangeWorkbook.Preview(source,values);
                 }
                 else throw new InvalidDataException("Для этого сочетания полей и формы не подтверждена единая запись с отменой. Ни одно изменение не отправлено.");
+                // The native transport writer clears its note with a cost change.
+                // Include that actual dependent mutation in every profile, including
+                // the staged ordinary workbook (not only the legal price sheets).
+                var noteChange=prepared.Intent.Changes.SingleOrDefault(c=>c.Target.Entity==SqlWriteEntity.Contract &&
+                    c.Target.Id==contract && c.Target.Field=="transport_note");
+                if(noteChange is not null && !noteChange.Expected.Equals(noteChange.Desired) &&
+                    !preview.Changes.Any(c=>c.Edit.Field=="transport_note"))
+                    preview=preview with {Changes=preview.Changes.Append(new SummaryRoundTripPlan.Change(
+                        new(null,null,null,null,"transport_note",noteChange.Expected.Value,"Очистить"),"Транспорт",
+                        noteChange.Expected.Value,SummaryRoundTripPlan.Status.Apply)).ToArray()};
                 if(!Current())return;
                 await Fresh(ct);
                 if(!Current() || !SummaryRoundTripUi.Confirm(window,preview))return;
