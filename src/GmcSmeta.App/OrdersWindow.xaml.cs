@@ -357,7 +357,13 @@ public partial class OrdersWindow : Window
             .Select(x => new OrderIssueService.Template(x.Path, x.Title)).ToArray();
         if (chosen.Length == 0) { Error("Отметьте хотя бы один шаблон приказа."); return; }
         if (PersonBox.SelectedItem is not PeoplePerson person) { Error("Выберите ответственного."); return; }
-        if (DayPicker.SelectedDate is not DateTime when) { Error("Выберите дату."); return; }
+        if (!KsCreateActDialog.TryParseVisibleDate(DayPicker, out var selectedDate))
+        {
+            Error("Выберите дату.");
+            DayPicker.Focus();
+            return;
+        }
+        var when = selectedDate.Date;
         var number = PeopleRules.Clean(NumberBox.Text);
         if (!Regex.IsMatch(number, @"\d+\D*$")) { Error("Номер должен заканчиваться числом."); return; }
         var site = PeopleRules.Clean(SiteBox.Text);

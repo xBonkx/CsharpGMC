@@ -17,18 +17,30 @@ internal static partial class RuntimeLinkedHeldInputChecks
 {
     private const string RestWpfDatabase="GmcSmetaPilot_Test_Dot_LinkedRestWpfProofNight_20261227",RestWpfDeployment="415eacf7611e48feb504a40ef5815257";
     private static readonly Guid RestWpfGuid=Guid.Parse("a357b0c7-72c2-45a9-bac6-63315d0ada88"), RestWpfEpoch=Guid.Parse("49003a30-71c6-427f-a302-f3f1d9fe84f3");
+    private const string RestDirectDatabase="GmcSmetaPilot_Test_Dot_LinkedRestDirectNight_20261227",RestDirectDeployment="4d9f6aa4aa934d6c927e8e2076a23952";
+    private static readonly Guid RestDirectGuid=Guid.Parse("ce6b9174-3883-483b-b443-b884a688811c"),RestDirectEpoch=Guid.Parse("4c4614de-4588-4225-8d7b-27a133949827");
     private static readonly (long Root,long Copy,double Quantity,double Price)[] RestWpfPairs=[(4496,7852,1d,1325d),(4489,7849,2d,533d)];
 
-    internal static int RunQuantities(EstimateView page,string connection,string nonce,int document,bool restCopy=false)
+    internal static void RequireRestCopyTarget(string catalog,Guid guid,string? deployment,Guid epoch,int document,bool direct)
     {
-        var expectedEpoch=restCopy?RestWpfEpoch:Epoch;
+        Need(catalog==(direct?RestDirectDatabase:RestWpfDatabase)&&guid==(direct?RestDirectGuid:RestWpfGuid)&&
+            deployment==(direct?RestDirectDeployment:RestWpfDeployment)&&epoch==(direct?RestDirectEpoch:RestWpfEpoch)&&document==Document,
+            "linked copied quantity requires its exact fresh disposable target");
+    }
+
+    internal static int RunQuantities(EstimateView page,string connection,string nonce,int document,bool restCopy=false,bool direct=false)
+    {
+        Need(!direct||restCopy,"direct mode is only for the exact copied-root scenario");
+        var expectedEpoch=direct?RestDirectEpoch:restCopy?RestWpfEpoch:Epoch;
+        var catalog=new SqlConnectionStringBuilder(connection).InitialCatalog;
+        bool hasGuid=Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid);
+        var deployment=Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT");
         Need(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")=="YES" &&
-            Environment.GetEnvironmentVariable(restCopy?"GMC_INPUT_LINKED_REST_COPY_HELD_ONLY":"GMC_INPUT_LINKED_QTY_HELD_ONLY")=="1" && document==Document &&
-            new SqlConnectionStringBuilder(connection).InitialCatalog==(restCopy?RestWpfDatabase:Database) &&
-            Guid.TryParse(Environment.GetEnvironmentVariable("GMC_INPUT_DATABASE_GUID"),out var guid) && guid==(restCopy?RestWpfGuid:DatabaseGuid) &&
-            Environment.GetEnvironmentVariable("GMC_COST_DEPLOYMENT")== (restCopy?RestWpfDeployment:Deployment) &&
-            Environment.GetEnvironmentVariable("GMC_COST_EPOCH")==expectedEpoch.ToString("D") &&
+            Environment.GetEnvironmentVariable(direct?"GMC_INPUT_LINKED_REST_COPY_DIRECT_ONLY":restCopy?"GMC_INPUT_LINKED_REST_COPY_HELD_ONLY":"GMC_INPUT_LINKED_QTY_HELD_ONLY")=="1" && document==Document &&
+            hasGuid&&Environment.GetEnvironmentVariable("GMC_COST_EPOCH")==expectedEpoch.ToString("D") &&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce),"only the pinned, separately restored test database");
+        if(restCopy)RequireRestCopyTarget(catalog,guid,deployment,expectedEpoch,document,direct);
+        else Need(catalog==Database&&guid==DatabaseGuid&&deployment==Deployment,"original no-copy fixture identity");
         object? S(string name)=>Get(page,name);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Failed()=>S("_serverConflict") is true || S("_saveError") is not null || S("_scopedUnresolved") is not null;
@@ -66,14 +78,16 @@ internal static partial class RuntimeLinkedHeldInputChecks
         var seen=new HashSet<Guid>();
         if(restCopy)
         {
-            var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","smr062-night","linked-rest-wpf-proof-stage");
-            var marker=Path.Combine(directory,$"{RestWpfGuid:N}-{RestWpfEpoch:N}-{Document}-copy-wpf.consumed");
+            var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"GMC_S01_Dot_20261225","smr062-night",direct?"linked-rest-direct-stage":"linked-rest-wpf-proof-stage");
+            var marker=Path.Combine(directory,$"{guid:N}-{expectedEpoch:N}-{Document}-copy-wpf.consumed");
             using var stream=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
             stream.Write(System.Text.Encoding.UTF8.GetBytes($"{DateTime.UtcNow:O} session={session:D} roots=4496,4489 copies=7852,7849"));stream.Flush(true);
         }
         EstimateDocument? heldProjection=null;
         int[] affectedSections=[];
         var frame=Stopwatch.StartNew();double previousEnter=0;
+        var directMeasurements=new List<(long Id,double Realize,double Key,double Enter,double NextStart,double NextEditor,double Frame)>();
+        bool firstReserved=false;
         try
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
@@ -87,6 +101,7 @@ internal static partial class RuntimeLinkedHeldInputChecks
                 {
                     var r=candidates[i];var qty=Money.FromDouble((double)expected[i].Desired.Value!);
                     var text=qty.ToString("0.################",CultureInfo.InvariantCulture);
+                    double nextStart=i==0?0:frame.Elapsed.TotalMilliseconds-previousEnter;
                     var gesture=Stopwatch.StartNew();
                     var cell=ScopedEnterHarness.VisibleCell(grid,r,col);
                     if(cell is null){grid.ScrollIntoView(r,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,r,col);}
@@ -96,21 +111,63 @@ internal static partial class RuntimeLinkedHeldInputChecks
                     if(restCopy)Need(!cell!.IsEditing&&ReferenceEquals(grid.CurrentCell.Item,r),"single click must only select copied root");
                     var input=GridEditingChecks.TypeAtCell(cell!,text[..1]);
                     var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
-                    Need(input.Handled&&editor is {IsReadOnly:false,IsKeyboardFocusWithin:true} && editor.Text==text[..1],"no actual first-key editor");
+                    bool editorReady=input.Handled&&editor is {IsReadOnly:false,IsKeyboardFocusWithin:true}&&editor.Text==text[..1];
+                    if(direct&&!editorReady)Console.WriteLine($"LINKED_COPY_DIRECT_REJECT root={r.Id} first_key_handled={input.Handled} editor_present={editor is not null} first_reserved={firstReserved} actual_attempt_ms={gesture.Elapsed.TotalMilliseconds:F2} since_prior_enter_ms={(i==0?0:frame.Elapsed.TotalMilliseconds-previousEnter):F2} write_pending={S("_scopedWritePending")} burst_running={Get(S("_scopedCellBurst"),"Running")}");
+                    Need(editorReady,"no actual first-key editor");
                     double typed=gesture.Elapsed.TotalMilliseconds-realized;
                     double nextEditor=i==0?0:frame.Elapsed.TotalMilliseconds-previousEnter;
                     if(text.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,text[1..]));
                     var entered=Stopwatch.StartNew();ScopedEnterHarness.Enter(grid);double enterMs=entered.Elapsed.TotalMilliseconds;
                     previousEnter=frame.Elapsed.TotalMilliseconds;
                     Need(r.PreviewQtyText==EstimateVisualPolicy.Quantity(qty) && r.DisplayAmount==Money.Amount(qty,r.Source.Price),"immediate quantity or root amount missing");
-                    if(i==0){Until(()=>S("_scopedQueue") is ContractCellSaveQueue {PendingCount:>0},"first real pending ACK");held=History().Length==0;}
-                    if(restCopy)
+                    if(direct)
                     {
-                        Need(History().Length==0,"unexpected ACK while first copied root locked");
-                        Console.WriteLine($"LINKED_COPY_GESTURE root={r.Id} realize_ms={realized:F2} first_key_ms={typed:F2} enter_ms={enterMs:F2} next_editor_ms={nextEditor:F2} immediate_root=true history=0 frame_ms={frame.Elapsed.TotalMilliseconds:F2}");
+                        // No dispatcher pump, logging, PendingCount wait, or
+                        // SQL/worker observation before the next physical key.
+                        if(i==0)firstReserved=Get(S("_scopedCellBurst"),"CompanyRows") is HashSet<long> rows&&rows.SetEquals([r.Id])&&
+                            Get(S("_scopedCellBurst"),"Running") is true;
+                        directMeasurements.Add((r.Id,realized,typed,enterMs,nextStart,nextEditor,frame.Elapsed.TotalMilliseconds));
+                    }
+                    else
+                    {
+                        if(i==0){Until(()=>S("_scopedQueue") is ContractCellSaveQueue {PendingCount:>0},"first real pending ACK");held=History().Length==0;}
+                        if(restCopy)
+                        {
+                            Need(History().Length==0,"unexpected ACK while first copied root locked");
+                            Console.WriteLine($"LINKED_COPY_GESTURE root={r.Id} realize_ms={realized:F2} first_key_ms={typed:F2} enter_ms={enterMs:F2} next_editor_ms={nextEditor:F2} immediate_root=true history=0 frame_ms={frame.Elapsed.TotalMilliseconds:F2}");
+                        }
                     }
                 }
+                if(direct)
+                {
+                    foreach(var sample in directMeasurements)
+                        Console.WriteLine($"LINKED_COPY_DIRECT_GESTURE root={sample.Id} realize_ms={sample.Realize:F2} first_key_ms={sample.Key:F2} enter_ms={sample.Enter:F2} next_start_ms={sample.NextStart:F2} next_editor_ms={sample.NextEditor:F2} immediate_root=true no_diagnostic_wait=true frame_ms={sample.Frame:F2}");
+                    Need(firstReserved&&Get(S("_scopedCellBurst"),"CompanyRows") is HashSet<long> both&&both.SetEquals(candidates.Select(r=>(long)r.Id))&&History().Length==0,
+                        "both direct gestures must reserve the same exact local FIFO before ACK");
+                }
                 Until(()=>Get(S("_rootSaleMoney"),"Applied") is 2 && S("_rootSalePublished") is 2,"both canonical parent projections before ACK");
+                if(direct)
+                {
+                    double groupMs=frame.Elapsed.TotalMilliseconds-previousEnter;
+                    // The second command's SQL preparation follows the first
+                    // exact own receipt in the same FIFO. Its local reservation
+                    // and all displayed values are already complete.
+                    using var inspect=new SqlCommand("SELECT COUNT_BIG(*) FROM sys.dm_exec_requests WHERE database_id=DB_ID() AND blocking_session_id=@@SPID AND session_id<>@@SPID",conn,tx){CommandTimeout=2};
+                    bool blocked=false;
+                    Until(()=>
+                    {
+                        if(!blocked)blocked=(long)inspect.ExecuteScalar()!>0;
+                        return blocked&&S("_scopedQueue") is ContractCellSaveQueue {PendingCount:>0};
+                    },"actual first native SQL blocked after both direct inputs");
+                    var burst=S("_scopedCellBurst");
+                    var accepted=(Get(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().ToArray();
+                    held=blocked&&History().Length==0&&Get(burst,"CompanyRows") is HashSet<long> reserved&&reserved.SetEquals(candidates.Select(r=>(long)r.Id))&&
+                        Get(burst,"Preparation") is Task {IsCompleted:false}&&accepted is [var first]&&
+                        Get(first,"Command") is SqlWritePreparedCommand {Adapter:SqlEstimateIdentityCommand {IsLinkedRestCopyQuantity:true}} command&&
+                        command.Intent.Changes.Any(c=>c.Target==expected[0].Target&&c.Expected.Equals(expected[0].Expected)&&c.Desired.Equals(expected[0].Desired));
+                    Need(held,"actual native first command and queued second local reservation not both proved");
+                    Console.WriteLine($"LINKED_COPY_DIRECT_HELD local_reservations=2 accepted_native=1 second_awaits_own_receipt=true blocked=True history=0 both_projections=True projection_after_last_enter_ms={groupMs:F2} strict_50ms={directMeasurements[1].NextEditor<=50}");
+                }
                 var predicted=Get(S("_rootSaleMoney"),"Document") as EstimateDocument;
                 if(restCopy)Need(History().Length==0,"visible projections must precede all ACKs");
                 Need(predicted is not null,"missing exact held projection");
@@ -170,6 +227,6 @@ internal static partial class RuntimeLinkedHeldInputChecks
             restored.StageDto.Totals==before.StageDto.Totals && restored.Journal-before.Journal==history.Length*2,"real Undo restore not proven");
         if(gestures is not null)throw new InvalidOperationException("Held WPF quantity input failed; known receipts restored",gestures);
         Need(history.Length==2&&seen.Count==2&&held&&groupsAndFooter&&addresses&&(!restCopy||heldMatchesNative),"incomplete held WPF / targeted SQL criterion");
-        Console.WriteLine($"LINKED_QTY_HELD_NATIVE roots={string.Join(",",candidates.Select(r=>r.Id))} rest_copy={restCopy} receipts=2 own_undo=2 exact_stage=true targeted=true restored=true raw_graph={before.Graph.Cells.Count} journal_delta={restored.Journal-before.Journal}");return 0;
+        Console.WriteLine($"LINKED_QTY_HELD_NATIVE roots={string.Join(",",candidates.Select(r=>r.Id))} rest_copy={restCopy} direct={direct} receipts=2 own_undo=2 exact_stage=true targeted=true restored=true raw_graph={before.Graph.Cells.Count} journal_delta={restored.Journal-before.Journal}");return 0;
     }
 }

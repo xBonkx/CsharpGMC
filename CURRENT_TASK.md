@@ -1,5 +1,8 @@
 # ГМЦ‑Смета · S‑01
 
+- 27.12 04:44 - Wave 21: direct linked A Enter→B actual editor14,24ms no wait, strict50 PASS, exact dependent sums/4 own receipts79 255 restore. Native complete groups B before held A,4 receipts/16 physical changes exact NULL/0 restore; grouped UI next. Header3 tabs actual PASS incl Totals2/2 receipt and706 restore; search3/3+1 Core, orders9/9+19, Release0/572 prod+26/−11. PDF KS3 own date WIP stale test oracle. [Детали](docs/NIGHT_GMC_20261227.md#wave-21--прямой-ввод-14-мс-нативные-независимые-группы-и-заголовок).
+
+
 - 27.12 04:34 - Wave 20: two real WPF clients full PASS, B before A ACK, peer both, C draft preserved/no write, own Undo each,4 durable receipts/79 255 native graph exact restore, superseded readback refusal2/2. Group native scope Core47 disjoint (actual SQL next). Legal30/30+50 Core, KS3 edit8/8+37, KS PDF VAT+52. Core186/186 prod+97/−20 Release0/572. Header Materials/Summary actual journal0; Totals oracle WIP excluded. [Детали](docs/NIGHT_GMC_20261227.md#wave-20--два-клиента-полный-pass-точные-области-групп-юридические-реквизиты).
 
 

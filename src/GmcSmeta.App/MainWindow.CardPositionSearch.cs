@@ -73,21 +73,24 @@ public partial class MainWindow
         _cardSearchOpen.Cancel();
         CardSearchResults.ItemsSource = null;
         CardSearchResults.Visibility = Visibility.Collapsed;
+        // Clearing the filter restores the same card page, not a fresh
+        // snapshot. It needs the very same owner proof as a new search.
+        if (!CardSearchCurrent(owner))
+        {
+            if (!ReferenceEquals(owner, _cardSearchOwner)) return;
+            ObjectCardsStatus.Text = "Карточка изменилась. Обновите её (F5).";
+            ObjectCardsStatus.Visibility = Visibility.Visible;
+            ObjectCardsScroll.Visibility = Visibility.Hidden;
+            ObjectCardPager.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         var query = CardPositionSearch.Text;
         if (CardSearchAgreement.SelectedItem is not SearchAgreement group || string.IsNullOrWhiteSpace(query))
         {
             ObjectCardsStatus.Visibility = Visibility.Collapsed;
             ObjectCardsScroll.Visibility = Visibility.Visible;
             PublishObjectCardPage(_objectCardPage, false);
-            return;
-        }
-
-        if (!CardSearchCurrent(owner))
-        {
-            ObjectCardsStatus.Text = "Карточка изменилась. Обновите её (F5).";
-            ObjectCardsStatus.Visibility = Visibility.Visible;
-            ObjectCardsScroll.Visibility = Visibility.Hidden;
-            ObjectCardPager.Visibility = Visibility.Collapsed;
             return;
         }
         // Hide (do not replace or unmeasure) the WrapPanel, preserving its page and scroll offset.

@@ -31,6 +31,8 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
             using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
             var deployment=Env("GMC_COST_DEPLOYMENT");var epoch=Guid.Parse(Env("GMC_COST_EPOCH"));
             var document=int.Parse(Env("GMC_COST_DOCUMENT"),CultureInfo.InvariantCulture);
+            if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_GROUP_WORK")=="1")
+                return RuntimeSummaryGroupWorkConcurrentChecks.Run(cs,target,deployment,epoch,document);
             if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_WPF")=="1")
                 return RuntimeOrdinaryTwoWpfClientsChecks.Run(cs,target,deployment,epoch,document);
             if(Environment.GetEnvironmentVariable("GMC_FINANCIAL_ROOT_CONCURRENT_ORDINARY")=="1")
@@ -543,11 +545,12 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
         return 0;
     }
 
-    private static (SqlWriteExecutionResult A,SqlWriteExecutionResult B) ConcurrentHeld(
+    internal static (SqlWriteExecutionResult A,SqlWriteExecutionResult B) ConcurrentHeld(
         string cs,string nonce,SqlWritePreparedCommand ap,SqlWritePreparedCommand bp,
         Action<SqlConnection,SqlTransaction> holdFirst,
         Func<SqlWriteExecutionResult,SqlWriteExecutionResult> confirmA,
-        Func<SqlWriteExecutionResult,SqlWriteExecutionResult> confirmB)
+        Func<SqlWriteExecutionResult,SqlWriteExecutionResult> confirmB,
+        Action<SqlWriteExecutionResult>? whileHeld=null)
     {
         if(ap.Intent.ClientSessionId==bp.Intent.ClientSessionId || ap.DomainScope.ConflictsWith(bp.DomainScope))
             throw new InvalidOperationException("Independent rows must have distinct sessions and nonoverlapping logical write scopes");
@@ -585,6 +588,7 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
                 bt=Dispatch(bp);
                 bFinishedWhileHeld=bt.Wait(TimeSpan.FromSeconds(5)) &&
                     SqlWriteReceipt.IsConfirmed(bp.Intent.ClientSessionId,bp.Intent,bt.Result.Result);
+                if(bFinishedWhileHeld && !at.IsCompleted) whileHeld?.Invoke(bt.Result.Result);
                 aStillWaiting=!at.IsCompleted;
             }
         }

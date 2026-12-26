@@ -53,12 +53,16 @@ internal static class RuntimeKpPhaseMenuChecks
         _fixture=selected;
         Need(!File.Exists(AttemptPath),"phase fixture attempt already consumed; never replay");
     }
-    private sealed record Native(Command.Basis Basis,DocRow Metadata,SqlLinkedFinancialGraph.Snapshot Graph,
+    internal sealed record Native(Command.Basis Basis,DocRow Metadata,SqlLinkedFinancialGraph.Snapshot Graph,
         SqlWriteFeedCursor Cursor,long Journal);
 
-    private static Native Read(string cs,string nonce,bool pristine=false)
+    private static Native Read(string cs,string nonce,bool pristine=false)=>
+        ReadStandaloneNative(cs,nonce,Database,DatabaseGuid,Epoch,pristine);
+
+    // Shared exact doc24 native oracle, after the caller's distinct target guard.
+    internal static Native ReadStandaloneNative(string cs,string nonce,string database,Guid databaseGuid,Guid epoch,bool pristine=false)
     {
-        SqlRuntimeAdmission.RequireEpoch(Epoch);
+        SqlRuntimeAdmission.RequireEpoch(epoch);
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
         using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -74,14 +78,14 @@ internal static class RuntimeKpPhaseMenuChecks
                 THEN 1 ELSE 0 END);
             """,conn,tx))
         {
-            verify.Parameters.AddWithValue("@db",Database);verify.Parameters.AddWithValue("@server",Environment.MachineName);
-            verify.Parameters.AddWithValue("@guid",DatabaseGuid);verify.Parameters.AddWithValue("@doc",Document);
+            verify.Parameters.AddWithValue("@db",database);verify.Parameters.AddWithValue("@server",Environment.MachineName);
+            verify.Parameters.AddWithValue("@guid",databaseGuid);verify.Parameters.AddWithValue("@doc",Document);
             verify.Parameters.AddWithValue("@obj",ObjectId);
             Need(verify.ExecuteScalar() is true,"wrong native test identity/owner");
         }
         var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,default);
-        Need(cursor.ProtocolEpoch==Epoch&&!cursor.IsPartial,"invalid native checkpoint");
-        var basis=Command.ReadInSnapshot(conn,tx,Document,ObjectId,Epoch,default);
+        Need(cursor.ProtocolEpoch==epoch&&!cursor.IsPartial,"invalid native checkpoint");
+        var basis=Command.ReadInSnapshot(conn,tx,Document,ObjectId,epoch,default);
         var metadata=Workspace.ReadDocumentMetadata(conn,Document,default,tx)??throw new InvalidOperationException("native metadata absent");
         var graph=SqlLinkedFinancialGraph.Read(conn,tx,Document);
         using var count=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations",conn,tx);
