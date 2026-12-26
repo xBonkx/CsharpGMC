@@ -42,6 +42,8 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Contains("RequireGroupGraph(conn, tx, id, 1)", witness);
         Assert.Contains("a.id=@agreement AND a.object_id=@object AND a.archived=0", witness);
         Assert.Contains("a.row_version", witness);
+        Assert.Contains("reader.GetValue(1) is not byte[] { Length: 8 } version", witness);
+        Assert.Contains("Convert.ToHexString(version)", witness);
         Assert.Contains("IX_s1_subject_member(agreement_id)", witness);
         Assert.Contains("IX_s1_subject_migration(agreement_id)", witness);
         Assert.Contains("IX_s1_agreement_files_history(agreement_id)", witness);

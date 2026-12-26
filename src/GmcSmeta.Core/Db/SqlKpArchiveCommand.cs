@@ -298,7 +298,7 @@ public static partial class SqlServerWorkspace
                 // migration-era edges. The existing rowversion binds the
                 // native legal header without treating display text as evidence.
                 using var cmd = new SqlCommand($"""
-                    SELECT a.company_id,CONVERT(varchar(16),a.row_version,2),a.number
+                    SELECT a.company_id,a.row_version,a.number
                     FROM dbo.agreements a WITH(FORCESEEK{hold})
                     WHERE a.id=@agreement AND a.object_id=@object AND a.archived=0
                       AND EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U')
@@ -316,9 +316,9 @@ public static partial class SqlServerWorkspace
                 using var cancellation = SqlReadCancellation.Register(cmd, token);
                 using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
                 if (!reader.Read() || !owner.Header[2].MatchesNative(reader.IsDBNull(0) ? null : reader.GetValue(0)) ||
-                    reader.IsDBNull(1) || reader.GetString(1) is not { Length: 16 } version || reader.IsDBNull(2))
+                    reader.GetValue(1) is not byte[] { Length: 8 } version || reader.IsDBNull(2))
                     throw InvalidHistoricalLink("legal-card");
-                legalVersion = version;
+                legalVersion = Convert.ToHexString(version);
                 legalNumber = reader.GetString(2);
                 if (reader.Read() || !reader.NextResult() || !reader.Read() ||
                     SqlInteger.RequireInt64(reader.GetValue(0)) != root || reader.Read() || reader.NextResult())
