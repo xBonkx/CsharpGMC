@@ -151,18 +151,20 @@ public sealed class SharedGridSortMenuSourceTests
         var viewport = Read("GridViewportOffsets.cs");
         Assert.Contains("FindOuterViewer(grid)", viewport);
         Assert.Contains("if (child is DataGrid or DataGridRow or DataGridCell) continue;", viewport);
-        var pending = viewport.IndexOf("var viewer = FindScrollViewer(grid);", StringComparison.Ordinal);
-        var dispatch = viewport.IndexOf("grid.Dispatcher.BeginInvoke", StringComparison.Ordinal);
+        var deferred = viewport[viewport.IndexOf("internal void RestoreDeferred(DataGrid grid", StringComparison.Ordinal)..];
+        var pending = deferred.IndexOf("var viewer = FindScrollViewer(grid);", StringComparison.Ordinal);
+        var dispatch = deferred.IndexOf("grid.Dispatcher.BeginInvoke", StringComparison.Ordinal);
         Assert.True(pending >= 0 && dispatch > pending);
         Assert.Contains("RestoreCore(grid, () => isCurrent() && ReferenceEquals(grid.ItemsSource, source)", viewport);
         Assert.Contains("(template is null || ReferenceEquals(grid.Template, template)), viewer);", viewport);
         Assert.Contains("(expectedViewer is not null && !ReferenceEquals(scroll, expectedViewer))", viewport);
         Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)", viewport);
-        var vertical = viewport.IndexOf("scroll.ScrollToVerticalOffset(Vertical);", StringComparison.Ordinal);
-        var horizontal = viewport.IndexOf("scroll.ScrollToHorizontalOffset(Horizontal);", StringComparison.Ordinal);
+        var restoreCore = viewport[viewport.IndexOf("private void RestoreCore", StringComparison.Ordinal)..];
+        var vertical = restoreCore.IndexOf("scroll.ScrollToVerticalOffset(Vertical);", StringComparison.Ordinal);
+        var horizontal = restoreCore.IndexOf("scroll.ScrollToHorizontalOffset(Horizontal);", StringComparison.Ordinal);
         Assert.True(vertical >= 0 && horizontal > vertical);
         Assert.Contains("if (!CanRestore() || !ReferenceEquals(FindScrollViewer(grid), scroll)) return;",
-            viewport[vertical..horizontal]);
+            restoreCore[vertical..horizontal]);
         Assert.Contains("viewport?.Restore(grid, IsCurrent);", Read("EstimateView.Materials.cs"));
         var edit = Read("GridEditInteraction.cs");
         Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null", edit);

@@ -34,7 +34,9 @@ public sealed class ExcelPreviewVisualTests
         Assert.Contains("new ExcelPreviewUi.ChangeLabelConverter()", source);
         Assert.Contains("ExcelPreviewUi.StatusStyle", source);
         Assert.Contains("TextWrapping.Wrap", source);
-        Assert.Contains("new Binding(nameof(ExcelExistingDifference.SafeToApply))", source);
+        Assert.Contains("new Binding(scopedComparison is null ? nameof(ExcelExistingDifference.SafeToApply) :", source);
+        Assert.Contains("nameof(ExcelExistingDifference.ScopedApplyAllowed)", source);
+        Assert.Contains("row.Apply && row.ScopedApplyAllowed && row.Source is not null", source);
         Assert.Contains("var apply = selected && row.SafeForBulk;", source);
         Assert.Contains("!_hasMissingFormulaCache", source);
         Assert.Contains("WithExplicitMapping(source.Ordinal, old.Id, token)", source);

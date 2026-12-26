@@ -17,7 +17,7 @@ public sealed class KsCompactLayoutSourceTests
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var grid = Assert.Single(XDocument.Parse(Source(file)).Descendants()
             .Where(e => e.Name.LocalName == "DataGrid" && (string?)e.Attribute(x + "Name") == gridName));
-        var columns = grid.Descendants().Where(e => e.Name.LocalName == "DataGridTextColumn").ToArray();
+        var columns = grid.Descendants().Where(e => e.Name.LocalName is "DataGridTextColumn" or "DataGridTemplateColumn").ToArray();
         Assert.Equal(count, columns.Length);
         Assert.All(columns, c => Assert.NotEqual("Collapsed", (string?)c.Attribute("Visibility")));
         double width = columns.Sum(c => double.TryParse((string?)c.Attribute("Width"), NumberStyles.Float,

@@ -48,7 +48,7 @@ public sealed class ShipmentTableVisualTests
         Assert.Contains("#ECFDF3", nowCell);
         Assert.Contains("StockOverrun", nowCell);
         Assert.Contains("GridSelectionTextBrush", nowCell);
-        Assert.Contains("{Binding QtyHint}", nowCell);
+        Assert.Contains("{Binding QtyHint, Converter={StaticResource NonBlankToolTip}}", nowCell);
         var cellTemplate = Assert.Single(Style("ShipmentNowCell").Descendants(p + "ControlTemplate"));
         var alert = Assert.Single(cellTemplate.Descendants(p + "Viewbox"));
         Assert.Equal("14", (string?)alert.Attribute("Width"));

@@ -26,7 +26,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
     [InlineData("AttachmentWindow.cs", "RoleAction(\"Снять отметку\", \"X\"")]
     [InlineData("AttachmentWindow.cs", "ContextMenuIcons.Create(\"Удалить из списка…\", \"Trash\", CanWrite, danger: true)")]
     [InlineData("MainWindow.xaml.cs", "ContextMenuIcons.Create(\"Подписанный PDF\", \"Check\")")]
-    [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"Добавить / выбрать PDF документа…\" }")]
+    [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"Добавить / выбрать PDF документа…\", IsEnabled = route is not null }")]
     [InlineData("MainWindow.xaml.cs", "ContextMenuIcons.Create(\"Файлы документа…\", \"Clip\")")]
     [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"Письма документа…\", IsEnabled = writableFiles || canReadLetters }")]
     [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"АОСР документа…\", IsEnabled = writableFiles }")]
@@ -41,7 +41,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
     [InlineData("PeopleWindow.xaml.cs", "Add(\"Снова работает\", \"Check\"")]
     [InlineData("PeopleWindow.xaml.cs", "Add(\"Удалить из базы…\", \"Trash\", () => DeleteEntries(person, entries, revision), danger: true)")]
     [InlineData("ShipmentsPane.xaml.cs", "ContextMenuIcons.Create(\"Удалить ведомость…\", \"Trash\", canDelete, danger: true)")]
-    [InlineData("EstimateView.CostSummary.cs", "new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false }")]
+    [InlineData("EstimateView.CostSummary.cs", "new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false &&")]
     [InlineData("SummaryRoundTripUi.cs", "var item = new MenuItem { Header = text, IsEnabled = enabled }")]
     [InlineData("TableColumnMenu.cs", "LayoutCommand.ShowAll => \"Показать все столбцы\"")]
     public void RemainingMenuRoutesKeepPairedGlyphsOrExplicitTextOnlyItems(string file, string expected)
@@ -74,7 +74,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
     {
         var source = Source("EstimateView.Materials.cs");
         Assert.Contains("MatRowColors = RowColorPalette.Colors", source);
-        Assert.Contains("foreach (var (name, hex) in RowColorPalette.Colors)", source);
+        Assert.Contains("foreach (var (name, hex, brush) in RowColorMenu.Swatches)", source);
         var palette = Source("../GmcSmeta.Core/Domain/MaterialsOrder.cs");
         foreach (var pair in new[]
         {
@@ -87,6 +87,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
             "(\"Серый\", \"#E3E6EA\")",
         })
             Assert.Contains(pair, palette);
+        Assert.Contains("RowColorPalette.Colors.Select(c => (c.Name, c.Hex, CellRenderBrushes.FromHex(c.Hex)))", source);
         Assert.Contains("Width = 16, Height = 16, CornerRadius = new CornerRadius(0)", source);
     }
 }
