@@ -50,11 +50,29 @@ public sealed class ScopedExcelReplaceTests
     }
 
     [Fact]
+    public void RetainedRenameMayKeepTheSameExactCatalogForAnEquivalentKeyButNotAnUnprovedKey()
+    {
+        var owner=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var old=Row(10);
+        var next=SqlEstimateIdentityCommand.PlanExcelReplacement(old,new(10,"ПРЕЖНЯЯ",null,null,null,null));
+        var identity=new SqlMaterialSupplierAbsence(41,10,owner.ProtocolEpoch,17,8,null,"Прежняя","м",false,null,null)
+            {OrdinaryRootForm=""};
+        var link=new SqlSummaryWorkbookSupplierLink(identity,4L,"ПРЕЖНЯЯ","м",4L);
+        Assert.False(SqlEstimateIdentityCommand.MatchesSupplierTransitionNative(owner,old,next,link));
+        Assert.True(SqlEstimateIdentityCommand.MatchesSupplierTransitionNative(owner,old,next,link,requireActualCatalogChange:false));
+        Assert.Equal(4L,SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(link,false,new(4L,4L),requireActualCatalogChange:false));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ResolveSupplierTransitionCatalog(
+            link with {AfterName="Другой ключ"},false,new(4L,4L),requireActualCatalogChange:false));
+    }
+
+    [Fact]
     public void LinkedIdentityOnlyAdmitsItsOwnExactProcurementAndRequiresAbsenceBeforeInverseDml()
     {
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
         Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.procurement q",sql);
-        Assert.Contains("q.position_id=p.id AND q.id=@ownProcurement AND q.supplier_id=@ownSupplier",sql);
+        Assert.Contains("q.position_id=p.id AND q.id=@ownProcurement AND ",sql);
+        Assert.Contains("retainedProcurement is null ? \"q.supplier_id=@ownSupplier\"",sql);
+        Assert.Contains("q.supplier_id IS NULL AND @ownSupplier IS NULL",sql);
         Assert.Contains("q.position_id=p.id AND q.id<>@ownProcurement",sql);
         Assert.Contains("proof.OperationId!=operation || proof.Session!=Intent.ClientSessionId || proof.Epoch!=Intent.ProtocolEpoch",sql);
         Assert.Contains("proof.PositionId!=link.Before.PositionId",sql);
@@ -62,6 +80,31 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("if(removing && !command.ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true).SequenceEqual(state.Leaves))",sql);
         Assert.Contains("terminal.CatalogId!=ResolveSupplierCatalog(link,removing,childReceipt)",sql);
         Assert.Contains("return removing?null:own;",sql);
+    }
+
+    [Fact]
+    public void ExistingPlannedProcurementMustKeepItsExactPhysicalIdentityAndAllUneditedFields()
+    {
+        var before=new SqlSummaryWorkbookRetainedProcurement(10,55,new SqlServerSuppliers.Identity(7,"Поставщик"),
+            new DateTime(2026,1,1),"Автор",new string('A',64));
+        Assert.True(SqlEstimateIdentityCommand.MatchesRetainedProcurement(before,before,false));
+        var after=before with {Supplier=new SqlServerSuppliers.Identity(8,"Другой"),UpdatedAt=new DateTime(2026,2,1)};
+        Assert.False(SqlEstimateIdentityCommand.MatchesRetainedProcurement(before,after,false));
+        Assert.True(SqlEstimateIdentityCommand.MatchesRetainedProcurement(before,after,true));
+        foreach(var changed in new[]{after with {NativeDigest=new string('B',64)}, after with {ProcurementId=56},
+            after with {PositionId=11}})
+            Assert.False(SqlEstimateIdentityCommand.MatchesRetainedProcurement(before,changed,true));
+
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
+        Assert.Contains("SqlMaterialSupplierCreateCommand.ReadWorkbookRetainedProcurement(conn,tx,",sql);
+        Assert.Contains("retainedProcurement.PositionId,ct)!=retainedProcurement",sql);
+        Assert.Contains("current.NativeDigest==original.NativeDigest && (confirmedSupplierChange || current==original)",sql);
+        Assert.Contains("own.Current!=current || own.OperationId!=operation",sql);
+        Assert.Contains("state.RetainedLink=retained; state.Removing=reverse",sql);
+        Assert.Contains("retainedProcurement:current",sql);
+        Assert.Contains("new(catalog,link.Before,null)",sql);
+        Assert.Contains("ResolveRetainedCatalog(retained,reverse,receipt)",sql);
+        Assert.Contains("return new RetainedWorkbookReplacementPart(inverse,link,!reversing)",sql);
     }
 
     [Fact]
@@ -212,7 +255,7 @@ public sealed class ScopedExcelReplaceTests
     public void ComposedReplacementUsesTheSamePreimageMutationAndTerminalProofWithoutChildJournal()
     {
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
-        var stage=sql[sql.IndexOf("private sealed class WorkbookReplacementPart",StringComparison.Ordinal)..
+        var stage=sql[sql.IndexOf("private class WorkbookReplacementPart",StringComparison.Ordinal)..
             sql.IndexOf("private void RequireExcelReplacementReceiptPostimage",StringComparison.Ordinal)];
         Assert.Contains("command.PrepareExcelReplacementExecution(conn,tx,priorArtifact)",stage);
         Assert.Contains("command.ExecuteExcelReplacement(conn,tx,state)",stage);
@@ -221,7 +264,7 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("command.CreateInverse(session,confirmedPart,operation).AsWorkbookPart()",stage);
         Assert.Contains("(command.previous is null)!=(priorArtifact is null)",stage);
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(session,Intent,confirmedPart)",stage);
-        Assert.Contains("command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token,ownProcurement)",stage);
+        Assert.Contains("command.RequireExcelReplacementReceiptPostimage(conn,tx,proof,token,ownProcurement,retainedProcurement)",stage);
         Assert.DoesNotContain("SqlWriteReceiptStore.Record",stage);
         Assert.DoesNotContain("ReadProof(",stage);
         Assert.Contains("!ReferenceEquals(state.Transaction,tx)",sql);
