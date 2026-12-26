@@ -1529,6 +1529,8 @@ public partial class EstimateView
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if (adapter is SqlEstimateIdentityCommand { IsPositionRemoval: true } && _scopedPositionRemovalPreparing)
+            return false;
         if (adapter is SqlStageDeleteCommand { IsEmptyRest: true } &&
             (!undo || _scopedFeedKinds?.Contains(SqlStageRestoreCommand.FixtureKind) != true ||
              Window.GetWindow(this) is not MainWindow stageShell || !stageShell.IsCurrentEstimatePage(_contractId, _objectId, this)))

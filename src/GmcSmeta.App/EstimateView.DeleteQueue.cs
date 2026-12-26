@@ -112,6 +112,7 @@ public partial class EstimateView
             // Reoffer the one normal idle prewarm if its callback was deferred.
             // Its original owner/epoch/settled gate still decides whether to read.
             ScheduleMaterialsPrewarm();
+            UpdateUndoButtons();
         }
     }
 

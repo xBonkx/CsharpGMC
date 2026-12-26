@@ -145,16 +145,35 @@ public partial class EstimateView
             ReferenceEquals(owner,Window.GetWindow(this)) && visit==_scopedEstimateVisit && session==_scopedSession &&
             nonce==_scopedReadNonce && connection==_sqlConnectionString && !_inlineStagesOn &&
             Surface() && !snapshot.Locked &&
-            ScopedIdentityHandoffReady() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+            !_detached && IsLoaded && IsVisible && IsEnabled &&
             !HasActiveEstimateEdit() && !HasNestedCacheActivity && _publishedEstimateRevision==_serverRevision &&
             _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true && _scopedFeedKinds?.Contains(command.Kind)==true;
-        var inverse=await Task.Run(()=>command.CreateInverse(session,previous.Result,Guid.NewGuid()));
-        if(!Current() || !Ready())return true;
-        if(_summaryWorkbookRows.TryGetValue(command,out _))_summaryWorkbookRows.GetOrCreateValue(inverse);
-        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse),(undo?"Отмена ":"Повтор ")+caption,
-            command.IsPositionRemoval?"position_deletion":"excel_replace",caption,undo?-1:1,ownerBeforeAdmission:Current,
-            recoveryPositions:inverse.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct().ToArray());
-        return true;
+        // Preflight is idle. Only the reserved FIFO handoff owns pendingWrites=1.
+        // Requiring that handoff before reserving it silently refused every inverse.
+        bool Handoff()=>Current() && ScopedIdentityHandoffReady();
+        var removal=command.IsPositionRemoval;
+        if(removal && _scopedPositionRemovalPreparing)return true;
+        if(removal)_scopedPositionRemovalPreparing=true;
+        try
+        {
+            if(removal)UpdateUndoButtons();
+            var inverse=await Task.Run(()=>command.CreateInverse(session,previous.Result,Guid.NewGuid()));
+            if(!Current() || !Ready())return true;
+            if(_summaryWorkbookRows.TryGetValue(command,out _))_summaryWorkbookRows.GetOrCreateValue(inverse);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent,inverse),(undo?"Отмена ":"Повтор ")+caption,
+                command.IsPositionRemoval?"position_deletion":"excel_replace",caption,undo?-1:1,ownerBeforeAdmission:Handoff,
+                recoveryPositions:inverse.Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct().ToArray());
+            return true;
+        }
+        finally
+        {
+            if(removal)
+            {
+                _scopedPositionRemovalPreparing=false;
+                ScheduleMaterialsPrewarm();
+                UpdateUndoButtons();
+            }
+        }
     }
 
 }
