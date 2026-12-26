@@ -503,6 +503,14 @@ internal static class GridEditInteraction
     }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, DiscardedTabText> DiscardedTabTexts = new();
 
+    // Amount fields commit through their own LostFocus handler, not a grid writer.
+    internal static void AdvanceTextFieldOnEnter(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        if (sender is TextBox box) box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+    }
+
     internal static bool TryDiscardTabText(TextBox box, string value, Func<bool> ownerCurrent)
     {
         if (!ownerCurrent() || !box.IsKeyboardFocusWithin || box.IsReadOnly || !box.IsEnabled) return false;

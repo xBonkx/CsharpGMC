@@ -41,7 +41,7 @@ public static partial class SqlServerWorkspace
         bool readLegal = false, bool validate = true, bool captureNativeHeader = false,
         bool lockForWrite = true, CancellationToken token = default)
     {
-        // Keep the legacy preview and pre-legal projection independent of agreement columns.
+        // The pre-legal projection must not name optional agreement columns.
         var header = captureNativeHeader ? ",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at" +
             (readLegal ? ",annex_number" : "") : "";
         using var cmd=new SqlCommand(
@@ -95,12 +95,14 @@ public static partial class SqlServerWorkspace
             throw new InvalidOperationException("Юридический договор связан с другими приложениями или этапами. Частичный перенос без согласования запрещён.");
     }
 
-    private static SqlServerAgreements.Values? ReadTransferLegalContext(SqlConnection conn,SqlTransaction tx,
+    private static SqlServerAgreements.Values ReadTransferLegalContext(SqlConnection conn,SqlTransaction tx,
         IReadOnlyList<TransferDocument> group)
     {
-        if(!SqlServerAgreements.Enabled(conn,tx))return null;
-        var cards=SqlServerAgreements.Read(conn,group[0].ObjectId,tx);
-        var links=group.Select(d=>SqlServerAgreements.DocumentAgreementId(conn,d.Id,tx)).ToArray();
+        // The same transaction has already locked every member and read its legal link.
+        var cards=group[0].LegalId is long legalId
+            ? SqlServerAgreements.ReadEnabled(conn,group[0].ObjectId,tx,agreementId:legalId)
+            : Array.Empty<SqlServerAgreements.Values>();
+        var links=group.Select(d=>d.LegalId).ToArray();
         var id=ValidateTransferLegalGroup(links,cards.Select(c=>c.Id).ToArray());
         var linkedIds = new List<long>();
         using (var linked = new SqlCommand("SELECT id FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE agreement_id=@legal", conn, tx))
@@ -135,10 +137,11 @@ public static partial class SqlServerWorkspace
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         var revision=SqlServerDatabase.LockRevision(conn,tx);
         if(string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("Нет ревизии базы.");
-        var group=ReadTransferGroup(conn,tx,contractId);
+        var readLegal=SqlServerAgreements.Enabled(conn,tx);
+        var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal);
         var source=ReadObjectName(conn,tx,group[0].ObjectId);
         if(source.Archived) throw new InvalidOperationException("Архивный объект нельзя изменять.");
-        var legal=ReadTransferLegalContext(conn,tx,group);
+        var legal=readLegal ? ReadTransferLegalContext(conn,tx,group) : null;
         tx.Commit();
         return new(group[0].ObjectId,source.Name,revision,group.Select(d=>d.Id).ToArray())
             { LegalCaption=legal?.Caption??"" };
@@ -249,7 +252,8 @@ public static partial class SqlServerWorkspace
         long contractId, long sourceId, long targetId, IReadOnlyList<long> expectedIds, TransferOriginal? owned = null,
         List<WorkspaceAuditEvidence>? audit = null)
     {
-        var group=ReadTransferGroup(conn,tx,contractId, readLegal: SqlServerAgreements.Enabled(conn,tx), captureNativeHeader: true);
+        var readLegal=SqlServerAgreements.Enabled(conn,tx);
+        var group=ReadTransferGroup(conn,tx,contractId,readLegal:readLegal,captureNativeHeader:true);
         var ids=group.Select(d=>d.Id).ToHashSet();
         if(group[0].ObjectId!=sourceId||ids.Count!=expectedIds.Count||!ids.SetEquals(expectedIds))
             throw new DBConcurrencyException("Объект или состав документов изменился. Откройте перенос заново.");
@@ -262,7 +266,7 @@ public static partial class SqlServerWorkspace
             if(source.Archived||target.Archived) throw new InvalidOperationException("Выберите другой действующий объект.");
             sourceName=source.Name;
             targetName=target.Name;
-            legal=ReadTransferLegalContext(conn,tx,group);
+            legal=readLegal ? ReadTransferLegalContext(conn,tx,group) : null;
         }
         else
         {

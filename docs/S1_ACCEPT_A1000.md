@@ -3751,3 +3751,10 @@ Combined Release first missing namespace then corrected 0 errors/163 warnings, f
 ## A1836 — 04.1 — Один native postimage факта и поставщика — CODE READY (узкий набор)
 
 - [ ] Для одиночного обычного корня existing procurement один SELECT post-COMMIT читает FactCost и Supplier/source/name вместе; exact receipt своего поля и соседний native original обязательны, NULL/0 и разные supplier ID при одинаковом имени различимы. Расхождение → полная сверка без повтора DML; свой Undo тот же inverse/receipt/reader. После plan ACK ConfirmSaleReadback пока не удерживает NativeCostValues, план→факт/поставщик может уйти в полное чтение. Native live серия и проверка peer/Undo отдельно.
+
+
+<a id="s01-accept-a1837"></a>
+
+## A1837 — 04.1 — Точное продолжение Материалов после плановой цены — CODE READY (узкий набор)
+
+- [ ] Обычная одиночная физическая строка existing procurement: после plan-ACK сохраняются прежние native Fact/Supplier, Plan обновляется из exact terminal receipt, сверенной с графом. Проверки old bits, qty/price, native owner/row/procurement, NULL vs 0 и unknown supplier остаются. Следующий fact/supplier и собственный Undo; при несовпадении полный защищённый readback, без replay. Windows/SQL Pilot и наличие реального сокращения полного чтения проверить отдельно.

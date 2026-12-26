@@ -587,8 +587,13 @@ public partial class AllContractActsWindow
         panel.Children.Add(input);
         panel.Children.Add(new TextBlock { Text = "Дата КС-3" });
         panel.Children.Add(datePicker);
-        var ok = new Button { Content = "Сохранить", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
-        panel.Children.Add(ok);
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = LayoutSpacing.Get("LayoutDialogActionGap") };
+        var ok = new Button { Content = "Сохранить", IsDefault = true };
+        DynamicFormLayout.StyleActions(ok, cancel);
+        actions.Children.Add(cancel);
+        actions.Children.Add(ok);
+        panel.Children.Add(actions);
         var dialog = new Window { Title = "Изменить номер и дату КС-3", Width = 410, SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel };

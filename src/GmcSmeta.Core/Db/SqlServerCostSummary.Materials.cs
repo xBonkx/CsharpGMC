@@ -29,11 +29,24 @@ public sealed record CostMaterialsPosition(
     // Called only for a newly constructed row after the actual owned
     // terminal graph and its retained predecessor were proved.
     internal CostMaterialsPosition? ConfirmSaleReadback(CostMaterialsPosition original,
-        Totals.NativeClientValues before,Totals.NativeClientValues after)
+        Totals.NativeClientValues before,Totals.NativeClientValues after,SqlWriteAppliedChange? confirmedPlan=null)
     {
         if(Id!=original.Id || SystemId!=original.SystemId || ParentId is not null || original.ParentId is not null ||
             Work || original.Work || IsAreaSummary || original.IsAreaSummary || NativeSaleValues is not null ||
             original._native.AfterConfirmed(original,this,before,after,Qty,Price) is not {} native) return null;
+        // A single own plan ACK leaves procurement untouched. Carry its reader-owned
+        // evidence, changing only the plan bits verified against the terminal graph.
+        if(confirmedPlan is {} plan && original.NativeCostValues is {} costs)
+        {
+            if(plan.Target!=new SqlWriteTarget(SqlWriteEntity.Position,Id,"purchase_price") || before!=after ||
+                Name!=original.Name || Unit!=original.Unit || NativeProcurementId!=original.NativeProcurementId ||
+                Fact is not null || original.Fact is not null || Supplier!=original.Supplier ||
+                !costs.MatchesBefore("purchase_price",plan.Before) ||
+                !Totals.NativeClientValues.Bits(plan.After.Value,out var bits) ||
+                original.Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plan.Before) ||
+                Plan!=SqlMaterialMarkupOriginal.SummaryPlanDisplay(plan.After))return null;
+            _nativeCosts=new(this,costs with {Plan=bits});
+        }
         _native=native;
         return this;
     }

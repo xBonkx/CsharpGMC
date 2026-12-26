@@ -875,6 +875,9 @@ Fixed SqlServerAgreements.ForDocument: schema guard retained uncached, then one 
 
 PARTIAL: ReadTransferLegalContext still has repeated schema checks and per-document lookups inside the serializable preview/writer, and requisites save has similar guards; no unsafe shared transaction cache was introduced. Workspace mutation/preview scope is held by CTX-008.01 and was explicitly excluded from this reservation. Finish those known duplicates with the owner of the reservation before CODE READY. No working DB/schema/financial/GUI/release changes. Own reservation released.
 
+26.12 — CODE READY: оба известных остатка устранены. В том же transaction scope общий ReadEnabled получает exact ID и owner; legal preview (N документов) 4+2N→3, старый writer 5+2N→3, pre-legal −1; S-01 читает одну карточку вместо всех. Реквизиты КС: ownership SELECT условно включает agreement_id в legal schema, 6→3 команды для связанного документа, 4→2 для NULL, pre-legal 2→2. Финальная запись, guards, locked ownership и подписи не изменены. Это статический подсчёт, SQL планы/IO/паритет в PERF-050.06 и приёмке.
+
+
 
 ### PERF-042.01 — CODE READY (29.11.2026)
 

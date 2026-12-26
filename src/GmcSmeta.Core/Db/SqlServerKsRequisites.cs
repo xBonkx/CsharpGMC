@@ -199,8 +199,11 @@ public static class SqlServerKsRequisites
 
         long objectId;
         string kind;
+        long? legalId;
+        var readLegal = SqlServerAgreements.Enabled(conn, tx);
         using (var ownership = new SqlCommand(
-            "SELECT c.object_id,c.kind,o.archived FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT c.object_id,c.kind,o.archived" + (readLegal ? ",c.agreement_id" : "") +
+            " FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id WHERE c.id=@id", conn, tx))
         {
             ownership.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
@@ -209,6 +212,7 @@ public static class SqlServerKsRequisites
                 return SqlServerDatabase.SaveResult.Fail("Договор больше не существует.", revision);
             objectId = SqlInteger.ReadInt64(reader, 0);
             kind = reader.GetString(1);
+            legalId = !readLegal || reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3);
             if (SqlFlag.Read(reader, 2))
                 return SqlServerDatabase.SaveResult.Fail("Объект в архиве. Реквизиты не изменены.", revision);
         }
@@ -216,11 +220,11 @@ public static class SqlServerKsRequisites
             return SqlServerDatabase.SaveResult.Fail("Реквизиты относятся к другому объекту.", revision);
 
         SqlServerAgreements.Values? legal = null;
-        if (SqlServerAgreements.Enabled(conn, tx))
+        if (readLegal)
         {
-            var legalId = SqlServerAgreements.DocumentAgreementId(conn, contractId, tx);
             if (legalId is long selected)
-                legal = SqlServerAgreements.Read(conn, objectId, tx).SingleOrDefault(a => a.Id == selected);
+                legal = SqlServerAgreements.ReadEnabled(conn, objectId, tx, agreementId: selected)
+                    .SingleOrDefault(a => a.Id == selected);
             if (legal is null && (legalId.HasValue || kind is "main" or "dop"))
                 return SqlServerDatabase.SaveResult.Fail("Нет действующей привязки юридического договора. Реквизиты не изменены.", revision);
         }

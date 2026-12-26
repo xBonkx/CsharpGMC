@@ -502,8 +502,7 @@ public sealed partial class CompanyWindow : Window
                 "Организации", MessageBoxButton.OK, MessageBoxImage.Information);
             return false;
         }
-        return MessageBox.Show(this,$"Удалить «{item.Name}»?", "Организации",
-            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)==MessageBoxResult.Yes;
+        return StyledMessageBox.ConfirmDelete(this, "Организации", $"Удалить «{item.Name}»?");
     }
 
     private async Task DeleteAsync()
@@ -1092,9 +1091,7 @@ public sealed class TagsWindow : Window
                 var basis=_scopedBasis ?? throw new InvalidOperationException("Нет исходного снимка S-01.");
                 // Freeze the exact membership BEFORE the destructive confirmation.
                 var confirmed=await SqlTagUpdateCommand.CaptureDeleteOwnedSchema32Async(_connectionString,nonce,basis.Cursor,item);
-                if (MessageBox.Show(this,
-                    $"Удалить тег «{item.Name}»? У {confirmed.Objects.Count} объектов будет снято наследование тега.",
-                    "Удаление тега", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                if (!ConfirmTagDeletion(item, confirmed.Objects.Count)) return;
                 var command=SqlTagUpdateCommand.CreateDelete(nonce,confirmed,Guid.NewGuid(),_tagSession);
                 await SaveScopedTagAsync(command, confirmed.Cursor, basis);
                 return;
@@ -1107,9 +1104,7 @@ public sealed class TagsWindow : Window
             return;
         }
         finally { UpdateScopedControls(); }
-        if (MessageBox.Show(this,
-            $"Удалить тег «{item.Name}»? У {item.Objects} объектов будет снято наследование тега.",
-            "Удаление тега", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!ConfirmTagDeletion(item, item.Objects)) return;
         if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;
         _revision = "";
         try
@@ -1125,4 +1120,8 @@ public sealed class TagsWindow : Window
                 "\nУдаление не подтверждено. Перед повтором обновите список и проверьте данные.", ex), "Удаление тега");
         }
     }
+
+    private bool ConfirmTagDeletion(SqlServerWorkspaceNavigation.TagEntry item, long objectCount) =>
+        StyledMessageBox.ConfirmDelete(this, "Удаление тега",
+            $"Удалить тег «{item.Name}»? У {objectCount} объектов будет снято наследование тега.");
 }

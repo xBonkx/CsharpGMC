@@ -536,15 +536,8 @@ public partial class EstimateView
         return GridEditInteraction.TryDiscardTabText(box, text, ownerCurrent);
     }
 
-    private void TotalsEdit_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key is not (Key.Enter or Key.Return)) return;
-        if (sender is TextBox box)
-        {
-            box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
-        }
-        e.Handled = true;
-    }
+    private void TotalsEdit_KeyDown(object sender, KeyEventArgs e) =>
+        GridEditInteraction.AdvanceTextFieldOnEnter(sender, e);
 
     private void SmrEdit_Commit(object sender, RoutedEventArgs e)
     {

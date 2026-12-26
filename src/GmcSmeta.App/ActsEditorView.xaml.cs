@@ -980,12 +980,11 @@ public partial class ActsEditorView : UserControl
         OpenOwnedQuantityDraft(editor,row);
         editor.TextChanged += QuantityEditor_TextChanged;
         editor.Unloaded += QuantityEditor_Unloaded;
-        UpdateQuantityReferences();
-        GridEditInteraction.FocusTextEditor(ActGrid,e);
-        editor.SelectAll();
         editor.ToolTip = "Начните с = и щёлкайте по ячейкам «В этом акте». Enter — сохранить, Esc — отменить.";
         editor.PreviewKeyDown -= QtyEditor_KeyDown;
         editor.PreviewKeyDown += QtyEditor_KeyDown;
+        UpdateQuantityReferences();
+        GridEditInteraction.FocusTextEditor(ActGrid,e);
     }
 
     private void QtyEditor_KeyDown(object sender, KeyEventArgs e)
@@ -2040,15 +2039,8 @@ public partial class ActsEditorView : UserControl
         Reload();
     }
 
-    private void TileInput_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key is Key.Enter or Key.Return)
-        {
-            e.Handled = true;
-            if (sender is TextBox box)
-                box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
-        }
-    }
+    private void TileInput_KeyDown(object sender, KeyEventArgs e) =>
+        GridEditInteraction.AdvanceTextFieldOnEnter(sender, e);
 
     // -------------------------------------------------------------- позиции вне сметы
 

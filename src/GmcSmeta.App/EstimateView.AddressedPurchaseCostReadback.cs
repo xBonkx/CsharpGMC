@@ -443,7 +443,9 @@ public partial class EstimateView
             CostMaterialsPosition ConfirmMaterial(CostMaterialsPosition original,CostMaterialsPosition next)
             {
                 var raw=SalePairs(original.Id);
-                return next.ConfirmSaleReadback(original,raw.Before,raw.After) ??
+                var plan=source.Readback.Writes.Length==1 && values.Count==1
+                    ? values.GetValueOrDefault(new(SqlWriteEntity.Position,original.Id,"purchase_price")):null;
+                return next.ConfirmSaleReadback(original,raw.Before,raw.After,plan) ??
                     throw new InvalidDataException("Stale native Materials sale operands");
             }
             CostSummaryRow? ConfirmSummary(CostSummaryRow original,CostSummaryRow next)

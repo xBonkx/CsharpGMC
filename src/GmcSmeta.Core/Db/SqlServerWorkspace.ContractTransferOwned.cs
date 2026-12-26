@@ -117,7 +117,7 @@ public static partial class SqlServerWorkspace
             throw new SqlWriteDependencyException("Выберите другой действующий объект.");
         var legalId=group[0].LegalId??throw new SqlWriteDependencyException("Нет исходного юридического договора.");
         var endpoints=ReadTransferEndpoints(conn,tx,sourceId,destinationId,cursor,token);
-        var legal=SqlServerAgreements.ReadEnabled(conn,sourceId,tx,token)
+        var legal=SqlServerAgreements.ReadEnabled(conn,sourceId,tx,token,agreementId:legalId)
             .SingleOrDefault(a=>a.Id==legalId)??throw new SqlWriteDependencyException("Исходный договор недоступен.");
         RequireEmptyLegalTransferDestination(conn,tx,destinationId,movedLegalId:null,token);
         RequireNoSeparateTransferHistory(conn,tx,group,legalId,sourceId,destinationId,token);

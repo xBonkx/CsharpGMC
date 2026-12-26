@@ -48,12 +48,14 @@ public static class SqlServerAgreements
     // Only for callers that have just checked Enabled on this connection.
     // No persistent schema cache and no change to the public guarded route.
     internal static IReadOnlyList<Values> ReadEnabled(SqlConnection conn, long objectId,
-        SqlTransaction? tx = null, CancellationToken token = default)
+        SqlTransaction? tx = null, CancellationToken token = default, long? agreementId = null)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand("SELECT " + AgreementValuesColumns + " " +
-            "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id WHERE a.object_id=@id AND a.archived=0 ORDER BY a.id", conn, tx);
+            "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id WHERE a.object_id=@id AND a.archived=0" +
+            (agreementId.HasValue ? " AND a.id=@agreement" : "") + " ORDER BY a.id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
+        if (agreementId is long legalId) cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = legalId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<Values>();
