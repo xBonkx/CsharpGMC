@@ -18,7 +18,8 @@ public sealed class ObjectMoreMenuSourceTests
         Assert.Contains("if (target?.Tag is not (ObjectRow or DocRow))", menu);
         Assert.Contains("Новая папка объекта…", menu);
         Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(menu, "Новое КП…").Count);
-        Assert.Contains("obj => NewContractFlow(obj.Id)", menu);
+        Assert.Contains("_ = RunOwnedEmptyKpAsync(obj, nonce, fromTree: true)", menu);
+        Assert.Contains("else NewContractFlow(obj.Id)", menu);
         Assert.Contains("Свойства объекта…", menu);
         Assert.DoesNotContain("Свойства карточки…", menu);
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(code, "Архивировать папку…").Count);
@@ -68,7 +69,7 @@ public sealed class ObjectMoreMenuSourceTests
         Assert.Contains("connection != _sqlConnectionString || mode != CurrentMode", menu);
         Assert.Contains("fresh.Archived != obj.Archived || fresh.ArchivedOn != obj.ArchivedOn", menu);
         Assert.Contains("if (obj.Archived)", menu);
-        Assert.Contains("year.Click += (_, _) => Run(ChangeSqlServerObjectArchiveYear);", menu);
+        Assert.Contains("year.Click += (_, _) => Run(ChangeSqlServerObjectArchiveYear, writes: ScopedShellNonce is null);", menu);
         Assert.Contains("delete.Click += (_, _) => Run(DeleteSqlServerObjectFlow);", menu);
         Assert.Contains("action(fresh);", menu);
     }

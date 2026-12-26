@@ -22,7 +22,7 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         Assert.Contains("Closing += preventClose", ui);
         Assert.Contains("Closing -= preventClose", ui);
         Assert.Contains("return await Task.Run(operation)", ui);
-        Assert.Contains("SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds)", ui);
+        Assert.Contains("SqlServerWorkspace.DeleteObject(target.Connection, obj.Id, target.Revision, preview.DocumentIds, preview.ReviewedSnapshot)", ui);
         Assert.Contains("SqlServerWorkspace.DeleteContract(captured.Connection, doc.Id, captured.Revision, doc.ObjectId, info.DiscardToken)", ui);
         Assert.Contains("_workspaceDeletionUncertain = true", ui);
         Assert.Contains("Undo?.Forget(key)", ui);
@@ -37,7 +37,7 @@ public sealed class WorkspaceDestructiveScopeSourceTests
     public void PreviewAndDeleteShareRestorableSnapshotAndScopeGuards()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerWorkspace.DeletePreview.cs");
-        Assert.Contains("SqlServerTrash.ValidateObjectDeletion(conn, tx, id)", sql);
+        Assert.Contains("SqlServerTrash.ValidateObjectDeletion(conn, tx, id, out var reviewedSnapshot)", sql);
         Assert.Contains("SqlServerTrash.ValidateContractDeletion(conn, tx, id, objectId)", sql);
         Assert.Contains("CheckRevision(conn, tx, revision)", sql);
         Assert.Contains("c.locked=0 AND c.stage_of IS NULL", sql);
@@ -46,7 +46,7 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         Assert.Contains("stage_src IN", sql);
         Assert.Contains("throw new TrashCommitUnknownException(ex)", sql);
         var trash = Source("GmcSmeta.Core/Db/SqlServerTrash.cs");
-        Assert.Contains("BuildObjectDump(conn, tx, objectId)", trash);
+        Assert.Contains("BuildObjectDump(conn, tx, objectId, out var currentSnapshot)", trash);
         Assert.Contains("BuildContractDump(conn, tx, contractId, allowStage, expectedObjectId,", trash);
         Assert.Contains("allowStageAgreement: stageProof is not null", trash);
         Assert.Contains("TrashRestoreSafety.ValidateSnapshot", trash);
@@ -79,7 +79,9 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         var legacy = trash[legacyStart..];
         Assert.Contains("MessageBoxButton.YesNo, forget ? MessageBoxImage.Warning : MessageBoxImage.Question,\n" +
             "                MessageBoxResult.No) != MessageBoxResult.Yes) return;\n" +
-            "            if (!token.IsCancellationRequested && IsLoaded && ReferenceEquals(TrashGrid.SelectedItem, row))", scoped);
+            "            accepted = SameSelection();", scoped);
+        Assert.Contains("if (accepted && SameSelection())", scoped);
+        Assert.Contains("ReferenceEquals(TrashGrid.SelectedItem, row) && ReferenceEquals(_scopedDisplayedCursor, shown)", scoped);
         Assert.Contains("MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;", legacy);
         Assert.Contains("!ReferenceEquals(TrashGrid.SelectedItem, row) || _commitUncertain) return;", legacy);
         var restore = Source("GmcSmeta.Core/Db/SqlServerTrashRestore.cs");

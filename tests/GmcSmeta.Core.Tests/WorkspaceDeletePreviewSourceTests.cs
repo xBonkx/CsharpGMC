@@ -15,12 +15,13 @@ public sealed class WorkspaceDeletePreviewSourceTests
     public void PreflightUsesValidatedSnapshotCountsAndNoAdditionalMutation()
     {
         var trash = Source("GmcSmeta.Core/Db/SqlServerTrash.cs");
-        Assert.Contains("DescribeValidatedRows(BuildObjectDump(conn, tx, objectId))", trash);
+        Assert.Contains("DescribeValidatedRows(BuildObjectDump(conn, tx, objectId, out reviewedSnapshot))", trash);
         Assert.Contains("DescribeValidatedRows(BuildContractDump(conn, tx, contractId, allowStage: false, expectedObjectId: objectId))", trash);
         Assert.Contains("Count(\"agreements\")", trash);
         Assert.Contains("Count(\"systems\"), Count(\"positions\")", trash);
         var preview = Source("GmcSmeta.Core/Db/SqlServerWorkspace.DeletePreview.cs");
         Assert.Equal(2, preview.Split("info.Details.Concat(rows).ToArray()", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ReviewedSnapshot = reviewedSnapshot", preview);
     }
 
     [Fact]
