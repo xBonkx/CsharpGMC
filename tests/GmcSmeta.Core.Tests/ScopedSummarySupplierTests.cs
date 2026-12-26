@@ -52,8 +52,9 @@ public sealed class ScopedSummarySupplierTests
         Assert.True(awaitedLookup >= 0 && recheck > awaitedLookup && prepare > recheck);
         Assert.Contains("groups: [], summarySingleton: true", route);
         var writer = Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
-        Assert.Contains("if (!summaryLeaves) return;", writer);
-        Assert.Contains("WHERE parent_id=@position", writer);
+        Assert.Contains("if (summaryFacts is null && !summaryLeaves && !(materialSupplier && (materialGroup is not null || supplierTransition is not null)", writer);
+        Assert.Contains("RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token, summaryLeaves,summaryFacts);", writer);
+        Assert.Contains("WHERE child.parent_id=selected.n.value('(@id)[1]','bigint')", writer);
         Assert.Contains("summary_supplier_leaf", writer);
         Assert.Contains("materialGroup, reverse, materialInvoiceFact, summaryLeaves", writer);
         var validate = writer.IndexOf("public void Validate(", StringComparison.Ordinal);
