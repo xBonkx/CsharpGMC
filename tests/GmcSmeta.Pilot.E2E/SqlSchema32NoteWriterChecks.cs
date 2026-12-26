@@ -99,6 +99,27 @@ internal static class SqlSchema32NoteWriterChecks
                     SELECT object_id,N'dop',N'QA child',N'',CONCAT(N'QA-DS-',v.n),N'',vat_rate,0,0,
                         N'',N'',v.n+1,SYSUTCDATETIME(),company_id,id,N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',agreement_id,N''
                     FROM dbo.contracts CROSS JOIN (VALUES(1),(2)) v(n) WHERE object_id=@owner AND kind=N'main';
+                    UPDATE dbo.contracts SET locked=1,locked_by=N'S-01 DS signer',locked_at=SYSUTCDATETIME()
+                    WHERE object_id=@owner AND number=N'QA-DS-1';
+                    DECLARE @annex bigint=(SELECT id FROM dbo.contracts WHERE object_id=@owner AND kind=N'main');
+                    DECLARE @agreement bigint=(SELECT agreement_id FROM dbo.contracts WHERE id=@annex);
+                    INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@annex,N'QA signed section',1,N'',N'');
+                    DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@system,N'QA signed position',2,123.125,7.25,1);
+                    DECLARE @position bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,smr_amount)
+                    VALUES(@annex,N'QA-KS2','20261218','20261201','20261218',1,12.25);
+                    DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    VALUES(@act,@position,2,123.125,7.25);
+                    INSERT dbo.agreement_files(agreement_id,role,original_name,file_address,sha256,signed)
+                    VALUES(@agreement,N'signed_contract',N'QA-signed.pdf',N'QA archive fixture',
+                        HASHBYTES('SHA2_256',N'QA isolated signed file evidence'),1);
+                    INSERT dbo.meta([key],[value])
+                    VALUES(N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),@agreement),
+                        N'{"Year":2026,"StartNet":101.24,"YearNet":1.02}');
                     """, conn, tx);
                 family.Parameters.Add("@owner", SqlDbType.BigInt).Value = objectArchiveSeed.ObjectId;
                 family.ExecuteNonQuery();
@@ -920,19 +941,27 @@ internal static class SqlSchema32NoteWriterChecks
             var annex = before.Documents.Single(d => d.Kind == "main");
             var ds = before.Documents.Where(d => d.Kind == "dop").ToArray();
             Check(annex.Locked && annex.LegalIdentity is { AgreementId: > 0, AnnexNumber: "A-01" } &&
-                ds.Length == 2 && ds.All(d => d.BaseContractId == annex.Id &&
-                    d.LegalIdentity?.AgreementId == annex.LegalIdentity?.AgreementId), "Missing signed appendix/DS pair.");
+                ds.Length == 2 && ds.Count(d => d.Locked) == 1 && ds.All(d => d.BaseContractId == annex.Id &&
+                    d.LegalIdentity?.AgreementId == annex.LegalIdentity?.AgreementId) &&
+                before.Documents.Any(d => d.Kind == "kp"), "Missing signed appendix/DS pair or unrelated KP.");
+            var legalCard = annex.LegalIdentity?.AgreementId ?? throw new InvalidOperationException("Missing archive legal owner.");
+            var protectedGroup = SqlObjectArchiveFamilyChecks.ReadProtectedGroup(conn, nonce, id, folder.OtherObjectId, legalCard);
+            void RequireGroupUnchanged() => Check(protectedGroup.SequenceEqual(
+                SqlObjectArchiveFamilyChecks.ReadProtectedGroup(conn, nonce, id, folder.OtherObjectId, legalCard)),
+                "Archive changed native protected documents, KS, legal/file evidence or a foreign object.");
             Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'" + kind + "';");
             try
             {
                 var archive = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Archive);
                 var staleObjectArchive = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Archive);
                 SqlObjectArchiveFamilyChecks.RequireTerminalRollback(conn, nonce, archive, annex.Id);
+                RequireGroupUnchanged();
                 Pass("s1_schema32_object_archive_signed_special_annex_terminal_rollback");
                 var archived = SqlWriteExecutor.Execute(cs, archive.Intent, archive);
                 _ = SqlWriteReceipt.RequireConfirmed(owner, archive.Intent, archived);
                 Check(Read().Object.Archived && Read().Documents.SequenceEqual(before.Documents),
                     "Folder archive changed member data or failed to hide the owner.");
+                RequireGroupUnchanged();
                 Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, archive.Intent).AlreadyRecorded &&
                     SqlWriteExecutor.Execute(cs, staleObjectArchive.Intent, staleObjectArchive).State == SqlWriteExecutionState.Rejected,
                     "Unknown-result journal proof or competing archive was not exact.");
@@ -940,6 +969,7 @@ internal static class SqlSchema32NoteWriterChecks
                 _ = SqlWriteReceipt.RequireConfirmed(owner, year.Intent, SqlWriteExecutor.Execute(cs, year.Intent, year));
                 Check(Read().Object.ArchivedOn.StartsWith(year.PlannedDate!.Value.Year.ToString(
                     System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), "Archive year was not published.");
+                RequireGroupUnchanged();
                 var restore = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Restore);
                 var restoredAck = SqlWriteExecutor.Execute(cs, restore.Intent, restore);
                 _ = SqlWriteReceipt.RequireConfirmed(owner, restore.Intent, restoredAck);
@@ -950,6 +980,7 @@ internal static class SqlSchema32NoteWriterChecks
                 Check(!restoredObjectArchive.Object.Archived && restoredObjectArchive.Object.ArchivedOn == "" &&
                     restoredObjectArchive.Documents.SequenceEqual(before.Documents) && ReadLegacyRevisionWitness() == rev,
                     "Object restore changed document data or the legacy revision.");
+                RequireGroupUnchanged();
                 Pass("s1_schema32_object_archive_year_restore_signed_child_and_journal");
                 Pass("s1_schema32_object_archive_signed_special_annex_paired_ds_preserved");
             }
@@ -1055,7 +1086,7 @@ internal static class SqlSchema32NoteWriterChecks
                         historical.Document, Guid.NewGuid(), session, stages: selectedHistorical).GetAwaiter().GetResult();
                 var restore = CaptureRestore(owner);
                 var staleRestore = CaptureRestore(staleWriterSession);
-                SqlKpHistoricalArchiveChecks.CheckStaleOwners(conn, nonce, restore, historical.Parent.Id,
+                SqlKpHistoricalArchiveChecks.CheckStaleOwners(conn, nonce, restore, historical.Parent.Id, contract,
                     historical.Document.LegalIdentity?.AgreementId ?? throw new InvalidOperationException("Missing legal owner."));
                 Pass("s1_schema32_kp_historical_link_stale_native_parent_card_refusal");
                 CheckMarkerWriteWithNoCount(restore);

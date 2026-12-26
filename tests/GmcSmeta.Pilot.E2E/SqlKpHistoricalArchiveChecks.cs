@@ -5,9 +5,9 @@ using Command = GmcSmeta.Core.Db.SqlServerWorkspace.SqlKpArchiveCommand;
 
 internal static class SqlKpHistoricalArchiveChecks
 {
-    internal static void CheckStaleOwners(SqlConnection conn, string nonce, Command restore, int parent, long agreement)
+    internal static void CheckStaleOwners(SqlConnection conn, string nonce, Command restore, int parent, int peer, long agreement)
     {
-        if (parent <= 0 || agreement <= 0) throw new ArgumentOutOfRangeException(nameof(parent));
+        if (parent <= 0 || peer <= 0 || peer == parent || peer == restore.DocumentId || agreement <= 0) throw new ArgumentOutOfRangeException(nameof(parent));
         var prepared = SqlWriteExecutor.Prepare(restore.Intent, restore);
         foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
         {
@@ -21,7 +21,8 @@ internal static class SqlKpHistoricalArchiveChecks
         {
             "UPDATE dbo.contracts SET name=N'QA stale historical parent' WHERE id=@parent;",
             "UPDATE dbo.contracts SET locked=1 WHERE id=@parent;",
-            "UPDATE dbo.agreements SET subject=N'QA stale historical card' WHERE id=@agreement;"
+            "UPDATE dbo.agreements SET subject=N'QA stale historical card' WHERE id=@agreement;",
+            "UPDATE dbo.contracts SET agreement_id=@agreement,kind=N'main',locked=1,annex_number=N'A-01' WHERE id=@peer;"
         })
         {
             using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
@@ -33,6 +34,7 @@ internal static class SqlKpHistoricalArchiveChecks
                     throw new InvalidOperationException("Unexpected retained restore receipt.");
                 using var fault = new SqlCommand(mutation, conn, tx);
                 fault.Parameters.Add("@parent", SqlDbType.BigInt).Value = parent;
+                fault.Parameters.Add("@peer", SqlDbType.BigInt).Value = peer;
                 fault.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreement;
                 if (SqlDmlCount.Execute(fault) != 1) throw new InvalidOperationException("Missing retained owner.");
                 try

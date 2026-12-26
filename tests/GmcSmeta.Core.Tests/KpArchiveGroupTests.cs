@@ -122,6 +122,7 @@ public sealed class KpArchiveGroupTests
         foreach (var bad in new[]
         {
             linked with { KpArchivedOn = "" }, linked with { Locked = true }, linked with { StageNo = 5 },
+            linked with { Kind = "main", Locked = true }, linked with { Kind = "dop", Locked = true },
             linked with { StageRest = true }, linked with { BaseContractId = linked.Id },
             linked with { LegalIdentity = linked.LegalIdentity! with { ActiveCard = false } },
             linked with { LegalIdentity = linked.LegalIdentity! with { AnnexNumber = "A" } },
@@ -144,6 +145,10 @@ public sealed class KpArchiveGroupTests
         Assert.Null(Select(linked, parent, Root(33) with { ObjectId = 9, LegalIdentity = linked.LegalIdentity }));
         Assert.Null(Select(linked, parent, Root(33) with { Kind = "dop", Locked = true,
             BaseContractId = parent.Id, LegalIdentity = linked.LegalIdentity }));
+        var main = Root(33) with { Kind = "main", Locked = true, LegalIdentity = linked.LegalIdentity! with { AnnexNumber = "A-01" } };
+        var firstDs = Root(34) with { Kind = "dop", Locked = true, BaseContractId = main.Id, LegalIdentity = linked.LegalIdentity };
+        var secondDs = firstDs with { Id = 35, Locked = false };
+        Assert.Null(Select(linked with { BaseContractId = null }, main, firstDs, secondDs));
     }
 
     [Fact]

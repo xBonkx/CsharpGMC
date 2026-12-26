@@ -5,6 +5,64 @@ using Command = GmcSmeta.Core.Db.SqlServerWorkspace.SqlObjectArchiveCommand;
 
 internal static class SqlObjectArchiveFamilyChecks
 {
+    // Independent native evidence of the full archived folder and a foreign
+    // folder. The owner archive bit/date are checked separately by the caller.
+    // Agreement/card fields, signed act and positions, registered-file hashes
+    // and KS-3 ledgers must remain byte/scalar exact through archive and return.
+    internal static SqlWriteValue[] ReadProtectedGroup(SqlConnection conn, string nonce, int owner, int peer, long agreement)
+    {
+        if (owner <= 0 || peer <= 0 || owner == peer || agreement <= 0)
+            throw new ArgumentOutOfRangeException(nameof(owner));
+        using var snapshotConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(conn.ConnectionString, nonce);
+        using var tx = snapshotConn.BeginTransaction(IsolationLevel.Snapshot);
+        SqlWriteClientAdmission.RequireOwnedFixture(snapshotConn, tx, nonce);
+        using var cmd = new SqlCommand("""
+            SELECT o.* FROM dbo.objects o WHERE o.id=@peer;
+            SELECT a.* FROM dbo.agreements a WHERE a.object_id IN(@owner,@peer) ORDER BY a.id;
+            SELECT c.* FROM dbo.contracts c WHERE c.object_id IN(@owner,@peer) ORDER BY c.id;
+            SELECT s.* FROM dbo.systems s JOIN dbo.contracts c ON c.id=s.contract_id
+                WHERE c.object_id IN(@owner,@peer) ORDER BY s.id;
+            SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id JOIN dbo.contracts c ON c.id=s.contract_id
+                WHERE c.object_id IN(@owner,@peer) ORDER BY p.id;
+            SELECT a.* FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                WHERE c.object_id IN(@owner,@peer) ORDER BY a.id;
+            SELECT l.* FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id JOIN dbo.contracts c ON c.id=a.contract_id
+                WHERE c.object_id IN(@owner,@peer) ORDER BY l.id;
+            SELECT f.* FROM dbo.agreement_files f JOIN dbo.agreements a ON a.id=f.agreement_id
+                WHERE a.object_id IN(@owner,@peer) ORDER BY f.id;
+            SELECT m.* FROM dbo.agreement_migration_links m JOIN dbo.contracts c ON c.id=m.document_id
+                WHERE c.object_id IN(@owner,@peer) ORDER BY m.document_id;
+            SELECT a.* FROM dbo.attachments a JOIN dbo.contracts c ON c.id=a.contract_id
+                WHERE c.object_id IN(@owner,@peer) ORDER BY a.id;
+            SELECT [key],[value] FROM dbo.meta WHERE [key] IN(@initial,@groups,@order,@deductions) ORDER BY [key];
+            """, snapshotConn, tx);
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = owner;
+        cmd.Parameters.Add("@peer", SqlDbType.BigInt).Value = peer;
+        cmd.Parameters.Add("@initial", SqlDbType.NVarChar, 512).Value = SqlServerKsInitialCosts.Key(agreement);
+        cmd.Parameters.Add("@groups", SqlDbType.NVarChar, 512).Value = SqlServerKsExplicitGroups.Key(agreement);
+        cmd.Parameters.Add("@order", SqlDbType.NVarChar, 512).Value = SqlServerKsExplicitGroups.OrderKey(agreement);
+        cmd.Parameters.Add("@deductions", SqlDbType.NVarChar, 512).Value = SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement);
+        var witness = new List<SqlWriteValue>();
+        void Add(object? value) => witness.Add(SqlWriteValue.From(value is byte[] bytes ? Convert.ToHexString(bytes) : value));
+        using (var reader = cmd.ExecuteReader())
+        {
+            do
+            {
+                Add(reader.FieldCount);
+                for (var i = 0; i < reader.FieldCount; i++)
+                { Add(reader.GetName(i)); Add(reader.GetDataTypeName(i)); }
+                while (reader.Read())
+                {
+                    Add(true);
+                    for (var i = 0; i < reader.FieldCount; i++) Add(reader.IsDBNull(i) ? null : reader.GetValue(i));
+                }
+                Add(false);
+            } while (reader.NextResult());
+        }
+        tx.Rollback();
+        return witness.ToArray();
+    }
+
     // Only the nonce-bound disposable fixture calls this. Both the trigger and the
     // provisional journal live inside a trial transaction and must roll back together.
     internal static void RequireTerminalRollback(SqlConnection conn, string nonce, Command command, int annex)
